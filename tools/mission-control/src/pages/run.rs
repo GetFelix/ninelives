@@ -138,7 +138,7 @@ fn History() -> Element {
     rsx! {
         PageHead {
             title: "Run",
-            lede: "What was asked for on this cluster, and what admission answered. This build only reads: use fx run to start a workload.",
+            lede: "What was asked for on this cluster, and what admission answered. Start a workload from the Library, or your own with fx run.",
         }
         ReadNotice { notice }
         if known {

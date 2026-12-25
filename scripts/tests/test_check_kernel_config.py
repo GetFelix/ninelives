@@ -459,6 +459,21 @@ class Profiles(unittest.TestCase):
             self.assertEqual(resolved["CONFIG_KVM"], "y")
             self.assertIs(resolved.get("CONFIG_VHOST_NET", ckc.UNSET), ckc.UNSET)
 
+    def test_repository_guest_configs_land_their_fragments_and_policy(self):
+        for arch in ckc.SRCARCH:
+            policy = ckc.load_policy(ckc.KERNEL / "policy.toml", arch, "guest")
+            self.assertEqual(policy.errors, [], arch)
+            resolved = ckc.parse_config((ckc.KERNEL / "resolved" / f"qemu-guest-{arch}.config").read_text(), arch)
+            frags = {p.name: ckc.parse_config(p.read_text(), p.name)
+                     for p in ckc.fragment_paths(ckc.KERNEL / "fragments", arch, "qemu", "guest")}
+            errors = [e for e in ckc.check_config(resolved, frags, {}, policy) if "upstream_not_applied lists" not in e]
+            self.assertEqual(errors, [], arch)
+            for sym in ("CONFIG_BLK_DEV_INITRD", "CONFIG_VIRTIO_CONSOLE", "CONFIG_OVERLAY_FS", "CONFIG_IPC_NS"):
+                self.assertEqual(resolved[sym], "y", (arch, sym))
+            # Still none of these, in a guest as on a machine.
+            for sym in ("CONFIG_MODULES", "CONFIG_USER_NS", "CONFIG_NET_NS", "CONFIG_KVM", "CONFIG_RD_GZIP"):
+                self.assertIs(resolved.get(sym, ckc.UNSET), ckc.UNSET, (arch, sym))
+
     def test_the_base_policy_still_turns_kvm_off(self):
         for arch in ckc.SRCARCH:
             policy = ckc.load_policy(ckc.KERNEL / "policy.toml", arch)

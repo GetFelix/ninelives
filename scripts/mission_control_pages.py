@@ -57,6 +57,25 @@ PAGES = [
     ("/cluster", "/cluster", "cluster"),
     ("/capacity", "/capacity", "capacity"),
     ("/workloads", "/workloads", "workloads"),
+    ("/library?:find", "/library", "library"),
+    ("/library?:find", "/library?find=in-routing", "library-category"),
+    # "alert", and "alert" in a category that has none.
+    ("/library?:find", "/library?find=q-616c657274", "library-search"),
+    ("/library?:find", "/library?find=q-616c657274_in-routing", "library-none"),
+    ("/library/:publisher/:name", "/library/getfelix/threshold-alert", "library-entry"),
+    ("/library/:publisher/:name", "/library/getfelix/no-such-entry", "library-unknown"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start", "start"),
+    ("/library/:publisher/:name/start", "/library/getfelix/check-records/start", "start-json"),
+    ("/library/:publisher/:name/start", "/library/getfelix/no-such-entry/start", "start-unknown"),
+    # What a look at a cluster finds, and what becomes of a request
+    # (src/start.rs).
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-ready", "start-ready"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-missing", "start-missing"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-failed", "start-failed"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-asking", "start-asking"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-refused", "start-refused"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-maybe", "start-maybe"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-accepted", "start-accepted"),
     ("/why?:from", "/why", "why"),
     ("/why?:from", "/why?from=/proc/temp-stats@20511", "why-record"),
     ("/run", "/run", "run"),
@@ -72,6 +91,12 @@ PAGES = [
     ("/r/:noun/:name", "/r/vm/build-runner", "vm"),
     ("/r/:noun/:name", "/r/volume/win-test-root", "volume"),
     ("/r/:noun/:name", "/r/vm/no-such-vm", "vm-unknown"),
+    ("/names/:..path", "/names", "names"),
+    ("/names/:..path", "/names/plant/temperature", "names-directory"),
+    ("/names/:..path", "/names/plant/line-4/vision", "names-name"),
+    ("/names/:..path", "/names/node", "names-machines"),
+    ("/names/:..path", "/names/svc/no-such", "names-unknown"),
+    ("/names/:..path", "/names/node/worker-2", "names-lost-machine"),
     ("/access", "/access", "access"),
     ("/audit", "/audit", "audit"),
     # What a cluster can fill, in each state a read can be in (src/feed.rs).
@@ -84,11 +109,17 @@ PAGES = [
     ("/workloads", "/workloads?state=stale", "workloads-stale"),
     ("/workloads", "/workloads?state=failed", "workloads-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
+    ("/library?:find", "/library?state=ready", "library-ready"),
     ("/run", "/run?state=ready", "run-ready"),
     ("/run", "/run?state=refused", "run-refused"),
     ("/why?:from", "/why?state=ready", "why-start"),
     ("/why?:from", "/why?from=/proc/temp-alerts@9412&state=ready", "why-ready"),
     ("/why?:from", "/why?from=/proc/no-such@1&state=ready", "why-unknown"),
+    ("/names/:..path", "/names?state=ready", "names-ready"),
+    # A cluster with no name service.
+    ("/names/:..path", "/names?state=empty", "names-not-running"),
+    ("/names/:..path", "/names/svc?state=stale", "names-stale"),
+    ("/names/:..path", "/names/svc?state=refused", "names-refused"),
     # The desktop app's first screen, with two settings at fault.
     ("/", "/?state=connect", "connect"),
 ]
@@ -343,6 +374,9 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     # The first screen is not a view of a cluster.
     if not asked or state == "connect":
         return []
+    # How a start stands, on a cluster that answers (src/start.rs).
+    if state.startswith("start-"):
+        state = "ready"
     wrong = [t for t in SAMPLE_ONLY if t in text]
     if state not in ("ready", "stale"):
         wrong += [t for t in SAMPLE_WORKLOADS if t in text]

@@ -128,8 +128,7 @@ impl View {
         let cols: Vec<&str> = self.cols.iter().map(|c| c.id()).collect();
         let mut parts = Vec::new();
         if !self.filter.is_empty() {
-            let hex: String = self.filter.bytes().map(|b| format!("{b:02x}")).collect();
-            parts.push(format!("q-{hex}"));
+            parts.push(format!("q-{}", hex(&self.filter)));
         }
         parts.push(format!(
             "sort-{}-{}",
@@ -198,9 +197,14 @@ impl fmt::Display for View {
     }
 }
 
+/// Text as hex, which an address carries unchanged.
+pub(crate) fn hex(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Hex back to text; `None` for an odd length, a non-hex digit or bytes
 /// that are not UTF-8.
-fn unhex(s: &str) -> Option<String> {
+pub(crate) fn unhex(s: &str) -> Option<String> {
     let digits: Vec<u32> = s.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
     let bytes = digits
         .chunks(2)

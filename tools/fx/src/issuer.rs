@@ -844,12 +844,14 @@ pub(crate) fn answered(ask: &Ask, outcome: Outcome) -> String {
         (Ask::MakeToken { .. }, Outcome::Refused) => {
             "the issuer refused: the node id has joined before, the issuer has no Start yet, \
              or the address is not one a core or storage machine can have (a founder keeps the \
-             one Form recorded)"
+             one Form recorded) or is another machine's (one that joined and isn't revoked, or \
+             that an open token names)"
                 .to_owned()
         }
         (Ask::Form(_), Outcome::Refused) => {
             "the issuer refused: the cluster is formed already, a core node has joined already, \
-             or a node has no open core token with an address (fx issuer list tokens shows them)"
+             two nodes share an address, or a node has no open core token with an address, or \
+             open tokens that disagree (fx issuer list tokens shows them)"
                 .to_owned()
         }
         (Ask::RevokeToken(_), Outcome::Refused) => {

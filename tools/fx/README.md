@@ -3,15 +3,15 @@
 The `fx` command: asks a NineLives cluster's log why a record exists, what a
 workload's state was after an input, and what a changed module would have
 decided over its history, and what a name in the name service's tree names
-and holds; asks the cluster's admission to run a module, and its name
-service to bind a name. It is a
+and holds; asks the cluster's admission to run a module or start an
+entry of the workload library, and its name service to bind a name. It is a
 client a person runs on their own computer, with their own Felix credentials
 ([decision 0011](../../docs/decisions/0011-fx-is-a-client.md)); it is never
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
 `fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
-commands but Log. So are `fx ls`, `fx cat`, `fx bind` and `fx unbind`, and the
+commands but Log. So are `fx library list`, `show` and `start`, `fx ls`, `fx cat`, `fx bind` and `fx unbind`, and the
 computed paths `/vm` and `/node`.
 
 ## What it does
@@ -83,6 +83,23 @@ as a spec conflict), or if its spec sets anything fx run would send as the
 default.
 
 ```sh
+fx library list
+fx library show getfelix/threshold-alert
+fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3m
+```
+
+list the [workload library](../../docs/workload-library.md), ready-made
+workloads that need settings and no code; show what one reads and the
+settings it takes; and start one as the new app `boiler`. `--in in=readings`
+would read stream `readings`; without it the app gets a new stream, which
+`start` prints, since records go there. An operator has to grant whoever sends
+them publish on it. `start` first checks that the cluster can run the entry,
+says everything that is missing at once, and writes nothing if anything is.
+No entry's module is published yet, so `start` refuses them all for now.
+`--entry` reads an entry from a file, and `--module` uploads its module from
+one.
+
+```sh
 fx bind /svc/orders stream:orders
 fx bind /svc/eur cache:prices/eur --root
 fx unbind /svc/orders
@@ -142,12 +159,21 @@ fx issuer form core-1 core-2 core-3 --yes
 change the registry: revoke a node or a token, make a join token, or form
 the cluster. A core or storage token needs the machine's fixed address,
 which its Raft peers, its broker's peers and a storage broker's clients
-dial, and a worker's takes none; `form` names the founding core nodes, member 1 first, once per
+dial, and which no other machine may have; a worker's takes none; `form` names the founding core nodes, member 1 first, once per
 cluster (the formation design, docs/components/formation.md). Without
 `--yes` each prints what it would send, to which issuer and as whom, and
 sends nothing. With it the command is sent once. `make-token` writes the
 token's config, padded to a config partition, to a new file only you can
 read; the file holds the token's secret, so fx prints only the token's id.
+
+```sh
+fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
+```
+
+says what of a Proxmox backup would come over to a cluster, what would differ
+and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
+needs no cluster and no settings, and sends nothing: moving the VM isn't built
+yet.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
@@ -160,10 +186,11 @@ and CA file are required.
   `src/felix.rs` in [`tools/reader`](../reader/) calls only what reads, and a
   test fails if it names anything else. A stream's tail is read by asking for
   a record past its end.
-- `fx run` writes only the module's hash-named values in `modules` and one
-  request on `sys.intake`, and `fx bind` and `fx unbind` only one request on
-  `sys.names.in` (I13), through `src/intake.rs`, which a test holds to those
-  three calls and which no other command's code names.
+- `fx run` and `fx library start` write only the module's hash-named values in
+  `modules` and one request on `sys.intake`, through
+  [`ninelives-start`](../start/), and `fx bind` and `fx unbind` only one
+  request on `sys.names.in`, through `src/intake.rs` (I13). Tests hold both to
+  those calls, and no other command's code names either.
 - Everything printed from the log is escaped to printable ASCII (I2).
 - A walk is bounded: 64 hops, 65,536 records searched for a claim, no
   record visited twice (I3).
@@ -191,14 +218,17 @@ and CA file are required.
 Exit status: 0 when the walk reached a source record, a record felixd wrote
 itself or the answer to an effect request, the state was rebuilt, the
 comparison ran, whatever it found, the workload was accepted and recorded,
-the name service accepted the request, or `fx ls` or `fx cat` showed the
-path; 1 when any stopped early (the reason is printed), or `fx run`'s,
-`fx bind`'s or `fx unbind`'s request was rejected, not settled in time, or
-may have been published with its answer lost (the offset it asked at is
+the name service accepted the request, `fx ls` or `fx cat` showed the
+path, or `fx library` showed its entries; 1 when any stopped early (the reason
+is printed), or the cluster is not ready for the entry `fx library start` was
+given, or `fx run`'s, `fx library start`'s, `fx bind`'s or `fx unbind`'s
+request was rejected, not settled in time, or may have been published with its
+answer lost (the offset it asked at is
 printed), or admission or the name service does not run, or `fx ls` or
 `fx cat` found nothing bound or nothing there; 2 for a usage, settings or
 connection error, a module file that cannot be read or that felixd would
-refuse, a name request the name service rejects from anyone, or a write
+refuse, an entry that cannot be started or a wrong setting for it, a name
+request the name service rejects from anyone, or a write
 Felix refused.
 
 ## Building and testing

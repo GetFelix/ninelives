@@ -54,6 +54,8 @@ pub(crate) enum Command {
         /// needs.
         control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
+    /// `fx vm import --dry-run`: a report on a backup, with no cluster.
+    Import(Box<crate::import::Ask>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -89,6 +91,8 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    /// `fx library ...`: the entries of the workload library, and starting one.
+    Library(crate::library::Ask),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -103,7 +107,7 @@ pub(crate) enum Command {
     },
 }
 
-/// How long `fx run` waits for admission, and `fx bind` and `fx unbind` for
+/// How long `fx run` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
 /// the name service, unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
@@ -112,18 +116,24 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
-       fx why /vm/<name>[/spec] [--json] [settings]
+       fx why /vm/<name>[/spec]|/vol/<id>[/spec] [--json] [settings]
        fx ls <path> [--json] [settings]
        fx cat <path> [--last <n>] [--json] [settings]
        fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
        fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
-       fx at <offset|time> /vm/<name>[/spec]|/node/<id>[/log] [--json] [settings]
+       fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
+             [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
              [--json] [settings]
+       fx library list [--json]
+       fx library show <publisher>/<name> [--json]
+       fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
+             [--in <name>=<stream>]... [--entry <file>] [--module <file>]
+             [--copies <n>] [--wait-secs <n>] [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -137,6 +147,9 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
+       fx vm import <backup> --dry-run [--name <name>]
+             [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
+             [--without <disk|card|tpmstate0>]... [--notes] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -148,13 +161,24 @@ names under it, or else shows what that one name is bound to. Each name
 shows its view and who bound it. fx's own paths answer with no read, and
 work with no name service running. It reads only.
 
-/vm and /node are computed: /vm/<name> is a VM vm-qemu's desired state
-holds, /node/<id> a machine in felixd's nodes cache. Under each, state is
-what was last seen, spec what is wanted (VMs only) and log the records
-about it. ls lists them, cat shows one; at <offset|time> shows a VM's spec
-as of an offset or time on vm-placement's output stream, or a machine's
-last fact on sys.facts; why walks back from the output that set a VM's
-spec. A deleted VM has no path, and at before its delete still shows it.
+/vm, /vol and /node are computed: /vm/<name> is a VM vm-qemu's desired
+state holds, /vol/<id> a volume storage-local's does, /node/<id> a machine
+in felixd's nodes cache. Under each, state is what was last seen, spec what
+is wanted (VMs and volumes only) and log the records about it. ls lists
+them, cat shows one; at <offset|time> shows a spec as of an offset or time
+on vm-placement's output stream, or a machine's last fact on sys.facts; why
+walks back from the output that set a spec. A spec and its history are read
+in the system namespace, where vm-placement runs; the rest in the namespace
+connected to. A deleted VM or volume has no path, and at before its delete
+still shows it.
+
+/lib and /app are computed too. /lib/<publisher>/<entry> is the newest
+version of a library entry, from the library program's view in system;
+at reads its history on wl.library.out and why walks back from the output
+it was folded from. /app/<name> is an app admission accepted: spec is the
+decision that set what it holds, on wl.admission.out, and /app/<name>/<program>
+is the workload /proc/<name>-<program> or the VM /vm/<name>-<program>, which
+fx reads in its place. A stopped app is still listed.
 
 cat shows what a path names, resolved as ls resolves it: a stream's last 10
 records (or --last, at most 1000), a workload's last 10 outputs, or a cache
@@ -194,6 +218,19 @@ nothing else. Everything but the module and its inputs is felixd's default,
 so it refuses a workload whose spec sets more, or that has output from
 another module or inputs.
 
+library shows the workload library, ready-made workloads that need settings
+and no code. list prints every entry fx comes with, and show what one reads
+and every setting it takes; neither connects. start asks the cluster to run
+one as <app>, a new name: --set gives a setting, --in names the stream to
+read for one of its names. A name with no --in gets a new, empty stream that
+is made with the app, and start prints it, since that is where you send
+records; an operator has to grant whoever sends them publish on it. Before
+it asks, start checks that admission and at least one machine are new enough,
+that the cluster has the module and that the name is free, and says
+everything that is missing at once. --entry reads the entry from a file, and
+--module uploads the module from one if its sha256 is the entry's. --copies
+is how many machines keep the app's streams (3).
+
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
 printed), and keys the assertion keys, or with --jwks the JWK set for
@@ -220,9 +257,17 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
+vm import says what of a Proxmox backup would come over to a cluster, what
+would differ, what stays behind and what isn't possible, with the option that
+goes on without it. <backup> is what vzdump wrote, .vma, .vma.zst or .vma.gz,
+or - for one on standard input. It reads the backup to its end, needs no
+settings, and sends and writes nothing; sending the VM isn't built yet. A
+setting's value that it has no use for, such as a password, is never shown.
+It exits 1 when something isn't possible.
+
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
-fx maps itself; /vm and /node, computed as above; /vol, /net, /app and /lib,
-kept for computed paths not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+fx maps itself; /vm, /vol, /node, /lib and /app, computed as above; /net,
+kept for a computed path not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
 name in the name service's tree, which fx ls and fx cat read and fx bind and
 fx unbind change.
 
@@ -253,12 +298,14 @@ certificate.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
 comparison ran, whatever it found, the workload was accepted and recorded,
-the name service accepted the request, or ls or cat showed the path; 1 when
+the name service accepted the request, ls or cat showed the path, or library
+showed its entries; 1 when
 any stopped early, or ls or cat found nothing bound or no name service, or
 cat's stream or cache entry is not there, or the request was rejected, not
 settled in time or may have been published with its answer lost, or
-admission or the name service does not run, or the issuer answered refused
-or not found; 2 for a usage, settings or connection error, a module or a
+admission or the name service does not run, or the cluster is not ready for
+the entry library start was given, or the issuer answered refused or not
+found; 2 for a usage, settings or connection error, a module, an entry or a
 name request refused before anything was written, a write Felix refused, or
 an issuer answer that breaks the protocol.
 ";
@@ -281,6 +328,13 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("vm") => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
+        }
         Some("node") => {
             let rest: Vec<String> = args.cloned().collect();
             if rest.iter().any(|a| a == "-h" || a == "--help") {
@@ -404,7 +458,7 @@ pub(crate) fn parse(
             Shape::At(position.clone(), path.clone())
         }
         // A computed path's state is read, not rebuilt: no export to call.
-        ("at", [position, path]) if crate::computed::parse(path).is_some() => {
+        ("at", [position, path]) if crate::computed::asked(path).is_some() => {
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
@@ -435,15 +489,7 @@ pub(crate) fn parse(
             );
         }
     };
-    let conn = settings::conn(&|s: Setting| {
-        given
-            .iter()
-            .find(|(f, _)| *f == s.flag())
-            .map(|(_, v)| v.clone())
-            .or_else(|| env(s.var()))
-    })
-    .map_err(|faults| faults.first().map(say).unwrap_or_default())?;
-    let conn = Box::new(conn);
+    let conn = conn(&given, env)?;
     Ok(match shape {
         Shape::Why(record) => Command::Why { record, json, conn },
         Shape::Ls(path) => Command::Ls { path, json, conn },
@@ -487,6 +533,22 @@ pub(crate) fn parse(
             conn,
         },
     })
+}
+
+/// How to reach Felix, from flags given or the environment.
+pub(crate) fn conn(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Box<Conn>, String> {
+    settings::conn(&|s: Setting| {
+        given
+            .iter()
+            .find(|(f, _)| *f == s.flag())
+            .map(|(_, v)| v.clone())
+            .or_else(|| env(s.var()))
+    })
+    .map(Box::new)
+    .map_err(|faults| faults.first().map(say).unwrap_or_default())
 }
 
 /// What is wrong with a setting, by the flag and variable fx takes it from.

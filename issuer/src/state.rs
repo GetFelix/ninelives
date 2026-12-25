@@ -718,16 +718,48 @@ impl State {
     }
 
     /// The address a founding node would be formed at: the one every
-    /// unrevoked core token for it carries, if they all carry the same.
+    /// unrevoked token for it carries, if they are all core tokens and
+    /// carry the same. A token of another role for the same node could
+    /// still join it as that role, and the founding set could then never
+    /// be complete.
     #[must_use]
     pub fn founder_address(&self, node: &str) -> Option<IpAddr> {
         let mut addresses = self
             .tokens
             .values()
-            .filter(|t| t.node == node && t.role == Role::Core && !t.revoked)
-            .map(|t| t.address);
+            .filter(|t| t.node == node && !t.revoked)
+            .map(|t| t.address.filter(|_| t.role == Role::Core));
         let first = addresses.next()??;
         addresses.all(|a| a == Some(first)).then_some(first)
+    }
+
+    /// Whether `address` is another machine's than `node`'s: one an
+    /// unrevoked node or a founder has, or one an open token would give.
+    /// Two machines at one address can't both be reached, and a joined
+    /// machine's address is fixed. A revoked node's is free for the machine
+    /// that replaces it. Loopback is never taken, for a one-machine cluster
+    /// under test. Asked before a token is made, not when its entry is
+    /// applied, so a registry written before this still reads.
+    #[must_use]
+    pub fn address_taken(&self, node: &str, address: IpAddr, now: u64) -> bool {
+        if address.is_loopback() {
+            return false;
+        }
+        let other = |id: &str| id != node && self.nodes.get(id).is_none_or(|n| !n.revoked);
+        let joined = self
+            .nodes
+            .iter()
+            .any(|(id, n)| other(id) && n.address == Some(address));
+        let founding = self
+            .formed
+            .iter()
+            .flatten()
+            .any(|f| other(&f.node) && f.address == address);
+        let offered = self
+            .tokens
+            .values()
+            .any(|t| other(&t.node) && t.open() && t.expiry > now && t.address == Some(address));
+        joined || founding || offered
     }
 
     fn change_operators(

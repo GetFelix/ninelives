@@ -6,6 +6,8 @@ rust-version = "1.99"
 license = "MIT"
 description = "nl-issuer: a NineLives cluster's machine certificate issuer (docs/components/issuer.md)"
 publish = false
+# Only the targets below: a file under src/bin/ is not a program by being there.
+autobins = false
 
 # So far: the registry, its entries, the append-only log they are written to and the state folded
 # from it (issuer.md, "The registry"), the certificates it signs, the join's exchange and the port
@@ -18,6 +20,18 @@ path = "src/lib.rs"
 [[bin]]
 name = "nl-issuer"
 path = "src/main.rs"
+
+# A throwaway ceremony for tests and development (issuer.md, "A test
+# ceremony"): roots made on the spot, a provisioning request and answer, and
+# its operator's Make token. Never on in an image build: scripts/init-build.sh
+# builds `--bin nl-issuer` with no features.
+[[bin]]
+name = "nl-test-ceremony"
+path = "src/bin/nl-test-ceremony.rs"
+required-features = ["test-ceremony"]
+
+[features]
+test-ceremony = []
 
 [dependencies]
 # The join's record encoding, kinds, roles and node-id rule, so the registry and the wire share one

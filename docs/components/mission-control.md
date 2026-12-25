@@ -74,7 +74,8 @@ tokens, at every width from a phone to a wall screen.
 - **Resource tree** on the left, the first column of every page. Datacenter
   (cluster scope, only for people with `cluster:*` grants), then tenants, then
   machines and what runs on each, then the resource types enabled plugins
-  declare (VMs under their host, volumes, networks). Four groupings, like Proxmox's: by machine,
+  declare (VMs under their host, volumes, networks). It opens as the tree of
+  names, as `fx ls` lists it, and can be grouped, like Proxmox's, by machine,
   by tenant, by tag and by state (needs you, degraded, healthy). Each row shows
   the object's state as a dot and a word, never colour alone. Below the tree,
   the cluster-wide pages that are not one object: Overview, Capacity, Run,
@@ -104,7 +105,7 @@ page, which shows the lines first; after that it is an ordinary Felix role.
 |---|---|---|
 | Viewer | See every workload, record and request in the tenant | `stream.subscribe` and `cache.read` on `T/*/*` |
 | Operator | Viewer, plus submit and stop work | Viewer, plus `stream.publish` on the tenant's intake stream |
-| Machine operator | Drain, reboot and power machines (0014), in the operator tenant | `node.view:cluster:*`, `cache.write` on felixd's `drains` cache, `stream.publish` on `sys.nodeops`, and admission's `node.*` grants; never Felix's `node.manage`, which changes broker membership |
+| Machine operator | Drain, reboot and power machines (0014), in the operator tenant | `node.view:cluster:*`, `cache.write` on felixd's `drains` cache, `stream.publish` on `sys.intake`, and admission's `node.*` grants; never Felix's `node.manage`, which changes broker membership |
 | VM operator | Operator, plus create, start, stop, delete and open the console of VMs | Operator, plus admission's `vm.*` grants from `vm-qemu` on `vm:*` |
 | Tenant admin | Manage the tenant's roles, assignments and identity providers | `tenant.manage`, `rbac.view`, `rbac.policy.manage`, `rbac.assignment.manage` on `tenant:T` |
 | Auditor | Read everything and export the audit, change nothing | Viewer, `rbac.view:tenant:T`; in the operator tenant also `audit.view:cluster:*` |
@@ -118,7 +119,8 @@ plugin never changes a role by itself.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Workloads, the resource tree and the request strip;
+  cluster on Overview, Workloads, Names, Why, Run, the resource tree and the
+  request strip, and starts entries from the Library;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
@@ -133,7 +135,7 @@ plugin never changes a role by itself.
   page.
 - It does not write anything fx cannot: `fx run`'s spec through intake, a
   stop request for one workload, and the machine operations in 0014. In this
-  build none is wired up.
+  build only the start of a library entry is wired up.
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
 - It has no users, groups, roles, passwords, second factors or sessions of
@@ -149,11 +151,29 @@ plugin never changes a role by itself.
 
 ## Interfaces
 
-**Styles.** `assets/tokens.css` is `getfelix-tokens.css` v1.1 copied byte for
-byte; a pull request that changes it changes the shared file first.
+**Styles.** `assets/tokens.css` is the GetFelix design language's tokens, v1.2,
+which KBL uses too; a change to a shared token goes to both repositories.
 `assets/app.css` sets NineLives' `--brand-mark` and the components, using
 tokens only. Inter is bundled (`assets/inter-latin.woff2`); JetBrains Mono is
 not, and monospace text falls back to `ui-monospace`.
+
+**Shape and motion.** v1.2 takes from Material 3 Expressive what helps in a
+dense console, and leaves its very round shapes and bouncy springs.
+
+- Corners are small, and larger only on a larger surface: 2 px where two parts
+  of one control meet, 4 px for a tag in a row, 6 px for controls and rows,
+  8 px for tiles and menus, 10 px for cards.
+- Only what is round is round: a dot, a face, a meter. A button, a field, a
+  chip or a tab is never a pill.
+- Shape says what a control is doing. Tabs and choices sit together as one
+  control in parts; the chosen part takes its full corners and the accent; a
+  pressed control tightens at its corners.
+- A selected row is filled and bold, with no stripe. Where the system
+  forces its own colours and drops fills, what is chosen has an outline.
+- A shape that says nothing goes: the circle in a hero card's corner is gone.
+- Changes of colour and shape follow Material 3's standard springs, written as
+  CSS `linear()` easings, in 140 to 220 ms without a bounce. With reduced
+  motion they are instant. A web view without `linear()` gets plain easings.
 
 **Data.** The desktop build reads what `felixd ps` reads, through the same
 crate as `fx` ([fx.md](fx.md#interfaces)) and with the person's own Felix token
@@ -169,8 +189,8 @@ and client certificate:
 It looks every two seconds, and every read is bounded, so a look costs the
 same however long the streams are. What a bound leaves out is shown as "not
 known". Lease history and effects are not read yet. Machine figures
-(CPU, memory, disk, network) need the collector's machine reports, whose read
-path is not designed.
+(CPU, memory, disk, network) need the machines' reports, which are designed in
+[figures.md](figures.md) and not built.
 
 How far behind a workload is can be a range. A workload that writes nothing
 for an input, as a filter does, leaves no mark of having read it until its next
@@ -194,6 +214,33 @@ record of felixd's own, such as a claim, there is no such check, so the page
 says what the record says of itself and who published it. A
 payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 
+**Library.** What can be started, in sections by what it does, with a search
+over names, summaries and settings and a tab for each category. The search and
+the category are the page's address, as a table's view is. An entry names its
+category in its manifest; one this build has no words for is shown by its id.
+Each entry has a page: who publishes it, what it may see, its settings, and
+what the page of a run will show. The entries are read by `nl-library`, the
+crate that checks them ([library.md](library.md)). They are the ones in
+`library/entries/` and come with the app, on the sample and on a cluster alike:
+nothing keeps a list in a cluster yet.
+
+**Starting an entry.** Start on an entry's page opens a form
+(`/library/<publisher>/<name>/start`): a name, where its records come from (a
+stream made with it, or one there is), its settings, and how many machines keep
+its streams. What is wrong with a field is said under it. Beside the form the
+page says what the cluster still lacks, such as the entry's module, a machine
+that can run it, or a free name, and looks again when the form changes and
+every ten seconds. Under that is the `fx library start` command that sends the
+same. Start sends one request, as the person, and waits up to 30 seconds for
+admission's answer. The answer comes even if the person goes to another page
+meanwhile. When the answer to the request itself is lost, the page says that it may have
+arrived and where to look, and never that nothing was sent.
+
+The checks and the request are `ninelives-start`'s, which `fx library start`
+uses too, so both start the same thing or refuse it for the same reason. The app
+never uploads a module: when a cluster lacks one, `fx library start --module`
+puts it there.
+
 **A workload's spec on a cluster.** The page lists what the spec says a person
 would ask: what it reads, its module and upgrades, its owner, labels, limits and
 what it may ask for from outside the log. It is the newest spec, from the
@@ -207,8 +254,20 @@ page says when the workload has written more since, and reads again when asked.
 **Paths.** A page writes a record and a workload the way fx takes them:
 `/proc/stats@41`, `/sys/intake@12`, `/stream/sensors.temp@7`, and `/proc/stats`
 for the workload. The search box takes the same: a record opens in Why, a
-workload on Workloads. Machines, drains and grants have no path until the name
-service serves the tree ([names.md](names.md)).
+workload on Workloads, and any other path on Names. Drains and grants have no
+path yet.
+
+**Names.** `/names` and the paths under it show the tree of names
+([names.md](names.md)): a directory's entries, or what a name is bound to, in
+whose view, who bound it and by which request. `/node`, `/vm` and `/proc` are
+made from the same records as the machines, virtual machines and workloads
+elsewhere. Each page gives the `fx` command that shows the same. The tree is
+read as the person the token names, their own view over the root view, through
+the same code as `fx ls` (the reader's `names`), and only what changed is read
+again. A machine that stopped reporting has no path, as in `fx ls /node`; the
+tree counts it as lost and the Machine grouping still lists it. Not built
+yet: the tree at a past moment, and binding a name. Without the name service
+the page says it is not running and shows the rest.
 
 **Run on a cluster** lists the last 50 requests with admission's answers. It
 starts nothing yet.
@@ -218,9 +277,9 @@ happen when the machine stops renewing it. It stays listed as lost for an
 hour, unless it was drained first. Mission control keeps nothing between
 starts, so after a start it finds only the lost machines a lease still names.
 
-The pages read a `Feed` (`src/feed.rs`): the machines, the workloads and the
-requests, each with how much is known of it: being read, current, out of date,
-refused or failed. `src/follow.rs` fills it from a cluster. A page that a
+The pages read a `Feed` (`src/feed.rs`): the machines, the workloads, the
+requests, the names and the virtual machines, each with how much is known of
+it: being read, current, out of date, refused or failed. `src/follow.rs` fills it from a cluster. A page that a
 cluster does not fill says "not available yet" and what it waits for (`waits`
 in `src/pages.rs`). To see this without a
 cluster, add `?state=` and one of `ready`, `empty`, `loading`, `stale`,
@@ -245,8 +304,8 @@ answer, quorum check included for machines.
 | Operation | Request | Carried out by | Grant | `fx` |
 |---|---|---|---|---|
 | Drain, drain and return, undrain | `put` or `delete` of the machine's key in felixd's `drains` cache; a return adds the return intent as a node fact (felixd #82) | felixd's agent on the machine | `cache.write` on `drains` | `fx node drain [--return]`, `fx node undrain` |
-| Reboot, power off | `sys.nodeops` record: kind, machine, boot id, deadline, request id, requester | `nl-ops` on the machine, through the init's request FIFO, once admission's answer is on the log | admission's `node.reboot` or `node.poweroff` on `node:<id>` | `fx node reboot`, `fx node poweroff` |
-| Power on, hard power off, reimage | `sys.nodeops` record of that kind | The BMC or hypervisor driver, fenced at its target ([0013](../decisions/0013-actuation-contract.md)) | `node.power` or `node.reimage` on `node:<id>` | `fx node power`, `fx node reimage` |
+| Reboot, power off | `ninelives:node/reboot@1` or `poweroff@1` on `sys.intake`: machine, boot id, deadline ([0031](../decisions/0031-one-intake.md)) | Admission, then `nl-ops` on the machine, through the init's request FIFO | admission's `node.reboot` or `node.poweroff` on `node:<id>` | `fx node reboot`, `fx node poweroff` |
+| Power on, hard power off, reimage | A `ninelives:node/` request of that kind on `sys.intake` | Admission, then the BMC or hypervisor driver, fenced at its target ([0013](../decisions/0013-actuation-contract.md)) | `node.power` or `node.reimage` on `node:<id>` | `fx node power`, `fx node reimage` |
 | Make join token, approve core join | Issuer Admin command 1 or 3 | The issuer | An operator certificate on the list the offline root signed; desktop and mobile builds only | `fx node token`, `fx node approve` |
 | Revoke token, revoke node | Issuer Admin command 2 or 4 | The issuer | As above | `fx node revoke` |
 | Create a VM | `ninelives:vm/create@1` on `sys.intake`, fields from its schema | Admission, then `vm-placement` picks a machine and writes desired state; `storage-local`, `net-bridge` and `nl-vm-driver` act on it | `vm.create` on `vm:<name>`, the name from the request | `fx vm create` |
@@ -254,8 +313,8 @@ answer, quorum check included for machines.
 | Migrate a VM | `ninelives:vm/migrate@1` | Admission, then the control program writes the new desired state; `nl-vm-driver` on both machines acts on it, and the lease moves once the target runs ([#337](https://github.com/GetFelix/ninelives/issues/337)) | `vm.migrate` on `vm:<name>` | `fx vm migrate` |
 | Open a VM's console | None on the log; a session through `nl-vm-console`, recorded when it opens and closes ([#332](https://github.com/GetFelix/ninelives/issues/332)) | `nl-vm-console`, over mutual TLS as the person | `vm.console` on `vm:<name>` | `fx vm console` |
 
-Every row that writes a request also needs `stream.publish` on the stream it
-goes to, `sys.nodeops` or `sys.intake`, beside the grant in its row; the
+Every row that writes a request also needs `stream.publish` on `sys.intake`
+beside the grant in its row; the
 Roles table and the session's grants carry both. A driver never acts on a
 request itself: it acts only on the desired state that a control program
 wrote after admission accepted the request (T84).
@@ -269,10 +328,10 @@ against the sample; none is sent until the read path
 ([#274](https://github.com/GetFelix/ninelives/issues/274)), `nl-ops` and the
 VM driver ([#264](https://github.com/GetFelix/ninelives/issues/264)) exist.
 
-**Alerts (designed, previewed, not sent).** An alert rule is a record on
-`sys.alerts` (`ninelives:alert/rule@1`: subject, metric, threshold, how many
-reports running, target), set through a request like any other write.
-Whether it fires is decided by a workload that folds the collector's reports
+**Alerts (designed, previewed, not sent).** An alert rule is set by a
+request like any other write (`ninelives:alert/set@1` on `sys.intake`,
+[figures.md](figures.md#alerts)): subject, figure, limit, for how long, target.
+Whether it fires is decided by a workload that folds the machines' reports
 and the rules, so a firing traces back with `fx why` and replay checks it.
 The notification is an effect (`ninelives:notify/mail@1` or
 `ninelives:notify/webhook@1`, 0013), sent at most once per firing under that
@@ -286,7 +345,9 @@ public client, against an issuer the tenant trusts; the IdP's token is
 exchanged at the control plane's `/token/exchange` for a Felix token narrowed
 with `permissions` to what the pages use. Tokens live in memory in the web
 build, and the refresh token in the platform key store on desktop and mobile.
-Switching tenants exchanges again (0016).
+Switching tenants exchanges again (0016). The flow, the device-bound person
+certificate it needs for S10 and the Access page's data are designed in
+[sign-in.md](sign-in.md).
 
 **Access (planned, not built).** The tenant's roles and assignments from
 Felix's RBAC API (`rbac.view`), and changes to them through the same API
@@ -298,7 +359,7 @@ are previews. `src/access.rs` parses `action:object` grants and answers
 
 **Audit (planned, not built).** The control plane's `GET /v1/audit` (cluster
 scope, `audit.view:cluster:*`) and NineLives' own records: intake requests
-and admission's answers, `sys.nodeops` requests and `nl-ops` outcomes (0014),
+and admission's answers, machine requests and `nl-ops` outcomes among them (0014),
 `sys.plugins` requests and admission's answers (0015), and the issuer's Admin
 log. `src/audit.rs` merges them into one timeline,
 filters it, and writes the export: JSON Lines or CSV, each led by a manifest
@@ -336,13 +397,15 @@ until the reader can check who may read a file there.
 - I1. Every page shows that the data is a sample while it is one: the top bar
   carries a "Sample data" chip on every route.
 - I2. The web build sends nothing, and links no network client. The desktop
-  build connects to the brokers its settings name and reads; it writes
-  nothing, and Submit and Send stop request are disabled in both.
+  build connects to the brokers its settings name. It reads, and it writes one
+  thing: the request on `sys.intake` that starts an entry of the library, when
+  the person presses Start. Submit and Send stop request are disabled in both,
+  and nothing is sent while the sample is open.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
   the moment every other page shows, and the top-bar button returns all of
   them to live.
-- I4. Styles use tokens only. `assets/tokens.css` is identical to the shared
-  file, and `assets/app.css` defines no token but `--brand-mark`.
+- I4. Styles use tokens only. The shared tokens in `assets/tokens.css` are the
+  same as in KBL's copy, and `assets/app.css` defines no token but `--brand-mark`.
 - I5. The sample tells one consistent story: worker-2 stops reporting at
   13:52:02, temp-stats moves to worker-3, exactly one machine holds each
   lease at any moment, and the workload that needs an operator is listed
@@ -396,8 +459,15 @@ until the reader can check who may read a file there.
   request is refused by Felix, which is the check that counts.
 - **Audit records were trimmed before they were read.** The export's manifest
   names the missing range; the export is never presented as complete.
-- **It panics.** The app stops and has to be reopened. Nothing is written,
-  so nothing is left half done, and the lints that deny `unwrap`, `expect`,
+- **The answer to a start is lost, or does not come in 30 seconds.** The page
+  says that the request may have arrived, or that it stands and may still be
+  accepted, and to look on Run before trying again. It is never sent again by
+  itself. The answer is kept while the app is open, also when the person goes to
+  another page or back to the connection settings, and the next start form
+  shows it.
+- **It panics, or is closed, while a start waits.** The request is one record,
+  so it is there or it is not, and nothing is left half done. Run shows it, and
+  admission's answer, when the app is open again. The lints that deny `unwrap`, `expect`,
   indexing and unchecked integer arithmetic keep the known causes out.
 
 ## Security
@@ -449,8 +519,10 @@ not cover yet:
   listed in the script with its issue.
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
-  them. The desktop build uses the reader without its `write` feature, and the
-  reader's own tests hold it to calls that read.
+  them. In the desktop build a unit test reads the app's source: only
+  `src/starting.rs` may name `ninelives-start`, and it may not name an upload or
+  a publish of its own. That crate's tests hold it to a request on `sys.intake`
+  and a module. The reader's own tests hold it to calls that read.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.
 - I4: a CI check compares `assets/tokens.css` with the shared file's hash
   when the shared file has a home in a repository.
@@ -477,8 +549,6 @@ not cover yet:
 
 ## Open questions
 
-- Where machine figures come from: the collector's reports need a read path
-  over mutual TLS.
 - Per-tenant audit reads need a Felix change: until then only an operator can
   read the control-plane audit log.
 - Step-up sign-in (asking the IdP for a fresh login before a reimage or a

@@ -19,8 +19,8 @@ use ninelives_reader::walk::{Page, ReadError};
 use nl_names::{Policy, Reason, Tree, decide};
 
 use super::*;
-use crate::intake::{Published, WriteError};
-use crate::tree::tests::running;
+use ninelives_reader::testing::names::running;
+use ninelives_start::writes::{Published, WriteError};
 
 const ME: &str = "p:alice";
 const OPERATOR: &str = "p:operator";
@@ -147,19 +147,7 @@ impl Log for Cluster {
     }
 }
 
-impl Intake for Cluster {
-    async fn put_module(&self, _key: &str, _value: Vec<u8>) -> Result<(), WriteError> {
-        panic!("fx bind uploads no module")
-    }
-
-    async fn publish_request(
-        &self,
-        _payload: Vec<u8>,
-        _expected: u64,
-    ) -> Result<Published, WriteError> {
-        panic!("fx bind publishes nothing on sys.intake")
-    }
-
+impl NameRequests for Cluster {
     async fn publish_name_request(
         &self,
         payload: Vec<u8>,

@@ -1,0 +1,26 @@
+//! Starts workloads on a NineLives cluster, for `fx` and mission control.
+//!
+//! - [`start()`]: starts an entry of the workload library under a new name.
+//! - [`ready()`]: whether it could, and what is missing. It writes nothing.
+//! - [`ask()`]: one request on `sys.intake`, and what admission answered.
+//! - [`writes`]: the two things this crate can write, and nothing else (I13
+//!   of docs/components/fx.md).
+//!
+//! It reads through [`ninelives_reader`], so everything here also runs on that
+//! crate's log in memory. Text that came from the log is not made safe to
+//! print: a program escapes what it shows.
+
+#![deny(unsafe_code)]
+
+mod ask;
+mod ready;
+mod start;
+pub mod writes;
+
+pub use ask::{
+    Accepted, Module, Settled, Stopped, Unpublished, ask, decisions_stream, publish_at_tail,
+    put_module, wait_for,
+};
+pub use ready::{Ready, Reason, ready};
+pub use start::{NotStarted, Read, Start, Started, start};
+pub use writes::connect;

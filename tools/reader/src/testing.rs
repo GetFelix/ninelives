@@ -15,6 +15,8 @@ use crate::cluster::Caches;
 use crate::path::StreamRef;
 use crate::walk::{Log, Page, ReadError, Rec};
 
+pub mod names;
+
 /// The bytes each felixd release wrote, one `name hex` pair a line.
 pub const FIXTURES: [(&str, &str); 4] = [
     ("0.1.0", include_str!("../tests/fixtures/felixd-0.1.0.txt")),
@@ -79,8 +81,12 @@ pub struct MemLog {
     pub versions: HashMap<(String, String), u64>,
     /// How long listing a cache takes.
     pub delay: std::time::Duration,
+    /// How long a page of a stream takes.
+    pub slow: HashMap<String, std::time::Duration>,
     /// What listing a cache fails with.
     pub broken: Option<ReadError>,
+    /// The caches the reader has no grant to read.
+    pub refused: Vec<String>,
     pub reads: std::cell::Cell<u64>,
     /// The most offsets each next page of a stream covers: 0 for a page
     /// with no progress. Whole pages once used up.
@@ -94,6 +100,13 @@ pub struct MemLog {
 }
 
 impl MemLog {
+    fn granted(&self, cache: &str) -> Result<(), ReadError> {
+        if self.refused.iter().any(|refused| refused == cache) {
+            return Err(ReadError::Refused(format!("no cache.read on {cache}")));
+        }
+        Ok(())
+    }
+
     pub fn put(&mut self, stream: &str, offset: u64, payload: Vec<u8>) {
         self.streams
             .entry(stream.to_owned())
@@ -123,6 +136,9 @@ impl Log for MemLog {
     /// refused past it or below the oldest offset held.
     async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
         assert!(end - from <= 256);
+        if let Some(slow) = self.slow.get(&stream.name) {
+            tokio::time::sleep(*slow).await;
+        }
         let records = self.served(stream)?;
         if let Some(&oldest) = self.floors.get(&stream.name)
             && from < oldest
@@ -157,6 +173,7 @@ impl Log for MemLog {
     }
 
     async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        self.granted(cache)?;
         if cache == "workloads" {
             return Ok(self.cache.get(key).cloned());
         }
@@ -194,6 +211,7 @@ impl Caches for MemLog {
         if let Some(error) = &self.broken {
             return Err(error.clone());
         }
+        self.granted(cache)?;
         if cache == "workloads" {
             return Ok(self.cache.clone().into_iter().collect());
         }

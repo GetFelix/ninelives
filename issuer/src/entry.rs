@@ -1341,15 +1341,19 @@ fn increasing(tag: u16, kinds: impl Iterator<Item = Kind>) -> Result<(), EntryEr
 }
 
 /// Whether `members` is a founding set as Form makes one: 1, 3 or 5
-/// founders numbered 1 to N in order, no node twice.
+/// founders numbered 1 to N in order, no node and no address twice. Two
+/// founders at one address could never form a group, and Form cannot be
+/// sent again.
 #[must_use]
 pub fn valid_founding_set(members: &[Founder]) -> bool {
     FOUNDING_SIZES.contains(&members.len())
         && (1u64..).zip(members).all(|(n, m)| m.member == n)
-        && members
-            .iter()
-            .enumerate()
-            .all(|(i, m)| !members.iter().take(i).any(|o| o.node == m.node))
+        && members.iter().enumerate().all(|(i, m)| {
+            !members
+                .iter()
+                .take(i)
+                .any(|o| o.node == m.node || o.address == m.address)
+        })
 }
 
 /// A Formed member's record: the member number, 8 bytes; the address's

@@ -23,8 +23,7 @@ pub(crate) const SECUREBITS: u32 = 0b1111;
 /// The capabilities `init check` lets a service hold, by name and number.
 /// Anything else is refused here too, so a launcher never trusts the check
 /// alone with a capability.
-const CAPABILITIES: [(&str, u8); 4] = [
-    ("CAP_NET_BIND_SERVICE", 10),
+const CAPABILITIES: [(&str, u8); 3] = [
     ("CAP_NET_ADMIN", 12),
     ("CAP_NET_RAW", 13),
     ("CAP_SYS_TIME", 25),

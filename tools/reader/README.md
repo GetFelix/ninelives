@@ -12,7 +12,8 @@ same thing for the same record.
 | `felix` | The connection, over TLS 1.3 with the cluster CA as the only trust root |
 | `check` | Which setting to look at when a connection does not work |
 | `cluster` | Every workload and node, as `felixd ps` shows them; the machines alone for fx's `/node` |
-| `resources` | Plugins' resources from the `desired` and `observed` caches, for fx's `/vm` and a resource tree |
+| `names` | The name service's tree, what a path names in it for one person, and reading it again cheaply |
+| `resources` | Plugins' resources from the `desired` and `observed` caches, for fx's `/vm` and mission control's tree |
 | `follow` | A cluster looked at again and again, for a page that is live |
 | `records` | The last records a workload wrote, for its page |
 | `walk_back` | One walk with a time limit, for a page that shows why |
@@ -20,14 +21,22 @@ same thing for the same record.
 | `path` | Paths such as `/proc/stats@41`, and the streams they name |
 | `formats` | felixd's records, read with felixd's own decoders |
 | `walk` | The walk from a record back to the input it came from |
+| `error` | A read that failed, in words |
 
 It reads and does not write. The interface everything reads through has no
 method for it, a test fails if `src/felix.rs` calls anything but `read`,
 `offset_for_time`, `cache_get`, `cache_get_versioned` and
 `watch_cache_retained`, and no other file may name the client. The
 client itself could write what its user may, so the crate keeps it private
-unless the `write` feature is on. `fx` turns that on for `fx run`. Mission
-control must not.
+unless the `write` feature is on. [`ninelives-start`](../start/) turns that
+on for the two writes a start makes, and `fx` for `fx bind`'s one.
+
+Cargo builds the crate once for a whole program, with every feature any part
+of it asks for. So a program that depends on `ninelives-start`, as mission
+control will, has the client public here too, and the compiler no longer
+stops it from using it. It must not turn the feature on or use the client
+itself, and a test of its own has to hold that, by reading its source for the
+client's name as fx's does.
 
 What it returns came from the log and may be hostile. A program escapes it
 before showing it.

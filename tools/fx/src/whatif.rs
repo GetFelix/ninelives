@@ -22,7 +22,8 @@ use felixd_core::spec::{RunsUnder, WorkloadSpec};
 use felixd_core::whatif::{Decisions, Tracker, WhatIf};
 use felixd_runtime::{Emit, Runtime, Stepped, Workload};
 
-use crate::at::{self, Fed, Feed, Target, Trimmed};
+use crate::at::{self, Fed, Feed, Target};
+use ninelives_reader::error::Trimmed;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::{Log, Rec};
 

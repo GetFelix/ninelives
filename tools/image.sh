@@ -35,7 +35,8 @@
 #
 # --join DIR (every variant needs it, but --fetch-only): DIR holds nl-join,
 # nl-tpm, nl-renew and nl-form, built from this commit with the init's pins
-# (scripts/init-build.sh build --join), installed in /usr/lib/ninelives.
+# (scripts/init-build.sh build --join), and nl-network (build --network),
+# installed in /usr/lib/ninelives.
 #
 # --felixd FILE (test variant only; #51): install FILE, a felixd built from
 # its main branch, in place of the pinned release's, for the nightly test
@@ -78,7 +79,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--base DIR] [--felixd FILE] [--issuer FILE] [--join DIR] [--offline] [--fetch-only]" >&2; exit 2; }
 if [[ $fetch_only == 0 && -z $join ]]; then
-  echo "every variant needs --join DIR, the join's programs (scripts/init-build.sh build --join)" >&2; exit 2
+  echo "every variant needs --join DIR, the join's programs and nl-network (scripts/init-build.sh build --join and --network)" >&2; exit 2
 fi
 if [[ ${NL_VARIANT:-} == issuer ]]; then
   [[ -f $issuer ]] || { echo "the issuer variant needs --issuer FILE" >&2; exit 2; }

@@ -1390,6 +1390,12 @@ fn a_core_or_storage_token_needs_a_usable_address_and_a_worker_s_takes_none() {
         Some(IpAddr::V6(std::net::Ipv6Addr::new(
             0xff02, 0, 0, 0, 0, 0, 0, 1,
         ))),
+        Some(IpAddr::V6(std::net::Ipv6Addr::new(
+            0xfe80, 0, 0, 0, 0, 0, 0, 1,
+        ))),
+        Some(IpAddr::V6(
+            std::net::Ipv4Addr::new(10, 0, 0, 11).to_ipv6_mapped(),
+        )),
     ] {
         assert_eq!(
             lab.send("ana", &core_token("core-4", bad), NOW).0,
@@ -1422,6 +1428,66 @@ fn a_core_or_storage_token_needs_a_usable_address_and_a_worker_s_takes_none() {
     let config = made(lab.run("ana", &token(Role::Storage, Some(storage)), NOW).0);
     let t = lab.registry.state().token(config.token_id()).unwrap();
     assert_eq!((t.role, t.address), (Role::Storage, Some(storage)));
+}
+
+#[test]
+fn a_token_can_t_give_another_machine_s_address() {
+    let mut lab = Lab::new();
+    let at = |last| Some(IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, last)));
+    let storage = |node: &str, address| Command::MakeToken {
+        role: Role::Storage,
+        node: node.into(),
+        lifetime: None,
+        source: None,
+        ek: None,
+        address,
+    };
+    let refused = answered(Outcome::Refused);
+    let done = answered(Outcome::Done);
+
+    // An open token's, of either role, until it is revoked or runs out. The
+    // same node may have a second token.
+    let first = made(lab.run("ana", &storage("store-1", at(21)), NOW).0);
+    assert_eq!(lab.send("ana", &storage("store-2", at(21)), NOW).0, refused);
+    assert_eq!(
+        lab.send("ana", &core_token("core-1", at(21)), NOW).0,
+        refused
+    );
+    let second = made(lab.run("ana", &storage("store-1", at(21)), NOW).0);
+    for token in [first, second] {
+        let token = *token.token_id();
+        let revoke = Command::RevokeToken { token };
+        assert_eq!(lab.send("ana", &revoke, NOW).0, done);
+    }
+    made(lab.run("ana", &storage("store-2", at(21)), NOW).0);
+    made(lab.run("ana", &storage("store-3", at(21)), NOW + DAY).0);
+
+    // A joined node's, for as long as it is not revoked, whether or not its
+    // certificates have run out.
+    lab.commit(&token_made(1, Role::Storage, "store-4"));
+    lab.commit(&joined(1, Role::Storage, "store-4", 100, 100));
+    let its = Some(crate::testutil::machine_address("store-4"));
+    let later = NOW + 3 * DAY;
+    assert_eq!(lab.send("ana", &storage("store-5", its), later).0, refused);
+    let revoke = Command::RevokeNode {
+        node: "store-4".into(),
+    };
+    assert_eq!(lab.send("ana", &revoke, later).0, done);
+    made(lab.run("ana", &storage("store-5", its), later).0);
+
+    // A founder's, though its token ran out before it joined.
+    made(lab.run("ana", &core_token("core-1", at(11)), NOW).0);
+    assert_eq!(lab.send("ana", &form(&["core-1"]), NOW).0, done);
+    assert_eq!(
+        lab.send("ana", &core_token("core-2", at(11)), NOW + DAY).0,
+        refused
+    );
+    made(lab.run("ana", &core_token("core-1", at(11)), NOW + DAY).0);
+
+    // Loopback is anyone's, for a one-machine cluster under test.
+    let lo = Some(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    made(lab.run("ana", &storage("store-6", lo), NOW).0);
+    made(lab.run("ana", &storage("store-7", lo), NOW).0);
 }
 
 fn form(nodes: &[&str]) -> Command {
@@ -1518,9 +1584,24 @@ fn form_names_only_unjoined_core_nodes_with_open_tokens() {
         .0,
         answered(Outcome::Done)
     );
+    // At core-1's address, as Make token allowed once, and with a storage
+    // token open beside its own.
+    let mut shared = token_made(6, Role::Core, "core-6");
+    if let Entry::TokenMade(t) = &mut shared {
+        t.address = Some(crate::testutil::machine_address("core-1"));
+    }
+    lab.commit(&shared);
+    made(
+        lab.run("ana", &make(Role::Storage, "core-7", None, None), NOW)
+            .0,
+    );
+    let own = Some(crate::testutil::machine_address("core-7"));
+    made(lab.run("ana", &core_token("core-7", own), NOW).0);
     let before = lab.entries();
     for nodes in [
-        &["core-9"][..],
+        &["core-1", "core-2", "core-6"][..],
+        &["core-7"],
+        &["core-9"],
         &["store-1"],
         &["core-1", "core-2", "store-1"],
         &["core-4"],

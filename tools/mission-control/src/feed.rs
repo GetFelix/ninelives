@@ -11,6 +11,7 @@ use dioxus::prelude::*;
 
 use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
+use crate::names::{self, Bound, Thing};
 use crate::teams::{self, NOW_MS};
 
 /// What the console is open on.
@@ -57,6 +58,9 @@ pub(crate) struct Feed {
     pub(crate) workloads: Signal<Read<Vec<Workload>>>,
     /// Requests and what admission answered, newest first.
     pub(crate) requests: Signal<Read<Vec<Entry>>>,
+    /// What the name service holds, as this person sees it.
+    pub(crate) names: Signal<Read<Bound>>,
+    pub(crate) vms: Signal<Read<Vec<Thing>>>,
 }
 
 impl Feed {
@@ -73,6 +77,8 @@ impl Feed {
             machines: Signal::new(s.of(data::hosts(), "cache.read on nodes")),
             workloads: Signal::new(s.of(data::workloads(), "cache.read on workloads")),
             requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
+            names: Signal::new(s.of(names::sample(), "stream.read on wl.names.out")),
+            vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on desired")),
         }
     }
 }
@@ -85,10 +91,13 @@ impl Feed {
             machines: Signal::new(Read::Loading),
             workloads: Signal::new(Read::Loading),
             requests: Signal::new(Read::Loading),
+            names: Signal::new(Read::Loading),
+            vms: Signal::new(Read::Loading),
         }
     }
 
-    /// Whether every read is current.
+    /// Whether every read a page is made of is current. The names and the
+    /// virtual machines are the tree's, which says so of its own.
     pub(crate) fn current(&self) -> bool {
         self.machines.read().current()
             && self.workloads.read().current()
@@ -107,6 +116,21 @@ impl Feed {
             ("workloads", &|what| w.notice(what)),
             ("machines", &|what| m.notice(what)),
             ("requests", &|what| r.notice(what)),
+        ])
+    }
+}
+
+impl Feed {
+    /// What to tell the person about what the tree of names is made of. An
+    /// empty part is not worth a line there.
+    pub(crate) fn tree_notices(&self) -> Vec<Notice> {
+        let (w, m) = (self.workloads.read(), self.machines.read());
+        let (n, v) = (self.names.read(), self.vms.read());
+        together(&[
+            ("workloads", &|what| w.unless_current(what)),
+            ("machines", &|what| m.unless_current(what)),
+            ("names", &|what| n.unless_current(what)),
+            ("virtual machines", &|what| v.unless_current(what)),
         ])
     }
 }
@@ -136,6 +160,10 @@ pub(crate) enum State {
 
 impl State {
     pub(crate) fn named(name: &str) -> Option<State> {
+        // How a start stands (src/start.rs), on a cluster that answers.
+        if name.starts_with("start-") {
+            return Some(State::Ready);
+        }
         Some(match name {
             "ready" => State::Ready,
             "empty" => State::Empty,
@@ -240,6 +268,11 @@ impl<T: Hollow> Read<T> {
     /// Whether the value is an old one.
     pub(crate) fn stale(&self) -> bool {
         matches!(self, Read::Stale { .. })
+    }
+
+    /// As [`Read::notice`], but nothing for a current value with nothing in it.
+    fn unless_current(&self, what: &str) -> Option<Notice> {
+        self.notice(what).filter(|_| !self.current())
     }
 
     /// What to tell the person about `what` (such as "workloads"), unless it

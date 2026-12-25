@@ -5,6 +5,7 @@ version = "1.0.0"
 name = "Only changes"
 summary = "Passes a record on when what it says of its thing has changed, and drops the rest."
 licence = "MIT"
+category = "routing"
 for = ["home", "company"]
 needs-client = 1
 

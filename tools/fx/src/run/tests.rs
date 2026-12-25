@@ -9,13 +9,15 @@
 
 use std::cell::{Cell, RefCell};
 
-use felixd_core::admission::{self, Owners, Policy};
-use felixd_core::output::{Addressed, OutputHeader};
+use felixd_core::admission::{self, Outcome, Owners, Policy};
+use felixd_core::output::{self, Addressed, OutputHeader};
+use felixd_core::spec::SpecRecord;
 
 use super::*;
 use crate::at::tests::{COUNTER, FAULTY};
 use ninelives_reader::testing::{MemLog, run as on_paused_clock};
 use ninelives_reader::walk::{Page, ReadError};
+use ninelives_start::writes::{Published, WriteError};
 
 const ID: &str = "stats";
 const ME: &str = "alice";
@@ -209,14 +211,6 @@ impl Intake for Cluster {
             ));
         }
         Ok(Published::Written(offset))
-    }
-
-    async fn publish_name_request(
-        &self,
-        _payload: Vec<u8>,
-        _expected: u64,
-    ) -> Result<Published, WriteError> {
-        panic!("fx run publishes no request to the name service")
     }
 }
 
@@ -456,36 +450,6 @@ fn a_skipped_spec_record_is_not_a_run() {
         panic!()
     };
     assert!(format!("{why:#}").contains("passed over it"));
-}
-
-#[test]
-fn a_large_module_goes_up_in_chunks_with_its_head_last() {
-    let cluster = Cluster::new(Admission::Decides);
-    // Past what one cache value holds; only the upload is tried.
-    let bytes: Vec<u8> = (0..(module::CHUNK_BYTES * 2 + 7))
-        .map(|i| (i % 251) as u8)
-        .collect();
-    let module = Module {
-        hash: module::hash(&bytes),
-        bytes,
-    };
-    on_paused_clock(put_module(&cluster, &module)).unwrap();
-    let puts = cluster.puts.borrow();
-    assert_eq!(
-        *puts,
-        [
-            module::chunk_key(&module.hash, 0),
-            module::chunk_key(&module.hash, 1),
-            module::chunk_key(&module.hash, 2),
-            module.hash.clone()
-        ]
-    );
-    let log = cluster.log.borrow();
-    let head = &log.caches[&(names::MODULES.to_owned(), module.hash.clone())];
-    let Ok(module::Head::Chunked(manifest)) = module::read_head(&module.hash, head) else {
-        panic!()
-    };
-    assert_eq!(manifest.len(), 3);
 }
 
 #[test]

@@ -5,6 +5,7 @@ version = "1.0.0"
 name = "Check records"
 summary = "Passes on the records of the shape you give, and rejects the rest with the reason."
 licence = "MIT"
+category = "checks"
 for = ["home", "company"]
 needs-client = 1
 

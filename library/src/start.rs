@@ -22,6 +22,11 @@ const MAX_STREAM: usize = 256;
 const FUEL_PER_CALL: u64 = 50_000_000;
 const MEMORY_BYTES: u64 = 64 << 20;
 
+/// The felixd record level that brought settings and a workload's own input
+/// stream (felixd #459). An older felixd takes a spec with either, and then
+/// drops the settings and makes no stream, so no entry can ask for less.
+pub const SETTINGS_LEVEL: u32 = 12;
+
 /// Where the records of a stream the entry asks for come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stream {
@@ -46,6 +51,18 @@ pub struct Given {
 /// The id of `program` in the app `app`, which felixd and every list show.
 pub fn id(app: &str, program: &str) -> String {
     format!("{app}-{program}")
+}
+
+/// The felixd record level it takes to start `entry` with `given`: the entry's
+/// own, or more for what was filled in.
+pub fn level(entry: &Entry, given: &Given) -> u32 {
+    let set = given.settings.values().any(|value| !value.is_empty());
+    let new = given.streams.values().any(|s| *s == Stream::New);
+    if set || new {
+        entry.level.max(SETTINGS_LEVEL)
+    } else {
+        entry.level
+    }
 }
 
 /// The stream a client writes to when it sends records to a program whose
@@ -237,7 +254,7 @@ fn spec(entry: &Entry, program: &Program, given: &Given, id: &str, inputs: &[Str
     );
     // A node that reads a lower level leaves the workload, and does not run it
     // without what it doesn't know.
-    set("reads", json!(entry.level));
+    set("reads", json!(level(entry, given)));
     if let Some(view) = &program.view {
         set("view", json!(view));
     }

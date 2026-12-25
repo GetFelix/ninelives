@@ -20,20 +20,28 @@ anyhow = "1.0.100"
 # The issuer's wire and its TLS client, with an operator certificate (issuer.md, "Operators").
 ninelives-join = { path = "../../join" }
 ninelives-reader = { path = "../reader", features = ["write"] }
+# What `fx run` and `fx library start` ask and write, which mission control
+# starts entries through too.
+ninelives-start = { path = "../start" }
+# The library's entries, for `fx library`.
+nl-library = { path = "../../library" }
 # The types the issuer's TLS client takes, and the hash of keys it prints. All three are already
 # here under felix-client and the join, at these versions.
 ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.49", default-features = false }
 rustls-pki-types = { version = "1.16.0", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
-# The name service's paths, keys and tree, from the program's own crate, so fx
-# reads names by the rules the program writes them by (names.md). Natively it
-# is plain Rust over serde_json; its Wasm bindings are for wasm32 only.
+# The name service's requests and path checks, from the program's own crate
+# (names.md). ninelives-reader reads its tree. Natively it is plain Rust over
+# serde_json; its Wasm bindings are for wasm32 only.
 nl-names = { path = "../../system/names" }
-# Reads the principal fx connects as from the token's sub claim, as
-# felix-client reads its exp. The version felix-client uses.
-base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
-# For `fx run`, the one command that writes. The version ninelives-reader uses.
+# `fx vm import` (docs/components/vm-import.md): the backup's reader and its
+# report. vzdump compresses with zstd or gzip, so both are read, in Rust with
+# no C library.
+nl-vm-import = { path = "../../plugins/vm-import" }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
+# For `fx bind`'s one publish. The version ninelives-reader uses.
 felix-client = "=0.8.1"
 # The commit of felixd's tag v0.2.0-preview.3. A tag can be moved.
 felixd-core = { version = "=0.2.0-preview.3", git = "https://github.com/GetFelix/felixd", rev = "d641ef94a55cd1d68a77cc77af1404bdf0c5ce38" }
@@ -52,7 +60,7 @@ tokio = { version = "1.54.2", default-features = false, features = ["test-util"]
 workspace = true
 
 [workspace]
-members = [".", "../reader"]
+members = [".", "../reader", "../start"]
 resolver = "3"
 
 [workspace.lints.rust]

@@ -8,12 +8,21 @@
 //! entry does: a deleted one has no entry, so it is not listed, whatever its
 //! driver still reports while it tears it down.
 //!
+//! The two caches are read in two namespaces, each where its writers run
+//! (names.md, "Where a kind's records are"): `desired`, and the output
+//! stream of the workload that fills it, in the kind's control namespace
+//! ([`Kind::control`], `system` for vm-placement's, 0019); `observed`, and
+//! the drivers' event streams, in the namespace the reader is connected to,
+//! where machines' felixd agents and their drivers hold claims. Callers pass
+//! a reader of each: [`crate::felix::Felix::beside`] makes the first.
+//!
 //! fx's computed paths read through here, and so can mission control's
 //! resource tree, so both list the same resources from the same records.
 
 use std::collections::BTreeMap;
 
 use felixd_core::names;
+use serde_json::Value;
 
 use crate::cluster::Caches;
 use crate::path::valid_id;
@@ -34,22 +43,43 @@ pub struct Kind {
     /// The control workload whose `desired` outputs felixd puts in the
     /// `desired` cache, so a resource's spec is on its output stream.
     pub desired_by: &'static str,
+    /// The namespace `desired_by` runs in, which holds `desired` and that
+    /// workload's output stream: `system` for NineLives' own programs
+    /// (0019), a plugin's `plugin.<id>` for its own controllers (0015).
+    pub control: &'static str,
 }
 
 /// The output name a controller writes desired entries under
 /// (docs/components/vm-placement.md, "Outputs").
 pub const DESIRED_OUTPUT: &str = "desired";
 
+/// The namespace NineLives' system programs run in (0019).
+pub const SYSTEM: &str = "system";
+
 /// The kinds that have computed paths. The `plugins` cache, which will
 /// carry every enabled plugin's declarations, is not built yet, so these are
 /// the first-party declarations, held as values as mission control holds
-/// its sample's.
-pub const KINDS: [Kind; 1] = [Kind {
-    dir: "vm",
-    plugin: "vm-qemu",
-    noun: "vm",
-    desired_by: "vm-placement",
-}];
+/// its sample's. A directory holds one kind.
+pub const KINDS: [Kind; 2] = [
+    Kind {
+        dir: "vm",
+        plugin: "vm-qemu",
+        noun: "vm",
+        desired_by: "vm-placement",
+        control: SYSTEM,
+    },
+    // storage-local's volumes, which vm-placement asks for with each VM
+    // (vm-placement.md, "Outputs"). A volume is named by its id, such as
+    // `v1f-d0`, never by its VM's name: a VM's name can be taken again
+    // after a delete that kept its volumes.
+    Kind {
+        dir: "vol",
+        plugin: "storage-local",
+        noun: "volume",
+        desired_by: "vm-placement",
+        control: SYSTEM,
+    },
+];
 
 /// The kind whose resources appear under `/<dir>/`, if one does.
 pub fn kind_in(dir: &str) -> Option<&'static Kind> {
@@ -96,11 +126,60 @@ pub struct Listed {
     pub unnamed: usize,
 }
 
-/// Every resource of `kind`: each key of the kind in `desired`, with its
-/// entry in `observed`. An empty desired value is taken as deleted, as
-/// felixd's views mark a deleted key, though a cache delete leaves no key.
-pub async fn list<L: Caches>(log: &L, kind: &Kind) -> Result<Listed, ReadError> {
-    let desired = log.entries(names::DESIRED).await?;
+/// The power a desired entry asks for: `on` or `off`. `None` for an entry of
+/// a shape this crate does not read.
+pub fn power(desired: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(desired).ok()?;
+    value.get("power")?.as_str().map(str::to_owned)
+}
+
+/// What a resource's observed entry says: the envelope felixd-driver writes,
+/// format 1, `{status, acted_on, epoch, host}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observed {
+    pub status: Value,
+    /// The version of the desired entry its driver last acted on.
+    pub acted_on: u64,
+    pub host: String,
+}
+
+impl Observed {
+    /// The state its status names, such as `running`.
+    pub fn state(&self) -> Option<&str> {
+        self.status.get("state")?.as_str()
+    }
+}
+
+/// Decodes an observed entry, as felixd-driver's `observed::Observed`.
+pub fn observed(bytes: &[u8]) -> Result<Observed, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if value.get("format").and_then(Value::as_u64) != Some(1) {
+        return Err("not format 1, the observed entries this build reads".to_owned());
+    }
+    let inner = value.get("value").ok_or("no value")?;
+    let host = inner.get("host").and_then(Value::as_str).ok_or("no host")?;
+    let acted_on = inner
+        .get("acted_on")
+        .and_then(Value::as_u64)
+        .ok_or("no acted_on")?;
+    Ok(Observed {
+        status: inner.get("status").cloned().unwrap_or(Value::Null),
+        acted_on,
+        host: host.to_owned(),
+    })
+}
+
+/// Every resource of `kind`: each key of the kind in `desired`, read in
+/// `control`, the kind's control namespace, with its entry in `observed`,
+/// read in `drivers`, the namespace connected to. An empty desired value is
+/// taken as deleted, as felixd's views mark a deleted key, though a cache
+/// delete leaves no key.
+pub async fn list<C: Caches, D: Caches>(
+    control: &C,
+    drivers: &D,
+    kind: &Kind,
+) -> Result<Listed, ReadError> {
+    let desired = control.entries(names::DESIRED).await?;
     let mut listed = Listed::default();
     let prefix = kind.key("");
     let mine = desired
@@ -121,7 +200,7 @@ pub async fn list<L: Caches>(log: &L, kind: &Kind) -> Result<Listed, ReadError> 
     if listed.resources.is_empty() {
         return Ok(listed);
     }
-    let observed = log.entries(names::OBSERVED).await?;
+    let observed = drivers.entries(names::OBSERVED).await?;
     for (name, resource) in &mut listed.resources {
         let entry = observed.get(&kind.key(name)).filter(|v| !v.is_empty());
         resource.observed = entry.cloned();
@@ -129,15 +208,21 @@ pub async fn list<L: Caches>(log: &L, kind: &Kind) -> Result<Listed, ReadError> 
     Ok(listed)
 }
 
-/// Resource `name` of `kind`, with two key reads and no listing. `None`
-/// when it has no desired entry: never made, or deleted.
-pub async fn one<L: Log>(log: &L, kind: &Kind, name: &str) -> Result<Option<Resource>, ReadError> {
+/// Resource `name` of `kind`, with two key reads and no listing, each in
+/// the namespace [`list`] reads it in. `None` when it has no desired entry:
+/// never made, or deleted.
+pub async fn one<C: Log, D: Log>(
+    control: &C,
+    drivers: &D,
+    kind: &Kind,
+    name: &str,
+) -> Result<Option<Resource>, ReadError> {
     let key = kind.key(name);
-    let desired = match log.cache_get(names::DESIRED, &key).await? {
+    let desired = match control.cache_get(names::DESIRED, &key).await? {
         Some(value) if !value.is_empty() => value,
         _ => return Ok(None),
     };
-    let observed = log.cache_get(names::OBSERVED, &key).await?;
+    let observed = drivers.cache_get(names::OBSERVED, &key).await?;
     let observed = observed.filter(|v| !v.is_empty());
     Ok(Some(Resource { desired, observed }))
 }

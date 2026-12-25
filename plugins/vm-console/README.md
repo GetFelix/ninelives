@@ -7,7 +7,7 @@ machines as its own user, with no capabilities.
 
 | Module | What it is |
 |---|---|
-| `wire` | The VM driver's console socket: `console` (VM id, serial or screen), answered `opened` with the console as a descriptor or `refused` (not running here, layout, failed); `running`, answered with the VMs the driver runs here, 16 a page |
+| `wire` | The VM driver's console socket: `console` (VM id, serial, screen, or the app channel, which only the driver's app socket answers), answered `opened` with the console as a descriptor or `refused` (not running here, layout, failed); `running`, answered with the VMs the driver runs here, 16 a page |
 | `driver` | Both ends of that socket: `ask` for the proxy, a connection per request with a 10 s limit; `running` for the proxy, every page; `listen` and `serve_one` for the driver, which drops any peer but the proxy's uid unanswered and answers from its `Host` |
 | `session` | The messages on a VM's `in` stream (`open`, `data` of up to 64 KiB, `alive`, `close`) and `out` stream (`opened`, `data`, `closed` with why), the session records, and `unclosed`, the sessions a machine's proxy left open |
 | `proxy` | The sessions as a state machine with no I/O: the open record first, the console asked for only once Felix took it, bytes only from the principal that opened the session, one serial session per VM, ends on close, after 90 s idle, when the VM leaves, when the console closes or a step fails, each with its close record before `closed` |

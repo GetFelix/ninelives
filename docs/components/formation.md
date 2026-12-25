@@ -227,7 +227,12 @@ address with its token, as a core machine does.
 
 - **The token.** `fx issuer make-token storage store-1 --address 10.0.0.21`.
   The issuer requires a usable address (not unspecified, multicast or
-  broadcast) on a core or storage token and refuses one on a worker's. A
+  broadcast) on a core or storage token and refuses one on a worker's. It
+  also refuses an address that another machine has: a joined node that isn't
+  revoked, a founder, or an open token's. A joined machine's address can't be
+  changed later, so a copied command line would cost a new node id. A revoked
+  node's address is free for its replacement, and loopback for a one-machine
+  cluster under test. A
   storage token without one is refused at Make token; one made before this
   change is refused at the join (`token_refused`), and a new token is
   needed.

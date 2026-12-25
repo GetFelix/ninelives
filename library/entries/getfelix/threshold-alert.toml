@@ -5,6 +5,7 @@ version = "1.0.0"
 name = "Threshold alert"
 summary = "Writes an alert when a number goes past a limit and stays there, and says when it is back."
 licence = "MIT"
+category = "alerts"
 for = ["home", "company"]
 needs-client = 1
 

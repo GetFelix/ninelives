@@ -49,6 +49,33 @@ requirement = "S15, S24: the time service runs non-root with CAP_SYS_TIME only"
 name = "time"
 gid = 910
 
+# The network service's two halves (docs/components/network.md), each with
+# a uid of its own: the applier, which holds CAP_NET_ADMIN, and the parser,
+# which reads the network's frames and holds nothing.
+[[user]]
+name = "network"
+uid = 911
+gid = 911
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T70: the DHCP applier runs non-root with CAP_NET_ADMIN only"
+
+[[group]]
+name = "network"
+gid = 911
+
+[[user]]
+name = "network-parse"
+uid = 912
+gid = 912
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T20: the DHCP parser reads the network's frames with no capability"
+
+[[group]]
+name = "network-parse"
+gid = 912
+
 # STOP_GID in init/src/privilege.rs: the group of /run/ninelives/init/request,
 # the init's request FIFO. No user is in it in production.
 [[group]]

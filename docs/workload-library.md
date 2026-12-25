@@ -6,8 +6,13 @@ the list, how one is started, updated and watched, and what is built first.
 The workloads considered are in
 [workload-library-candidates](workload-library-candidates.md).
 
-**Nothing here is built.** What it rests on, and what is missing, was read from
-the code on 2026-12-25 and is in [What can run today](#what-can-run-today).
+**Nothing can be started from it yet,** because no entry's module is
+published. Built so far: reading and checking an entry, making the request
+that starts it, the list of what is offered as a fold of the log, mission
+control's pages on the entries kept in `library/entries/`, with a form that
+starts one, and `fx library list`, `show` and `start`.
+What the rest needs, and what is missing, was read from the code on 2026-12-25
+and is in [What can run today](#what-can-run-today).
 
 ## Contents
 
@@ -34,6 +39,7 @@ version = "1.0.0"
 name = "Threshold alert"
 summary = "Writes an alert when a reading stays over its limit for a while."
 licence = "MIT"
+category = "alerts"               # what clients group it by
 for = ["home", "company"]
 needs-client = 1                  # the settings and widgets it uses
 
@@ -171,18 +177,30 @@ The steps are those of [#481](https://github.com/GetFelix/ninelives/issues/481).
 | When | What |
 |---|---|
 | **Step 1**, live and read-only (approved) | The library page, and watching streams: state, machine, moves, how far behind, their own figures. It needs no new right |
-| **Early in step 2** | Start and stop a stream entry. `fx run` already does this, so the sending code can be shared. It doesn't have to wait for company sign-in ([#338](https://github.com/GetFelix/ninelives/issues/338)), because the desktop app connects with the settings `fx` uses |
+| **Early in step 2** | Start a stream entry (built) and stop one (not yet). Mission control and `fx` share the sending code. It doesn't have to wait for company sign-in ([#338](https://github.com/GetFelix/ninelives/issues/338)), because the desktop app connects with the settings `fx` uses |
 | **Step 3**, with VMs | Systems, then apps, their updates, console, logs and graphs |
 
 ## Commands
 
 `fx library list | show | sync | start | update | stop`, on the same requests as Mission control. As [0014](decisions/0014-mission-control-manages-machines.md) does for machines, each exists in `fx` first.
 
+`list`, `show` and `start` are built ([fx.md](components/fx.md#fx-library)); `sync`, `update` and `stop` are not.
+
+```sh
+fx library list
+fx library show getfelix/threshold-alert
+fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3m
+```
+
+The last one starts the app `boiler`. No stream was named with `--in`, so it gets a new one, `wl.boiler-alert.in`, and prints it. An operator then grants whoever sends the readings publish on that stream.
+
+`start` first checks that the cluster can run the entry and says everything that is missing. What it checks, sends and waits for is in the crate `ninelives-start` (`tools/start/`), which Mission control uses for its own form. Until admission reads typed requests ([#504](https://github.com/GetFelix/ninelives/issues/504)), it sends the one felixd request inside the start, so it takes entries with one program only.
+
 ## What can run today
 
 | Kind | State in the code | Missing for a one-action start |
 |---|---|---|
-| Wasm in felixd | Runs, moves between machines, replays. CI runs it on three NineLives VMs (`smoke` job, passing on main) | Settings: a spec has no field for them. Input streams: admission makes a workload's output streams and no input. Both are the first change to felixd |
+| Wasm in felixd | Runs, moves between machines, replays. CI runs it on three NineLives VMs (`smoke` job, passing on main) | A felixd release with settings and with an input stream made for a new workload. Both are on felixd's main branch ([felixd #459](https://github.com/GetFelix/felixd/issues/459)) and in no release yet. That release also has to ship the entries' modules, whose hashes then go into the entries |
 | Wasm that needs the outside | The only thing a program can ask for is the time (`felixd:time/now`). A program runs only when a record arrives, so it can't wake itself | A timer and web calls. Services beside felixd: [felixd #382](https://github.com/GetFelix/felixd/issues/382) |
 | VMs | The parts are being merged: QEMU command line, disks, setup disk, driver loop | A service that runs the driver ([#264](https://github.com/GetFelix/ninelives/issues/264)) and its six known faults ([#473](https://github.com/GetFelix/ninelives/issues/473) to [#478](https://github.com/GetFelix/ninelives/issues/478)), images ([#328](https://github.com/GetFelix/ninelives/issues/328)), networks ([#330](https://github.com/GetFelix/ninelives/issues/330), [#331](https://github.com/GetFelix/ninelives/issues/331), [#346](https://github.com/GetFelix/ninelives/issues/346)), console ([#332](https://github.com/GetFelix/ninelives/issues/332)), placement |
 | Containers and native programs | Nothing. [felixd #75](https://github.com/GetFelix/felixd/issues/75), milestone "Later" | All of it |
@@ -208,7 +226,7 @@ Start it, wait for healthy, kill its machine, wait for healthy again, update fro
 
 ## First batch
 
-1. **Streams:** Rolling summary, Threshold alert, Latest value, Filter and route. They can run and be tested in CI as soon as felixd takes settings.
+1. **Streams:** Rolling summary, Threshold alert, Latest value, Filter and route. They can run and be tested in CI as soon as a felixd release takes settings.
 2. **Systems:** Debian 13, Ubuntu 26.04 LTS, Home Assistant OS. They need VMs running and no app runner.
 3. **Apps:** PostgreSQL 18, Forgejo 15 LTS, Grafana, Prometheus, Jellyfin.
 

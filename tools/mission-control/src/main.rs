@@ -66,7 +66,7 @@ pub(crate) enum Route {
         Cluster {},
         #[route("/capacity")]
         Capacity {},
-        // Links to the page's old address still open it.
+        // Links that use felixd's word open it too.
         #[redirect("/workloads", || Route::Programs {})]
         #[route("/programs")]
         Programs {},

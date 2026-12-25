@@ -9,8 +9,8 @@ under the content security policy a host has to send (decision 0020). Chrome
 logs what the policy refuses as an error, so that fails the page. Each page in PAGES is opened at each width in SIZES with headless Chrome.
 
 Then the parts that reach outside Dioxus are used as a person would: the keys,
-a press on Cluster's timeline, the tabs above a page with the way back, an old
-address, and an export saved from Audit.
+a press on Cluster's timeline, the tabs above a page with the way back, a
+redirect, and an export saved from Audit.
 
 Written to --out: a screenshot of what a person sees first, a second one of
 the whole page when it scrolls, report.json, and report.md, which also goes to
@@ -59,8 +59,8 @@ PAGES = [
     ("/cluster", "/cluster", "cluster"),
     ("/capacity", "/capacity", "capacity"),
     ("/programs", "/programs", "programs"),
-    # The page's address before it was renamed, with what may follow one.
-    ("/workloads", "/workloads?state=ready", "programs-old-address"),
+    # Redirects to it, with what may follow an address.
+    ("/workloads", "/workloads?state=ready", "programs-redirected"),
     ("/library?:find", "/library", "library"),
     ("/library?:find", "/library?find=in-routing", "library-category"),
     # "alert", and "alert" in a category that has none.
@@ -539,7 +539,7 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
         expect(f"back from {others[1][0]} goes to {others[0][0]}",
                browser.until(OPEN, *others[0], others[0][0], seconds=5))
     browser.call("POST", "/url", {"url": base + "/workloads?state=ready"})
-    expect("the old address of Programs goes to the new one, in the state it asks for",
+    expect("/workloads goes to Programs, in the state it asks for",
            browser.until(READY) and browser.until(OPEN, "Programs", "/programs", "")
            and not browser.run("return document.querySelector('.console').textContent.includes('14:05:00');"))
 

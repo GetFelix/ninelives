@@ -196,8 +196,8 @@ pub(crate) fn tabs(route: &Route) -> Option<Row> {
     })
 }
 
-/// The page called `name`, in lower case, by a name in the sidebar or on a tab,
-/// or by the name it had before.
+/// The page called `name`, in lower case: a name in the sidebar or on a tab, or
+/// felixd's word for the programs.
 pub(crate) fn named(name: &str, all: &[Plugin]) -> Option<Route> {
     let same = |known: &str| known.eq_ignore_ascii_case(name);
     let items = GROUPS.iter().flat_map(|(_, items)| items.iter());
@@ -384,15 +384,15 @@ mod tests {
     }
 
     #[test]
-    fn the_old_address_of_programs_opens_it() {
-        for old in ["/workloads", "/workloads?state=ready", "/programs"] {
-            let opens = old.parse::<Route>().ok();
-            assert_eq!(opens, Some(Route::Programs {}), "{old}");
+    fn the_address_with_felixds_word_opens_programs() {
+        for address in ["/workloads", "/workloads?state=ready", "/programs"] {
+            let opens = address.parse::<Route>().ok();
+            assert_eq!(opens, Some(Route::Programs {}), "{address}");
         }
     }
 
     #[test]
-    fn a_page_is_found_by_the_name_it_shows_and_by_its_old_one() {
+    fn a_page_is_found_by_the_name_it_shows_and_programs_by_felixds_word() {
         let sample = plugins::sample();
         for (_, items) in GROUPS {
             for item in items {

@@ -3501,6 +3501,7 @@ dependencies = [
  "anyhow",
  "felix-client",
  "felixd-core",
+ "futures-util",
  "rustix",
  "tokio",
 ]

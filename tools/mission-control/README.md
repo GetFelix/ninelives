@@ -5,10 +5,11 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-Its pages show a fixed sample cluster
-(`src/data.rs`), marked "Sample data" in the top bar of every page, and
-nothing in it writes: Submit on Run and Stop on a workload show the
-request they would write and are switched off.
+The desktop app shows a real cluster on Overview, Workloads, the resource tree
+and the request strip. The web build shows a fixed sample cluster
+(`src/data.rs`), marked "Sample data" in the top bar of every page. Nothing in
+either writes: Submit on Run and Stop on a workload show the request they would
+write and are switched off.
 
 ## Connecting to a cluster
 
@@ -16,8 +17,8 @@ The desktop app asks for the settings [`fx`](../fx/README.md) takes and checks
 that it can read the cluster as you. It fills them in from fx's `FX_*`
 variables, or from the last check that passed. When something is wrong it says
 so beside the setting. It keeps the settings but never
-your token or key. The pages do not show a cluster yet; until they do, go on
-to the sample from the same screen.
+your token or key. When the check passes, the app opens on the cluster and
+follows it. The same screen also opens the sample.
 
 The web build has no network client and shows the sample only
 ([decision 0020](../../docs/decisions/0020-browser-read-path.md)).
@@ -120,6 +121,7 @@ Xcode and has not been built yet.
 - `src/live.rs`: checking a connection and keeping its settings, in the desktop
   build only.
 - `src/feed.rs`: what the pages read, and how much is known of it.
+- `src/follow.rs`: fills that from a cluster, in the desktop build only.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,
   and the role templates.

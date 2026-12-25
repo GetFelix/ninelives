@@ -114,7 +114,7 @@ and CA file are required.
 ## What it promises
 
 - `fx why`, `fx at` and `fx what-if` never write to Felix (I1):
-  `src/felix.rs` in [`tools/reader`](../reader/) calls only `read`, `cache_get` and `offset_for_time`, and a
+  `src/felix.rs` in [`tools/reader`](../reader/) calls only what reads, and a
   test fails if it names anything else. A stream's tail is read by asking for
   a record past its end.
 - `fx run` writes only the module's hash-named values in `modules` and one

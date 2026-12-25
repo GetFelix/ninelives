@@ -117,8 +117,11 @@ plugin never changes a role by itself.
 
 ## What it does not do
 
-- Its pages show no cluster yet. The desktop build can check a connection to
-  one; every page shows a fixed sample cluster and says so.
+- It does not fill every page from a cluster yet. The desktop build shows a
+  cluster on Overview, Workloads, the resource tree and the request strip;
+  every other page says "not available yet" and what it waits for. The web
+  build, and the sample opened from the first screen, show a fixed sample
+  cluster and say so.
 - It never runs on a NineLives machine and is never served by one (S1, S7).
 - It does not manage machines in this build. Drain, reboot, power, join
   tokens and revocation are designed in
@@ -152,19 +155,43 @@ byte; a pull request that changes it changes the shared file first.
 tokens only. Inter is bundled (`assets/inter-latin.woff2`); JetBrains Mono is
 not, and monospace text falls back to `ui-monospace`.
 
-**Data (planned, not built).** The same records `fx` reads
-([fx.md](fx.md#interfaces)): workload output streams, claims, spec records in
-`sys.specs`, merge logs, the `workloads` cache and intake requests in
-`sys.intake`, read with the person's own Felix token and client certificate.
-Machine figures (CPU, memory, disk, network) need the collector's machine
-reports, whose read path is not designed. The sample in `src/data.rs` has the
-shape the pages need and is the only source in this build.
+**Data.** The desktop build reads what `felixd ps` reads, through the same
+crate as `fx` ([fx.md](fx.md#interfaces)) and with the person's own Felix token
+and client certificate:
+
+| Shown | Read from |
+| --- | --- |
+| Workloads and their state | the `workloads` and `leases` caches, and the last record of each output stream, by felixd's own rules |
+| How far behind a workload is | its last output, latest snapshot or merge log, against the ends of its inputs |
+| Machines | the `nodes` and `drains` caches |
+| Requests | the last 50 on `sys.intake`, and admission's answers on `wl.admission.out` |
+
+It looks every two seconds, and every read is bounded, so a look costs the
+same however long the streams are. What a bound leaves out is shown as "not
+known". Lease history, effects and records are not read yet. Machine figures
+(CPU, memory, disk, network) need the collector's machine reports, whose read
+path is not designed.
+
+How far behind a workload is can be a range. A workload that writes nothing
+for an input, as a filter does, leaves no mark of having read it until its next
+snapshot. Until then its lag is shown as "up to 500". It keeps up when it is at
+most 10 records behind. When it could be further behind and could also be at the
+end, Overview says "May be behind". It counts as behind when more than 10
+records are certainly waiting: nothing has run it yet, or its merge log has not
+taken them. An input is waiting until the workload has stepped through it, so
+for one with several inputs or effects this includes what is merged and not yet
+stepped.
+
+A machine is lost when its entry in `nodes` goes away, which felixd lets
+happen when the machine stops renewing it. It stays listed as lost for an
+hour, unless it was drained first. Mission control keeps nothing between
+starts, so after a start it finds only the lost machines a lease still names.
 
 The pages read a `Feed` (`src/feed.rs`): the machines, the workloads and the
 requests, each with how much is known of it: being read, current, out of date,
-refused or failed. A cluster will fill Overview, Workloads, the resource tree
-and the request strip first. Every other page then says "not available yet"
-and what it waits for (`waits` in `src/pages.rs`). To see this without a
+refused or failed. `src/follow.rs` fills it from a cluster. A page that a
+cluster does not fill says "not available yet" and what it waits for (`waits`
+in `src/pages.rs`). To see this without a
 cluster, add `?state=` and one of `ready`, `empty`, `loading`, `stale`,
 `refused` or `failed` to a page's address in the web build. It is still the
 sample, and still says so.
@@ -268,8 +295,9 @@ at, with the client's own message. When a check passes, the settings are kept in
 `ninelives/mission-control.env` under the person's configuration directory
 (`~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config`
 on Linux). The file holds names and paths. What the token and key files hold
-is never kept, shown or logged. The pages do not show a cluster yet, so the
-form leads on to the sample. On Windows the app shows the sample only,
+is never kept, shown or logged. The app then opens on that cluster, with its
+name, tenant and namespace in the top bar. "Connection" there leads back to the
+form, which can also open the sample. On Windows the app shows the sample only,
 until the reader can check who may read a file there.
 
 ## Invariants
@@ -306,10 +334,19 @@ until the reader can check who may read a file there.
 
 ## Failure modes
 
-- **The read path fails or is slow** (the states are built, the reads are
-  not). A page shows what it last
-  read with its time, and says it is stale; it never shows a sample in place
-  of real data.
+- **The read path fails or is slow.** A page shows what it last read with its
+  time, says it is out of date and why, and the top bar says NOT LIVE. That
+  happens as soon as the list behind a page cannot be read, or when a look
+  takes over ten seconds. It
+  connects again every five seconds, reading the token file anew, so a broker
+  restart or a new token needs no restart of the app. It never shows a sample
+  in place of real data.
+- **One workload cannot be read.** Its row says "not known" and why, and
+  Overview counts it as "Not known" and says its list may be wrong. The other
+  rows are not held up, and the top bar stays LIVE.
+- **The token may not read something.** The page names what could not be read
+  and the grant it needs, and drops what it showed of it. It connects again
+  once the token file changes.
 - **A record version it does not know** (planned). Shown as raw bytes in hex
   with "no schema for version N", as the sample shows for record 9,407,
   never guessed at.

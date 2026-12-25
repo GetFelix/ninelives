@@ -28,9 +28,17 @@ CONFIG_VLAN_8021Q = "y"
 CONFIG_NF_TABLES_BRIDGE = "y"
 # T56: a cookie per VM keeps two tenants off one core's SMT threads.
 CONFIG_SCHED_CORE = "y"
+# 0033, #584: the volumes partition, where a VM's disks are cloned in a moment.
+CONFIG_XFS_FS = "y"
 
 [common]
 unset = [
+  # T16, 0033: of XFS only what clones a VM's disk; no legacy format, no
+  # case-folding, no realtime device, no online repair.
+  "CONFIG_XFS_SUPPORT_V4",
+  "CONFIG_XFS_SUPPORT_ASCII_CI",
+  "CONFIG_XFS_RT",
+  "CONFIG_XFS_ONLINE_SCRUB",
   # T16, #347: no vhost until its surface is weighed against measured need.
   "CONFIG_VHOST_NET",
   "CONFIG_VHOST_VSOCK",

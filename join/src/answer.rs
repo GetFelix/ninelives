@@ -6,7 +6,12 @@
 //! - The node id, role and env values are well formed, the role is one the
 //!   image knows and needs exactly the kinds that were proven, every env
 //!   name is one the image's `join_env` lists, and `FELIXD_NODE_ID` is the
-//!   node id.
+//!   node id, as `FELIX_NODE_ID` is where the role runs a broker.
+//! - On a core machine, the Raft values (formation.md) come all
+//!   together or not at all: a member number, a peer list in number order
+//!   that names it, `new` or `existing`, and the cluster id they name. A
+//!   founding member (`new`) gets the bootstrap seed, and no other machine
+//!   does.
 //! - Each root's SubjectPublicKeyInfo hashes to the fingerprint the config
 //!   pins, and the root is a P-256 CA that signed itself and is valid now.
 //! - Each leaf holds the public key the join made for its kind, has exactly
@@ -14,7 +19,12 @@
 //!   and chains, valid now, through its intermediate to the root that kind
 //!   needs. rustls-webpki checks the chain, with ECDSA P-256 and SHA-256 as
 //!   the only signature algorithm, since every CA key is P-256 (0008).
+//! - With the Raft values, the Raft certificate names this member and no
+//!   other (`felix:principal:raft-member:<cluster id>:<number>`) and, like
+//!   the control-plane API certificate, carries the address the peer list
+//!   gives this member.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
@@ -24,7 +34,7 @@ use webpki::{EndEntityCert, KeyUsage, VerifiedPath};
 
 use crate::clock;
 use crate::config::Roots;
-use crate::der::{self, Cert, ECDSA_WITH_SHA256, EKU_CLIENT, EKU_SERVER};
+use crate::der::{self, Cert, ECDSA_WITH_SHA256, EKU_CLIENT, EKU_SERVER, San};
 use crate::keys::{KeySet, SPKI_LEN, SPKI_PREFIX};
 use crate::state::{Reason, Role, Stop};
 use crate::wire::{self, Issued, Kind};
@@ -47,8 +57,125 @@ pub const ISSUER_NAME_ENV: &str = "NINELIVES_ISSUER_NAME";
 /// renewals carry the cluster key's signature (renew.md).
 pub const ATTESTED_ENV: &str = "NINELIVES_ATTESTED";
 
+/// The control plane's bootstrap token on a core machine: 32 random bytes
+/// in lowercase hex, made by the join and never sent anywhere
+/// (formation.md, "The cluster tenant").
+pub const BOOTSTRAP_TOKEN_ENV: &str = "FELIX_BOOTSTRAP_TOKEN";
+
 /// The `join/env` names the join itself fills, never the issuer.
-pub const JOIN_OWN_ENV: [&str; 3] = [ISSUERS_ENV, ISSUER_NAME_ENV, ATTESTED_ENV];
+pub const JOIN_OWN_ENV: [&str; 4] = [
+    ISSUERS_ENV,
+    ISSUER_NAME_ENV,
+    ATTESTED_ENV,
+    BOOTSTRAP_TOKEN_ENV,
+];
+
+/// The storage brokers' seed list.
+pub const BROKERS_ENV: &str = "FELIX_BROKERS";
+/// The broker's node id, on every role that runs a broker.
+pub const BROKER_NODE_ID_ENV: &str = "FELIX_NODE_ID";
+/// A core machine's Raft member number.
+pub const RAFT_NODE_ID_ENV: &str = "FELIX_RAFT_NODE_ID";
+/// Every Raft member as `<number>=<address>:9444`, in number order.
+pub const RAFT_PEERS_ENV: &str = "FELIX_RAFT_PEERS";
+/// `new` for a founding member, `existing` for any other.
+pub const RAFT_STATE_ENV: &str = "FELIX_RAFT_INITIAL_CLUSTER_STATE";
+/// The Raft group's name, from the cluster's `config` env: the issuer's
+/// policy sends it to every machine.
+pub const RAFT_CLUSTER_ID_ENV: &str = "FELIX_RAFT_CLUSTER_ID";
+
+/// The names the issuer sets per machine, which the cluster's `config` env
+/// may not carry.
+pub const ISSUER_OWN_ENV: [&str; 6] = [
+    NODE_ID_ENV,
+    BROKERS_ENV,
+    BROKER_NODE_ID_ENV,
+    RAFT_NODE_ID_ENV,
+    RAFT_PEERS_ENV,
+    RAFT_STATE_ENV,
+];
+
+/// The control plane's Raft peer port, which every peer list names.
+pub const RAFT_PORT: u16 = 9444;
+/// The prefix of the URI SAN that names a Raft member (felix#2802).
+pub const RAFT_MEMBER_URI_PREFIX: &str = "felix:principal:raft-member:";
+/// [`RAFT_STATE_ENV`] for a founding member.
+pub const RAFT_NEW: &str = "new";
+/// [`RAFT_STATE_ENV`] for any other member.
+pub const RAFT_EXISTING: &str = "existing";
+/// The longest cluster id the issuer takes.
+pub const MAX_CLUSTER_ID: usize = 63;
+
+/// Whether `id` can name the Raft group in a certificate's URI: 1 to 63
+/// letters, digits, `-`, `.` or `_`.
+#[must_use]
+pub fn valid_cluster_id(id: &str) -> bool {
+    (1..=MAX_CLUSTER_ID).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+
+/// The URI SAN naming member `member` of group `cluster`.
+#[must_use]
+pub fn raft_member_uri(cluster: &str, member: u64) -> String {
+    format!("{RAFT_MEMBER_URI_PREFIX}{cluster}:{member}")
+}
+
+/// One peer as [`RAFT_PEERS_ENV`] lists it: `<number>=<address>:9444`,
+/// an IPv6 address in brackets.
+#[must_use]
+pub fn raft_peer(member: u64, address: IpAddr) -> String {
+    match address {
+        IpAddr::V4(a) => format!("{member}={a}:{RAFT_PORT}"),
+        IpAddr::V6(a) => format!("{member}=[{a}]:{RAFT_PORT}"),
+    }
+}
+
+/// A member number as the issuer writes it: decimal, 1 or more, no
+/// leading zero.
+fn member_number(text: &str) -> Option<u64> {
+    if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|n| *n >= 1)
+}
+
+/// Reads [`RAFT_PEERS_ENV`] as [`raft_peer`] writes it: one or more peers,
+/// numbers strictly increasing, no address twice, every port 9444.
+#[must_use]
+pub fn parse_raft_peers(value: &str) -> Option<Vec<(u64, IpAddr)>> {
+    let mut out: Vec<(u64, IpAddr)> = Vec::new();
+    for item in value.split(',') {
+        let (number, rest) = item.split_once('=')?;
+        let member = member_number(number)?;
+        let (host, port) = rest.rsplit_once(':')?;
+        if port != RAFT_PORT.to_string() {
+            return None;
+        }
+        let address = match host.strip_prefix('[') {
+            Some(v6) => IpAddr::V6(v6.strip_suffix(']')?.parse().ok()?),
+            None => IpAddr::V4(host.parse().ok()?),
+        };
+        // Written back exactly, so there is one spelling of each list.
+        if raft_peer(member, address) != item
+            || out.last().is_some_and(|(n, _)| *n >= member)
+            || out.iter().any(|(_, a)| *a == address)
+        {
+            return None;
+        }
+        out.push((member, address));
+    }
+    Some(out)
+}
+
+/// What the Raft values say about this member, for the certificate checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Member {
+    cluster: String,
+    number: u64,
+    address: IpAddr,
+}
 
 static ALGS: &[&dyn SignatureVerificationAlgorithm] = &[webpki::ring::ECDSA_P256_SHA256];
 
@@ -137,7 +264,7 @@ pub fn ca_for(kind: Kind) -> Ca {
 pub fn check(issued: &Issued, expected: &Expected<'_>) -> Result<(), Stop> {
     let fail = |r| Stop::Permanent(r);
     clock::cross_check(expected.now, issued.time).map_err(|_| fail(Reason::IssuerClock))?;
-    check_values(issued, expected).map_err(|()| fail(Reason::Values))?;
+    let member = check_values(issued, expected).map_err(|()| fail(Reason::Values))?;
 
     let cluster = check_root(&issued.cluster_root, &expected.roots.cluster, expected.now)?;
     let internal = check_root(
@@ -161,11 +288,88 @@ pub fn check(issued: &Issued, expected: &Expected<'_>) -> Result<(), Stop> {
             Ca::Storage => &storage,
         };
         check_leaf(cert, &key.spki(), anchor, now).map_err(|()| fail(Reason::Certificates))?;
+        if let Some(m) = &member {
+            check_member_names(cert, m).map_err(|()| fail(Reason::Certificates))?;
+        }
     }
     Ok(())
 }
 
-fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
+/// With the Raft values: the Raft certificate names exactly this member,
+/// and it and the API certificate carry this member's address.
+fn check_member_names(cert: &wire::IssuedCert, member: &Member) -> Result<(), ()> {
+    if !matches!(cert.kind, Kind::ControlPlaneRaft | Kind::ControlPlaneApi) {
+        return Ok(());
+    }
+    let leaf = der::parse(&cert.leaf).map_err(|_| ())?;
+    let names = der::sans(&leaf).map_err(|_| ())?;
+    if !names.contains(&San::Ip(member.address)) {
+        return Err(());
+    }
+    if cert.kind == Kind::ControlPlaneRaft {
+        let uri = raft_member_uri(&member.cluster, member.number);
+        let members: Vec<&[u8]> = names
+            .iter()
+            .filter_map(|n| match n {
+                San::Uri(u) if u.starts_with(RAFT_MEMBER_URI_PREFIX.as_bytes()) => Some(*u),
+                _ => None,
+            })
+            .collect();
+        if members != [uri.as_bytes()] {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
+/// The Raft values, which come all together on a core machine or not at
+/// all (an issuer from before formation.md); the seed with `new` only.
+fn check_raft(issued: &Issued) -> Result<Option<Member>, ()> {
+    let get = |name: &str| {
+        issued
+            .env
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    };
+    let values = (
+        get(RAFT_NODE_ID_ENV),
+        get(RAFT_PEERS_ENV),
+        get(RAFT_STATE_ENV),
+    );
+    let (number, peers, state) = match values {
+        (None, None, None) => {
+            return if issued.seed.is_none() {
+                Ok(None)
+            } else {
+                Err(())
+            };
+        }
+        (Some(n), Some(p), Some(s)) if issued.role == Role::Core => (n, p, s),
+        _ => return Err(()),
+    };
+    let number = member_number(number).ok_or(())?;
+    let peers = parse_raft_peers(peers).ok_or(())?;
+    let (_, address) = peers.iter().find(|(n, _)| *n == number).ok_or(())?;
+    let founding = match state {
+        RAFT_NEW => true,
+        RAFT_EXISTING => false,
+        _ => return Err(()),
+    };
+    if founding != issued.seed.is_some() {
+        return Err(());
+    }
+    let cluster = get(RAFT_CLUSTER_ID_ENV)
+        .filter(|c| valid_cluster_id(c))
+        .ok_or(())?;
+    Ok(Some(Member {
+        cluster: cluster.to_owned(),
+        number,
+        address: *address,
+    }))
+}
+
+fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Member>, ()> {
     if !wire::valid_node_id(&issued.node_id) {
         return Err(());
     }
@@ -187,6 +391,12 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
         if name == NODE_ID_ENV {
             node_id = Some(value);
         }
+        // The broker's node id, where there is a broker.
+        if name == BROKER_NODE_ID_ENV
+            && (value != &issued.node_id || !kinds_for(issued.role).contains(&Kind::BrokerTls))
+        {
+            return Err(());
+        }
         // NAME=value and a newline.
         size = size
             .checked_add(name.len())
@@ -204,7 +414,10 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
     if size > ENV_FILE_MAX || node_id != Some(&issued.node_id) {
         return Err(());
     }
-    Ok(())
+    if issued.seed.as_deref().is_some_and(|s| !wire::valid_seed(s)) {
+        return Err(());
+    }
+    check_raft(issued)
 }
 
 /// A root that passed: its DER, kept for webpki to anchor on.

@@ -3294,7 +3294,10 @@ name = "ninelives-mission-control"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "js-sys",
  "sha2",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

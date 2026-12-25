@@ -143,18 +143,7 @@ pub(crate) fn Audit() -> Element {
                                 Format::Csv => "text/csv",
                                 Format::JsonLines => "application/x-ndjson",
                             };
-                            move |_| {
-                                // The file's text goes to the page as a message, never
-                                // spliced into the script, so a record cannot run as code.
-                                let e = document::eval(
-                                    r#"const [name, mime, text] = await dioxus.recv();
-                                    const url = URL.createObjectURL(new Blob([text], { type: mime }));
-                                    const a = document.createElement('a');
-                                    a.href = url; a.download = name; a.click();
-                                    setTimeout(() => URL.revokeObjectURL(url), 1000);"#,
-                                );
-                                let _ = e.send((name.clone(), mime, body.clone()));
-                            }
+                            move |_| crate::page::save(&name, mime, &body)
                         },
                         "Download"
                     }

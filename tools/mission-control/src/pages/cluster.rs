@@ -91,13 +91,18 @@ pub(crate) fn Cluster() -> Element {
     let live = moment.live();
     let machines = data::machines();
 
-    // Click anywhere on a strip to move there.
+    // Click anywhere on a strip to move there. A click gives its place in the
+    // strip but not the strip's width, which comes from the mounted element;
+    // every strip is as wide as the last.
+    let mut mounted = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let seek = move |e: Event<MouseData>| {
-        // Element-relative x is all a click gives; the strip's width comes
-        // from the mounted element.
         let x = e.element_coordinates().x;
+        let Some(strip) = mounted.peek().clone() else {
+            return;
+        };
         spawn(async move {
-            if let Some(w) = strip_width().await {
+            let width = strip.get_client_rect().await.map(|r| r.width());
+            if let Some(w) = width.ok().filter(|w| *w > 0.0) {
                 let f = (x / w).clamp(0.0, 1.0);
                 let s = (f * f64::from(SPAN_S)).round() as u32;
                 moment.at.set(s.min(SPAN_S));
@@ -222,6 +227,7 @@ pub(crate) fn Cluster() -> Element {
                             class: "strip",
                             style: strip(m),
                             title: "{m.id}: click to move the position",
+                            onmounted: move |e| mounted.set(Some(e.data())),
                             onclick: seek,
                         }
                     }
@@ -333,14 +339,6 @@ fn newest(i: usize) -> &'static str {
     } else {
         ""
     }
-}
-
-/// Width of the first timeline strip in CSS pixels, read from the page.
-async fn strip_width() -> Option<f64> {
-    let mut eval = document::eval(
-        "const s = document.querySelector('.strip'); dioxus.send(s ? s.getBoundingClientRect().width : 0);",
-    );
-    eval.recv::<f64>().await.ok().filter(|w| *w > 0.0)
 }
 
 #[component]

@@ -316,6 +316,74 @@ class Checks(unittest.TestCase):
         self.assertTrue(any("publishes and reads" in w for w in ft.WAITING))
 
 
+class AMachineCannotGrant(unittest.TestCase):
+    @staticmethod
+    def jwt(payload: dict) -> str:
+        import base64
+        part = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        return f"eyJhbGciOiJFZERTQSJ9.{part}.c2ln"
+
+    def test_the_tokens_expiry_is_read_without_its_signature(self):
+        self.assertEqual(ft.token_expiry(self.jwt({"exp": 1700000000}) + "\n"), 1700000000)
+        self.assertIsNone(ft.token_expiry(self.jwt({"exp": "soon"})))
+        self.assertIsNone(ft.token_expiry(self.jwt({"exp": True})))
+        self.assertIsNone(ft.token_expiry("not.a"))
+        self.assertIsNone(ft.token_expiry("a.%%%.c"))
+
+    def test_it_tries_a_cluster_rule_and_the_operators_role(self):
+        attempts = ft.grant_attempts("storage-1")
+        self.assertEqual([a[1] for a in attempts], ["rbac/policies", "rbac/groupings"])
+        self.assertEqual(attempts[0][2], {"subject": "role:node-storage-1", "object": "cluster:*",
+                                          "action": "rbac.policy.manage"})
+        self.assertEqual(attempts[1][2], {"user": f"group:{ft.ISSUER_NAME}#node-storage-1",
+                                          "role": "role:ninelives.operator"})
+
+    def test_only_403_for_both_passes(self):
+        m = ft.machines(1, 1)[1]
+        self.assertEqual(ft.refusal_errors(m, {"a rule": "403", "a grouping": "403"}), [])
+        errors = ft.refusal_errors(m, {"a rule": "204", "a grouping": "401"})
+        self.assertEqual(len(errors), 2)
+        self.assertIn("a rule at the control plane got 204", errors[0])
+        self.assertIn("got 401", errors[1])
+        self.assertIn("not tried", ft.refusal_errors(m, {})[0])
+        self.assertEqual(ft.refusal_errors(m, {"read": "credentials/broker/node.jwt is missing"}),
+                         ["storage-1: its own token was not tried: credentials/broker/node.jwt is missing"])
+
+    def test_each_attempt_is_a_post_with_the_machines_token(self):
+        sent = []
+
+        class Conn:
+            def __init__(self, host, port, context=None, timeout=None):
+                sent.append(("to", host, port))
+
+            def request(self, method, path, body=None, headers=None):
+                sent.append((method, path, json.loads(body), headers["Authorization"]))
+
+            def getresponse(self):
+                return mock.Mock(status=403)
+
+            def close(self):
+                pass
+
+        m = ft.machines(1, 1)[1]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(ft.http.client, "HTTPSConnection", Conn), \
+                mock.patch.object(ft.ssl, "create_default_context") as ctx:
+            got = ft.try_grants(m, "formation-test", "https://10.77.0.11:8443", "tok\n",
+                                pathlib.Path(d, "c"), pathlib.Path(d, "k"), pathlib.Path(d, "ca"))
+        self.assertEqual(got, {"a rule": "403", "a grouping": "403"})
+        ctx.return_value.load_cert_chain.assert_called_once()
+        self.assertEqual(sent[0], ("to", "10.77.0.11", 8443))
+        self.assertEqual(sent[1][:2], ("POST", "/v1/tenants/formation-test/rbac/policies"))
+        self.assertEqual(sent[1][3], "Bearer tok")
+        self.assertEqual(sent[3][:2], ("POST", "/v1/tenants/formation-test/rbac/groupings"))
+
+    def test_the_credentials_it_reads_are_the_brokers_in_the_image(self):
+        init = (REPO / "images" / "production" / "init.toml").read_text()
+        for rel in (ft.MACHINE_TOKEN, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
+            self.assertIn(f"/var/lib/ninelives/{rel}", init)
+
+
 class Supervisor(unittest.TestCase):
     """vms() with a stand-in for qemu that runs until it is killed: no QMP
     socket, so the power button fails and the kill after the wait ends it."""

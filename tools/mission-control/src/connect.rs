@@ -8,6 +8,7 @@
 use dioxus::core::Task;
 use dioxus::prelude::*;
 
+use crate::feed::{Feed, Place};
 use crate::{LOGO_DARK, LOGO_LIGHT};
 
 /// One setting as the form shows it.
@@ -96,9 +97,13 @@ pub(crate) enum Check {
     Running,
     /// What is wrong, by the setting's variable.
     Failed(Vec<(&'static str, String)>),
-    /// It read from the cluster. The text says what as.
+    /// It read from the cluster. `said` is as whom, and what went wrong with
+    /// keeping the settings if they were not `kept`.
     #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
-    Passed(String),
+    Passed {
+        said: String,
+        kept: bool,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -135,6 +140,18 @@ impl Form {
             .find(|(f, _)| f.var == var)
             .map(|(_, v)| v.trim().to_string())
             .filter(|v| !v.is_empty())
+    }
+
+    /// The cluster these settings name.
+    pub(crate) fn place(&self) -> Place {
+        let get = |var| self.get(var).unwrap_or_default();
+        Place::Cluster {
+            name: get("FX_SERVER_NAME"),
+            tenant: get("FX_TENANT"),
+            namespace: self
+                .get("FX_NAMESPACE")
+                .unwrap_or_else(|| "default".to_string()),
+        }
     }
 
     /// What is wrong with a variable.
@@ -188,23 +205,30 @@ pub(crate) const CONNECTS: bool = cfg!(all(feature = "desktop", unix));
 pub(crate) struct First {
     pub(crate) open: Signal<Option<Form>>,
     pub(crate) last: Signal<Option<Form>>,
+    /// The cluster the console is open on, `None` for the sample.
+    pub(crate) cluster: Signal<Option<Form>>,
 }
 
-/// On to the console.
-pub(crate) fn leave(mut form: Form) {
-    let First { mut open, mut last } = consume_context();
+/// On to the console, on the cluster the form names or on the sample.
+pub(crate) fn leave(mut form: Form, on_sample: bool) {
+    let First {
+        mut open,
+        mut last,
+        mut cluster,
+    } = consume_context();
     // The check ends with the screen.
     if form.check == Check::Running {
         form.check = Check::Ready;
     }
     form.begin = false;
+    cluster.set((!on_sample).then(|| form.clone()));
     last.set(Some(form));
     open.set(None);
 }
 
 /// Back to the first screen from the console, as it was left.
 pub(crate) fn again() {
-    let First { mut open, last } = consume_context();
+    let First { mut open, last, .. } = consume_context();
     let form = last.peek().clone();
     open.set(form);
 }
@@ -232,8 +256,22 @@ async fn run(form: Form) -> Check {
     crate::live::check(&form).await
 }
 
+/// A feed that follows the cluster a form names.
+#[cfg(all(feature = "desktop", unix))]
+pub(crate) fn follow(form: Form) -> Feed {
+    let feed = Feed::unread();
+    crate::follow::begin(form, feed);
+    feed
+}
+
+/// Never called: only the desktop build's check can pass.
+#[cfg(not(all(feature = "desktop", unix)))]
+pub(crate) fn follow(_: Form) -> Feed {
+    Feed::unread()
+}
+
 #[component]
-pub(crate) fn Connect(form: Form, onsample: EventHandler<Form>) -> Element {
+pub(crate) fn Connect(form: Form) -> Element {
     let mut form = use_signal(|| form);
     let mut task = use_signal(|| None::<Task>);
     let mut stop = move || {
@@ -247,11 +285,18 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<Form>) -> Element {
         form.write().check = Check::Running;
         let running = spawn(async move {
             let answer = run(asked).await;
+            // Nothing more to say, so straight on to the cluster.
+            let on = matches!(answer, Check::Passed { kept: true, .. });
             form.write().check = answer;
+            if on {
+                let passed = form.peek().clone();
+                leave(passed, false);
+            }
         });
         task.set(Some(running));
     };
     use_hook(|| {
+        crate::page::name("Connect to a cluster");
         let now = form.peek().begin;
         if now {
             begin();
@@ -308,6 +353,16 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<Form>) -> Element {
                             },
                             "Stop checking"
                         }
+                    } else if matches!(f.check, Check::Passed { .. }) {
+                        button {
+                            class: "btn primary",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let passed = form.peek().clone();
+                                leave(passed, false);
+                            },
+                            "Open the cluster"
+                        }
                     } else {
                         button { class: "btn primary", r#type: "submit", "Check the connection" }
                     }
@@ -316,7 +371,7 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<Form>) -> Element {
                         r#type: "button",
                         onclick: move |_| {
                             let now = form.peek().clone();
-                            onsample.call(now);
+                            leave(now, true);
                         },
                         "Open the sample cluster"
                     }
@@ -332,10 +387,10 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<Form>) -> Element {
                                 " Look at the settings marked above."
                             }
                         },
-                        Check::Passed(what) => rsx! {
+                        Check::Passed { said, .. } => rsx! {
                             div { class: "callout calm",
                                 span { class: "strong", "Connected." }
-                                " {what} The pages do not show a cluster yet; that comes next."
+                                " {said}"
                             }
                         },
                         _ => rsx! {},
@@ -372,7 +427,9 @@ fn Setting(
             input {
                 class: "input",
                 id: var,
-                value,
+                // Not `value`, which would undo fast typing (see the search
+                // field in shell.rs).
+                initial_value: value,
                 spellcheck: "false",
                 autocomplete: "off",
                 "autocapitalize": "off",

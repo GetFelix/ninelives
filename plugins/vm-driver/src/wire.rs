@@ -242,12 +242,14 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
     })
 }
 
-/// A VM's status for its observed entry: what QEMU is doing, and the
-/// desired version it runs. No times: when something was seen is the log's
-/// order.
-pub fn status(qemu: Qemu) -> serde_json::Value {
+/// A VM's status for its observed entry: what QEMU is doing, the desired
+/// version it runs, and whether anything of it is on this machine (`here`:
+/// a QEMU, a fence or open volumes), which the placement controller waits
+/// for to be false before it deletes the VM's volumes. No times: when
+/// something was seen is the log's order.
+pub fn status(qemu: Qemu, here: bool) -> serde_json::Value {
     use serde_json::json;
-    match qemu {
+    let mut v = match qemu {
         Qemu::Absent => json!({ "state": "stopped" }),
         Qemu::Starting { version, .. } => json!({ "state": "starting", "version": version }),
         Qemu::Running { version } => json!({ "state": "running", "version": version }),
@@ -255,7 +257,11 @@ pub fn status(qemu: Qemu) -> serde_json::Value {
         Qemu::Exited { asked: true, .. } => json!({ "state": "stopped" }),
         Qemu::Exited { asked: false, .. } => json!({ "state": "crashed" }),
         Qemu::Fenced => json!({ "state": "fenced" }),
+    };
+    if let Some(map) = v.as_object_mut() {
+        map.insert("here".to_owned(), json!(here));
     }
+    v
 }
 
 #[cfg(test)]

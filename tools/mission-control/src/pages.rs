@@ -32,6 +32,7 @@ pub(crate) use workloads::Workloads;
 use dioxus::prelude::*;
 
 use crate::Route;
+use crate::feed::Place;
 use crate::teams::Session;
 use crate::ui::Panel;
 
@@ -39,7 +40,9 @@ use crate::ui::Panel;
 /// `None` is a page the feed fills.
 pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
     Some(match route {
-        Route::Overview {} | Route::Workloads {} => return None,
+        Route::Overview {} | Route::Workloads {} | Route::Why { .. } | Route::Run {} => {
+            return None;
+        }
         Route::Cluster {} => (
             "Cluster",
             "It replays what each machine held, and nothing reads a cluster's lease history yet.",
@@ -51,14 +54,6 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         Route::Stats {} => (
             "Stats",
             "It shows the last day, and no collector keeps that yet.",
-        ),
-        Route::Why {} => (
-            "Why",
-            "It follows a record back through the streams that led to it, and nothing here reads those yet.",
-        ),
-        Route::Run {} => (
-            "Run",
-            "This build only reads. Use fx run to start a workload.",
         ),
         Route::Create { .. } | Route::Resources { .. } | Route::Resource { .. } => (
             "Resources",
@@ -107,13 +102,18 @@ fn PageHead(
     #[props(default = VNode::empty())] actions: Element,
 ) -> Element {
     let is_overview = title == "Mission control";
-    let tenant = use_context::<Signal<Session>>().read().tenant.clone();
+    let session = use_context::<Signal<Session>>();
+    let place = use_context::<Place>();
+    let tenant = place.tenant(&session.read()).to_string();
+    use_effect(use_reactive((&title,), move |(title,)| {
+        crate::page::name(if is_overview { "" } else { &title });
+    }));
     rsx! {
         div { class: "page-head",
             div {
                 div { class: "crumbs",
                     if is_overview {
-                        "lab-west"
+                        {place.name()}
                     } else {
                         Link { to: Route::Overview {}, "Overview" }
                         " / {title}"
@@ -121,7 +121,9 @@ fn PageHead(
                     // A phone's top bar has no room for these.
                     span { class: "crumbs-ctx",
                         " · {tenant} "
-                        span { class: "chip new", "Sample data" }
+                        if place.sample() {
+                            span { class: "chip new", "Sample data" }
+                        }
                     }
                 }
                 h1 { class: "page-title", {title.clone()} }

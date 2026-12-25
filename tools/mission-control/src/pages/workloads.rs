@@ -46,10 +46,7 @@ pub(crate) fn Workloads() -> Element {
     let all = read.value().cloned().unwrap_or_default();
     drop(read);
     let tally = Tally::of(&all);
-    let (most, most_by) = match tally.most_behind.clone() {
-        Some((name, n)) => (name, n.to_string()),
-        None => ("every workload keeps up".to_string(), "0".to_string()),
-    };
+    let (most, most_unit, most_by) = tally.most();
     let picked = moment
         .workload
         .read()
@@ -89,14 +86,14 @@ pub(crate) fn Workloads() -> Element {
         "renewed under 10 s ago"
     };
     let submitted = if is_ta {
-        "gabriel@getfelix at sys.intake@1,031"
+        "gabriel@getfelix at /sys/intake@1031"
     } else if is_cam {
-        "gabriel@getfelix at sys.intake@1,040"
+        "gabriel@getfelix at /sys/intake@1040"
     } else {
         "sample"
     };
     let spec = if is_ta {
-        "sys.specs@311"
+        "/sys/specs@311"
     } else if is_cam {
         "none: rejected before a spec was written"
     } else {
@@ -134,7 +131,7 @@ pub(crate) fn Workloads() -> Element {
                 label: "Workloads",
                 value: "{tally.all}",
                 hero: "primary",
-                "{tally.running()} running"
+                "{tally.running} running"
             }
             Kpi {
                 label: "Need an operator",
@@ -148,10 +145,10 @@ pub(crate) fn Workloads() -> Element {
             }
             Kpi {
                 label: "Most behind",
-                value: most_by,
-                small: "records".to_string(),
+                value: most,
+                small: most_unit.to_string(),
                 spark: if whole { vec![0.0, 1.7, 5.0, 8.3, 10.8, 14.9, 17.4, 19.0, 21.5, 23.2, 24.0, 24.0] } else { vec![] },
-                {most}
+                {most_by}
             }
             if whole {
                 Kpi {
@@ -165,6 +162,9 @@ pub(crate) fn Workloads() -> Element {
                     label: "Behind",
                     value: "{tally.behind}",
                     "by more than {data::KEEPS_UP} records"
+                    if tally.unsure > 0 {
+                        ", {tally.unsure} more may be"
+                    }
                 }
             }
         }
@@ -189,9 +189,12 @@ pub(crate) fn Workloads() -> Element {
                             tr {
                                 key: "{row.name}",
                                 class: if row.name == w.name { "click sel" } else { "click" },
-                                onclick: move |_| {
-                                    moment.workload.set(Some(row.name.clone()));
-                                    stop_open.set(false);
+                                onclick: {
+                                    let name = row.name.clone();
+                                    move |_| {
+                                        moment.workload.set(Some(name.clone()));
+                                        stop_open.set(false);
+                                    }
                                 },
                                 td { class: "mono",
                                     "{row.name}"
@@ -200,11 +203,11 @@ pub(crate) fn Workloads() -> Element {
                                         span { class: "dim", "system" }
                                     }
                                 }
-                                td { class: if row.needs_operator { "mono dim" } else { "mono" }, "{row.holder}" }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.epoch}" }
-                                td { class: if row.needs_operator { "warn" } else { "" }, "{row.state}" }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.lag}" }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.last}" }
+                                td { class: if row.needs_operator() { "mono dim" } else { "mono" }, "{row.holder}" }
+                                td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.epoch}" }
+                                td { class: if row.needs_operator() { "warn" } else { "" }, "{row.state}" }
+                                td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.lag}" }
+                                td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.last}" }
                             }
                         }
                     }
@@ -215,15 +218,24 @@ pub(crate) fn Workloads() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
+                if !whole {
+                    if let Some(from) = w.written.clone() {
+                        div { class: "actions",
+                            Link { class: "btn", to: Route::Why { from }, "Why its last output" }
+                        }
+                    }
+                }
                 if whole {
                     div { class: "actions",
-                        Link { class: "btn", to: Route::Why {}, "Why" }
+                        Link { class: "btn", to: Route::why(), "Why" }
                         Link { class: "btn", to: Route::Run {}, "Change spec" }
                         button { class: "btn", onclick: move |_| stop_open.set(true), "Stop" }
                     }
                 }
             }
             dl { class: "kv",
+                dt { "Path" }
+                dd { class: "mono", "/proc/{w.name}" }
                 dt { "State" }
                 dd { {state} }
                 dt { "Holder" }
@@ -339,7 +351,7 @@ fn RecordsView(rec_sel: Signal<u32>, show_hex: Signal<bool>) -> Element {
             div { class: "panel-head",
                 h2 { class: "panel-title", "Records" }
                 span { class: "panel-meta",
-                    "wl.temp-alerts.out · showing 10 of 9,413, @9,403 to @9,412"
+                    "/proc/temp-alerts · showing 10 of 9,413, @9,403 to @9,412"
                 }
             }
             div { class: "cols-even",
@@ -404,7 +416,7 @@ fn LeasesView() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title", "Lease history" }
-                span { class: "panel-meta", "newest first · from claim records on wl.temp-alerts.out" }
+                span { class: "panel-meta", "newest first · from claim records on /proc/temp-alerts" }
             }
             Scroll { label: "Lease history",
                 table { class: "table", style: "min-width:640px",
@@ -426,7 +438,7 @@ fn LeasesView() -> Element {
                             td { class: "mono strong", "holding" }
                             td { "worker-1 was drained by gabriel@getfelix" }
                             td { class: "num",
-                                Link { to: Route::Why {}, "@8,120" }
+                                Link { to: Route::why(), "@8,120" }
                             }
                         }
                         tr {
@@ -517,7 +529,7 @@ fn EffectsView() -> Element {
 fn SpecView() -> Element {
     let rows = [
         ("Module", "sha256:9c1f…e07a · 2.4 MiB"),
-        ("Input", "wl.temp-stats.out"),
+        ("Input", "/proc/temp-stats"),
         ("Fuel per record", "50,000,000"),
         ("Memory", "64 MiB"),
         ("Snapshot", "every 1,000 records"),
@@ -528,7 +540,7 @@ fn SpecView() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title", "Spec" }
-                span { class: "panel-meta", "sys.specs@311 · admitted at wl.admission.out@408" }
+                span { class: "panel-meta", "/sys/specs@311 · admitted at /proc/admission@408" }
             }
             dl { class: "kv",
                 for (k , v) in rows {

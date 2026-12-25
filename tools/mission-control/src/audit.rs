@@ -62,6 +62,9 @@ pub(crate) enum Outcome {
     Done,
     Refused,
     Waiting,
+    /// Answered, and the answer was not found or could not be read.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Unknown,
 }
 
 impl Outcome {
@@ -70,6 +73,7 @@ impl Outcome {
             Outcome::Done => "done",
             Outcome::Refused => "refused",
             Outcome::Waiting => "waiting",
+            Outcome::Unknown => "not known",
         }
     }
 }
@@ -89,6 +93,8 @@ pub(crate) struct Entry {
     pub(crate) outcome: Outcome,
     /// Why it was refused, or what was done, in the source's words.
     pub(crate) detail: String,
+    /// The record to ask Why about, when there is one.
+    pub(crate) why: Option<String>,
 }
 
 /// What was read from one source: the records after `after`, up to and
@@ -378,6 +384,7 @@ mod tests {
             object: "tenant:getfelix".into(),
             outcome: Outcome::Done,
             detail: String::new(),
+            why: None,
         }
     }
 

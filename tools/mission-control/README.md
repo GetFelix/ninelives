@@ -44,6 +44,8 @@ the token instead.
 | Cluster | Which machines are up and what each runs, at any past moment |
 | Capacity | How much room is left, and what happens if a machine is lost |
 | Workloads | Is each workload keeping up: records, lease history, effects, spec, state |
+| Library (`/library`, `/library/<publisher>/<name>`) | What can be started without writing code, by category and with a search, and what each entry may see and be told |
+| Start (`/library/<publisher>/<name>/start`) | The form that starts an entry: its name, records and settings, what the cluster still lacks, the `fx library start` command that does the same, and admission's answer |
 | Names (`/names/<path>`) | What is at a path of the tree of names: a directory, or what a name is bound to, by whom and in whose view ([names.md](../../docs/components/names.md)) |
 | Why (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
 | Run | Start new work: plan it against admission, then submit. On a cluster, for now, the last 50 requests and their answers |
@@ -128,7 +130,7 @@ Xcode and has not been built yet.
   `src/names/read.rs` takes it from a cluster, in the desktop build only.
 - `src/trail.rs`: what Why shows, and a workload's last records. `src/walk.rs` reads it from a cluster, in the
   desktop build only.
-- `src/library.rs`: the workload library's entries in the pages' words. `nl-library` reads and checks them. `src/library/find.rs` groups and searches them.
+- `src/library.rs`: the workload library's entries in the pages' words. `nl-library` reads and checks them. `src/library/find.rs` groups and searches them. `src/library/form.rs` is what a person fills in to start one, `src/start.rs` what became of it, and `src/starting.rs` asks the cluster, in the desktop build only.
 - `src/spec.rs`: a workload's spec in the page's words, in the desktop build only.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,

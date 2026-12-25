@@ -104,7 +104,7 @@ page, which shows the lines first; after that it is an ordinary Felix role.
 |---|---|---|
 | Viewer | See every workload, record and request in the tenant | `stream.subscribe` and `cache.read` on `T/*/*` |
 | Operator | Viewer, plus submit and stop work | Viewer, plus `stream.publish` on the tenant's intake stream |
-| Machine operator | Drain, reboot and power machines (0014), in the operator tenant | `node.view:cluster:*`, `cache.write` on felixd's `drains` cache, `stream.publish` on `sys.nodeops`, and admission's `node.*` grants; never Felix's `node.manage`, which changes broker membership |
+| Machine operator | Drain, reboot and power machines (0014), in the operator tenant | `node.view:cluster:*`, `cache.write` on felixd's `drains` cache, `stream.publish` on `sys.intake`, and admission's `node.*` grants; never Felix's `node.manage`, which changes broker membership |
 | VM operator | Operator, plus create, start, stop, delete and open the console of VMs | Operator, plus admission's `vm.*` grants from `vm-qemu` on `vm:*` |
 | Tenant admin | Manage the tenant's roles, assignments and identity providers | `tenant.manage`, `rbac.view`, `rbac.policy.manage`, `rbac.assignment.manage` on `tenant:T` |
 | Auditor | Read everything and export the audit, change nothing | Viewer, `rbac.view:tenant:T`; in the operator tenant also `audit.view:cluster:*` |
@@ -245,8 +245,8 @@ answer, quorum check included for machines.
 | Operation | Request | Carried out by | Grant | `fx` |
 |---|---|---|---|---|
 | Drain, drain and return, undrain | `put` or `delete` of the machine's key in felixd's `drains` cache; a return adds the return intent as a node fact (felixd #82) | felixd's agent on the machine | `cache.write` on `drains` | `fx node drain [--return]`, `fx node undrain` |
-| Reboot, power off | `sys.nodeops` record: kind, machine, boot id, deadline, request id, requester | `nl-ops` on the machine, through the init's request FIFO, once admission's answer is on the log | admission's `node.reboot` or `node.poweroff` on `node:<id>` | `fx node reboot`, `fx node poweroff` |
-| Power on, hard power off, reimage | `sys.nodeops` record of that kind | The BMC or hypervisor driver, fenced at its target ([0013](../decisions/0013-actuation-contract.md)) | `node.power` or `node.reimage` on `node:<id>` | `fx node power`, `fx node reimage` |
+| Reboot, power off | `ninelives:node/reboot@1` or `poweroff@1` on `sys.intake`: machine, boot id, deadline ([0031](../decisions/0031-one-intake.md)) | Admission, then `nl-ops` on the machine, through the init's request FIFO | admission's `node.reboot` or `node.poweroff` on `node:<id>` | `fx node reboot`, `fx node poweroff` |
+| Power on, hard power off, reimage | A `ninelives:node/` request of that kind on `sys.intake` | Admission, then the BMC or hypervisor driver, fenced at its target ([0013](../decisions/0013-actuation-contract.md)) | `node.power` or `node.reimage` on `node:<id>` | `fx node power`, `fx node reimage` |
 | Make join token, approve core join | Issuer Admin command 1 or 3 | The issuer | An operator certificate on the list the offline root signed; desktop and mobile builds only | `fx node token`, `fx node approve` |
 | Revoke token, revoke node | Issuer Admin command 2 or 4 | The issuer | As above | `fx node revoke` |
 | Create a VM | `ninelives:vm/create@1` on `sys.intake`, fields from its schema | Admission, then `vm-placement` picks a machine and writes desired state; `storage-local`, `net-bridge` and `nl-vm-driver` act on it | `vm.create` on `vm:<name>`, the name from the request | `fx vm create` |
@@ -254,8 +254,8 @@ answer, quorum check included for machines.
 | Migrate a VM | `ninelives:vm/migrate@1` | Admission, then the control program writes the new desired state; `nl-vm-driver` on both machines acts on it, and the lease moves once the target runs ([#337](https://github.com/GetFelix/ninelives/issues/337)) | `vm.migrate` on `vm:<name>` | `fx vm migrate` |
 | Open a VM's console | None on the log; a session through `nl-vm-console`, recorded when it opens and closes ([#332](https://github.com/GetFelix/ninelives/issues/332)) | `nl-vm-console`, over mutual TLS as the person | `vm.console` on `vm:<name>` | `fx vm console` |
 
-Every row that writes a request also needs `stream.publish` on the stream it
-goes to, `sys.nodeops` or `sys.intake`, beside the grant in its row; the
+Every row that writes a request also needs `stream.publish` on `sys.intake`
+beside the grant in its row; the
 Roles table and the session's grants carry both. A driver never acts on a
 request itself: it acts only on the desired state that a control program
 wrote after admission accepted the request (T84).
@@ -298,7 +298,7 @@ are previews. `src/access.rs` parses `action:object` grants and answers
 
 **Audit (planned, not built).** The control plane's `GET /v1/audit` (cluster
 scope, `audit.view:cluster:*`) and NineLives' own records: intake requests
-and admission's answers, `sys.nodeops` requests and `nl-ops` outcomes (0014),
+and admission's answers, machine requests and `nl-ops` outcomes among them (0014),
 `sys.plugins` requests and admission's answers (0015), and the issuer's Admin
 log. `src/audit.rs` merges them into one timeline,
 filters it, and writes the export: JSON Lines or CSV, each led by a manifest

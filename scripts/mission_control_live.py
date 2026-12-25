@@ -207,6 +207,8 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     run("xdotool", "type", "boiler", env=shot.env)
     run("xdotool", "key", "--delay", "200", *["Tab"] * 5, env=shot.env)
     run("xdotool", "type", "80", env=shot.env)
+    # Start is off until the page has asked about the new name.
+    time.sleep(10)
     shot("9c-filled")
     run("xdotool", "key", "Return", env=shot.env)
     follow.wait("the entry the app started runs", r"boiler-alert@node-\d:running", 60)

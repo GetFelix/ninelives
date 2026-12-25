@@ -328,6 +328,8 @@ pub(crate) fn Shell() -> Element {
         Some((hm, sec)) => (hm.to_string(), format!(":{sec}")),
         None => (pos_time.clone(), String::new()),
     };
+    // With no time to show, a phone shows the word instead.
+    let pos_class = if pos_hm.is_empty() { "pos bare" } else { "pos" };
     let replays_here = matches!(route, Route::Cluster {} | Route::Why {});
 
     let s = session.read().clone();
@@ -504,8 +506,7 @@ pub(crate) fn Shell() -> Element {
                         "Sample data"
                     }
                     button {
-                        // With no time to show, a phone shows the word.
-                        class: if pos_hm.is_empty() { "pos bare" } else { "pos" },
+                        class: "{pos_class}",
                         title: pos_title,
                         onclick: move |_| moment.at.set(data::SPAN_S),
                         span { class: if live_dot { "live-dot" } else { "replay-dot" } }

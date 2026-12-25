@@ -377,5 +377,11 @@ fn files_are_private_whole_and_only_for_host_names() {
         assert!(kept.put(bad, &put()).is_err(), "{bad}");
         assert!(kept.get(bad, NOW).is_err(), "{bad}");
     }
+    // The longest name there is has a file, and the one beside it, too.
+    let label = "a".repeat(63);
+    let long = format!("{label}.{label}.{label}.{}", "a".repeat(54));
+    kept.put(&long, &put()).expect("kept");
+    let longer = format!("{long}a");
+    assert!(matches!(kept.put(&longer, &put()), Err(Error::Machine(e)) if e.contains("no host")));
     std::fs::remove_dir_all(&at).expect("cleaned up");
 }

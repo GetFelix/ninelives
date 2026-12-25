@@ -1,5 +1,9 @@
 //! Host names, as an address on the web has them.
 
+/// A name may have 253 bytes. Its certificate's file is written beside its place
+/// first, as `.<name>.pem.new`, and a file's name ends at 255.
+const LONGEST: usize = 246;
+
 /// Whether `name` is a whole host name that a certificate can be for: letters
 /// in lower case, digits and hyphens, at least two parts. It holds no slash and
 /// no dot of its own, so it is safe as a file's name too. An address in digits
@@ -15,7 +19,7 @@ pub fn valid(name: &str) -> bool {
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
     };
     let last = name.rsplit('.').next().unwrap_or_default();
-    name.len() <= 253
+    name.len() <= LONGEST
         && name.contains('.')
         && name.split('.').all(part)
         && !last.bytes().all(|b| b.is_ascii_digit())

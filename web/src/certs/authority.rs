@@ -72,19 +72,7 @@ impl Authority {
         if (host, port) != (&*self.host, self.port) {
             return Err(Error::Answer("an address is on another host"));
         }
-        let mut request = format!(
-            "{method} {path} HTTP/1.1\r\nhost: {host}:{port}\r\nuser-agent: nl-web-certs/{}\r\n\
-             accept-encoding: identity\r\nconnection: close\r\n",
-            env!("CARGO_PKG_VERSION"),
-        );
-        if let Some(body) = body {
-            request.push_str(&format!(
-                "content-type: application/jose+json\r\ncontent-length: {}\r\n",
-                body.len()
-            ));
-        }
-        request.push_str("\r\n");
-        request.push_str(body.unwrap_or_default());
+        let request = request(method, url, path, body);
         let bytes = self
             .exchange(request.as_bytes())
             .map_err(|e| Error::Unreachable(shown(&e.to_string())))?;
@@ -118,6 +106,27 @@ impl Authority {
             _ => Ok(answer),
         }
     }
+}
+
+fn request(method: &str, url: &str, path: &str, body: Option<&str>) -> String {
+    // As the address has it, with a port or without. The authority makes its
+    // own addresses from this header, and compares them with those that are
+    // signed.
+    let host = url.split('/').nth(2).unwrap_or_default();
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: {host}\r\nuser-agent: nl-web-certs/{}\r\n\
+         accept-encoding: identity\r\nconnection: close\r\n",
+        env!("CARGO_PKG_VERSION"),
+    );
+    if let Some(body) = body {
+        request.push_str(&format!(
+            "content-type: application/jose+json\r\ncontent-length: {}\r\n",
+            body.len()
+        ));
+    }
+    request.push_str("\r\n");
+    request.push_str(body.unwrap_or_default());
+    request
 }
 
 /// Host, port and path of an https address with nothing unusual in it.
@@ -260,6 +269,23 @@ mod tests {
             false,
         );
         assert_eq!(odd.expect("an answer").nonce, None);
+    }
+
+    #[test]
+    fn a_request_names_the_host_as_its_address_does() {
+        for host in ["acme.example", "acme.example:443", "acme.example:14000"] {
+            let url = format!("https://{host}/new-order?a=b");
+            let (_, _, path) = parts(&url).expect("an address");
+            let request = request("POST", &url, path, Some("{}"));
+            assert!(
+                request.starts_with(&format!("POST /new-order?a=b HTTP/1.1\r\nhost: {host}\r\n")),
+                "{request}"
+            );
+            assert!(
+                request.ends_with("content-length: 2\r\n\r\n{}"),
+                "{request}"
+            );
+        }
     }
 
     #[test]

@@ -496,21 +496,22 @@ New assets and where they sit:
    `scripts/formation_test.py`, CI's `formation` job, with one and
    three founders and a storage machine. The issuer image is provisioned
    through its config partition, the operator's steps go over its port,
-   and the machines join, are approved from their consoles, form, make the
-   tenant, exchange assertions, and the founders' brokers register at
-   their tokens' addresses. felixd's exchange gets as far as "no
-   permissions". What Felix does with the storage broker's
-   registration is reported, not checked, until the test makes its storage
-   machine after formation with fx's grant ([A storage machine joined after
-   formation](#a-storage-machine-joined-after-formation)). A storage
-   machine's own token is refused when it tries to write a rule or a
-   grouping, which the test checks. felixd's registration and a client's
-   record through a storage broker wait for `nl-people` in the issuer
-   image, which gives an operator the client certificate that `felixd
-   init` and a client's grants need.
-6. Operator assertions at the issuer and `fx cluster init`. *Built,*
-   with the operator's client certificate from `nl-people`, which waits
-   for the issuer image.
+   and the founders join, are approved from their consoles, form, make the
+   tenant, exchange assertions, and their brokers register at their
+   tokens' addresses. Then, as an operator with fx and the People
+   certificate from `nl-people`: `fx issuer make-token storage` writes the
+   storage machine's node grant and makes its token, the storage machine
+   joins after formation and its broker registers ([A storage machine
+   joined after formation](#a-storage-machine-joined-after-formation)),
+   `fx cluster init` runs `felixd init` with felixd's release and an
+   admission module built from its source, the storage machine's felixd
+   takes its tokens and writes itself to felixd's nodes cache, and a record
+   published through the storage broker with felixctl is read back. A
+   storage machine's own token is refused when it tries to write a rule or
+   a grouping. The founders' felixd is not waited for: it was refused
+   before `felixd init` and backs off (the open point above).
+6. Operator assertions at the issuer and `fx cluster init`. *Built,* and
+   run by the qemu test above.
 7. Adding a core member after formation.
 
 ## Decided

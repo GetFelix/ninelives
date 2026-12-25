@@ -2579,25 +2579,80 @@ jobs:
           path: ${{ runner.temp }}/smoke/out/
           if-no-files-found: warn
 
+  # What the formation test's operator runs from the host (formation.md,
+  # slices 5 and 6): fx, felixd's release as images/components.toml pins it,
+  # fetched and verified as the image build does, and admission built from
+  # felixd's source at that release (images/tools.toml's [smoke] commit), as
+  # felixd's deploy/felixd.Dockerfile builds it. Built once, for both runs
+  # of the formation job.
+  formation-tools:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: fx
+        working-directory: tools/fx
+        run: |
+          rustup toolchain install
+          cargo build --locked --release --bin fx
+      - name: felixd's release, fetched and verified as the image build does
+        run: python3 -I scripts/fetch_image.py --out "$RUNNER_TEMP/tools/store" --components
+      - name: admission, from the felixd source images/tools.toml pins
+        # The toolchain is the one that commit's rust-toolchain.toml names.
+        run: |
+          read -r commit wasm_tools < <(python3 -I -c 'import tomllib; s = tomllib.load(open("images/tools.toml", "rb"))["smoke"]; print(s["felixd_commit"], s["wasm_tools"])')
+          src=$RUNNER_TEMP/tools/felixd
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/GetFelix/felixd "$commit"
+          git -C "$src" checkout -q --detach FETCH_HEAD
+          cd "$src"
+          rustup toolchain install
+          cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/tools/wasm-tools"
+          cd workloads
+          cargo build --release --locked --target wasm32-unknown-unknown --package admission
+          mkdir -p "$RUNNER_TEMP/tools/out"
+          "$RUNNER_TEMP/tools/wasm-tools/bin/wasm-tools" component new \
+            target/wasm32-unknown-unknown/release/admission.wasm -o "$RUNNER_TEMP/tools/out/admission.wasm"
+      - name: Gather
+        run: |
+          cp tools/fx/target/release/fx "$RUNNER_TEMP/tools/out/fx"
+          python3 -I -c 'import pathlib, sys; sys.path.insert(0, "scripts"); import image_stage; store = pathlib.Path(sys.argv[1]); image_stage.safe_unpack(next(store.glob("felixd-v*-x86_64-unknown-linux-gnu.tar.gz")), {"felixd": "/felixd"}, pathlib.Path(sys.argv[2]))' \
+            "$RUNNER_TEMP/tools/store/components" "$RUNNER_TEMP/tools/out"
+          ls -l "$RUNNER_TEMP/tools/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: formation-tools-x86_64
+          path: ${{ runner.temp }}/tools/out/
+          if-no-files-found: error
+
   # Machines form a cluster and join it by themselves (#6; formation.md,
   # slice 5; join.md, "Test plan"): the issuer image provisioned by the test
   # ceremony through its config partition, tokens with fixed addresses and
   # Form over its port, then production-image machines on one bridge with
   # DHCP that join, are approved from their consoles, form the Raft group,
   # make the cluster tenant, exchange assertions for Felix tokens and
-  # register their brokers (scripts/formation_test.py). The ceremony is
-  # built here with its feature, which no image build turns on. One founder
-  # and one storage machine, the smallest cluster formation.md allows, and
-  # three founders.
+  # register their brokers; then, as an operator with fx, a storage machine
+  # admitted after formation, `felixd init`, felixd on it and a record
+  # through its broker, with felixctl's pinned image
+  # (scripts/formation_test.py). The ceremony is built here with its
+  # feature, which no image build turns on. One founder and one storage
+  # machine, the smallest cluster formation.md allows, and three founders.
   formation:
     permissions:
       contents: read
-    needs: [kernel-changes, image, image-issuer]
+    needs: [kernel-changes, image, image-issuer, formation-tools]
     if: needs.kernel-changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    # The ceremony's build, the container's setup, two issuer boots and the
-    # machines' joins and formation, under KVM.
-    timeout-minutes: 60
+    # The ceremony's build, the container's setup, two issuer boots, the
+    # founders' joins and formation, then the storage machine's join, felixd
+    # init and felixd's first tries after it, under KVM.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -2614,6 +2669,10 @@ jobs:
         with:
           name: image-issuer-qemu-x86_64
           path: ${{ runner.temp }}/formation/issuer-image
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formation-tools-x86_64
+          path: ${{ runner.temp }}/formation/tools
       - name: The test ceremony
         working-directory: issuer
         run: |
@@ -2625,10 +2684,13 @@ jobs:
         run: |
           set -o pipefail
           if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, slow"; fi
+          tools=$RUNNER_TEMP/formation/tools
+          chmod +x "$tools/fx" "$tools/felixd"
           sudo python3 -I scripts/formation_test.py run \
             --image "$(ls "$RUNNER_TEMP"/formation/image/*-production-x86_64.raw)" \
             --issuer-image "$(ls "$RUNNER_TEMP"/formation/issuer-image/*-issuer-x86_64.raw)" \
             --ceremony-bin issuer/target/debug/nl-test-ceremony --founders "$FOUNDERS" --storage 1 \
+            --fx-bin "$tools/fx" --felixd "$tools/felixd" --admission "$tools/admission.wasm" \
             --work "$RUNNER_TEMP/formation/work" --out "$RUNNER_TEMP/formation/out" 2>&1 | tee "$RUNNER_TEMP/formation/formation.txt"
       - name: Summary
         if: always()
@@ -4013,7 +4075,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation-tools, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

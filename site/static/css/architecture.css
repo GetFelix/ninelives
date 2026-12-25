@@ -97,8 +97,15 @@
 .seg input:checked + span { background: var(--text); color: var(--bg); }
 .seg input:focus-visible + span { outline: 3px solid var(--amber-text); outline-offset: 2px; }
 @media (max-width: 560px) { .seg span { flex-direction: column; gap: 4px; min-height: 52px; padding: 0 2px; font-size: 14px; } .seg i { font-size: 0; line-height: 0; } }
-.arch-show p { max-width: 68ch; margin: 12px 0 0; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.arch-show p { margin: 12px 0 0; color: var(--muted); font-size: 16px; line-height: 1.5; }
 .arch-show p:not([data-when="design"]) { display: none; }
+.arch-page .page-after .lede, .arch-head .lede, .arch-part .page-head .lede { max-width: none; text-wrap: pretty; }
+@media (max-width: 1099.98px) { .seg { max-width: none; } }
+/* With room beside it, the note stands next to the buttons. */
+@media (min-width: 1100px) {
+  .arch-head + .arch-page .arch-show { display: grid; grid-template-columns: 540px minmax(0, 1fr); gap: 0 28px; align-items: center; }
+  .arch-head + .arch-page .arch-show p { margin: 0; }
+}
 
 /* One box */
 .ab {
@@ -174,8 +181,7 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
 }
 @keyframes beat { 0% { opacity: 0.75; transform: scale(1); box-shadow: 0 0 0 2px var(--path); } 11%, 100% { opacity: 0; transform: scale(1.9); box-shadow: 0 0 0 1px var(--path); } }
 
-@media (max-width: 1099.98px) {
-  .arch { max-width: 560px; margin-inline: auto; }
+@media (max-width: 759.98px) {
   /* The first row of people is the last one here: the request leaves from Mission Control, and
      its line passes the log's heading. */
   .people { flex-wrap: wrap-reverse; }
@@ -202,7 +208,7 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
 }
 
 /* The picture, wide */
-@media (min-width: 1100px) {
+@media (min-width: 760px) {
   .arch {
     grid-template-columns: 142px repeat(24, minmax(0, 1fr));
     grid-template-rows: auto 30px 40px auto 64px auto auto auto 58px 16px auto auto auto auto 14px 46px auto;
@@ -286,7 +292,44 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
   .outside .ab::after { content: ""; position: absolute; left: 50%; top: -10px; margin-left: -5px; border: solid transparent; border-width: 8px 5px 0; border-top-color: var(--t); }
 }
 
-@media (min-width: 1100px) and (max-width: 1279.98px) { .felix span { display: none; } }
+@media (min-width: 760px) and (max-width: 1279.98px) { .felix span { display: none; } }
+
+/* The same picture on a tablet or in a narrow window: the lanes' names stand on end, so the
+   drawing starts where the page's text does. */
+@media (min-width: 760px) and (max-width: 1099.98px) {
+  .arch { grid-template-columns: 24px repeat(24, minmax(0, 1fr)); column-gap: 5px; }
+  .arch > .al { align-self: center; justify-self: start; margin: 0 0 0 -4px; writing-mode: vertical-rl; transform: rotate(180deg); font-size: 1.16rem; line-height: 1.2; white-space: nowrap; }
+  .arch > .al-decide { grid-row: 3 / 6; }
+  .arch > .al-do { grid-row: 10 / 16; }
+  .ab { padding: 9px 10px 10px; font-size: 14px; }
+  .ab b { font-size: 15px; }
+  .people, .outside { gap: 10px; }
+  .deciders .ab { padding: 8px 9px 9px; }
+  .rec { font-size: 15px; }
+  .rec code { font-size: 12px; }
+  .arch > .felix { padding: 11px 14px 10px; }
+  .reads .row { flex-direction: column; gap: 6px; }
+  .reads .ab { padding: 5px 10px 6px; }
+  .reads .ab :is(b, span:not(.sr-only)) { display: inline; margin-right: 5px; }
+  .image .row > *, .kinds > * { flex-basis: 76px; }
+  .arch > .roles { padding: 0 9px 9px; }
+}
+
+@media (min-width: 760px) and (max-width: 1019.98px) { .felix a { display: inline-block; max-width: 7.6em; } }
+@media (min-width: 760px) and (max-width: 899.98px) {
+  .arch > .rec { padding: 11px 3px; font-size: 14px; }
+  .rec code { font-size: 11.5px; }
+  .arch > .roles { padding: 0 7px 9px; }
+  .roles .ab { padding-inline: 8px; }
+  .arch > .r2 { grid-column: 7 / span 5; margin-right: 8px; }
+}
+
+/* A large phone, or a phone on its side: one column, with the short boxes side by side. */
+@media (min-width: 560px) and (max-width: 759.98px) {
+  .people, .outside, .image .row, .roles .row { flex-wrap: nowrap; }
+  .people > *, .outside > *, .image .row > *, .roles .row > * { flex-basis: 0; }
+  .deciders > * { flex-basis: 30%; }
+}
 
 /* The tree of names on the overview */
 .names ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
@@ -298,15 +341,18 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
    page's target, and everything the step doesn't touch steps back. */
 .arch > a.wire { scroll-margin: 40vh 0 46vh; }
 .arch > :is(.w1, .w8) { scroll-margin-top: 26vh; }
+.arch > :is(.w6, .w7) { scroll-margin-top: 28vh; }
 .arch [id^="at-"] { scroll-margin-top: 32vh; }
 .arch-steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 26px 28px; margin: 0; padding: 0; list-style: none; }
+@media (min-width: 560px) and (max-width: 1099.98px) { .arch-steps { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .arch-steps .go { display: flex; gap: 11px; align-items: center; min-height: 32px; color: var(--text); font-weight: 600; line-height: 1.3; text-decoration: none; }
 .arch-steps .go:hover { text-decoration: underline; }
 .arch-steps .go b { flex: none; width: 27px; height: 27px; border-radius: 50%; background: var(--path); color: var(--on-path); font: 600 14px/27px var(--sans); text-align: center; }
 .arch-steps p { margin: 4px 0 0 38px; color: var(--muted); font-size: 16px; line-height: 1.5; }
 .arch-steps nav { display: none; }
 .arch :is(.ab, .rec, .al, .wire, h3, .names li, .felix, .rest) { transition: opacity 0.25s ease; }
-.arch:has(> .wire:target) :is(.ab, .rec, .al, .wire, h3, .names li, .felix, .rest) { opacity: 0.28; }
+/* :where, so that the lines below win: they name what the step touches. */
+.arch:has(> .wire:target) :where(.ab, .rec, .al, .wire, h3, .names li, .felix, .rest) { opacity: 0.28; }
 .arch:has(> .w1:target) :is(.w1, #at-mission-control, .r1),
 .arch:has(> .w2:target) :is(.w2, .r1, .admission),
 .arch:has(> .w3:target) :is(.w3, .admission, .r2),
@@ -430,7 +476,18 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
 .pieces li span { color: var(--muted); }
 .pieces li small { font-size: 14.5px; overflow-wrap: anywhere; }
 .pieces li small a { margin-right: 14px; }
-@media (max-width: 960px) { .arch-cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 960px) {
+  .arch-cols { grid-template-columns: minmax(0, 1fr); }
+}
+/* What stands beside a part's drawing goes under it in columns, the decisions being the long one. */
+@media (min-width: 560px) and (max-width: 960px) {
+  .arch-side { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 30px 32px; }
+  .arch-side section:nth-child(2) { grid-area: 1 / 2 / span 2 / auto; }
+}
+@media (min-width: 800px) and (max-width: 960px) {
+  .arch-side { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto; }
+  .arch-side section:nth-child(2) { grid-area: 1 / 2; }
+}
 @media (max-width: 680px) {
   .sheet { margin: 0 -8px; padding: 14px; }
   .blk .ab { padding: 11px 12px 12px; }

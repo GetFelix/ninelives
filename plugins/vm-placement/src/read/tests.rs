@@ -42,8 +42,9 @@ fn a_vm_and_a_volume_from_their_events() {
         input(&vol),
         Some(Input::Volume {
             length: Some(8192),
+            owner: Some(ref o),
             ..
-        })
+        }) if o == "web-1"
     ));
     let gone = event(&bytes(
         "storage-local.volume.v1a-d0",

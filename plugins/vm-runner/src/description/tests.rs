@@ -132,6 +132,14 @@ fn what_is_refused() {
             Box::new(|v| v["answers"][0]["what"] = "reader/text".into()),
         ),
         (
+            "a volume name longer than its disk's serial allows",
+            Box::new(|v| {
+                v["volumes"] = serde_json::json!(["abcdefghijklmnopqrs"]);
+                v["containers"][0]["volumes"] = serde_json::json!({"abcdefghijklmnopqrs": "/x"});
+                v["generate"] = serde_json::json!([]);
+            }),
+        ),
+        (
             "too many disks",
             Box::new(|v| v["volumes"] = serde_json::json!(["data", "a", "b", "c", "d", "e"])),
         ),

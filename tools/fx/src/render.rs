@@ -41,7 +41,7 @@ fn name(text: &str) -> String {
 }
 
 /// At most `max` bytes of `b`, escaped, and how many more there were.
-fn preview(b: &Bytes, max: usize) -> String {
+pub(crate) fn preview(b: &Bytes, max: usize) -> String {
     let shown = b.kept.get(..max.min(b.kept.len())).unwrap_or_default();
     let more = b.len.saturating_sub(shown.len());
     if more == 0 {
@@ -82,7 +82,7 @@ fn civil(days: u64) -> (u64, u64, u64) {
     (y, m, d)
 }
 
-fn appended(meta: &Meta) -> String {
+pub(crate) fn appended(meta: &Meta) -> String {
     let by = meta.publisher.as_ref().map_or_else(
         || "no publisher recorded".to_owned(),
         |p| format!("published by {}", preview(p, TEXT_BYTES)),
@@ -329,7 +329,7 @@ fn claim_text(at: &str, claim: &Claim) -> String {
 }
 
 /// Bytes in JSON: escaped text, hex, and the full length.
-fn bytes_json(b: &Bytes) -> Value {
+pub(crate) fn bytes_json(b: &Bytes) -> Value {
     let hex: String = b.kept.iter().map(|x| format!("{x:02x}")).collect();
     json!({ "text": escape(&b.kept), "hex": hex, "len": b.len })
 }

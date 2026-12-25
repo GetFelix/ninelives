@@ -260,6 +260,38 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  # fx on a Mac, with the fx job: its login keychain store (src/keychain.rs)
+  # is compiled for macOS alone, so only here is it linted, built and run
+  # against a real keychain. fx's lint and tests and nothing else, since a
+  # Mac's minutes cost several of Linux's.
+  fx-macos:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.fx == 'true'
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: tools/fx
+    env:
+      CARGO_TERM_COLOR: always
+      # The keychain test fails here, where elsewhere it would say it
+      # skipped, when it cannot reach the login keychain.
+      FX_KEYCHAIN_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: The keychain the tests reach
+        run: |
+          security default-keychain
+          security list-keychains
+      - name: clippy
+        run: cargo clippy --locked -p ninelives-fx --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked -p ninelives-fx
+
   mission-control:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.mission_control == 'true'
@@ -4161,7 +4193,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation-tools, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, fx-macos, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation-tools, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

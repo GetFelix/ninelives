@@ -20,6 +20,9 @@ mod idp;
 mod import;
 mod intake;
 mod issuer;
+// The login keychain's store runs on macOS; its rules are tested everywhere.
+#[cfg(any(target_os = "macos", test))]
+mod keychain;
 mod library;
 mod login;
 mod ls;
@@ -1338,6 +1341,7 @@ fn login_command(l: &login::Login) -> ExitCode {
             timeout: std::time::Duration::from_secs(30),
         }));
         let rng = ring::rand::SystemRandom::new();
+        let mut keys = login::system();
         let mut show = |url: &str| {
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -1354,7 +1358,7 @@ fn login_command(l: &login::Login) -> ExitCode {
                 web: &mut web,
                 redirect: &mut redirect,
                 people: &mut people,
-                keys: &mut login::Kernel,
+                keys: keys.as_mut(),
                 felix: &mut felix,
                 rng: &rng,
                 show: &mut show,

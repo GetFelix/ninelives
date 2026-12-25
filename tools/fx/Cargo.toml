@@ -64,6 +64,12 @@ tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2.191", default-features = false }
 
+# The login keychain, which `fx login` keeps a person's device key and Felix
+# tokens in on macOS (src/keychain.rs), through its safe API. Already here
+# under rustls-native-certs, at this version.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7.0", default-features = false }
+
 [dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }
 # Tests that wait for Felix run on a paused clock.

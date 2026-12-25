@@ -13,6 +13,8 @@ import ci_changes as cc  # noqa: E402
 CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "figures", "models", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
+# fx on a Mac, for its login keychain store, runs with the fx job.
+CRATE_MAC = ["fx-macos"]
 
 
 def ran(event: str, *files: str) -> set[str]:
@@ -175,6 +177,16 @@ class Workflow(unittest.TestCase):
         for job in CRATE_ARM:
             self.assertIn("needs: kernel-changes", self.job(job), job)
             self.assertIn("if: needs.kernel-changes.outputs.init == 'true'", self.job(job), job)
+
+    def test_fx_runs_on_a_mac_with_the_fx_job(self):
+        ok = re.search(r"needs: \[(.*)\]", self.job("ci-ok")).group(1).split(", ")
+        for job in CRATE_MAC:
+            self.assertIn("needs: kernel-changes", self.job(job), job)
+            self.assertIn("if: needs.kernel-changes.outputs.fx == 'true'", self.job(job), job)
+            self.assertRegex(self.job(job), r"runs-on: macos-\d+\n", job)
+            # Skipped, it is no failure: CI ok takes success or skipped.
+            self.assertIn(job, ok)
+        self.assertIn("(success|skipped)", self.job("ci-ok"))
 
     def test_the_kernel_matrix_comes_from_the_output(self):
         self.assertIn("include: ${{ fromJSON(needs.kernel-changes.outputs.kernels) }}", self.job("kernel"))

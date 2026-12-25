@@ -1059,6 +1059,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-pki-types",
  "ruzstd",
+ "security-framework",
  "serde_json",
  "tokio",
  "zeroize",

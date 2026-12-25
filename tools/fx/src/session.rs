@@ -9,8 +9,8 @@
 //!    403 "no permissions" is a sign-in Felix grants nothing to yet: the
 //!    principal fx prints is what an operator grants to (choice 5).
 //! 5. **Session.** The access token and the refresh token are kept in the
-//!    kernel's user keyring beside the key, never in a file (I6), each
-//!    removed by the kernel when it ends and no later than the certificate.
+//!    system's key store beside the key, never in a file (I6), each gone
+//!    when it ends and no later than the certificate.
 //!    A command that reaches the brokers as the person takes the token from
 //!    there, refreshed over the same certificate when it has less than
 //!    [`MARGIN`] left. When Felix refuses the refresh, the session is over
@@ -31,7 +31,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use zeroize::Zeroizing;
 
 use crate::controlplane::{CpConn, Failed, Https};
-use crate::login::{FILE, KeyStore, key_name, principal, spki_of};
+use crate::login::{DROPPED, FILE, KeyStore, STORE, key_name, principal, spki_of};
 use crate::render::escape;
 use crate::tokens::{Audience, Felix, Got, MARGIN, Store};
 
@@ -109,11 +109,10 @@ impl Missing {
                 "your sign-in ends within 10 minutes, or has ended: run fx login --idp again"
                     .to_owned()
             }
-            Missing::KeyGone => {
-                "your sign-in's key is no longer in the kernel keyring (a restart or a new login \
-                 session ends it): run fx login --idp again"
-                    .to_owned()
-            }
+            Missing::KeyGone => format!(
+                "your sign-in's key is no longer in the {STORE} ({DROPPED}): run fx login --idp \
+                 again"
+            ),
         }
     }
 }
@@ -235,9 +234,9 @@ pub(crate) fn ensure(
     };
     let token = keys
         .get(&token_name(&who.key, AUDIENCE, false))?
-        .ok_or("the kernel keyring did not keep the token: run fx login --idp again")?;
+        .ok_or_else(|| format!("the {STORE} did not keep the token: run fx login --idp again"))?;
     let token = String::from_utf8(token.to_vec())
-        .map_err(|_| "the token in the kernel keyring does not read".to_owned())?;
+        .map_err(|_| format!("the token in the {STORE} does not read"))?;
     Ok((Zeroizing::new(token), got))
 }
 
@@ -410,7 +409,8 @@ impl Presents for Session {
         }
         let s = &self.settings;
         let store = Store::open(&s.token_dir, &s.tenant)?;
-        let keys = &mut crate::login::Kernel;
+        let mut store_keys = crate::login::system();
+        let keys = store_keys.as_mut();
         let now = crate::tokens::now();
         let identity = load(&store, keys, now)?.map_err(|m| m.say(&s.tenant))?;
         let (chain, key) = identity.tls();

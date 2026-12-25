@@ -19,8 +19,9 @@
 //!
 //! The certificate is kept as `person.pem` in the tenant's token directory
 //! (0700, 0600), the leaf then the People intermediate, and its key and the
-//! session's tokens in the kernel's user keyring until the certificate
-//! ends, never in a file (I2, I6). A run while the certificate has more
+//! session's tokens in the system's key store until the certificate ends,
+//! never in a file (I2, I6): the kernel's user keyring on Linux, the login
+//! keychain on macOS ([`crate::keychain`]). A run while the certificate has more
 //! than [`MARGIN`] left, its key is still in the keyring and its session
 //! holds a refresh token signs in again only if asked to; otherwise it says
 //! so and is done. Where there is no keyring, there is no sign-in.
@@ -58,6 +59,7 @@ pub(crate) const WAIT: Duration = Duration::from_secs(300);
 /// The longest secret read back from the keyring: the kernel's limit for
 /// its `user` keys. A P-256 PKCS#8 document is 138 bytes; a Felix token is
 /// longer, with every permission it carries.
+#[cfg(target_os = "linux")]
 const MAX_SECRET: usize = 32_767;
 
 /// `fx login`'s settings.
@@ -200,7 +202,8 @@ pub(crate) fn parse(
     })
 }
 
-/// Where a person's device key is kept. Tests use a fake.
+/// Where a person's device key and Felix tokens are kept. Tests use a
+/// fake.
 pub(crate) trait KeyStore {
     /// Keeps `key` as `name` for `ttl` seconds, replacing one of that name.
     fn put(&mut self, name: &str, key: &[u8], ttl: u32) -> Result<(), String>;
@@ -211,12 +214,44 @@ pub(crate) trait KeyStore {
 }
 
 /// The kernel's user keyring.
+#[cfg(target_os = "linux")]
 pub(crate) struct Kernel;
 
+/// What fx calls the key store it uses here, in what it prints.
+#[cfg(target_os = "linux")]
+pub(crate) const STORE: &str = "kernel keyring";
+#[cfg(target_os = "macos")]
+pub(crate) const STORE: &str = "login keychain";
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) const STORE: &str = "key store";
+
+/// When the store drops a key before its end, for a person who finds it
+/// gone.
+#[cfg(target_os = "linux")]
+pub(crate) const DROPPED: &str = "a restart or a new login session ends it";
+#[cfg(not(target_os = "linux"))]
+pub(crate) const DROPPED: &str = "it was removed";
+
+/// The key store on this system: the kernel's user keyring on Linux, the
+/// login keychain on macOS, and none elsewhere.
+pub(crate) fn system() -> Box<dyn KeyStore> {
+    #[cfg(target_os = "linux")]
+    let store: Box<dyn KeyStore> = Box::new(Kernel);
+    #[cfg(target_os = "macos")]
+    let store: Box<dyn KeyStore> = Box::new(crate::keychain::Keychain::new(
+        crate::keychain::Login::fx(),
+        Box::new(crate::tokens::now),
+    ));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let store: Box<dyn KeyStore> = Box::new(NoStore);
+    store
+}
+
 /// Why a person can't sign in on this system, if they can't: fx keeps a
-/// person's key only in a key store, never in a file (sign-in I2), and has
-/// one only on Linux so far. Checked before the browser opens, so nobody
-/// signs in to their identity provider for nothing.
+/// person's key only in a key store, never in a file (sign-in I2): the
+/// kernel keyring on Linux, and on macOS the login keychain, which is not
+/// turned on until it has run on a Mac. Checked before the browser opens,
+/// so nobody signs in to their identity provider for nothing.
 pub(crate) fn unsupported() -> Option<&'static str> {
     unsupported_on(std::env::consts::OS)
 }
@@ -252,14 +287,14 @@ impl KeyStore for Kernel {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-impl KeyStore for Kernel {
+/// No key store: nothing is kept, so there is no sign-in.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) struct NoStore;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl KeyStore for NoStore {
     fn put(&mut self, _name: &str, _key: &[u8], _ttl: u32) -> Result<(), String> {
-        Err(
-            "fx keeps a person's key only in the Linux kernel keyring so far: no key store here, \
-             so no sign-in"
-                .to_owned(),
-        )
+        Err("fx has no key store on this system, so no sign-in".to_owned())
     }
 
     fn get(&mut self, _name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
@@ -755,7 +790,7 @@ pub(crate) fn text(signed: &Signed, tenant: &str, json: bool) -> String {
             "principal": signed.principal,
             "not_after": crate::issuer::millis(signed.not_after.saturating_mul(1000)),
             "got": if signed.held { "held" } else { "signed-in" },
-            "key": format!("kernel keyring: {}", signed.key),
+            "key": format!("{STORE}: {}", signed.key),
             "felix": felix,
         })
         .to_string();
@@ -764,7 +799,7 @@ pub(crate) fn text(signed: &Signed, tenant: &str, json: bool) -> String {
     }
     let session = match signed.felix {
         Exchanged::Session => format!(
-            "Felix: a session at the brokers in tenant {tenant}, its tokens in the kernel keyring \
+            "Felix: a session at the brokers in tenant {tenant}, its tokens in the {STORE} \
              beside the key; fx commands use it when no --token-file is given\n"
         ),
         Exchanged::NoGrants => format!(
@@ -775,7 +810,7 @@ pub(crate) fn text(signed: &Signed, tenant: &str, json: bool) -> String {
         ),
     };
     format!(
-        "{}principal {} until {}\ncertificate {}\nits key: the kernel keyring's {}\n{session}",
+        "{}principal {} until {}\ncertificate {}\nits key: the {STORE}'s {}\n{session}",
         if signed.held {
             "Still signed in (--again for a new sign-in): "
         } else {

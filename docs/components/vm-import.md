@@ -200,7 +200,10 @@ NineLives can't see the other one.
 - **Hostile files.** A backup may come from somebody else's cluster. The readers are
   small, in Rust with no `unsafe`, bounded, and fuzzed. They run as the person, on
   their computer. Paths in an archive are never used as paths. An OVF is read with
-  document types and outside references off.
+  document types and outside references off. A disk that points at another file, by a
+  `vmdk`'s extents or parent or a qcow2's backing file, is refused unless the file is
+  one that the archive or the command itself names, or an import would send a file of
+  the person's own, such as a key, to the cluster as a disk.
 - **A file that unpacks to something huge.** A disk's length is checked against 64 TiB
   and the room there is before a byte is written, and zeros take none.
 - **A hostile guest** is what every guest is taken for (T86, T88). `virtio-scsi` and
@@ -214,7 +217,7 @@ NineLives can't see the other one.
 | Test | Where |
 |---|---|
 | A `vma` with two disks, blocks out of order and mixed, a sparse disk, a memory state, and a header, extent or length that lies | Unit, against files made by Proxmox's own `vma` tool and made by hand |
-| An `ova` with stream-optimized and plain `vmdk`, a wrong manifest, a path that leaves the archive, an entity bomb | Unit |
+| An `ova` with stream-optimized and plain `vmdk`, a wrong manifest, a path that leaves the archive, an extent or backing file outside it, an entity bomb | Unit |
 | N3: the bytes are those that `qemu-img` and `vma extract` give | CI |
 | N4: a configuration full of marked secrets, then a search of the request and the output | Unit |
 | Both readers against bytes from a fuzzer | Fuzz targets |

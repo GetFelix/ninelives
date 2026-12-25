@@ -57,6 +57,9 @@ entry names another VM, which is refused while a QEMU has the file. A request fo
 a volume names the VM, and a volume whose owner is another VM is refused. Handing
 a volume starts its attach fence (L3) again at 0: the new VM's claim counts its
 own epochs, and the old owner's requests are refused by L2 whatever their epoch.
+If the volume later comes back to a VM it was with before, an attach of an older
+claim of that VM's is no longer refused by the fence. It still can't write beside
+another one (L6).
 [0033](../decisions/0033-vm-volumes-on-xfs.md) moves volumes and cached images to an
 XFS partition, where a snapshot, a roll back and a volume from an image share blocks.
 That is not built.

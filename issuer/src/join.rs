@@ -878,23 +878,34 @@ impl<D: Disk> Joins<'_, D> {
     }
 
     /// Check 10 and the env values: the policy's, the node id, and every
-    /// active storage broker as `<node id>:<port>`, counting this machine
-    /// when it is one. A storage or worker join with no broker to list
+    /// active storage broker as `<address>:<port>`, at the fixed address its
+    /// token gave it (formation.md, "A broker's own address"), counting this
+    /// machine, at `own`, when it is one. A storage broker with no address,
+    /// from a token made before storage tokens carried one, can't be reached
+    /// and is left out. A storage or worker join with no broker to list
     /// waits; a core join never does.
-    fn env(&self, node: &str, role: Role, now: u64) -> Result<Vec<(String, String)>, Why> {
+    fn env(
+        &self,
+        node: &str,
+        role: Role,
+        own: Option<IpAddr>,
+        now: u64,
+    ) -> Result<Vec<(String, String)>, Why> {
         let state = self.registry.state();
-        let mut brokers: Vec<&str> = state
+        let mut brokers: Vec<(&str, IpAddr)> = state
             .nodes()
             .filter(|(id, n)| *id != node && n.role == Role::Storage && n.active(now))
-            .map(|(id, _)| id)
+            .filter_map(|(id, n)| n.address.map(|a| (id, a)))
             .collect();
-        if role == Role::Storage {
-            brokers.push(node);
-            brokers.sort_unstable();
+        if role == Role::Storage
+            && let Some(at) = own
+        {
+            brokers.push((node, at));
         }
+        brokers.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let mut list = String::new();
-        for id in brokers {
-            let item = format!("{id}:{}", self.policy.broker_port);
+        for (_, at) in brokers {
+            let item = socket_address(at, self.policy.broker_port);
             let sep = usize::from(!list.is_empty());
             if list.len().saturating_add(sep).saturating_add(item.len()) > MAX_ENV_VALUE {
                 break;
@@ -927,7 +938,7 @@ impl<D: Disk> Joins<'_, D> {
     /// names and, for a founder, the bootstrap seed (formation.md, "What a
     /// core machine is given" and "A broker's own address").
     fn parts(&self, token: &Token, now: u64) -> Result<Parts, Why> {
-        let mut env = self.env(&token.node, token.role, now)?;
+        let mut env = self.env(&token.node, token.role, token.address, now)?;
         let raft = match token.role {
             Role::Core => self.raft(&token.node, token.address)?,
             Role::Storage | Role::Worker => None,

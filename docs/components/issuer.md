@@ -181,8 +181,12 @@ Decided, for the issuer's side:
   slow machine should not need a new token. Proof kinds that are not the
   Challenge's are `bad_request`; every other refusal of a token or its keys
   is `token_refused`.
-- `FELIX_BROKERS` is every active storage broker as `<node id>:<port>`,
-  comma-separated, in node id order, with the client port from `config`. A
+- `FELIX_BROKERS` is every active storage broker as `<address>:<port>`,
+  at the fixed address its token gave it ([formation](formation.md)), an
+  IPv6 one in brackets, comma-separated, in node id order, with the client
+  port from `config`. A node id is no address a client can reach. A storage
+  machine whose token carried no address, one made before storage tokens
+  did, is left out. A
   node is active while it is not revoked and holds a certificate that has
   not run out. The list is a seed list, so when it would pass the 1023 bytes
   an env value may hold, it stops at the last broker that fits. A core join

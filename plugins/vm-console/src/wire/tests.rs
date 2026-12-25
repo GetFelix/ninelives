@@ -16,9 +16,50 @@ fn requests_and_replies_read_back() {
         Reply::Refused(Reason::NotRunning),
         Reply::Refused(Reason::Layout),
         Reply::Refused(Reason::Failed),
+        Reply::Running {
+            vms: vec![],
+            more: false,
+        },
+        Reply::Running {
+            vms: (0..16).map(|i| format!("web-{i}")).collect(),
+            more: true,
+        },
     ] {
         assert_eq!(Reply::decode(&reply.encode()), Ok(reply));
     }
+    for ask in [
+        Ask::Running { after: None },
+        Ask::Running {
+            after: Some("web-1".into()),
+        },
+        Ask::Console(Request {
+            vm: "web-1".into(),
+            which: Which::Screen,
+        }),
+    ] {
+        assert_eq!(Ask::decode(&ask.encode()), Ok(ask));
+    }
+    // The fullest reply fits a message.
+    let full = Reply::Running {
+        vms: (0..16).map(|i| format!("{i:x>64}")).collect(),
+        more: true,
+    }
+    .encode();
+    assert!(full.len() <= MAX_MESSAGE);
+    for bad in [
+        &[4, 0][..],
+        &[4, 1, b'A'],
+        &[5, 17],
+        &[5, 1, 1, b'a'],
+        &[5, 0, 2],
+    ] {
+        assert!(
+            Ask::decode(bad).is_err() || Reply::decode(bad).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(Reply::decode(&[5, 0, 2]), Err(Malformed));
+    assert_eq!(Ask::decode(&[4, 0]), Err(Malformed));
 }
 
 #[test]

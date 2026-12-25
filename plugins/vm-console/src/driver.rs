@@ -20,7 +20,7 @@ use rustix::net::{
     accept_with, bind, connect, listen as listen_on, recvmsg, sendmsg, socket_with,
 };
 
-use crate::wire::{MAX_MESSAGE, Reason, Reply, Request, Which};
+use crate::wire::{Ask, MAX_MESSAGE, MAX_RUNNING, Reason, Reply, Request, Which};
 
 /// Where the image puts the driver's console socket.
 pub const SOCKET: &str = "/run/ninelives/vm-driver/console";
@@ -63,9 +63,7 @@ fn bad(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.to_owned())
 }
 
-/// The proxy's side: one request on a connection of its own, the console
-/// back as a descriptor.
-pub fn ask(socket: &Path, vm: &str, which: Which) -> Result<OwnedFd, AskError> {
+fn connect_to(socket: &Path) -> Result<OwnedFd, AskError> {
     let fd = socket_with(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
@@ -75,17 +73,30 @@ pub fn ask(socket: &Path, vm: &str, which: Which) -> Result<OwnedFd, AskError> {
     set_socket_timeout(&fd, Timeout::Recv, Some(WITHIN))?;
     set_socket_timeout(&fd, Timeout::Send, Some(WITHIN))?;
     connect(&fd, &SocketAddrUnix::new(socket)?)?;
-    let request = Request {
-        vm: vm.to_owned(),
-        which,
-    }
-    .encode();
+    Ok(fd)
+}
+
+fn send_ask(fd: &OwnedFd, ask: &Ask) -> Result<(), AskError> {
     let mut none: [MaybeUninit<u8>; 0] = [];
     sendmsg(
-        &fd,
-        &[io::IoSlice::new(&request)],
+        fd,
+        &[io::IoSlice::new(&ask.encode())],
         &mut SendAncillaryBuffer::new(&mut none),
         SendFlags::NOSIGNAL,
+    )?;
+    Ok(())
+}
+
+/// The proxy's side: one request on a connection of its own, the console
+/// back as a descriptor.
+pub fn ask(socket: &Path, vm: &str, which: Which) -> Result<OwnedFd, AskError> {
+    let fd = connect_to(socket)?;
+    send_ask(
+        &fd,
+        &Ask::Console(Request {
+            vm: vm.to_owned(),
+            which,
+        }),
     )?;
     let (reply, console) = receive(&fd)?;
     match (reply, console) {
@@ -93,6 +104,57 @@ pub fn ask(socket: &Path, vm: &str, which: Which) -> Result<OwnedFd, AskError> {
         (Reply::Refused(reason), None) => Err(AskError::Refused(reason)),
         _ => Err(AskError::Io(bad("a reply and its descriptor do not match"))),
     }
+}
+
+/// The most VMs the proxy reads from the driver: far more than a machine
+/// runs, so a driver that answers `more` for ever cannot keep it asking.
+const MAX_VMS: usize = 4096;
+
+/// The proxy's side: every VM the driver runs here now, a page a
+/// connection.
+pub fn running(socket: &Path) -> Result<Vec<String>, AskError> {
+    let mut out: Vec<String> = Vec::new();
+    loop {
+        let fd = connect_to(socket)?;
+        send_ask(
+            &fd,
+            &Ask::Running {
+                after: out.last().cloned(),
+            },
+        )?;
+        match receive(&fd)? {
+            (Reply::Running { vms, more }, None) => {
+                // In id order and after the last one, or the driver's list
+                // moved under us; either way it is read again next time.
+                if vms
+                    .first()
+                    .zip(out.last())
+                    .is_some_and(|(first, last)| first <= last)
+                    || vms.windows(2).any(|w| w.first() >= w.get(1))
+                {
+                    return Err(AskError::Io(bad("VMs out of order")));
+                }
+                out.extend(vms);
+                if !more {
+                    return Ok(out);
+                }
+                if out.len() > MAX_VMS {
+                    return Err(AskError::Io(bad("too many VMs")));
+                }
+            }
+            (Reply::Refused(reason), None) => return Err(AskError::Refused(reason)),
+            _ => return Err(AskError::Io(bad("not a list of VMs"))),
+        }
+    }
+}
+
+/// What the driver answers from: the VMs it runs.
+pub trait Host {
+    /// The VM's console as a descriptor, or why not. Runs with the
+    /// connection open, so it should be quick.
+    fn console(&self, request: &Request) -> Result<OwnedFd, Reason>;
+    /// The VMs it runs here now under their current claims.
+    fn running(&self) -> Vec<String>;
 }
 
 fn receive(fd: &OwnedFd) -> Result<(Reply, Option<OwnedFd>), AskError> {
@@ -149,15 +211,9 @@ pub fn listen(path: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// Accepts one connection, and answers its one request with `console`
-/// when the peer is `proxy_uid`. Any other peer is dropped unanswered.
-/// `console` gives the VM's console as a descriptor, or why not; it runs
-/// with the connection open, so it should be quick.
-pub fn serve_one(
-    listener: &OwnedFd,
-    proxy_uid: u32,
-    console: impl FnOnce(&Request) -> Result<OwnedFd, Reason>,
-) -> io::Result<()> {
+/// Accepts one connection, and answers its one request from `host` when
+/// the peer is `proxy_uid`. Any other peer is dropped unanswered.
+pub fn serve_one(listener: &OwnedFd, proxy_uid: u32, host: &dyn Host) -> io::Result<()> {
     let conn = accept_with(listener, SocketFlags::CLOEXEC)?;
     let peer = socket_peercred(&conn)?;
     if peer.uid.as_raw() != proxy_uid {
@@ -177,13 +233,25 @@ pub fn serve_one(
         Err(Errno::AGAIN | Errno::CONNRESET) => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    let answer = match buf.get(..msg.bytes).map(Request::decode) {
-        Some(Ok(request)) if !msg.flags.contains(ReturnFlags::TRUNC) => console(&request),
-        _ => Err(Reason::Layout),
+    let ask = match buf.get(..msg.bytes).map(Ask::decode) {
+        Some(Ok(ask)) if !msg.flags.contains(ReturnFlags::TRUNC) => Some(ask),
+        _ => None,
     };
-    let (reply, file) = match answer {
-        Ok(file) => (Reply::Opened, Some(file)),
-        Err(reason) => (Reply::Refused(reason), None),
+    let (reply, file) = match ask {
+        Some(Ask::Console(request)) => match host.console(&request) {
+            Ok(file) => (Reply::Opened, Some(file)),
+            Err(reason) => (Reply::Refused(reason), None),
+        },
+        Some(Ask::Running { after }) => {
+            let mut vms = host.running();
+            vms.sort();
+            vms.dedup();
+            vms.retain(|vm| after.as_ref().is_none_or(|a| vm > a));
+            let more = vms.len() > MAX_RUNNING;
+            vms.truncate(MAX_RUNNING);
+            (Reply::Running { vms, more }, None)
+        }
+        None => (Reply::Refused(Reason::Layout), None),
     };
     let fds: Vec<_> = file.iter().map(|f| f.as_fd()).collect();
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];

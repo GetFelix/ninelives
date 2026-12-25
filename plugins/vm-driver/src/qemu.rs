@@ -364,6 +364,22 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         }
     }
 
+    /// The VMs [`Self::console`] would answer for now: running, not being
+    /// stopped, under a claim not fenced. The proxy reads their `in`
+    /// streams.
+    pub fn console_vms(&self) -> Vec<String> {
+        let fenced = Self::lock(&self.fenced).clone();
+        Self::lock(&self.vms)
+            .iter()
+            .filter(|(id, vm)| {
+                vm.stopping.is_none()
+                    && matches!(vm.exit, ExitState::Waiting(_))
+                    && !fenced.get(*id).copied().unwrap_or(false)
+            })
+            .map(|(id, _)| id.to_string())
+            .collect()
+    }
+
     /// Finds the VMs an earlier driver started: each record under the run
     /// directory whose slot still runs a child. A record whose slot does
     /// not is a VM that ended while no driver watched: it counts as
@@ -533,6 +549,17 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             .get(id.as_str())
             .copied()
             .unwrap_or(false)
+    }
+}
+
+/// The console socket answers from this host.
+impl<L: Launcher, V: Volumes, T: Taps> nl_vm_console::driver::Host for QemuHost<L, V, T> {
+    fn console(&self, request: &ConsoleRequest) -> std::result::Result<OwnedFd, ConsoleReason> {
+        QemuHost::console(self, request)
+    }
+
+    fn running(&self) -> Vec<String> {
+        self.console_vms()
     }
 }
 

@@ -590,6 +590,7 @@ async fn the_console_is_only_a_running_vms() {
     use std::io::{Read as _, Write as _};
 
     let (h, launcher) = host("console");
+    assert!(h.console_vms().is_empty());
     let ask = |which| Request {
         vm: "web-1".into(),
         which,
@@ -603,6 +604,8 @@ async fn the_console_is_only_a_running_vms() {
         .unwrap();
     h.start(&spec(), 3, 5, &key("start")).await.unwrap();
     eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    // The proxy reads its in stream now.
+    assert_eq!(h.console_vms(), vec!["web-1".to_owned()]);
     // The serial console is a connection to the socket QEMU holds.
     let mut console = UnixStream::from(h.console(&ask(Which::Serial)).unwrap());
     let qemu = UnixListener::from(launcher.0.consoles.lock().unwrap().remove(0));
@@ -636,4 +639,5 @@ async fn the_console_is_only_a_running_vms() {
         h.console(&ask(Which::Serial)).unwrap_err(),
         Reason::NotRunning
     );
+    assert!(h.console_vms().is_empty());
 }

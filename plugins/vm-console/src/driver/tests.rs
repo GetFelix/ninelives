@@ -28,6 +28,29 @@ impl Drop for TempDir {
     }
 }
 
+/// A host from two closures.
+struct Fake<C: Fn(&Request) -> Result<OwnedFd, Reason>> {
+    console: C,
+    running: Vec<String>,
+}
+
+impl<C: Fn(&Request) -> Result<OwnedFd, Reason>> Host for Fake<C> {
+    fn console(&self, request: &Request) -> Result<OwnedFd, Reason> {
+        (self.console)(request)
+    }
+
+    fn running(&self) -> Vec<String> {
+        self.running.clone()
+    }
+}
+
+fn host<C: Fn(&Request) -> Result<OwnedFd, Reason>>(console: C) -> Fake<C> {
+    Fake {
+        console,
+        running: Vec::new(),
+    }
+}
+
 /// This process's uid: the owner of a directory it just made.
 fn uid() -> u32 {
     use std::os::unix::fs::MetadataExt as _;
@@ -43,10 +66,14 @@ fn the_proxy_gets_the_serial_console_the_driver_connects_to() {
     let listener = listen(&dir.0.join("console")).unwrap();
     let console_sock = dir.0.join("console.sock");
     let server = std::thread::spawn(move || {
-        serve_one(&listener, uid(), |r| {
-            assert_eq!((r.vm.as_str(), r.which), ("web-1", Which::Serial));
-            connect_serial(&console_sock).map_err(|_| Reason::Failed)
-        })
+        serve_one(
+            &listener,
+            uid(),
+            &host(|r| {
+                assert_eq!((r.vm.as_str(), r.which), ("web-1", Which::Serial));
+                connect_serial(&console_sock).map_err(|_| Reason::Failed)
+            }),
+        )
         .unwrap();
     });
     let console = ask(&dir.0.join("console"), "web-1", Which::Serial).unwrap();
@@ -69,9 +96,9 @@ fn refusals_and_another_uid() {
     let listener = listen(&dir.0.join("console")).unwrap();
     let path = dir.0.join("console");
     let server = std::thread::spawn(move || {
-        serve_one(&listener, uid(), |_| Err(Reason::NotRunning)).unwrap();
+        serve_one(&listener, uid(), &host(|_| Err(Reason::NotRunning))).unwrap();
         // Another uid than the proxy's: dropped unanswered.
-        serve_one(&listener, uid().wrapping_add(1), |_| panic!("asked")).unwrap();
+        serve_one(&listener, uid().wrapping_add(1), &host(|_| panic!("asked"))).unwrap();
     });
     match ask(&path, "web-1", Which::Screen) {
         Err(AskError::Refused(Reason::NotRunning)) => {}
@@ -87,4 +114,28 @@ fn refusals_and_another_uid() {
         ask(&dir.0.join("nothing"), "web-1", Which::Serial),
         Err(AskError::Io(_))
     ));
+}
+
+#[test]
+fn the_proxy_reads_every_running_vm_a_page_at_a_time() {
+    let dir = TempDir::new();
+    let listener = listen(&dir.0.join("console")).unwrap();
+    let path = dir.0.join("console");
+    let mut vms: Vec<String> = (0..40).map(|i| format!("vm-{i:02}")).collect();
+    vms.push("vm-03".into());
+    let fake = Fake {
+        console: |_: &Request| Err(Reason::Failed),
+        running: vms,
+    };
+    let server = std::thread::spawn(move || {
+        // 40 VMs, 16 a page: three connections.
+        for _ in 0..3 {
+            serve_one(&listener, uid(), &fake).unwrap();
+        }
+    });
+    let got = running(&path).unwrap();
+    server.join().unwrap();
+    assert_eq!(got.len(), 40);
+    assert_eq!(got.first().unwrap(), "vm-00");
+    assert_eq!(got.last().unwrap(), "vm-39");
 }

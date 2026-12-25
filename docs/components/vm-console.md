@@ -54,6 +54,8 @@ One datagram each way, as the attach and taps sockets:
 | `console` (1) | proxy | VM id (`u8` length and bytes), which console (`u8`: 0 serial, 1 screen) |
 | `opened` (2) | driver | (empty); one end of a new `socketpair` as `SCM_RIGHTS` |
 | `refused` (3) | driver | reason (`u8`): not running here, the console's layout, failed |
+| `running` (4) | proxy | A VM id to go on after, or empty for the start |
+| `running` (5) | driver | Up to 16 VMs it runs here now under their current claims, in id order (each a `u8` length and bytes; count `u8` first); and whether there are more (`u8`) |
 
 For **serial**, the driver connects to the VM's console socket and passes
 that connection. QEMU's socket chardev takes one client at a time, and a
@@ -62,7 +64,10 @@ asks on its machine, refuses a second serial session on a VM `busy`. For **scree
 `socketpair`, gives one end to QEMU (`getfd`, then `add_client`) and
 passes the other; QEMU's VNC server takes several clients.
 
-The driver answers only for VMs it runs now, under their current claim.
+The driver answers only for VMs it runs now, under their current claim,
+and `running` lists exactly those: the proxy reads the `in` streams of
+the VMs it lists, every few seconds, and ends the sessions of a VM that
+leaves the list (`moved`).
 
 ### The session streams (person to proxy)
 

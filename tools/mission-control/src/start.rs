@@ -180,7 +180,7 @@ mod sample {
 
     /// The entry and the name every state below is of.
     const ENTRY: &str = "getfelix/threshold-alert";
-    const APP: &str = "threshold-alert";
+    const APP: &str = "threshold";
 
     pub(super) fn asked() -> Option<String> {
         let state = crate::page::asked_state()?;
@@ -197,7 +197,7 @@ mod sample {
             Some("failed") => Look::Failed("No broker answered within 5 seconds.".to_string()),
             Some("missing") => found(
                 &[
-                    "The cluster already has a workload threshold-alert-alert. Changing one that was started is an update, which can't be done yet, so give another name.",
+                    "The cluster already has a workload threshold-alert. Changing one that was started is an update, which can't be done yet, so give another name.",
                     "No machine that is up can run it: it needs felixd's record level 12, and the newest reads up to 11.",
                 ],
                 &[

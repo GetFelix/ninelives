@@ -177,7 +177,7 @@ pub(crate) fn Capacity() -> Element {
     };
     let body = if lose_now.starts_with("core") {
         format!(
-            "Raft keeps quorum with 2 of 3 voters. System workloads move to the other core machines. {free} core slots stay free."
+            "Raft keeps quorum with 2 of 3 voters. System programs move to the other core machines. {free} core slots stay free."
         )
     } else {
         format!(
@@ -196,9 +196,6 @@ pub(crate) fn Capacity() -> Element {
         PageHead {
             title: "Capacity",
             lede: "How much room is left, where each figure comes from, and what happens if a machine is lost.",
-            actions: rsx! {
-                Link { class: "btn", to: Route::Cluster {}, "Cluster" }
-            },
         }
 
         Panel {
@@ -389,7 +386,7 @@ pub(crate) fn Capacity() -> Element {
                     }
                 }
                 dt { "Waiting for a slot" }
-                dd { "0 workloads" }
+                dd { "0 programs" }
                 dt { "Waiting for a GPU" }
                 dd { "0 requests" }
             }

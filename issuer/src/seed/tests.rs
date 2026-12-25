@@ -48,6 +48,8 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"tenant.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.view"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.manage"},"#,
+    r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.policy.manage"},"#,
+    r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.assignment.manage"},"#,
     r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
     r#"{"subject":"role:node-core-b","object":"node:core-b","action":"node.manage"}],"#,
     r#""groupings":["#,
@@ -142,4 +144,118 @@ fn a_seed_too_long_for_issued_is_refused() {
     i.issuer = &long;
     i.audience = &long;
     assert!(build(&i).is_ok());
+}
+
+/// The `"name":"value"` strings of one JSON object the seed writes, in
+/// order: the seed has no escapes and no nesting inside a rule.
+fn fields(object: &str) -> Vec<&str> {
+    object.split('"').skip(1).step_by(2).collect()
+}
+
+/// A rule: (subject, object, action).
+type Rule = (String, String, String);
+/// A grouping: (user, role).
+type Assignment = (String, String);
+
+/// The seed's rules and its groupings.
+fn role_table(seed: &str) -> (Vec<Rule>, Vec<Assignment>) {
+    let (_, policies) = seed.split_once(r#""policies":["#).unwrap();
+    let (policies, groupings) = policies.split_once(r#"],"groupings":["#).unwrap();
+    let rules = policies
+        .split("},{")
+        .map(|p| {
+            let f = fields(p);
+            assert_eq!((f[0], f[2], f[4]), ("subject", "object", "action"));
+            (f[1].to_owned(), f[3].to_owned(), f[5].to_owned())
+        })
+        .collect();
+    let groupings = groupings
+        .trim_end_matches("]}")
+        .split("},{")
+        .map(|g| {
+            let f = fields(g);
+            assert_eq!((f[0], f[2]), ("user", "role"));
+            (f[1].to_owned(), f[3].to_owned())
+        })
+        .collect();
+    (rules, groupings)
+}
+
+/// What a token for `group` holds through the seed: (action, object).
+fn held(rules: &[Rule], groupings: &[Assignment], group: &str) -> Vec<(String, String)> {
+    let roles: Vec<&str> = groupings
+        .iter()
+        .filter(|(user, _)| user == group)
+        .map(|(_, role)| role.as_str())
+        .chain([group])
+        .collect();
+    rules
+        .iter()
+        .filter(|(subject, _, _)| roles.contains(&subject.as_str()))
+        .map(|(_, object, action)| (action.clone(), object.clone()))
+        .collect()
+}
+
+#[test]
+fn only_operators_may_write_rules_or_groupings() {
+    let keys = [seed_key(1)];
+    let founders = founders();
+    let seed = String::from_utf8(build(&inputs(&keys, &founders)).unwrap()).unwrap();
+    let (rules, groupings) = role_table(&seed);
+    let group = |name: &str| format!("group:issuer.lab.example#{name}");
+    let cluster = |action: &str| (action.to_owned(), "cluster:*".to_owned());
+
+    // Operators: the two rights a storage machine's node grant needs after
+    // formation, beside the three they had, all over cluster:*, and nothing
+    // over a tenant or a node from the seed (tenant admin is Felix's own
+    // rule for the initial admins).
+    let mut operators = held(&rules, &groupings, &group("operators"));
+    operators.sort();
+    assert_eq!(
+        operators,
+        vec![
+            cluster("node.manage"),
+            cluster("node.view"),
+            cluster("rbac.assignment.manage"),
+            cluster("rbac.policy.manage"),
+            cluster("tenant.manage"),
+        ]
+    );
+    assert!(seed.contains(r#""initial_admin_principals":["group:issuer.lab.example#operators"]"#));
+
+    // A machine's groups: a broker reads the catalog, a founder's node
+    // manages that node alone, felixd's role has no rule until `felixd init`.
+    // None can write a rule or a grouping, or manage a tenant.
+    for (name, expected) in [
+        ("broker", vec![cluster("node.view")]),
+        ("felixd", vec![]),
+        (
+            "node-core-a",
+            vec![("node.manage".to_owned(), "node:core-a".to_owned())],
+        ),
+        (
+            "node-core-b",
+            vec![("node.manage".to_owned(), "node:core-b".to_owned())],
+        ),
+        ("node-storage-1", vec![]),
+    ] {
+        let got = held(&rules, &groupings, &group(name));
+        assert_eq!(got, expected, "{name}");
+        assert!(
+            got.iter()
+                .all(|(action, _)| !action.starts_with("rbac.") && action != "tenant.manage"),
+            "{name}"
+        );
+    }
+
+    // And no rule in the seed gives an RBAC right to any role but the
+    // operators'.
+    for (subject, object, action) in &rules {
+        if action.starts_with("rbac.") || action == "tenant.manage" {
+            assert_eq!(
+                (subject.as_str(), object.as_str()),
+                (OPERATOR_ROLE, "cluster:*")
+            );
+        }
+    }
 }

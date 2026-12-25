@@ -10,6 +10,8 @@ use serde_json::json;
 use crate::body::{self, BodyError, Need, StopAsk, VmAsk, VolumeAsk, Volumes};
 use crate::pick::{self, Machine, Promised, Reason};
 
+pub mod undo;
+
 /// Where an input came from: the stream and the offset, which `fx why`
 /// follows back to the request.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

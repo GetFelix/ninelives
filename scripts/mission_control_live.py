@@ -219,7 +219,7 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     follow.wait("the entry the app started runs", r"boiler-alert@node-\d:running", 60)
     shot("9d-started", page="boiler is started")
     alerts(stack, fx, env, "boiler-alert")
-    shot("9e-running", "boiler-alert", "Workloads")
+    shot("9e-running", "boiler-alert", "Programs")
     shot.close()
 
 
@@ -339,11 +339,13 @@ def check(a, stack, work, processes, system_names):
                 r"^names \[/plant/numbers=cache:views/n /plant/windows=workload:windows /svc/counts=workload:counter\]", 60)
     shot("1b-names-later")
     shot("1c-name", "/plant/windows", "/plant/windows")
-    shot("2-workloads", "counter", "Workloads")
-    # "Why its last output" on the workload's page, then "All in Run"
-    # above the requests at the bottom, two or, with the name service's, three.
+    shot("2-programs", "counter", "Programs")
+    # "Why its last output" on the program's page.
     shot("2a-why", (1317, 647), "Why")
-    shot("2b-run", (1398, 814 if system_names else 781), "Run")
+    # Pages by name, the last a tab whose page has nothing from a cluster yet.
+    shot("2b-requests", "requests", "Requests")
+    shot("2c-run", "run", "Run")
+    shot("2d-cluster", "cluster", "Cluster")
 
     start_entries(a, stack, env, work, admin, follow, processes)
 
@@ -357,8 +359,8 @@ def check(a, stack, work, processes, system_names):
     shot("3-node-lost", "home")
     follow.wait("another node runs the counter", rf"counter@node-{others}:running", 60, since)
     shot("4-moved")
-    # Its claims on both nodes, below the workload.
-    shot("4a-records", "counter", "Workloads")
+    # Its claims on both nodes, below the program.
+    shot("4a-records", "counter", "Programs")
     shot("4a-records", "down")
 
     since = time.time()

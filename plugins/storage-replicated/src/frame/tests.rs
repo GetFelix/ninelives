@@ -35,8 +35,8 @@ fn frames_round_trip() {
         data: vec![1],
     });
     round(Frame::Zero {
-        offset: 0,
-        length: LEN,
+        offset: LEN - u64::from(MAX_WRITE),
+        length: u64::from(MAX_WRITE),
     });
     round(Frame::Flush);
     round(Frame::Hash {
@@ -261,4 +261,13 @@ fn the_hello_names_a_hex_copy_id() {
     assert_eq!(hello(""), Err(Bad::Body(1)));
     assert_eq!(hello("xyz"), Err(Bad::Body(1)));
     assert_eq!(hello(&"a".repeat(MAX_COPY_ID + 1)), Err(Bad::Body(1)));
+}
+
+#[test]
+fn a_zero_is_no_longer_than_a_write() {
+    let zero = |length| Frame::Zero { offset: 0, length }.encode();
+    let volume = Some(u64::from(MAX_WRITE) * 2);
+    let most = u64::from(MAX_WRITE);
+    assert!(Frame::decode(&zero(most), volume).is_ok());
+    assert_eq!(Frame::decode(&zero(most + 1), volume), Err(Bad::Body(ZERO)));
 }

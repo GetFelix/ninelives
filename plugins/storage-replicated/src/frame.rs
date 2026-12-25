@@ -52,6 +52,8 @@ pub enum Frame {
         offset: u64,
         data: Vec<u8>,
     },
+    /// At most `MAX_WRITE` bytes, as a write: the zeros are written out,
+    /// and the answer has the same 3 s.
     Zero {
         offset: u64,
         length: u64,
@@ -235,6 +237,9 @@ impl Frame {
                     return Err(Bad::Body(kind));
                 }
                 within(offset, n, length)?;
+                if n > u64::from(MAX_WRITE) {
+                    return Err(Bad::Body(kind));
+                }
                 Frame::Zero { offset, length: n }
             }
             FLUSH => Frame::Flush,

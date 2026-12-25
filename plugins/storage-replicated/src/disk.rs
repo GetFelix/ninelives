@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 
-use crate::frame::Frame;
+use crate::frame::{Frame, MAX_WRITE};
 use crate::nbd::{self, Disk};
 use crate::volume::{Outcome, Volume};
 
@@ -76,8 +76,23 @@ impl<S: Read + Write, R: Record<S>> Disk for VolumeDisk<S, R> {
         })
     }
 
+    /// A guest zeroes up to 4 GiB in one request, and the copies write the
+    /// zeros out. The peer has 3 s to answer a frame, so a long one goes in
+    /// steps; in one frame it would cost the volume its peer.
     fn zero(&mut self, offset: u64, length: u64) -> Result<(), u32> {
-        self.until_answered(|v| v.write(Frame::Zero { offset, length }))
+        let mut done = 0u64;
+        while done < length {
+            let at = offset.saturating_add(done);
+            let n = length.saturating_sub(done).min(u64::from(MAX_WRITE));
+            self.until_answered(|v| {
+                v.write(Frame::Zero {
+                    offset: at,
+                    length: n,
+                })
+            })?;
+            done = done.saturating_add(n);
+        }
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<(), u32> {

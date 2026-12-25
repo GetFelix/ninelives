@@ -148,14 +148,23 @@ fn keys() {
 
 #[test]
 fn statuses() {
-    assert_eq!(status(Qemu::Running { version: 3 })["state"], "running");
-    assert_eq!(status(Qemu::Running { version: 3 })["version"], 3);
     assert_eq!(
-        status(Qemu::Exited {
-            at: 1,
-            asked: false
-        })["state"],
+        status(Qemu::Running { version: 3 }, true)["state"],
+        "running"
+    );
+    assert_eq!(status(Qemu::Running { version: 3 }, true)["version"], 3);
+    assert_eq!(
+        status(
+            Qemu::Exited {
+                at: 1,
+                asked: false
+            },
+            true
+        )["state"],
         "crashed"
     );
-    assert_eq!(status(Qemu::Fenced)["state"], "fenced");
+    assert_eq!(status(Qemu::Fenced, true)["state"], "fenced");
+    // Whether anything of it is here, for the placement controller.
+    assert_eq!(status(Qemu::Absent, false)["here"], false);
+    assert_eq!(status(Qemu::Running { version: 3 }, true)["here"], true);
 }

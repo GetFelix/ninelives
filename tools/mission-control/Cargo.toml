@@ -45,6 +45,9 @@ web-sys = { version = "0.3.107", optional = true, features = [
 [target.'cfg(unix)'.dependencies]
 ninelives-reader = { path = "../reader", optional = true }
 
+[target.'cfg(unix)'.dev-dependencies]
+ninelives-reader = { path = "../reader", features = ["testing"] }
+
 [features]
 default = ["web"]
 web = ["dioxus/web", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]

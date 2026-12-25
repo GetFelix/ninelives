@@ -1,0 +1,10 @@
+# Private keys that are public: a Debian package ships them inside a file the
+# image keeps (docs/components/image.md, "Checks": no secrets). Each file must
+# be the package's own, unchanged, and hold exactly this many.
+# {triplet} is the target's multiarch directory (target.toml).
+
+[[file]]
+path = "/usr/lib/{triplet}/libgnutls.so.30.40.3"
+package = "libgnutls30t64"
+keys = 12
+reason = "GnuTLS's self-test keys, from lib/crypto-selftests-pk.c in its source: known values it signs and checks with, never used for a connection"

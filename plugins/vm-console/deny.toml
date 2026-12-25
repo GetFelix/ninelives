@@ -26,6 +26,11 @@ confidence-threshold = 0.93
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+skip = [
+    # ring 0.17 under felix-client's TLS (rustls-webpki, quinn) takes
+    # getrandom 0.2, beside the 0.4 that ahash and rand take, as in fx.
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 under felix-client, beside ahash's and rand's 0.4" },
+]
 
 [sources]
 unknown-registry = "deny"

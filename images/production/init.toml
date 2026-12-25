@@ -9,11 +9,11 @@
 # boot only (PID 1 skips it once $DATA/join/role exists). It reads the
 # config partition on fd 3, which PID 1 opens for it, attests with the TPM
 # that PID 1 gives its group on the first boot (attested-join.md), waits
-# for the time
-# service's synchronized clock, makes one TCP connection to the issuer's
-# port and writes only its own outputs (join.md, "Privileges, sandbox and
-# egress"). --join-env is the union of the services' join_env, which init
-# check holds it to; no service in this config takes one yet (#6).
+# for the time service's synchronized clock, makes one TCP connection to
+# the issuer's port and writes only its own outputs (join.md, "Privileges,
+# sandbox and egress"). --join-env is the union of the services'
+# join_env, which init check holds it to; no service in this config takes
+# one yet (#6).
 [[service]]
 name = "join"
 roles = ["core", "storage", "worker"]

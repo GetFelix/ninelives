@@ -126,7 +126,9 @@ said all at once, each by its place in the entry.
 
 Each item is then checked by the rule and the grant of its own type, and one
 refusal refuses the app. An app's name is at most 48 characters, so that its
-programs' names fit in felixd's 64.
+programs' names fit in felixd's 64. The name alone does not say whose a program is: `web-db-x` can be
+`db-x` of the app `web` or `x` of the app `web-db`. So admission keeps the app
+with each program it accepts, and a name another app holds is refused.
 
 ### The view
 

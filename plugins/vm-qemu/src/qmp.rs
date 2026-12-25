@@ -38,6 +38,13 @@ pub enum Command {
     QueryStatus,
     /// ACPI power button.
     SystemPowerdown,
+    /// Stops the guest's vCPUs, then writes what QEMU still holds for its
+    /// disks and flushes them. The reply comes after the flush, and nothing
+    /// else is answered before it.
+    Stop,
+    /// The guest goes on after a [`Self::Stop`]. Does nothing to one that
+    /// runs.
+    Cont,
     /// QEMU exits at once.
     Quit,
     /// Keeps the descriptor sent with the command as [`SCREEN_FD`].
@@ -57,6 +64,8 @@ impl Command {
             Self::Capabilities => "qmp_capabilities",
             Self::QueryStatus => "query-status",
             Self::SystemPowerdown => "system_powerdown",
+            Self::Stop => "stop",
+            Self::Cont => "cont",
             Self::Quit => "quit",
             Self::GetScreenFd => "getfd",
             Self::AddScreenClient => "add_client",
@@ -78,7 +87,12 @@ impl Command {
                 args.insert("fdname".to_owned(), Value::from(SCREEN_FD));
                 args.insert("skipauth".to_owned(), Value::from(true));
             }
-            Self::Capabilities | Self::QueryStatus | Self::SystemPowerdown | Self::Quit => {}
+            Self::Capabilities
+            | Self::QueryStatus
+            | Self::SystemPowerdown
+            | Self::Stop
+            | Self::Cont
+            | Self::Quit => {}
         }
         if !args.is_empty() {
             m.insert("arguments".to_owned(), Value::Object(args));

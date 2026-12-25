@@ -288,6 +288,18 @@ end a refresh chain Felix already gave them; the operator tool's removal
 also revokes `op/<name>` in Felix, as revocation already does for
 machines.
 
+**An operator's client certificate.** The control plane and the brokers
+take the exchange, and every refresh and call after it, only over a client
+certificate issued to the token's principal (S10): for an operator,
+`felix:principal:` and the SHA-256 of `<iss>|op/<name>`. `nl-people` on the
+issuer machine signs it under the People CA, for the operator's own listed
+key and that one principal, for an hour, with possession proven by the TLS
+handshake; `nl-issuer` signs none ([sign-in, Operators'
+certificates](sign-in.md#operators-certificates), amended 2026-12-25). The
+operator tool gets a new one when the one it holds has less than 10
+minutes left, and sends a new operator list and Remove operator to
+`nl-people` as well as the issuer.
+
 ## `felixd init`
 
 `felixd init` creates felixd's namespaces, caches and system streams and
@@ -333,6 +345,7 @@ New assets and where they sit:
 | Founding set, member numbers, addresses | Issuer registry | Operators, through Form and token commands |
 | Seed | `credentials/form/` on founding members | `form`'s group; the join writes it, and `nl-form`'s Landlock rules only read it |
 | Operator assertions | The issuer, per Admin connection | Listed operators |
+| An operator's client certificate, one hour | `nl-people`, per Certify ([sign-in](sign-in.md#operators-certificates)); the operator's own computer | The holder of that operator's listed key |
 
 | Threat | What stops it |
 |---|---|
@@ -346,7 +359,7 @@ New assets and where they sit:
 | A tampered seed | The issuer builds it and the join installs it from the pinned connection, in `credentials/form`, which `nl-form`'s Landlock rules only read; `nl-form` sends it verbatim and composes nothing |
 | Bootstrap reached from the network | It listens on 127.0.0.1 only |
 | The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
-| An operator key is stolen | Removing the operator at the issuer stops new assertions; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default |
+| An operator key is stolen | Removing the operator at the issuer and at `nl-people` stops new assertions and certificates; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default, and a certificate already signed lasts an hour at most |
 | A founding member never comes up | The group does not form and nothing is written; the operator wipes and rejoins it, or issues new tokens and a new cluster. Form cannot be redone, deliberately |
 
 ## Slices

@@ -57,6 +57,7 @@ guest's addresses, is never in a body.
 | `desired` | `storage-local.volume.<id>` | `{"format": 1, "host", "owner", "length", "image"?}`, or deleted |
 | `desired` | `vm-qemu.vm.<name>` | The entry vm-driver reads (`wire::vm_desired`): power and spec, checked with `VmSpec::check` first. Deleted with the VM |
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...]}`: the VMs whose entry is written, by name |
+| `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
 | `nics` | VM name | Each NIC's index, MAC and network, for IPAM; empty when the VM is deleted |
 | `answers` | the decision's offset | The VM, what came of it (`placed` on a machine, `changed`, `deleting`, `deleted`, or `refused` with the reason), and each machine passed over with why |
 

@@ -117,6 +117,10 @@ fn a_vm_is_created_started_stopped_and_deleted() {
                     json!({"format": 1, "host": "pve-2", "owner": "web-1", "length": 20u64 << 30})
                 )
             ),
+            (
+                "storage-local.host.pve-2",
+                Some(json!({"format": 1, "volumes": ["v1a-d0", "v1a-vars"]}))
+            ),
         ]
     );
     assert!(out.contains(&Output::Nics {
@@ -195,8 +199,22 @@ fn a_vm_is_created_started_stopped_and_deleted() {
             ("storage-local.volume.v1a-d0", None)
         ]
     );
-    assert!(p.step(volume("pve-2", "v1a-vars", None)).is_empty());
+    // Each volume leaves storage-local's list once it reports it gone.
+    assert_eq!(
+        desired(&p.step(volume("pve-2", "v1a-vars", None))),
+        [(
+            "storage-local.host.pve-2",
+            Some(json!({"format": 1, "volumes": ["v1a-d0"]}))
+        )]
+    );
     let out = p.step(volume("pve-2", "v1a-d0", None));
+    assert_eq!(
+        desired(&out),
+        [(
+            "storage-local.host.pve-2",
+            Some(json!({"format": 1, "volumes": []}))
+        )]
+    );
     assert_eq!(answers(&out)[0].outcome, Outcome::Deleted);
     assert_eq!(answers(&out)[0].cause, cause(0x30));
     assert_eq!(p.host_of("web-1"), None);
@@ -315,9 +333,16 @@ fn a_reconfigure_waits_for_its_grown_disks_and_stays_on_its_machine() {
     ));
     assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
     let d = desired(&out);
-    assert_eq!(d.len(), 2, "the grown disk and the new one");
+    assert_eq!(d.len(), 3, "the grown disk, the new one and the list");
     assert_eq!(d[0].0, "storage-local.volume.v1-d0");
     assert_eq!(d[1].0, "storage-local.volume.v1-d1");
+    assert_eq!(
+        d[2],
+        (
+            "storage-local.host.pve-2",
+            Some(json!({"format": 1, "volumes": ["v1-d0", "v1-d1", "v1-vars"]}))
+        )
+    );
     // The second NIC gets the next MAC; the first keeps its own.
     assert!(
         out.iter()

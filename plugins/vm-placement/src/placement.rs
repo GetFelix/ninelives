@@ -248,6 +248,8 @@ pub struct Placement {
     kept: BTreeMap<String, BTreeMap<String, u64>>,
     /// Each machine's VM list as last written.
     listed: BTreeMap<String, Vec<u8>>,
+    /// Each machine's volume list as last written.
+    volume_lists: BTreeMap<String, Vec<u8>>,
     /// The next MAC's number.
     next_mac: u32,
 }
@@ -263,6 +265,12 @@ pub fn vm_key(name: &str) -> String {
 
 pub fn host_key(host: &str) -> String {
     format!("vm-qemu.host.{host}")
+}
+
+/// The `desired` key of a machine's volume list, which storage-local's
+/// driver there follows.
+pub fn volumes_key(host: &str) -> String {
+    format!("storage-local.host.{host}")
 }
 
 /// Locally administered, unicast: `02:4e:` then the number. The number is
@@ -675,6 +683,39 @@ impl Placement {
                 self.listed.insert(host.clone(), entry.clone());
                 out.push(Output::Desired {
                     key: host_key(&host),
+                    value: Some(entry),
+                });
+            }
+        }
+        // A volume stays listed until storage-local reports it gone after
+        // its delete was asked for: a driver that loses a volume from its
+        // list only lets go of it, so its delete must be taken first.
+        let mut volumes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for host in self.volume_lists.keys() {
+            volumes.entry(host.clone()).or_default();
+        }
+        for vm in self.vms.values() {
+            let asked = matches!(vm.phase, Phase::Deleting { asked: true, .. });
+            let list = volumes.entry(vm.host.clone()).or_default();
+            for (id, _) in vm.volume_ids() {
+                if !(asked && self.deleted.contains(&(vm.host.clone(), id.to_owned()))) {
+                    list.insert(id.to_owned());
+                }
+            }
+        }
+        for (host, kept) in &self.kept {
+            volumes
+                .entry(host.clone())
+                .or_default()
+                .extend(kept.keys().cloned());
+        }
+        for (host, ids) in volumes {
+            let entry =
+                serde_json::to_vec(&json!({"format": 1, "volumes": ids})).unwrap_or_default();
+            if self.volume_lists.get(&host) != Some(&entry) {
+                self.volume_lists.insert(host.clone(), entry.clone());
+                out.push(Output::Desired {
+                    key: volumes_key(&host),
                     value: Some(entry),
                 });
             }

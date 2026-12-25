@@ -9,7 +9,8 @@
 # loopback (the issuer crate's own serving code, with a $DATA a real nl-join
 # run wrote from a config partition on a loop device; it back-dated the
 # certificates so the renewal was due, and trusted the cluster intermediate
-# for clients, since nl-renew presents its leaf alone), the same renewal cut
+# for clients, since nl-renew then presented its leaf alone; it presents the
+# intermediate too since #524, with the same calls), the same renewal cut
 # short at its first installed rename and resumed at the next start, one
 # not yet due, one with no issuer listening, an attested one asking a real
 # nl-tpm over its socket (backed by swtpm), one with no nl-tpm socket, and

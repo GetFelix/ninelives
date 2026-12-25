@@ -2005,7 +2005,9 @@ jobs:
 
   # The test image in qemu (init.md, "Test plan"; #48): its probe services
   # restart with backoff and stop on the power button, the one that ignores
-  # SIGTERM is killed at its deadline, and the machine still powers off.
+  # SIGTERM is killed at its deadline, and the machine still powers off. The
+  # same boot has an NTP server on its network that is an hour off and must
+  # neither be asked nor move the clock (#59; boot_image.py --rogue-ntp).
   boot-test:
     permissions:
       contents: read
@@ -2037,6 +2039,10 @@ jobs:
             echo '### Probe service records'
             echo '```'
             tr -d '\r' < "$RUNNER_TEMP/boot/out/serial-services.log" | grep -E '"service":"probe-|"step":"shutdown"' || true
+            echo '```'
+            echo '### Rogue NTP server (#59): what it received'
+            echo '```'
+            cat "$RUNNER_TEMP/boot/out/serial-services-ntp.log" || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -3210,6 +3216,10 @@ jobs:
             echo '### Probe service records'
             echo '```'
             tr -d '\r' < "$RUNNER_TEMP/boot/out/serial-services.log" | grep -E '"service":"probe-|"step":"shutdown"' || true
+            echo '```'
+            echo '### Rogue NTP server (#59): what it received'
+            echo '```'
+            cat "$RUNNER_TEMP/boot/out/serial-services-ntp.log" || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

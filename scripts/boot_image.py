@@ -2,7 +2,7 @@
 """Boot a built image in qemu with UEFI and read the verdict off the serial console.
 
   boot_image.py --image X.raw --ovmf-code F --ovmf-vars F --log serial.log
-                [--corrupt root|hash | --powerdown | --services | --shell | --issuer | --console | --splash OUT.png]
+                [--corrupt root|hash | --powerdown | --services [--rogue-ntp] | --shell | --issuer | --console | --splash OUT.png]
                 [--offset-differs-from SERIAL.log] [--accel auto|kvm|tcg]
                 [--timeout SECONDS] [--arch x86_64|aarch64] [--qemu BINARY]
 
@@ -68,7 +68,22 @@ the stop, and its next instance must start and stay running: it exits
 otherwise if it was not dumpable or its crash left a file beside its note
 (K13). probe-writer must be running at the press and must exit 0 on its own
 after the stop, having written its block on SIGTERM; the boot's writer-block
-record must say the block is found or missing, never wrong (#50). With --shell, for the development
+record must say the block is found or missing, never wrong (#50). With
+--rogue-ntp as well (#59; S15, T7, T63), the machine gets a NIC on qemu's
+user network as 10.77.0.10, whose gateway 10.77.0.1 is this host's loopback,
+where scripts/boot_ntp.py answers NTP requests on udp/123 with a time an hour
+ahead and pushes the same time to the guest's udp/123 every second; the
+power button waits until at least NTP_WATCH_S after the ready line. The
+guest's wall clock, from each newest init record against this host's clock
+as the record is read, must stay within CLOCK_BOUND_MS of this host's and
+never step against its monotonic clock; the init must record no clock
+breach; the server must receive nothing at all; and the capture of the NIC
+(serial log's name, .pcap) must show the guest on the link with its address,
+the pushed packets reaching it, and no NTP packet from it to anywhere. The
+server logs to the serial log's name with -ntp.log. Under KVM chronyd
+follows the hypervisor's clock; under TCG it has none and the clock runs
+from the RTC unsynchronized; either way it must not follow the server.
+With --shell, for the development
 image (images/development/), the serial console is a socket as well as the log:
 once the shell's prompt is on the console, the test types a power-off request
 into the request FIFO, and the init must take it as a stop and power off (S24,
@@ -107,6 +122,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_image  # noqa: E402  (read_gpt)
 import check_kernel_config as kc  # noqa: E402  (check_cmdline, K5)
 import image_common as ic  # noqa: E402  (read_splash)
+import boot_ntp  # noqa: E402  (the rogue NTP server and the capture, --rogue-ntp)
 
 # The init's ready line (init/README.md, "The ready line").
 READY = re.compile(r'^ninelives-init \{.*"machine":"up"')
@@ -1220,6 +1236,128 @@ def usage_errors(recs: list[dict]) -> list[str]:
     return errors
 
 
+# --rogue-ntp (#59; S15, T7, T63): an NTP server on the test network that
+# says it is an hour later must not move the guest's clock, and must never
+# be asked. The guest's NIC is on qemu's user network, whose host and
+# gateway, 10.77.0.1, is this host's loopback, where boot_ntp.py serves on
+# udp/123; the test image's network service gives the NIC 10.77.0.<NTP_GUEST>
+# from its MAC (init/src/probe/net.rs), as in the smoke cluster.
+NTP_NETWORK = "10.77.0"
+NTP_GUEST = 10
+NTP_LISTEN = ("127.0.0.1", boot_ntp.PORT)
+# How far the guest's wall clock may be from this host's when a record is
+# read. A record reaches the log within a poll of being written, but the
+# console can queue a burst of records for seconds under TCG, and a guest
+# that never synchronized keeps the RTC's whole second. The server is an
+# hour off, 120 times this.
+CLOCK_BOUND_MS = 30_000
+# The least time the boot runs with the server up after the ready line, so a
+# client that would ask it (chronyd sends its first request within seconds)
+# has had the chance.
+NTP_WATCH_S = 30
+# The newest record's clocks, read as one: mono_ms then wall_ms
+# (init/src/record.rs).
+CLOCK_FIELDS = re.compile(r'"mono_ms":(\d+),"wall_ms":(\d+)')
+
+
+class ClockWatch:
+    """The guest's clocks against this host's, sampled as the log grows.
+
+    At each read of the log, the newest complete init record that arrived
+    since the last read gives one sample: (this host's wall clock in ms at
+    the read, the record's mono_ms, its wall_ms). The newest record of a
+    read was written at most a poll, or a console queue, before it, so its
+    wall_ms minus the host's is the guest's offset, give or take that."""
+
+    def __init__(self):
+        self.samples: list[tuple[int, int, int]] = []
+        self._seen = 0
+
+    def feed(self, text: str, host_ms: int) -> None:
+        end = text.rfind("\n") + 1
+        if end <= self._seen:
+            return
+        new, self._seen = text[self._seen:end], end
+        newest = None
+        for line in new.split("\n"):
+            if line.startswith(RECORD_START) and (m := CLOCK_FIELDS.search(line)):
+                newest = m
+        if newest is not None:
+            self.samples.append((host_ms, int(newest.group(1)), int(newest.group(2))))
+
+
+def host_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def clock_errors(samples: list[tuple[int, int, int]], bound_ms: int | None = None,
+                 watch_s: float | None = None, offset_s: float = boot_ntp.OFFSET) -> list[str]:
+    """Why the samples do not show the guest's wall clock within bound_ms
+    (CLOCK_BOUND_MS) of this host's throughout, without a step against its
+    own monotonic clock, over at least watch_s (NTP_WATCH_S); empty if they do."""
+    bound_ms = CLOCK_BOUND_MS if bound_ms is None else bound_ms
+    watch_s = NTP_WATCH_S if watch_s is None else watch_s
+    if len(samples) < 2 or (samples[-1][0] - samples[0][0]) < watch_s * 1000:
+        span = (samples[-1][0] - samples[0][0]) / 1000 if samples else 0
+        return [f"the guest's clock was read {len(samples)} times over {span:.0f} s, not over the {watch_s:.0f} s "
+                f"the NTP check needs"]
+    errors = []
+    toward = " (toward the rogue NTP server's {:+.0f} s)".format(offset_s)
+    first = samples[0][0]
+    host, _, wall = max(samples, key=lambda s: abs(s[2] - s[0]))
+    off = wall - host
+    if abs(off) > bound_ms:
+        near = abs(off / 1000 - offset_s) < abs(offset_s) / 10
+        errors.append(f"the guest's wall clock was {off / 1000:+.1f} s off this host's at a record read "
+                      f"{(host - first) / 1000:.0f} s into the boot, more than {bound_ms / 1000:.0f} s"
+                      + (toward if near else ""))
+    gaps = [wall - mono for _, mono, wall in samples]
+    step = max(gaps) - min(gaps)
+    if step > bound_ms:
+        errors.append(f"the guest's wall clock moved {step / 1000:.1f} s against its monotonic clock during the boot, "
+                      f"more than {bound_ms / 1000:.0f} s")
+    return errors
+
+
+def ntp_errors(log: str, samples: list[tuple[int, int, int]], requests: list[dict],
+               capture: dict | None, guest_ip: str = f"{NTP_NETWORK}.{NTP_GUEST}") -> list[str]:
+    """Why the boot does not show that the rogue NTP server could not move
+    the guest's clock: the guest's clock left the host's (clock_errors),
+    the init recorded a clock breach, the server got any packet at all, or
+    the capture shows the guest sent an NTP packet anywhere. The capture
+    must also show the guest on the link with its address, and the server's
+    pushed packets reaching it, or the rest proves nothing. Empty if it held."""
+    errors = clock_errors(samples)
+    errors += [f"the init recorded a clock breach: {r}" for r in init_records(log) if r.get("step") == "clock"]
+    for r in requests:
+        errors.append(f"the rogue NTP server got a packet from {r.get('from')} (mode {r.get('mode')}, "
+                      f"{r.get('bytes')} bytes): something in the guest asked it")
+    if capture is None:
+        errors.append("no capture of the guest's NIC: nothing shows the guest was on the test network")
+        return errors
+    if not capture.get("guest_seen"):
+        errors.append(f"the capture never shows the guest on the test network as {guest_ip}: the NTP check proves nothing")
+    if not capture.get("to_guest"):
+        errors.append("none of the rogue NTP server's pushed packets reached the guest's NIC")
+    errors += [f"the guest sent an NTP packet: {p}" for p in capture.get("from_guest", [])]
+    return errors
+
+
+def time_service(log: str) -> tuple[bool, list[str]]:
+    """Whether the init gave the time service the hypervisor's clock, and
+    where it did, why the boot does not show chronyd staying up on it: it
+    never ran, or it ended before the shutdown. Without that clock the init
+    does not start it (init.md, step 5), so any state of its is an error."""
+    recs = init_records(log)
+    states = service_records(recs, "time")
+    if not any(r.get("step") == "ptp device" and r.get("result") == "given" for r in recs):
+        return False, [f"time: started without the hypervisor's clock: {r}" for r in states][:1]
+    if not any(r["state"] == "running" for r in states):
+        return True, ["time: chronyd never ran, though the init gave it the hypervisor's clock"]
+    return True, [f"time: chronyd ended while the machine was up: {r}" for r in states
+                  if r["state"] in ("exited", "backoff", "failed") and r.get("machine") != "stopping"][:1]
+
+
 def verdict(log: str, expect: str, arch: str | None = None, other: str | None = None) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
@@ -1293,7 +1431,7 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
                  log: pathlib.Path, snapshot: bool, arch: str = "x86_64", qmp: pathlib.Path | None = None,
                  display: bool = False, serial: pathlib.Path | None = None, stdio: bool = False,
                  fault_switch: pathlib.Path | None = None, nic: tuple[str, int] | None = None,
-                 memory_mib: int = 1024) -> list[str]:
+                 memory_mib: int = 1024, user_net: tuple[int, int, pathlib.Path] | None = None) -> list[str]:
     machine, cpu_kvm, cpu_tcg = MACHINES[arch]
     # QMP only for the power-down and splash cases, on a socket in the run's own directory.
     control = ["-qmp", f"unix:{qmp},server=on,wait=off"] if qmp else []
@@ -1318,6 +1456,20 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
     # its address on the test network (init/src/probe/net.rs).
     net = (["-netdev", f"tap,id=net0,ifname={nic[0]},script=no,downscript=no",
             "-device", f"virtio-net-pci,netdev=net0,mac={NIC_MAC_PREFIX}{nic[1]:02x}"] if nic else [])
+    # A NIC on qemu's user network instead (--rogue-ntp): (the machine's host
+    # byte, a host UDP port forwarded to its udp/123, where the capture goes).
+    # The network is the test network, whose .1 is this host's loopback; no
+    # IPv6, so the link carries only what the check reads. filter-dump
+    # writes every frame both ways to a pcap. romfile= leaves out the network
+    # boot ROM, which is iPXE's, a package the boot jobs don't install.
+    if nic and user_net:
+        raise ValueError("one NIC: a tap or the user network, not both")
+    if user_net:
+        byte, push, pcap = user_net
+        net = ["-netdev", f"user,id=net0,net={NTP_NETWORK}.0/24,host={NTP_NETWORK}.1,ipv6=off,"
+                          f"hostfwd=udp:127.0.0.1:{push}-{NTP_NETWORK}.{byte}:{boot_ntp.PORT}",
+               "-device", f"virtio-net-pci,netdev=net0,mac={NIC_MAC_PREFIX}{byte:02x},romfile=",
+               "-object", f"filter-dump,id=dump0,netdev=net0,file={pcap}"]
     console = (["-chardev", f"socket,id=ser0,path={serial},server=on,wait=off,logfile={log}", "-serial", "chardev:ser0"]
                if serial else ["-chardev", f"stdio,id=ser0,signal=off,logfile={log}", "-serial", "chardev:ser0"]
                if stdio else ["-serial", f"file:{log}"])
@@ -1491,8 +1643,12 @@ def type_at(sock: pathlib.Path, data: bytes, timeout: float = QMP_TIMEOUT) -> st
 
 def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float,
           qmp: pathlib.Path | None = None, shot: pathlib.Path | None = None,
-          serial: pathlib.Path | None = None) -> tuple[str, float]:
-    """Poll the serial log until the boot has its answer or the time is up; returns (why it stopped, seconds)."""
+          serial: pathlib.Path | None = None, clock: ClockWatch | None = None,
+          hold_s: float = 0) -> tuple[str, float]:
+    """Poll the serial log until the boot has its answer or the time is up; returns (why it stopped, seconds).
+    clock, if given, is fed every read of the log until qemu exits; with
+    hold_s, a services or issuer boot waits that long after the ready line
+    before the power button, even once settled."""
     start = time.monotonic()
     if expect == "shell":
         why, secs = watch(proc, log, "ready", timeout)
@@ -1520,13 +1676,19 @@ def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float
             return f"screendump not taken ({err if qmp and shot else 'no QMP socket'})", time.monotonic() - start
         return "screendump taken", time.monotonic() - start
     if expect in ("powerdown", "services", "issuer"):
-        why, secs = watch(proc, log, "ready", timeout)
+        why, secs = watch(proc, log, "ready", timeout, clock=clock)
         if why != "ready":
             return why, secs
         if expect in ("services", "issuer"):
             settled = services_settled if expect == "services" else issuer_settled
-            settle = time.monotonic() + SERVICES_WAIT
-            while not settled(read_log(log)):
+            ready_at = time.monotonic()
+            settle = ready_at + SERVICES_WAIT
+            while True:
+                text = read_log(log)
+                if clock is not None:
+                    clock.feed(text, host_ms())
+                if settled(text) and time.monotonic() - ready_at >= hold_s:
+                    break
                 if proc.poll() is not None:
                     return "qemu exited", time.monotonic() - start
                 if time.monotonic() > settle:
@@ -1534,14 +1696,26 @@ def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float
                 time.sleep(0.2)
         if qmp is None or (err := qmp_powerdown(qmp)):
             return f"powerdown not sent ({err if qmp else 'no QMP socket'})", time.monotonic() - start
-        try:
-            proc.wait(POWERDOWN_WAIT)
-            return "powered off", time.monotonic() - start
-        except subprocess.TimeoutExpired:
-            return "no power off", time.monotonic() - start
+        if clock is None:
+            try:
+                proc.wait(POWERDOWN_WAIT)
+                return "powered off", time.monotonic() - start
+            except subprocess.TimeoutExpired:
+                return "no power off", time.monotonic() - start
+        # The shutdown's records are the boot's last look at the clock.
+        off = time.monotonic() + POWERDOWN_WAIT
+        while proc.poll() is None:
+            clock.feed(read_log(log), host_ms())
+            if time.monotonic() > off:
+                return "no power off", time.monotonic() - start
+            time.sleep(0.2)
+        clock.feed(read_log(log), host_ms())
+        return "powered off", time.monotonic() - start
     while True:
         elapsed = time.monotonic() - start
         text = read_log(log)
+        if clock is not None:
+            clock.feed(text, host_ms())
         if proc.poll() is not None:
             # -no-reboot: a guest reset ends qemu, so this is the reboot after the panic.
             reset = expect == "verity" and any(VERITY_PANIC.match(l) for l in lines(text))
@@ -1569,6 +1743,13 @@ def watch(proc: subprocess.Popen, log: pathlib.Path, expect: str, timeout: float
             except subprocess.TimeoutExpired:
                 return "no reboot", time.monotonic() - start
         time.sleep(0.5)
+
+
+def free_udp_port() -> int:
+    """A UDP port on the loopback that nothing holds now, for qemu's hostfwd."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def console(args: argparse.Namespace, accel: str) -> int:
@@ -1607,6 +1788,9 @@ def main() -> int:
                       help="boot with the serial console on this terminal, to use the development image's shell; checks nothing")
     mode.add_argument("--splash", type=pathlib.Path, metavar="OUT.png",
                       help="x86_64: boot with a display, then screendump it to OUT.png and compare it with boot/splash.bmp")
+    ap.add_argument("--rogue-ntp", action="store_true",
+                    help="with --services: a NIC on the test network, where an NTP server an hour off must not move "
+                         "the guest's clock and must never be asked (#59); needs to bind udp/123")
     ap.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
     ap.add_argument("--timeout", type=float, help="seconds; default by accelerator")
     ap.add_argument("--arch", choices=sorted(MACHINES), default="x86_64")
@@ -1620,6 +1804,8 @@ def main() -> int:
               else "shell" if args.shell else "issuer" if args.issuer else "splash" if args.splash else "ready")
     if args.splash and args.arch != "x86_64":
         raise SystemExit("--splash is x86_64 only: aarch64's virt machine has no VGA")
+    if args.rogue_ntp and not args.services:
+        raise SystemExit("--rogue-ntp is part of the test image's --services boot")
     if args.offset_differs_from and not args.corrupt:
         raise SystemExit("--offset-differs-from compares two corrupted boots' panics; it needs --corrupt")
     other = None
@@ -1643,17 +1829,31 @@ def main() -> int:
         qmp = work / "qmp.sock" if args.powerdown or args.services or args.issuer or args.splash else None
         shot = work / "screen.ppm" if args.splash else None
         serial = work / "serial.sock" if args.shell else None
+        # --rogue-ntp's server, its log and the capture sit beside the serial log.
+        rogue = clock = user_net = None
+        if args.rogue_ntp:
+            pcap = args.log.with_suffix(".pcap")
+            pcap.unlink(missing_ok=True)
+            push = free_udp_port()
+            rogue = boot_ntp.RogueServer(NTP_LISTEN, push=("127.0.0.1", push),
+                                         log=args.log.with_name(args.log.stem + "-ntp.log"))
+            rogue.start()
+            clock, user_net = ClockWatch(), (NTP_GUEST, push, pcap)
         cmd = qemu_command(args.qemu or QEMU[args.arch], accel, image, args.ovmf_code, vars_copy, args.log,
-                           snapshot=not args.corrupt, arch=args.arch, qmp=qmp, display=bool(args.splash), serial=serial)
+                           snapshot=not args.corrupt, arch=args.arch, qmp=qmp, display=bool(args.splash), serial=serial,
+                           user_net=user_net)
         print("+", " ".join(cmd), flush=True)
         with (work / "qemu.stderr").open("wb") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
             try:
-                why, secs = watch(proc, args.log, expect, timeout, qmp, shot, serial)
+                why, secs = watch(proc, args.log, expect, timeout, qmp, shot, serial, clock=clock,
+                                  hold_s=NTP_WATCH_S if rogue else 0)
             finally:
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait()
+                if rogue is not None:
+                    rogue.stop()
         stderr = (work / "qemu.stderr").read_text(errors="replace").strip()
         shot_errors = []
         if shot is not None and why == "screendump taken":
@@ -1672,6 +1872,24 @@ def main() -> int:
         # serial log has the same lines.
         shot_errors += [f"on screen too, maybe: {l}" for l in lines(text) if "EFI stub:" in l or "EFI:" in l][:5]
     errors = verdict(text, expect, args.arch, other) + shot_errors
+    ntp = None
+    if rogue is not None:
+        capture = None
+        try:
+            capture = boot_ntp.summary(user_net[2].read_bytes(), f"{NIC_MAC_PREFIX}{NTP_GUEST:02x}",
+                                       f"{NTP_NETWORK}.{NTP_GUEST}")
+        except (OSError, ValueError) as e:
+            print(f"capture of the guest's NIC: {e}")
+        errors += ntp_errors(text, clock.samples, rogue.snapshot(), capture)
+        given, stopped = time_service(text)
+        errors += stopped
+        print("time service: " + ("on the hypervisor's clock" if given
+                                  else "no hypervisor clock on this host, so chronyd was not checked"))
+        offsets = [wall - host for host, _, wall in clock.samples]
+        ntp = {"hypervisor_clock": given, "requests": len(rogue.snapshot()), "pushed": rogue.pushed, "clock_samples": len(offsets),
+               "worst_offset_ms": max(offsets, key=abs) if offsets else None,
+               "guest_seen": capture.get("guest_seen") if capture else None,
+               "to_guest": capture.get("to_guest") if capture else None}
     if why in ("timeout", "no reboot", "exited after ready") or (why == "qemu exited" and expect in ("ready", "splash")):
         errors.append({"timeout": f"no answer within {timeout:.0f}s", "no reboot": "the panic did not reboot the VM",
                        "exited after ready": "qemu exited after the ready line"}.get(why, "qemu exited before the init was ready"))
@@ -1693,6 +1911,8 @@ def main() -> int:
         print("qemu stderr:\n" + stderr)
     result = {"expect": expect, "arch": args.arch, "accel": accel, "stopped": why, "seconds": round(secs, 1), "corruption": note,
               "ok": not errors, "errors": errors}
+    if ntp is not None:
+        result["ntp"] = ntp
     print("boot-result: " + json.dumps(result))
     if errors:
         print("---- serial console, last 80 lines ----")

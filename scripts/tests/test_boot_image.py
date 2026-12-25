@@ -1,6 +1,7 @@
 """The boot test's verdicts, its qemu command, the byte flip and the run loop against a fake qemu."""
 import contextlib
 import io
+import json
 import os
 import re
 import pathlib
@@ -8,6 +9,7 @@ import stat
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from unittest import mock
@@ -333,6 +335,12 @@ if "-chardev" in args:
 else:
     log = args[args.index("-serial") + 1][len("file:"):]
 script = open(__file__ + ".script").read().split("\\n")
+# --rogue-ntp's capture: the .pcap beside this script, written where filter-dump would.
+dump = [o for o in args if o.startswith("filter-dump,")]
+if dump:
+    import os
+    capture = __file__ + ".pcap"
+    open(dump[0].split("file=", 1)[1], "wb").write(open(capture, "rb").read() if os.path.exists(capture) else b"")
 server = None
 if "-qmp" in args:
     server = socket.socket(socket.AF_UNIX)
@@ -383,7 +391,8 @@ with open(log, "w") as f:
             conn, _ = console.accept()
             f.write(conn.makefile("rb").readline().decode().replace("\\n", "\\r\\n")); f.flush()
         else:
-            f.write(l + "\\r\\n"); f.flush()
+            # @WALL@ is this host's clock, in ms, as the line is written.
+            f.write(l.replace("@WALL@", str(int(time.time() * 1000))) + "\\r\\n"); f.flush()
 """
 
 
@@ -1459,7 +1468,8 @@ class Screen(unittest.TestCase):
 class Run(unittest.TestCase):
     """bi.main against a stand-in for qemu that plays a console script."""
 
-    def run_boot(self, script: list[str], *extra: str, timeout: str = "5", screen: bytes = b"", splash: str = ""):
+    def run_boot(self, script: list[str], *extra: str, timeout: str = "5", screen: bytes = b"", splash: str = "",
+                 capture: bytes | None = None):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
             fake = d / "qemu"
@@ -1467,6 +1477,8 @@ class Run(unittest.TestCase):
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
             (d / "qemu.script").write_text("\n".join(script))
             (d / "qemu.ppm").write_bytes(screen)
+            if capture is not None:
+                (d / "qemu.pcap").write_bytes(capture)
             if splash:
                 extra = (*extra, "--splash", str(d / "out" / splash))
             for n in ("code.fd", "vars.fd"):
@@ -1479,6 +1491,7 @@ class Run(unittest.TestCase):
                 code = bi.main()
             if splash:
                 self.written = (d / "out" / splash).read_bytes() if (d / "out" / splash).exists() else None
+            self.ntp_log = (d / "out" / "serial-ntp.log").read_text() if (d / "out" / "serial-ntp.log").exists() else None
             return code, out.getvalue(), (d / "out" / "serial.log").read_text()
 
     def test_ready_boot_passes_and_keeps_the_log(self):
@@ -1719,3 +1732,195 @@ class PoolVerdicts(unittest.TestCase):
         second = svc("probe-pool", "exited", 4800, code=0)
         errors = bi.verdict(SERVICES.replace(second + "\n", ""), "services")
         self.assertIn("probe-pool: exited 1 times, not twice: its second instance never finished", errors)
+
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import test_boot_ntp as tn  # noqa: E402  (pcap and frame builders)
+
+HOUR_MS = 3_600_000
+T0 = 1_800_000_000_000
+
+
+def clocked(mono: int, wall: int, **fields) -> str:
+    """An init record with both clocks, as the init writes them."""
+    import json
+    body = {"v": 1, "boot": "0f6c2a3e-6d3c-4c58-9c55-6a4b1f3e2d10", "mono_ms": mono, "wall_ms": wall, "machine": "up", **fields}
+    return "ninelives-init " + json.dumps(body, separators=(",", ":"))
+
+
+def steady(seconds: int = 60, offset_ms: int = 0, every: int = 5) -> list[tuple[int, int, int]]:
+    """Samples of a guest whose wall clock is offset_ms from the host's and never steps."""
+    return [(T0 + s * 1000, 3000 + s * 1000, T0 + s * 1000 + offset_ms) for s in range(0, seconds + 1, every)]
+
+
+GOOD_CAPTURE = {"frames": 4, "guest_seen": 1, "to_guest": 2, "from_guest": []}
+
+
+class ClockWatchFeed(unittest.TestCase):
+    def test_each_read_gives_its_newest_whole_record(self):
+        w = bi.ClockWatch()
+        first = clocked(1000, T0 + 1000)
+        second = clocked(1500, T0 + 1500, step="x")
+        w.feed(f"[  0.1] kernel\r\n{first}\r\n{second}\r\n", T0 + 1600)
+        self.assertEqual(w.samples, [(T0 + 1600, 1500, T0 + 1500)])
+        # Nothing new: no sample. A record not yet ended by its newline waits.
+        third = clocked(9000, T0 + 9000)
+        log = f"[  0.1] kernel\r\n{first}\r\n{second}\r\n{third[:30]}"
+        w.feed(log, T0 + 9100)
+        self.assertEqual(len(w.samples), 1)
+        w.feed(log[:-30] + third + "\r\n", T0 + 9200)
+        self.assertEqual(w.samples[-1], (T0 + 9200, 9000, T0 + 9000))
+
+    def test_lines_without_clocks_give_no_sample(self):
+        w = bi.ClockWatch()
+        w.feed("ninelives-init {\"v\":1,\"mono_ms\":5,\"wall_ms\":null}\nplain text 'mono_ms':1\n" + BANNER + "\n", T0)
+        self.assertEqual(w.samples, [])
+
+
+class NtpVerdicts(unittest.TestCase):
+    def test_a_guest_that_kept_the_host_s_time_passes(self):
+        self.assertEqual(bi.ntp_errors("", steady(offset_ms=-800), [], GOOD_CAPTURE), [])
+        self.assertEqual(bi.clock_errors(steady(offset_ms=bi.CLOCK_BOUND_MS)), [])
+
+    def test_a_clock_that_jumped_toward_the_server_fails(self):
+        samples = steady()
+        samples[6:] = [(h, m, w + HOUR_MS) for h, m, w in samples[6:]]
+        errors = bi.clock_errors(samples)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertIn("+3600.0 s off this host's at a record read 30 s into the boot", errors[0])
+        self.assertIn("toward the rogue NTP server's +3600 s", errors[0])
+        self.assertIn("moved 3600.0 s against its monotonic clock", errors[1])
+
+    def test_a_clock_slewed_off_without_a_step_fails_on_the_offset(self):
+        samples = [(h, m, w + i * 4000) for i, (h, m, w) in enumerate(steady())]
+        errors = bi.clock_errors(samples)
+        self.assertTrue(any("off this host's" in e for e in errors), errors)
+        self.assertFalse(any("toward" in e for e in errors), errors)
+
+    def test_a_clock_that_started_an_hour_off_fails_without_a_step(self):
+        errors = bi.clock_errors(steady(offset_ms=HOUR_MS))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("toward the rogue NTP server", errors[0])
+
+    def test_a_clock_far_off_the_other_way_is_not_called_the_server_s(self):
+        errors = bi.clock_errors(steady(offset_ms=-HOUR_MS))
+        self.assertIn("-3600.0 s off", errors[0])
+        self.assertNotIn("toward", errors[0])
+
+    def test_too_short_a_look_fails(self):
+        self.assertIn("read 0 times over 0 s", bi.clock_errors([])[0])
+        self.assertIn("read 1 times", bi.clock_errors(steady()[:1])[0])
+        self.assertIn("over 25 s, not over the 30 s", bi.clock_errors(steady(25))[0])
+
+    def test_any_packet_at_the_server_fails(self):
+        asked = {"event": "request", "from": "127.0.0.1:40000", "bytes": 48, "mode": 3, "answered": True}
+        errors = bi.ntp_errors("", steady(), [asked], GOOD_CAPTURE)
+        self.assertEqual(errors, ["the rogue NTP server got a packet from 127.0.0.1:40000 (mode 3, 48 bytes): "
+                                  "something in the guest asked it"])
+        junk = {"event": "request", "from": "127.0.0.1:40001", "bytes": 5, "mode": None, "answered": False}
+        self.assertEqual(len(bi.ntp_errors("", steady(), [asked, junk], GOOD_CAPTURE)), 2)
+
+    def test_the_capture_must_show_the_guest_and_the_pushes(self):
+        self.assertIn("no capture of the guest's NIC: nothing shows the guest was on the test network",
+                      bi.ntp_errors("", steady(), [], None))
+        unseen = {**GOOD_CAPTURE, "guest_seen": 0}
+        self.assertIn("the capture never shows the guest on the test network as 10.77.0.10: the NTP check proves nothing",
+                      bi.ntp_errors("", steady(), [], unseen))
+        unpushed = {**GOOD_CAPTURE, "to_guest": 0}
+        self.assertIn("none of the rogue NTP server's pushed packets reached the guest's NIC",
+                      bi.ntp_errors("", steady(), [], unpushed))
+
+    def test_an_ntp_packet_from_the_guest_fails(self):
+        sent = {**GOOD_CAPTURE, "from_guest": ["10.77.0.10:40000 -> 10.77.0.1:123"]}
+        self.assertEqual(bi.ntp_errors("", steady(), [], sent),
+                         ["the guest sent an NTP packet: 10.77.0.10:40000 -> 10.77.0.1:123"])
+
+    def test_chronyd_must_stay_up_on_the_hypervisor_s_clock(self):
+        given = rec("booting", step="ptp device", result="given")
+        up = svc("time", "running", 3000)
+        down = svc("time", "exited", 9000, "stopping", signal=15)
+        self.assertEqual(bi.time_service("\n".join([given, up, down])), (True, []))
+        ended = svc("time", "exited", 3010, code=1)
+        self.assertIn("ended while the machine was up", bi.time_service("\n".join([given, up, ended]))[1][0])
+        self.assertIn("never ran", bi.time_service(given)[1][0])
+        # Under TCG there is no such clock, and the init does not start it.
+        absent = rec("booting", step="ptp device", result="absent")
+        self.assertEqual(bi.time_service(absent), (False, []))
+        self.assertIn("started without the hypervisor's clock", bi.time_service("\n".join([absent, up]))[1][0])
+
+    def test_a_clock_breach_record_fails(self):
+        breach = rec("up", step="clock", result="step", clock_ms=HOUR_MS)
+        errors = bi.ntp_errors("\n".join([READY, breach]), steady(), [], GOOD_CAPTURE)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("the init recorded a clock breach", errors[0])
+
+    def test_the_capture_s_summary_feeds_the_verdict(self):
+        capture = bi.boot_ntp.summary(tn.pcap(tn.GOOD), f"{bi.NIC_MAC_PREFIX}{bi.NTP_GUEST:02x}", f"{bi.NTP_NETWORK}.{bi.NTP_GUEST}")
+        self.assertEqual(bi.ntp_errors("", steady(), [], capture), [])
+
+
+class NtpQemu(unittest.TestCase):
+    ARGS = ("qemu", "tcg", pathlib.Path("i.raw"), pathlib.Path("c"), pathlib.Path("v"), pathlib.Path("/w/s.log"), True)
+
+    def test_the_user_network_nic_its_forward_and_its_capture(self):
+        self.assertNotIn("-netdev", bi.qemu_command(*self.ARGS))
+        cmd = bi.qemu_command(*self.ARGS, user_net=(10, 41234, pathlib.Path("/w/s.pcap")))
+        self.assertEqual(cmd[cmd.index("-netdev") + 1],
+                         "user,id=net0,net=10.77.0.0/24,host=10.77.0.1,ipv6=off,hostfwd=udp:127.0.0.1:41234-10.77.0.10:123")
+        self.assertEqual(cmd[cmd.index("-device", cmd.index("-netdev")) + 1], "virtio-net-pci,netdev=net0,mac=52:54:00:4e:4c:0a,romfile=")
+        self.assertEqual(cmd[cmd.index("-object") + 1], "filter-dump,id=dump0,netdev=net0,file=/w/s.pcap")
+        # The MAC is one the test image's network service gives an address.
+        self.assertTrue(cmd[cmd.index("-device", cmd.index("-netdev")) + 1].endswith(bi.NIC_MAC_PREFIX + "0a,romfile="))
+
+    def test_one_nic_at_most(self):
+        with self.assertRaises(ValueError):
+            bi.qemu_command(*self.ARGS, nic=("nltap11", 11), user_net=(10, 1, pathlib.Path("/w/p")))
+
+    def test_rogue_ntp_is_only_for_the_services_boot(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            argv = ["boot_image.py", "--image", str(d / "i.raw"), "--ovmf-code", str(d / "c"), "--ovmf-vars", str(d / "v"),
+                    "--log", str(d / "s.log"), "--accel", "tcg", "--powerdown", "--rogue-ntp"]
+            with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as e:
+                bi.main()
+        self.assertIn("--rogue-ntp is part of the test image's --services boot", str(e.exception))
+
+
+class NtpRun(unittest.TestCase):
+    """The --services boot with --rogue-ntp against the fake qemu: the server
+    on a free port, a short watch, and the fake's records stamped with this
+    host's clock."""
+
+    run_boot = Run.run_boot
+
+    def boot(self, script: list[str], capture: bytes | None):
+        with mock.patch.object(bi, "NTP_LISTEN", ("127.0.0.1", 0)), mock.patch.object(bi, "NTP_WATCH_S", 1):
+            return self.run_boot(script, "--services", "--rogue-ntp", capture=capture)
+
+    def script(self, wall: str = "@WALL@") -> list[str]:
+        late = clocked(9000, 0).replace('"wall_ms":0', f'"wall_ms":{wall}')
+        after = [*SERVICES_AFTER, SYNCED, late, SERVICES_OFF, "[   12.0] reboot: Power down", "exit"]
+        boot = [l.replace("1763500000000", "@WALL@") for l in (DROP, READY)]
+        return [*HEALTHY.split("\n"), BUTTON_FOUND, USAGE, PLANTED, CREDENTIAL, SWITCH_OFF, WRITER_BLOCK, boot[0],
+                *FAULT_HOOK, *LAUNCHER_DROPS, *LAUNCHER_FDS, *LAUNCHER_FAULT, *BAD_STARTS, *LAUNCHER_STEPS, boot[1],
+                *SERVICES_BEFORE, "await powerdown", PRESSED, "sleep 1.5", *after]
+
+    def test_a_guest_the_server_could_not_move_passes(self):
+        code, out, _ = self.boot(self.script(), tn.pcap(tn.GOOD))
+        self.assertEqual(code, 0, out)
+        result = json.loads(next(l for l in out.splitlines() if l.startswith("boot-result: "))[len("boot-result: "):])
+        self.assertEqual(result["ntp"]["requests"], 0)
+        self.assertEqual((result["ntp"]["guest_seen"], result["ntp"]["to_guest"]), (1, 2))
+        self.assertLess(abs(result["ntp"]["worst_offset_ms"]), bi.CLOCK_BOUND_MS)
+        self.assertIn('"event": "listening"', self.ntp_log)
+        self.assertIn("-netdev", out)
+
+    def test_a_guest_that_followed_the_server_fails(self):
+        code, out, _ = self.boot(self.script(wall=str(int(time.time() * 1000) + HOUR_MS)), tn.pcap(tn.GOOD))
+        self.assertEqual(code, 1)
+        self.assertIn("toward the rogue NTP server's +3600 s", out)
+
+    def test_no_capture_fails(self):
+        code, out, _ = self.boot(self.script(), None)
+        self.assertEqual(code, 1)
+        self.assertIn("nothing shows the guest was on the test network", out)

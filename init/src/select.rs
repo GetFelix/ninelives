@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use crate::config::{self, Config, Role, Service};
 use crate::launch;
 use crate::phases::{self, Spec};
+use crate::ptp;
 
 /// The most `$DATA/join/role` may hold (init.md, the failure table).
 pub(crate) const ROLE_FILE_MAX: usize = 4096;
@@ -126,15 +127,26 @@ pub(crate) fn without_data(config: &'static Config) -> Vec<Spec> {
 
 /// This boot's services, with `data` the role file when the data partition
 /// is mounted. A service with a `join_env` list is among them; it waits for
-/// `$DATA/join/env` in `phases`.
+/// `$DATA/join/env` in `phases`. Without the hypervisor's `clock`, the
+/// service that needs it (`ptp`) is not.
 pub(crate) fn this_boot(
     config: &'static Config,
     data: Option<RoleFile>,
+    clock: bool,
 ) -> (Vec<Spec>, phases::Role) {
-    match data {
+    let (mut specs, role) = match data {
         Some(file) => services(config, file),
         None => (without_data(config), phases::Role::Settled),
+    };
+    if !clock {
+        specs.retain(|spec| {
+            !config
+                .services
+                .iter()
+                .any(|s| s.name == spec.name && ptp::needs(s))
+        });
     }
+    (specs, role)
 }
 
 /// The most `$DATA/join/env` may hold (init.md, the failure table).

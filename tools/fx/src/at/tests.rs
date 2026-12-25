@@ -766,17 +766,33 @@ fn the_linked_felixd_is_one_fx_reads_the_records_of() {
             .collect();
         assert_eq!(versions, [LINKED], "{krate} in Cargo.lock");
     }
-    // I9: `fx at` replays as the felixd the images run.
-    assert_eq!(
-        ninelives_reader::testing::pinned_felixd(include_str!(
-            "../../../../images/components.toml"
-        ))
-        .as_deref(),
-        Some(LINKED),
-        "images/components.toml pins another felixd than fx links"
+    // I9: `fx at` replays as the felixd the images run, or as the next one: a
+    // pin moves in a pull request of its own (I12), after fx has.
+    let pinned = ninelives_reader::testing::pinned_felixd(include_str!(
+        "../../../../images/components.toml"
+    ))
+    .unwrap();
+    assert!(
+        may_ship(&pinned),
+        "images/components.toml pins felixd {pinned}, fx links {LINKED}"
     );
     // `fx at` replays records that `fx why` must be able to read too.
-    assert!(ninelives_reader::formats::FELIXD.contains(&LINKED));
+    assert_eq!(ninelives_reader::formats::NEWEST, LINKED);
+}
+
+/// Whether images with felixd `pinned` may ship beside this fx: it is the
+/// release fx links or the one before.
+fn may_ship(pinned: &str) -> bool {
+    let read = ninelives_reader::formats::FELIXD;
+    read.iter().rev().take(2).any(|v| *v == pinned)
+}
+
+#[test]
+fn i9_the_images_are_at_most_one_felixd_behind_fx() {
+    assert!(may_ship(LINKED));
+    assert!(may_ship("0.2.0-preview.2"));
+    assert!(!may_ship("0.2.0-preview.1"));
+    assert!(!may_ship("0.2.0-preview.4"));
 }
 
 #[test]

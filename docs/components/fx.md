@@ -465,8 +465,8 @@ value, where other users and logs can see it.
 
 fx uses `felix-client` at the version the newest felixd it reads uses
 (0.8.1, for felixd 0.2.0-preview.3), with TLS 1.3 and the CA file
-as the only trust root. A 0.8 broker refuses a 0.7 client, so fx moves with
-the Felix the images pin. The connection, the records and the `why` walk are
+as the only trust root. A 0.8 broker refuses a 0.7 client, so fx moves
+just before the Felix the images pin. The connection, the records and the `why` walk are
 in [`tools/reader`](../../tools/reader/), a crate mission control will read
 through too, so both show the same thing for the same record. The `why` walk calls only
 `read` (a range of one stream) and `cache_get` (`workloads`). `fx at` also
@@ -669,7 +669,7 @@ answered by I2.
 | I6 | Unknown versions and kinds end the walk; truncated records are refused | unit |
 | I7 | Configuration with each required setting missing; token and key files with group or other read bits | unit |
 | I8 | The path grammar, its refusals, and `/proc/<id>` against felixd's name | unit |
-| I9 | Decoding the records felixd-core wrote at v0.1.0 and v0.2.0-preview.1 to preview.3, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails, and against the release fx links | unit, CI |
+| I9 | Decoding the records felixd-core wrote at v0.1.0 and v0.2.0-preview.1 to preview.3, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails, and against the release fx links, which is the same one or the next | unit, CI |
 | I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, whole and chunked snapshots, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
 | I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
 | I12 | Recorded decisions written with felixd-core's encoders from what the recorded module stepped: the same module changes nothing; another changes exactly the inputs it decides otherwise; `--from`, `--to` and times bound the comparison, which stops at the last recorded decision; a snapshot the module can read is restored with its outstanding requests, one it cannot is not; effects: the recorded module steps its answer, one that never asks has it withheld; escaped and cut output | unit |

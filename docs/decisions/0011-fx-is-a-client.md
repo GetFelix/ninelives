@@ -28,7 +28,7 @@ hard to change once people use the tool:
   streams, merge logs and spec records, whose formats belong to felixd and
   change with its releases.
 
-The pinned felixd (0.2.0-preview.3, [felixd-contract.md](../felixd-contract.md))
+The pinned felixd (0.2.0-preview.2, [felixd-contract.md](../felixd-contract.md))
 already rebuilds a workload's state at an offset or time
 (`felixd replay --to`) and submits work through admission (`felixd run`).
 What it lacks is names and the `why` walk.
@@ -130,7 +130,9 @@ under it can write, and leaves the crate only with a feature `fx run` needs.
 
 What stays: a version or kind the linked release does not know is refused,
 never guessed; the bytes each release wrote are kept and read in the tests;
-and a felixd bump that is not on the list of releases read fails CI. Names in
+and a felixd bump that is not on the list of releases read fails CI. fx links
+the felixd the images pin, or for the time of a bump the release after it,
+since a pin moves in a pull request of its own (I12). Names in
 a spec are checked again before a stream they name is asked for.
 
 ## Reopen when

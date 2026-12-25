@@ -14,8 +14,8 @@ how workloads run, hold leases, write exactly-once output and replay. This
 document covers the operating system around it: what runs on each machine, how
 a machine joins, what we can promise when a machine is lost, and the plan for
 the first three milestones against felixd as released
-([v0.2.0-preview.3](https://github.com/GetFelix/felixd/releases/tag/v0.2.0-preview.3),
-on Felix 0.8.1).
+([v0.2.0-preview.2](https://github.com/GetFelix/felixd/releases/tag/v0.2.0-preview.2),
+on Felix 0.8.0-preview.4).
 
 The choices that shape the system are [decision records](decisions/), each
 with what it costs and when it gets reviewed again. Through M2: stock Linux,
@@ -364,7 +364,7 @@ for hardware means M4, M5 and M6.
 
 M0 to M2 were planned against felixd 0.1.0 and Felix 0.7.2.
 [`images/components.toml`](../images/components.toml) now pins felixd
-0.2.0-preview.3 and Felix 0.8.1. Features on felixd's main branch
+0.2.0-preview.2 and Felix 0.8.0-preview.4. Features on felixd's main branch
 that are not in the pinned release count as gaps until a release has them.
 
 ### M0: boots in a VM

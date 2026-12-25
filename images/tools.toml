@@ -195,7 +195,7 @@ sha256 = "3e5f3ea80c6e82afd5550211d240daabf0676e900ca651b3a207c6946e04521d"
 # it; a test keeps felixd_tag equal to the component's version. The producer
 # is Felix's CLI image of the Felix release the image ships.
 [smoke]
-felixd_tag = "v0.2.0-preview.3"
-felixd_commit = "d641ef94a55cd1d68a77cc77af1404bdf0c5ce38"
+felixd_tag = "v0.2.0-preview.2"
+felixd_commit = "36a27c37c0fed0eba13912f28d85994a1f736955"
 wasm_tools = "1.262.0"
-felixctl = "ghcr.io/getfelix/felixctl:0.8.1@sha256:1ba8c6585ebcc6f15bda53101dd5b1e59bdfdbbda36c1cdde338613a64f37d57"
+felixctl = "ghcr.io/getfelix/felixctl:0.8.0-preview.4@sha256:b19c98f364042603d4484c8933437d4d18727b717e043646789ccea109275eca"

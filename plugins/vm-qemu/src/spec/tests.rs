@@ -6,13 +6,16 @@ fn good() -> VmSpec {
         vcpus: 2,
         memory_mib: 2048,
         disks: vec![Disk {
+            volume: "vm-root".into(),
             serial: "root".into(),
             read_only: false,
             boot: true,
         }],
         nics: vec![Nic {
             mac: Mac::new([0x00, 0x50, 0x56, 1, 2, 3]).unwrap(),
+            vlan: 120,
         }],
+        vars: "vm-vars".into(),
         cloud_init: None,
     }
 }
@@ -42,6 +45,7 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
+                    volume: "vm-data".into(),
                     serial: "data".into(),
                     read_only: false,
                     boot: true,
@@ -55,6 +59,7 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
+                    volume: "vm-root".into(),
                     serial: "root".into(),
                     read_only: true,
                     boot: false,
@@ -62,6 +67,25 @@ fn each_refusal() {
             },
             SpecError::Serial,
         ),
+        (|s| s.vars = String::new(), SpecError::Volume),
+        (|s| s.vars = "Vars".into(), SpecError::Volume),
+        (|s| s.disks[0].volume = "x".repeat(65), SpecError::Volume),
+        (|s| s.disks[0].volume = "-root".into(), SpecError::Volume),
+        // The vars store on a disk's volume, or two disks on one.
+        (|s| s.vars = "vm-root".into(), SpecError::Volume),
+        (
+            |s| {
+                s.disks.push(Disk {
+                    volume: "vm-root".into(),
+                    serial: "data".into(),
+                    read_only: true,
+                    boot: false,
+                })
+            },
+            SpecError::Volume,
+        ),
+        (|s| s.nics[0].vlan = 0, SpecError::Vlan),
+        (|s| s.nics[0].vlan = 4095, SpecError::Vlan),
         (|s| s.nics = vec![s.nics[0].clone(); 2], SpecError::Nics),
         (|s| s.nics = vec![s.nics[0].clone(); 5], SpecError::Nics),
     ];

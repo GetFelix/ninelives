@@ -29,6 +29,10 @@ pub enum SpecError {
     Serial,
     Nics,
     Mac,
+    /// A volume id that is not a valid one, or two that are the same.
+    Volume,
+    /// A NIC's VLAN outside 1 to 4094.
+    Vlan,
     /// The cloud-init seed, and what is wrong with it.
     Seed(SeedError),
 }
@@ -45,7 +49,11 @@ impl fmt::Display for SpecError {
                 "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same, or one is the seed's"
             }
             Self::Nics => "more than 4 NICs, or two with one MAC",
+            Self::Vlan => "a NIC's VLAN is not 1 to 4094",
             Self::Mac => "a MAC is multicast or all zeros",
+            Self::Volume => {
+                "a volume id is not 1 to 64 of a-z, 0-9 and '-', starting with a letter or digit, or two are the same"
+            }
             Self::Seed(e) => return write!(f, "cloud-init: {e}"),
         })
     }
@@ -85,6 +93,11 @@ impl Mac {
         }
         Ok(Self(bytes))
     }
+
+    /// The six bytes.
+    pub fn bytes(self) -> [u8; 6] {
+        self.0
+    }
 }
 
 impl fmt::Display for Mac {
@@ -97,6 +110,9 @@ impl fmt::Display for Mac {
 /// One disk: a volume the provider opens and the driver passes as an fd.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Disk {
+    /// The storage-local volume that holds the disk, which the VM owns
+    /// (storage-local.md): the id its file is opened by.
+    pub volume: String,
     /// What the guest sees as the disk's serial number, so it can find the
     /// disk by name whatever order it enumerates them in.
     pub serial: String,
@@ -108,6 +124,9 @@ pub struct Disk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nic {
     pub mac: Mac,
+    /// The guest VLAN the NIC is on, 1 to 4094: net-bridge's helper makes
+    /// its tap a port of that VLAN's bridge (net-bridge.md).
+    pub vlan: u16,
 }
 
 /// A VM, as the driver runs it. UEFI only: the compute kernel has no
@@ -120,6 +139,10 @@ pub struct VmSpec {
     pub memory_mib: u32,
     pub disks: Vec<Disk>,
     pub nics: Vec<Nic>,
+    /// The storage-local volume that holds the firmware's variable store,
+    /// which the VM owns like its disks. Named in the entry, as each disk's
+    /// is, so no rule on id lengths ties a VM's id to its volumes'.
+    pub vars: String,
     /// What a cloud image's cloud-init is told. Its seed is one more
     /// read-only disk, so it counts against [`MAX_DISKS`].
     pub cloud_init: Option<CloudInit>,
@@ -160,8 +183,21 @@ impl VmSpec {
                 return Err(SpecError::Serial);
             }
         }
+        // The vars store and every disk each have a volume of their own:
+        // two QEMU block nodes on one file would corrupt it.
+        let volumes: Vec<&str> = std::iter::once(self.vars.as_str())
+            .chain(self.disks.iter().map(|d| d.volume.as_str()))
+            .collect();
+        for (i, v) in volumes.iter().enumerate() {
+            if VmId::new(v).is_err() || volumes.iter().skip(i.saturating_add(1)).any(|w| w == v) {
+                return Err(SpecError::Volume);
+            }
+        }
         if self.nics.len() > MAX_NICS {
             return Err(SpecError::Nics);
+        }
+        if self.nics.iter().any(|n| !(1..=4094).contains(&n.vlan)) {
+            return Err(SpecError::Vlan);
         }
         for (i, n) in self.nics.iter().enumerate() {
             if self

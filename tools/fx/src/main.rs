@@ -11,21 +11,18 @@
 mod at;
 mod config;
 mod controlplane;
-mod felix;
 mod intake;
 mod issuer;
-mod path;
-mod records;
 mod render;
 mod replace;
 mod run;
-mod walk;
 mod whatif;
 
 use std::io::Write;
 use std::process::ExitCode;
 
 use config::Command;
+use ninelives_reader::{conn, felix, formats, path, walk};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,7 +37,7 @@ fn main() -> ExitCode {
             &format!(
                 "fx {} (felixd {} record formats; fx at replays as felixd {})\n",
                 env!("CARGO_PKG_VERSION"),
-                records::releases(),
+                formats::releases(),
                 at::LINKED
             ),
             ExitCode::SUCCESS,
@@ -119,7 +116,7 @@ fn main() -> ExitCode {
                 Ok(at) => at,
                 Err(error) => return fail(&error.to_string()),
             };
-            if let Err(error) = config::check_files(&conn) {
+            if let Err(error) = conn::check_files(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -158,15 +155,15 @@ fn main() -> ExitCode {
             json,
             conn,
         } => {
-            let target = match path::parse_position(&position) {
+            let target = match at::parse_position(&position) {
                 Ok(target) => target,
                 Err(error) => return fail(&error.to_string()),
             };
-            let id = match path::parse_workload(&path) {
+            let id = match at::parse_workload(&path) {
                 Ok(id) => id,
                 Err(error) => return fail(&error.to_string()),
             };
-            if let Err(error) = config::check_files(&conn) {
+            if let Err(error) = conn::check_files(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -212,7 +209,7 @@ fn main() -> ExitCode {
         } => {
             let position = |given: Option<String>| match given {
                 None => Ok(None),
-                Some(text) => path::parse_position(&text).map(Some),
+                Some(text) => at::parse_position(&text).map(Some),
             };
             let from = match position(from) {
                 Ok(from) => from.unwrap_or(at::Target::Offset(0)),
@@ -222,7 +219,7 @@ fn main() -> ExitCode {
                 Ok(to) => to,
                 Err(error) => return fail(&format!("--to: {error}")),
             };
-            let id = match path::parse_workload(&path) {
+            let id = match at::parse_workload(&path) {
                 Ok(id) => id,
                 Err(error) => return fail(&error.to_string()),
             };
@@ -235,7 +232,7 @@ fn main() -> ExitCode {
                     Err(error) => return fail(&format!("{error:#}")),
                 }
             };
-            if let Err(error) = config::check_files(&conn) {
+            if let Err(error) = conn::check_files(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -326,7 +323,7 @@ fn main() -> ExitCode {
             json,
             conn,
         } => {
-            let id = match path::parse_workload(&path) {
+            let id = match at::parse_workload(&path) {
                 Ok(id) => id,
                 Err(error) => return fail(&format!("--as: {error}")),
             };
@@ -348,7 +345,7 @@ fn main() -> ExitCode {
                 Ok(file) => file,
                 Err(error) => return fail(&format!("{error:#}")),
             };
-            if let Err(error) = config::check_files(&conn) {
+            if let Err(error) = conn::check_files(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -359,7 +356,7 @@ fn main() -> ExitCode {
                 Err(error) => return fail(&format!("start: {error}")),
             };
             runtime.block_on(async {
-                let client = match felix::connect(&conn).await {
+                let client = match felix::client(&conn).await {
                     Ok(client) => client,
                     Err(error) => return fail(&format!("{error:#}")),
                 };

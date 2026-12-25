@@ -113,7 +113,10 @@ this time. `close` is `close`. A `fenced` refusal is the driver's `Fenced`;
 `in use` is an ordinary failure, tried again. The open-disks step needs the
 VM's volume ids, so `Volumes::open` takes the spec, as `fds` does. A VM
 counts as open for a version when every volume of its entry is attached at
-it.
+it. A volume the entry names no longer, a disk taken off the VM, would hold
+it at the old version, so open-disks sends `close` first when one is still
+attached, and then opens the rest. Volumes attached at two versions, after
+an open that failed part way, count as the older.
 
 ### Steps and observed entries
 

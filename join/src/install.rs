@@ -20,8 +20,8 @@ use crate::der;
 use crate::keys::{self, KEYS_FILE_MAX, KeySet, SPKI_LEN};
 use crate::pem;
 use crate::state::{
-    CREDENTIALS, Data, ENV, ISSUED, ISSUER_ROOT, KEYS, MODE_CREDENTIAL, MODE_SHARED, MODE_TRUST,
-    Reason, Role, Stop, TRUST, classify,
+    CREDENTIALS, Data, ENV, ISSUED, ISSUER_ROOT, ISSUERS, KEYS, MODE_CREDENTIAL, MODE_SHARED,
+    MODE_TRUST, Reason, Role, Stop, TRUST, classify,
 };
 use crate::wire::{self, Issued, Kind, MAX_FRAME, Message};
 
@@ -30,6 +30,9 @@ const ISSUED_MAX: usize = MAX_FRAME + 4;
 /// The most `join/pending/issuer-root` may hold. A P-256 root is well under
 /// 1 KiB.
 const ROOT_MAX: usize = 4096;
+/// The most the join's own env lines can be: three lines of a name and a
+/// value of at most 1023 bytes.
+const ISSUERS_MAX: usize = 3 * (64 + 1 + 1023 + 1);
 /// The most an installed key file may hold.
 const KEY_FILE_MAX: usize = 4096;
 
@@ -61,6 +64,9 @@ pub struct Saved {
     pub issued: Box<Issued>,
     /// The issuer root the connection was pinned to, DER.
     pub issuer_root: Vec<u8>,
+    /// The join's own `join/env` lines (`exchange::issuer_lines`); empty
+    /// for a run saved before they were.
+    pub issuers: Vec<(String, String)>,
     /// The keys, or `None` once step 10 removed them, which means every
     /// key is already installed.
     pub keys: Option<KeySet>,
@@ -94,6 +100,13 @@ pub fn load(data: &impl Data) -> Result<Saved, Stop> {
         .map_err(|e| classify(&e))?
         .to_vec();
 
+    let issuers = if data.exists(ISSUERS).map_err(|e| classify(&e))? {
+        let bytes = data.read(ISSUERS, ISSUERS_MAX).map_err(|e| classify(&e))?;
+        parse_issuers(&bytes).ok_or_else(saved_answer)?
+    } else {
+        Vec::new()
+    };
+
     let keys = if data.exists(KEYS).map_err(|e| classify(&e))? {
         let bytes = data.read(KEYS, KEYS_FILE_MAX).map_err(|e| classify(&e))?;
         Some(KeySet::decode(&bytes).map_err(|_| Stop::Permanent(Reason::SavedKeys))?)
@@ -103,6 +116,7 @@ pub fn load(data: &impl Data) -> Result<Saved, Stop> {
     Ok(Saved {
         issued,
         issuer_root,
+        issuers,
         keys,
     })
 }
@@ -197,7 +211,7 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
     }
 
     let mut env = String::new();
-    for (name, value) in &issued.env {
+    for (name, value) in issued.env.iter().chain(&saved.issuers) {
         env.push_str(name);
         env.push('=');
         env.push_str(value);
@@ -206,6 +220,27 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
     data.write(ENV, env.as_bytes(), MODE_SHARED)
         .map_err(|e| classify(&e))?;
     Ok(issued.role)
+}
+
+/// The join's own env lines: each `NAME=value`, a name the join fills
+/// (`answer::JOIN_OWN_ENV`), at most once, with a value `join/env` takes.
+fn parse_issuers(bytes: &[u8]) -> Option<Vec<(String, String)>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in text.split_terminator('\n') {
+        let (name, value) = line.split_once('=')?;
+        if !crate::answer::JOIN_OWN_ENV.contains(&name)
+            || !wire::valid_env_value(value)
+            || out.iter().any(|(n, _)| n == name)
+        {
+            return None;
+        }
+        out.push((name.to_owned(), value.to_owned()));
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        return None;
+    }
+    Some(out)
 }
 
 /// The public key in a key file an earlier run installed.

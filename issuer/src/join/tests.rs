@@ -183,6 +183,7 @@ impl Lab {
             roots: &roots,
             keys,
             join_env: JOIN_ENV,
+            own_env: 0,
             now: Duration::from_millis(now),
         };
         answer::check(issued, &expected).unwrap();

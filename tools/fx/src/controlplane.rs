@@ -168,7 +168,7 @@ impl Https {
         let config = match &conn.identity {
             None => builder.with_no_client_auth(),
             Some((cert, key)) => {
-                crate::config::check_private(key)?;
+                ninelives_reader::conn::check_private(key)?;
                 let chain = CertificateDer::pem_file_iter(cert)
                     .and_then(Iterator::collect::<Result<Vec<_>, _>>)
                     .map_err(|e| format!("{}: {e}", cert.display()))?;
@@ -187,7 +187,7 @@ impl Https {
     }
 
     fn request(&self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
-        let token = crate::config::read_token(&self.conn.token_file)?;
+        let token = ninelives_reader::conn::read_token(&self.conn.token_file)?;
         let name = ServerName::try_from(self.host.clone())
             .map_err(|_| "the control plane's host is not a DNS name".to_owned())?;
         let addresses = self

@@ -27,6 +27,7 @@ pub mod keys;
 pub mod partition;
 pub mod pem;
 pub mod records;
+pub mod renewal;
 pub mod run;
 pub mod state;
 pub mod tls;

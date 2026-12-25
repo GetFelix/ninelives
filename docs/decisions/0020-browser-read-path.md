@@ -114,12 +114,16 @@ turned down: it is an installed program with more risk than A.
 - The web build never fetches from a cluster, and a test checks no web-build
   module depends on a networking crate (I2 already does this for every
   build).
-- The web build has no content security policy today, and one has to be
-  added: `default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'` (what
-  a Wasm page needs to compile its module, and nothing that lets a string
-  become code), `connect-src 'none'`, `object-src 'none'`,
-  `base-uri 'none'` and `frame-ancestors 'none'`, served as a header by
-  whatever hosts the sample and checked by a test on the built page.
+- The web build gets a content security policy,
+  [`csp.txt`](../../tools/mission-control/csp.txt), sent as a header by
+  whatever hosts the sample. CI opens every page under it.
+  `script-src 'self' 'wasm-unsafe-eval'` is what a Wasm page needs to
+  compile its module, and lets no string become code. `connect-src` is
+  `'self'`: this record first said `'none'`, which also stops the page from
+  loading its own module, so the app never starts. The page can load and
+  fetch only from the host that served it; the policy does not stop a
+  script from navigating away. `style-src` allows inline styles, which the
+  charts and tables are drawn with; a style cannot run code.
 - The desktop and mobile builds get the read path from #274: felixd's
   records crate, a read-only role and materialized views. Sign-in is OIDC
   with PKCE as a public client (0016), the refresh token and the client

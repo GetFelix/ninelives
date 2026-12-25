@@ -331,6 +331,7 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             roots: &roots,
             keys: &keys,
             join_env: &["FELIXD_NODE_ID"],
+            own_env: 0,
             now: Duration::from_secs(NOW),
         };
         answer::check(&issued, &expected).unwrap();

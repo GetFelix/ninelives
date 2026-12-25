@@ -55,6 +55,9 @@ pub struct Cert<'a> {
     pub signature_alg: &'a [u8],
     /// The signature, the BIT STRING's bytes.
     pub signature: &'a [u8],
+    /// The serial number INTEGER's content, as encoded (a leading zero
+    /// byte where the top bit would be set).
+    pub serial: &'a [u8],
     /// The whole issuer Name.
     pub issuer: &'a [u8],
     /// The whole subject Name.
@@ -172,6 +175,7 @@ pub fn parse(der: &[u8]) -> Result<Cert<'_>, DerError> {
     let spki = expect(subject.rest, SEQUENCE)?;
 
     let mut cert = Cert {
+        serial: serial.content,
         tbs: tbs.whole,
         signature_alg: alg.content,
         signature,

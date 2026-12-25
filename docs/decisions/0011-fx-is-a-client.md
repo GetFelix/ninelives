@@ -28,7 +28,7 @@ hard to change once people use the tool:
   streams, merge logs and spec records, whose formats belong to felixd and
   change with its releases.
 
-The pinned felixd (0.2.0-preview.2, [felixd-contract.md](../felixd-contract.md))
+The pinned felixd (0.2.0-preview.3, [felixd-contract.md](../felixd-contract.md))
 already rebuilds a workload's state at an offset or time
 (`felixd replay --to`) and submits work through admission (`felixd run`).
 What it lacks is names and the `why` walk.
@@ -113,11 +113,32 @@ into lives here.
   surface. It is a program people install, and when it is published it ships
   like the components do: reproducible, with checksums and a signature.
 
+## Amended 2026-12-24
+
+**fx reads felixd's records with felixd-core's decoders, not its own.** The
+reason for its own has gone: since 0.2.0-preview.3 felixd-core asks for
+version ranges instead of exact pins, so it resolves without a yanked crate,
+and `fx at` has linked it since it was built. felixd-core also reads what
+every earlier release wrote, which fx's decoders were copies of.
+
+The connection, the decoding and the `why` walk move to a crate of their own,
+[`tools/reader`](../../tools/reader/). Mission control's desktop app will read
+through it ([0012](0012-mission-control-is-a-dioxus-client.md),
+[#481](https://github.com/GetFelix/ninelives/issues/481)), so the app and the
+command line cannot disagree about a record. The crate only reads. The client
+under it can write, and leaves the crate only with a feature `fx run` needs.
+
+What stays: a version or kind the linked release does not know is refused,
+never guessed; the bytes each release wrote are kept and read in the tests;
+and a felixd bump that is not on the list of releases read fails CI. fx links
+the felixd the images pin, or for the time of a bump the release after it,
+since a pin moves in a pull request of its own (I12). Names in
+a spec are checked again before a stream they name is asked for.
+
 ## Reopen when
 
 - The name service lands (#11), to replace the fixed mapping.
-- felixd publishes its record formats as a crate that resolves without a
-  yanked dependency, or grows `why` itself: fx should then use it.
+- felixd grows `why` itself: fx should then use it.
 - felixd adds a read-only role, or per-lease tokens
   ([felixd#74](https://github.com/GetFelix/felixd/issues/74)) change what a
   record's publisher proves.

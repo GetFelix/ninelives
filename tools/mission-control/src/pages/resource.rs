@@ -12,7 +12,7 @@ use crate::access::Act;
 use crate::data;
 use crate::plugins::{self, Kind, Object, Plugin, Verb, Widget};
 use crate::teams::Session;
-use crate::ui::Panel;
+use crate::ui::{Panel, Scroll, capitalize};
 use crate::view::View;
 
 /// A column's text for `o`: its name, state or host, or a field.
@@ -25,6 +25,16 @@ fn cell(o: &Object, column: &str) -> String {
             .len()
             .to_string(),
         other => o.field(other).unwrap_or("–").to_string(),
+    }
+}
+
+/// A declared field as people write it: `cpu_type` as "CPU type".
+fn label(field: &str) -> String {
+    match field {
+        "vcpus" => "vCPUs".to_string(),
+        "cpu_type" => "CPU type".to_string(),
+        "cidr" | "ip" | "mac" | "vlan" => field.to_ascii_uppercase(),
+        other => capitalize(&other.replace('_', " ")),
     }
 }
 
@@ -82,12 +92,12 @@ pub(crate) fn Resources(noun: String) -> Element {
         }
         Served { plugin: plugin.clone() }
         section { class: "panel flush",
-            div { class: "scroll",
+            Scroll { label: kind.plural.to_string(),
                 table { class: "table dense sticky",
                     thead {
                         tr {
                             for c in kind.columns {
-                                th { key: "{c}", "{c}" }
+                                th { key: "{c}", {label(c)} }
                             }
                         }
                     }
@@ -175,13 +185,13 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
                             let here = here.clone();
                             move |_| picked.set(Some((here.clone(), a.id)))
                         },
-                        "{a.id}"
+                        {capitalize(a.id)}
                         if a.confirm {
                             "…"
                         }
                     }
                 }
-                Link { class: "btn", to: Route::Resources { noun: kind.noun.to_string() }, "All {kind.plural}" }
+                Link { class: "btn", to: Route::Resources { noun: kind.noun.to_string() }, "See all" }
             },
         }
         Served { plugin: plugin.clone() }
@@ -258,7 +268,7 @@ fn SectionView(
                 Widget::Fields => rsx! {
                     dl { class: "kv",
                         for f in fields.iter().cloned() {
-                            dt { key: "{f}", "{f}" }
+                            dt { key: "{f}", {label(&f)} }
                             dd { class: "mono", {o.field(&f).unwrap_or("–").to_string()} }
                         }
                     }
@@ -269,23 +279,25 @@ fn SectionView(
                     match child {
                         None => rsx! { p { class: "note", "The plugin that keeps these is not enabled." } },
                         Some((_, ck)) => rsx! {
-                            table { class: "table dense",
-                                thead {
-                                    tr {
-                                        for c in ck.columns {
-                                            th { key: "{c}", "{c}" }
+                            Scroll { label: ck.plural.to_string(),
+                                table { class: "table dense",
+                                    thead {
+                                        tr {
+                                            for c in ck.columns {
+                                                th { key: "{c}", {label(c)} }
+                                            }
                                         }
                                     }
-                                }
-                                tbody {
-                                    for r in rows {
-                                        tr { key: "{r.name}",
-                                            for c in ck.columns {
-                                                td { key: "{c}",
-                                                    if *c == "name" {
-                                                        Link { class: "mono", to: link(ck.noun, r.name), "{r.name}" }
-                                                    } else {
-                                                        span { class: "mono", {cell(&r, c)} }
+                                    tbody {
+                                        for r in rows {
+                                            tr { key: "{r.name}",
+                                                for c in ck.columns {
+                                                    td { key: "{c}",
+                                                        if *c == "name" {
+                                                            Link { class: "mono", to: link(ck.noun, r.name), "{r.name}" }
+                                                        } else {
+                                                            span { class: "mono", {cell(&r, c)} }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -297,12 +309,14 @@ fn SectionView(
                     }
                 }
                 Widget::History => rsx! {
-                    table { class: "table dense",
-                        tbody {
-                            for (at , what) in o.history.iter().copied() {
-                                tr { key: "{at}",
-                                    td { class: "mono", "{at}" }
-                                    td { "{what}" }
+                    Scroll { label: "History",
+                        table { class: "table dense",
+                            tbody {
+                                for (at , what) in o.history.iter().copied() {
+                                    tr { key: "{at}",
+                                        td { class: "mono", "{at}" }
+                                        td { "{what}" }
+                                    }
                                 }
                             }
                         }
@@ -321,5 +335,17 @@ fn SectionView(
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_reads_as_people_write_it() {
+        assert_eq!(label("cpu_type"), "CPU type");
+        assert_eq!(label("mac"), "MAC");
+        assert_eq!(label("snapshot_every"), "Snapshot every");
     }
 }

@@ -8,7 +8,7 @@
 use std::io::{BufRead as _, BufReader};
 use std::sync::Arc;
 
-use nl_vm_qemu::{Addressing, CloudInit, Disk, Mac, Nic};
+use nl_vm_qemu::{Addressing, CloudInit, Disk, Mac, Nic, Source};
 
 use super::*;
 
@@ -31,6 +31,8 @@ struct Qemus {
     unkillable: Mutex<bool>,
     /// Each start's console socket, as QEMU would hold it.
     consoles: Mutex<Vec<OwnedFd>>,
+    /// Each app VM's channel socket, the same way.
+    channels: Mutex<Vec<OwnedFd>>,
     /// Every QMP command, by name, in order.
     commands: Mutex<Vec<String>>,
     /// Slots whose cgroup still holds a process with no launcher to say
@@ -136,12 +138,17 @@ impl Launcher for FakeLauncher {
         if *self.0.refuse.lock().unwrap() {
             return Err(PoolError::Refused(crate::pool::Reason::Setup, 13));
         }
+        let app = args.iter().any(|a| a.contains("name=ninelives.app.0"));
         self.0.starts.lock().unwrap().push((slot, args, fds.len()));
         let (tx, rx) = oneshot::channel();
         self.0.exits.lock().unwrap().insert(slot, tx);
         self.0.busy.lock().unwrap().push(slot);
         serve_qmp(fds.remove(0), self.0.clone(), slot, self.clone());
         self.0.consoles.lock().unwrap().push(fds.remove(0));
+        // After the firmware's variables, for a VM with an app.
+        if app {
+            self.0.channels.lock().unwrap().push(fds.remove(1));
+        }
         Ok((slot, rx))
     }
     async fn busy(&self) -> Result<Vec<u16>, PoolError> {
@@ -246,7 +253,7 @@ fn spec() -> VmSpec {
         vcpus: 2,
         memory_mib: 1024,
         disks: vec![Disk {
-            volume: "web-1-root".into(),
+            source: Source::Volume("web-1-root".into()),
             serial: "root".into(),
             read_only: false,
             boot: true,
@@ -262,6 +269,7 @@ fn spec() -> VmSpec {
             host_name: "web-1".into(),
             networks: vec![Addressing::Dhcp],
         }),
+        app: None,
     }
 }
 
@@ -938,4 +946,74 @@ async fn the_console_is_only_a_running_vms() {
         Reason::NotRunning
     );
     assert!(h.console_vms().is_empty());
+}
+
+#[tokio::test]
+async fn the_app_channel_is_nl_guest_s_alone() {
+    use nl_vm_console::driver::Host as _;
+    use nl_vm_console::wire::{Reason, Request, Which};
+    use std::io::{Read as _, Write as _};
+
+    let (h, launcher) = host("app");
+    let mut app = spec();
+    app.cloud_init = None;
+    app.app = Some(nl_vm_qemu::App {
+        description: br#"{"format":1}"#.to_vec(),
+    });
+    let ask = |which| Request {
+        vm: "web-1".into(),
+        which,
+    };
+    let apps = AppHost(&h);
+    assert_eq!(
+        apps.console(&ask(Which::App)).unwrap_err(),
+        Reason::NotRunning
+    );
+    h.open_disks(&app, 3, 5, &key("open-disks")).await.unwrap();
+    h.start(&app, 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    let args = launcher.0.starts.lock().unwrap()[0].1.clone();
+    assert!(
+        args.iter()
+            .any(|a| a == "virtio-blk-pci,drive=app,serial=app")
+    );
+    assert_eq!(apps.running(), vec!["web-1".to_owned()]);
+    // The console socket never hands the channel out, and the app socket
+    // hands out nothing else.
+    assert_eq!(h.console(&ask(Which::App)).unwrap_err(), Reason::NotRunning);
+    assert_eq!(
+        apps.console(&ask(Which::Serial)).unwrap_err(),
+        Reason::NotRunning
+    );
+    assert_eq!(
+        apps.console(&ask(Which::Screen)).unwrap_err(),
+        Reason::NotRunning
+    );
+    // The channel is a connection to the socket QEMU holds for the port.
+    let mut channel = UnixStream::from(apps.console(&ask(Which::App)).unwrap());
+    let qemu = UnixListener::from(launcher.0.channels.lock().unwrap().remove(0));
+    let (mut guest, _) = qemu.accept().unwrap();
+    guest.write_all(b"hello").unwrap();
+    let mut buf = [0u8; 5];
+    channel.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"hello");
+    h.power_down(&app.id, &key("power-down")).await.unwrap();
+    assert!(apps.running().is_empty());
+    assert_eq!(
+        apps.console(&ask(Which::App)).unwrap_err(),
+        Reason::NotRunning
+    );
+}
+
+#[tokio::test]
+async fn a_vm_without_an_app_has_no_channel() {
+    use nl_vm_console::driver::Host as _;
+    let (h, launcher) = host("no-app");
+    h.open_disks(&spec(), 3, 5, &key("open-disks"))
+        .await
+        .unwrap();
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    assert!(AppHost(&h).running().is_empty());
+    assert!(launcher.0.channels.lock().unwrap().is_empty());
 }

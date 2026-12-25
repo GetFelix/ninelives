@@ -201,6 +201,9 @@ fn which_byte(which: Which) -> u8 {
     match which {
         Which::Serial => 0,
         Which::Screen => 1,
+        // Never asked through a session: the proxy opens only what a
+        // session record names, and that reads only as 0 or 1.
+        Which::App => 2,
     }
 }
 

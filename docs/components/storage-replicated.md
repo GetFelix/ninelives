@@ -382,6 +382,15 @@ placing, rebuilding and draining; standby for live migration (#337).
 - **How a slot's QEMU reaches the socket.** The socket belongs to another uid,
   so the path has to be open to the pool's uids, with `SO_PEERCRED` as the
   check. Decided with #345.
+- **Which certificate the peer link uses.** None of the join's six kinds
+  fits: the broker's internal certificate has the right name (the node id)
+  and both EKUs, but handing it to this service would let a break-in here
+  speak as the broker. The proposal is a seventh kind, "storage peer": the
+  internal CA, DNS = node id, server and client, for the
+  `storage-replicated` service, in `credentials/storage-replicated/`
+  (`peer.pem`, `peer.key`), issued only to machines whose image carries the
+  plugin. That is a change to 0008, join.md's table and the issuer's kinds,
+  so the peer link waits for it.
 - **3 s, 15 minutes and the copying cap.** Starting points, set by the
   measurements in the test plan.
 - **Whether to note written regions on disk**, so that a crash of the VM's

@@ -445,6 +445,7 @@ mod tests {
             ("lib.rs", include_str!("lib.rs")),
             ("path.rs", include_str!("path.rs")),
             ("requests.rs", include_str!("requests.rs")),
+            ("resources.rs", include_str!("resources.rs")),
             ("settings.rs", include_str!("settings.rs")),
             ("testing.rs", include_str!("testing.rs")),
             ("walk.rs", include_str!("walk.rs")),

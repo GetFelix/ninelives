@@ -11,6 +11,24 @@ use std::thread;
 use super::*;
 use crate::frame::REGION;
 
+/// A caller every name fits, for sessions whose test is not the caller.
+pub(crate) struct Anyone;
+
+impl Caller for Anyone {
+    fn is(&self, _: &str) -> bool {
+        true
+    }
+}
+
+/// A caller whose certificate names one machine.
+pub(crate) struct Named(pub(crate) &'static str);
+
+impl Caller for Named {
+    fn is(&self, node: &str) -> bool {
+        node == self.0
+    }
+}
+
 /// The holder's frames in, the keeper's answers out.
 struct Duplex {
     input: Cursor<Vec<u8>>,
@@ -58,7 +76,13 @@ struct One {
 }
 
 impl Volumes for One {
-    fn accept(&self, volume: &str, _: &str, ticket: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
+    fn accept(
+        &self,
+        volume: &str,
+        _: &str,
+        ticket: Ticket,
+        _: &dyn Caller,
+    ) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
         (volume == "v" && ticket.epoch == self.holder_epoch)
             .then(|| (self.gate.clone(), self.copy.clone()))
     }
@@ -113,7 +137,7 @@ fn a_session_applies_and_answers_in_order() {
         Frame::Flush,
         Frame::Hash { first: 0, count: 8 },
     ]);
-    assert!(matches!(serve(&mut s, &v), Ended::Closed));
+    assert!(matches!(serve(&mut s, &Anyone, &v), Ended::Closed));
     let got = answers(&s.output);
     assert_eq!(
         got[..4],
@@ -156,7 +180,7 @@ fn a_later_session_fences_the_one_before() {
             data: vec![1],
         },
     ]);
-    let ended = serve(&mut s, &v);
+    let ended = serve(&mut s, &Anyone, &v);
     assert!(matches!(
         ended,
         Ended::Fenced(Ticket {
@@ -192,7 +216,7 @@ fn a_later_session_fences_the_one_before() {
         },
     ]);
     assert!(matches!(
-        serve(&mut s, &v),
+        serve(&mut s, &Anyone, &v),
         Ended::Fenced(Ticket {
             epoch: 3,
             session: 1
@@ -222,12 +246,15 @@ fn bad_input_ends_the_session() {
     {
         let v = one(&format!("bad-{i}"), 2);
         let mut s = frames(&list);
-        assert!(matches!(serve(&mut s, &v), Ended::Bad(_)), "{list:?}");
+        assert!(
+            matches!(serve(&mut s, &Anyone, &v), Ended::Bad(_)),
+            "{list:?}"
+        );
     }
     let v = one("bad-rest", 2);
     // A caller the record doesn't name gets no answer at all.
     let mut s = frames(&[hello(9, 1), Frame::Flush]);
-    assert!(matches!(serve(&mut s, &v), Ended::NotAccepted));
+    assert!(matches!(serve(&mut s, &Anyone, &v), Ended::NotAccepted));
     assert!(s.output.is_empty());
     // A frame cut short.
     let mut s = frames(&[hello(2, 1)]);
@@ -238,7 +265,10 @@ fn bad_input_ends_the_session() {
         }
         .encode()[..8],
     );
-    assert!(matches!(serve(&mut s, &v), Ended::Io(_) | Ended::Bad(_)));
+    assert!(matches!(
+        serve(&mut s, &Anyone, &v),
+        Ended::Io(_) | Ended::Bad(_)
+    ));
 }
 
 #[test]
@@ -246,14 +276,14 @@ fn a_failed_copy_or_persist_answers_failed() {
     let mut v = one("failed", 2);
     v.fail_persist = true;
     let mut s = frames(&[hello(2, 1), Frame::Flush]);
-    assert!(matches!(serve(&mut s, &v), Ended::Failed));
+    assert!(matches!(serve(&mut s, &Anyone, &v), Ended::Failed));
     assert_eq!(answers(&s.output), vec![Answer::Failed]);
     assert!(v.gate.failed());
 
     let v = one("failed-gate", 2);
     v.gate.fail();
     let mut s = frames(&[hello(2, 1)]);
-    assert!(matches!(serve(&mut s, &v), Ended::Failed));
+    assert!(matches!(serve(&mut s, &Anyone, &v), Ended::Failed));
 }
 
 #[test]
@@ -261,10 +291,10 @@ fn a_hello_at_the_gates_own_ticket_is_fenced() {
     // Two sessions at one ticket would both be let in (V4).
     let v = one("same-ticket", 2);
     let mut s = frames(&[hello(2, 1)]);
-    assert!(matches!(serve(&mut s, &v), Ended::Closed));
+    assert!(matches!(serve(&mut s, &Anyone, &v), Ended::Closed));
     let mut s = frames(&[hello(2, 1), Frame::Flush]);
     assert!(matches!(
-        serve(&mut s, &v),
+        serve(&mut s, &Anyone, &v),
         Ended::Fenced(Ticket {
             epoch: 2,
             session: 1
@@ -325,7 +355,7 @@ fn a_holder_that_stops_reading_does_not_hold_up_a_takeover() {
     };
     let served = {
         let v = v.clone();
-        thread::spawn(move || serve(&mut s, &*v))
+        thread::spawn(move || serve(&mut s, &Anyone, &*v))
     };
     on_block.recv().unwrap();
     // The keeper is stuck writing the write's answer. A takeover's raise

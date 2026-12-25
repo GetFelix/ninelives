@@ -52,7 +52,10 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
             "Stats",
             "It shows the last day, and no collector keeps that yet.",
         ),
-        Route::Why {} => ("Why", "It is the next page to read a cluster."),
+        Route::Why {} => (
+            "Why",
+            "It follows a record back through the streams that led to it, and nothing here reads those yet.",
+        ),
         Route::Run {} => (
             "Run",
             "This build only reads. Use fx run to start a workload.",
@@ -63,7 +66,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         ),
         Route::Machines { .. } | Route::Node { .. } => (
             "Machines",
-            "It drains and reboots machines, and the service that does that is not deployed yet. The resource tree lists the machines.",
+            "It drains and reboots machines, and the service that does that is not deployed yet.",
         ),
         Route::Access {} => (
             "Access",

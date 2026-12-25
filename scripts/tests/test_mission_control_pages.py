@@ -72,6 +72,27 @@ class Problems(unittest.TestCase):
         self.assertIn("panicked", mp.problems(seen(), ["panicked at src/main.rs"])[0])
 
 
+class States(unittest.TestCase):
+    def test_a_state_page_may_not_show_what_only_the_sample_has(self):
+        self.assertEqual(mp.state_problems("/", "LIVE 14:05:00 temp-alerts"), [])
+        self.assertEqual(mp.state_problems("/?state=ready", "LIVE temp-alerts"), [])
+        self.assertIn("14:05:00", mp.state_problems("/?state=ready", "LIVE 14:05:00")[0])
+        self.assertIn("temp-alerts", mp.state_problems("/?state=refused", "NOT LIVE temp-alerts")[0])
+
+    def test_only_a_current_page_is_live(self):
+        for state in ("ready", "empty"):
+            self.assertEqual(mp.state_problems(f"/?state={state}", "LIVE"), [])
+            self.assertEqual(mp.state_problems(f"/?state={state}", "NOT LIVE"), ["says it is not live"])
+        for state in ("loading", "stale", "refused", "failed"):
+            self.assertEqual(mp.state_problems(f"/?state={state}", "NOT LIVE"), [])
+            self.assertEqual(mp.state_problems(f"/?state={state}", "LIVE"), ["says it is live"])
+
+    def test_the_names_looked_for_are_the_samples(self):
+        sample = (ROUTER.parent / "data.rs").read_text(encoding="utf-8")
+        for name in mp.SAMPLE_WORKLOADS:
+            self.assertIn(f'"{name}"', sample)
+
+
 class Report(unittest.TestCase):
     def test_a_clean_run_passes(self):
         self.assertTrue(mp.report([result("a"), result("b")], {}, {})[1])

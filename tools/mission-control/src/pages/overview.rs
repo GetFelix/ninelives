@@ -198,7 +198,6 @@ pub(crate) fn Overview() -> Element {
     let whole = feed.whole;
     let Needs { items: needs, sure } = needs(&feed);
     let hosts = feed.machines.read();
-    let hosts_notice = hosts.notice("machines");
     let (up, of_hosts, lost) = match hosts.value() {
         Some(all) => {
             let lost = all.iter().filter(|h| h.lost).count();
@@ -212,7 +211,7 @@ pub(crate) fn Overview() -> Element {
     };
     drop(hosts);
     let read = feed.workloads.read();
-    let notice = read.notice("workloads");
+    let old = read.stale();
     let tally = read.value().map(|all| Tally::of(all));
     let sections = sections(tally.as_ref());
     drop(read);
@@ -268,8 +267,9 @@ pub(crate) fn Overview() -> Element {
             lede: if whole { "Where the cluster stands and what needs you. Each section below sums up one page; open it for the detail.".to_string() } else { "Where the cluster stands and what needs you.".to_string() },
         }
 
-        ReadNotice { notice }
-        ReadNotice { notice: hosts_notice }
+        for n in feed.notices() {
+            ReadNotice { key: "{n.title}", notice: Some(n) }
+        }
 
         div { class: "kpis",
             Kpi {
@@ -366,7 +366,13 @@ pub(crate) fn Overview() -> Element {
                 meta: "Open Workloads".to_string(),
                 meta_link: Route::Workloads {},
                 if none {
-                    p { class: "note", "There are no workloads." }
+                    p { class: "note",
+                        if old {
+                            "There were none when last read."
+                        } else {
+                            "There are no workloads."
+                        }
+                    }
                 } else if let Some(parts) = parts {
                     Donut { parts, noun: "workloads" }
                 } else {

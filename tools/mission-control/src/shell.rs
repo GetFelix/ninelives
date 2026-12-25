@@ -182,6 +182,54 @@ fn groups(hosts: &[Host]) -> Vec<String> {
     all
 }
 
+/// What the button in the top bar says of the moment on screen.
+struct Position {
+    mode: &'static str,
+    time: String,
+    title: String,
+    live: bool,
+}
+
+/// Only the whole sample has a timeline to look back along. A cluster is
+/// shown as it is now, or not live when something is old or missing.
+fn position(whole: bool, current: bool, at: u32) -> Position {
+    let (mode, time, title, live) = match (whole, current) {
+        (false, false) => (
+            "NOT LIVE",
+            String::new(),
+            "Something here is old, missing or still being read; Overview says what".to_string(),
+            false,
+        ),
+        (false, true) => (
+            "LIVE",
+            String::new(),
+            "Following the cluster as it changes".to_string(),
+            true,
+        ),
+        (true, _) if at >= data::SPAN_S => (
+            "LIVE",
+            "14:05:00".to_string(),
+            "Following the log as it is written".to_string(),
+            true,
+        ),
+        (true, _) => (
+            "REPLAY",
+            data::clock(at),
+            format!(
+                "Showing the cluster as the log stood at {}; press to return to live",
+                data::clock(at)
+            ),
+            false,
+        ),
+    };
+    Position {
+        mode,
+        time,
+        title,
+        live,
+    }
+}
+
 /// Where a workload stands, for the tree's dots and its state grouping.
 fn workload_state(w: &data::Workload) -> (&'static str, &'static str) {
     if w.needs_operator {
@@ -209,8 +257,12 @@ pub(crate) fn Shell() -> Element {
 
     // Keys: [ and ] step the timeline, L goes back to live, Ctrl K jumps to
     // the search box. They work wherever focus is, except while typing.
+    let whole = use_context::<Feed>().whole;
     use_hook(move || {
         crate::page::on_key(move |key| {
+            if !whole {
+                return;
+            }
             let now = *moment.at.peek();
             let next = match key {
                 "[" => now.saturating_sub(30),
@@ -228,6 +280,11 @@ pub(crate) fn Shell() -> Element {
     let machines_stale = read.stale();
     let machines_notice = read.notice("machines");
     drop(read);
+    let healthy = if machines_known && !machines_stale {
+        "ok"
+    } else {
+        "dim"
+    };
     let any_lost = machines.iter().any(|m| m.lost);
     let known_machines = machines.clone();
     let read = feed.workloads.read();
@@ -258,33 +315,14 @@ pub(crate) fn Shell() -> Element {
         miss.set(false);
     };
 
-    let live = moment.live();
     let at = *moment.at.read();
-    let (pos_mode, pos_time, pos_title, live_dot) = if !feed.whole && !feed.current() {
-        (
-            "NOT LIVE",
-            String::new(),
-            "Something on this page is old, missing or still being read".to_string(),
-            false,
-        )
-    } else if live {
-        (
-            "LIVE",
-            "14:05:00".to_string(),
-            "Following the log as it is written".to_string(),
-            true,
-        )
-    } else {
-        (
-            "REPLAY",
-            data::clock(at),
-            format!(
-                "Showing the cluster as the log stood at {}; press to return to live",
-                data::clock(at)
-            ),
-            false,
-        )
-    };
+    let live = !feed.whole || moment.live();
+    let Position {
+        mode: pos_mode,
+        time: pos_time,
+        title: pos_title,
+        live: live_dot,
+    } = position(feed.whole, feed.current(), at);
     // A phone shows the position to the minute; the seconds stay on wider screens.
     let (pos_hm, pos_sec) = match pos_time.rsplit_once(':') {
         Some((hm, sec)) => (hm.to_string(), format!(":{sec}")),
@@ -325,6 +363,11 @@ pub(crate) fn Shell() -> Element {
         (0, false) => "?".to_string(),
         (n, false) => format!("{n}?"),
     };
+    // An old list does not say a workload is well now.
+    let seen_as = |w: &data::Workload| match workload_state(w) {
+        ("ok", _) if workloads_stale => ("dim", "not current"),
+        state => state,
+    };
     let held_by = |id: &str| {
         if feed.whole {
             held(id, at, &workloads)
@@ -337,6 +380,7 @@ pub(crate) fn Shell() -> Element {
     let read = feed.requests.read();
     let requests = read.value().cloned().unwrap_or_default();
     let requests_known = read.value().is_some();
+    let requests_stale = read.stale();
     let requests_notice = read.notice("requests");
     drop(read);
     let refused = requests
@@ -627,7 +671,7 @@ pub(crate) fn Shell() -> Element {
                                     class: "t-row",
                                     to: Route::Machines { view: View::default() },
                                     onclick: move |_| tree_open.set(false),
-                                    span { class: if !machines_known { "t-dot dim" } else if any_lost { "t-dot warn" } else { "t-dot ok" } }
+                                    span { class: if any_lost { "t-dot warn" } else { "t-dot {healthy}" } }
                                     span { class: "t-name strong", "lab-west" }
                                     span { class: "t-word",
                                         if machines_known {
@@ -646,7 +690,7 @@ pub(crate) fn Shell() -> Element {
                                             class: "t-row",
                                             to: machine_link(&m.id),
                                             onclick: move |_| tree_open.set(false),
-                                            span { class: if m.lost { "t-dot bad" } else { "t-dot ok" } }
+                                            span { class: if m.lost { "t-dot bad" } else { "t-dot {healthy}" } }
                                             span { class: "t-name", "{m.id}" }
                                             span { class: if m.lost { "t-word bad" } else { "t-word" }, "{m.word}" }
                                         }
@@ -689,7 +733,7 @@ pub(crate) fn Shell() -> Element {
                                 WorkloadRow {
                                     key: "{w.name}",
                                     name: w.name.to_string(),
-                                    state: workload_state(w),
+                                    state: seen_as(w),
                                     depth: 1,
                                 }
                             }
@@ -715,14 +759,15 @@ pub(crate) fn Shell() -> Element {
                                     WorkloadRow {
                                         key: "{w.name}",
                                         name: w.name.to_string(),
-                                        state: workload_state(w),
+                                        state: seen_as(w),
                                         depth: 1,
                                     }
                                 }
                             }
                         },
                         TreeBy::Tenant => rsx! {
-                            for t in tenants.iter() {
+                            // What other tenants have is the sample's alone.
+                            for t in tenants.iter().filter(|t| whole || t.id == s.tenant) {
                                 li { key: "{t.id}", class: "t0",
                                     div { class: "t-row",
                                         span { class: if t.id == s.tenant { "t-dot ok" } else { "t-dot dim" } }
@@ -743,7 +788,7 @@ pub(crate) fn Shell() -> Element {
                                         WorkloadRow {
                                             key: "{t.id}-{w.name}",
                                             name: w.name.to_string(),
-                                            state: workload_state(w),
+                                            state: seen_as(w),
                                             depth: 1,
                                         }
                                     }
@@ -822,6 +867,9 @@ pub(crate) fn Shell() -> Element {
                         if requests_known {
                             "{requests.len()} in {s.tenant} · "
                             span { class: "bad", "{refused} refused" }
+                            if requests_stale {
+                                " · out of date"
+                            }
                         } else {
                             "not known"
                         }
@@ -939,6 +987,18 @@ fn ResourceRow(noun: String, name: String, state: String) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cluster_never_shows_the_samples_clock_or_a_replay() {
+        for at in [0, data::SPAN_S] {
+            let now = position(false, true, at);
+            assert_eq!((now.mode, now.time.as_str(), now.live), ("LIVE", "", true));
+            let old = position(false, false, at);
+            assert_eq!((old.mode, old.live), ("NOT LIVE", false));
+        }
+        assert_eq!(position(true, true, 0).mode, "REPLAY");
+        assert_eq!(position(true, true, data::SPAN_S).time, "14:05:00");
+    }
 
     #[test]
     fn the_tree_names_no_workload_the_list_did_not_give() {

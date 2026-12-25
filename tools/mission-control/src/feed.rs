@@ -51,6 +51,21 @@ impl Feed {
             && self.workloads.read().current()
             && self.requests.read().current()
     }
+
+    /// What to tell the person about the reads that are not current. Reads in
+    /// the same state share one line, so a lost connection is said once.
+    pub(crate) fn notices(&self) -> Vec<Notice> {
+        let (w, m, r) = (
+            self.workloads.read(),
+            self.machines.read(),
+            self.requests.read(),
+        );
+        together(&[
+            ("workloads", &|what| w.notice(what)),
+            ("machines", &|what| m.notice(what)),
+            ("requests", &|what| r.notice(what)),
+        ])
+    }
 }
 
 /// One machine, as its last report left it.
@@ -222,6 +237,32 @@ pub(crate) struct Notice {
     pub(crate) bad: bool,
 }
 
+/// A thing that is read, and its notice under a given name.
+type Named<'a> = (&'a str, &'a dyn Fn(&str) -> Option<Notice>);
+
+fn together(reads: &[Named]) -> Vec<Notice> {
+    let mut groups: Vec<(Notice, Vec<&str>, Named)> = Vec::new();
+    for read in reads {
+        let Some(state) = read.1("") else { continue };
+        match groups.iter_mut().find(|g| g.0 == state) {
+            Some(g) => g.1.push(read.0),
+            None => groups.push((state, vec![read.0], *read)),
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(_, names, (_, notice))| notice(&list(&names)))
+        .collect()
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn list(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
 /// `HH:MM:SS UTC`.
 pub(crate) fn utc(at: Millis) -> String {
     let s = at / 1000;
@@ -349,6 +390,38 @@ mod tests {
             assert_eq!(read.map(|r| r.value().is_some()), Some(shows), "{name}");
         }
         assert_eq!(State::named("live"), None);
+    }
+
+    #[test]
+    fn reads_in_the_same_state_share_a_line() {
+        let stale = ready(vec![1]).then(Err(failed()), AT);
+        let late = Read::Ready {
+            value: vec![1],
+            at: AT + 1_000,
+        }
+        .then(Err(failed()), AT);
+        let titles = |a: &Read<Vec<u8>>, b: &Read<Vec<u8>>, c: &Read<Vec<u8>>| -> Vec<String> {
+            together(&[
+                ("a", &|n| a.notice(n)),
+                ("b", &|n| b.notice(n)),
+                ("c", &|n| c.notice(n)),
+            ])
+            .into_iter()
+            .map(|n| n.title)
+            .collect()
+        };
+        assert_eq!(titles(&stale, &stale, &stale).len(), 1);
+        assert!(
+            titles(&stale, &stale, &stale)
+                .concat()
+                .contains("a, b and c")
+        );
+        assert_eq!(titles(&stale, &late, &stale).len(), 2);
+        assert_eq!(
+            titles(&Read::Loading, &ready(vec![1]), &Read::Loading),
+            ["Reading a and c…"]
+        );
+        assert!(titles(&ready(vec![1]), &ready(vec![1]), &ready(vec![1])).is_empty());
     }
 
     #[test]

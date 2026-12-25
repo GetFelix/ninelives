@@ -1,11 +1,8 @@
 //! The sample cluster every page reads.
 //!
-//! Mission control has no read path to a real cluster yet (see
-//! docs/components/mission-control.md, "Data"), so this first slice ships one
-//! fixed sample: nine machines, ten workloads, 25 minutes of history from
+//! One fixed sample: nine machines, ten workloads, 25 minutes of history from
 //! 13:40:00 to 14:05:00. Everything here is made up, and the shell says so on
-//! every page. A reader for real state replaces this module behind the same
-//! types.
+//! every page. `follow.rs` fills the same types from a cluster.
 
 use crate::feed::Host;
 

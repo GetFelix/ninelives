@@ -1021,6 +1021,8 @@ dependencies = [
  "felixd-runtime",
  "ninelives-join",
  "ninelives-reader",
+ "ninelives-start",
+ "nl-library",
  "nl-names",
  "ring",
  "rustls",

@@ -29,12 +29,13 @@ use felixd_core::schedule::NodeFact;
 use serde_json::{Value, json};
 
 use ninelives_reader::cluster::{self, Caches, Node};
+use ninelives_reader::error::{failed, said};
 use ninelives_reader::names::NODE;
 use ninelives_reader::path::{At, StreamRef, parse_path};
 use ninelives_reader::resources::{self, DESIRED_OUTPUT, Kind, observed};
 use ninelives_reader::walk::{self, Bytes, Log, Meta, ReadError, Rec};
 
-use crate::at::{self as replay, Target, failed};
+use crate::at::{self as replay, Target};
 use crate::cat::{self, Catted, Line, Through, What};
 use crate::render::{TEXT_BYTES, appended, bytes_json, escape, escaped, preview, time};
 
@@ -515,7 +516,7 @@ async fn list_dir<L: Caches>(log: &L, path: &Path) -> Result<Listing, String> {
 }
 
 fn read_error(what: &str, error: ReadError) -> String {
-    format!("read the {what} cache: {:#}", crate::run::read(error))
+    format!("read the {what} cache: {:#}", said(error))
 }
 
 /// The listing as text, every byte from the log escaped (I2).

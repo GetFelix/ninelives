@@ -21,6 +21,7 @@ use felixd_core::spec::{SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names};
 use felixd_runtime::{Input, Runtime, Workload};
 
+use ninelives_reader::error::{Trimmed, failed};
 use ninelives_reader::path::{BadPath, StreamRef, rfc3339_micros, valid_id};
 use ninelives_reader::walk::{self, Log, ReadError, Rec};
 
@@ -171,41 +172,6 @@ pub(crate) fn check_cap(needed: u64, start: &Start, max: u64) -> Result<()> {
     }
     Ok(())
 }
-
-/// A read error as an error, naming the stream.
-pub(crate) fn failed(stream: &StreamRef, error: ReadError) -> anyhow::Error {
-    match error {
-        ReadError::Trimmed { oldest } => Trimmed {
-            stream: stream.name.clone(),
-            oldest,
-        }
-        .into(),
-        ReadError::NotWritten => anyhow!("{} has no record there yet", stream.name),
-        ReadError::NoStream => anyhow!("Felix knows no stream {}", stream.name),
-        ReadError::NotReady(why) | ReadError::Refused(why) | ReadError::Failed(why) => {
-            anyhow!("reading {}: {why}", stream.name)
-        }
-    }
-}
-
-/// Felix holds `stream` only from `oldest` on.
-#[derive(Debug)]
-pub(crate) struct Trimmed {
-    pub(crate) stream: String,
-    pub(crate) oldest: u64,
-}
-
-impl std::fmt::Display for Trimmed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} no longer holds records below offset {}",
-            self.stream, self.oldest
-        )
-    }
-}
-
-impl std::error::Error for Trimmed {}
 
 /// As [`walk::served`]. A stream still refused after that is an error and never
 /// taken to be empty, since a stream fx is not shown would give a state that

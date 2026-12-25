@@ -38,10 +38,6 @@ fn settings() -> Vec<&'static str> {
         "cluster",
         "--ca-file",
         "/home/ana/cluster.pem",
-        "--cert-file",
-        "/home/ana/felix.pem",
-        "--key-file",
-        "/home/ana/felix.key",
         "--token-dir",
         "/home/ana/tokens",
     ]
@@ -85,7 +81,9 @@ fn token_takes_an_audience_and_the_minting_settings() {
     assert_eq!(c.control_plane.token_file, None);
     assert_eq!(c.control_plane.address, "cp.cluster.example:8443");
     assert_eq!(c.token_dir, PathBuf::from("/home/ana/tokens"));
-    assert!(c.control_plane.identity.is_some());
+    // The client certificate comes from nl-people, at run time.
+    assert_eq!(c.control_plane.identity, None);
+    assert_eq!(c.issuer.people, ["10.0.0.2:7444"]);
     assert!(parse_words(&["token"]).unwrap_err().contains("--audience"));
     assert!(
         parse_words(&["token", "--audience", "felix"])
@@ -110,27 +108,53 @@ fn token_takes_an_audience_and_the_minting_settings() {
 }
 
 #[test]
-fn minting_needs_the_client_certificate() {
+fn the_client_certificate_comes_from_nl_people_never_the_settings() {
+    for flag in ["--cert-file", "--key-file"] {
+        let error = parse_words(&["token", "--audience", "broker", flag, "/home/ana/felix.pem"])
+            .unwrap_err();
+        assert!(error.contains("nl-people"), "{error}");
+    }
+    // A person's certificate in the environment is not read.
     let mut all = args(&["token", "--audience", "broker"]);
     let root = "ab".repeat(32);
-    let mut skip = false;
-    for s in settings() {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if s == "--cert-file" || s == "--key-file" {
-            skip = true;
-            continue;
-        }
-        all.push(if s == "ab" {
+    all.extend(settings().into_iter().map(|s| {
+        if s == "ab" {
             root.clone()
         } else {
             s.to_owned()
-        });
-    }
-    let error = parse(&all, &|_| None).unwrap_err();
-    assert!(error.contains("--cert-file and --key-file"), "{error}");
+        }
+    }));
+    let env = |var: &str| match var {
+        "FX_CERT_FILE" => Some("/home/ana/felix.pem".to_owned()),
+        "FX_KEY_FILE" => Some("/home/ana/felix.key".to_owned()),
+        _ => None,
+    };
+    let c = parse(&all, &env).unwrap();
+    assert_eq!(c.control_plane.identity, None);
+    // With it from nl-people: that certificate and the operator's own key.
+    let cp = with_certificate(&c, PathBuf::from("/home/ana/tokens/cluster/operator.pem"));
+    assert_eq!(
+        cp.identity,
+        Some((
+            PathBuf::from("/home/ana/tokens/cluster/operator.pem"),
+            PathBuf::from("/home/ana/op.key")
+        ))
+    );
+    // --people moves nl-people from the issuer's hosts.
+    let c = parse_words(&[
+        "token",
+        "--audience",
+        "broker",
+        "--people",
+        "10.0.0.3:7444,10.0.0.4:7444",
+    ])
+    .unwrap();
+    assert_eq!(c.issuer.people, ["10.0.0.3:7444", "10.0.0.4:7444"]);
+    assert!(
+        parse_words(&["token", "--audience", "broker", "--people", "nowhere"])
+            .unwrap_err()
+            .contains("nl-people address")
+    );
 }
 
 #[test]
@@ -249,6 +273,10 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
     let dir = scratch("init");
     std::fs::create_dir_all(&dir).unwrap();
     let (c, init) = cluster(an_init(&dir));
+    let c = Cluster {
+        control_plane: with_certificate(&c, PathBuf::from("/home/ana/tokens/cluster/operator.pem")),
+        ..c
+    };
     let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
     let mut issuer = FakeIssuer::default();
     let mut felix = FakeFelix::default()
@@ -283,17 +311,17 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
         "--ca-file".to_owned(),
         "/home/ana/cluster.pem".to_owned(),
         "--client-cert-file".to_owned(),
-        "/home/ana/felix.pem".to_owned(),
+        "/home/ana/tokens/cluster/operator.pem".to_owned(),
         "--client-key-file".to_owned(),
-        "/home/ana/felix.key".to_owned(),
+        "/home/ana/op.key".to_owned(),
         "--controlplane-url".to_owned(),
         "https://cp.cluster.example:8443".to_owned(),
         "--controlplane-ca-file".to_owned(),
         "/home/ana/cluster.pem".to_owned(),
         "--controlplane-client-cert-file".to_owned(),
-        "/home/ana/felix.pem".to_owned(),
+        "/home/ana/tokens/cluster/operator.pem".to_owned(),
         "--controlplane-client-key-file".to_owned(),
-        "/home/ana/felix.key".to_owned(),
+        "/home/ana/op.key".to_owned(),
         "--controlplane-token-file".to_owned(),
         tokens.join("controlplane.jwt").display().to_string(),
         "--replication-factor".to_owned(),
@@ -393,6 +421,32 @@ fn script(answers: Vec<Result<Answer, String>>) -> Script {
     }
 }
 
+/// nl-people's side of a removal.
+struct FakePeople {
+    asked: Vec<Command>,
+    answer: Result<Answer, String>,
+}
+
+impl Default for FakePeople {
+    fn default() -> Self {
+        Self {
+            asked: Vec::new(),
+            answer: Ok(Answer::bare(Outcome::Done)),
+        }
+    }
+}
+
+impl crate::people::People for FakePeople {
+    fn certify(&mut self) -> Result<crate::people::Chain, String> {
+        Err("not asked here".to_owned())
+    }
+
+    fn ask(&mut self, command: &Command) -> Result<Answer, String> {
+        self.asked.push(command.clone());
+        self.answer.clone()
+    }
+}
+
 #[derive(Default)]
 struct FakeControlPlane {
     revoked: Vec<String>,
@@ -410,7 +464,7 @@ impl ControlPlane for FakeControlPlane {
 fn removing_an_operator_takes_them_off_the_list_then_revokes_them_in_felix() {
     let mut link = script(vec![Ok(Answer::bare(Outcome::Done))]);
     let mut cp = FakeControlPlane::default();
-    let removed = remove_operator(&mut link, &mut cp, ISS, "bo");
+    let removed = remove_operator(&mut link, &mut FakePeople::default(), &mut cp, ISS, "bo");
     assert_eq!(
         link.asked,
         [Command::RemoveOperator {
@@ -424,7 +478,14 @@ fn removing_an_operator_takes_them_off_the_list_then_revokes_them_in_felix() {
     assert_eq!(cp.revoked, [id]);
     let (text, code) = removed_text("bo", &removed);
     assert_eq!(code, 0);
-    assert!(text.contains("removed operator bo"), "{text}");
+    assert!(
+        text.contains("removed operator bo from the issuer"),
+        "{text}"
+    );
+    assert!(
+        text.contains("removed operator bo from nl-people"),
+        "{text}"
+    );
     assert!(text.contains("2 refresh chains ended"), "{text}");
 }
 
@@ -432,7 +493,7 @@ fn removing_an_operator_takes_them_off_the_list_then_revokes_them_in_felix() {
 fn an_operator_removed_already_is_still_revoked() {
     let mut link = script(vec![Ok(Answer::bare(Outcome::NotFound))]);
     let mut cp = FakeControlPlane::default();
-    let removed = remove_operator(&mut link, &mut cp, ISS, "bo");
+    let removed = remove_operator(&mut link, &mut FakePeople::default(), &mut cp, ISS, "bo");
     assert_eq!(removed.issuer, Ok(false));
     assert_eq!(cp.revoked.len(), 1);
     assert_eq!(removed_text("bo", &removed).1, 0);
@@ -442,14 +503,14 @@ fn an_operator_removed_already_is_still_revoked() {
 fn a_refused_removal_revokes_nothing() {
     let mut link = script(vec![Ok(Answer::bare(Outcome::Refused))]);
     let mut cp = FakeControlPlane::default();
-    let removed = remove_operator(&mut link, &mut cp, ISS, "ana");
+    let removed = remove_operator(&mut link, &mut FakePeople::default(), &mut cp, ISS, "ana");
     assert!(cp.revoked.is_empty());
     let (text, code) = removed_text("ana", &removed);
     assert_eq!(code, 1);
     assert!(text.contains("cannot remove themselves"), "{text}");
     // A lost connection revokes nothing either, and says to run it again.
     let mut link = script(vec![Err("the connection to the issuer failed".to_owned())]);
-    let removed = remove_operator(&mut link, &mut cp, ISS, "bo");
+    let removed = remove_operator(&mut link, &mut FakePeople::default(), &mut cp, ISS, "bo");
     assert!(cp.revoked.is_empty());
     let (text, code) = removed_text("bo", &removed);
     assert_eq!(code, 2);
@@ -463,7 +524,7 @@ fn a_failed_revocation_says_the_chains_still_work() {
         answer: Some(Err("could not reach the control plane".to_owned())),
         ..FakeControlPlane::default()
     };
-    let removed = remove_operator(&mut link, &mut cp, ISS, "bo");
+    let removed = remove_operator(&mut link, &mut FakePeople::default(), &mut cp, ISS, "bo");
     let (text, code) = removed_text("bo", &removed);
     assert_eq!(code, 2);
     assert!(text.contains("still work"), "{text}");
@@ -472,7 +533,7 @@ fn a_failed_revocation_says_the_chains_still_work() {
         answer: Some(Ok(Revoked::Partly)),
         ..FakeControlPlane::default()
     };
-    let removed = remove_operator(&mut link, &mut cp, ISS, "bo");
+    let removed = remove_operator(&mut link, &mut FakePeople::default(), &mut cp, ISS, "bo");
     assert_eq!(removed_text("bo", &removed).1, 2);
 }
 
@@ -519,4 +580,48 @@ fn i13_only_this_module_starts_a_process() {
         }
     }
     assert!(seen > 15, "{seen}");
+}
+
+#[test]
+fn removing_an_operator_reaches_nl_people_between_the_issuer_and_felix() {
+    let mut link = script(vec![Ok(Answer::bare(Outcome::Done))]);
+    let mut people = FakePeople::default();
+    let mut cp = FakeControlPlane::default();
+    let removed = remove_operator(&mut link, &mut people, &mut cp, ISS, "bo");
+    assert_eq!(
+        people.asked,
+        [Command::RemoveOperator {
+            name: "bo".to_owned()
+        }]
+    );
+    assert_eq!(removed.people, Some(Ok(true)));
+    // Gone from nl-people's copy already: still revoked, still fine.
+    let mut link = script(vec![Ok(Answer::bare(Outcome::Done))]);
+    let mut people = FakePeople {
+        answer: Ok(Answer::bare(Outcome::NotFound)),
+        ..FakePeople::default()
+    };
+    let removed = remove_operator(&mut link, &mut people, &mut cp, ISS, "bo");
+    assert_eq!(removed.people, Some(Ok(false)));
+    assert_eq!(removed_text("bo", &removed).1, 0);
+    // nl-people out of reach: Felix still revokes, and the run says so.
+    let mut link = script(vec![Ok(Answer::bare(Outcome::Done))]);
+    let mut people = FakePeople {
+        answer: Err("could not reach nl-people".to_owned()),
+        ..FakePeople::default()
+    };
+    let mut cp = FakeControlPlane::default();
+    let removed = remove_operator(&mut link, &mut people, &mut cp, ISS, "bo");
+    assert_eq!(cp.revoked.len(), 1);
+    let (text, code) = removed_text("bo", &removed);
+    assert_eq!(code, 2);
+    assert!(text.contains("nl-people may still"), "{text}");
+    // The issuer refused: nl-people and Felix are not asked.
+    let mut link = script(vec![Ok(Answer::bare(Outcome::Refused))]);
+    let mut people = FakePeople::default();
+    let mut cp = FakeControlPlane::default();
+    let removed = remove_operator(&mut link, &mut people, &mut cp, ISS, "ana");
+    assert!(people.asked.is_empty());
+    assert!(cp.revoked.is_empty());
+    assert_eq!(removed.people, None);
 }

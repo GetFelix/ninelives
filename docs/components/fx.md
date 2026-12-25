@@ -20,8 +20,9 @@ entry's module is published yet, so there is none to start.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
 own Felix tokens and `felixd init` after formation, are built
-([`fx cluster`](#fx-cluster)); they need an operator client certificate under
-the cluster CA, which nothing issues yet (formation.md, open point).
+([`fx cluster`](#fx-cluster)), with the operator's client certificate from
+`nl-people` ([sign-in](sign-in.md#operators-certificates)), which is not in
+the issuer image yet.
 
 ## What it does
 
@@ -857,19 +858,21 @@ tenant admin. So an operator's Felix token starts as an assertion the
 issuer signs for their operator certificate (`sub` `op/<name>`, issuer.md,
 Assertions), exchanged at the control plane
 (`POST /v1/tenants/{t}/token/exchange`) over TLS with their client
-certificate.
+certificate, which `nl-people` signs for their listed key
+([sign-in, Operators' certificates](sign-in.md#operators-certificates)).
 
 | Command | What it does |
 |---|---|
-| `fx cluster token --audience controlplane\|broker` | Makes the operator's token for that audience good for 10 more minutes and prints its file, to give as `--token-file` |
+| `fx cluster token --audience controlplane\|broker` | Makes the operator's client certificate and their token for that audience good for 10 more minutes and prints the token's file, to give as `--token-file`; the certificate's file and the key to give as `--cert-file` and `--key-file` go to standard error, or into `--json`'s object |
 | `fx cluster init` | Gets both tokens, then runs `felixd init` once with them; without `--yes` it prints what it would run and the SHA-256 of felixd and of the admission module, and sends nothing |
-| `fx issuer remove-operator <name>` | Remove operator at the issuer, then revokes `op/<name>`'s Felix principal, so their refresh chains end too |
+| `fx issuer remove-operator <name>` | Remove operator at the issuer, then at `nl-people`, then revokes `op/<name>`'s Felix principal, so their refresh chains end too |
 
 Settings: the issuer settings, which carry the operator certificate the
-assertion is for; the control plane settings less `--token-file`, with
-`--cert-file` and `--key-file` required, since the control plane takes no
-connection without a client certificate and binds the exchange to it (S10);
-and `--token-dir` (`FX_TOKEN_DIR`). `fx cluster init` adds `--felixd`,
+assertion and the client certificate are for, and `--people` (`FX_PEOPLE`,
+`host:port`, comma separated), by default each issuer address's host at
+7444; the control plane settings less `--token-file`, `--cert-file` and
+`--key-file`, which are refused, and `FX_CERT_FILE` and `FX_KEY_FILE` are
+not read; and `--token-dir` (`FX_TOKEN_DIR`). `fx cluster init` adds `--felixd`,
 `--admission`, `--brokers`, `--server-name`, `--namespace` (default
 `default`, the namespace the seed groups felixd's machines into) and
 `--replication-factor`.
@@ -912,16 +915,24 @@ Decided:
   version the image pins, since admission's module decides what runs on
   every machine.
 - **Removing an operator.** Issuer first, so no new assertion is signed, then
-  Felix, whose revocation cutoff also refuses an assertion signed before it
-  (as [replacing a machine](replace-compromised.md) orders a machine's).
-  An operator the issuer's list no longer holds is still revoked in Felix,
-  so a run whose revocation failed is repeated as it was. `--yes` needs the
-  control plane settings, with a token that has `tenant.manage`.
-- **Open.** The client certificate. NineLives' control plane and brokers take
-  only a certificate under the cluster CA, issued to the token's principal,
-  for an operator `felix:principal:<SHA-256 of iss|op/name>`. Nothing issues
-  one yet ([formation](formation.md#operators-felix-access), open point), so
-  these commands work once an operator holds one.
+  `nl-people`, so no new client certificate is, then Felix, whose revocation
+  cutoff also refuses an assertion signed before it (as [replacing a
+  machine](replace-compromised.md) orders a machine's). An operator the
+  issuer's list no longer holds is still removed at `nl-people` and revoked
+  in Felix, so a run that failed part way is repeated as it was. A failure
+  at `nl-people` does not hold back the revocation, and exits 2. `--yes`
+  needs the control plane settings, with a token that has `tenant.manage`.
+- **The client certificate.** The control plane and the brokers take only
+  a certificate issued to the token's principal (S10). fx gets it from
+  `nl-people` with Certify, presenting the operator's self-signed
+  certificate, the one Admin takes, and checks that the answer is for the
+  operator's own key and good for 10 minutes; it keeps it as
+  `operator.pem` in the tenant's token directory, 0600, the leaf then the
+  People intermediate, and asks for a new one when it has less than 10
+  minutes left. It presents that certificate with the operator's own key
+  for the exchange, every refresh, and `felixd init`. Never a certificate
+  from the settings: one issued to another principal would only be
+  refused, and one in a person's environment is not an operator's.
 
 ### Output
 
@@ -1224,7 +1235,7 @@ answered by I2.
 | Computed paths | Against two in-memory logs, the namespace connected to and `system`: `/vm`, `/vol` and `/node` listed from the records vm-placement, the drivers and felixd write, and the same resources from the reader's `resources::list`; what each name points at; `cat` of a value and of the records about one resource; `at` before and after a delete, by offset and time, and trimmed history; `why` from the output behind a spec; a desired entry in the namespace connected to, or no `system`, lists nothing; every kind in a reserved directory; text and JSON, escaped | unit |
 | `fx bind`, `fx unbind` | Against an in-memory log whose name service is the program's own `decide`: the request bytes exact for each target and view; accepted, rejected (`not_operator`, `not_bound`) and not decided before the wait; a built-in path and the program's other caller-free rejections refused before publishing, with its reason; no name service; a refused write retried at the new tail; a lost answer not retried; target parsing; text and JSON, escaped. In the program's crate: every request the client check refuses, the program rejects with the same reason and words, from any requester | unit |
 | `fx library` | The entries fx carries are those in `library/entries/`; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
-| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator revokes `op/<name>` after the issuer, also when the list holds them no more, and not when the issuer refused | unit |
+| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the three writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the writes, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
@@ -1232,7 +1243,7 @@ answered by I2.
 
 | Question | Who decides | By when |
 |---|---|---|
-| Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
+| Who issues users' tokens and client certificates | Decided in [sign-in](sign-in.md): `nl-people` under the People CA, for a person's device key after an ID token, and for an operator's listed key for `op/<name>` ([Operators' certificates](sign-in.md#operators-certificates)) | Done for the design; built with `nl-people` |
 | A read-only role in felixd for the grants above | felixd | Slice 2 |
 | Which spec settings `fx run` offers beyond the module and inputs | This page, from what users ask for | After slice 3 |
 | Whether fx is published as a release binary, and how | NineLives maintainers | First published image (S12) |

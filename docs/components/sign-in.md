@@ -1,13 +1,30 @@
 # Sign-in through an identity provider
 
 Status: **Accepted**, 2026-12-25, with the picks under [Choices](#choices)
-(choice 5: by person). Not built yet. Answers
+(choice 5: by person); amended 2026-12-25: operators' certificates.
+Partly built: `nl-people`'s provisioning, roster, Certify, certificate
+profile, port and program, and Person's checks as a pure function
+([issuer design](issuer.md#nl-people-beside-the-issuer)); not yet in the
+issuer image, which waits on how its provisioning reaches it. Answers
 [#338](https://github.com/GetFelix/ninelives/issues/338) and the "Sign-in" and
 "Access" paragraphs of [mission control](mission-control.md#interfaces), under
 [0016](../decisions/0016-mission-control-for-teams.md) and
 [0020](../decisions/0020-browser-read-path.md). The choices
 are at the end, each with a pick. Felix references are to the pinned v0.8.1
 ([`components.toml`](../../images/components.toml)).
+
+**Amended 2026-12-25: operators' certificates.** Felix's control plane and
+brokers take an operator's token exchange only over a client certificate
+issued to the operator's Felix principal (S10), and nothing issued one
+([formation](formation.md#operators-felix-access)). Decided: `nl-people`
+signs it, under the People CA, on a second, narrow path beside the ID
+token's: only for a key on the current, root-signed operator list, only for
+the principal of the cluster issuer and `op/<name>`, for one hour, with
+possession of the key proven by the TLS handshake. `nl-issuer` signs no
+such certificate and still cannot read the People key. The path is under
+[Operators' certificates](#operators-certificates); I3, the Person rule on
+the cluster issuer's name, the threat table, the failure modes and the test
+plan are amended to match. Nothing else in the accepted design changes.
 
 ## What it does
 
@@ -18,7 +35,10 @@ that never leaves their device. Felix verifies the IdP's token itself; a new
 service on the issuer machine, `nl-people`, only certifies the device key so
 the token can be presented over S10's mutual TLS. Two-factor comes from the
 IdP and is checked before the key is certified. The Access page shows who
-reaches what and changes it only through Felix's RBAC API.
+reaches what and changes it only through Felix's RBAC API. On a second,
+narrow path `nl-people` also certifies a listed operator's own key for their
+`op/<name>` principal, which is how an operator's tool presents the
+issuer's assertions to Felix ([below](#operators-certificates)).
 
 ## What it does not do
 
@@ -72,10 +92,14 @@ reaches what and changes it only through Felix's RBAC API.
 A service on the issuer machine at its own uid, port **TCP 7444**, holding
 only the People intermediate's key. It cannot read `$DATA/issuer/keys/`, and
 `nl-issuer` cannot read its key. Its server certificate is under the Issuer
-CA, so clients verify it with the root they already pin. TLS 1.3, no client
-certificate on Person (like Join), an operator certificate on Admin.
+CA, so clients verify it with the root they already pin. It names
+`people.<issuer name>`, never the issuer's own name, and is a server
+certificate only, so it can never pass a joining machine's or `nl-renew`'s
+check of the issuer, which wants the issuer's name. TLS 1.3, no client
+certificate on Person (like Join), an operator certificate on Admin and on
+Certify ([Operators' certificates](#operators-certificates)).
 
-**People CA.** A fifth root, made at the ceremony (0008), its intermediate
+**People CA.** A sixth root, beside the storage root (0029), made at the ceremony (0008), its intermediate
 online in `nl-people`. Only brokers' client listeners and the control-plane
 API trust it, as a second certificate in their client CA bundles (Felix loads
 all of them, [`client_ca.rs`](https://github.com/GetFelix/felix/blob/v0.8.1/crates/server/felix-common/src/tls/client_ca.rs)),
@@ -89,8 +113,10 @@ inline key of that issuer (ES256 or RS256, `kid` required); `aud` contains the
 registered client id; `exp` is in the future, `iat` within 10 minutes and
 `exp - iat` within the bound; `nonce` equals `b64url(SHA-256(salt ‖ SPKI))`
 of the CSR, whose self-signature verifies; the issuer's two-factor rule holds;
-`auth_time` is within 12 hours; `iss` is not the cluster issuer's name, so no
-person can be issued a machine principal. Trust IdP refuses an issuer holding
+`auth_time` is within 12 hours; `iss` is not the cluster issuer's name. So
+Person never certifies a principal of the cluster issuer: the only way one
+is ever certified is Certify, and only for a listed operator's `op/<name>`,
+never a machine's. Trust IdP refuses an issuer holding
 `|`, the separator in the principal id. At most 30 Persons per principal
 per hour and 10 failures per source per minute.
 
@@ -99,6 +125,73 @@ commands with an operator key: Trust IdP (tenant, issuer, client id, inline
 JWKS, lifetime bound, two-factor rule), Keys (replace the JWKS), Untrust. Its
 log row for each Person holds principal id, issuer, serial, expiry and time,
 never a name or address.
+
+### Operators' certificates
+
+An operator's Felix token starts as an assertion `nl-issuer` signs for
+their listed key (`sub` `op/<name>`, `groups` `["operators"]`, `iss` the
+cluster issuer: [formation](formation.md#operators-felix-access)), exchanged
+at the control plane over mutual TLS. Felix binds the exchange, every
+refresh and every call to the client certificate's
+`felix:principal:` URI, so the operator needs a certificate for
+SHA-256(`<cluster issuer>|op/<name>`) that the brokers' client listeners and
+the control-plane API trust. `nl-people` signs it:
+
+1. **Certify.** fx connects to `nl-people` on 7444, checks its server
+   certificate as above, and presents the operator's self-signed
+   certificate for their listed key, the same one Admin takes at the
+   issuer. TLS 1.3's CertificateVerify proves possession of that key, so
+   the request carries nothing: no CSR, no name and no principal.
+2. **The checks**, under `nl-people`'s own copy of the root-signed operator
+   list (Open questions), all of them, else `token_refused`: the
+   certificate is a lone self-signed P-256 certificate; the list verifies
+   against the issuer root `nl-people` was provisioned with and names its
+   cluster issuer; the list has not run out; the SHA-256 of the presented
+   key is on it; that operator has not been removed under it.
+3. **Certified.** A certificate for the presented key itself, in the
+   Person profile: no CN or DNS name, one URI
+   `felix:principal:<id>` with `<id>` Felix's principal id of the cluster
+   issuer's name (from `nl-people`'s provisioning, never from the request)
+   and `op/` followed by the listed name, EKU clientAuth only, valid for one
+   hour and never past the People intermediate. The answer carries the leaf,
+   the intermediate and `nl-people`'s time.
+
+Why this cannot certify a machine's principal: the subject is built by
+`nl-people` from the list, and a listed name follows the registry's
+operator-name rule (lowercase letters, digits, `.`, `-`, `_` and `@`, no
+`/`), so it is always `op/` and one segment; every machine principal's
+subject is `nl/<node>/<incarnation>/<service>`. Nor another issuer's: the
+issuer part is the cluster issuer's name, fixed at provisioning.
+
+Decided, for Certify:
+
+- **The listed key, not a fresh one.** The operator's key is what the
+  issuer's assertions are for, and what removal cuts off; certifying it
+  adds no key to protect. A fresh key per certificate would need a CSR
+  signed by the listed key and buy nothing, since a thief of the listed key
+  can ask for either.
+- **One hour.** fx asks for a new one whenever the one it holds has less
+  than 10 minutes left, as it does for tokens, so a short life costs one
+  connection an hour. It outlives a 15-minute access token and fx's
+  10-minute margin, so a token fx prints works with the certificate printed
+  beside it. Felix binds refresh to the principal, not to one certificate
+  ([`cert_binding.rs`](https://github.com/GetFelix/felix/blob/v0.8.1/services/felix-controlplane-service/src/auth/cert_binding.rs)),
+  so a new certificate carries on the same chain. A removed operator keeps
+  at most an hour of a certificate they already hold, which is useless
+  without a token, and removal revokes `op/<name>` in Felix as well.
+  Persons keep 12 hours because their certificate is their session; an
+  operator's is not.
+- **Its own message.** Certify and Certified are new types on the join's
+  wire, so Admin keeps meaning "a command to a registry". Certify writes
+  nothing to the registry.
+- **Limits.** 30 Certify per principal per hour, as Person; a refused one
+  counts against its source, 10 a minute. Each log row holds the principal
+  id, `op/<name>`, serial, expiry and time, as Admin names the operator.
+- **The copy of the list.** The operator tool sends a new list and Remove
+  operator to both services, `nl-issuer` first, and a removal to the issuer
+  that reached `nl-people` only later still leaves the operator with no new
+  assertion. An expired list certifies nothing, as at the issuer, while
+  its operators may still send the next one.
 
 ### Registering an IdP
 
@@ -198,7 +291,10 @@ shows names as the person's own claim. The Viewer template gains
   principal, whose key was made in the key store and is in no file.
 - I3. `nl-people` certifies a key only for an ID token whose nonce commits to
   it, from a registered issuer and client id, meeting the two-factor rule,
-  never with the cluster issuer's name.
+  never with the cluster issuer's name; or for a key on the current,
+  unexpired, root-signed operator list whose operator was not removed, for
+  the principal of the cluster issuer and `op/<listed name>` only, and
+  never a machine's principal. (Amended 2026-12-25.)
 - I4. A person's grants are exactly Felix RBAC's for their principal and
   groups in the tenant; mission control adds none.
 - I5. No session outlives 12 hours from its sign-in.
@@ -218,6 +314,10 @@ shows names as the person's own claim. The Viewer template gains
 | No groups in the token (overage, scope missing) | 403 "no permissions"; the page names the claim it looked for |
 | Certificate or chain ends mid-task | Mission control asks for sign-in 10 minutes before and keeps the page's state |
 | Key store unavailable | No sign-in, with the reason |
+| Operator removed | Certify is refused `token_refused` at once, at the next connection; a certificate they hold ends within the hour, and the removal's revocation in Felix ends their chains |
+| Operator list ran out | Every Certify is refused until an operator sends the next root-signed list, as the issuer refuses Admin |
+| `nl-people` down, for an operator | No new operator certificate: their Felix access ends within the hour, when the one they hold runs out. Admin at the issuer still works; restoring `nl-people` restores it |
+| The two lists differ (a list or a removal reached one service only) | fx sends to both and says which one failed; a removal at the issuer alone already stops new assertions |
 
 ## Security
 
@@ -230,16 +330,33 @@ shows names as the person's own claim. The Viewer template gains
 | A groups claim that grants too much | IdP group owners decide membership: the page marks wide mappings, and Choice 4 keeps groups off cluster scope |
 | Confused deputy between tenants | A certificate binds a principal, not a tenant; each exchange needs the tenant to trust the issuer, and a second tenant can trust an issuer only with cluster scope. Revocation is per tenant, which the page says |
 | Malicious IdP registered by a tenant admin | Felix lets `tenant.manage:tenant:T` add a new issuer, but its tokens never get a certificate, because only operators register issuers at `nl-people`; and its principals and groups are scoped by its `iss`, so it could reach only what that admin can grant anyway. A `jwks_url` it names is unreachable (S18) |
-| `nl-people` compromised | Removes the device binding only: it can certify any principal's key, a machine's too, on the two listeners that trust the People CA, but tokens still need an ID token or an assertion Felix verifies. It holds no Felix credential and no machine CA |
+| `nl-people` compromised | Removes the device binding only: it can certify any principal's key, a machine's or an operator's too, on the two listeners that trust the People CA, but tokens still need an ID token or an assertion Felix verifies. It holds no Felix credential and no machine CA. The operator path adds nothing to that: what it signs in normal running is already within this |
+| An operator's listed key stolen | The thief gets assertions from the issuer and certificates from `nl-people`, as the operator does. Remove operator at both services and the revocation in Felix stop both; a certificate already signed lasts an hour at most |
+| A removed or unlisted key asks for an operator certificate | Refused before anything is signed, and counted against its source |
+| `nl-issuer` compromised | Unchanged: it never had the People key, and signs no People certificate. It could already sign any certificate under the cluster CA and any assertion (0008, 0009), so the operator path gives it nothing |
 | Code interception | PKCE, loopback or claimed `https` redirects, `state` |
 
-Meets S10 for people. Adds an S7 row (7444 on the issuer role).
+Meets S10 for people, and for operators' own Felix access. Adds an S7 row
+(7444 on the issuer role).
 
 ## Test plan
 
 - Unit: nonce construction; the principal id matches Felix's `principal_id`
   on fixed vectors; each Person refusal; certificate profile; `access.rs`
   wide marking and line diffs (I3, I8).
+- Unit, Certify (I3 as amended): a listed operator's key gets one
+  certificate for itself, naming only the principal of the cluster issuer
+  and `op/<name>`, one hour, clientAuth only; a removed operator, an
+  expired list, a key on no list, a list signed by another root or for
+  another issuer, no client certificate, and a chain in place of a lone
+  self-signed certificate get nothing; a listed name cannot make a machine
+  subject, and the cluster issuer's name and a name from the request are
+  never mixed; Person refuses `iss` equal to the cluster issuer; the 31st
+  Certify in an hour waits.
+- qemu: an operator's certificate from `nl-people` carries the issuer's
+  assertion through the exchange, and the same certificate with another
+  operator's assertion is refused by Felix's binding; it is refused at
+  `nl-ops` and at the issuer's Renew (I7).
 - qemu, with a test IdP holding static keys: a person in `eng`, mapped to
   Viewer, subscribes and cannot publish (done-when for #338, I4); no group
   gives 403; removed from `eng` loses it at the next sign-in; End sessions
@@ -261,7 +378,15 @@ Meets S10 for people. Adds an S7 row (7444 on the issuer role).
 - **0008:** a People root and intermediate; **issuer design:** `nl-people`
   on the issuer machine; **formation seed and S10 settings:** the People root
   in brokers' and the control plane's client CA bundles.
-- **`fx`:** `fx idp add|keys|remove|list`, `fx login --idp`.
+- **Operators' certificates (amended 2026-12-25):**
+  [formation](formation.md#operators-felix-access) and the
+  [issuer design](issuer.md#operators) point here for an operator's client
+  certificate; `fx cluster token` and `fx cluster init` get theirs from
+  Certify and keep it beside their tokens; the operator tool sends a new
+  operator list and Remove operator to `nl-people` as well as the issuer;
+  the join's wire gains Certify and Certified.
+- **`fx`:** `fx idp add|keys|remove|list`, `fx login --idp`; for operators,
+  Certify in `fx cluster`.
 - **Mission control ([#507](https://github.com/GetFelix/ninelives/issues/507)):** the sign-in screen and key
   store, the Access tabs above, End sessions, in #507's navigation.
 - **0016:** the group-removal sentence above; the Viewer template's publish.
@@ -270,7 +395,8 @@ Meets S10 for people. Adds an S7 row (7444 on the issuer role).
 
 - `nl-people` keeps its own copy of the root-signed operator list, sent by
   the same Operators command; whether it should read `nl-issuer`'s instead is
-  settled with the issuer design's next revision.
+  settled with the issuer design's next revision. Certify depends on the
+  copy too, so until then Remove operator goes to both services.
 
 ## Choices
 

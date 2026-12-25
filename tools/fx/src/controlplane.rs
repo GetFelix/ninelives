@@ -75,24 +75,32 @@ pub(crate) fn settings(
     read_settings(given, env, true)
 }
 
-/// The control plane for the calls that mint a token (`fx cluster`),
-/// which carry no bearer: no `--token-file`, and the client certificate
-/// required, since the exchange is bound to it and NineLives' control
-/// plane takes no connection without one (S10).
-pub(crate) fn minting(
+/// The control plane settings for an operator's own tokens (`fx
+/// cluster`): no token file, since these calls mint one, and no client
+/// certificate, since fx gets the operator's own from `nl-people` before it
+/// connects ([`crate::people`]). `--cert-file` and `--key-file` are
+/// refused, and `FX_CERT_FILE` and `FX_KEY_FILE` are not read, so a
+/// person's certificate from their environment is never presented with an
+/// operator's token.
+pub(crate) fn for_operator(
     given: &[(&str, String)],
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<CpConn, String> {
-    let conn = read_settings(given, env, false)?
-        .ok_or("--control-plane or FX_CONTROL_PLANE is required")?;
-    if conn.identity.is_none() {
-        return Err(
-            "--cert-file and --key-file are required: the control plane takes no connection \
-             without your client certificate, and binds your Felix token to it"
-                .to_owned(),
-        );
+    if let Some((flag, _)) = given
+        .iter()
+        .find(|(f, _)| *f == "--cert-file" || *f == "--key-file")
+    {
+        return Err(format!(
+            "{flag} is not for fx cluster: it gets your client certificate from nl-people, for \
+             your listed operator key"
+        ));
     }
-    Ok(conn)
+    let env = |var: &str| match var {
+        "FX_CERT_FILE" | "FX_KEY_FILE" => None,
+        _ => env(var),
+    };
+    read_settings(given, &env, false)?
+        .ok_or_else(|| "--control-plane or FX_CONTROL_PLANE is required".to_owned())
 }
 
 fn read_settings(

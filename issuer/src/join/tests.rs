@@ -319,7 +319,8 @@ fn a_storage_join_lists_itself_and_records_what_it_signs() {
     lab.check(&i, &k);
     assert_eq!(i.node_id, "store-1");
     assert_eq!(i.role, Role::Storage);
-    assert_eq!(env(&i, "FELIX_BROKERS"), Some("store-1:7000"));
+    let own = socket_address(machine_address("store-1"), 7000);
+    assert_eq!(env(&i, "FELIX_BROKERS"), Some(own.as_str()));
     assert_eq!(env(&i, "FELIXD_NODE_ID"), Some("store-1"));
     assert_eq!(env(&i, "FELIX_SERVER_NAME"), Some("broker.lab.example"));
 
@@ -358,10 +359,17 @@ fn every_machine_lists_the_active_storage_brokers_and_no_core_one() {
     issued(lab.redeem(2, &keys(Role::Storage)));
     lab.token(3, Role::Worker, "work-1");
     let i = issued(lab.redeem(3, &keys(Role::Worker)));
-    assert_eq!(env(&i, "FELIX_BROKERS"), Some("store-1:7000,store-2:7000"));
+    // Each storage broker at the fixed address its token gave it, in node
+    // id order: a node id is no address a client can reach.
+    let both = format!(
+        "{},{}",
+        socket_address(machine_address("store-1"), 7000),
+        socket_address(machine_address("store-2"), 7000)
+    );
+    assert_eq!(env(&i, "FELIX_BROKERS"), Some(both.as_str()));
     lab.token(4, Role::Core, "core-2");
     let i = issued(lab.redeem(4, &keys(Role::Core)));
-    assert_eq!(env(&i, "FELIX_BROKERS"), Some("store-1:7000,store-2:7000"));
+    assert_eq!(env(&i, "FELIX_BROKERS"), Some(both.as_str()));
 }
 
 #[test]

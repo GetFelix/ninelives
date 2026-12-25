@@ -68,7 +68,8 @@ pub(crate) struct Init {
 pub(crate) struct Cluster {
     pub(crate) ask: Ask,
     pub(crate) issuer: IssuerConn,
-    /// The control plane, with the client certificate and no token file.
+    /// The control plane, with no token file, and no client certificate
+    /// until [`with_certificate`] gives it the one from `nl-people`.
     pub(crate) control_plane: CpConn,
     /// Where tokens are kept, before the tenant's directory.
     pub(crate) token_dir: PathBuf,
@@ -208,7 +209,7 @@ pub(crate) fn parse(
     let issuer = crate::config::issuer_conn(&given, env)?;
     // The principal is a hash of the issuer's name, spelled as Felix has it.
     crate::controlplane::spelled(&issuer.name)?;
-    let control_plane = crate::controlplane::minting(&given, env)?;
+    let control_plane = crate::controlplane::for_operator(&given, env)?;
     let token_dir = match get("--token-dir") {
         Some(dir) => PathBuf::from(dir),
         None => crate::tokens::default_dir(env)
@@ -224,6 +225,16 @@ pub(crate) fn parse(
         token_dir,
         json,
     })
+}
+
+/// The control plane settings with the operator's certificate from
+/// `nl-people` and their own key, which the exchange, every refresh and
+/// `felixd init` present.
+pub(crate) fn with_certificate(c: &Cluster, certificate: PathBuf) -> CpConn {
+    CpConn {
+        identity: Some((certificate, c.issuer.key_file.clone())),
+        ..c.control_plane.clone()
+    }
 }
 
 /// Brokers as felixd takes them: `host:port`, comma separated.
@@ -323,9 +334,12 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
     let mut text = String::new();
     let _ = writeln!(
         text,
-        "would get your Felix tokens for the control plane {} and the brokers in tenant {}, as \
-         the operator in {} (an assertion from the issuer {} for each that has no working \
-         refresh token in {}),",
+        "would get your client certificate from nl-people ({}) for your operator key, unless \
+         the one in {} is good for 10 more minutes, then your Felix tokens for the control plane \
+         {} and the brokers in tenant {}, as the operator in {} (an assertion from the issuer {} \
+         for each that has no working refresh token in {}),",
+        escape(c.issuer.people.join(",").as_bytes()),
+        shown(&c.token_dir),
         escape(c.control_plane.address.as_bytes()),
         escape(c.control_plane.tenant.as_bytes()),
         shown(&c.issuer.cert_file),
@@ -439,31 +453,57 @@ pub(crate) struct Removed {
     /// The issuer's part: done, or the list had no such operator, which a
     /// second run after a lost revocation meets.
     pub(crate) issuer: Result<bool, Fail>,
+    /// `nl-people`'s part, when the issuer's let it run: done, or its copy
+    /// of the list had no such operator.
+    pub(crate) people: Option<Result<bool, Fail>>,
     /// The control plane's part, when the issuer's let it run.
     pub(crate) revoked: Option<Result<Revoked, String>>,
 }
 
 /// `fx issuer remove-operator --yes`: the issuer first, so no new
-/// assertion is signed, then the principal in Felix, whose cutoff also
-/// refuses an assertion signed before it (replace-compromised.md orders a
-/// machine's the same way). An operator the list no longer holds is still
-/// revoked, so a run whose revocation failed can be repeated.
+/// assertion is signed, then `nl-people`'s copy of the list, so no new
+/// client certificate is (sign-in.md, "Operators' certificates"), then the
+/// principal in Felix, whose cutoff also refuses an assertion signed before
+/// it (replace-compromised.md orders a machine's the same way). An operator
+/// a list no longer holds is still removed from the other and revoked, so
+/// a run that failed part way can be repeated. A failure at `nl-people`
+/// does not hold back the revocation.
 pub(crate) fn remove_operator(
     link: &mut dyn Link,
+    people: &mut dyn crate::people::People,
     cp: &mut dyn ControlPlane,
     issuer_name: &str,
     operator: &str,
 ) -> Removed {
+    use ninelives_join::wire::admin::{Command, Outcome};
     let ask = crate::issuer::Ask::RemoveOperator(operator.to_owned());
     let issuer = match crate::issuer::run(link, &ask) {
         Ok(_) => Ok(true),
-        Err(Fail::Answered(ninelives_join::wire::admin::Outcome::NotFound)) => Ok(false),
+        Err(Fail::Answered(Outcome::NotFound)) => Ok(false),
         Err(other) => Err(other),
     };
-    let revoked = issuer
-        .is_ok()
-        .then(|| cp.revoke(&operator_principal(issuer_name, operator)));
-    Removed { issuer, revoked }
+    if issuer.is_err() {
+        return Removed {
+            issuer,
+            people: None,
+            revoked: None,
+        };
+    }
+    let command = Command::RemoveOperator {
+        name: operator.to_owned(),
+    };
+    let people = Some(match people.ask(&command) {
+        Ok(answer) if answer.outcome == Outcome::Done => Ok(true),
+        Ok(answer) if answer.outcome == Outcome::NotFound => Ok(false),
+        Ok(answer) => Err(Fail::Answered(answer.outcome)),
+        Err(e) => Err(Fail::Error(e)),
+    });
+    let revoked = Some(cp.revoke(&operator_principal(issuer_name, operator)));
+    Removed {
+        issuer,
+        people,
+        revoked,
+    }
 }
 
 /// The words for a removal, and its exit status: 0 when both parts were
@@ -500,6 +540,34 @@ pub(crate) fn removed_text(operator: &str, removed: &Removed) -> (String, u8) {
             );
             code = 2;
         }
+    }
+    match &removed.people {
+        Some(Ok(true)) => {
+            let _ = writeln!(text, "removed operator {who} from nl-people's list");
+        }
+        Some(Ok(false)) => {
+            let _ = writeln!(
+                text,
+                "nl-people's list has no operator {who}, or they were removed already"
+            );
+        }
+        Some(Err(Fail::Answered(outcome))) => {
+            let _ = writeln!(
+                text,
+                "nl-people answered {outcome:?}: they may still get a client certificate for an \
+                 hour at a time; run it again"
+            );
+            code = 2;
+        }
+        Some(Err(Fail::Error(e))) => {
+            let _ = writeln!(
+                text,
+                "{}; nl-people may still give them a client certificate: run it again",
+                escape(e.as_bytes())
+            );
+            code = 2;
+        }
+        None => {}
     }
     match &removed.revoked {
         Some(Ok(Revoked::Ended(n))) => {

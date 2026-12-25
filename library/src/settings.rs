@@ -42,11 +42,29 @@ pub fn problems(program: &Program, given: &BTreeMap<String, String>) -> Vec<Prob
             }
         }
     }
+    // By its label, as a form shows it, and its id, as a command takes it.
+    let named = |id: &str| match program.settings.iter().find(|s| s.id == id) {
+        Some(setting) => format!("\"{}\" ({id})", setting.label),
+        None => id.to_owned(),
+    };
     for set in &program.one_of {
         if let Some(first) = set.first()
             && set.iter().all(|id| value(id).is_none())
         {
-            problem(first, format!("one of {} is needed", set.join(", ")));
+            let all: Vec<String> = set.iter().map(|id| named(id)).collect();
+            problem(first, format!("one of {} is needed", all.join(", ")));
+        }
+    }
+    for [low, high] in &program.ordered {
+        // One that is no number is said above.
+        let set = |id: &str| value(id).and_then(|text| Some((text, number(text)?)));
+        if let (Some((text, least)), Some((_, found))) = (set(low), set(high))
+            && found < least
+        {
+            problem(
+                high,
+                format!("is less than {}, which is {text}", named(low)),
+            );
         }
     }
     let together: usize = given
@@ -93,6 +111,7 @@ fn problem_with(setting: &Setting, value: &str) -> Option<String> {
         }
         Kind::Fields => fields_problem(value),
         Kind::Pairs => pairs_problem(value),
+        Kind::Output => output_problem(value.trim()),
         Kind::Json => match serde_json::from_str(value) {
             Ok(serde_json::Value::Object(_)) => None,
             Ok(_) => Some("is JSON, but not an object".to_owned()),
@@ -110,6 +129,11 @@ fn fields_problem(text: &str) -> Option<String> {
     }
 }
 
+/// The name of an output as felixd takes one. The `route` workload trims it.
+fn output_problem(name: &str) -> Option<String> {
+    (!is_id(name, 64)).then(|| format!("{name:?} is not 1 to 64 of a-z, 0-9 and -"))
+}
+
 /// `value=output` pairs as the `route` workload reads them: the last `=`
 /// parts a pair, so a value may hold one, and no value comes twice.
 fn pairs_problem(text: &str) -> Option<String> {
@@ -119,8 +143,8 @@ fn pairs_problem(text: &str) -> Option<String> {
             return Some(format!("{pair:?} is not value=output"));
         };
         let (value, output) = (value.trim(), output.trim());
-        if !is_id(output, 64) {
-            return Some(format!("{output:?} is not 1 to 64 of a-z, 0-9 and -"));
+        if let Some(why) = output_problem(output) {
+            return Some(why);
         }
         if seen.contains(&value) {
             return Some(format!("{value:?} comes twice"));

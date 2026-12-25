@@ -1200,7 +1200,8 @@ fn a_stream_felix_does_not_serve_is_asked_again_and_then_refused() {
         let error = run(at(&log, ID, options(Target::Time(BASE + 100))))
             .unwrap_err()
             .to_string();
-        assert_eq!(error, format!("Felix knows no stream {stream}"));
+        let says = format!("Felix knows no stream {stream}, or it was made a moment ago");
+        assert_eq!(error, says);
     }
 }
 

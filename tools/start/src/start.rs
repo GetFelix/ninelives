@@ -142,6 +142,21 @@ pub async fn start<L: Log + Caches, I: Intake>(
     module: Option<&Module>,
     wait: Duration,
 ) -> Result<Started, NotStarted> {
+    start_checked(log, intake, start, module, wait, |_| Ok(())).await
+}
+
+/// As [`start()`], for a caller with a Wasm engine. Without `module`, `takes`
+/// is given the cluster's copy of it before anything is written, to run on the
+/// settings of [`Start::spec`]. A module that refuses them would be accepted
+/// and then fail on every machine.
+pub async fn start_checked<L: Log + Caches, I: Intake>(
+    log: &L,
+    intake: &I,
+    start: &Start<'_>,
+    module: Option<&Module>,
+    wait: Duration,
+    takes: impl FnOnce(&Module) -> Result<()>,
+) -> Result<Started, NotStarted> {
     let unasked = |why: Error| NotStarted::Stopped(Stopped::Unasked(why));
     let reasons = start.never(module);
     if !reasons.is_empty() {
@@ -151,11 +166,14 @@ pub async fn start<L: Log + Caches, I: Intake>(
     if !problems.is_empty() {
         return Err(NotStarted::Form(problems));
     }
-    let found = look(log, start, module, Chunks::All)
+    let (found, held) = look(log, start, module, Chunks::All)
         .await
         .map_err(unasked)?;
     if !found.reasons.is_empty() {
         return Err(NotStarted::NotReady(found.reasons));
+    }
+    if let Some(held) = held {
+        takes(&held).map_err(unasked)?;
     }
     let upload = module.filter(|_| found.module_bytes.is_none());
     let (Some(bytes), Some(program)) = (

@@ -17,4 +17,4 @@ cargo run -- show entries/getfelix/threshold-alert.toml
 
 ## Entries
 
-`entries/<publisher>/<name>.toml`, four so far: threshold alert, rolling summary, latest value, and filter and route. Their programs are in [felixd](https://github.com/GetFelix/felixd/tree/main/workloads). None is offered yet, and each has zeros for its module's hash until a felixd release ships the modules. They move to a repository of their own later.
+`entries/<publisher>/<name>.toml`, eight so far. Threshold alert, rolling summary, latest value, and filter and route run programs from [felixd](https://github.com/GetFelix/felixd/tree/main/workloads), and have the module's hash from the signed `SHA256SUMS` of the felixd release that ships it. The other four have zeros there until one does. They move to a repository of their own later.

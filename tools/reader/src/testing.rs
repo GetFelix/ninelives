@@ -97,7 +97,7 @@ pub struct MemLog {
     pub cuts: RefCell<HashMap<String, VecDeque<u64>>>,
     /// Offsets at or past this are in the stream's tail and never served.
     pub commits: HashMap<String, u64>,
-    /// How many more times Felix says it knows no such stream.
+    /// How many more times Felix says no broker was given the stream.
     pub unserved: RefCell<HashMap<String, u32>>,
     /// What `offset_for_time` answers, in place of the first such offset.
     pub time_answer: Option<Option<u64>>,
@@ -129,9 +129,11 @@ impl MemLog {
             && *left > 0
         {
             *left -= 1;
-            return Err(ReadError::NoStream);
+            return Err(ReadError::Unassigned);
         }
-        self.streams.get(&stream.name).ok_or(ReadError::NoStream)
+        // As Felix 0.8.1 answers for a stream that does not exist.
+        let records = self.streams.get(&stream.name);
+        records.ok_or(ReadError::Unassigned)
     }
 }
 

@@ -39,7 +39,20 @@ pub(crate) fn wasm() -> Module {
 
 /// The alert, naming [`wasm`].
 pub(crate) fn alert() -> Entry {
-    entry(&ALERT.replace(&"0".repeat(64), &wasm().hash))
+    entry(&naming(ALERT, &wasm().hash))
+}
+
+/// `text`, a manifest with one program, naming the module `hash`.
+fn naming(text: &str, hash: &str) -> String {
+    let (before, rest) = text.split_once("\"sha256:").unwrap();
+    let (_, after) = rest.split_once('"').unwrap();
+    format!("{before}\"sha256:{hash}\"{after}")
+}
+
+/// The module the entry names.
+fn hash_of(text: &str) -> String {
+    let (_, rest) = text.split_once("\"sha256:").unwrap();
+    rest.split_once('"').unwrap().0.to_owned()
 }
 
 fn entry(text: &str) -> Entry {
@@ -519,11 +532,12 @@ fn i13_an_entry_that_can_never_start_is_refused_before_a_read() {
         "level = 12",
         "level = 12\ninterfaces = [\"acme:tape/store@1\"]",
     );
-    let named = |text: &str| text.replace(&"0".repeat(64), &wasm().hash);
+    let named = |text: &str| text.replace(&hash_of(ALERT), &wasm().hash);
+    let unpublished = naming(ALERT, &"0".repeat(64));
     let another = Module::new(b"\0asm another".to_vec());
     for (text, module, word) in [
-        (ALERT.to_owned(), None, "not_published"),
-        (ALERT.to_owned(), Some(&another), "not_published"),
+        (unpublished.clone(), None, "not_published"),
+        (unpublished, Some(&another), "not_published"),
         (named(&two), None, "several_programs"),
         (named(&plugin), None, "needs_interface"),
         (named(ALERT), Some(&another), "other_module"),
@@ -566,8 +580,7 @@ fn i13_everything_wrong_with_the_form_is_said_at_once_and_nothing_is_written() {
 
 /// The alert asking for record level `level` and for no setting.
 fn asking(level: u32) -> Entry {
-    let text = ALERT
-        .replace(&"0".repeat(64), &wasm().hash)
+    let text = naming(ALERT, &wasm().hash)
         .replace("one-of = [[\"above\", \"below\"]]\n", "")
         .replace("level = 12", &format!("level = {level}"));
     entry(&text)
@@ -639,7 +652,7 @@ fn i13_a_level_an_older_admission_would_lower_is_not_asked_of_it() {
 /// as felixd stores one with the namespace's secret.
 fn keyed() -> (Module, Entry, Cluster) {
     let module = Module::new(vec![7; felixd_core::module::MAX_WHOLE_BYTES + 1]);
-    let entry = entry(&ALERT.replace(&"0".repeat(64), &module.hash));
+    let entry = entry(&naming(ALERT, &module.hash));
     let cluster = Cluster::new(Admission::Decides);
     put_keyed(&mut cluster.log.borrow_mut(), &module);
     (module, entry, cluster)
@@ -722,6 +735,41 @@ fn i13_a_start_looks_at_every_chunk_and_uploads_a_module_that_lacks_one() {
         assert!(matches!(started.settled, Settled::Accepted { .. }));
         assert_eq!(cluster.puts.borrow().last(), Some(&module.hash));
         try_start_again(&cluster, &entry);
+    }
+}
+
+/// A caller with a Wasm engine runs the cluster's copy on the settings, and
+/// one that brought the module has run that.
+#[test]
+fn i13_a_module_that_refuses_its_settings_is_not_asked_for() {
+    let (large, large_entry, chunked) = keyed();
+    let mut log = chunked.log.borrow_mut();
+    for name in ["node-a", "node-b"] {
+        put(&mut log, "nodes", name, node(13));
+    }
+    put_keyed(&mut log, &large);
+    drop(log);
+    let whole = Cluster::new(Admission::Decides);
+    let new = given(Stream::New);
+    for (cluster, entry, module) in [(&whole, alert(), wasm()), (&chunked, large_entry, large)] {
+        let asked = asked(&entry, &new);
+        let begin = |given: Option<&Module>, takes: &dyn Fn(&Module) -> Result<()>| {
+            let wait = Duration::from_secs(60);
+            run(start_checked(cluster, cluster, &asked, given, wait, takes))
+        };
+        let refuses = |held: &Module| {
+            assert_eq!((&held.hash, &held.bytes), (&module.hash, &module.bytes));
+            bail!("every reading is an alert")
+        };
+        match begin(None, &refuses) {
+            Err(NotStarted::Stopped(Stopped::Unasked(why))) => {
+                assert_eq!(why.to_string(), "every reading is an alert");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(cluster.nothing_written());
+        let started = begin(Some(&module), &refuses).unwrap();
+        assert!(matches!(started.settled, Settled::Accepted { .. }));
     }
 }
 

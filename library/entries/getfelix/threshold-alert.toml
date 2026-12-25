@@ -1,4 +1,4 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is threshold.wasm of felixd 0.2.0-preview.4, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/threshold-alert"
 version = "1.0.0"
@@ -15,9 +15,10 @@ level = 12
 [[program]]
 name = "alert"
 kind = "stream"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:49034a37103b424bdb054e4681badf546e91a66d11dab92380368097947f9a54"
 view = "alert"
 one-of = [["above", "below"]]
+ordered = [["below", "above"]]
 
 [program.names]
 in = { read = "?", label = "Readings" }

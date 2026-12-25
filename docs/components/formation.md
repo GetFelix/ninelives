@@ -328,8 +328,8 @@ handshake; `nl-issuer` signs none ([sign-in, Operators'
 certificates](sign-in.md#operators-certificates), amended 2026-12-25). The
 operator tool gets a new one when the one it holds has less than 10
 minutes left, and sends a new operator list and Remove operator to
-`nl-people` as well as the issuer. Not built yet: until
-it is, `fx cluster` has nothing to present, and takes `--cert-file` and
+`nl-people` as well as the issuer. That is not built yet. Until it is,
+`fx cluster` has nothing to present, and takes `--cert-file` and
 `--key-file` for when it does.
 
 ## `felixd init`

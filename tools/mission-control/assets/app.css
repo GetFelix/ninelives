@@ -93,6 +93,8 @@ a.chip,button.chip{cursor:pointer}
 .page>*{max-width:var(--content-max);margin-left:auto;margin-right:auto}
 .page-head{display:flex;flex-wrap:wrap;gap:var(--space-3) var(--space-5);align-items:flex-end;justify-content:space-between;padding:var(--space-6) 0 var(--space-5)}
 .crumbs{font-size:var(--text-xs);color:var(--muted)}
+/* a link inside text is underlined: its colour alone does not tell it apart */
+.crumbs a,.page p a,.panel>.muted+a{text-decoration:underline;text-underline-offset:2px}
 .page-title{font:var(--weight-bold) var(--text-3xl)/var(--line-tight) var(--font-sans);letter-spacing:var(--tracking-number);color:var(--text);margin:var(--space-1) 0 0}
 .page-lede{margin:var(--space-2) 0 0;color:var(--muted);max-width:760px}
 .actions{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center}
@@ -143,7 +145,7 @@ a.chip,button.chip{cursor:pointer}
 .input{width:100%;height:var(--control-md);padding:0 var(--space-3);background:var(--raised);border:1px solid var(--line-strong);border-radius:var(--radius-md);font:var(--weight-regular) var(--text-md) var(--font-mono);color:var(--text)}
 .range{width:100%;accent-color:var(--accent);height:32px}
 .tabbar{display:flex;gap:var(--space-1);overflow-x:auto;white-space:nowrap;margin:0 0 var(--surface-gap);padding:var(--space-1);border-radius:var(--radius-pill);background:var(--raised);border:1px solid var(--line);width:max-content;max-width:100%}
-.tabbar a{display:inline-flex;align-items:center;height:var(--control-sm);padding:0 var(--space-4);border-radius:var(--radius-pill);color:var(--muted);font-size:var(--text-sm)}
+.tabbar a{flex:none;display:inline-flex;align-items:center;height:var(--control-sm);padding:0 var(--space-4);border-radius:var(--radius-pill);color:var(--muted);font-size:var(--text-sm)}
 .tabbar a:hover{color:var(--text);text-decoration:none}
 .tabbar a.on{background:var(--accent);color:var(--on-accent)}
 /* data */
@@ -214,8 +216,8 @@ kbd{font:var(--weight-regular) var(--text-xs) var(--font-mono);border:1px solid 
   /* phone: the document scrolls, the bar stays at the top and the request
      strip at the bottom; neither is laid over the page, so nothing is hidden
      under them once you scroll to the end */
-  .console{display:block;height:auto;min-height:100vh;min-height:100dvh;overflow:visible}
-  .page{overflow:visible;padding:0 var(--space-3) var(--space-5)}
+  .console{display:flex;flex-direction:column;height:auto;min-height:100vh;min-height:100dvh;overflow:visible}
+  .page{flex:1;overflow:visible;padding:0 var(--space-3) var(--space-5)}
   /* one line: logo, then what needs you, the position, search, the person, the drawer */
   .top{position:sticky;top:0;z-index:5;flex-wrap:wrap;height:auto;min-height:var(--topbar-height);align-content:center;gap:var(--space-2);padding:var(--space-2) var(--space-3)}
   .scope,.top .chip.new,.needs-word,.pos-mode,.pos-sep,.pos-sec,.search,.search kbd{display:none}

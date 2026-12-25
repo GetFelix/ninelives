@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use super::PageHead;
 use crate::access::{self, Act, Source};
 use crate::teams::{self, Session};
-use crate::ui::Panel;
+use crate::ui::{Panel, Scroll};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -160,7 +160,7 @@ pub(crate) fn Access() -> Element {
                 Panel {
                     title: "Who has each role".to_string(),
                     meta: format!("groups from {}", teams::ISSUER),
-                    div { class: "scroll",
+                    Scroll { label: "Who has each role",
                         table { class: "table dense",
                             thead {
                                 tr {
@@ -205,20 +205,22 @@ pub(crate) fn Access() -> Element {
             Tab::Mine => rsx! {
                 div { class: "cols",
                     Panel { title: "What you can do".to_string(), meta: format!("as {} in {}", s.role, s.tenant),
-                        table { class: "table dense",
-                            tbody {
-                                for (label , act) in checklist() {
-                                    tr { key: "{label}",
-                                        td { "{label}" }
-                                        td {
-                                            match s.may(&act) {
-                                                Ok(()) => rsx! {
-                                                    span { class: "chip ok", "yes" }
-                                                },
-                                                Err(why) => rsx! {
-                                                    span { class: "chip", "no" }
-                                                    span { class: "xs muted", " {why}" }
-                                                },
+                        Scroll { label: "What you can do",
+                            table { class: "table dense",
+                                tbody {
+                                    for (label , act) in checklist() {
+                                        tr { key: "{label}",
+                                            td { "{label}" }
+                                            td {
+                                                match s.may(&act) {
+                                                    Ok(()) => rsx! {
+                                                        span { class: "chip ok", "yes" }
+                                                    },
+                                                    Err(why) => rsx! {
+                                                        span { class: "chip", "no" }
+                                                        span { class: "xs muted", " {why}" }
+                                                    },
+                                                }
                                             }
                                         }
                                     }

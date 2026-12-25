@@ -206,13 +206,13 @@ pub(crate) fn Cluster() -> Element {
             title: "Timeline",
             meta: "13:40:00 to 14:05:00 · one cell per 30 s · shade = workloads held".to_string(),
             div { style: "position:relative",
-                div { style: "position:relative;height:22px;margin-left:96px",
+                div { style: "position:relative;height:24px;margin-left:96px",
                     for ev in EVENTS.iter() {
                         button {
                             key: "{ev.at}",
                             class: "marker",
                             title: ev.label,
-                            style: "position:absolute;top:0;height:20px;border:0;{marker_side(ev.at)};background:none;color:var(--muted);font:var(--text-xs)/16px var(--font-mono);padding:0 4px;cursor:pointer;white-space:nowrap",
+                            style: "position:absolute;top:0;height:24px;border:0;{marker_side(ev.at)};background:none;color:var(--muted);font:var(--text-xs)/16px var(--font-mono);padding:0 4px;cursor:pointer;white-space:nowrap",
                             onclick: move |_| moment.at.set(ev.at),
                             {ev.short}
                         }
@@ -232,7 +232,7 @@ pub(crate) fn Cluster() -> Element {
                         }
                     }
                 }
-                div { style: "position:absolute;left:96px;right:0;top:22px;bottom:0;pointer-events:none",
+                div { style: "position:absolute;left:96px;right:0;top:24px;bottom:0;pointer-events:none",
                     div { style: "position:absolute;top:0;bottom:0;width:2px;background:var(--accent-2-ink);left:calc({pct(at)}% - 1px)" }
                 }
             }

@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use super::PageHead;
 use crate::chart::Lcg;
 use crate::data;
-use crate::ui::{Kpi, Panel};
+use crate::ui::{Kpi, Panel, Scroll};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Range {
@@ -373,7 +373,7 @@ pub(crate) fn Stats() -> Element {
 
         div { class: "cols",
             Panel { title: "Input lag", meta: "records behind now · worst first".to_string(),
-                div { class: "scroll",
+                Scroll { label: "Input lag",
                     table { class: "table", style: "min-width:520px",
                         thead {
                             tr {
@@ -413,7 +413,7 @@ pub(crate) fn Stats() -> Element {
                 }
             }
         }
-        p { class: "note",
+        p { class: "note", style: "margin-bottom:var(--surface-gap)",
             "Everything on this page would be counted from records in the log, so it can replay to any point; here it is a fixed sample. Step time, fuel used and snapshot size live on the felixd metrics endpoint, which a client can't reach yet."
         }
         super::usage::Usage {}

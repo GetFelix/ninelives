@@ -257,8 +257,7 @@ pub(crate) fn Shell() -> Element {
         .map(|t| t.name)
         .unwrap_or("no role");
     let initial = s.who.chars().next().unwrap_or('?').to_ascii_uppercase();
-    let needs_you = workloads.iter().filter(|w| w.needs_operator).count();
-    let lost = machines.iter().filter(|m| m.lost()).count();
+    let needs_you = crate::pages::needs().len();
 
     // The request strip: requests made in this tenant, newest first.
     let (_, entries) = teams::audit();
@@ -357,9 +356,9 @@ pub(crate) fn Shell() -> Element {
                     Link {
                         class: "chip danger needs",
                         to: Route::Overview {},
-                        title: "Workloads and machines that need an operator",
-                        "aria-label": "{needs_you.saturating_add(lost)} need you",
-                        span { "{needs_you.saturating_add(lost)}" }
+                        title: "What needs you, listed on Overview",
+                        "aria-label": "{needs_you} need you",
+                        span { "{needs_you}" }
                         span { class: "needs-word", " need you" }
                     }
                     span {
@@ -519,10 +518,10 @@ pub(crate) fn Shell() -> Element {
                         }
                     }
                 }
-                ul { class: "tree-list", role: "tree",
+                ul { class: "tree-list",
                     match tree_by() {
                         TreeBy::Machine if datacenter => rsx! {
-                            li { class: "t0", role: "treeitem",
+                            li { class: "t0",
                                 Link {
                                     class: "t-row",
                                     to: Route::Machines { view: View::default() },
@@ -535,7 +534,7 @@ pub(crate) fn Shell() -> Element {
                             for role in Role::ALL {
                                 li { key: "{role.group()}", class: "t-h", "{role.group()}" }
                                 for m in machines.iter().filter(|m| m.role == role) {
-                                    li { key: "{m.id}", class: "t1", role: "treeitem",
+                                    li { key: "{m.id}", class: "t1",
                                         Link {
                                             class: "t-row",
                                             to: machine_link(m.id),
@@ -599,7 +598,7 @@ pub(crate) fn Shell() -> Element {
                                 li { key: "{head}", class: "t-h", "{head}" }
                                 if cls == "bad" && datacenter {
                                     for m in machines.iter().filter(|m| m.lost()) {
-                                        li { key: "{m.id}", class: "t1", role: "treeitem",
+                                        li { key: "{m.id}", class: "t1",
                                             Link {
                                             class: "t-row",
                                             to: machine_link(m.id),
@@ -623,7 +622,7 @@ pub(crate) fn Shell() -> Element {
                         },
                         TreeBy::Tenant => rsx! {
                             for t in tenants.iter() {
-                                li { key: "{t.id}", class: "t0", role: "treeitem",
+                                li { key: "{t.id}", class: "t0",
                                     div { class: "t-row",
                                         span { class: if t.id == s.tenant { "t-dot ok" } else { "t-dot dim" } }
                                         span { class: "t-name strong", "{t.id}" }
@@ -671,7 +670,7 @@ pub(crate) fn Shell() -> Element {
                                 active_class: "on",
                                 onclick: move |_| tree_open.set(false),
                                 {icon(Icon::Machines)}
-                                {capitalize(k.plural)}
+                                {crate::ui::capitalize(k.plural)}
                             }
                         }
                     }
@@ -776,7 +775,7 @@ fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> 
     let (cls, word) = state;
     let pick = name.clone();
     rsx! {
-        li { class: "t{depth}", role: "treeitem",
+        li { class: "t{depth}",
             Link {
                 class: "t-row",
                 to: Route::Workloads {},
@@ -804,7 +803,7 @@ fn ResourceRow(noun: String, name: String, state: String) -> Element {
         _ => "bad",
     };
     rsx! {
-        li { class: "t2", role: "treeitem",
+        li { class: "t2",
             Link {
                 class: "t-row",
                 to: Route::Resource { noun: noun.clone(), name: name.clone() },
@@ -815,13 +814,4 @@ fn ResourceRow(noun: String, name: String, state: String) -> Element {
             }
         }
     }
-}
-
-/// `volumes` as `Volumes`, for a side bar label.
-fn capitalize(word: &str) -> String {
-    let mut chars = word.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
 }

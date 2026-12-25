@@ -11,7 +11,7 @@ use crate::access::Act;
 use crate::data::{self, Machine};
 use crate::plan::{self, Op, Verdict};
 use crate::teams::Session;
-use crate::ui::Panel;
+use crate::ui::{Panel, Scroll};
 use crate::view::{Col, Group, View};
 
 fn state(m: &Machine) -> (&'static str, &'static str) {
@@ -306,7 +306,7 @@ pub(crate) fn Machines(view: View) -> Element {
             }
         }
         section { class: "panel flush",
-            div { class: "scroll",
+            Scroll { label: "Machines",
                 table { class: "table dense sticky",
                     thead {
                         tr {

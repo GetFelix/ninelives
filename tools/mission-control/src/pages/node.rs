@@ -12,7 +12,7 @@ use crate::data::{self, Machine, Workload};
 use crate::nodeops::{self, Action, Ask, Issuer};
 use crate::plan::Verdict;
 use crate::teams::Session;
-use crate::ui::Panel;
+use crate::ui::{Panel, Scroll};
 use crate::view::View;
 
 /// The object pane's tabs for a machine (design, "Layout").
@@ -126,7 +126,7 @@ pub(crate) fn Node(id: String) -> Element {
     rsx! {
         PageHead {
             title: m.id.to_string(),
-            lede: format!("{}. Each operation is a request made with your own credentials and decided by admission, the same request `fx node` makes.", m.role_text),
+            lede: format!("{}. Each operation is a request made with your own credentials and decided by admission, the same request fx node makes.", m.role_text),
             actions: ops,
         }
         if let Some(p) = preview.clone() {
@@ -188,22 +188,24 @@ pub(crate) fn Node(id: String) -> Element {
                             }
                         }
                     } else {
-                        table { class: "table dense",
-                            thead {
-                                tr {
-                                    th { "Workload" }
-                                    th { "Epoch" }
-                                    th { "State" }
-                                    th { "Lag" }
+                        Scroll { label: "Workloads",
+                            table { class: "table dense",
+                                thead {
+                                    tr {
+                                        th { "Workload" }
+                                        th { "Epoch" }
+                                        th { "State" }
+                                        th { "Lag" }
+                                    }
                                 }
-                            }
-                            tbody {
-                                for w in leases.iter().cloned() {
-                                    tr { key: "{w.name}",
-                                        td { class: "mono strong", "{w.name}" }
-                                        td { class: "mono", "{w.epoch}" }
-                                        td { "{w.state}" }
-                                        td { class: "mono", "{w.lag}" }
+                                tbody {
+                                    for w in leases.iter().cloned() {
+                                        tr { key: "{w.name}",
+                                            td { class: "mono strong", "{w.name}" }
+                                            td { class: "mono", "{w.epoch}" }
+                                            td { "{w.state}" }
+                                            td { class: "mono", "{w.lag}" }
+                                        }
                                     }
                                 }
                             }
@@ -247,22 +249,24 @@ pub(crate) fn Node(id: String) -> Element {
                     if requests.is_empty() {
                         p { class: "note", "No machine requests for {m.id} in the sample's day." }
                     } else {
-                        table { class: "table dense",
-                            thead {
-                                tr {
-                                    th { "Time" }
-                                    th { "Who" }
-                                    th { "Request" }
-                                    th { "Answer" }
+                        Scroll { label: "Requests",
+                            table { class: "table dense",
+                                thead {
+                                    tr {
+                                        th { "Time" }
+                                        th { "Who" }
+                                        th { "Request" }
+                                        th { "Answer" }
+                                    }
                                 }
-                            }
-                            tbody {
-                                for r in requests.iter().cloned() {
-                                    tr { key: "{r.at}",
-                                        td { class: "mono", "{r.at}" }
-                                        td { "{r.who}" }
-                                        td { class: "mono xs", "{r.what}" }
-                                        td { "{r.answer}" }
+                                tbody {
+                                    for r in requests.iter().cloned() {
+                                        tr { key: "{r.at}",
+                                            td { class: "mono", "{r.at}" }
+                                            td { "{r.who}" }
+                                            td { class: "mono xs", "{r.what}" }
+                                            td { "{r.answer}" }
+                                        }
                                     }
                                 }
                             }

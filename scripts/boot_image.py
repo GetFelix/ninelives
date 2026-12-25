@@ -1460,14 +1460,15 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
     # byte, a host UDP port forwarded to its udp/123, where the capture goes).
     # The network is the test network, whose .1 is this host's loopback; no
     # IPv6, so the link carries only what the check reads. filter-dump
-    # writes every frame both ways to a pcap.
+    # writes every frame both ways to a pcap. romfile= leaves out the network
+    # boot ROM, which is iPXE's, a package the boot jobs don't install.
     if nic and user_net:
         raise ValueError("one NIC: a tap or the user network, not both")
     if user_net:
         byte, push, pcap = user_net
         net = ["-netdev", f"user,id=net0,net={NTP_NETWORK}.0/24,host={NTP_NETWORK}.1,ipv6=off,"
                           f"hostfwd=udp:127.0.0.1:{push}-{NTP_NETWORK}.{byte}:{boot_ntp.PORT}",
-               "-device", f"virtio-net-pci,netdev=net0,mac={NIC_MAC_PREFIX}{byte:02x}",
+               "-device", f"virtio-net-pci,netdev=net0,mac={NIC_MAC_PREFIX}{byte:02x},romfile=",
                "-object", f"filter-dump,id=dump0,netdev=net0,file={pcap}"]
     console = (["-chardev", f"socket,id=ser0,path={serial},server=on,wait=off,logfile={log}", "-serial", "chardev:ser0"]
                if serial else ["-chardev", f"stdio,id=ser0,signal=off,logfile={log}", "-serial", "chardev:ser0"]

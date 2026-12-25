@@ -1866,10 +1866,10 @@ class NtpQemu(unittest.TestCase):
         cmd = bi.qemu_command(*self.ARGS, user_net=(10, 41234, pathlib.Path("/w/s.pcap")))
         self.assertEqual(cmd[cmd.index("-netdev") + 1],
                          "user,id=net0,net=10.77.0.0/24,host=10.77.0.1,ipv6=off,hostfwd=udp:127.0.0.1:41234-10.77.0.10:123")
-        self.assertEqual(cmd[cmd.index("-device", cmd.index("-netdev")) + 1], "virtio-net-pci,netdev=net0,mac=52:54:00:4e:4c:0a")
+        self.assertEqual(cmd[cmd.index("-device", cmd.index("-netdev")) + 1], "virtio-net-pci,netdev=net0,mac=52:54:00:4e:4c:0a,romfile=")
         self.assertEqual(cmd[cmd.index("-object") + 1], "filter-dump,id=dump0,netdev=net0,file=/w/s.pcap")
         # The MAC is one the test image's network service gives an address.
-        self.assertTrue(cmd[cmd.index("-device", cmd.index("-netdev")) + 1].endswith(bi.NIC_MAC_PREFIX + "0a"))
+        self.assertTrue(cmd[cmd.index("-device", cmd.index("-netdev")) + 1].endswith(bi.NIC_MAC_PREFIX + "0a,romfile="))
 
     def test_one_nic_at_most(self):
         with self.assertRaises(ValueError):

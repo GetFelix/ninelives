@@ -1,6 +1,6 @@
 # Felix tokens for machine services
 
-Status: **Proposed.** Not accepted, not built. Part of
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not built yet. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6), and the `nl-renew`
 row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere)
@@ -133,7 +133,9 @@ Added to the renewal design's [Privileges](renew.md#privileges):
 4. In the image's qemu join test, after formation: the broker and felixd
    start on exchanged tokens.
 
-## Choices for Gabriel
+## Decided
+
+Accepted on 2026-12-25 with the pick in each row; the other options are kept for the record.
 
 1. **Who refreshes.** Pick: the service refreshes its own tokens (the
    broker and felixd both can) and the helper only replaces a dead chain.

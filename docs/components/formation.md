@@ -1,6 +1,6 @@
 # Cluster formation
 
-Status: **Proposed.** Not accepted, not built. Part of
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not built yet. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
@@ -262,7 +262,9 @@ New assets and where they sit:
 6. Operator assertions at the issuer and `fx cluster init`.
 7. Adding a core member after formation.
 
-## Choices for Gabriel
+## Decided
+
+Accepted on 2026-12-25 with the pick in each row; the other options are kept for the record.
 
 1. **Who fixes the founding set.** Pick: the operator sends **Form** to the
    issuer with the founding node ids, after making their tokens. Why: one

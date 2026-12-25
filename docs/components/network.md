@@ -1,6 +1,6 @@
 # Network service (`nl-network`)
 
-Status: Proposed. Not accepted. Answers the open question in
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not built yet. Answers the open question in
 [init.md](init.md#open-questions), "Which DHCP client, and whether it
 splits", and the DNS row under it, within what
 [#69](https://github.com/GetFelix/ninelives/issues/69) decided for the
@@ -230,9 +230,11 @@ T20 and T70 are this service's. What it defends against:
   a default route through 10.0.2.2, and the inspector sees `CAP_NET_RAW`
   gone from the applier and no capability in the parser.
 
-## Choices for Gabriel
+## Decided
 
-| Choice | Options | Pick, and why |
+Accepted on 2026-12-25 with the pick in each row; the other options are kept for the record.
+
+| Choice | Options | Decided, and why |
 |---|---|---|
 | Which client | dhcpcd with its privilege separation; our own small client in Rust | **Our own.** dhcpcd's separation starts as root to change uid and chroot, which no service may (S24), and its privileged side carries out what the unprivileged side asks rather than a bounded lease; it is tens of thousands of lines of C. The client here is a few thousand lines of Rust with no dependency beyond rustix and libc. |
 | Share guest-dhcp's parser | One wire crate for both; separate | **Separate for now.** guest-dhcp reads requests from a guest; this reads replies from the network, with other refusals. Only the checksum and framing (about 100 lines) are the same; a shared crate once both are merged. |
@@ -241,7 +243,7 @@ T20 and T70 are this service's. What it defends against:
 | No lease | Keep trying; reboot after a while; mark the machine degraded | **Keep trying**, and record it. A reboot does not make a server answer. |
 | IPv6 | Link-local only; SLAAC; DHCPv6 | **Link-local only** until a cluster needs it. |
 
-## Changes elsewhere, once accepted
+## Changes elsewhere
 
 - init.md: the network row and the capability table name the two services;
   the applier keeps its sockets; its seccomp row adds `AF_UNIX` and

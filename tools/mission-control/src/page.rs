@@ -7,7 +7,17 @@
 //! mobile builds draw in the system's web view and reach it only through a
 //! script.
 
-pub(crate) use imp::{asked_state, on_key, save, set_title};
+pub(crate) use imp::{asked_state, on_key, save};
+
+/// Names the window, or the browser's tab, after the page in it.
+pub(crate) fn name(page: &str) {
+    const APP: &str = "NineLives mission control";
+    imp::set_title(&if page.is_empty() {
+        APP.to_string()
+    } else {
+        format!("{page} · {APP}")
+    });
+}
 
 /// The keys that move the shared moment.
 fn is_step(key: &str) -> bool {
@@ -71,8 +81,7 @@ mod imp {
             .map(str::to_string)
     }
 
-    /// Names the browser's tab.
-    pub(crate) fn set_title(title: &str) {
+    pub(super) fn set_title(title: &str) {
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             document.set_title(title);
         }
@@ -138,8 +147,7 @@ mod imp {
         None
     }
 
-    /// Names the window.
-    pub(crate) fn set_title(title: &str) {
+    pub(super) fn set_title(title: &str) {
         document::document().set_title(title.to_string());
     }
 

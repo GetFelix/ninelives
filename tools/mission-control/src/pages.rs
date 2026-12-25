@@ -105,12 +105,8 @@ fn PageHead(
     let session = use_context::<Signal<Session>>();
     let place = use_context::<Place>();
     let tenant = place.tenant(&session.read()).to_string();
-    use_effect(use_reactive((&title,), |(title,)| {
-        crate::page::set_title(&if title == "Mission control" {
-            "NineLives mission control".to_string()
-        } else {
-            format!("{title} · NineLives mission control")
-        });
+    use_effect(use_reactive((&title,), move |(title,)| {
+        crate::page::name(if is_overview { "" } else { &title });
     }));
     rsx! {
         div { class: "page-head",

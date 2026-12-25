@@ -83,6 +83,17 @@ pub(crate) fn sample() -> Vec<Trail> {
         .collect()
 }
 
+/// The chain and the step in it that show the record `from`: a chain that
+/// starts there, or else the first that passes it.
+pub(crate) fn find(all: &[Trail], from: &str) -> Option<(usize, usize)> {
+    let starts = all.iter().position(|t| t.start == from).map(|c| (c, 0));
+    starts.or_else(|| {
+        all.iter()
+            .enumerate()
+            .find_map(|(c, t)| Some((c, t.hops.iter().position(|h| h.at == from)?)))
+    })
+}
+
 fn hop(s: &Said) -> Hop {
     Hop {
         at: s.r#ref.to_string(),
@@ -253,6 +264,19 @@ mod tests {
         for t in sample() {
             assert_eq!(place(&t.start), Some(t.start.clone()));
         }
+    }
+
+    #[test]
+    fn the_sample_opens_at_the_record_asked_for() {
+        let all = sample();
+        for (c, t) in all.iter().enumerate() {
+            assert_eq!(find(&all, &t.start), Some((c, 0)));
+            for h in &t.hops {
+                let (c, i) = find(&all, &h.at).expect(&h.at);
+                assert_eq!(all[c].hops[i].at, h.at);
+            }
+        }
+        assert_eq!(find(&all, "/proc/no-such@1"), None);
     }
 
     #[test]

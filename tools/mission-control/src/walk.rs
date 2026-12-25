@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ninelives_reader::path::{output_stream, parse_at};
+use ninelives_reader::path::parse_at;
 use ninelives_reader::walk::{
     self, Bytes, Claim, End, Limits, Meta, Said, SpecFrom, Step, StepResult, Via, What,
 };
@@ -127,9 +127,9 @@ fn hop(found: &walk::Hop, depth: u8) -> Hop {
             hop.more = vec![(
                 "Answers".to_string(),
                 format!(
-                    "the request of step {}, output {index}, epoch {request_epoch}, on {}",
+                    "the request of step {}, output {index}, epoch {request_epoch}, of /proc/{}",
                     thousands(*step),
-                    output_stream(&clean(workload))
+                    clean(workload)
                 ),
             )];
             hop.body = body(text);

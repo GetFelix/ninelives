@@ -9,6 +9,10 @@ storage plugin that keeps a disk on two machines, and replaces what is said
 here about HA restart with the disk staying with Ceph. Not built: it is `ninelives:storage-local`'s first
 version, after the VM jail ([#345](https://github.com/GetFelix/ninelives/issues/345)).
 The net-bridge helper in #349 is not decided here.
+[0033](0033-vm-volumes-on-xfs.md) changes two things: volumes are on an XFS partition
+of their own and not on the data partition, and a snapshot or roll back shares
+blocks and is no longer a copy. [0032](0032-volumes-and-networks-stand-alone.md) lets a
+volume exist without a VM.
 
 ## Context
 

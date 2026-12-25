@@ -27,14 +27,14 @@ pub struct Refused {
     pub detail: String,
 }
 
-fn refused<T>(reason: &'static str, detail: impl Into<String>) -> Result<T, Refused> {
+pub(crate) fn refused<T>(reason: &'static str, detail: impl Into<String>) -> Result<T, Refused> {
     Err(Refused {
         reason,
         detail: detail.into(),
     })
 }
 
-fn invalid<T>(detail: impl Into<String>) -> Result<T, Refused> {
+pub(crate) fn invalid<T>(detail: impl Into<String>) -> Result<T, Refused> {
     refused("invalid_body", detail)
 }
 
@@ -132,7 +132,8 @@ impl Item {
 /// to stop, delete or reboot one is made for itself, where the person sees it.
 const RESOURCES: [&str; 1] = ["ninelives:vm/create@1"];
 
-/// An `app/start@1` request for `key`, the app's name.
+/// An `app/start@1` or `app/update@1` request for `key`, the app's name. Both
+/// hold the app whole. What an update may change is for [`crate::app`].
 pub fn start(key: &str, body: &Value) -> Result<App, Refused> {
     app_name(key)?;
     let mut body = Body::new(body)?;
@@ -145,20 +146,6 @@ pub fn start(key: &str, body: &Value) -> Result<App, Refused> {
         items: body.items(key)?,
     };
     body.end()?;
-    Ok(app)
-}
-
-/// An `app/update@1` request for `key`, which holds the app whole, as a start
-/// does. `running` is the entry it runs now.
-pub fn update(key: &str, body: &Value, running: &Id) -> Result<App, Refused> {
-    let app = start(key, body)?;
-    // Another program under the name would take over streams it cannot read.
-    if app.entry.entry != *running {
-        return refused(
-            "another_entry",
-            format!("{key} runs {running}, not {}", app.entry.entry),
-        );
-    }
     Ok(app)
 }
 
@@ -182,21 +169,28 @@ fn app_name(key: &str) -> Result<(), Refused> {
 
 /// A body being read: what is left of it. A field nobody took is a refusal, so
 /// a request never means less than the person asked.
-struct Body(Map<String, Value>);
+pub(crate) struct Body(Map<String, Value>);
 
 impl Body {
-    fn new(body: &Value) -> Result<Body, Refused> {
+    pub(crate) fn new(body: &Value) -> Result<Body, Refused> {
         match body {
             Value::Object(fields) => Ok(Body(fields.clone())),
             _ => invalid("the body is not an object"),
         }
     }
 
-    fn text(&mut self, key: &str) -> Result<String, Refused> {
+    pub(crate) fn text(&mut self, key: &str) -> Result<String, Refused> {
         match self.0.remove(key) {
             Some(Value::String(text)) => Ok(text),
             Some(_) => invalid(format!("{key} is not text")),
             None => invalid(format!("{key} is missing")),
+        }
+    }
+
+    pub(crate) fn offset(&mut self, key: &str) -> Result<u64, Refused> {
+        match self.0.remove(key).as_ref().and_then(Value::as_u64) {
+            Some(offset) => Ok(offset),
+            None => invalid(format!("{key} is not the offset of a decision")),
         }
     }
 
@@ -271,7 +265,7 @@ impl Body {
         Ok(items)
     }
 
-    fn end(self) -> Result<(), Refused> {
+    pub(crate) fn end(self) -> Result<(), Refused> {
         match self.0.keys().next() {
             None => Ok(()),
             Some(key) => invalid(format!("{} is not a field this build knows", shown(key))),
@@ -306,7 +300,7 @@ fn item(value: Value) -> Result<Item, Refused> {
 
 /// `text` as a refusal shows it, which is on the log and on a person's screen:
 /// quoted, with nothing in it that hides, and not longer than a name is.
-fn shown(text: &str) -> String {
+pub(crate) fn shown(text: &str) -> String {
     const MOST: usize = 64;
     let mut short: String = text.chars().take(MOST).collect();
     if short.len() < text.len() {

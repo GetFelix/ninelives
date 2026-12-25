@@ -48,6 +48,7 @@ fn each_message_reads_back() {
         },
         Record::Close {
             session: S,
+            machine: "w-3".into(),
             why: Ended::Idle,
             at_ms: 5,
         },
@@ -106,9 +107,10 @@ fn unclosed_sessions_are_this_machines_open_ones() {
         }
         .encode()
     };
-    let close = |s: u8| {
+    let close = |s: u8, machine: &str| {
         Record::Close {
             session: [s; 16],
+            machine: machine.into(),
             why: Ended::Closed,
             at_ms: 0,
         }
@@ -118,9 +120,11 @@ fn unclosed_sessions_are_this_machines_open_ones() {
         open(1, "a"),
         open(2, "a"),
         open(3, "b"),
-        close(1),
+        close(1, "a"),
         vec![0xff],
-        close(9),
+        close(9, "a"),
+        // The same id closed on another machine is another session.
+        close(2, "b"),
         open(4, "a"),
     ];
     assert_eq!(

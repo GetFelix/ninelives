@@ -106,7 +106,12 @@ console, and only then answers `opened`. From then on it accepts `data`,
 drops any other principal's. A session ends on `close`, after 90 s without
 `alive` or `data` (`idle`), when the VM stops or leaves the machine
 (`moved`), or when the console's descriptor closes (`gone`); each end writes the
-close record before `closed` goes out.
+close record before `closed` goes out. A session that ends while its open
+record is still on its way is closed once that has landed, so the stream
+never holds a close first. The close names the machine too: a client picks
+the session's id and everyone who reads the VM's `out` sees it, so the same
+id on another machine is another session. A VM has at most 16 sessions at a
+time; one more is refused `busy`.
 
 On start, the proxy reads `sessions` for sessions its machine opened with
 no close record and writes one for each (`restart`): their descriptors went with
@@ -142,7 +147,8 @@ computer (screen). `Ctrl-]` closes a serial session.
 | The person's computer goes away | No `alive` for 90 s: the session ends `idle` | A console left open is not a door left open |
 | Felix cannot take the open record | The session is not opened (`failed`) | C3 comes before the console |
 | The VM moves or stops | Its sessions end `moved` | The new host's proxy serves a new session |
-| A flood of input | Each session's `data` goes into one socket; a full socket stops the proxy reading that VM's stream, and Felix holds the rest for minutes | One person's paste cannot starve other VMs' sessions |
+| A flood of input, or a guest that does not read | Up to 64 `data` messages wait for the guest; one more ends that session `failed` | One person's paste cannot starve other VMs' sessions |
+| A guest that prints without end, or Felix takes a VM's `out` slowly | The proxy reads that console only as fast as Felix takes its bytes, four reads at a time | Every VM has its own way to Felix, so no other waits |
 | A second serial session while one is open | Refused `busy` by the proxy | QEMU's socket chardev takes one client, and a second connection would wait unanswered |
 
 ## Security

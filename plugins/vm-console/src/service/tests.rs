@@ -21,6 +21,8 @@ struct Fake {
     seen: Mutex<Vec<Seen>>,
     fail_records: Mutex<bool>,
     running: Mutex<Vec<String>>,
+    /// A VM whose `out` Felix never takes.
+    unpublished: Mutex<Option<String>>,
     /// The guest's ends of the consoles handed out.
     guests: Mutex<Vec<UnixStream>>,
 }
@@ -48,8 +50,14 @@ impl Bus for Fake {
     }
 
     fn publish(&self, vm: String, message: Out) -> impl Future<Output = Result<(), String>> + Send {
+        let never = *self.unpublished.lock().unwrap() == Some(vm.clone());
         self.see(Seen::Publish(vm, message));
-        async { Ok(()) }
+        async move {
+            if never {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -187,9 +195,29 @@ async fn a_session_is_recorded_then_asked_then_carries_bytes_both_ways() {
     })
     .await;
 
-    // Closed: the record before `closed`, and the console let go.
+    // Closed: what came before it is written, the record goes before
+    // `closed`, and the console is let go.
+    svc.handle(input(
+        "web-1",
+        ANA,
+        In::Data {
+            session: S,
+            bytes: b"exit\n".to_vec(),
+        },
+    ))
+    .await;
     svc.handle(input("web-1", ANA, In::Close { session: S }))
         .await;
+    pump(&mut svc, &mut rx, &fake, |s| {
+        has_published(
+            s,
+            &Out::Closed {
+                session: S,
+                why: Ended::Closed,
+            },
+        )
+    })
+    .await;
     let seen = fake.seen();
     let record = seen
         .iter()
@@ -224,7 +252,7 @@ async fn a_session_is_recorded_then_asked_then_carries_bytes_both_ways() {
         .unwrap();
     let mut rest = Vec::new();
     guest.read_to_end(&mut rest).unwrap();
-    assert!(rest.is_empty(), "{rest:?}");
+    assert_eq!(rest, b"exit\n");
     assert_eq!(svc.sessions(), 0);
 }
 
@@ -246,13 +274,16 @@ async fn a_vm_that_leaves_ends_its_sessions_and_its_stream_is_not_read() {
     })
     .await;
     svc.handle(Event::Running(vec![])).await;
-    assert!(has_published(
-        &fake.seen(),
-        &Out::Closed {
-            session: S,
-            why: Ended::Moved
-        }
-    ));
+    pump(&mut svc, &mut rx, &fake, |s| {
+        has_published(
+            s,
+            &Out::Closed {
+                session: S,
+                why: Ended::Moved,
+            },
+        )
+    })
+    .await;
     // Its in stream is no longer read: an open there does nothing.
     let before = fake.seen().len();
     svc.handle(input(
@@ -384,4 +415,78 @@ async fn the_loop_asks_the_driver_for_its_vms() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("never watched: {:?}", fake.seen());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_that_does_not_read_and_one_that_never_stops_hold_back_nobody() {
+    let (mut svc, mut rx, fake) = service();
+    svc.handle(Event::Running(vec![
+        "loud".into(),
+        "stuck".into(),
+        "web-1".into(),
+    ]))
+    .await;
+    // The guests' ends are in the order the sessions opened.
+    for (vm, session) in [("loud", [1; 16]), ("stuck", [2; 16]), ("web-1", S)] {
+        let which = Which::Serial;
+        svc.handle(input(vm, ANA, In::Open { session, which }))
+            .await;
+        pump(&mut svc, &mut rx, &fake, |s| {
+            has_published(s, &Out::Opened { session })
+        })
+        .await;
+    }
+    // Felix takes nothing of loud's, whose guest prints without end.
+    *fake.unpublished.lock().unwrap() = Some("loud".into());
+    let mut loud = fake.guests.lock().unwrap().remove(0);
+    std::thread::spawn(move || while loud.write_all(&[b'y'; 4096]).is_ok() {});
+    // The person pastes far more than stuck's guest, which reads nothing,
+    // has room for: that session ends, and no other.
+    let bytes = vec![b'x'; MAX_DATA];
+    for _ in 0..UNWRITTEN * 2 {
+        let data = In::Data {
+            session: [2; 16],
+            bytes: bytes.clone(),
+        };
+        svc.handle(input("stuck", ANA, data)).await;
+    }
+    pump(&mut svc, &mut rx, &fake, |s| {
+        has_published(
+            s,
+            &Out::Closed {
+                session: [2; 16],
+                why: Ended::Failed,
+            },
+        )
+    })
+    .await;
+    // web-1's bytes still go both ways.
+    let data = In::Data {
+        session: S,
+        bytes: b"ls\n".to_vec(),
+    };
+    svc.handle(input("web-1", ANA, data)).await;
+    let mut guest = fake.guests.lock().unwrap().remove(1);
+    let mut buf = [0u8; 3];
+    guest.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"ls\n");
+    guest.write_all(b"bin").unwrap();
+    pump(&mut svc, &mut rx, &fake, |s| {
+        has_published(
+            s,
+            &Out::Data {
+                session: S,
+                bytes: b"bin".to_vec(),
+            },
+        )
+    })
+    .await;
+    // Loud's console is not read further than Felix takes it.
+    let read = fake
+        .seen()
+        .iter()
+        .filter(|s| matches!(s, Seen::Publish(vm, Out::Data { .. }) if vm == "loud"))
+        .count();
+    assert_eq!(read, 1);
+    assert_eq!(svc.sessions(), 2);
 }

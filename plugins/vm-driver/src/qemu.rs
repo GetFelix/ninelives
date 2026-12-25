@@ -377,11 +377,14 @@ async fn qmp_session<T: Send + 'static>(
     .await?
 }
 
+/// How long a VM's serial console may take to accept a connection.
+const CONSOLE_WITHIN: Duration = Duration::from_secs(1);
+
 /// A new client of a VM's screen: one end of a socket pair, the other
 /// handed to QEMU's VNC server, which then speaks RFB on it.
 fn screen(qmp: &Path) -> Result<OwnedFd> {
     let (mine, theirs) = UnixStream::pair()?;
-    let stream = UnixStream::connect(qmp).with_context(|| format!("{}", qmp.display()))?;
+    let stream = connect_within(qmp, qmp::REPLY_LIMIT)?;
     stream.set_read_timeout(Some(qmp::REPLY_LIMIT))?;
     stream.set_write_timeout(Some(qmp::REPLY_LIMIT))?;
     let mut session = Session::handshake(stream).map_err(|e| anyhow!("QMP: {e}"))?;
@@ -533,7 +536,9 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         // The id was checked when the request was read: no `/` or `..`.
         let dir = self.run.join(&request.vm);
         match request.which {
-            Which::Serial => UnixStream::connect(dir.join("console.sock"))
+            // Bounded, as a QEMU that accepts nobody would hold the
+            // console socket's thread, and so every other VM's console.
+            Which::Serial => connect_within(&dir.join("console.sock"), CONSOLE_WITHIN)
                 .map(OwnedFd::from)
                 .map_err(|_| ConsoleReason::Failed),
             Which::Screen => screen(&dir.join("qmp.sock")).map_err(|_| ConsoleReason::Failed),

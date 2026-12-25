@@ -5,10 +5,15 @@
 //! same over Felix and over the fakes its tests use.
 //!
 //! Order is the proxy's (C3): an open record is written and acknowledged
-//! before the driver is asked; a close record is written, in the loop,
-//! before `closed` goes out. Records and publishes run one at a time in the
-//! loop; the open record's wait and the driver's answers run beside it and
-//! come back as events, so one slow open holds no other session's bytes.
+//! before the driver is asked; a close record is written before `closed`
+//! goes out.
+//!
+//! The loop itself waits for nobody: not for Felix, not for the driver and
+//! not for a guest. What goes to Felix for a VM goes through that VM's own
+//! task, in order; each console has a task that writes to it; the open
+//! record's wait and the driver's answers come back as events. So a guest
+//! that never reads its serial port, or one that prints without end, holds
+//! back no other VM's sessions.
 
 #[cfg(test)]
 mod tests;
@@ -20,8 +25,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::unix::OwnedWriteHalf;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::proxy::{Action, Proxy};
@@ -30,6 +35,21 @@ use crate::wire::Which;
 
 /// How often the driver is asked which VMs run here.
 pub const POLL: Duration = Duration::from_secs(5);
+
+/// How many `data` messages wait for a guest to read them before its
+/// session ends as failed: 4 MiB at most.
+pub const UNWRITTEN: usize = 64;
+
+/// How long a session the person closed may take to write what they sent
+/// before.
+const FLUSH: Duration = Duration::from_secs(1);
+
+/// How many reads of one console wait for Felix before it is read again.
+const UNPUBLISHED: usize = 4;
+
+/// How many messages and records of one VM wait for Felix. Consoles' bytes
+/// fill at most [`UNPUBLISHED`] for each of its sessions.
+const OUTBOX: usize = 1024;
 
 /// What reaches the loop.
 #[derive(Debug)]
@@ -86,10 +106,23 @@ impl Consoles for Driver {
     }
 }
 
-/// One open console: where its bytes go, and the task that reads it.
+/// One open console: where its bytes go, and the tasks that write and read
+/// it.
 struct Open {
-    writer: OwnedWriteHalf,
+    unwritten: mpsc::Sender<Vec<u8>>,
+    writer: JoinHandle<()>,
     reader: JoinHandle<()>,
+    /// The reads that may still go to Felix.
+    unpublished: Arc<Semaphore>,
+}
+
+/// Something of a VM's for Felix.
+struct Post {
+    /// Written first: a session's close, before its `closed`.
+    record: Option<Record>,
+    message: Out,
+    /// Given back once a console's bytes are published.
+    unpublished: Option<Arc<Semaphore>>,
 }
 
 /// The service's state beside the proxy's.
@@ -100,6 +133,8 @@ pub struct Service<B: Bus, C: Consoles> {
     events: mpsc::Sender<Event>,
     watched: BTreeMap<String, JoinHandle<()>>,
     open: BTreeMap<SessionId, Open>,
+    /// Each VM's task that takes its [`Post`]s to Felix.
+    outboxes: BTreeMap<String, mpsc::Sender<Post>>,
     clock: Box<dyn Fn() -> u64 + Send>,
 }
 
@@ -120,6 +155,7 @@ impl<B: Bus, C: Consoles> Service<B, C> {
                 events,
                 watched: BTreeMap::new(),
                 open: BTreeMap::new(),
+                outboxes: BTreeMap::new(),
                 clock,
             },
             rx,
@@ -130,8 +166,11 @@ impl<B: Bus, C: Consoles> Service<B, C> {
     /// machine left open (from [`crate::session::unclosed`]).
     pub async fn restart(&mut self, unclosed: &[SessionId]) {
         let now = (self.clock)();
-        let actions = self.proxy.restart(unclosed, now);
-        self.act(actions).await;
+        for action in self.proxy.restart(unclosed, now) {
+            if let Action::Record(record) = action {
+                let _ = self.bus.record(record).await;
+            }
+        }
     }
 
     /// Runs until the events end: every event, a tick each second for idle
@@ -148,7 +187,7 @@ impl<B: Bus, C: Consoles> Service<B, C> {
                 _ = tick.tick() => {
                     let now = (self.clock)();
                     let actions = self.proxy.tick(now);
-                    self.act(actions).await;
+                    self.act(actions);
                 }
                 _ = ask.tick() => self.poll(),
             }
@@ -185,7 +224,7 @@ impl<B: Bus, C: Consoles> Service<B, C> {
             }
             Event::Output { session, bytes } => self.proxy.output(&session, bytes),
             Event::Gone { session } => self.proxy.console_closed(&session, now),
-            Event::Recorded { session, ok: true } => self.proxy.recorded(&session),
+            Event::Recorded { session, ok: true } => self.proxy.recorded(&session, now),
             Event::Recorded { session, ok: false } => self.proxy.record_failed(&session, now),
             Event::Console { session, console } => {
                 let actions = self.proxy.console(&session, console.is_some(), now);
@@ -213,14 +252,14 @@ impl<B: Bus, C: Consoles> Service<B, C> {
                 }
             }
             Event::Running(vms) => {
-                self.running(vms, now).await;
+                self.running(vms, now);
                 return;
             }
         };
-        self.act(actions).await;
+        self.act(actions);
     }
 
-    async fn running(&mut self, vms: Vec<String>, now: u64) {
+    fn running(&mut self, vms: Vec<String>, now: u64) {
         let now_set: BTreeSet<String> = vms.into_iter().collect();
         let gone: Vec<String> = self
             .watched
@@ -233,7 +272,9 @@ impl<B: Bus, C: Consoles> Service<B, C> {
                 task.abort();
             }
             let actions = self.proxy.vm_gone(&vm, now);
-            self.act(actions).await;
+            self.act(actions);
+            // Its task ends once it has sent what it holds.
+            self.outboxes.remove(&vm);
         }
         for vm in now_set {
             if !self.watched.contains_key(&vm) {
@@ -243,16 +284,33 @@ impl<B: Bus, C: Consoles> Service<B, C> {
         }
     }
 
-    /// Holds a session's console: a task reads it into events, and the
-    /// loop writes to it.
+    /// Holds a session's console: one task reads it into events, and
+    /// another writes what the loop hands it.
     fn keep(&mut self, session: SessionId, fd: OwnedFd) -> std::io::Result<()> {
         let stream = std::os::unix::net::UnixStream::from(fd);
         stream.set_nonblocking(true)?;
-        let (mut read, writer) = tokio::net::UnixStream::from_std(stream)?.into_split();
+        let (mut read, mut write) = tokio::net::UnixStream::from_std(stream)?.into_split();
+        let (unwritten, mut bytes) = mpsc::channel::<Vec<u8>>(UNWRITTEN);
+        let events = self.events.clone();
+        let writer = tokio::spawn(async move {
+            while let Some(b) = bytes.recv().await {
+                if write.write_all(&b).await.is_err() {
+                    let _ = events.send(Event::Gone { session }).await;
+                    return;
+                }
+            }
+        });
+        let unpublished = Arc::new(Semaphore::new(UNPUBLISHED));
+        let permits = Arc::clone(&unpublished);
         let events = self.events.clone();
         let reader = tokio::spawn(async move {
             let mut buf = vec![0u8; MAX_DATA];
             loop {
+                // Given back when these bytes are published.
+                match permits.acquire().await {
+                    Ok(permit) => permit.forget(),
+                    Err(_) => return,
+                }
                 match read.read(&mut buf).await {
                     Ok(0) | Err(_) => {
                         let _ = events.send(Event::Gone { session }).await;
@@ -267,13 +325,65 @@ impl<B: Bus, C: Consoles> Service<B, C> {
                 }
             }
         });
-        self.open.insert(session, Open { writer, reader });
+        self.open.insert(
+            session,
+            Open {
+                unwritten,
+                writer,
+                reader,
+                unpublished,
+            },
+        );
         Ok(())
     }
 
+    /// Puts `post` in `vm`'s outbox. `out` is in memory, so a message that
+    /// does not fit is lost, as on a lost packet; a record is written all
+    /// the same.
+    fn post(&mut self, vm: String, post: Post) {
+        let bus = Arc::clone(&self.bus);
+        let to = vm.clone();
+        let left = !self.watched.contains_key(&vm);
+        let outbox = self.outboxes.entry(vm.clone()).or_insert_with(|| {
+            let (tx, mut rx) = mpsc::channel::<Post>(OUTBOX);
+            tokio::spawn(async move {
+                while let Some(post) = rx.recv().await {
+                    if let Some(record) = post.record {
+                        // One that is not written is written by the next
+                        // proxy's restart; `closed` goes out regardless,
+                        // since the console is already gone.
+                        let _ = bus.record(record).await;
+                    }
+                    let _ = bus.publish(to.clone(), post.message).await;
+                    if let Some(unpublished) = post.unpublished {
+                        unpublished.add_permits(1);
+                    }
+                }
+            });
+            tx
+        });
+        let sent = outbox.try_send(post);
+        if left {
+            // A VM that is gone from here: its task ends with this one.
+            self.outboxes.remove(&vm);
+        }
+        let Err(TrySendError::Full(post) | TrySendError::Closed(post)) = sent else {
+            return;
+        };
+        if let Some(record) = post.record {
+            let bus = Arc::clone(&self.bus);
+            tokio::spawn(async move { bus.record(record).await });
+        }
+        if let Some(unpublished) = post.unpublished {
+            unpublished.add_permits(1);
+        }
+    }
+
     /// Takes the proxy's actions in order.
-    async fn act(&mut self, actions: Vec<Action>) {
+    fn act(&mut self, actions: Vec<Action>) {
         let mut queue: std::collections::VecDeque<Action> = actions.into();
+        // A session's close record, for its `closed` right after it.
+        let mut closing: Option<Record> = None;
         while let Some(action) = queue.pop_front() {
             match action {
                 Action::Record(record @ Record::Open { .. }) => {
@@ -285,12 +395,7 @@ impl<B: Bus, C: Consoles> Service<B, C> {
                         let _ = events.send(Event::Recorded { session, ok }).await;
                     });
                 }
-                Action::Record(record) => {
-                    // A close record that is not written is written by the
-                    // next proxy's restart; `closed` goes out regardless,
-                    // since the console is already gone.
-                    let _ = self.bus.record(record).await;
-                }
+                Action::Record(record) => closing = Some(record),
                 Action::Ask { session, vm, which } => {
                     let consoles = Arc::clone(&self.consoles);
                     let events = self.events.clone();
@@ -305,25 +410,47 @@ impl<B: Bus, C: Consoles> Service<B, C> {
                     });
                 }
                 Action::Write { session, bytes } => {
-                    let failed = match self.open.get_mut(&session) {
-                        Some(open) => open.writer.write_all(&bytes).await.is_err(),
-                        None => false,
-                    };
-                    if failed {
+                    // A writer that stopped says so itself, as `Gone`.
+                    if let Some(open) = self.open.get(&session)
+                        && let Err(TrySendError::Full(_)) = open.unwritten.try_send(bytes)
+                    {
                         let now = (self.clock)();
-                        queue.extend(self.proxy.console_closed(&session, now));
+                        queue.extend(self.proxy.stuck(&session, now));
                     }
                 }
-                Action::Drop { session } => {
+                Action::Drop { session, flush } => {
                     if let Some(open) = self.open.remove(&session) {
                         open.reader.abort();
-                        drop(open.writer);
+                        if flush {
+                            drop(open.unwritten);
+                            let mut writer = open.writer;
+                            tokio::spawn(async move {
+                                if tokio::time::timeout(FLUSH, &mut writer).await.is_err() {
+                                    writer.abort();
+                                }
+                            });
+                        } else {
+                            open.writer.abort();
+                        }
                     }
                 }
                 Action::Publish { vm, message } => {
-                    // `out` is in memory: a message lost is one the
-                    // person's client times out on, as on a lost packet.
-                    let _ = self.bus.publish(vm, message).await;
+                    let unpublished = match &message {
+                        Out::Data { session, .. } => self
+                            .open
+                            .get(session)
+                            .map(|open| Arc::clone(&open.unpublished)),
+                        _ => None,
+                    };
+                    let record = closing.take();
+                    self.post(
+                        vm,
+                        Post {
+                            record,
+                            message,
+                            unpublished,
+                        },
+                    );
                 }
             }
         }

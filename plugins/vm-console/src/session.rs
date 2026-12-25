@@ -123,6 +123,10 @@ pub enum Record {
     },
     Close {
         session: SessionId,
+        /// The machine that opened it. A client picks the id, and everyone
+        /// who reads a VM's `out` sees it, so an id alone does not say which
+        /// session closed.
+        machine: String,
         why: Ended,
         at_ms: u64,
     },
@@ -160,6 +164,15 @@ impl<'a> Fields<'a> {
             1 => Ok(Which::Screen),
             _ => Err(Malformed),
         }
+    }
+
+    fn machine(&mut self) -> Result<String, Malformed> {
+        let len = self.u8()?;
+        let name = std::str::from_utf8(self.take(usize::from(len))?).map_err(|_| Malformed)?;
+        if name.is_empty() {
+            return Err(Malformed);
+        }
+        Ok(name.to_owned())
     }
 
     fn ended(&mut self) -> Result<Ended, Malformed> {
@@ -316,11 +329,14 @@ impl Record {
             }
             Record::Close {
                 session,
+                machine,
                 why,
                 at_ms,
             } => {
                 out.push(2);
                 out.extend_from_slice(session);
+                out.push(u8::try_from(machine.len()).unwrap_or(0));
+                out.extend_from_slice(machine.as_bytes());
                 out.push(why.byte());
                 out.extend_from_slice(&at_ms.to_le_bytes());
             }
@@ -334,12 +350,7 @@ impl Record {
         let session = f.session()?;
         let record = match kind {
             1 => {
-                let len = f.u8()?;
-                let machine =
-                    std::str::from_utf8(f.take(usize::from(len))?).map_err(|_| Malformed)?;
-                if machine.is_empty() {
-                    return Err(Malformed);
-                }
+                let machine = f.machine()?;
                 let len = f.u8()?;
                 let vm = std::str::from_utf8(f.take(usize::from(len))?).map_err(|_| Malformed)?;
                 if !vm_ok(vm) {
@@ -353,7 +364,7 @@ impl Record {
                 }
                 Record::Open {
                     session,
-                    machine: machine.to_owned(),
+                    machine,
                     vm: vm.to_owned(),
                     which,
                     principal: principal.to_vec(),
@@ -362,6 +373,7 @@ impl Record {
             }
             2 => Record::Close {
                 session,
+                machine: f.machine()?,
                 why: f.ended()?,
                 at_ms: f.u64()?,
             },
@@ -394,8 +406,12 @@ pub fn unclosed<'a>(machine: &str, records: impl IntoIterator<Item = &'a [u8]>) 
                     open.push(session);
                 }
             }
-            Ok(Record::Close { session, .. }) => open.retain(|s| *s != session),
-            Ok(Record::Open { .. }) | Err(_) => {}
+            Ok(Record::Close {
+                session,
+                machine: m,
+                ..
+            }) if m == machine => open.retain(|s| *s != session),
+            Ok(_) | Err(_) => {}
         }
     }
     open

@@ -19,6 +19,10 @@ use crate::wire::{Which, vm_ok};
 /// How long a session lives without `alive` or `data`.
 pub const IDLE_MS: u64 = 90_000;
 
+/// The most sessions one VM has at a time, open or opening: each holds a
+/// descriptor here and a client in QEMU.
+pub const MAX_SESSIONS: usize = 16;
+
 /// What the service does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -34,8 +38,9 @@ pub enum Action {
     },
     /// Write the person's bytes into the session's console.
     Write { session: SessionId, bytes: Vec<u8> },
-    /// Close the session's console descriptor.
-    Drop { session: SessionId },
+    /// Close the session's console descriptor: once what the person sent
+    /// before they closed it is written, if `flush`.
+    Drop { session: SessionId, flush: bool },
     /// Publish on the VM's `out` stream.
     Publish { vm: String, message: Out },
 }
@@ -48,6 +53,9 @@ enum State {
     Asking,
     /// Bytes flow.
     Open,
+    /// Over while its open record was on its way: the close record waits for
+    /// it, so the log never holds a close before its open.
+    Over(Ended),
 }
 
 #[derive(Debug)]
@@ -57,6 +65,12 @@ struct Session {
     principal: Vec<u8>,
     state: State,
     seen_ms: u64,
+}
+
+impl Session {
+    fn over(&self) -> bool {
+        matches!(self.state, State::Over(_))
+    }
 }
 
 /// The sessions of one machine's proxy.
@@ -82,6 +96,7 @@ impl Proxy {
             .map(|session| {
                 Action::Record(Record::Close {
                     session: *session,
+                    machine: self.machine.clone(),
                     why: Ended::Restart,
                     at_ms: now_ms,
                 })
@@ -116,7 +131,7 @@ impl Proxy {
         let Some(s) = self
             .sessions
             .get_mut(&session)
-            .filter(|s| s.vm == vm && s.principal == principal)
+            .filter(|s| s.vm == vm && s.principal == principal && !s.over())
         else {
             return Vec::new();
         };
@@ -143,11 +158,9 @@ impl Proxy {
         }
         // QEMU's socket chardev serves one client; this proxy is the only
         // one that asks for it on this machine.
-        if which == Which::Serial
-            && self
-                .sessions
-                .values()
-                .any(|s| s.vm == vm && s.which == Which::Serial)
+        let here = || self.sessions.values().filter(|s| s.vm == vm);
+        if here().count() >= MAX_SESSIONS
+            || (which == Which::Serial && here().any(|s| s.which == Which::Serial))
         {
             return vec![Action::Publish {
                 vm: vm.to_owned(),
@@ -178,8 +191,15 @@ impl Proxy {
     }
 
     /// Felix acknowledged the open record.
-    pub fn recorded(&mut self, session: &SessionId) -> Vec<Action> {
+    pub fn recorded(&mut self, session: &SessionId, now_ms: u64) -> Vec<Action> {
         match self.sessions.get_mut(session) {
+            Some(Session {
+                state: State::Over(why),
+                ..
+            }) => {
+                let why = *why;
+                self.over(*session, why, now_ms)
+            }
             Some(s) if s.state == State::Recording => {
                 s.state = State::Asking;
                 vec![Action::Ask {
@@ -195,7 +215,14 @@ impl Proxy {
     /// The open record could not be written.
     pub fn record_failed(&mut self, session: &SessionId, now_ms: u64) -> Vec<Action> {
         match self.sessions.get(session) {
-            Some(s) if s.state == State::Recording => self.end(*session, Ended::Failed, now_ms),
+            Some(s) if s.state == State::Recording => self.over(*session, Ended::Failed, now_ms),
+            Some(Session {
+                state: State::Over(why),
+                ..
+            }) => {
+                let why = *why;
+                self.over(*session, why, now_ms)
+            }
             _ => Vec::new(),
         }
     }
@@ -216,7 +243,10 @@ impl Proxy {
             }
             // The session ended while the driver was asked: let the
             // descriptor go.
-            _ if ok => vec![Action::Drop { session: *session }],
+            _ if ok => vec![Action::Drop {
+                session: *session,
+                flush: false,
+            }],
             _ => Vec::new(),
         }
     }
@@ -237,11 +267,12 @@ impl Proxy {
 
     /// The session's console descriptor closed from the other side.
     pub fn console_closed(&mut self, session: &SessionId, now_ms: u64) -> Vec<Action> {
-        if self.sessions.contains_key(session) {
-            self.end(*session, Ended::Gone, now_ms)
-        } else {
-            Vec::new()
-        }
+        self.end(*session, Ended::Gone, now_ms)
+    }
+
+    /// The guest reads its console too slowly for what the person sent.
+    pub fn stuck(&mut self, session: &SessionId, now_ms: u64) -> Vec<Action> {
+        self.end(*session, Ended::Failed, now_ms)
     }
 
     /// `vm` stopped or left this machine.
@@ -279,18 +310,35 @@ impl Proxy {
         self.sessions.is_empty()
     }
 
+    /// Ends a session, once: one whose open record is still on its way ends
+    /// when that is known.
+    fn end(&mut self, session: SessionId, why: Ended, now_ms: u64) -> Vec<Action> {
+        match self.sessions.get_mut(&session) {
+            Some(s) if s.state == State::Recording => {
+                s.state = State::Over(why);
+                Vec::new()
+            }
+            Some(s) if !s.over() => self.over(session, why, now_ms),
+            _ => Vec::new(),
+        }
+    }
+
     /// The close record before `closed`; the descriptor first, so no byte
     /// moves once the session is over.
-    fn end(&mut self, session: SessionId, why: Ended, now_ms: u64) -> Vec<Action> {
+    fn over(&mut self, session: SessionId, why: Ended, now_ms: u64) -> Vec<Action> {
         let Some(s) = self.sessions.remove(&session) else {
             return Vec::new();
         };
         let mut out = Vec::new();
         if s.state == State::Open {
-            out.push(Action::Drop { session });
+            out.push(Action::Drop {
+                session,
+                flush: why == Ended::Closed,
+            });
         }
         out.push(Action::Record(Record::Close {
             session,
+            machine: self.machine.clone(),
             why,
             at_ms: now_ms,
         }));

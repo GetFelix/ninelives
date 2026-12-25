@@ -58,7 +58,7 @@ so a view is a link.
 
 The moment is shared: move Cluster's timeline, or pick a step in Why, and
 every page shows that moment. `[` and `]` step 30 seconds, `L` returns to
-live, `Ctrl K` jumps to a workload, machine or record.
+live, `Ctrl K` jumps to a workload, machine or path.
 
 ## Look
 

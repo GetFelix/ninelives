@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ninelives_reader::path::{output_stream, parse_at};
+use ninelives_reader::path::parse_at;
 use ninelives_reader::walk::{
     self, Bytes, Claim, End, Limits, Meta, Said, SpecFrom, Step, StepResult, Via, What,
 };
@@ -127,9 +127,9 @@ fn hop(found: &walk::Hop, depth: u8) -> Hop {
             hop.more = vec![(
                 "Answers".to_string(),
                 format!(
-                    "the request of step {}, output {index}, epoch {request_epoch}, on {}",
+                    "the request of step {}, output {index}, epoch {request_epoch}, of /proc/{}",
                     thousands(*step),
-                    output_stream(&clean(workload))
+                    clean(workload)
                 ),
             )];
             hop.body = body(text);
@@ -337,6 +337,16 @@ mod tests {
         assert_eq!((t.hops.len(), t.complete), (1, false));
         assert!(t.foot.contains("/stream/sensors.temp@7"), "{}", t.foot);
         assert!(walked(&log, "/proc/nobody@1").hops.is_empty());
+    }
+
+    #[test]
+    fn every_place_the_sample_shows_is_one_fx_takes() {
+        for trail in crate::trail::sample() {
+            for at in trail.hops.iter().map(|h| &h.at).chain([&trail.start]) {
+                let read = parse_at(at).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(read.path(), *at);
+            }
+        }
     }
 
     #[test]

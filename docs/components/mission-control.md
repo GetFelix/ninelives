@@ -194,6 +194,12 @@ record of felixd's own, such as a claim, there is no such check, so the page
 says what the record says of itself and who published it. A
 payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 
+**Paths.** A page writes a record and a workload the way fx takes them:
+`/proc/stats@41`, `/sys/intake@12`, `/stream/sensors.temp@7`, and `/proc/stats`
+for the workload. The search box takes the same: a record opens in Why, a
+workload on Workloads. Machines, drains and grants have no path until the name
+service serves the tree ([names.md](names.md)).
+
 **Run on a cluster** lists the last 50 requests with admission's answers. It
 starts nothing yet.
 

@@ -308,7 +308,13 @@ pub(crate) fn Shell() -> Element {
         if q.is_empty() {
             return;
         }
-        if let Some(w) = known.iter().find(|w| w.name.contains(q.as_str())) {
+        // A workload's path names one, and a word may be part of its name.
+        let path = q.strip_prefix("/proc/");
+        let asked = |name: &str| match path {
+            Some(id) => name.eq_ignore_ascii_case(id),
+            None => name.contains(q.as_str()),
+        };
+        if let Some(w) = known.iter().find(|w| asked(&w.name)) {
             moment.workload.set(Some(w.name.clone()));
             nav.push(Route::Workloads {});
         } else if let Some(m) = known_machines.iter().find(|m| m.id.contains(q.as_str())) {
@@ -505,8 +511,8 @@ pub(crate) fn Shell() -> Element {
                                     let _ = e.set_focus(true).await;
                                 }
                             },
-                            placeholder: "Jump to a workload, machine or record",
-                            "aria-label": "Jump to a workload, machine or record",
+                            placeholder: "Jump to a workload, machine or path",
+                            "aria-label": "Jump to a workload, machine or path",
                             oninput: move |e| {
                                 query.set(e.value());
                                 miss.set(false);

@@ -407,49 +407,34 @@ pub(crate) const EVENTS: [Event; 3] = [
 
 /// A record in the log tail: (second, where, kind, written by).
 pub(crate) const TAIL: [(u32, &str, &str, &str); 13] = [
-    (600, "wl.temp-alerts.out@9,398", "output", "worker-3"),
-    (690, "wl.temp-stats.out@20,488", "output", "worker-2"),
-    (722, "sys.facts@5,118", "node facts", "worker-2"),
-    (
-        739,
-        "wl.temp-stats.out@20,489",
-        "claim, epoch 5",
-        "worker-3",
-    ),
-    (760, "wl.temp-alerts.out@9,404", "output", "worker-3"),
-    (
-        1100,
-        "wl.temp-alerts.out@9,409",
-        "effect request",
-        "worker-3",
-    ),
+    (600, "/proc/temp-alerts@9398", "output", "worker-3"),
+    (690, "/proc/temp-stats@20488", "output", "worker-2"),
+    (722, "/sys/facts@5118", "node facts", "worker-2"),
+    (739, "/proc/temp-stats@20489", "claim, epoch 5", "worker-3"),
+    (760, "/proc/temp-alerts@9404", "output", "worker-3"),
+    (1100, "/proc/temp-alerts@9409", "effect request", "worker-3"),
     (
         1102,
-        "wl.temp-alerts.resp@77",
+        "/stream/wl.temp-alerts.resp@77",
         "effect response, ok",
         "gpu-1",
     ),
     (
         1285,
-        "sys.intake@1,043",
+        "/sys/intake@1043",
         "request line-4-vision",
         "gabriel@getfelix",
     ),
     (
         1290,
-        "wl.admission.out@412",
+        "/proc/admission@412",
         "accepted",
         "admission on core-1",
     ),
-    (1291, "sys.specs@318", "spec line-4-vision", "projector"),
-    (1296, "wl.line-4-vision.out@0", "claim, epoch 1", "worker-1"),
-    (
-        1420,
-        "wl.line-4-vision.out@57",
-        "effect request",
-        "worker-1",
-    ),
-    (1490, "wl.temp-alerts.out@9,412", "output", "worker-3"),
+    (1291, "/sys/specs@318", "spec line-4-vision", "projector"),
+    (1296, "/proc/line-4-vision@0", "claim, epoch 1", "worker-1"),
+    (1420, "/proc/line-4-vision@57", "effect request", "worker-1"),
+    (1490, "/proc/temp-alerts@9412", "output", "worker-3"),
 ];
 
 /// How many input records a workload has not read. A cluster gives a range: a
@@ -723,7 +708,7 @@ pub(crate) const RECORDS: [Record; 10] = [
         sum: "alert line-4 zone-2: 74.1 °C over 70 for 3 min",
         body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"temp_c\": 74.1,\n  \"over_limit_s\": 184,\n  \"level\": \"warn\",\n  \"vision_check\": \"ok\"\n}",
         note: "",
-        meta: "written by worker-3 · epoch 2 · input wl.temp-stats.out@20,511",
+        meta: "written by worker-3 · epoch 2 · input /proc/temp-stats@20511",
     },
     Record {
         off: 9411,
@@ -732,7 +717,7 @@ pub(crate) const RECORDS: [Record; 10] = [
         sum: "inference ok in 340 ms",
         body: "{\n  \"request\": 9409,\n  \"status\": \"ok\",\n  \"ms\": 340,\n  \"label\": \"no-smoke\"\n}",
         note: "",
-        meta: "read from wl.temp-alerts.resp@77, written by gpu-1",
+        meta: "read from /stream/wl.temp-alerts.resp@77, written by gpu-1",
     },
     Record {
         off: 9410,
@@ -750,7 +735,7 @@ pub(crate) const RECORDS: [Record; 10] = [
         sum: "inference/run, camera line-4-cam-2",
         body: "{\n  \"effect\": \"ninelives:inference/run@0.1.0\",\n  \"model\": \"smoke-v3\",\n  \"input\": \"frame line-4-cam-2 #88213\"\n}",
         note: "",
-        meta: "written by worker-3 · epoch 2 · input wl.temp-stats.out@20,509",
+        meta: "written by worker-3 · epoch 2 · input /proc/temp-stats@20509",
     },
     Record {
         off: 9408,
@@ -804,7 +789,7 @@ pub(crate) const RECORDS: [Record; 10] = [
         sum: "timed out after 3 s",
         body: "{\n  \"request\": 9401,\n  \"status\": \"timeout\",\n  \"ms\": 3000\n}",
         note: "",
-        meta: "read from wl.temp-alerts.resp@76, written by gpu-1",
+        meta: "read from /stream/wl.temp-alerts.resp@76, written by gpu-1",
     },
 ];
 

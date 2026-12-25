@@ -16,6 +16,11 @@ Nothing here is built. The compute kernel profile in
 #347 carries what it needs: bridge, 802.1Q, TUN and nftables' bridge
 family.
 
+[0032](../decisions/0032-volumes-and-networks-stand-alone.md) (Proposed) adds one
+more bridge, `nll0`, for guests on the machines' own network. It has the machine's
+address, so G4 would hold for the VLAN bridges only. See
+[volumes-and-networks.md](volumes-and-networks.md#lan-how).
+
 ## What it does
 
 Each guest VLAN on a compute machine is a bridge with no host address, whose

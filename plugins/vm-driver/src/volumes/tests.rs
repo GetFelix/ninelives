@@ -290,3 +290,50 @@ async fn a_missing_socket_is_an_error_not_a_hang() {
     let v = StorageLocal::new(dir.0.join("nothing-here"));
     assert!(v.open_vms().await.is_err());
 }
+
+#[tokio::test]
+async fn a_disk_taken_off_the_vm_is_closed_and_the_rest_opened() {
+    let dir = TempDir::new();
+    if !direct_works(&dir) {
+        return;
+    }
+    let s = running(&dir, &WEB, None);
+    let v = &s.volumes;
+    let vm = VmId::new("web-1").unwrap();
+    v.open(&spec(), 1, 5, &key()).await.unwrap();
+    let mut fewer = spec();
+    fewer.disks.truncate(1);
+    v.open(&fewer, 2, 5, &key()).await.unwrap();
+    assert_eq!(v.opened(&vm).await.unwrap(), Some(2));
+    let attached: Vec<String> = v
+        .attached()
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.volume.as_str().to_owned())
+        .collect();
+    assert_eq!(attached, ["web-1-root", "web-1-vars"]);
+}
+
+#[tokio::test]
+async fn volumes_open_for_two_versions_count_for_the_older() {
+    let dir = TempDir::new();
+    if !direct_works(&dir) {
+        return;
+    }
+    let s = running(&dir, &WEB, None);
+    let v = &s.volumes;
+    let vm = VmId::new("web-1").unwrap();
+    v.open(&spec(), 1, 5, &key()).await.unwrap();
+    // The vars store opens for version 2, then a disk that isn't there.
+    let mut missing = spec();
+    missing.disks.push(Disk {
+        volume: "web-1-gone".into(),
+        serial: "gone".into(),
+        read_only: false,
+        boot: false,
+    });
+    missing.disks.swap(0, 2);
+    assert!(v.open(&missing, 2, 5, &key()).await.is_err());
+    assert_eq!(v.opened(&vm).await.unwrap(), Some(1));
+}

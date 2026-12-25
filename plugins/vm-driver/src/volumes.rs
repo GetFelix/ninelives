@@ -156,8 +156,22 @@ impl Volumes for StorageLocal {
         spec: &VmSpec,
         version: u64,
         epoch: u64,
-        _key: &ActionKey,
+        key: &ActionKey,
     ) -> Result<Verdict> {
+        // A volume the entry names no longer (a disk taken off the VM) would
+        // stay attached at its old version, so the VM would never count as
+        // open for this one. The socket closes a VM's volumes together, so
+        // all go, and those still named are opened again below.
+        let named: Vec<&str> = plan(spec).into_iter().map(|(v, _, _)| v).collect();
+        let id = spec.id.as_str();
+        if self
+            .attached()
+            .await?
+            .iter()
+            .any(|e| e.vm.as_str() == id && !named.contains(&e.volume.as_str()))
+        {
+            self.close(&spec.id, epoch, key).await?;
+        }
         // Opened and let go: storage-local has recorded the epoch and the
         // version, and the start opens them again for QEMU.
         drop(self.open_all(spec, version, epoch).await?);
@@ -165,17 +179,16 @@ impl Volumes for StorageLocal {
     }
 
     async fn opened(&self, vm: &VmId) -> Result<Option<u64>> {
-        let mut versions = self
+        // Volumes open for two versions, after an open that failed part way,
+        // count as open for the older: not for the entry's, so they are
+        // opened again, and still open here, so a VM let go closes them.
+        Ok(self
             .attached()
             .await?
-            .into_iter()
+            .iter()
             .filter(|e| e.vm.as_str() == vm.as_str())
-            .map(|e| e.version);
-        let Some(first) = versions.next() else {
-            return Ok(None);
-        };
-        // Volumes open for two versions are open for neither.
-        Ok(versions.all(|v| v == first).then_some(first))
+            .map(|e| e.version)
+            .min())
     }
 
     async fn fds(

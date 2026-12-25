@@ -20,8 +20,8 @@ entry's module is published yet, so there is none to start.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
 own Felix tokens and `felixd init` after formation, are built
-([`fx cluster`](#fx-cluster)); they need an operator client certificate under
-the cluster CA, which nothing issues yet (formation.md, open point).
+([`fx cluster`](#fx-cluster)); they need an operator client certificate the control
+plane takes, which nothing issues yet (formation.md).
 
 ## What it does
 
@@ -907,7 +907,8 @@ Decided:
   `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
   waits on the lease key (threat model, worker). Its exit is fx's: 0, or
   exit 1 naming felixd's status.
-- **Which felixd and admission.** The operator gives both files. fx prints
+- **Which felixd and admission.** The operator gives both files, whose whole
+  paths fx works out first, so a bare name is never looked for on `PATH`. fx prints
   their SHA-256 in the preview, to compare with felixd's release at the
   version the image pins, since admission's module decides what runs on
   every machine.
@@ -917,10 +918,10 @@ Decided:
   An operator the issuer's list no longer holds is still revoked in Felix,
   so a run whose revocation failed is repeated as it was. `--yes` needs the
   control plane settings, with a token that has `tenant.manage`.
-- **Open.** The client certificate. NineLives' control plane and brokers take
-  only a certificate under the cluster CA, issued to the token's principal,
-  for an operator `felix:principal:<SHA-256 of iss|op/name>`. Nothing issues
-  one yet ([formation](formation.md#operators-felix-access), open point), so
+- **Not built yet.** The client certificate. NineLives' control plane and brokers take
+  only a certificate under a CA they trust, issued to the token's principal,
+  for an operator `felix:principal:<SHA-256 of iss|op/name>`. `nl-people`
+  will sign it ([formation](formation.md#operators-felix-access)), so
   these commands work once an operator holds one.
 
 ### Output

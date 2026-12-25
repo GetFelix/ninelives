@@ -336,3 +336,26 @@ fn audiences_are_felix_s() {
     assert_eq!(Audience::ControlPlane.felix(), "felix-controlplane");
     assert_eq!(Audience::Broker.felix(), "felix-broker");
 }
+
+#[test]
+fn directories_above_the_token_directory_are_made_private() {
+    let root = scratch("above");
+    std::fs::create_dir_all(&root).unwrap();
+    let state = root.join(".local/state");
+    Store::open(&state.join("ninelives-fx"), "cluster").unwrap();
+    assert_eq!(mode(&state), 0o700);
+    assert_eq!(mode(&state.join("ninelives-fx/cluster")), 0o700);
+}
+
+#[test]
+fn a_new_chain_felix_will_not_refresh_is_an_error() {
+    let root = scratch("short");
+    let store = Store::open(&root, "cluster").unwrap();
+    let mut issuer = FakeIssuer::default();
+    let mut felix = FakeFelix::default()
+        .then(Ok(tokens(&jwt(NOW + 60, "x"), "id.one")))
+        .then(Ok(answer(403, r#"{"code":"refresh_refused"}"#)));
+    let error = ensure(&store, Audience::Broker, &mut issuer, &mut felix, NOW).unwrap_err();
+    assert!(error.contains("refused to refresh"), "{error}");
+    assert!(!root.join("cluster/broker.refresh").exists());
+}

@@ -189,8 +189,8 @@ pub(crate) fn parse(
                 return Err("--namespace is 1 to 64 of a-z, 0-9 and -".to_owned());
             }
             Ask::Init(Box::new(Init {
-                felixd: need("--felixd")?.into(),
-                admission: need("--admission")?.into(),
+                felixd: absolute("--felixd", &need("--felixd")?)?,
+                admission: absolute("--admission", &need("--admission")?)?,
                 brokers: brokers(&need("--brokers")?)?,
                 server_name: server_name(&need("--server-name")?)?,
                 namespace,
@@ -224,6 +224,13 @@ pub(crate) fn parse(
         token_dir,
         json,
     })
+}
+
+/// A file's whole path. A program named without a `/` would be looked for on
+/// `PATH`, so the one that runs could be another than the one the preview
+/// read; and a path that starts with `/` is never read as a flag.
+fn absolute(flag: &str, path: &str) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|e| format!("{flag}: {e}"))
 }
 
 /// Brokers as felixd takes them: `host:port`, comma separated.

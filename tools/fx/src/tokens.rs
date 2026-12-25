@@ -229,12 +229,17 @@ impl Store {
     }
 }
 
-/// Makes `dir` 0700 if it is not there; refuses one that is another
+/// Makes `dir` 0700 if it is not there, with the directories above it that
+/// are missing (`~/.local/state` often is); refuses one that is another
 /// user's, open to others, or not a directory.
 fn make_private_dir(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let shown = dir.display();
-    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+    match std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+    {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
             return Err(format!("{shown}: {e}"));
         }
@@ -294,8 +299,12 @@ pub(crate) fn ensure(
     store.save(audience, &tokens)?;
     // An exchanged token lives no longer than the assertion did: refresh
     // it into a full one now, while the chain is a second old.
-    if !good(&token)? {
-        refresh(store, audience, felix)?;
+    if !good(&token)? && !refresh(store, audience, felix)? {
+        return Err(
+            "Felix exchanged the assertion and then refused to refresh that token, which is \
+             good for a minute at most; the next run starts a new chain"
+                .to_owned(),
+        );
     }
     Ok((token, Got::Exchanged))
 }

@@ -5,7 +5,7 @@ are built (the issuer, the join's checks, `fx issuer form` and `nl-form`), and s
 services are in the production image, `nl-form` and a broker for each role among them; only
 a qemu formation (slice 5) shows them working together. Slice 6 is built:
 the issuer's assertions for operators, `fx cluster token` and
-`fx cluster init`; they wait on the open point under [Operators' Felix
+`fx cluster init`; they wait on the missing part under [Operators' Felix
 access](#operators-felix-access), an operator's client certificate. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
@@ -318,7 +318,7 @@ Built ([issuer design](issuer.md#assertions), [fx](fx.md#fx-cluster)):
   on at six a day. The refresh chain lasts as long as Felix's refresh
   lifetime (30 days by default), so removal revokes it in Felix.
 
-**Open: an operator's client certificate.** NineLives' control plane and
+**Not built: an operator's client certificate.** NineLives' control plane and
 brokers take a connection only with a client certificate under the cluster
 CA (`FELIX_CONTROLPLANE_TLS_CLIENT_CA`, `FELIX_TLS_REQUIRE_CERT`), and bind
 the token to it: Felix checks the exchange's principal, the SHA-256 of
@@ -327,11 +327,12 @@ operator's self-signed certificate is not under that CA, and nothing issues
 an operator one: requirements S10 leaves it to the operator tooling
 design, which is not written. Until one exists, `fx cluster` has nothing to
 present, and its commands take `--cert-file` and `--key-file` for when it
-does. The likely way, for its owner to decide: the issuer signs a
-short-lived cluster client certificate for the operator's own listed key,
-on an Admin connection, with that one principal. It adds no power to the
-issuer, which already signs the operator's assertions, but it is a new kind
-of certificate under the cluster CA, which 0008 lists.
+does.
+
+Decided: `nl-people` signs it, under the People CA ([sign-in](sign-in.md#nl-people)),
+only for a key on the signed operator list and only with that operator's one principal.
+Brokers' client listeners and the control plane's API take that CA, so the issuer
+signs no new kind of certificate under the cluster CA. It is not built yet.
 
 ## `felixd init`
 
@@ -413,7 +414,7 @@ New assets and where they sit:
 5. A qemu test: one founding core machine and a test issuer, formed,
    bootstrapped, a token exchanged; then three.
 6. Operator assertions at the issuer and `fx cluster init`. *Built,*
-   waiting on an operator's client certificate (open point above).
+   waiting on an operator's client certificate (above).
 7. Adding a core member after formation.
 
 ## Decided

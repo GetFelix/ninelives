@@ -520,3 +520,25 @@ fn i13_only_this_module_starts_a_process() {
     }
     assert!(seen > 15, "{seen}");
 }
+
+#[test]
+fn the_program_that_runs_is_the_file_the_preview_reads() {
+    // A bare name would be found on PATH when it runs, and in the current
+    // directory when it is hashed; a leading dash would be a flag.
+    let c = parse_words(&[
+        "init",
+        "--felixd",
+        "felixd",
+        "--admission",
+        "--grant-trim",
+        "--brokers",
+        "10.0.0.21:5000",
+        "--server-name",
+        "broker.issuer.cluster.example",
+    ])
+    .unwrap();
+    let Ask::Init(init) = c.ask else { panic!() };
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(init.felixd, here.join("felixd"));
+    assert_eq!(init.admission, here.join("--grant-trim"));
+}

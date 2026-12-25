@@ -285,8 +285,9 @@ impl Https {
         );
         request.extend_from_slice(body);
         let request = zeroize::Zeroizing::new(request);
-        // The handshake runs inside the first write, so a refused
-        // certificate is an error before anything was sent.
+        // The handshake first, so that its failure is an error before
+        // anything was sent. In TLS 1.3 a refused client certificate can
+        // show only in the answer, which counts as sent.
         tls.conn.complete_io(&mut tls.sock).map_err(|e| {
             before(format!(
                 "the TLS handshake with the control plane failed: {e}"

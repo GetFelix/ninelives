@@ -819,6 +819,15 @@ cannot be extended by anyone without the offline root. Why not Felix
 credentials: the issuer must work before the cluster exists, and must not
 trust the system it issues identities to.
 
+An operator's own Felix access needs a client certificate for their Felix
+principal, `op/<name>` under the cluster issuer, which Felix's listeners
+trust. The issuer signs none: `nl-people`, beside it on the issuer machine,
+certifies a listed operator's key for that principal under the People CA
+([sign-in, Operators' certificates](sign-in.md#operators-certificates)).
+That certificate is never an operator credential here: the issuer's Admin
+takes only the self-signed certificate of a listed key, and the People CA is
+not among the roots it takes client certificates under.
+
 ### Alerts
 
 An alert is a registry entry, so it survives a restart, and one line of the

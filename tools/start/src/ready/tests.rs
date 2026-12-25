@@ -203,6 +203,37 @@ fn a_named_stream_is_looked_for_twice() {
     }
 }
 
+#[test]
+fn a_mistyped_stream_is_said_and_a_new_name_is_free() {
+    let cluster = Cluster::new(Admission::Decides);
+    cluster.log.borrow_mut().put("readings", 0, vec![1]);
+    let (entry, given) = (alert(), given(Stream::Named("readngs".to_owned())));
+    let (found, took) = run(async {
+        let began = tokio::time::Instant::now();
+        let found = ready(&cluster, &asked(&entry, &given), None).await.unwrap();
+        (found, began.elapsed())
+    });
+    let says: Vec<String> = found.reasons.iter().map(ToString::to_string).collect();
+    assert_eq!(says, ["there is no stream readngs to read as in"]);
+    assert_eq!(found.unchecked, Vec::<String>::new());
+    // The name's stream is not there either. Both are asked for together, as
+    // a page waits for the answer.
+    assert!(took < std::time::Duration::from_millis(300), "{took:?}");
+}
+
+/// The broker says for a moment that there is no such stream.
+#[test]
+fn a_name_that_ran_here_is_looked_for_twice() {
+    let found = look(|cluster| {
+        let mut log = cluster.log.borrow_mut();
+        log.put("wl.boiler-alert.out", 0, vec![4, 1]);
+        let mut unserved = log.unserved.borrow_mut();
+        unserved.insert("wl.boiler-alert.out".to_owned(), 1);
+    });
+    let words: Vec<&str> = found.reasons.iter().map(Reason::word).collect();
+    assert_eq!(words, ["name_used"]);
+}
+
 /// One machine that is new enough is enough, as long as admission is on one.
 #[test]
 fn an_older_machine_beside_a_newer_one_is_no_reason() {

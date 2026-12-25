@@ -6,7 +6,6 @@
 //! workload that no machine takes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use felixd_core::admission::Decision;
@@ -34,10 +33,6 @@ const WINDOWS: [u64; 3] = [16, 128, 1024];
 /// in a spec that asks for it: that of the owner it writes down. It lowers a
 /// higher one, and then a machine too old for the entry would take it.
 const KEPT_LEVEL: u32 = 7;
-
-/// How long after "no such stream" to ask once more. Felix says it for a
-/// moment of a stream just made, or whose leader moves.
-const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
 /// Something that keeps an entry from starting.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,13 +279,17 @@ pub(crate) async fn look<L: Log + Caches>(
     nodes(log, needs, holder, &mut found).await;
     let id = nl_library::start::id(start.app, &program.name);
     // An id that is not one is the form's problem, and no key to look up.
-    if names::validate_id(&id).is_ok() {
-        free(log, &id, &mut found).await?;
+    let new = names::validate_id(&id).is_ok() && !taken(log, &id, &mut found).await?;
+    let named = named(start, &mut found);
+    let output = new.then(|| StreamRef::named(&names::output_stream(&id)));
+    let inputs = named.iter().map(|(_, stream)| StreamRef::named(stream));
+    let streams: Vec<StreamRef> = output.into_iter().chain(inputs).collect();
+    let mut tails = walk::known_tails(log, &streams).await.into_iter();
+    if new && let Some(tail) = tails.next() {
+        free(&id, tail, &mut found);
     }
-    for (name, stream) in &start.given.streams {
-        if let Stream::Named(stream) = stream {
-            named(log, name, stream, &mut found).await?;
-        }
+    for ((name, stream), tail) in named.into_iter().zip(tails) {
+        exists(name, stream, tail, &mut found)?;
     }
     Ok(found)
 }
@@ -346,7 +345,7 @@ async fn admission_reads<L: Log>(log: &L, spec: &WorkloadSpec) -> Result<Option<
     let decisions = decisions_stream();
     let context = || format!("read admission's latest decision on {}", decisions.name);
     let tail = match log.tail(&decisions).await {
-        Err(ReadError::NoStream) => return Ok(None),
+        Err(ReadError::NoStream | ReadError::Unassigned) => return Ok(None),
         tail => tail.map_err(said).with_context(context)?,
     };
     let mut end = tail;
@@ -574,54 +573,69 @@ async fn nodes<L: Caches>(log: &L, needs: u32, holder: Option<String>, found: &m
     }
 }
 
-/// Whether `id` is new here. A workload stopped by a request keeps its entry
-/// in the `workloads` cache. One whose entry an operator deleted, which is how
-/// felixd stops one today, keeps its streams, and felixd would hold a new one
-/// to the module, inputs and settings its records were written with.
-async fn free<L: Log>(log: &L, id: &str, found: &mut Ready) -> Result<()> {
-    let taken = log
+/// Whether the cluster has a workload `id`. One stopped by a request keeps its
+/// entry in the `workloads` cache.
+async fn taken<L: Log>(log: &L, id: &str, found: &mut Ready) -> Result<bool> {
+    let entry = log
         .cache_get(names::WORKLOADS, id)
         .await
         .map_err(said)
         .with_context(|| format!("read workload {id}'s entry in the workloads cache"))?;
-    if taken.is_some() {
+    if entry.is_some() {
         found.reasons.push(Reason::Taken { id: id.to_owned() });
-        return Ok(());
     }
-    let output = names::output_stream(id);
-    match log.tail(&StreamRef::named(&output)).await {
-        Ok(0) | Err(ReadError::NoStream) => {}
-        Ok(_) => found.reasons.push(Reason::Used { id: id.to_owned() }),
+    Ok(entry.is_some())
+}
+
+/// Whether `id`, which has no entry, never ran here, by where its output
+/// stream ends. A workload whose entry an operator deleted, which is how
+/// felixd stops one today, keeps its streams, and felixd would hold a new one
+/// to the module, inputs and settings its records were written with.
+fn free(id: &str, tail: Result<Option<u64>, ReadError>, found: &mut Ready) {
+    match tail {
+        Ok(None | Some(0)) => {}
+        Ok(Some(_)) => found.reasons.push(Reason::Used { id: id.to_owned() }),
         Err(why) => {
-            let why = said(why);
+            let (why, output) = (said(why), names::output_stream(id));
             let what = format!("whether {id} ran here before: reading {output}: {why:#}");
             found.unchecked.push(what);
         }
     }
-    Ok(())
 }
 
-/// Whether the stream a person named is there.
-async fn named<L: Log>(log: &L, name: &str, stream: &str, found: &mut Ready) -> Result<()> {
-    let at = StreamRef::named(stream);
-    // The form refuses these.
-    if stream.is_empty() || stream.starts_with("sys.") {
-        return Ok(());
+/// The streams a person named, by the entry's name for each, that can be
+/// looked for.
+fn named<'a>(start: &Start<'a>, found: &mut Ready) -> Vec<(&'a str, &'a str)> {
+    let mut named = Vec::new();
+    for (name, stream) in &start.given.streams {
+        let Stream::Named(stream) = stream else {
+            continue;
+        };
+        // The form refuses these.
+        if stream.is_empty() || stream.starts_with("sys.") {
+            continue;
+        }
+        if valid_stream(stream) {
+            named.push((name.as_str(), stream.as_str()));
+        } else {
+            let why = format!("whether there is a stream {stream}: its name is not one this reads");
+            found.unchecked.push(why);
+        }
     }
-    if !valid_stream(stream) {
-        let why = format!("whether there is a stream {stream}: its name is not one this reads");
-        found.unchecked.push(why);
-        return Ok(());
-    }
-    let mut tail = log.tail(&at).await;
-    if matches!(tail, Err(ReadError::NoStream)) {
-        tokio::time::sleep(LOOK_AGAIN).await;
-        tail = log.tail(&at).await;
-    }
+    named
+}
+
+/// Whether the stream a person named is there, by where it ends.
+fn exists(
+    name: &str,
+    stream: &str,
+    tail: Result<Option<u64>, ReadError>,
+    found: &mut Ready,
+) -> Result<()> {
     match tail {
         // One no broker serves this moment is there.
-        Ok(_) | Err(ReadError::NotReady(_)) => {}
-        Err(ReadError::NoStream) => found.reasons.push(Reason::NoStream {
+        Ok(Some(_)) | Err(ReadError::NotReady(_)) => {}
+        Ok(None) => found.reasons.push(Reason::NoStream {
             name: name.to_owned(),
             stream: stream.to_owned(),
         }),

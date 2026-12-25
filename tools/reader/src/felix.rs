@@ -205,17 +205,14 @@ impl Felix {
         }
         let felix = Felix::connect(conn).await.map_err(|error| {
             let why = format!("{error:#}");
-            let at = match error.downcast_ref::<AuthError>() {
-                Some(_) => {
-                    let why = format!(
-                        "The brokers refused this token. It may have expired or been revoked, or be for another tenant than {}: {why}",
-                        conn.tenant
-                    );
-                    return one(Setting::TokenFile, why);
-                }
-                None => check::at_fault(&why),
-            };
-            one(at, why)
+            if error.downcast_ref::<AuthError>().is_some() || check::token_revoked(&why) {
+                let why = format!(
+                    "The brokers refused this token. It may have expired or been revoked, or be for another tenant than {}: {why}",
+                    conn.tenant
+                );
+                return one(Setting::TokenFile, why);
+            }
+            one(check::at_fault(&why), why)
         })?;
         match felix.cache_get(check::CACHE, check::KEY).await {
             Ok(_) => Ok(felix),

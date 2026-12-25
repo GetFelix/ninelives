@@ -347,7 +347,7 @@ pub(crate) fn Overview() -> Element {
         div { class: "cols",
             Panel {
                 title: "Needs you",
-                meta: if whole { format!("{} items · newest first", needs.len()) } else if sure || !needs.is_empty() { format!("{} items", needs.len()) } else { "not known".to_string() },
+                meta: if whole { format!("{} items · newest first", needs.len()) } else if sure || !needs.is_empty() { format!("{} item{}", needs.len(), if needs.len() == 1 { "" } else { "s" }) } else { "not known".to_string() },
                 style: "margin-bottom:0".to_string(),
                 if !sure {
                     p { class: "note", "Workloads or machines are not read or not current, so this list may be wrong." }

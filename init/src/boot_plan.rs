@@ -82,6 +82,8 @@ pub(crate) trait BootOps {
     /// Forks `service`'s launcher; `data` is the data partition's mount,
     /// under which its state directory is.
     fn launcher(&mut self, service: &'static Service, data: &'static str) -> Result<(), Failure>;
+    /// The next service in the config's order gets no launcher this boot.
+    fn no_launcher(&mut self);
     fn record(&mut self, record: &Record);
 }
 
@@ -103,6 +105,8 @@ pub(crate) struct Planned {
     pub(crate) emergency: Option<Failure>,
     /// The first failure that makes it `degraded` (steps 4 to 6), if any.
     pub(crate) degraded: Option<Failure>,
+    /// Whether step 5 gave the time service the hypervisor's clock.
+    pub(crate) clock: bool,
 }
 
 /// Runs the steps.
@@ -242,12 +246,14 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     // Step 5, with or without the data partition, since the time service
     // runs without it too: the hypervisor's clock to the time service
     // (`ptp`). It never stops boot or makes it `degraded`: with no clock
-    // the time service has no source and nothing that waits for a
+    // the time service is not started and nothing that waits for a
     // synchronized clock goes on.
+    let mut clock = false;
     if emergency.is_none()
         && let Some(gid) = config.and_then(ptp::group)
     {
         let given = ops.ptp_device(gid);
+        clock = given == Ok(ptp::Device::Given);
         ops.record(&Record {
             step: Some(ptp::STEP),
             result: given.ok().map(ptp::Device::result),
@@ -435,6 +441,16 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
         && let Some(c) = config
     {
         for s in &c.services {
+            if !clock && ptp::needs(s) {
+                ops.no_launcher();
+                ops.record(&Record {
+                    service: Some(s.name.as_str()),
+                    step: Some("launcher"),
+                    result: Some(ptp::NOT_STARTED),
+                    ..Record::new(MachineState::Booting)
+                });
+                continue;
+            }
             let result = ops.launcher(s, &c.machine.data_mount);
             ops.record(&Record {
                 service: Some(s.name.as_str()),
@@ -451,6 +467,7 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
         config,
         emergency,
         degraded,
+        clock,
     }
 }
 

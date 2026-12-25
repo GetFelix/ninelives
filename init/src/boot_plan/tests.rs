@@ -28,6 +28,7 @@ enum Call {
     OpenPowerButtons,
     OpenRequest,
     Launcher(String),
+    NoLauncher,
     // Boxed: a record is far larger than the other calls.
     Record(Box<Record>),
 }
@@ -220,6 +221,9 @@ impl BootOps for Fake {
             Some((name, failure)) if name == service.name => Err(failure),
             _ => Ok(()),
         }
+    }
+    fn no_launcher(&mut self) {
+        self.calls.push(Call::NoLauncher);
     }
     fn record(&mut self, record: &Record) {
         self.calls.push(Call::Record(Box::new(*record)));
@@ -1828,6 +1832,13 @@ fn the_ptp_clock_goes_to_the_time_service_and_never_stops_boot() {
             let records = ptp_records(&fake.calls);
             assert_eq!(records.len(), 1);
             assert_eq!((records[0].result, records[0].error), (result, error));
+            // The time service's sandbox names the device, so it has a
+            // launcher only where the clock was given.
+            let given = device == Ok(ptp::Device::Given);
+            assert_eq!(planned.clock, given);
+            let forked = fake.calls.contains(&Call::Launcher("time".to_owned()));
+            assert_eq!(forked, given);
+            assert_eq!(fake.calls.contains(&Call::NoLauncher), !given);
             if fail_data.is_none() {
                 assert_eq!(planned.degraded, None);
             }

@@ -1843,9 +1843,10 @@ class NtpVerdicts(unittest.TestCase):
         ended = svc("time", "exited", 3010, code=1)
         self.assertIn("ended while the machine was up", bi.time_service("\n".join([given, up, ended]))[1][0])
         self.assertIn("never ran", bi.time_service(given)[1][0])
-        # Under TCG there is no such clock, and chronyd stops for want of it.
+        # Under TCG there is no such clock, and the init does not start it.
         absent = rec("booting", step="ptp device", result="absent")
-        self.assertEqual(bi.time_service("\n".join([absent, up, ended])), (False, []))
+        self.assertEqual(bi.time_service(absent), (False, []))
+        self.assertIn("started without the hypervisor's clock", bi.time_service("\n".join([absent, up]))[1][0])
 
     def test_a_clock_breach_record_fails(self):
         breach = rec("up", step="clock", result="step", clock_ms=HOUR_MS)

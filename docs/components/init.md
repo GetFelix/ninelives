@@ -533,9 +533,11 @@ and reads only the kernel, the read-only root and directory entries on
    0440, when sysfs names it the KVM clock (`KVM virtual PTP`) and its
    device number is the one sysfs gives; another PTP clock stays
    `root:root 0600`. It is recorded (`ptp device`: `given`, `absent` or
-   `not the KVM clock`) and never stops boot or makes it `degraded`: with
-   no clock, chronyd has no source, the clock is never marked synchronized,
-   and the join waits, fail closed (S15,
+   `not the KVM clock`) and never stops boot or makes it `degraded`: where
+   the clock was not given, a service whose Landlock `devices` name it is
+   not started, since its sandbox could not be built and chronyd has no
+   other source. It gets no launcher (its record says why), the clock is
+   never marked synchronized, and the join waits, fail closed (S15,
    [#59](https://github.com/GetFelix/ninelives/issues/59)).
 6. The cgroup tree, every limit written, ownership set
    ([cgroups](#cgroups)), and the init moved into `ninelives/init`. Before

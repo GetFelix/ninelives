@@ -1346,12 +1346,12 @@ def ntp_errors(log: str, samples: list[tuple[int, int, int]], requests: list[dic
 def time_service(log: str) -> tuple[bool, list[str]]:
     """Whether the init gave the time service the hypervisor's clock, and
     where it did, why the boot does not show chronyd staying up on it: it
-    never ran, or it ended before the shutdown. Without that clock chronyd
-    stops at once by design, which looks like any other failure of its."""
+    never ran, or it ended before the shutdown. Without that clock the init
+    does not start it (init.md, step 5), so any state of its is an error."""
     recs = init_records(log)
-    if not any(r.get("step") == "ptp device" and r.get("result") == "given" for r in recs):
-        return False, []
     states = service_records(recs, "time")
+    if not any(r.get("step") == "ptp device" and r.get("result") == "given" for r in recs):
+        return False, [f"time: started without the hypervisor's clock: {r}" for r in states][:1]
     if not any(r["state"] == "running" for r in states):
         return True, ["time: chronyd never ran, though the init gave it the hypervisor's clock"]
     return True, [f"time: chronyd ended while the machine was up: {r}" for r in states

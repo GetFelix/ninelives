@@ -145,7 +145,7 @@ fn services(booted: &mut boot::Booted) -> (phases::Phases, Vec<host::Unit>) {
     ) {
         return none;
     }
-    let (specs, role) = select::this_boot(config, booted.role);
+    let (specs, role) = select::this_boot(config, booted.role, booted.clock);
     let env = booted.env.take();
     let mut launchers = std::mem::take(&mut booted.launchers);
     let units = specs

@@ -55,7 +55,7 @@ pub(crate) struct Booted {
     /// machine for the shutdown `syncfs`.
     pub(crate) data: Option<OwnedFd>,
     /// Each service's launcher, in the config's order: `None` where it
-    /// failed. While PID 1 holds the socket, the launcher waits.
+    /// failed or the service doesn't run on this machine. While PID 1 holds the socket, the launcher waits.
     pub(crate) launchers: Vec<Option<Launcher>>,
     /// The config, once it is read and checked.
     pub(crate) config: Option<&'static Config>,
@@ -65,6 +65,8 @@ pub(crate) struct Booted {
     /// `$DATA/join/env`, read with the role on a boot after the join, or
     /// `None` on a first boot or without `$DATA`.
     pub(crate) env: Option<Result<JoinEnv, &'static str>>,
+    /// Whether the time service has the hypervisor's clock (`ptp`).
+    pub(crate) clock: bool,
     pub(crate) outcome: BootOutcome,
     /// The test image's fault switch, read in boot (`fault`).
     #[cfg(feature = "test-image")]
@@ -198,6 +200,7 @@ pub(crate) fn run() -> Booted {
         config: planned.config,
         role,
         env,
+        clock: planned.clock,
         outcome,
         #[cfg(feature = "test-image")]
         switch,
@@ -464,9 +467,9 @@ impl BootOps for Linux {
             {
                 self.console.write(&record);
             }
-            // The first service's launcher also stands in for the bad
-            // starts' throwaway ones, and for those told to fail a step.
-            if self.launchers.is_empty() && launcher.is_ok() {
+            // The first launcher also stands in for the bad starts'
+            // throwaway ones, and for those told to fail a step.
+            if self.launchers.iter().all(Option::is_none) && launcher.is_ok() {
                 self.bad_starts(service, data);
                 self.failed_steps(service, data);
             }
@@ -476,6 +479,10 @@ impl BootOps for Linux {
         let result = launcher.as_ref().map(|_| ()).map_err(|f| *f);
         self.launchers.push(launcher.ok());
         result
+    }
+
+    fn no_launcher(&mut self) {
+        self.launchers.push(None);
     }
 
     fn record(&mut self, record: &Record) {

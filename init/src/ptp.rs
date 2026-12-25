@@ -8,11 +8,13 @@
 //! the KVM clock is given: a NIC's hardware clock is not the hypervisor's,
 //! and the time service has no use for it.
 //!
-//! The step never stops boot or makes it `degraded`. With no device, as
-//! under TCG, chronyd has no source, the clock is never marked
-//! synchronized, and whatever waits for it (the join) waits, fail closed.
+//! The step never stops boot or makes it `degraded`. Where the clock was
+//! not given, as under TCG or on a physical machine, a service that names
+//! the device is not started: its sandbox could not be built, and chronyd
+//! has no other source. The clock is never marked synchronized, and
+//! whatever waits for it (the join) waits, fail closed.
 
-use crate::config::Config;
+use crate::config::{Config, Service};
 
 /// The record of the step.
 pub(crate) const STEP: &str = "ptp device";
@@ -43,6 +45,15 @@ pub(crate) fn group(config: &Config) -> Option<u32> {
         .find(|s| s.name == SERVICE)
         .map(|s| s.gid)
 }
+
+/// Whether `service` runs only where the clock was given: its sandbox
+/// names the device.
+pub(crate) fn needs(service: &Service) -> bool {
+    service.landlock.devices.iter().any(|d| d == DEVICE)
+}
+
+/// What a service without its clock is recorded as, in its launcher's place.
+pub(crate) const NOT_STARTED: &str = "not forked: no hypervisor clock";
 
 /// What the step did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

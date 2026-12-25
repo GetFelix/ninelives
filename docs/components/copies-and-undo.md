@@ -58,7 +58,8 @@ GiB of memory, node-2 has 5`. A person can then leave VMs out, or give them less
 An app's parts talk to each other. A database that already has an order and a shop that
 hasn't sent it yet would be a state that never was. So everything stops for a moment:
 
-1. `apps` asks every VM's driver to pause its VM, and waits until all say so.
+1. `nl-storage-local` syncs the volumes, while everything still runs. Then `apps` asks
+   every VM's driver to pause its VM, and waits until all say so.
 2. Each machine clones the volumes it has. For programs, `apps` notes how far each has
    got on the log.
 3. All go on. The copy counts only if every machine says that its clones were done before
@@ -72,6 +73,15 @@ hasn't done.
 after that whatever happened to the others, and the copy is given up. The clone itself
 takes a moment for a disk in few pieces and longer for one in many (0033), so
 `nl-storage-local` counts first and says no beforehand.
+
+Two things can make it longer, and in both the copy is given up:
+
+- **A disk that is slow to flush.** QEMU answers `stop` only once it has flushed the
+  guest's disks, with the guest standing still, and hears nothing else before that. Tried
+  with QEMU 8.2: a flush of 1.5 s was a pause of 1.5 s. That is what the sync beforehand is
+  for. The VM goes on as soon as QEMU answers.
+- **A driver that dies during the pause.** The next one finds the guest standing and lets
+  it go on at its first look.
 
 What the disks hold is what they would after a power cut. The copy's VMs boot from that.
 
@@ -120,7 +130,7 @@ copy is the update that the real one gets, which is the point.
 | Needs | From |
 |---|---|
 | A workload that starts from another's state at an offset, with empty inputs | felixd. It restores a snapshot already. New is a spec that names whose |
-| A pause for all VMs of a list, and a driver that ends it by itself | vm-qemu's driver |
+| A pause that the driver ends by itself (built: `QemuHost::pause`), and a request that asks for it on every machine | vm-qemu's driver |
 | Clones with the mark, and the rule on room | `nl-storage-local`, after 0033 |
 | A range twice, for a network marked as a copy's | The address controller |
 | `apps` as a running program | 0025 |
@@ -194,7 +204,8 @@ name. The request is tried on a copy of it, so a refusal is shown before anyone 
 
 - **K1.** Nothing sent from inside a copy reaches a network, a stream or an outside
   service that isn't the copy's own.
-- **K2.** The original is changed in nothing. It pauses for 5 seconds at most.
+- **K2.** The original is changed in nothing. It pauses for 5 seconds at most, but for the
+  two cases under [One moment](#one-moment).
 - **K3.** All volumes of a copy are from a time when every VM of the app was paused.
 - **K4.** No volume without a try's mark is ever deleted for room.
 - **K5.** Undo sends nothing that wasn't shown, and shows everything it can't do.

@@ -23,6 +23,8 @@ exceptions = [
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+# nl-vm-images is a path dependency in this repo; the crate is not published.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

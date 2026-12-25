@@ -41,7 +41,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
         # nl-backup fetches images with its record and checks.
-        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup"})
+        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local"})
         self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "guest_boot"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})

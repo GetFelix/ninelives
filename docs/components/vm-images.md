@@ -196,10 +196,23 @@ for an image it does not hold:
    if it was `uploaded`, or `refused: checksum` if the parts add up to
    other bytes than the id.
 
-The attach socket gains `open-image` (8): VM id, image id, the VM's
-namespace, epoch; answered `opened` with the cached file `O_RDONLY` under a
-shared `flock`, or `refused` (no such image, another namespace's, not
-ready, failed).
+The cache keeps, beside each image, the namespaces it was fetched for, and
+opens an image only for one of them: a fetch is the proof, since `nl-links`
+signs a read link only for an image the namespace holds. The same image
+fetched for a second namespace is fetched again and adds the namespace; the
+file stays one. storage-local reads each fetched file back and keeps it
+only if its SHA-256 is the id, whatever `nl-backup` reported.
+
+The attach socket gains `open-image` (8): VM id, image id, the image's
+namespace (the VM's own or `system`, which the controller checked); answered
+`opened` with the cached file `O_RDONLY` under a shared `flock`, or
+`refused` (no such image here, not fetched for that namespace, failed).
+There is no epoch: an image is read-only and shared, so a stale holder can
+read it and never write it.
+
+The cache shares the state directory's project quota with the volumes, so
+the volume capacity storage-local promises is the quota less a margin and
+less the cache's limit.
 
 ### Limits and clean-up
 

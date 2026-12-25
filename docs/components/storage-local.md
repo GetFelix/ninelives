@@ -68,10 +68,11 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
 | `open` (1) | driver | VM id, volume id (each a `u8` length and bytes), epoch (`u64`), the VM's desired version (`u64`), mode (`u8`: 0 read-write, 1 read-only), direct (`u8`) |
 | `close` (2) | driver | VM id, epoch |
 | `opened` (3) | storage-local | length (`u64`); the file as `SCM_RIGHTS` |
-| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again) |
+| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8) |
 | `closed` (5) | storage-local | (empty) |
 | `list` (6) | driver | A volume id to go on after, or empty for the start |
 | `attached` (7) | storage-local | Up to 16 volumes attached here, by volume id: VM id, volume id, epoch, version each; and whether there are more (`u8`) |
+| `open-image` (8) | driver | VM id, image id (32 bytes), the image's namespace; answered `opened` with the cached image read-only, or `refused` ([vm-images.md](vm-images.md)) |
 
 - **open** checks the epoch against the highest the volume has seen for
   attaching (its own counter, beside the step counter, in the volume's
@@ -94,6 +95,12 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
   that moved is closed here at its new holder's epoch. It closes nothing,
   since `nl-storage-local` holds no descriptor, and is refused `fenced`
   below the highest epoch, and `in use` while a file is still open.
+- **open-image** hands over an image from the machine's cache, for an ISO
+  the VM names: `O_RDONLY` under a shared `flock`, so the cache gives its
+  room back only once no QEMU has it. Images are read-only and shared, so
+  there is no epoch: a stale holder can read an ISO, never write it. An
+  image the cache does not hold is refused `no such image`; the driver has
+  it fetched and asks again.
 - **list** is what the driver's `opened()` and `open_vms()` read: what
   storage-local has recorded on this machine, never the observed entries in
   Felix, which may be old, and which a machine cut off cannot read.
@@ -110,7 +117,11 @@ it.
 
 ### Steps and observed entries
 
-Unchanged from the store (`plugins/storage-local/README.md`): each step
+The store's steps (`plugins/storage-local/README.md`), with one more for
+images: `create-from-image` makes the volume a copy of a cached image,
+holes kept, grown to the volume's length (vm-images.md, "A VM names an
+image"). It is refused while the image is not cached for its namespace,
+which the driver answers by having it fetched. Each step
 fenced by its claim's epoch and keyed, its outcome on the action log. The
 observed entry of a volume adds `owner`, `attached` (the epoch it is
 attached at, or none) and `hosts: [<this machine>]`.

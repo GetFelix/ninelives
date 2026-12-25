@@ -13,7 +13,10 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
+use nl_vm_images::ImageId;
+
 use crate::id::{Key, VolumeId};
+use crate::images::{ImageError, Images};
 use crate::state::{MAX_SNAPSHOTS, Record, RecordError};
 
 /// A volume's length must be a whole number of these, so QEMU can read and
@@ -24,6 +27,10 @@ pub const ALIGN: u64 = 4096;
 /// under 5 KiB.
 const MAX_RECORD: u64 = 16 * 1024;
 
+/// Bytes the image cache may take on disk unless the config says otherwise
+/// (vm-images.md, "Fetching onto a machine").
+pub const DEFAULT_IMAGE_LIMIT: u64 = 64 << 30;
+
 /// What a step does to its volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -31,6 +38,19 @@ pub enum Action {
     /// with the same length and owner is not an error; another length or
     /// owner is.
     Create { length: u64, owner: VolumeId },
+    /// Make the volume a copy of a cached image, grown to this length, for
+    /// the VM `owner` (vm-images.md, "A VM names an image"). The image must
+    /// be in the cache for `namespace`, the image's own namespace, which the
+    /// VM controller checked is the VM's or `system`. Holes stay holes, and
+    /// a write to the volume never reaches the image.
+    /// Repeating it as [`Action::Create`] would is not an error, and does not
+    /// copy again: the VM may have written to the volume since.
+    CreateFromImage {
+        length: u64,
+        owner: VolumeId,
+        image: ImageId,
+        namespace: VolumeId,
+    },
     /// Grow the volume to this length. Growing to its length is not an
     /// error; shrinking is, since the guest's filesystem may use the end.
     Grow { length: u64 },
@@ -112,6 +132,9 @@ pub enum StepError {
     /// The volume's file is not what its record says: a pending grow, a
     /// missing file, or something other than a regular file.
     Mismatch(String),
+    /// The image cache refused or failed: an image it does not hold for the
+    /// namespace, one longer than the volume, or its own room.
+    Image(ImageError),
     /// A record that did not parse.
     Record(RecordError),
     /// A system call failed.
@@ -137,6 +160,7 @@ impl fmt::Display for StepError {
             Self::TooManySnapshots => write!(f, "the volume has {MAX_SNAPSHOTS} snapshots"),
             Self::RollingBack(name) => write!(f, "a roll back to {name} did not finish"),
             Self::Mismatch(what) => write!(f, "volume file: {what}"),
+            Self::Image(e) => e.fmt(f),
             Self::Record(e) => e.fmt(f),
             Self::Io(e) => e.fmt(f),
         }
@@ -154,6 +178,12 @@ impl From<io::Error> for StepError {
 impl From<Errno> for StepError {
     fn from(e: Errno) -> Self {
         Self::Io(e.into())
+    }
+}
+
+impl From<ImageError> for StepError {
+    fn from(e: ImageError) -> Self {
+        Self::Image(e)
     }
 }
 
@@ -200,6 +230,7 @@ pub struct Store {
     volumes: OwnedFd,
     snapshots: OwnedFd,
     state: OwnedFd,
+    images: Images,
     capacity: u64,
 }
 
@@ -280,6 +311,16 @@ impl Store {
     /// promise to volumes: the init's project quota on the directory less
     /// a margin for the records.
     pub fn open(root: &Path, capacity: u64) -> Result<Self, StepError> {
+        Self::open_with_images(root, capacity, DEFAULT_IMAGE_LIMIT)
+    }
+
+    /// As [`Self::open`], with the image cache's limit from the config. The
+    /// cache shares the directory's quota, so `capacity` leaves it out.
+    pub fn open_with_images(
+        root: &Path,
+        capacity: u64,
+        image_limit: u64,
+    ) -> Result<Self, StepError> {
         let root = rustix::fs::open(root, DIR_FLAGS, Mode::empty())?;
         match flock(&root, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => {}
@@ -293,14 +334,25 @@ impl Store {
         let volumes = open_dir(&root, "volumes")?;
         let snapshots = open_dir(&root, "snapshots")?;
         let state = open_dir(&root, "state")?;
+        let images = Images::open_dir(&root, image_limit)?;
         fsync(&root)?;
         Ok(Self {
             _lock: root,
             volumes,
             snapshots,
             state,
+            images,
             capacity,
         })
+    }
+
+    /// The machine's image cache.
+    pub fn images(&self) -> &Images {
+        &self.images
+    }
+
+    pub fn images_mut(&mut self) -> &mut Images {
+        &mut self.images
     }
 
     /// Runs one step: checks the fence, raises it, acts and records the step.
@@ -329,7 +381,13 @@ impl Store {
             }
         }
         match &step.action {
-            Action::Create { length, owner } => self.create(step, record, *length, owner),
+            Action::Create { length, owner } => self.create(step, record, *length, owner, None),
+            Action::CreateFromImage {
+                length,
+                owner,
+                image,
+                namespace,
+            } => self.create(step, record, *length, owner, Some((image, namespace))),
             Action::Grow { length } => self.grow(step, record, *length),
             Action::Delete => self.delete(step, record),
             Action::Snapshot { name } => self.snapshot(step, record, name),
@@ -359,6 +417,7 @@ impl Store {
         record: Option<Record>,
         length: u64,
         owner: &VolumeId,
+        image: Option<(&ImageId, &VolumeId)>,
     ) -> Result<Outcome, StepError> {
         self.check_length(length)?;
         if let Some(r) = record {
@@ -379,6 +438,17 @@ impl Store {
             return self.commit(step, Some(r), length, false);
         }
         self.check_room(length)?;
+        // The image first, so a create it refuses leaves no file behind.
+        let source = match image {
+            Some((id, namespace)) => {
+                let (fd, image_length) = self.images.open(namespace, id)?;
+                if image_length > length {
+                    return Err(StepError::BadLength);
+                }
+                Some((fd, image_length))
+            }
+            None => None,
+        };
         // No record, so any file here is from a create that failed before
         // its record was written: it was never promised to anyone. Its
         // bytes are dropped all the same, so a volume starts empty.
@@ -389,7 +459,11 @@ impl Store {
             PRIVATE,
         )?;
         regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
-        ftruncate(&fd, 0)?;
+        if let Some((image, image_length)) = source {
+            copy_sparse(&image, &fd, image_length)?;
+        } else {
+            ftruncate(&fd, 0)?;
+        }
         ftruncate(&fd, length)?;
         fsync(&fd)?;
         fsync(&self.volumes)?;

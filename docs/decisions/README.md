@@ -31,6 +31,7 @@ the system does. These files say why it is built the way it is.
 | [0022](0022-vm-disks-on-two-machines.md) | A VM's disk can live on two machines: a service of our own writes both copies, and the log records which are current | Accepted; not offered until measured on real hardware | Until our kernel has DRBD 9, or volumes need more than two copies |
 | [0024](0024-workload-library.md) | The workload library is signed data that the cluster keeps: entries hold no code, are pinned by hash and add no ability | Accepted | Until felixd isolates containers well enough, or entries need logic |
 | [0025](0025-apps-are-directories.md) | An app is a directory of programs, started by one request and answered by one decision; nothing below admission knows that apps exist | Proposed | Until an app needs something none of its programs can hold |
+| [0026](0026-a-program-sees-its-names.md) | What a program may touch is the list of names in its spec, bound once and turned into limits by admission | Proposed | Until a program has to lend a permission to another |
 | [0027](0027-questions-are-records-first.md) | A question between programs, into a VM or to and from the web is a record before anything acts on it, and so is its answer | Proposed | Until its measured cost rules out a common kind of app |
 
 Decisions are measured against the

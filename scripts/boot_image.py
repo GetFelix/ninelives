@@ -207,8 +207,8 @@ SPLICED = re.compile(r"(\[\s*\d+\.\d+\] )?(?:"
 
 # The most lines one record is joined across: each SPLICED message that
 # lands inside it ends a line, and probe-trace's refused attaches can land
-# two or three to a record.
-MAX_SPLICES = 3
+# several to a record, all at once when the kernel prints what it had queued.
+MAX_SPLICES = 8
 RECORD_START = "ninelives-init {"
 
 
@@ -478,7 +478,9 @@ LOCKED_DOWN = re.compile(r"\bKernel is locked down from (.*?); see man kernel_lo
 # What lockdown prints, rate-limited, when it refuses PERF_SAMPLE_REGS_INTR,
 # a confidentiality reason. On x86_64 the inspector asks for it, and this
 # line is what says that the EPERM it got was lockdown's (init/src/probe/kernel.rs).
-PERF_REFUSED = re.compile(r"\bLockdown: \S+: unsafe use of perf is restricted\b")
+# It may follow part of an init record with no space before it, where the
+# record could not be put together again (unsplice), so it is looked for anywhere in a line.
+PERF_REFUSED = re.compile(r"Lockdown: \S+: unsafe use of perf is restricted\b")
 
 
 def lockdown_errors(log: str, arch: str | None = None, services: bool = False) -> list[str]:

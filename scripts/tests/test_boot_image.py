@@ -1341,6 +1341,18 @@ class Unsplice(unittest.TestCase):
         log = r[:c1] + m1 + "\n" + r[c1:c2] + m2 + "\n" + r[c2:c3] + m3 + "\n" + r[c3:]
         self.assertEqual(bi.lines(log), [r, m1, m2, m3])
 
+    def test_queued_messages_inside_one_record(self):
+        # The kernel prints what it had queued in one go, so several messages
+        # can land at one place in a record.
+        r = rec("up", service="probe-trace", state="running")
+        at = r.index('"machine"') + 5
+        msgs = [f'ptrace attach of "/usr/lib/ninelives/init probe trace"[{pid}] was attempted by "/usr/lib/ninelives/init probe trace"[101]'
+                for pid in range(144, 151)]
+        msgs.append("Lockdown: init: unsafe use of perf is restricted; see man kernel_lockdown.7")
+        self.assertEqual(len(msgs), bi.MAX_SPLICES)
+        log = r[:at] + "\n".join(msgs) + "\n" + r[at:]
+        self.assertEqual(bi.lines(log), [r, *msgs])
+
     def test_a_message_inside_the_record_prefix(self):
         r = rec("up", service="probe-cgroup", state="exited", code=0)
         msg = 'ptrace traceme of "/usr/lib/ninelives/init probe trace"[468] was attempted by "/usr/lib/ninelives/init probe trace"[102]'
@@ -1407,6 +1419,11 @@ class Lockdown(unittest.TestCase):
         self.assertNotEqual(log, SERVICES)
         self.assertTrue(any("perf_event_open" in e for e in bi.lockdown_errors(log, "x86_64", services=True)))
         self.assertEqual(bi.lockdown_errors(SERVICES, "x86_64", services=True), [])
+        # It counts inside a record that cannot be put together again too.
+        r = rec("up", service="probe-trace", state="running")
+        at = r.index('"machine"') + 5
+        cut = log + "\n" + r[:at] + PERF_REFUSED.split("] ")[1] + "\nsome other message\n" + r[at:]
+        self.assertEqual(bi.lockdown_errors(cut, "x86_64", services=True), [])
         # aarch64 has no perf events, and the other boots run no inspector.
         self.assertEqual(bi.lockdown_errors(log, "aarch64", services=True), [])
         self.assertEqual(bi.lockdown_errors(log, "x86_64"), [])

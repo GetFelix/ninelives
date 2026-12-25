@@ -43,7 +43,7 @@ use nl_vm_qemu::{Fd, Qemu, VmId, VmSpec};
 use tokio::sync::oneshot;
 
 use crate::plugin::{Hypervisor, Seen};
-use crate::pool::{Exit, Note, PoolError};
+use crate::pool::{Exit, Note, Pick, PoolError};
 
 /// How long a VM runs before a crash counts as the first again.
 pub const STEADY: Duration = Duration::from_secs(600);
@@ -115,6 +115,7 @@ pub trait Launcher: Send + Sync {
         args: Vec<String>,
         fds: Vec<OwnedFd>,
         note: Note,
+        pick: Pick,
     ) -> impl Future<Output = Result<(u16, oneshot::Receiver<Exit>), PoolError>> + Send;
     /// The slots that run a child.
     fn busy(&self) -> impl Future<Output = Result<Vec<u16>, PoolError>> + Send;
@@ -126,6 +127,13 @@ pub trait Launcher: Send + Sync {
     /// Kills everything in `slot`. Called with a lock held, so it does not
     /// wait for the children to go.
     fn kill(&self, slot: u16) -> Result<()>;
+    /// How many slots the pool has, numbered from 0.
+    fn slots(&self) -> u16;
+    /// Whether anything still runs in `slot`, by its cgroup, whatever its
+    /// launcher says. A slot whose launcher died is left out of `busy`
+    /// though its QEMU may live on (init.md, "Child pools": the slot is
+    /// lost until the next boot); this is how the driver sees it.
+    fn populated(&self, slot: u16) -> Result<bool>;
 }
 
 /// The pool, and its slots' cgroups.
@@ -134,6 +142,8 @@ pub struct PoolLauncher {
     /// The service's `children` group, under which each slot's `run` group
     /// is (init.md, "Child pools").
     pub children: PathBuf,
+    /// The pool's size, as the config gives it.
+    pub slots: u16,
 }
 
 impl Launcher for PoolLauncher {
@@ -142,8 +152,9 @@ impl Launcher for PoolLauncher {
         args: Vec<String>,
         fds: Vec<OwnedFd>,
         note: Note,
+        pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
-        let child = self.pool.start_noted(args, fds, note).await?;
+        let child = self.pool.start_picked(args, fds, note, pick).await?;
         Ok((child.slot, child.exited))
     }
     async fn busy(&self) -> Result<Vec<u16>, PoolError> {
@@ -160,6 +171,27 @@ impl Launcher for PoolLauncher {
             .join("cgroup.kill");
         std::fs::write(&path, b"1").with_context(|| format!("{}", path.display()))
     }
+    fn slots(&self) -> u16 {
+        self.slots
+    }
+    fn populated(&self, slot: u16) -> Result<bool> {
+        let path = self
+            .children
+            .join(slot.to_string())
+            .join("run")
+            .join("cgroup.events");
+        let text = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
+        events_populated(&text).with_context(|| format!("{}: no populated line", path.display()))
+    }
+}
+
+/// `populated` from a `cgroup.events` file's text.
+fn events_populated(text: &str) -> Option<bool> {
+    text.lines().find_map(|line| match line.split_once(' ') {
+        Some(("populated", "1")) => Some(true),
+        Some(("populated", "0")) => Some(false),
+        _ => None,
+    })
 }
 
 /// What the host knows of one VM it started or adopted.
@@ -182,7 +214,21 @@ struct Vm {
 #[derive(Debug)]
 enum ExitState {
     Waiting(oneshot::Receiver<Exit>),
-    Exited { at: u64, asked: bool },
+    /// Runs in a slot whose launcher died, so no exit will come: the slot's
+    /// cgroup says when it is gone. It may still serve its guest, so it is
+    /// not killed for this; no other QEMU starts for the VM meanwhile.
+    Orphaned,
+    Exited {
+        at: u64,
+        asked: bool,
+    },
+}
+
+impl ExitState {
+    /// A QEMU that may still run.
+    fn runs(&self) -> bool {
+        !matches!(self, ExitState::Exited { .. })
+    }
 }
 
 /// QEMU on this machine, through the pool, QMP, volumes and taps.
@@ -199,7 +245,13 @@ pub struct QemuHost<L, V, T> {
     /// The VM each slot was last started for. A slot is used again as soon
     /// as its child is gone, so a kill looks here first, with the lock held.
     owners: Arc<Mutex<BTreeMap<u16, String>>>,
+    /// The slot each VM keeps while its disks are here (until `drain`), by
+    /// VM: its `slot` file, read back by `adopt`.
+    pins: Arc<Mutex<BTreeMap<String, u16>>>,
     clock: Instant,
+    /// Set once [`Self::adopt`] has run: nothing is started before the
+    /// driver knows what an earlier one left running (#474).
+    adopted: std::sync::atomic::AtomicBool,
 }
 
 /// A VM's record: what it was started with, for a driver that restarts.
@@ -223,11 +275,43 @@ fn parse_record(text: &str) -> Option<(u16, u64, u64)> {
     Some((slot?, version?, epoch?))
 }
 
+/// The desired entry a VM's QEMU was started from: `version N` on the first
+/// line, then the entry's bytes as they were read, so a restarted driver
+/// knows the spec it runs (#476).
+fn entry_text(version: u64, entry: &[u8]) -> Vec<u8> {
+    let mut out = format!("version {version}\n").into_bytes();
+    out.extend_from_slice(entry);
+    out
+}
+
+/// The spec a VM's kept entry gives, if it is for `version`.
+fn kept_spec(dir: &Path, id: &VmId, version: u64) -> Option<VmSpec> {
+    let bytes = std::fs::read(dir.join("entry")).ok()?;
+    let at = bytes.iter().position(|b| *b == b'\n')?;
+    let (head, rest) = bytes.split_at(at);
+    let kept: u64 = std::str::from_utf8(head)
+        .ok()?
+        .strip_prefix("version ")?
+        .parse()
+        .ok()?;
+    if kept != version {
+        return None;
+    }
+    crate::wire::vm_desired(id, version, rest.get(1..)?)
+        .ok()
+        .map(|d| d.spec)
+}
+
 /// Writes a VM's record whole or not at all.
 fn write_record(dir: &Path, text: &str) -> std::io::Result<()> {
-    let temp = dir.join(".record.tmp");
-    std::fs::write(&temp, text)?;
-    std::fs::rename(&temp, dir.join("record"))
+    write_whole(dir, "record", text.as_bytes())
+}
+
+/// Writes `dir/name` whole or not at all.
+fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(&temp, dir.join(name))
 }
 
 /// Removes `dir`'s record if it names `slot`.
@@ -244,14 +328,46 @@ fn drop_record_of(dir: &Path, slot: u16) -> std::io::Result<()> {
     }
 }
 
+/// Connects to a Unix socket, giving up after `limit`. A QEMU that stops
+/// accepting leaves its listen backlog full, and a blocking connect would
+/// then wait for ever (#475); a non-blocking one is refused with `EAGAIN`
+/// and tried again until the limit.
+fn connect_within(path: &Path, limit: Duration) -> Result<UnixStream> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use rustix::io::Errno;
+    use rustix::net::{
+        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with,
+    };
+    let address = SocketAddrUnix::new(path).with_context(|| format!("{}", path.display()))?;
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    let asked = Instant::now();
+    loop {
+        match connect(&fd, &address) {
+            Ok(()) => break,
+            Err(Errno::AGAIN | Errno::INTR) if asked.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(Errno::AGAIN) => bail!("{}: no connection within {limit:?}", path.display()),
+            Err(e) => return Err(e).with_context(|| format!("{}", path.display())),
+        }
+    }
+    fcntl_setfl(&fd, fcntl_getfl(&fd)?.difference(OFlags::NONBLOCK))?;
+    Ok(UnixStream::from(fd))
+}
+
 /// One QMP session: connect, handshake, `then`, close. On a blocking
-/// thread, with the socket's own timeouts at QMP's reply limit.
+/// thread, with the connect and each reply limited to QMP's reply limit.
 async fn qmp_session<T: Send + 'static>(
     path: PathBuf,
     then: impl FnOnce(&mut Session<UnixStream>) -> Result<T, qmp::QmpError> + Send + 'static,
 ) -> Result<T> {
     tokio::task::spawn_blocking(move || {
-        let stream = UnixStream::connect(&path).with_context(|| format!("{}", path.display()))?;
+        let stream = connect_within(&path, qmp::REPLY_LIMIT)?;
         stream.set_read_timeout(Some(qmp::REPLY_LIMIT))?;
         stream.set_write_timeout(Some(qmp::REPLY_LIMIT))?;
         let mut session = Session::handshake(stream).map_err(|e| anyhow!("QMP: {e}"))?;
@@ -295,7 +411,7 @@ fn seed(spec: &VmSpec) -> Result<Option<OwnedFd>> {
 }
 
 impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
-    pub fn new(launcher: L, volumes: V, taps: T, run: PathBuf) -> Self {
+    fn new(launcher: L, volumes: V, taps: T, run: PathBuf) -> Self {
         Self {
             launcher,
             volumes,
@@ -305,8 +421,19 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             crashes: Mutex::new(BTreeMap::new()),
             fenced: Mutex::new(BTreeMap::new()),
             owners: Arc::new(Mutex::new(BTreeMap::new())),
+            pins: Arc::new(Mutex::new(BTreeMap::new())),
             clock: Instant::now(),
+            adopted: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The host, once it has found what an earlier driver left: the VMs it
+    /// adopted, running or not. A host is made only this way outside its
+    /// tests, so no start comes before the adoption (#474).
+    pub async fn open(launcher: L, volumes: V, taps: T, run: PathBuf) -> Result<(Self, Vec<VmId>)> {
+        let host = Self::new(launcher, volumes, taps, run);
+        let found = host.adopt().await?;
+        Ok((host, found))
     }
 
     fn now(&self) -> u64 {
@@ -332,19 +459,33 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     /// A record that does not read, or a busy slot no record names. Which VM
     /// runs there is not known then, and starting it again would put two
     /// QEMUs on its disks.
-    pub async fn adopt(&self) -> Result<Vec<VmId>> {
+    async fn adopt(&self) -> Result<Vec<VmId>> {
         let busy = self.launcher.busy().await.map_err(|e| anyhow!("{e}"))?;
         let mut found = Vec::new();
+        // A run directory that is gone holds no records, but the slots are
+        // checked all the same, below: a QEMU no record names stops the
+        // driver rather than being started a second time.
         let entries = match std::fs::read_dir(&self.run) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+            Ok(e) => Some(e),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e).with_context(|| format!("{}", self.run.display())),
         };
-        for entry in entries {
+        for entry in entries.into_iter().flatten() {
             let entry = entry?;
             let Some(id) = entry.file_name().to_str().and_then(|n| VmId::new(n).ok()) else {
                 continue;
             };
+            match std::fs::read_to_string(entry.path().join("slot")) {
+                Ok(text) => {
+                    let slot = text
+                        .trim()
+                        .parse::<u16>()
+                        .with_context(|| format!("{}'s slot", id.as_str()))?;
+                    Self::lock(&self.pins).insert(id.as_str().to_owned(), slot);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("{}'s slot", id.as_str())),
+            }
             let text = match std::fs::read_to_string(entry.path().join("record")) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -353,6 +494,10 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             let (slot, version, epoch) = parse_record(&text)
                 .with_context(|| format!("{}'s record does not read", id.as_str()))?;
             let now = self.now();
+            let exited = ExitState::Exited {
+                at: now,
+                asked: false,
+            };
             let exit = if busy.contains(&slot) {
                 match self.launcher.adopt(slot).await {
                     Ok(rx) => {
@@ -361,20 +506,19 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     }
                     // It ended since `busy` was asked.
                     Err(PoolError::NoChild) if !Self::lock(&self.owners).contains_key(&slot) => {
-                        ExitState::Exited {
-                            at: now,
-                            asked: false,
-                        }
+                        exited
                     }
                     Err(e) => bail!("{}: slot {slot}: {e}", id.as_str()),
                 }
+            } else if self.launcher.populated(slot)? {
+                // Its launcher died and it lives on (#473): not ended, so
+                // nothing starts it again until its cgroup is empty.
+                Self::lock(&self.owners).insert(slot, id.as_str().to_owned());
+                ExitState::Orphaned
             } else {
-                ExitState::Exited {
-                    at: now,
-                    asked: false,
-                }
+                exited
             };
-            if matches!(exit, ExitState::Exited { .. }) {
+            if !exit.runs() {
                 let _ = std::fs::remove_file(entry.path().join("record"));
             }
             Self::lock(&self.vms).insert(
@@ -386,18 +530,28 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     since: now,
                     answered: false,
                     stopping: None,
+                    spec: if exit.runs() {
+                        kept_spec(&entry.path(), &id, version)
+                    } else {
+                        None
+                    },
                     exit,
-                    spec: None,
                 },
             );
             found.push(id);
         }
         let busy = self.launcher.busy().await.map_err(|e| anyhow!("{e}"))?;
-        let owners = Self::lock(&self.owners);
+        let owners = Self::lock(&self.owners).clone();
         if let Some(slot) = busy.iter().find(|s| !owners.contains_key(s)) {
             bail!("slot {slot} runs a child no VM's record names");
         }
-        drop(owners);
+        for slot in 0..self.launcher.slots() {
+            if !owners.contains_key(&slot) && self.launcher.populated(slot)? {
+                bail!("slot {slot} still holds a process no VM's record names");
+            }
+        }
+        self.adopted
+            .store(true, std::sync::atomic::Ordering::Release);
         Ok(found)
     }
 
@@ -432,8 +586,14 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             let Some(vm) = vms.get_mut(id.as_str()) else {
                 return false;
             };
-            let ExitState::Waiting(rx) = &mut vm.exit else {
-                return false;
+            let rx = match &mut vm.exit {
+                ExitState::Waiting(rx) => rx,
+                ExitState::Orphaned => {
+                    let slot = vm.slot;
+                    drop(vms);
+                    return self.orphan_runs(id, slot);
+                }
+                ExitState::Exited { .. } => return false,
             };
             match rx.try_recv() {
                 Ok(_) => {
@@ -453,9 +613,32 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         if busy.contains(&slot) && owned {
             return true;
         }
+        // Out of `busy` with no exit: the slot's launcher may have died
+        // with QEMU still in it (#473). Then it is orphaned, never ended.
+        let lives = owned && self.launcher.populated(slot).unwrap_or(true);
         if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str())
             && vm.slot == slot
             && matches!(vm.exit, ExitState::Waiting(_))
+        {
+            if lives {
+                vm.exit = ExitState::Orphaned;
+                return true;
+            }
+            self.ended(id, vm);
+        }
+        false
+    }
+
+    /// An orphaned QEMU runs while its slot's cgroup is not empty. A cgroup
+    /// that cannot be read counts as running: never started twice on a
+    /// guess.
+    fn orphan_runs(&self, id: &VmId, slot: u16) -> bool {
+        if self.launcher.populated(slot).unwrap_or(true) {
+            return true;
+        }
+        if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str())
+            && vm.slot == slot
+            && matches!(vm.exit, ExitState::Orphaned)
         {
             self.ended(id, vm);
         }
@@ -531,11 +714,11 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                         at: *at,
                         asked: *asked,
                     },
-                    (ExitState::Waiting(_), Some(since)) => Qemu::Stopping { since },
-                    (ExitState::Waiting(_), None) if vm.answered => Qemu::Running {
+                    (_, Some(since)) => Qemu::Stopping { since },
+                    (_, None) if vm.answered => Qemu::Running {
                         version: vm.version,
                     },
-                    (ExitState::Waiting(_), None) => Qemu::Starting {
+                    (_, None) => Qemu::Starting {
                         since: vm.since,
                         version: vm.version,
                     },
@@ -596,6 +779,25 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
     }
 
+    async fn start_entry(
+        &self,
+        spec: &VmSpec,
+        entry: &[u8],
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> Result<Verdict> {
+        // Kept before the start is sent, beside the record, and only for a
+        // start that will be sent: one that finds QEMU running leaves the
+        // entry of the QEMU that runs.
+        if self.adopted.load(std::sync::atomic::Ordering::Acquire) && !self.settle(&spec.id).await {
+            let dir = self.dir(&spec.id);
+            std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+            write_whole(&dir, "entry", &entry_text(version, entry))?;
+        }
+        self.start(spec, version, epoch, key).await
+    }
+
     async fn start(
         &self,
         spec: &VmSpec,
@@ -604,6 +806,9 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         _key: &ActionKey,
     ) -> Result<Verdict> {
         let id = &spec.id;
+        if !self.adopted.load(std::sync::atomic::Ordering::Acquire) {
+            bail!("the host has not adopted what an earlier driver left running");
+        }
         if self.settle(id).await {
             // Already runs: the same step again, or a stale one.
             let runs = Self::lock(&self.vms).get(id.as_str()).map(|vm| vm.version);
@@ -656,10 +861,31 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
         // Before the start is sent, so a driver that ends right after it
         // leaves word of the QEMU it started.
+        let pinned = Self::lock(&self.pins).get(id.as_str()).copied();
+        let pick = match pinned {
+            Some(slot) => Pick::Slot(slot),
+            None => Pick::Any {
+                except: Self::lock(&self.pins).values().copied().collect(),
+            },
+        };
         let note: Note = {
-            let (owners, run, dir) = (self.owners.clone(), self.run.clone(), dir.clone());
+            let (owners, pins, run, dir) = (
+                self.owners.clone(),
+                self.pins.clone(),
+                self.run.clone(),
+                dir.clone(),
+            );
             let id = id.as_str().to_owned();
             Box::new(move |slot| {
+                // Another VM's since this start was asked: not taken.
+                let mut pins = Self::lock(&pins);
+                if pins.iter().any(|(vm, s)| *s == slot && *vm != id) {
+                    return Err(std::io::Error::other("the slot is another VM's"));
+                }
+                if pins.get(&id) != Some(&slot) {
+                    write_whole(&dir, "slot", format!("{slot}\n").as_bytes())?;
+                    pins.insert(id.clone(), slot);
+                }
                 let mut owners = Self::lock(&owners);
                 // The slot is free, so whatever VM had it has ended, though
                 // its loop may not have looked since: its record must not
@@ -674,7 +900,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 Ok(())
             })
         };
-        let (slot, exited) = match self.launcher.start(args, fds, note).await {
+        let (slot, exited) = match self.launcher.start(args, fds, note, pick).await {
             Ok(started) => started,
             // Whether it started is not known: the record stays for the
             // next driver.
@@ -710,14 +936,16 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         if !self.settle(id).await {
             return Ok(Verdict::Done);
         }
-        qmp_session(self.dir(id).join("qmp.sock"), |s| {
-            s.execute(Command::SystemPowerdown).map(|_| ())
-        })
-        .await?;
+        // Stopping from the ask, before QMP: a QEMU that answered once and
+        // then hangs still reaches the kill after the stop's grace (#475).
         let now = self.now();
         if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str()) {
             vm.stopping.get_or_insert(now);
         }
+        qmp_session(self.dir(id).join("qmp.sock"), |s| {
+            s.execute(Command::SystemPowerdown).map(|_| ())
+        })
+        .await?;
         Ok(Verdict::Done)
     }
 
@@ -749,7 +977,10 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         Self::lock(&self.fenced).remove(id.as_str());
         Self::lock(&self.vms).remove(id.as_str());
         Self::lock(&self.crashes).remove(id.as_str());
+        // Its disks are gone from here: its slot may pass to another VM,
+        // emptied first.
         let _ = std::fs::remove_dir_all(self.dir(id));
+        Self::lock(&self.pins).remove(id.as_str());
         Ok(Verdict::Done)
     }
 

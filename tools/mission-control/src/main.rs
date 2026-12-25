@@ -35,6 +35,7 @@ mod wizard;
 
 use dioxus::prelude::*;
 
+use library::find::Find;
 use pages::{
     Access, Audit, Capacity, Cluster, Create, Entry, Library, Machines, Names, Node, Overview,
     Resource, Resources, Run, Stats, Why, Workloads,

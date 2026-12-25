@@ -286,6 +286,17 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_is_found_by_part_of_its_name() {
+        let found = |words: &str| match named(words) {
+            Some(Route::Entry { publisher, name }) => Some((publisher, name)),
+            _ => None,
+        };
+        let alert = ("getfelix".to_string(), "threshold-alert".to_string());
+        assert_eq!(found("hold al"), Some(alert));
+        assert_eq!(found("no such"), None);
+    }
+
+    #[test]
     fn a_program_is_said_with_all_it_sees() {
         let alert = entry("threshold-alert");
         let program = alert.programs.first().unwrap();

@@ -24,8 +24,8 @@ pub(crate) fn Library(find: Find) -> Element {
         .collect();
     let here: usize = shown.iter().map(|s| s.entries.len()).sum();
     // Said to a screen reader too, so it is there before it has words.
-    let said = if find.searching() && here > 0 {
-        format!("{here} of {} match", entries.len())
+    let said = if find.searching() {
+        format!("Showing {here} of {}", entries.len())
     } else {
         String::new()
     };
@@ -61,7 +61,7 @@ pub(crate) fn Library(find: Find) -> Element {
             div { class: "seg", role: "group", "aria-label": "Category",
                 for (id , name , count) in tabs {
                     button {
-                        key: "{name}",
+                        key: "{id:?}",
                         class: if find.category == id { "btn on" } else { "btn" },
                         "aria-pressed": find.category == id,
                         onclick: {
@@ -117,7 +117,7 @@ pub(crate) fn Library(find: Find) -> Element {
                             p { "{e.summary}" }
                             p { class: "xs muted entry-gives",
                                 "You give: "
-                                {library::gives(e).join(", ")}
+                                {library::gives(e).join(" · ")}
                             }
                         }
                     }

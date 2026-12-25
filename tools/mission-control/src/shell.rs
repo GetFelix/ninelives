@@ -540,9 +540,9 @@ pub(crate) fn Shell() -> Element {
     };
     // No cluster keeps a library yet.
     let jumps_to = if feed.whole {
-        "Jump to a workload, machine, path or library entry"
+        "Jump to anything by name: a workload, machine, path or library entry"
     } else {
-        "Jump to a workload, machine or path"
+        "Jump to anything by name: a workload, machine or path"
     };
     let waits = if feed.whole {
         None
@@ -621,7 +621,7 @@ pub(crate) fn Shell() -> Element {
                                     let _ = e.set_focus(true).await;
                                 }
                             },
-                            placeholder: jumps_to,
+                            placeholder: "Jump to anything by name",
                             "aria-label": jumps_to,
                             oninput: move |e| {
                                 query.set(e.value());

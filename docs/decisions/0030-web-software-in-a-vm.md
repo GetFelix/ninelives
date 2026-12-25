@@ -2,8 +2,8 @@
 
 **Status:** Accepted, 2026-12-25. An exception to
 [0027](0027-questions-are-records-first.md) for one kind of program; the rest of
-0027 stands. Part of the [web gateway](../components/web-gateway.md). Nothing in
-it is built.
+0027 stands. Part of the [web gateway](../components/web-gateway.md)
+([#548](https://github.com/GetFelix/ninelives/issues/548)). Nothing in it is built.
 
 ## Context
 

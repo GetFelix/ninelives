@@ -1,6 +1,6 @@
 # Web gateway (`nl-web`, `nl-web-certs`)
 
-Status: design, in review, for the plan's step after the app runner. It builds on
+Status: design, in review ([#548](https://github.com/GetFelix/ninelives/issues/548)). It builds on
 [0025](../decisions/0025-apps-are-directories.md),
 [0026](../decisions/0026-a-program-sees-its-names.md),
 [0027](../decisions/0027-questions-are-records-first.md) and its exception
@@ -184,8 +184,8 @@ that is not on the log, and every place that shows the address says so.
   `strict-transport-security`.
 - **Limits.** Bodies of any size, in both directions, 5 minutes with nothing sent,
   and 200 connections per person.
-- **What is recorded:** each session's start and end per address, and counts per
-  minute: requests, bytes, errors and times.
+- **What is recorded:** each session's start and end per address, on
+  `plg.web.sessions`, and counts per minute: requests, bytes, errors and times.
 
 ### Sign-in
 

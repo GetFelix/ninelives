@@ -39,20 +39,13 @@ pub(crate) fn module(program: &Program) -> Option<&str> {
     built.then_some(program.module.as_str())
 }
 
-/// Why it can't be started, each thing that is missing named.
-pub(crate) fn start_off(entry: &Entry) -> String {
-    let mut missing = Vec::new();
+/// Why it can't be started, naming what is missing.
+pub(crate) fn start_off(entry: &Entry) -> &'static str {
     if entry.programs.iter().any(|p| module(p).is_none()) {
-        missing.push("its module is not published");
+        "It can't be started yet: its module is not published, and mission control only reads."
+    } else {
+        "It can't be started here yet: mission control only reads."
     }
-    if entry.programs.iter().any(|p| !p.settings.is_empty()) {
-        missing.push("felixd cannot take a program's settings");
-    }
-    missing.push("mission control only reads");
-    let last = missing.pop().unwrap_or_default();
-    let first = missing.join(", ");
-    let and = if first.is_empty() { "" } else { " and " };
-    format!("It can't be started yet: {first}{and}{last}.")
 }
 
 /// All a program sees: each name, and what is behind it.
@@ -239,20 +232,12 @@ mod tests {
 
     #[test]
     fn a_start_that_is_off_names_what_is_missing() {
-        assert_eq!(
-            start_off(&entry("threshold-alert")),
-            "It can't be started yet: its module is not published, felixd cannot take a \
-             program's settings and mission control only reads."
-        );
-        let mut plain = entry("threshold-alert");
-        for p in &mut plain.programs {
+        let mut entry = entry("threshold-alert");
+        assert!(start_off(&entry).contains("module is not published"));
+        for p in &mut entry.programs {
             p.module = "ab".to_string();
-            p.settings.clear();
         }
-        assert_eq!(
-            start_off(&plain),
-            "It can't be started yet: mission control only reads."
-        );
+        assert!(!start_off(&entry).contains("module"));
     }
 
     #[test]

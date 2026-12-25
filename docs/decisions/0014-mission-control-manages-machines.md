@@ -2,6 +2,8 @@
 
 **Status:** Accepted, 2026-12-23. Widens the writes [0012](0012-mission-control-is-a-dioxus-client.md)
 allows mission control. The node pages in mission control depend on it.
+**Superseded in one part, 2026-12-25:** requests go on `sys.intake`, and there is
+no `sys.nodeops` ([0031](0031-one-intake.md)).
 
 ## Context
 

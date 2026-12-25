@@ -601,6 +601,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
+      - name: certificates from a test authority
+        # Pebble, in a container pinned by digest (#548).
+        run: ../scripts/web_certs_test.sh
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

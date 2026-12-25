@@ -29,6 +29,9 @@ struct Qemus {
     slot: Mutex<Option<u16>>,
     /// Kills that leave QEMU running.
     unkillable: Mutex<bool>,
+    /// Slots whose cgroup still holds a process with no launcher to say
+    /// so: left out of `busy` (#473).
+    orphans: Mutex<Vec<u16>>,
 }
 
 #[derive(Clone, Default)]
@@ -121,8 +124,16 @@ impl Launcher for FakeLauncher {
         if *self.0.unkillable.lock().unwrap() {
             return Ok(());
         }
+        self.0.orphans.lock().unwrap().retain(|s| *s != slot);
         self.exit(slot, Exit::Signal(9));
         Ok(())
+    }
+    fn slots(&self) -> u16 {
+        16
+    }
+    fn populated(&self, slot: u16) -> Result<bool> {
+        Ok(self.0.busy.lock().unwrap().contains(&slot)
+            || self.0.orphans.lock().unwrap().contains(&slot))
     }
 }
 
@@ -232,15 +243,15 @@ type Host = QemuHost<FakeLauncher, FakeVolumes, FakeTaps>;
 
 fn host(name: &str) -> (Host, FakeLauncher) {
     let launcher = FakeLauncher::default();
-    (
-        QemuHost::new(
-            launcher.clone(),
-            FakeVolumes::default(),
-            FakeTaps,
-            run_dir(name),
-        ),
-        launcher,
-    )
+    let h = QemuHost::new(
+        launcher.clone(),
+        FakeVolumes::default(),
+        FakeTaps,
+        run_dir(name),
+    );
+    // A fresh run directory and pool: nothing to adopt.
+    h.adopted.store(true, std::sync::atomic::Ordering::Release);
+    (h, launcher)
 }
 
 fn key(step: &str) -> ActionKey {
@@ -572,4 +583,111 @@ fn the_seed_is_sealed_and_read_only() {
     std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
     let s = spec();
     assert_eq!(bytes, s.cloud_init.as_ref().unwrap().image(&s.id, &s.nics));
+}
+
+#[tokio::test]
+async fn a_vm_whose_launcher_died_is_not_started_twice() {
+    // #473: an earlier driver started web-1 in slot 4; its slot's launcher
+    // died, so `busy` leaves the slot out, but QEMU still runs there.
+    let (h, launcher) = host("orphan");
+    std::fs::create_dir_all(h.run.join("web-1")).unwrap();
+    std::fs::write(h.run.join("web-1/record"), record_text(4, 3, 5)).unwrap();
+    launcher.0.orphans.lock().unwrap().push(4);
+    let h2 = again(&launcher, &h.run);
+    assert_eq!(h2.adopt().await.unwrap(), [spec().id]);
+    // Not ended: no crash, no new start.
+    assert!(matches!(
+        h2.see(&spec().id).await.unwrap().qemu,
+        Qemu::Starting { version: 3, .. }
+    ));
+    assert!(h2.dir(&spec().id).join("record").exists());
+    h2.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    assert!(launcher.0.starts.lock().unwrap().is_empty());
+    // A kill reaches it through the slot's cgroup, and only then is it
+    // gone.
+    assert_eq!(
+        h2.kill(&spec().id, &key("kill")).await.unwrap(),
+        Verdict::Done
+    );
+    assert_eq!(*launcher.0.killed.lock().unwrap(), [4]);
+    assert!(matches!(
+        h2.see(&spec().id).await.unwrap().qemu,
+        Qemu::Exited { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_launcher_that_dies_while_the_driver_runs_leaves_the_vm_orphaned() {
+    let (h, launcher) = host("orphan-live");
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    // The slot's launcher dies: the slot leaves `busy` and no exit comes,
+    // but QEMU still runs in it.
+    let slot = launcher.0.starts.lock().unwrap()[0].0;
+    launcher.0.busy.lock().unwrap().retain(|s| *s != slot);
+    launcher.0.orphans.lock().unwrap().push(slot);
+    launcher.0.exits.lock().unwrap().remove(&slot);
+    assert!(matches!(
+        h.see(&spec().id).await.unwrap().qemu,
+        Qemu::Running { version: 3 }
+    ));
+    // Asked to start again, it starts nothing.
+    h.start(&spec(), 3, 5, &key("start-again")).await.unwrap();
+    assert_eq!(launcher.0.starts.lock().unwrap().len(), 1);
+    // Once its cgroup is empty, it is gone.
+    launcher.0.orphans.lock().unwrap().clear();
+    assert!(matches!(
+        h.see(&spec().id).await.unwrap().qemu,
+        Qemu::Exited { asked: false, .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_lost_run_directory_still_checks_the_slots() {
+    // #474: no run directory, but a slot still runs a child or holds a
+    // process: the driver refuses to go on rather than start a VM again.
+    let launcher = FakeLauncher::default();
+    let run = run_dir("no-run-dir");
+    std::fs::remove_dir_all(&run).ok();
+    launcher.0.busy.lock().unwrap().push(2);
+    let h: Host = QemuHost::new(
+        launcher.clone(),
+        FakeVolumes::default(),
+        FakeTaps,
+        run.clone(),
+    );
+    assert!(h.adopt().await.is_err());
+    launcher.0.busy.lock().unwrap().clear();
+    launcher.0.orphans.lock().unwrap().push(7);
+    assert!(h.adopt().await.is_err());
+    launcher.0.orphans.lock().unwrap().clear();
+    assert!(h.adopt().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nothing_starts_before_the_host_has_adopted() {
+    let launcher = FakeLauncher::default();
+    let run = run_dir("not-adopted");
+    let h: Host = QemuHost::new(
+        launcher.clone(),
+        FakeVolumes::default(),
+        FakeTaps,
+        run.clone(),
+    );
+    assert!(h.start(&spec(), 3, 5, &key("start")).await.is_err());
+    assert!(launcher.0.starts.lock().unwrap().is_empty());
+    // `open` adopts first.
+    let (h, found) = QemuHost::open(launcher.clone(), FakeVolumes::default(), FakeTaps, run)
+        .await
+        .unwrap();
+    assert!(found.is_empty());
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    assert_eq!(launcher.0.starts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn cgroup_events_read() {
+    assert_eq!(events_populated("populated 1\nfrozen 0\n"), Some(true));
+    assert_eq!(events_populated("frozen 0\npopulated 0\n"), Some(false));
+    assert_eq!(events_populated("frozen 0\n"), None);
 }

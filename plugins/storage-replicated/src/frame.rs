@@ -26,6 +26,8 @@ const HEADER: usize = 5;
 const HELLO_MAX: u32 = 17 + MAX_VOLUME_ID as u32;
 const WRITE_MAX: u32 = 8 + MAX_WRITE;
 const DIGESTS_MAX: u32 = MAX_HASH_REGIONS * DIGEST as u32;
+/// The longest answer body, the digests'.
+pub const MAX_ANSWER: u32 = DIGESTS_MAX;
 
 /// A frame from the holder.
 #[derive(Debug, Clone, PartialEq, Eq)]

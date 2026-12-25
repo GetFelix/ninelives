@@ -155,11 +155,13 @@ has to allow that, and is published with the rest.
 
 ## Not done yet
 
-- Microcode is not built in yet: `CONFIG_EXTRA_FIRMWARE` needs Debian's
-  microcode packages from the image build's lock, and CI check 6 (AMD
-  patch hashes) comes with it.
-- CI check 5 (the UKI's command line) needs the UKI;
-  `check_kernel_config.py cmdline` is the check it will run.
+- Microcode is not built in yet (S17, #61). The qemu kernel has none on
+  purpose: in a VM the hypervisor owns microcode. It comes with the first
+  x86_64 target for real hardware or a cloud, with Debian's
+  `intel-microcode` and `amd64-microcode` in that target's lock (they are in
+  `non-free-firmware`, which the lock does not read yet) and CI check 6 (AMD
+  patch hashes against the pinned tree's table). The cloud boot test that
+  fails on a `Vulnerable` line comes with the cloud targets.
 - Comparing the tarball with `git archive` of the signed stable tag, and
   opening a pull request for each release, belong to the bump job
   ([#57](https://github.com/GetFelix/ninelives/issues/57)).

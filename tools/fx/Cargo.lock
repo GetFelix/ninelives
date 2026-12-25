@@ -59,9 +59,9 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "anyhow"
-version = "1.0.105"
+version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "arbitrary"
@@ -498,6 +498,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "enumflags2"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
+dependencies = [
+ "enumflags2_derive",
+]
+
+[[package]]
+name = "enumflags2_derive"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -527,9 +547,9 @@ dependencies = [
 
 [[package]]
 name = "felix-client"
-version = "0.8.0-preview.4"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "894fe2934e1e3c61ed2ed6e53a71122ab918322dad8986172f558adead897892"
+checksum = "107778f1699ce1a85e6bb2c0b6cbf96a560080aec2ffb6052d397f3949673ea3"
 dependencies = [
  "ahash",
  "anyhow",
@@ -553,9 +573,9 @@ dependencies = [
 
 [[package]]
 name = "felix-transport"
-version = "0.8.0-preview.4"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "592c669dcbec5a05c43187940b48addca3ef584f41cce2113d21b835a1c1e490"
+checksum = "3b69942b2b90cdab8aadd8194e4fc93d095656ae2c262e81a8217ca8b16d1f26"
 dependencies = [
  "anyhow",
  "libc",
@@ -569,9 +589,9 @@ dependencies = [
 
 [[package]]
 name = "felix-wire"
-version = "0.8.0-preview.4"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d8ca714bd5a750920573c3d5fbf16cdc279efdfaecc2f1ae5fd5e3b84fa61cc"
+checksum = "a016f5b0da926c8816ad5b4ab0a2c9b92c4539292408aa7b93b758aa4f1d1fdb"
 dependencies = [
  "base64",
  "bytes",
@@ -583,8 +603,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-core"
-version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=36a27c37c0fed0eba13912f28d85994a1f736955#36a27c37c0fed0eba13912f28d85994a1f736955"
+version = "0.2.0-preview.3"
+source = "git+https://github.com/GetFelix/felixd?rev=d641ef94a55cd1d68a77cc77af1404bdf0c5ce38#d641ef94a55cd1d68a77cc77af1404bdf0c5ce38"
 dependencies = [
  "serde",
  "serde_json",
@@ -595,10 +615,15 @@ dependencies = [
 
 [[package]]
 name = "felixd-runtime"
-version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=36a27c37c0fed0eba13912f28d85994a1f736955#36a27c37c0fed0eba13912f28d85994a1f736955"
+version = "0.2.0-preview.3"
+source = "git+https://github.com/GetFelix/felixd?rev=d641ef94a55cd1d68a77cc77af1404bdf0c5ce38#d641ef94a55cd1d68a77cc77af1404bdf0c5ce38"
 dependencies = [
+ "anyhow",
  "felixd-core",
+ "landlock",
+ "libc",
+ "rustix",
+ "seccompiler",
  "thiserror",
  "wasmtime",
 ]
@@ -892,6 +917,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror",
+]
+
+[[package]]
 name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -984,8 +1020,8 @@ dependencies = [
  "felixd-core",
  "felixd-runtime",
  "ninelives-join",
+ "ninelives-reader",
  "ring",
- "rustix",
  "rustls",
  "rustls-pki-types",
  "serde_json",
@@ -1006,6 +1042,18 @@ dependencies = [
  "rustls-webpki",
  "sha2 0.11.3",
  "zeroize",
+]
+
+[[package]]
+name = "ninelives-reader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+ "rustix",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1369,6 +1417,15 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "security-framework"

@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use crate::alerts;
 use crate::chart::Lcg;
 use crate::data::{self, Machine};
-use crate::ui::{AreaChart, Panel};
+use crate::ui::{AreaChart, Panel, Scroll};
 
 const HOUR_LABELS: [&str; 3] = ["13:05", "13:35", "14:05"];
 
@@ -106,41 +106,43 @@ fn Alerts() -> Element {
         .map(alerts::Rule::record);
     rsx! {
         Panel { title: "Alert rules".to_string(), meta: "records on sys.alerts".to_string(),
-            table { class: "table dense",
-                thead {
-                    tr {
-                        th { "Rule" }
-                        th { "When" }
-                        th { "Notifies" }
-                        th { "Now" }
+            Scroll { label: "Alert rules",
+                table { class: "table dense",
+                    thead {
+                        tr {
+                            th { "Rule" }
+                            th { "When" }
+                            th { "Notifies" }
+                            th { "Now" }
+                        }
                     }
-                }
-                tbody {
-                    for r in rules.iter().cloned() {
-                        tr { key: "{r.name}",
-                            td {
-                                button {
-                                    class: "th-sort mono strong",
-                                    onclick: {
-                                        let n = r.name.clone();
-                                        move |_| shown.set(Some(n.clone()))
-                                    },
-                                    "{r.name}"
+                    tbody {
+                        for r in rules.iter().cloned() {
+                            tr { key: "{r.name}",
+                                td {
+                                    button {
+                                        class: "th-sort mono strong",
+                                        onclick: {
+                                            let n = r.name.clone();
+                                            move |_| shown.set(Some(n.clone()))
+                                        },
+                                        "{r.name}"
+                                    }
                                 }
-                            }
-                            td { class: "xs",
-                                "{r.when()}"
-                            }
-                            td { class: "mono xs", "{r.target}" }
-                            td {
-                                {
-                                    let on = alerts::firing(&r, &subjects);
-                                    if on.is_empty() {
-                                        rsx! { span { class: "chip ok", "quiet" } }
-                                    } else {
-                                        rsx! {
-                                            span { class: "chip danger", "firing" }
-                                            span { class: "xs muted", " {on.join(\", \")}" }
+                                td { class: "xs",
+                                    "{r.when()}"
+                                }
+                                td { class: "mono xs", "{r.target}" }
+                                td {
+                                    {
+                                        let on = alerts::firing(&r, &subjects);
+                                        if on.is_empty() {
+                                            rsx! { span { class: "chip ok", "quiet" } }
+                                        } else {
+                                            rsx! {
+                                                span { class: "chip danger", "firing" }
+                                                span { class: "xs muted", " {on.join(\", \")}" }
+                                            }
                                         }
                                     }
                                 }
@@ -157,13 +159,15 @@ fn Alerts() -> Element {
             }
         }
         Panel { title: "Notification targets".to_string(),
-            table { class: "table dense",
-                tbody {
-                    for t in targets {
-                        tr { key: "{t.name}",
-                            td { class: "mono strong", "{t.name}" }
-                            td { class: "mono xs", "{t.effect}" }
-                            td { class: "mono xs", "{t.to}" }
+            Scroll { label: "Notification targets",
+                table { class: "table dense",
+                    tbody {
+                        for t in targets {
+                            tr { key: "{t.name}",
+                                td { class: "mono strong", "{t.name}" }
+                                td { class: "mono xs", "{t.effect}" }
+                                td { class: "mono xs", "{t.to}" }
+                            }
                         }
                     }
                 }

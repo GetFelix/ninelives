@@ -201,7 +201,7 @@ pub(crate) struct Tls {
 impl Tls {
     /// Reads the operator's files and resolves the addresses.
     pub(crate) fn new(conn: &IssuerConn) -> Result<Tls, String> {
-        crate::config::check_private(&conn.key_file)?;
+        ninelives_reader::conn::check_private(&conn.key_file)?;
         let cert = pem_file(&conn.cert_file, ninelives_join::pem::CERTIFICATE)?;
         let key = pem_file(&conn.key_file, ninelives_join::pem::PRIVATE_KEY)?;
         let config = tls::client_config_as(

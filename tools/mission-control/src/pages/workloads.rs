@@ -4,8 +4,9 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
-use crate::data::{self, EFFECTS, RAW_9407, RECORDS};
-use crate::ui::{Kpi, Panel};
+use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Tally};
+use crate::feed::Feed;
+use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::{Moment, Route};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,7 +40,16 @@ pub(crate) fn Workloads() -> Element {
     let mut stop_open = use_signal(|| false);
     let state_at = use_signal(|| 9412u32);
 
-    let all = data::workloads();
+    let feed = use_context::<Feed>();
+    let read = feed.workloads.read();
+    let notice = read.notice("workloads");
+    let all = read.value().cloned().unwrap_or_default();
+    drop(read);
+    let tally = Tally::of(&all);
+    let (most, most_by) = match tally.most_behind.clone() {
+        Some((name, n)) => (name, n.to_string()),
+        None => ("every workload keeps up".to_string(), "0".to_string()),
+    };
     let picked = moment
         .workload
         .read()
@@ -49,18 +59,27 @@ pub(crate) fn Workloads() -> Element {
         .iter()
         .find(|w| w.name == picked)
         .or_else(|| all.iter().find(|w| w.name == "temp-alerts"))
+        .or(all.first())
         .cloned();
     let Some(w) = w else {
-        return rsx! {};
+        return rsx! {
+            PageHead {
+                title: "Workloads",
+                lede: "Every workload, its holder and how far behind it is.",
+            }
+            ReadNotice { notice }
+        };
     };
-    let is_ta = w.name == "temp-alerts";
-    let is_cam = w.name == "cam-dedupe";
-    let state = if w.name == "temp-stats" {
+    // The sample knows more of a workload than the list says.
+    let whole = feed.whole;
+    let is_ta = whole && w.name == "temp-alerts";
+    let is_cam = whole && w.name == "cam-dedupe";
+    let state = if whole && w.name == "temp-stats" {
         "running · moved from worker-2 at 13:52:19".to_string()
     } else if w.system {
         format!("{} · system", w.state)
     } else {
-        w.state.to_string()
+        w.state.clone()
     };
     let lease = if is_cam {
         "never claimed"
@@ -100,39 +119,60 @@ pub(crate) fn Workloads() -> Element {
     rsx! {
         PageHead {
             title: "Workloads",
-            lede: "Every workload, its holder and how far behind it is. Pick one to see its records, lease history, effects, spec and state.",
+            lede: if whole { "Every workload, its holder and how far behind it is. Pick one to see its records, lease history, effects, spec and state.".to_string() } else { "Every workload, its holder and how far behind it is.".to_string() },
             actions: rsx! {
-                Link { class: "btn", to: Route::Run {}, "Run new work" }
+                if whole {
+                    Link { class: "btn", to: Route::Run {}, "Run new work" }
+                }
             },
         }
 
+        ReadNotice { notice }
+
         div { class: "kpis",
-            Kpi { label: "Workloads", value: "10", hero: "primary", "9 running" }
+            Kpi {
+                label: "Workloads",
+                value: "{tally.all}",
+                hero: "primary",
+                "{tally.running()} running"
+            }
             Kpi {
                 label: "Need an operator",
-                value: "1",
-                spark: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                span { class: "bad", "cam-dedupe since 13:58" }
+                value: "{tally.need_operator}",
+                spark: if whole { vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0] } else { vec![] },
+                if whole {
+                    span { class: "bad", "cam-dedupe since 13:58" }
+                } else {
+                    "of {tally.all}"
+                }
             }
             Kpi {
                 label: "Most behind",
-                value: "41",
+                value: most_by,
                 small: "records".to_string(),
-                spark: vec![0.0, 1.7, 5.0, 8.3, 10.8, 14.9, 17.4, 19.0, 21.5, 23.2, 24.0, 24.0],
-                "line-4-vision"
+                spark: if whole { vec![0.0, 1.7, 5.0, 8.3, 10.8, 14.9, 17.4, 19.0, 21.5, 23.2, 24.0, 24.0] } else { vec![] },
+                {most}
             }
-            Kpi {
-                label: "Effects in flight",
-                value: "2",
-                spark: vec![0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0],
-                "p95 1.4 s"
+            if whole {
+                Kpi {
+                    label: "Effects in flight",
+                    value: "2",
+                    spark: vec![0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0],
+                    "p95 1.4 s"
+                }
+            } else {
+                Kpi {
+                    label: "Behind",
+                    value: "{tally.behind}",
+                    "by more than {data::KEEPS_UP} records"
+                }
             }
         }
 
         Panel {
             title: "All workloads",
-            meta: "10 · needs you first · press a row to open it below".to_string(),
-            div { class: "scroll",
+            meta: format!("{} · needs you first · press a row to open it below", tally.all),
+            Scroll { label: "All workloads",
                 table { class: "table", style: "min-width:680px",
                     thead {
                         tr {
@@ -150,21 +190,21 @@ pub(crate) fn Workloads() -> Element {
                                 key: "{row.name}",
                                 class: if row.name == w.name { "click sel" } else { "click" },
                                 onclick: move |_| {
-                                    moment.workload.set(Some(row.name.to_string()));
+                                    moment.workload.set(Some(row.name.clone()));
                                     stop_open.set(false);
                                 },
                                 td { class: "mono",
-                                    {row.name}
+                                    "{row.name}"
                                     if row.system {
                                         " "
                                         span { class: "dim", "system" }
                                     }
                                 }
-                                td { class: if row.needs_operator { "mono dim" } else { "mono" }, {row.holder} }
+                                td { class: if row.needs_operator { "mono dim" } else { "mono" }, "{row.holder}" }
                                 td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.epoch}" }
-                                td { class: if row.needs_operator { "warn" } else { "" }, {row.state} }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, {row.lag} }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, {row.last} }
+                                td { class: if row.needs_operator { "warn" } else { "" }, "{row.state}" }
+                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.lag}" }
+                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.last}" }
                             }
                         }
                     }
@@ -174,11 +214,13 @@ pub(crate) fn Workloads() -> Element {
 
         section { class: "panel",
             div { class: "panel-head",
-                h2 { class: "panel-title mono", {w.name} }
-                div { class: "actions",
-                    Link { class: "btn", to: Route::Why {}, "Why" }
-                    Link { class: "btn", to: Route::Run {}, "Change spec" }
-                    button { class: "btn", onclick: move |_| stop_open.set(true), "Stop" }
+                h2 { class: "panel-title mono", "{w.name}" }
+                if whole {
+                    div { class: "actions",
+                        Link { class: "btn", to: Route::Why {}, "Why" }
+                        Link { class: "btn", to: Route::Run {}, "Change spec" }
+                        button { class: "btn", onclick: move |_| stop_open.set(true), "Stop" }
+                    }
                 }
             }
             dl { class: "kv",
@@ -186,14 +228,21 @@ pub(crate) fn Workloads() -> Element {
                 dd { {state} }
                 dt { "Holder" }
                 dd { "{w.holder} · epoch {w.epoch}" }
-                dt { "Lease" }
-                dd { {lease} }
+                if whole {
+                    dt { "Lease" }
+                    dd { {lease} }
+                }
                 dt { "Input lag" }
-                dd { {w.lag} }
-                dt { "Submitted by" }
-                dd { {submitted} }
-                dt { "Spec" }
-                dd { {spec} }
+                dd { "{w.lag}" }
+                if whole {
+                    dt { "Submitted by" }
+                    dd { {submitted} }
+                    dt { "Spec" }
+                    dd { {spec} }
+                } else {
+                    dt { "Last output" }
+                    dd { "{w.last}" }
+                }
             }
             if stop_open() {
                 div { class: "callout", style: "margin-top:var(--space-4)",
@@ -220,7 +269,12 @@ pub(crate) fn Workloads() -> Element {
                     "."
                 }
             }
-            if !is_ta && !is_cam {
+            if !whole {
+                p { class: "note",
+                    "Its records, lease history, effects, spec and state are not available here yet."
+                }
+            }
+            if whole && !is_ta && !is_cam {
                 p { class: "note",
                     "The sample has records for temp-alerts only. Open temp-alerts to see the records, lease history, effects, spec and state views."
                 }
@@ -352,7 +406,7 @@ fn LeasesView() -> Element {
                 h2 { class: "panel-title", "Lease history" }
                 span { class: "panel-meta", "newest first · from claim records on wl.temp-alerts.out" }
             }
-            div { class: "scroll",
+            Scroll { label: "Lease history",
                 table { class: "table", style: "min-width:640px",
                     thead {
                         tr {

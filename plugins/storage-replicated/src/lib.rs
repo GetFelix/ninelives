@@ -16,5 +16,6 @@ pub mod keeper;
 pub mod nbd;
 pub mod peer;
 pub mod region;
+pub mod socket;
 pub mod state;
 pub mod volume;

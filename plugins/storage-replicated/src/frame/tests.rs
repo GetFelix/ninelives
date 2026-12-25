@@ -193,3 +193,32 @@ fn the_hello_comes_first_and_names_a_plain_volume() {
     ));
     assert!(hello(&"a".repeat(MAX_VOLUME_ID)).is_ok());
 }
+
+/// Bytes from a fixed xorshift, so a failure replays.
+fn noise(seed: u64, n: usize) -> Vec<u8> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+#[test]
+fn garbage_never_panics_and_never_reads_past_its_limit() {
+    for seed in 0..20_000u64 {
+        let mut bytes = noise(seed, (seed % 64) as usize + 1);
+        // Half the cases start with a real kind, so bodies get parsed too.
+        bytes[0] = (seed % 7) as u8;
+        if let Ok((frame, used)) = Frame::decode(&bytes, Some(LEN)) {
+            assert!(used <= bytes.len());
+            assert_eq!(Frame::decode(&frame.encode(), Some(LEN)).unwrap().0, frame);
+        }
+        let _ = Frame::decode(&bytes, None);
+        let _ = Answer::decode(&bytes);
+        let _ = body_length(&bytes);
+    }
+}

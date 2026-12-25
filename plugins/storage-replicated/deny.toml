@@ -1,5 +1,5 @@
-# cargo deny for storage-replicated's service. It runs on compute machines,
-# and links only sha2 for comparing copies.
+# cargo deny for storage-replicated's service, on compute machines. It links
+# sha2 to compare copies and rustix for the NBD socket's SO_PEERCRED, as storage-local does.
 
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]

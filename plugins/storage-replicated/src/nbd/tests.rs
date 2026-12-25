@@ -318,3 +318,31 @@ fn over_a_socket() {
     assert!(matches!(ended, Ended::Disconnected));
     assert_eq!(bytes, vec![7, 8, 9]);
 }
+
+fn noise(seed: u64, n: usize) -> Vec<u8> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+#[test]
+fn garbage_ends_the_connection_without_a_panic() {
+    for seed in 0..5_000u64 {
+        // After a real handshake prefix, so the option parser is reached.
+        let mut s = script(&[
+            FLAGS.to_vec(),
+            IHAVEOPT.to_be_bytes().to_vec(),
+            noise(seed, 40),
+        ]);
+        let _ = negotiate(&mut s, "v1", LEN);
+        // A request header with a real magic, then noise.
+        let mut s = script(&[REQUEST_MAGIC.to_be_bytes().to_vec(), noise(seed, 60)]);
+        let _ = transmit(&mut s, &mut mem());
+    }
+}

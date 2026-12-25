@@ -44,7 +44,7 @@ pub(crate) fn Names(path: Vec<String>) -> Element {
     let notice = match parts.first().map(String::as_str) {
         Some("node") => machines.notice("machines"),
         Some("vm") => vms.notice("virtual machines"),
-        Some("proc") => workloads.notice("workloads"),
+        Some("proc") => workloads.notice("programs"),
         Some("app" | "lib" | "net" | "stream" | "sys" | "vol") => None,
         _ => names_notice(&bound),
     };
@@ -211,7 +211,7 @@ fn Leads(line: Line) -> Element {
         },
         Some(To::Workload(id)) => rsx! {
             Link {
-                to: Route::Workloads {},
+                to: Route::Programs {},
                 onclick: move |_| moment.workload.set(Some(id.clone())),
                 "{line.name}"
             }
@@ -241,7 +241,7 @@ fn BoundTo(name: Name) -> Element {
                 dd { class: "mono",
                     if let Some(id) = workload {
                         Link {
-                            to: Route::Workloads {},
+                            to: Route::Programs {},
                             onclick: move |_| moment.workload.set(Some(id.clone())),
                             "{name.target}"
                         }

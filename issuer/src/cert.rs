@@ -107,7 +107,9 @@ pub fn names(kind: Kind, role: Role, node: &str, incarnation: &Id, start: &Start
         // A core broker is internal-only and never carries the cluster's
         // broker name.
         Kind::BrokerTls if role == Role::Storage => vec![dns(node), dns(&start.broker)],
-        Kind::BrokerTls | Kind::BrokerInternal | Kind::ControlPlaneRaft => vec![dns(node)],
+        Kind::BrokerTls | Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
+            vec![dns(node)]
+        }
         Kind::ControlPlaneApi => vec![dns(&start.control_plane), dns(node)],
     }
 }
@@ -343,7 +345,7 @@ fn unhex(text: &[u8]) -> Result<Id, DerError> {
     Ok(out)
 }
 
-/// The three CAs' intermediates: the active one of each, which signs, and
+/// The four CAs' intermediates: the active one of each, which signs, and
 /// any a rotation keeps beside it (issuer.md, "Replacing an
 /// intermediate").
 #[derive(Debug)]
@@ -354,11 +356,13 @@ pub struct Cas {
     pub internal: CaKey,
     /// The Raft CA.
     pub raft: CaKey,
+    /// The storage CA (0029).
+    pub storage: CaKey,
     /// Each CA's superseded intermediate, until it is retired: its leaves
     /// stay current until they expire.
-    superseded: [Option<CaKey>; 3],
+    superseded: [Option<CaKey>; 4],
     /// Each CA's prepared intermediate, unused until it is activated.
-    prepared: [Option<CaKey>; 3],
+    prepared: [Option<CaKey>; 4],
 }
 
 fn slot(ca: AdminCa) -> usize {
@@ -366,19 +370,21 @@ fn slot(ca: AdminCa) -> usize {
         AdminCa::Cluster => 0,
         AdminCa::Internal => 1,
         AdminCa::Raft => 2,
+        AdminCa::Storage => 3,
     }
 }
 
 impl Cas {
-    /// The three active intermediates, with nothing kept beside them.
+    /// The four active intermediates, with nothing kept beside them.
     #[must_use]
-    pub fn new(cluster: CaKey, internal: CaKey, raft: CaKey) -> Self {
+    pub fn new(cluster: CaKey, internal: CaKey, raft: CaKey, storage: CaKey) -> Self {
         Self {
             cluster,
             internal,
             raft,
-            superseded: [None, None, None],
-            prepared: [None, None, None],
+            storage,
+            superseded: [None, None, None, None],
+            prepared: [None, None, None, None],
         }
     }
 
@@ -389,6 +395,7 @@ impl Cas {
             Ca::Cluster => &self.cluster,
             Ca::Internal => &self.internal,
             Ca::Raft => &self.raft,
+            Ca::Storage => &self.storage,
         }
     }
 
@@ -399,6 +406,7 @@ impl Cas {
             AdminCa::Cluster => &self.cluster,
             AdminCa::Internal => &self.internal,
             AdminCa::Raft => &self.raft,
+            AdminCa::Storage => &self.storage,
         }
     }
 
@@ -407,6 +415,7 @@ impl Cas {
             AdminCa::Cluster => &mut self.cluster,
             AdminCa::Internal => &mut self.internal,
             AdminCa::Raft => &mut self.raft,
+            AdminCa::Storage => &mut self.storage,
         }
     }
 

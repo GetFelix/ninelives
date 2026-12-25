@@ -1,0 +1,51 @@
+[package]
+name = "nl-network"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "NineLives' network service: a DHCPv4 client as a parser with no capability and an applier with CAP_NET_ADMIN (docs/components/network.md)"
+publish = false
+
+[[bin]]
+name = "nl-network"
+path = "src/main.rs"
+
+# Frames, leases, the state machine and the netlink requests are built and
+# read here with no dependency. rustix opens the sockets and drops the
+# capabilities; libc is for the two calls rustix has no safe form of, the
+# packet socket's bind and its filter (src/sys.rs, 0005).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2.191", default-features = false }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "event", "thread", "time", "rand", "process"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

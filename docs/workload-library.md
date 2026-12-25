@@ -43,7 +43,7 @@ interfaces = []                   # such as "ninelives:vm/driver@1"
 
 [[program]]                       # one here; an app has several
 name = "alert"
-kind = "stream"                   # stream, system or app
+kind = "stream"                   # stream, system or container
 module = "sha256:4b07…"           # always a hash, never a tag
 view = "alert"                    # the outputs kept for its page
 

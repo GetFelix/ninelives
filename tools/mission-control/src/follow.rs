@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dioxus::prelude::*;
 use ninelives_reader::cluster::{Look, Node, Unread, Workload as Found};
 use ninelives_reader::follow::{News, follow};
+use ninelives_reader::names::Unread as Unnamed;
 use ninelives_reader::requests::{Answer, Asked, Change};
 use ninelives_reader::status::State;
 use ninelives_reader::walk::ReadError;
@@ -14,6 +15,7 @@ use crate::audit::{Entry, Outcome, Source};
 use crate::connect::Form;
 use crate::data::{Lag, Stand, Workload, thousands};
 use crate::feed::{Feed, Host, Millis, Problem, Read};
+use crate::names::read;
 
 /// How long a machine that stopped reporting stays listed. After that it is
 /// taken to be gone for good.
@@ -46,6 +48,8 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
         again(feed.workloads, failed(why), at);
         again(feed.machines, failed(why), at);
         again(feed.requests, failed(why), at);
+        again(feed.names, failed(why), at);
+        again(feed.vms, failed(why), at);
     };
     match news {
         News::Cluster(Ok(Look { workloads, nodes })) => {
@@ -78,6 +82,21 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
                 .map_err(|e| problem(e, "stream.read on sys.intake and wl.admission.out")),
             at,
         ),
+        News::Names { own, found } => again(
+            feed.names,
+            found
+                .map(|found| read::bound(own.as_deref(), &found))
+                .map_err(unnamed),
+            at,
+        ),
+        // The one kind there is a path for.
+        News::Resources(_, listed) => again(
+            feed.vms,
+            listed
+                .map(|listed| read::vms(&listed))
+                .map_err(|e| problem(e, "cache.read on desired and observed")),
+            at,
+        ),
         News::Slow => all("The cluster is slow to answer."),
         News::Lost(why) => all(&clean(&why)),
     }
@@ -100,6 +119,22 @@ fn problem(error: ReadError, grant: &str) -> Problem {
             grant: grant.to_string(),
         },
         error => Problem::Failed { why: said(&error) },
+    }
+}
+
+/// Why the name service's tree was not read.
+fn unnamed(why: Unnamed) -> Problem {
+    match why {
+        Unnamed::Read {
+            error: ReadError::Refused(_),
+            ..
+        } => Problem::Refused {
+            grant: "cache.read on workloads, and stream.read on wl.names.snap and wl.names.out"
+                .to_string(),
+        },
+        why => Problem::Failed {
+            why: clean(&why.to_string()),
+        },
     }
 }
 

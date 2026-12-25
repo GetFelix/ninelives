@@ -233,6 +233,9 @@ A host part of the `ninelives:vm` plugin, on each compute machine.
   what puts the door on the VM's machine: felixd runs a workload that binds a
   kind only on a node that performs it, and moves it when the node stops. A VM
   that `vm-ha` starts elsewhere takes its door with it, and nobody has to say so.
+  felixd's side is [a node whose kinds change while it
+  runs](https://github.com/GetFelix/felixd/blob/main/docs/proposals/382-kinds-that-change.md).
+  Admission lets a workload bind a VM's kind only if both have the same owner.
 - It writes each VM's states, figures and log to `plg.vm.app.<vm>.state` and
   `plg.vm.app.<vm>.log`. Log lines are cut to 1 MiB a minute per VM, with a
   count of what was dropped, and kept for a day.
@@ -240,7 +243,9 @@ A host part of the `ninelives:vm` plugin, on each compute machine.
 It keeps per VM the highest epoch of the door's holder it has seen, and refuses a
 lower one, as every executor service does. It remembers the questions it sent and
 what became of them for as long as their deadlines, so that a new holder on the
-same machine can settle them.
+same machine can settle them. About any other question, such as one from before it
+restarted or one that another machine's `nl-guest` sent, it says that it can't
+tell, and never that it wasn't sent.
 
 ### The door
 
@@ -269,9 +274,8 @@ the door's streams, and a replay of any of them needs no VM.
 | Lost after it was sent, `repeat` set | Asked again while `by` allows, then `unknown` |
 | Lost after it was sent, `repeat` not set | `unknown` |
 
-felixd's proposal has three outcomes for an answer: `answered`, `refused` and
-`expired`. This needs the fourth, `unknown`, for a workload that itself asked
-something that may have happened.
+`unknown` is felixd's outcome for a workload that itself asked something that may
+have happened.
 
 ## Invariants
 
@@ -360,10 +364,6 @@ answers.
 
 ## Open questions
 
-- **Whether felixd takes kinds that come and go.** Today a node's kinds are fixed
-  when the agent starts. The scheduler already moves a workload off a node that
-  stops performing a kind. If felixd would rather not, the door needs a label
-  that follows the VM, which is a change of its spec at every move.
 - **A quiet moment for backups.** A snapshot of a running VM's disk is what a
   power cut would leave, which PostgreSQL recovers from. A `freeze` frame could
   do better. Left out until a program needs it.

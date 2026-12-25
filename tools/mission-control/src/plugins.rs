@@ -390,6 +390,28 @@ pub(crate) fn objects() -> Vec<Object> {
     ]
 }
 
+/// The sample's virtual machines, as the tree of names lists them.
+pub(crate) fn vms() -> Vec<crate::names::Thing> {
+    let mut all: Vec<_> = objects()
+        .into_iter()
+        .filter(|o| o.kind == VM)
+        .map(|o| crate::names::Thing {
+            id: o.name.to_string(),
+            says: match o.host {
+                Some(host) => format!("{} on {host}", o.state),
+                None => o.state.to_string(),
+            },
+            dot: match o.state {
+                "running" => "ok",
+                "stopped" => "dim",
+                _ => "bad",
+            },
+        })
+        .collect();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    all
+}
+
 /// The resource types of enabled plugins, with their plugin.
 pub(crate) fn kinds(plugins: &[Plugin]) -> Vec<(&Plugin, &Kind)> {
     plugins

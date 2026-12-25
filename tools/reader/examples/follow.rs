@@ -7,6 +7,7 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ninelives_reader::follow::{News, follow};
+use ninelives_reader::names::{self, Names, Target};
 use ninelives_reader::requests::Answer;
 use ninelives_reader::settings;
 
@@ -92,7 +93,37 @@ fn say(news: News) -> (&'static str, String) {
             ("requests", all.join(" "))
         }
         News::Requests(Err(why)) => ("requests", format!("unread {why:?}")),
+        News::Names { own, found } => {
+            let line = match found {
+                Ok(Names::NotRunning) => "not running".to_owned(),
+                Ok(Names::Read(read)) => {
+                    let all: Vec<String> = names::seen(&read.tree, own.as_deref())
+                        .into_iter()
+                        .map(|(path, bound)| format!("{path}={}", target(&bound.entry.target)))
+                        .collect();
+                    format!("[{}]", all.join(" "))
+                }
+                Err(why) => format!("unread {why}"),
+            };
+            ("names", line)
+        }
+        News::Resources(kind, found) => {
+            let line = match found {
+                Ok(all) => all.resources.into_keys().collect::<Vec<_>>().join(" "),
+                Err(why) => format!("unread {why:?}"),
+            };
+            (kind.dir, format!("[{line}]"))
+        }
         News::Slow => ("cluster", "slow".to_owned()),
         News::Lost(why) => ("cluster", format!("lost {why}")),
+    }
+}
+
+/// A target as `fx bind` takes it.
+fn target(of: &Target) -> String {
+    match of {
+        Target::Stream { stream } => format!("stream:{stream}"),
+        Target::Workload { workload } => format!("workload:{workload}"),
+        Target::Cache { cache, key } => format!("cache:{cache}/{key}"),
     }
 }

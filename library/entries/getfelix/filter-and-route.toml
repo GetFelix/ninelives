@@ -1,0 +1,51 @@
+# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+format = 1
+id = "getfelix/filter-and-route"
+version = "1.0.0"
+name = "Filter and route"
+summary = "Sends each record to an output named for the value of one field, and drops the rest."
+licence = "MIT"
+for = ["home", "company"]
+needs-client = 1
+
+[needs]
+level = 12
+
+[[program]]
+name = "route"
+kind = "stream"
+module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+one-of = [["routes", "other"]]
+
+[program.names]
+in = { read = "?", label = "Records" }
+
+[[program.setting]]
+id = "field"
+type = "field"
+label = "Field that decides"
+help = "Its value picks the output."
+required = true
+
+[[program.setting]]
+id = "routes"
+type = "pairs"
+label = "Routes"
+help = "Which value goes to which output. One named out is what a next stage reads."
+
+[[program.setting]]
+id = "other"
+type = "text"
+label = "Everything else goes to"
+help = "An output for records no route takes."
+default = "dropped"
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Writes each record under this name."
+default = "no name"
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"

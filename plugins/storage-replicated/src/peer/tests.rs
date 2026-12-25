@@ -17,7 +17,13 @@ struct Kept {
 }
 
 impl Volumes for Kept {
-    fn accept(&self, volume: &str, _: &str, _: Ticket) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
+    fn accept(
+        &self,
+        volume: &str,
+        _: &str,
+        _: Ticket,
+        _: &dyn keeper::Caller,
+    ) -> Option<(Arc<Gate>, Arc<CopyFile>)> {
         (volume == "v").then(|| (self.gate.clone(), self.copy.clone()))
     }
     fn persist(&self, _: &str, _: u64) -> io::Result<()> {
@@ -44,7 +50,7 @@ fn keeper(kept: &Arc<Kept>) -> (UnixStream, thread::JoinHandle<Ended>) {
     let kept = kept.clone();
     (
         holder,
-        thread::spawn(move || keeper::serve(&mut keeper_end, &*kept)),
+        thread::spawn(move || keeper::serve(&mut keeper_end, &keeper::tests::Anyone, &*kept)),
     )
 }
 

@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_images", "vm_console", "net_bridge", "guest_dhcp", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_images", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -46,15 +46,18 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
+        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library"})
+        # The network service is in no image yet, so it runs its own job only.
+        self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network"})
         # The responder links net-bridge's taps socket messages, and the VM
         # driver asks that socket for its taps.
         self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge", "guest_dhcp", "vm_driver"})
         self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "guest_boot"})
         # The placement controller checks the spec it writes with vm-qemu's.
         self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement"})
-        # The name service is a workload of its own, in no image yet; fx
-        # reads names by the program's own crate.
-        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx"})
+        # The name service is a workload of its own, in no image yet; fx and
+        # mission control read names by the program's own crate.
+        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})

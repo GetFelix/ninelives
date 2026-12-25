@@ -132,7 +132,7 @@ pub(crate) fn Workloads() -> Element {
         Panel {
             title: "All workloads",
             meta: "10 · needs you first · press a row to open it below".to_string(),
-            Scroll { label: "Lease history",
+            Scroll { label: "All workloads",
                 table { class: "table", style: "min-width:680px",
                     thead {
                         tr {
@@ -352,7 +352,7 @@ fn LeasesView() -> Element {
                 h2 { class: "panel-title", "Lease history" }
                 span { class: "panel-meta", "newest first · from claim records on wl.temp-alerts.out" }
             }
-            Scroll { label: "Workloads",
+            Scroll { label: "Lease history",
                 table { class: "table", style: "min-width:640px",
                     thead {
                         tr {

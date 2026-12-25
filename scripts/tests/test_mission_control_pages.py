@@ -15,7 +15,7 @@ ROUTER = SCRIPTS.parent / "tools" / "mission-control" / "src" / "main.rs"
 
 
 def seen(**changes) -> dict:
-    return {"heading": "Overview", "sample": True, **changes}
+    return {"heading": "Overview", "sample": True, "cut": [], **changes}
 
 
 def result(page: str, *rules: str, problems=(), wide="") -> dict:
@@ -56,6 +56,7 @@ class Problems(unittest.TestCase):
     def test_each_fault_is_named(self):
         self.assertIn("did not render", mp.problems(seen(heading=""), [])[0])
         self.assertIn("I1", mp.problems(seen(sample=False), [])[0])
+        self.assertIn("section.panel by 90 px", mp.problems(seen(cut=["section.panel by 90 px"]), [])[0])
         self.assertIn("panicked", mp.problems(seen(), ["panicked at src/main.rs"])[0])
 
 

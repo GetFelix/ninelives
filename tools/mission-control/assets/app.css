@@ -168,6 +168,8 @@ a.chip,button.chip{cursor:pointer}
 .th-sort{all:unset;cursor:pointer}.th-sort:hover{color:var(--text)}
 .table .ell{max-width:340px;overflow:hidden;text-overflow:ellipsis}
 .panel.flush{padding:0;overflow:hidden}
+/* The panel cuts off an outline drawn outside a box that fills it. */
+.panel.flush>.scroll:focus-visible{outline-offset:-2px}
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3);margin-bottom:var(--surface-gap)}
 .toolbar .filter{flex:0 1 320px;height:var(--control-sm);font-family:var(--font-sans);font-size:var(--text-sm);border-radius:var(--radius-pill)}
 .view-link{margin-left:auto;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

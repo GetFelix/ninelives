@@ -79,6 +79,11 @@ RESIDUE = [
     # chrony's postinst: the `_chrony` home it makes (the image's own users.toml
     # names the user) and ucf's record of the config the image prunes
     "/var/lib/chrony", "/var/lib/ucf",
+    # what the packages chrony brings leave behind: the start links of init
+    # scripts that are gone, tzdata's link to a zone that is gone (the image's
+    # time is UTC), and adduser's and passwd's shadow files and backups
+    "/etc/rc0.d", "/etc/rc1.d", "/etc/rc2.d", "/etc/rc3.d", "/etc/rc4.d", "/etc/rc5.d", "/etc/rc6.d", "/etc/rcS.d",
+    "/etc/localtime", "/etc/timezone", "/etc/passwd-", "/etc/group-", "/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-",
 ]
 # Links into /run, the init's tmpfs, that base-files makes in its postinst.
 RUN_LINKS = {"/var/run": "/run", "/var/lock": "/run/lock"}

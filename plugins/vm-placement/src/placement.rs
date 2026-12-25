@@ -67,8 +67,8 @@ pub enum Input {
         host: String,
         facts: Option<Machine>,
     },
-    /// A network's VLAN, or its deletion. VMs keep the VLAN they were
-    /// given; only new NICs read it.
+    /// A network's VLAN, or its deletion. A VM keeps the VLAN its NICs were
+    /// given until it is reconfigured; nothing else reads it.
     Network { name: String, vlan: Option<u16> },
     /// storage-local on `host` observed a volume at `length` bytes, or gone.
     Volume {
@@ -103,6 +103,9 @@ pub enum Refusal {
     Shrink(usize),
     /// A reconfigure would remove disks.
     Remove,
+    /// A reconfigure names another image for this disk, by index. A disk is
+    /// filled once, when it is made.
+    Image(usize),
     /// The VM's own machine has no room for what a reconfigure asks.
     NoRoomHere(Reason),
     /// The spec vm-qemu would be given does not check.
@@ -122,6 +125,7 @@ impl std::fmt::Display for Refusal {
             Self::NoRoom => f.write_str("no machine has room for it"),
             Self::Shrink(i) => write!(f, "disk {i} would shrink"),
             Self::Remove => f.write_str("disks would be removed"),
+            Self::Image(i) => write!(f, "disk {i} was made already, from another image or none"),
             Self::NoRoomHere(r) => write!(f, "its machine {r}"),
             Self::Spec(e) => write!(f, "{e}"),
             Self::Name => f.write_str("the name is not 1 to 64 of a-z, 0-9 and '-'"),
@@ -560,6 +564,14 @@ impl Placement {
         {
             return Err(Refusal::Shrink(i));
         }
+        if let Some(i) = vm
+            .volumes
+            .iter()
+            .zip(&ask.disks)
+            .position(|(v, d)| d.image.is_some() && d.image != v.image)
+        {
+            return Err(Refusal::Image(i));
+        }
         // Its own share counted once: what it has now comes off.
         let others = promised
             .get(&vm.host)
@@ -610,6 +622,21 @@ impl Placement {
                             .is_some_and(|l| *l >= bytes)
                     });
                     if !ready {
+                        // Its new disks are on their way. A start or stop
+                        // does not wait for them: it is written at once, on
+                        // the spec the VM has.
+                        if let Some(entry) = vm
+                            .written
+                            .as_deref()
+                            .and_then(|w| with_power(w, vm.on))
+                            .filter(|e| vm.written.as_ref() != Some(e))
+                        {
+                            vm.written = Some(entry.clone());
+                            out.push(Output::Desired {
+                                key: vm_key(name),
+                                value: Some(entry),
+                            });
+                        }
                         continue;
                     }
                     let Ok(entry) = vm_entry(name, vm) else {
@@ -857,9 +884,21 @@ fn vm_entry(name: &str, vm: &Vm) -> Result<Vec<u8>, String> {
             json!({"user": c.user, "ssh_keys": c.ssh_keys, "host_name": c.host_name, "networks": networks}),
         );
     }
-    let power = if vm.on { "on" } else { "off" };
-    serde_json::to_vec(&json!({"format": 1, "power": power, "spec": spec}))
+    serde_json::to_vec(&json!({"format": 1, "power": power(vm.on), "spec": spec}))
         .map_err(|e| e.to_string())
+}
+
+fn power(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// `entry`, a VM's entry as [`vm_entry`] wrote it, with its power set.
+fn with_power(entry: &[u8], on: bool) -> Option<Vec<u8>> {
+    let mut entry: serde_json::Value = serde_json::from_slice(entry).ok()?;
+    entry
+        .as_object_mut()?
+        .insert("power".to_owned(), json!(power(on)));
+    serde_json::to_vec(&entry).ok()
 }
 
 #[cfg(test)]

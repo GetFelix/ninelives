@@ -5,6 +5,7 @@ version = "1.0.0"
 name = "Mask fields"
 summary = "Takes personal fields out of records, or puts a digest in their place, before others read them."
 licence = "MIT"
+category = "checks"
 for = ["home", "company"]
 needs-client = 1
 

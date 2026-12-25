@@ -5,6 +5,7 @@ version = "1.0.0"
 name = "Latest value"
 summary = "Keeps the newest record of each thing where one lookup finds it."
 licence = "MIT"
+category = "summaries"
 for = ["home", "company"]
 needs-client = 1
 

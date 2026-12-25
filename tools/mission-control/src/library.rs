@@ -8,7 +8,10 @@ use nl_library::entry::{
 use nl_library::rule::{Healthy, Op};
 use nl_library::{Entry, manifest};
 
+use crate::Route;
 use crate::data::thousands;
+
+pub(crate) mod find;
 
 /// The entries kept in the repository. No cluster serves any yet.
 const SAMPLE: [&str; 8] = [
@@ -25,6 +28,21 @@ const SAMPLE: [&str; 8] = [
 pub(crate) fn sample() -> Vec<Entry> {
     let read = |text: &&str| manifest::read(text.as_bytes()).ok();
     SAMPLE.iter().filter_map(read).collect()
+}
+
+/// The page of the first entry whose name holds `words`, in lower case.
+pub(crate) fn named(words: &str) -> Option<Route> {
+    let entries = sample();
+    let holds = |e: &&Entry| e.name.to_lowercase().contains(words);
+    entries.iter().find(holds).map(page)
+}
+
+/// The address of an entry's page.
+pub(crate) fn page(entry: &Entry) -> Route {
+    Route::Entry {
+        publisher: entry.id.publisher.clone(),
+        name: entry.id.name.clone(),
+    }
 }
 
 /// Whom it is for.
@@ -62,6 +80,27 @@ pub(crate) fn sees(program: &Program) -> Vec<(String, String)> {
         (name.name.clone(), format!("{}: {from}", name.label))
     };
     program.names.iter().map(one).collect()
+}
+
+/// What a person gives to start it: a stream for each name it asks for, and
+/// the settings it can't do without.
+pub(crate) fn gives(entry: &Entry) -> Vec<String> {
+    let one = |program: &Program| {
+        let asked = program.names.iter().filter(|n| n.read == Source::Asked);
+        let streams = asked.map(|n| n.label.clone());
+        let needed = program.settings.iter().filter(|s| s.required);
+        let settings = needed.map(|s| s.label.clone());
+        let label = |id: &String| {
+            let found = program.settings.iter().find(|s| s.id == *id);
+            found.map_or_else(|| id.clone(), |s| s.label.clone())
+        };
+        let any = program.one_of.iter().map(|ids| {
+            let labels: Vec<String> = ids.iter().map(label).collect();
+            labels.join(" or ")
+        });
+        streams.chain(settings).chain(any).collect::<Vec<_>>()
+    };
+    entry.programs.iter().flat_map(one).collect()
 }
 
 /// What a setting takes.
@@ -261,6 +300,7 @@ mod tests {
             needed(program),
             ["Give at least one of: Alert above, Alert below."]
         );
+        assert_eq!(gives(&alert), ["Readings", "Alert above or Alert below"]);
         assert_eq!(module(program), None, "zeros are no module");
         assert_eq!(audience(&alert), "homes and companies");
     }

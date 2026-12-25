@@ -38,6 +38,7 @@ version = "1.0.0"
 name = "Threshold alert"
 summary = "Writes an alert when a reading stays over its limit for a while."
 licence = "MIT"
+category = "alerts"               # what clients group it by
 for = ["home", "company"]
 needs-client = 1                  # the settings and widgets it uses
 

@@ -12,6 +12,7 @@ use crate::audit::Outcome;
 use crate::connect;
 use crate::data::{self, Stand};
 use crate::feed::{Feed, Host, Place};
+use crate::library::{self, find::Find};
 use crate::names::{self, Known, Nothing, Row, Thing};
 use crate::teams::{self, Session};
 use crate::view::View;
@@ -138,7 +139,9 @@ fn route_of(which: Icon) -> Route {
         Icon::Cluster => Route::Cluster {},
         Icon::Capacity => Route::Capacity {},
         Icon::Workloads => Route::Workloads {},
-        Icon::Library => Route::Library {},
+        Icon::Library => Route::Library {
+            find: Find::default(),
+        },
         Icon::Why => Route::why(),
         Icon::Run => Route::Run {},
         Icon::Stats => Route::Stats {},
@@ -155,7 +158,7 @@ fn route_of(which: Icon) -> Route {
 fn inside(which: Icon, route: &Route) -> bool {
     match which {
         Icon::Why => matches!(route, Route::Why { .. }),
-        Icon::Library => matches!(route, Route::Entry { .. }),
+        Icon::Library => matches!(route, Route::Library { .. } | Route::Entry { .. }),
         _ => false,
     }
 }
@@ -413,6 +416,8 @@ pub(crate) fn Shell() -> Element {
             // Elsewhere than at a record, Why says how to write one.
             let from = crate::trail::place(&query.peek()).unwrap_or_default();
             nav.push(Route::Why { from });
+        } else if let Some(entry) = feed.whole.then(|| library::named(&q)).flatten() {
+            nav.push(entry);
         } else {
             miss.set(true);
             return;
@@ -533,6 +538,12 @@ pub(crate) fn Shell() -> Element {
     } else {
         (Vec::new(), Vec::new())
     };
+    // No cluster keeps a library yet.
+    let jumps_to = if feed.whole {
+        "Jump to a workload, machine, path or library entry"
+    } else {
+        "Jump to a workload, machine or path"
+    };
     let waits = if feed.whole {
         None
     } else {
@@ -610,8 +621,8 @@ pub(crate) fn Shell() -> Element {
                                     let _ = e.set_focus(true).await;
                                 }
                             },
-                            placeholder: "Jump to a workload, machine or path",
-                            "aria-label": "Jump to a workload, machine or path",
+                            placeholder: jumps_to,
+                            "aria-label": jumps_to,
                             oninput: move |e| {
                                 query.set(e.value());
                                 miss.set(false);

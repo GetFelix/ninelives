@@ -63,8 +63,9 @@ pub(crate) enum Route {
         Capacity {},
         #[route("/workloads")]
         Workloads {},
-        #[route("/library")]
-        Library {},
+        // The search and category, so what was found is a link (I11).
+        #[route("/library?:find")]
+        Library { find: Find },
         #[route("/library/:publisher/:name")]
         Entry { publisher: String, name: String },
         // The record to follow, as `fx why` takes it.

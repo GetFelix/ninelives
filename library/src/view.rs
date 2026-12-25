@@ -39,6 +39,7 @@ pub fn json(entry: &Entry, state: &State, since: &str) -> Value {
         "name": entry.name,
         "summary": entry.summary,
         "licence": entry.licence,
+        "category": entry.category,
         "for": audience,
         "kind": "stream",
         "state": word,

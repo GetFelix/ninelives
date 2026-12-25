@@ -68,7 +68,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
             "Resources",
             "Virtual machines, volumes and networks are not managed by a cluster yet.",
         ),
-        Route::Library {} | Route::Entry { .. } => (
+        Route::Library { .. } | Route::Entry { .. } => (
             "Library",
             "It lists what the cluster offers, and the program that keeps that list is not built yet.",
         ),

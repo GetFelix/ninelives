@@ -51,6 +51,10 @@ It refuses:
 - an expression that is not one of the comparisons in [Rules](#rules);
 - a program kind that nothing can start yet. For now only `stream` is read.
 
+`category` is optional and up to 32 of `a-z`, `0-9` and `-`. It says what kind
+of work the entry does, such as `alerts` or `routing`, and clients group by it.
+No list of them is fixed here, so a new one needs no new reader.
+
 A program's names are kept in the order of the names, not the order they are
 written in, since TOML gives a table no order. That order is the order of the
 streams in the workload's spec, and so the record of which name was bound to

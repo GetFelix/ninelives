@@ -2,41 +2,125 @@
 //! what an entry may see in the client's own words, never the entry's.
 
 use dioxus::prelude::*;
-use nl_library::Entry as Kept;
 use nl_library::entry::Program;
 
 use super::PageHead;
 use crate::Route;
 use crate::library;
+use crate::library::find::{Find, Section, about, category, title};
 use crate::ui::{Panel, Scroll};
 
-/// The address of an entry's page.
-fn link(entry: &Kept) -> Route {
-    Route::Entry {
-        publisher: entry.id.publisher.clone(),
-        name: entry.id.name.clone(),
-    }
-}
-
 #[component]
-pub(crate) fn Library() -> Element {
+pub(crate) fn Library(find: Find) -> Element {
+    let nav = use_navigator();
     let entries = library::sample();
+    let sections = find.sections(&entries);
+    let matches = |s: &Section| s.entries.len();
+    let found: usize = sections.iter().map(matches).sum();
+    let chosen = |id: &str| find.category.as_deref().is_none_or(|c| c == id);
+    let shown: Vec<&Section> = sections
+        .iter()
+        .filter(|s| chosen(&s.id) && !s.entries.is_empty())
+        .collect();
+    let here: usize = shown.iter().map(|s| s.entries.len()).sum();
+    // Said to a screen reader too, so it is there before it has words.
+    let said = if find.searching() && here > 0 {
+        format!("{here} of {} match", entries.len())
+    } else {
+        String::new()
+    };
+    let tabs: Vec<(Option<String>, String, usize)> =
+        std::iter::once((None, "All".to_string(), found))
+            .chain(
+                sections
+                    .iter()
+                    .map(|s| (Some(s.id.clone()), title(&s.id), s.entries.len())),
+            )
+            .collect();
+    // The box shows what the address says, so a step back undoes a search.
+    let go = move |find: Find| {
+        nav.replace(Route::Library { find });
+    };
     rsx! {
         PageHead {
             title: "Library",
             lede: "Workloads you will be able to start without writing code. None can be started yet.",
         }
-        div { class: "cols-even",
-            for e in entries.iter() {
-                section { key: "{e.id}", class: "panel",
-                    div { class: "panel-head",
-                        h2 { class: "panel-title",
-                            Link { to: link(e), "{e.name}" }
-                        }
-                        span { class: "panel-meta", "{e.version}" }
+        div { class: "toolbar",
+            input {
+                class: "input filter",
+                r#type: "search",
+                placeholder: "Search names, settings and what they do",
+                "aria-label": "Search the library",
+                value: "{find.words}",
+                oninput: {
+                    let find = find.clone();
+                    move |e: FormEvent| go(Find { words: e.value(), ..find.clone() })
+                },
+            }
+            div { class: "seg", role: "group", "aria-label": "Category",
+                for (id , name , count) in tabs {
+                    button {
+                        key: "{name}",
+                        class: if find.category == id { "btn on" } else { "btn" },
+                        "aria-pressed": find.category == id,
+                        onclick: {
+                            let find = find.clone();
+                            move |_| go(Find { category: id.clone(), ..find.clone() })
+                        },
+                        "{name} "
+                        span { class: "count", "{count}" }
                     }
-                    p { "{e.summary}" }
-                    p { class: "note", "From {e.id.publisher}, for {library::audience(e)}." }
+                }
+            }
+            span { class: "xs muted", role: "status", "{said}" }
+        }
+        if shown.is_empty() {
+            Panel { title: "Nothing found",
+                p {
+                    if !find.searching() {
+                        "The library has no such category."
+                    } else if let Some(id) = &find.category {
+                        "Nothing in {title(id)} matches “{find.words}”."
+                    } else {
+                        "Nothing in the library matches “{find.words}”."
+                    }
+                }
+                button {
+                    class: "btn",
+                    onclick: {
+                        let words = if found > 0 { find.words.clone() } else { String::new() };
+                        move |_| go(Find { words: words.clone(), category: None })
+                    },
+                    if found > 0 && find.searching() {
+                        "Search every category"
+                    } else {
+                        "Show all"
+                    }
+                }
+            }
+        }
+        for s in shown {
+            section { key: "{s.id}", class: "lib",
+                div { class: "lib-head",
+                    h2 { {title(&s.id)} }
+                    if let Some(about) = about(&s.id) {
+                        span { class: "muted", {about} }
+                    }
+                }
+                ul { class: "entries",
+                    for e in s.entries.iter() {
+                        li { key: "{e.id}", class: "entry",
+                            h3 {
+                                Link { to: library::page(e), "{e.name}" }
+                            }
+                            p { "{e.summary}" }
+                            p { class: "xs muted entry-gives",
+                                "You give: "
+                                {library::gives(e).join(", ")}
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -58,7 +142,7 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
             Panel { title: "Not found",
                 p { "The library has no entry “{publisher}/{name}”." }
                 p { style: "margin-bottom:0",
-                    Link { to: Route::Library {}, "See all entries" }
+                    Link { to: Route::Library { find: Find::default() }, "See all entries" }
                 }
             }
         };
@@ -82,7 +166,7 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
             lede: e.summary.clone(),
             actions: rsx! {
                 button { class: "btn off", disabled: true, "aria-describedby": "start-off", "Start" }
-                Link { class: "btn", to: Route::Library {}, "See all" }
+                Link { class: "btn", to: Route::Library { find: Find::default() }, "See all" }
             },
         }
         p { id: "start-off", class: "callout calm", style: "margin:0 0 var(--surface-gap)",
@@ -92,6 +176,15 @@ pub(crate) fn Entry(publisher: String, name: String) -> Element {
             dl { class: "kv",
                 dt { "Entry" }
                 dd { class: "mono", "{e.id}" }
+                dt { "Category" }
+                dd {
+                    Link {
+                        to: Route::Library {
+                            find: Find { category: Some(category(e).to_string()), ..Find::default() },
+                        },
+                        {title(category(e))}
+                    }
+                }
                 dt { "Version" }
                 dd { "{e.version}" }
                 dt { "Publisher" }

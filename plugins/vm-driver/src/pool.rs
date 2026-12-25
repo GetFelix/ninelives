@@ -94,7 +94,8 @@ pub enum Pick {
     /// their order, so the child starts with none of the last one's files.
     /// A reset that fails leaves the slot lost and the start refused.
     Any { except: BTreeSet<u16> },
-    /// This slot, as it is, if it is free; [`PoolError::Full`] otherwise.
+    /// This slot, as it is, if it is free. Refused [`Reason::Lost`] when it
+    /// is out of use until the next boot, [`PoolError::Full`] otherwise.
     Slot(u16),
 }
 
@@ -347,7 +348,12 @@ async fn handle(fd: &UnixDatagram, state: &mut State, request: Request) -> io::R
             reply,
         } => {
             let Some(slot) = state.free_slot(&pick) else {
-                let _ = reply.send(Err(PoolError::Full));
+                let lost = matches!(&pick, Pick::Slot(s) if state.lost.contains(s));
+                let _ = reply.send(Err(if lost {
+                    PoolError::Refused(Reason::Lost, 0)
+                } else {
+                    PoolError::Full
+                }));
                 return Ok(());
             };
             let id = state.next_id;

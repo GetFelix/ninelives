@@ -34,6 +34,9 @@ struct Qemus {
     orphans: Mutex<Vec<u16>>,
     /// Slots emptied before a start, in order.
     resets: Mutex<Vec<u16>>,
+    /// Slots out of use until the next boot, and whether a start in one
+    /// leaves a QEMU there all the same.
+    lost: Mutex<BTreeMap<u16, bool>>,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +117,12 @@ impl Launcher for FakeLauncher {
         if *self.0.ends.lock().unwrap() {
             self.0.busy.lock().unwrap().push(slot);
             return Err(PoolError::Closed);
+        }
+        if let Some(started) = self.0.lost.lock().unwrap().get(&slot) {
+            if *started {
+                self.0.orphans.lock().unwrap().push(slot);
+            }
+            return Err(PoolError::Refused(Reason::Lost, 0));
         }
         if *self.0.refuse.lock().unwrap() {
             return Err(PoolError::Refused(crate::pool::Reason::Setup, 13));
@@ -817,4 +826,48 @@ async fn a_vm_keeps_its_slot_while_its_disks_are_here() {
         .collect();
     assert_eq!(slots, [0, 1, 0]);
     assert!(launcher.0.resets.lock().unwrap().eq(&[0, 1]));
+}
+
+#[tokio::test]
+async fn a_lost_slot_is_left_by_a_vm_that_never_ran_in_it() {
+    let (h, launcher) = host("lost-slot");
+    let start = async || h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    // Slot 0's launcher is gone when the VM first starts.
+    launcher.0.lost.lock().unwrap().insert(0, false);
+    *launcher.0.slot.lock().unwrap() = Some(0);
+    assert_eq!(start().await, Verdict::Failed);
+    let dir = h.dir(&spec().id);
+    assert!(!dir.join("record").exists() && !dir.join("slot").exists());
+    *launcher.0.slot.lock().unwrap() = Some(1);
+    assert_eq!(start().await, Verdict::Done);
+    // Slot 1's goes once the VM has run there: it keeps the slot, and
+    // starts in no other.
+    launcher.exit(1, Exit::Signal(11));
+    eventually(&h, |q| matches!(q, Qemu::Exited { .. })).await;
+    launcher.0.lost.lock().unwrap().insert(1, false);
+    *launcher.0.slot.lock().unwrap() = Some(2);
+    assert_eq!(start().await, Verdict::Failed);
+    assert_eq!(start().await, Verdict::Failed);
+    assert_eq!(launcher.0.starts.lock().unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(dir.join("slot")).unwrap(), "1\n");
+}
+
+#[tokio::test]
+async fn a_launcher_that_dies_after_it_started_qemu_leaves_the_vm_there() {
+    let (h, launcher) = host("lost-mid-start");
+    launcher.0.lost.lock().unwrap().insert(0, true);
+    assert_eq!(
+        h.start(&spec(), 3, 5, &key("start")).await.unwrap(),
+        Verdict::Done
+    );
+    assert!(h.dir(&spec().id).join("record").exists());
+    // Asked again, it starts no second one, and a kill reaches it.
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    assert!(launcher.0.starts.lock().unwrap().is_empty());
+    h.kill(&spec().id, &key("kill")).await.unwrap();
+    assert_eq!(*launcher.0.killed.lock().unwrap(), [0]);
+    assert!(matches!(
+        h.see(&spec().id).await.unwrap().qemu,
+        Qemu::Exited { .. }
+    ));
 }

@@ -43,7 +43,7 @@ use nl_vm_qemu::{Fd, Qemu, VmId, VmSpec};
 use tokio::sync::oneshot;
 
 use crate::plugin::{Hypervisor, Seen};
-use crate::pool::{Exit, Note, Pick, PoolError};
+use crate::pool::{Exit, Note, Pick, PoolError, Reason};
 
 /// How long a VM runs before a crash counts as the first again.
 pub const STEADY: Duration = Duration::from_secs(600);
@@ -434,6 +434,55 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         let host = Self::new(launcher, volumes, taps, run);
         let found = host.adopt().await?;
         Ok((host, found))
+    }
+
+    /// After a start its slot refused because the slot is out of use until
+    /// the next boot. A VM that has run in the slot keeps it, and does not
+    /// start here before then: its disks go with that uid (0017). A slot
+    /// that is `new` to it never ran it, so the next start takes another.
+    /// One that holds a process all the same had its launcher die in the
+    /// middle of the start: the VM is orphaned there, not started again.
+    fn slot_lost(&self, spec: &VmSpec, version: u64, epoch: u64, new: bool) -> Result<Verdict> {
+        let id = &spec.id;
+        let mut pins = Self::lock(&self.pins);
+        let Some(slot) = pins.get(id.as_str()).copied() else {
+            return Ok(Verdict::Failed);
+        };
+        if self.launcher.populated(slot)? {
+            drop(pins);
+            Self::lock(&self.vms).insert(
+                id.as_str().to_owned(),
+                Vm {
+                    slot,
+                    version,
+                    epoch,
+                    since: self.now(),
+                    answered: false,
+                    stopping: None,
+                    exit: ExitState::Orphaned,
+                    spec: Some(spec.clone()),
+                },
+            );
+            return Ok(Verdict::Done);
+        }
+        let dir = self.dir(id);
+        let gone: &[&str] = if new {
+            &["record", "slot"]
+        } else {
+            &["record"]
+        };
+        for name in gone {
+            match std::fs::remove_file(dir.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e).with_context(|| format!("{}", dir.display()));
+                }
+                _ => {}
+            }
+        }
+        if new {
+            pins.remove(id.as_str());
+        }
+        Ok(Verdict::Failed)
     }
 
     fn now(&self) -> u64 {
@@ -905,6 +954,10 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             // Whether it started is not known: the record stays for the
             // next driver.
             Err(PoolError::Closed) => bail!("the pool socket closed"),
+            Err(refused @ PoolError::Refused(Reason::Lost | Reason::Reset, _)) => {
+                tracing::warn!(vm = id.as_str(), error = %refused, "start refused");
+                return self.slot_lost(spec, version, epoch, pinned.is_none());
+            }
             Err(refused) => {
                 tracing::warn!(vm = id.as_str(), error = %refused, "start refused");
                 match std::fs::remove_file(dir.join("record")) {

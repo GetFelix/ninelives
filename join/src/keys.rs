@@ -264,12 +264,28 @@ impl KeySet {
     /// order: what AwaitingApproval carries and the console shows.
     #[must_use]
     pub fn fingerprint(&self) -> [u8; 32] {
+        self.hashed().finalize().into()
+    }
+
+    /// An attested core join's fingerprint (attested-join.md, "Version 2
+    /// layouts"): [`KeySet::fingerprint`]'s input, then the byte 7 and the
+    /// cluster key's `TPMT_PUBLIC`, so the operator approves the TPM's key
+    /// as well as the service keys.
+    #[must_use]
+    pub fn fingerprint_attested(&self, cluster_key: &[u8]) -> [u8; 32] {
+        let mut h = self.hashed();
+        h.update([7]);
+        h.update(cluster_key);
+        h.finalize().into()
+    }
+
+    fn hashed(&self) -> Sha256 {
         let mut h = Sha256::new();
         for key in &self.keys {
             h.update([key.kind.wire()]);
             h.update(key.spki());
         }
-        h.finalize().into()
+        h
     }
 
     /// Signs one kind's proof (see [`proof_message`]).

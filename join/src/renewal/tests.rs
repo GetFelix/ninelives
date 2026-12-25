@@ -405,9 +405,14 @@ fn an_attempt_sends_renew_and_installs_what_comes_back() {
         Ok(Attempt::Renewed)
     );
     assert_eq!(tpm.1, 1);
-    let Ok(Message::Renew { entries }) = Message::decode(&issuer.sent[0][4..]) else {
+    let Ok(Message::Renew {
+        entries,
+        tpm_signature,
+    }) = Message::decode(&issuer.sent[0][4..])
+    else {
         panic!("not a Renew");
     };
+    assert_eq!(tpm_signature, None);
     assert_eq!(entries[0].spki, new.keys()[0].spki());
     let (current, _) = read_current(&disk, Service::Felixd).unwrap();
     assert_eq!(current[0].serial, [0x20; 16]);
@@ -540,4 +545,22 @@ fn the_socket_is_asked_with_the_exporter_alone() {
     assert_eq!(tpm.sign(&[3; 32]), TpmAnswer::Refused);
     assert_eq!(server.join().unwrap(), vec![[2; 32], [3; 32]]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With nl-tpm's socket there, its signature goes out as Renew's tag 4.
+#[test]
+fn nl_tpm_s_signature_is_sent_with_the_renew() {
+    let (w, disk) = World::new(Service::Felixd);
+    let new = pending(&disk, Service::Felixd).unwrap();
+    let certs = w.certs(&new, 0x20, "node-7");
+    let mut issuer = issuer_with(Some(Message::Renewed { certs, time: now() }));
+    let mut tpm = FixedTpm(TpmAnswer::Signature(vec![7; 72]), 0);
+    assert_eq!(
+        attempt(&disk, Service::Felixd, &mut issuer, &mut tpm),
+        Ok(Attempt::Renewed)
+    );
+    let Ok(Message::Renew { tpm_signature, .. }) = Message::decode(&issuer.sent[0][4..]) else {
+        panic!("not a Renew");
+    };
+    assert_eq!(tpm_signature, Some(vec![7; 72]));
 }

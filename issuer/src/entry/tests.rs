@@ -98,7 +98,111 @@ fn every_entry() -> Vec<Entry> {
             subject: testutil::alert_subject().to_vec(),
             time: NOW,
         },
+        Entry::TokenMade(TokenMade {
+            ek: Some([0xe4; 32]),
+            ..match testutil::token_made(3, Role::Core, "c3") {
+                Entry::TokenMade(t) => t,
+                _ => panic!(),
+            }
+        }),
+        Entry::ImageAllowed {
+            uki: [0x71; 32],
+            kernel: Some([0x73; 32]),
+            pcr11: [0x72; 32],
+            name: "ninelives-0.3.0-x86_64".into(),
+            operator: "ana".into(),
+            time: NOW,
+        },
+        Entry::ImageRemoved {
+            uki: [0x71; 32],
+            operator: "ana".into(),
+            time: NOW,
+        },
+        Entry::AttestationFailed {
+            token: id(3),
+            check: 6,
+            time: NOW,
+        },
+        match testutil::held(3, Role::Core, 30) {
+            Entry::Held {
+                token, keys, time, ..
+            } => Entry::Held {
+                token,
+                keys,
+                time,
+                cluster_key: Some(ninelives_join::tpm::command::cluster_key_template()),
+            },
+            _ => panic!(),
+        },
+        match testutil::joined(3, Role::Core, "c3", 30, 30) {
+            Entry::Joined(j) => Entry::Joined(Joined {
+                attested: Some(AttestedJoin {
+                    ek: [0xe4; 32],
+                    cluster_key: ninelives_join::tpm::command::cluster_key_template(),
+                }),
+                ..j
+            }),
+            _ => panic!(),
+        },
     ]
+}
+
+#[test]
+fn attested_fields_come_whole_or_not_at_all() {
+    let Entry::Joined(j) = testutil::joined(3, Role::Core, "c3", 30, 30) else {
+        panic!()
+    };
+    let plain = Entry::Joined(j).encode().unwrap();
+    let mut half = plain.clone();
+    ninelives_join::records::push(&mut half, 8, &[0xe4; 32]).unwrap();
+    assert_eq!(Entry::decode(&half), Err(EntryError::Field(9)));
+    let mut bad_key = half.clone();
+    ninelives_join::records::push(&mut bad_key, 9, &[1; 40]).unwrap();
+    assert_eq!(Entry::decode(&bad_key), Err(EntryError::Field(9)));
+    // A check past 6 is not one.
+    let mut b = Vec::new();
+    for (tag, c) in [
+        (1u16, &[19u8][..]),
+        (2, &[3; 16]),
+        (3, &[7]),
+        (4, &NOW.to_be_bytes()),
+    ] {
+        ninelives_join::records::push(&mut b, tag, c).unwrap();
+    }
+    assert_eq!(Entry::decode(&b), Err(EntryError::Field(3)));
+}
+
+#[test]
+fn only_a_core_token_holds_an_ek_pin_and_an_image_s_name_is_visible_ascii() {
+    let Entry::TokenMade(mut t) = testutil::token_made(4, Role::Storage, "s4") else {
+        panic!()
+    };
+    t.ek = Some([1; 32]);
+    let mut body = Entry::TokenMade(TokenMade {
+        ek: None,
+        ..t.clone()
+    })
+    .encode()
+    .unwrap();
+    ninelives_join::records::push(&mut body, 10, &[1; 32]).unwrap();
+    assert_eq!(Entry::decode(&body), Err(EntryError::Field(10)));
+    let image = |name: &[u8]| {
+        let mut b = Vec::new();
+        for (tag, c) in [
+            (1u16, &[17u8][..]),
+            (2, &[1; 32]),
+            (3, &[2; 32]),
+            (4, name),
+            (5, b"ana"),
+            (6, &NOW.to_be_bytes()),
+        ] {
+            ninelives_join::records::push(&mut b, tag, c).unwrap();
+        }
+        Entry::decode(&b)
+    };
+    assert!(image(b"ninelives-0.3.0").is_ok());
+    assert_eq!(image(b"with space"), Err(EntryError::Field(4)));
+    assert_eq!(image(&[b'a'; 65]), Err(EntryError::Field(4)));
 }
 
 #[test]
@@ -126,7 +230,7 @@ fn alert_codes_and_names_are_one_to_one() {
         assert_eq!(AlertKind::from_code(a.code()), Some(a));
     }
     assert_eq!(AlertKind::from_code(0), None);
-    assert_eq!(AlertKind::from_code(11), None);
+    assert_eq!(AlertKind::from_code(13), None);
     let names: Vec<&str> = AlertKind::ALL.iter().map(|a| a.name()).collect();
     assert_eq!(
         names,
@@ -141,6 +245,8 @@ fn alert_codes_and_names_are_one_to_one() {
             "operators-expiry",
             "registry-torn",
             "break-glass",
+            "attestation",
+            "ek-mismatch",
         ]
     );
 }
@@ -189,7 +295,7 @@ fn fields_are_held_to_their_types_rules() {
 
 #[test]
 fn types_this_version_does_not_read_are_refused() {
-    for ty in [0u8, 17, 255] {
+    for ty in [0u8, 20, 255] {
         assert_eq!(
             Entry::decode(&body(&[(1, &[ty])])),
             Err(EntryError::Type),
@@ -308,13 +414,20 @@ fn a_held_key_must_be_a_p256_spki() {
         token,
         mut keys,
         time,
+        cluster_key: _,
     } = testutil::held(1, Role::Worker, 1)
     else {
         panic!()
     };
     keys[0].spki = [0; SPKI_LEN];
     assert_eq!(
-        Entry::Held { token, keys, time }.encode(),
+        Entry::Held {
+            token,
+            keys,
+            time,
+            cluster_key: None
+        }
+        .encode(),
         Err(EntryError::Field(3))
     );
     assert!(spki(3).starts_with(&SPKI_PREFIX));

@@ -18,8 +18,11 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `vm_qemu`, `security_relay`, `vm_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
+- `guest_boot`: the guest boot test (#329): a Debian cloud image booted
+  with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
+  scripts, and boot-run.sh and the boot set it prepares qemu from.
 
 Anything but a pull request runs everything. `lint` and `python` always
 run and are not listed.
@@ -54,10 +57,20 @@ CRATES = {
     "mission_control": re.compile(r"^tools/mission-control/"),
     "storage_local": re.compile(r"^plugins/storage-local/"),
     "ops": re.compile(r"^ops/"),
+    "vm_backup": re.compile(r"^plugins/vm-backup/"),
+    "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
+    "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
+    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu)/"),
     "join": re.compile(r"^join/"),
     "fuzz": re.compile(r"^join/"),
     "issuer": re.compile(r"^(issuer/|join/)"),
 }
+
+# The guest boot test's inputs: vm-qemu (the seed), the image pin, its
+# scripts, and what installs qemu and the firmware.
+GUEST_BOOT = re.compile(
+    r"^(plugins/vm-qemu/|scripts/(guest_boot\.py|boot-run\.sh|bootstrap\.sh|image_lock\.py|fetch_image\.py)$|"
+    r"tools/guest-boot\.sh$|images/(tools\.toml|debian\.lock)$)")
 
 KERNELS = [
     {"arch": "x86_64", "image": "arch/x86/boot/bzImage"},
@@ -83,6 +96,7 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     common = touched(CRATES_COMMON)
     for name, pattern in CRATES.items():
         out[name] = common or touched(pattern)
+    out["guest_boot"] = common or touched(GUEST_BOOT)
     return {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in out.items()}
 
 

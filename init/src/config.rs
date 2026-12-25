@@ -55,7 +55,7 @@ pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
 /// Directories on the data partition that belong to the init and the join
 /// (init.md and join.md), so no service may take one as its `state_dir`.
 /// `children` holds the slots' directories of every pool (0017).
-const RESERVED_STATE_DIRS: [&str; 5] = ["init", "join", "credentials", "trust", "children"];
+const RESERVED_STATE_DIRS: [&str; 6] = ["init", "join", "credentials", "trust", "children", "tpm"];
 
 /// The join's role file, beneath `$DATA` (I24): its absence is a first
 /// boot, which also opens the config partition for the join.
@@ -1260,6 +1260,9 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     if let Some(target) = &s.renews {
         check_renewal(c, s, target, at, p);
     }
+    if s.name == crate::tpm::SIGNER {
+        check_signer(c, s, at, p);
+    }
     if s.first_boot && s.kind != Kind::Once {
         p.add(at, "`first_boot` is only for a `once` service");
     }
@@ -1495,6 +1498,50 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
                 format!("Landlock device `{path}` is not a file under /dev"),
             );
         }
+    }
+}
+
+/// `nl-tpm` (attested-join.md, "Who opens the TPM"): a long-running service
+/// on core machines whose `--callers` are exactly the renewal helpers'
+/// uids, so the config stays the one place the list is written.
+fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
+    if s.first_boot || s.kind != Kind::LongRunning || s.roles != [Role::Core] {
+        p.add(at, "nl-tpm is a long-running service on core machines only");
+    }
+    let mut helpers: Vec<u32> = c
+        .services
+        .iter()
+        .filter(|h| h.renews.is_some())
+        .map(|h| h.uid)
+        .collect();
+    helpers.sort_unstable();
+    helpers.dedup();
+    let given = s
+        .exec
+        .iter()
+        .position(|a| a == "--callers")
+        .and_then(|i| s.exec.get(i.saturating_add(1)))
+        .and_then(|list| {
+            let mut uids = Vec::new();
+            for part in list.split(',') {
+                uids.push(part.parse::<u32>().ok()?);
+            }
+            Some(uids)
+        });
+    let Some(mut given) = given else {
+        p.add(at, "nl-tpm needs `--callers` and a list of uids");
+        return;
+    };
+    given.sort_unstable();
+    if helpers.is_empty() || given != helpers {
+        let want: Vec<String> = helpers.iter().map(u32::to_string).collect();
+        p.add(
+            at,
+            format!(
+                "nl-tpm's `--callers` must be the renewal helpers' uids, `{}`",
+                want.join(",")
+            ),
+        );
     }
 }
 

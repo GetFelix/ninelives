@@ -522,14 +522,21 @@ pub fn attempt(
         return Ok(Attempt::Retry(RETRY_SOON));
     };
     let entries = entries(&current, &current_keys, &new, &exporter)?;
-    // Asked whenever the socket is there. Renew carries the signature as
-    // its tag 4 once the wire has it (attested-join.md, slice 6); a
-    // refusal holds the Renew back so a busy machine raises no alert.
-    match tpm.sign(&exporter) {
-        TpmAnswer::NoSocket | TpmAnswer::Signature(_) => {}
+    // Asked whenever the socket is there, and sent as Renew's tag 4
+    // (attested-join.md, "Renewal"); a refusal holds the Renew back so a
+    // busy machine raises no alert at the issuer.
+    let tpm_signature = match tpm.sign(&exporter) {
+        TpmAnswer::NoSocket => None,
+        TpmAnswer::Signature(s) => Some(s),
         TpmAnswer::Refused => return Ok(Attempt::Retry(RETRY_SOON)),
-    }
-    if conn.send(&Message::Renew { entries }).is_err() {
+    };
+    if conn
+        .send(&Message::Renew {
+            entries,
+            tpm_signature,
+        })
+        .is_err()
+    {
         return Ok(Attempt::Retry(RETRY_SOON));
     }
     match conn.receive() {
@@ -652,7 +659,7 @@ impl Tpm for TpmSocket {
 }
 
 /// The longest signature `nl-tpm` answers, as Renew's tag 4 takes it.
-pub const MAX_TPM_SIGNATURE: usize = 256;
+pub const MAX_TPM_SIGNATURE: usize = wire::MAX_TPM_SIGNATURE;
 
 /// `nl-tpm`'s answer: a 2-byte length and that many bytes, 1 to 256, or
 /// anything else, a single zero byte included, as a refusal.

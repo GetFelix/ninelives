@@ -1,0 +1,21 @@
+//! `ninelives:vm-qemu`'s driver (#264): runs on each compute machine, takes
+//! the VMs placed there from desired state, and acts on each through
+//! felixd's driver runtime (`felixd-driver`: claims, the action log,
+//! observed entries). What to do next for one VM is `nl_vm_qemu::next`;
+//! this crate reads what that needs and records what it does.
+//!
+//! - [`wire`]: the desired entries it reads (a host's VMs, each VM's spec
+//!   and power) and the status it reports.
+//! - [`plugin`]: the VM rules as a plugin of felixd-driver's reconcile
+//!   loop, which holds the claims, settles steps a stopped driver left
+//!   open, reports observed entries and takes the steps.
+//! - [`host`]: the host loop: the host claim, the action log, the host's
+//!   list of VMs, and a claimed, held loop per VM.
+
+#![deny(unsafe_code)]
+
+pub mod host;
+pub mod plugin;
+pub mod pool;
+pub mod qemu;
+pub mod wire;

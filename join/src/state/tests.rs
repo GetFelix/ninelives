@@ -42,6 +42,7 @@ impl World {
             "credentials/felixd",
             "credentials/broker",
             "trust",
+            "tpm",
         ] {
             w.put(d, Entry::Dir(0o755));
         }
@@ -540,4 +541,65 @@ fn roles_are_the_init_s_names() {
     }
     assert_eq!(Role::from_name("core-dev"), None);
     assert_eq!(Role::from_name("Core"), None);
+}
+
+#[test]
+fn finishing_drops_the_ak_and_hands_the_cluster_key_to_nl_tpm() {
+    let w = installed();
+    w.file(crate::attest::AK, b"ak");
+    w.file(crate::attest::CLUSTER_KEY, b"cluster key");
+    finish_on(&w, true).unwrap();
+    assert!(!w.has(crate::attest::AK));
+    assert!(!w.has(crate::attest::CLUSTER_KEY));
+    assert_eq!(
+        w.get(crate::attest::TPM_KEY),
+        Some(Entry::File(b"cluster key".to_vec(), 0o440))
+    );
+    assert!(w.has(ROLE));
+    // The key is in place, on disk, before anything is removed.
+    let log = w.log();
+    let moved = log
+        .iter()
+        .position(|l| l == "write tpm/cluster-key")
+        .unwrap();
+    let first_removal = log.iter().position(|l| l.starts_with("remove ")).unwrap();
+    assert!(moved < first_removal, "{log:?}");
+    assert_eq!(
+        log.get(moved + 1).map(String::as_str),
+        Some("syncfs"),
+        "{log:?}"
+    );
+}
+
+/// A run stopped anywhere in finishing, run again, ends with the cluster
+/// key in `tpm/` and nowhere else.
+#[test]
+fn a_crash_while_finishing_never_loses_the_cluster_key() {
+    for budget in 0..8 {
+        let w = installed();
+        w.file(crate::attest::AK, b"ak");
+        w.file(crate::attest::CLUSTER_KEY, b"cluster key");
+        w.budget.set(Some(budget));
+        let _ = finish_on(&w, true);
+        assert!(
+            w.has(crate::attest::CLUSTER_KEY) || w.has(crate::attest::TPM_KEY),
+            "budget {budget}"
+        );
+        w.budget.set(None);
+        finish_on(&w, true).unwrap();
+        assert!(!w.has(crate::attest::CLUSTER_KEY), "budget {budget}");
+        assert_eq!(
+            w.get(crate::attest::TPM_KEY),
+            Some(Entry::File(b"cluster key".to_vec(), 0o440)),
+            "budget {budget}"
+        );
+    }
+}
+
+/// A join without attestation has no cluster key, and leaves `tpm/` empty.
+#[test]
+fn finishing_without_a_cluster_key_writes_none() {
+    let w = installed();
+    finish_on(&w, true).unwrap();
+    assert!(!w.has(crate::attest::TPM_KEY));
 }

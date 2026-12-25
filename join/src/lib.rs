@@ -17,6 +17,7 @@
 #![deny(unsafe_code)]
 
 pub mod answer;
+pub mod attest;
 pub mod clock;
 pub mod config;
 pub mod der;
@@ -31,6 +32,7 @@ pub mod run;
 pub mod state;
 pub mod tls;
 pub mod tpm;
+pub mod tpmsign;
 pub mod trustdir;
 pub mod trustset;
 pub mod wire;

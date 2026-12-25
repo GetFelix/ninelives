@@ -1,0 +1,242 @@
+//! `ninelives:vm-qemu` as a plugin of felixd-driver's reconcile loop
+//! (`felixd_driver::reconcile`): the loop holds each VM's claim, settles
+//! steps a stopped driver left open, reports the VM's observed entry and
+//! takes one step a round; this module says what the VM is, what to report
+//! and what to do next, with `nl_vm_qemu::next`'s rules.
+//!
+//! The host's side of each step (storage-local's volumes, the pool's
+//! launcher, QMP) is a [`Hypervisor`], so the rules and their wiring are
+//! tested without a host.
+
+use std::future::Future;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use felixd_driver::actions::{ActionKey, Intent, Verdict};
+use felixd_driver::claim::State;
+use felixd_driver::desired;
+use felixd_driver::reconcile::{Next, Plugin};
+use nl_vm_qemu::{Claim, History, Qemu, Step, VmId, VmSpec, next};
+
+use crate::wire;
+
+/// What the host can say of one VM, at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub qemu: Qemu,
+    /// Crashes in a row, as the host counts them.
+    pub crashes: u32,
+    /// The desired version its volumes were last opened for, while they are
+    /// open still.
+    pub disks_open: Option<u64>,
+    /// The spec the QEMU there is was started with, if the host knows it.
+    pub spec: Option<VmSpec>,
+    /// The host's monotonic clock in ms, the one `qemu`'s times are on.
+    pub now: u64,
+}
+
+/// The host's side of a VM's steps. Each step carries the step's key and
+/// the claim's epoch, the fencing token storage-local and the pool compare,
+/// and answers whether it happened.
+pub trait Hypervisor: Send + Sync {
+    fn see(&self, vm: &VmId) -> impl Future<Output = Result<Seen>> + Send;
+    /// Every VM that has anything on this host: a QEMU, fenced or not, or
+    /// open volumes. The host loop stops those no longer listed here.
+    fn running(&self) -> impl Future<Output = Result<Vec<VmId>>> + Send;
+    fn open_disks(
+        &self,
+        vm: &VmId,
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send;
+    fn start(
+        &self,
+        spec: &VmSpec,
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send;
+    fn power_down(
+        &self,
+        vm: &VmId,
+        key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send;
+    fn kill(&self, vm: &VmId, key: &ActionKey) -> impl Future<Output = Result<Verdict>> + Send;
+    fn drain(
+        &self,
+        vm: &VmId,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send;
+    /// Whether the step under `key` happened, for an intent the action log
+    /// holds with no outcome.
+    fn probe(
+        &self,
+        vm: &VmId,
+        intent: &Intent,
+        key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send;
+}
+
+/// The VM plugin over a host.
+pub struct VmPlugin<H> {
+    pub host: H,
+}
+
+impl<H> VmPlugin<H> {
+    pub fn new(host: H) -> Self {
+        Self { host }
+    }
+}
+
+fn vm(resource: &str) -> Result<VmId> {
+    wire::vm_of(resource).with_context(|| format!("{resource} is not a VM's key"))
+}
+
+fn claim_of(state: &State) -> Claim {
+    match state {
+        State::Held => Claim::Held,
+        State::InDoubt => Claim::InDoubt,
+        State::Lost => Claim::Lost,
+    }
+}
+
+/// Whether a VM running `runs` has to restart to run `wanted`. Its cloud-init
+/// fields don't count: the guest reads its seed on its first boot, so a
+/// restart would change nothing.
+fn needs_restart(runs: &VmSpec, wanted: &VmSpec) -> bool {
+    let wanted = VmSpec {
+        cloud_init: runs.cloud_init.clone(),
+        ..wanted.clone()
+    };
+    *runs != wanted
+}
+
+/// The step `nl_vm_qemu::next` gives for `resource`, and what the loop
+/// should be told. Pure: the plugin's `next` is this.
+pub fn decide(
+    resource: &str,
+    desired: Option<&desired::Desired>,
+    seen: &Seen,
+    claim: &State,
+    acted_on: u64,
+    placed: bool,
+) -> (Option<Step>, Next) {
+    let Ok(id) = vm(resource) else {
+        return (None, Next::Wait);
+    };
+    // Off the host's index: as deleted, so the VM is stopped here first.
+    let wanted = match (placed, desired) {
+        (false, _) | (true, Some(desired::Desired::Deleted)) => None,
+        (true, None) => return (None, Next::Wait),
+        (true, Some(desired::Desired::Set { version, value })) => {
+            match wire::vm_desired(&id, *version, value) {
+                Ok(d) => Some(d),
+                // A spec this build cannot run: leave the VM as it is.
+                Err(_) => return (None, Next::Wait),
+            }
+        }
+    };
+    let history = History {
+        acted: acted_on,
+        crashes: seen.crashes,
+        disks_open: wanted
+            .as_ref()
+            .is_some_and(|d| seen.disks_open == Some(d.version)),
+        other_spec: match (&seen.spec, &wanted) {
+            (Some(runs), Some(d)) => needs_restart(runs, &d.spec),
+            _ => false,
+        },
+    };
+    let step = next(
+        wanted.as_ref(),
+        seen.qemu,
+        history,
+        claim_of(claim),
+        seen.now,
+    );
+    let told = match &step {
+        // As wanted: the loop counts the entry's version as acted on, also
+        // when it asked for nothing new.
+        Step::Nothing if wanted.is_some() && *claim == State::Held => Next::Settled,
+        Step::Nothing => Next::Wait,
+        Step::WaitUntil(t) => Next::WaitFor(Duration::from_millis(t.saturating_sub(seen.now))),
+        // Deleted while still listed: the index will drop it; until then
+        // there is nothing to do, and the claim stays.
+        Step::Release if placed => Next::Wait,
+        // Stopped, but its volumes are open here still: closed first, as a
+        // drain does, or the claim goes while this host holds them.
+        Step::Release if seen.disks_open.is_some() => Next::Step(Step::Drain.name().to_owned()),
+        Step::Release => Next::Release,
+        other => Next::Step(other.name().to_owned()),
+    };
+    (Some(step), told)
+}
+
+impl<H: Hypervisor> Plugin for VmPlugin<H> {
+    type Seen = Seen;
+
+    async fn see(&self, resource: &str) -> Result<Seen> {
+        self.host.see(&vm(resource)?).await
+    }
+
+    fn status(&self, seen: &Seen) -> serde_json::Value {
+        wire::status(seen.qemu)
+    }
+
+    fn next(
+        &self,
+        resource: &str,
+        desired: Option<&desired::Desired>,
+        seen: &Seen,
+        claim: &State,
+        acted_on: u64,
+        placed: bool,
+    ) -> Next {
+        decide(resource, desired, seen, claim, acted_on, placed).1
+    }
+
+    /// Stopping a VM can't be taken back for its guest, so the loop reads
+    /// the desired entry again before a power-down or a kill and takes it
+    /// only if both reads agree (driver-workloads.md, "When the cache is
+    /// behind"). Draining is not: it follows a newer holder's fence, or
+    /// closes the volumes of a VM that has stopped.
+    fn destructive(&self, step: &str) -> bool {
+        matches!(step, "power-down" | "kill")
+    }
+
+    async fn act(
+        &self,
+        resource: &str,
+        step: &str,
+        desired: Option<&desired::Desired>,
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> Result<Verdict> {
+        let id = vm(resource)?;
+        match step {
+            "open-disks" => self.host.open_disks(&id, version, epoch, key).await,
+            // The spec of the entry `next` saw, at the intent's version.
+            "start" => match desired {
+                Some(desired::Desired::Set { version: v, value }) if *v == version => {
+                    let spec = wire::vm_desired(&id, version, value)?.spec;
+                    self.host.start(&spec, version, epoch, key).await
+                }
+                _ => bail!("{resource}: a start with no desired entry at version {version}"),
+            },
+            "power-down" => self.host.power_down(&id, key).await,
+            "kill" => self.host.kill(&id, key).await,
+            "drain" => self.host.drain(&id, epoch, key).await,
+            other => bail!("{resource}: no step {other}"),
+        }
+    }
+
+    async fn probe(&self, intent: &Intent, key: &ActionKey) -> Result<Verdict> {
+        self.host.probe(&vm(&intent.resource)?, intent, key).await
+    }
+}
+
+#[cfg(test)]
+mod tests;

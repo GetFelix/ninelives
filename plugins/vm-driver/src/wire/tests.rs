@@ -1,0 +1,119 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::*;
+
+fn id() -> VmId {
+    VmId::new("vm-7f3c").unwrap()
+}
+
+const VM: &str = r#"{
+  "format": 1,
+  "power": "on",
+  "spec": {
+    "vcpus": 2,
+    "memory_mib": 2048,
+    "disks": [{"serial": "boot", "boot": true}, {"serial": "data", "read_only": true}],
+    "nics": [{"mac": "52:54:00:12:34:56"}, {"mac": "52:54:00:12:34:57"}],
+    "cloud_init": {
+      "user": "ops",
+      "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIATbLI7LRLJ+3eCDhfuJaopp ops"],
+      "host_name": "web-1",
+      "networks": [
+        {"address": "10.0.0.5/24", "gateway": "10.0.0.1", "dns": ["10.0.0.2"]},
+        {"dhcp": true}
+      ]
+    }
+  }
+}"#;
+
+#[test]
+fn a_vm_entry() {
+    let d = vm_desired(&id(), 7, VM.as_bytes()).unwrap();
+    assert_eq!((d.version, d.power), (7, Power::On));
+    assert_eq!(d.spec.id, id());
+    assert_eq!(d.spec.disks.len(), 2);
+    assert!(d.spec.disks[1].read_only && !d.spec.disks[1].boot);
+    assert_eq!(d.spec.nics[1].mac.to_string(), "52:54:00:12:34:57");
+    let c = d.spec.cloud_init.unwrap();
+    assert_eq!(
+        c.networks,
+        [
+            Addressing::Static {
+                address: Ipv4Addr::new(10, 0, 0, 5),
+                prefix: 24,
+                gateway: Some(Ipv4Addr::new(10, 0, 0, 1)),
+                dns: vec![Ipv4Addr::new(10, 0, 0, 2)],
+            },
+            Addressing::Dhcp
+        ]
+    );
+    let off = r#"{"format":1,"power":"off","spec":{"vcpus":1,"memory_mib":128,"disks":[{"serial":"b","boot":true}]}}"#;
+    let d = vm_desired(&id(), 1, off.as_bytes()).unwrap();
+    assert_eq!(d.power, Power::Off);
+    assert!(d.spec.nics.is_empty() && d.spec.cloud_init.is_none());
+}
+
+#[test]
+fn refused_vm_entries() {
+    let base: serde_json::Value = serde_json::from_str(VM).unwrap();
+    let with = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = base.clone();
+        f(&mut v);
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+    };
+    assert!(with(&|v| v["format"] = 2.into()).is_err());
+    assert!(with(&|v| v["extra"] = 1.into()).is_err());
+    assert!(with(&|v| v["spec"]["gpu"] = true.into()).is_err());
+    assert!(with(&|v| v["power"] = "paused".into()).is_err());
+    assert!(with(&|v| v["spec"]["vcpus"] = 0.into()).is_err());
+    assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "01:00:5e:00:00:01".into()).is_err());
+    assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "52:54:00:12:34".into()).is_err());
+    assert!(with(&|v| v["spec"]["disks"][0]["boot"] = false.into()).is_err());
+    assert!(with(&|v| v["spec"]["cloud_init"]["user"] = "root".into()).is_err());
+    assert!(
+        with(&|v| v["spec"]["cloud_init"]["networks"][0]["address"] = "10.0.0.5".into()).is_err()
+    );
+    assert!(with(&|v| v["spec"]["cloud_init"]["networks"][1]["dhcp"] = false.into()).is_err());
+    assert!(
+        with(&|v| v["spec"]["cloud_init"]["networks"] = serde_json::json!([{"dhcp": true}]))
+            .is_err()
+    );
+    assert!(with(&|v| v["spec"]["cloud_init"]["password"] = "x".into()).is_err());
+    assert!(vm_desired(&id(), 1, &vec![b' '; MAX_ENTRY + 1]).is_err());
+}
+
+#[test]
+fn host_entries() {
+    let vms = host_vms(br#"{"format":1,"vms":["vm-b","vm-a","vm-b"]}"#).unwrap();
+    let ids: Vec<&str> = vms.iter().map(VmId::as_str).collect();
+    assert_eq!(ids, ["vm-a", "vm-b"]);
+    assert!(host_vms(br#"{"format":1,"vms":["VM"]}"#).is_err());
+    assert!(host_vms(br#"{"format":2,"vms":[]}"#).is_err());
+    assert!(host_vms(br#"{"format":1,"vms":[],"x":1}"#).is_err());
+    let many: Vec<String> = (0..=MAX_VMS).map(|i| format!("vm-{i}")).collect();
+    let too_many = serde_json::json!({"format": 1, "vms": many}).to_string();
+    assert!(host_vms(too_many.as_bytes()).is_err());
+}
+
+#[test]
+fn keys() {
+    assert_eq!(host_key("node-1"), "vm-qemu.host.node-1");
+    assert_eq!(vm_key(&id()), "vm-qemu.vm.vm-7f3c");
+    assert_eq!(vm_of("vm-qemu.vm.vm-7f3c"), Some(id()));
+    assert_eq!(vm_of("vm-qemu.vm.Bad"), None);
+    assert_eq!(vm_of("storage-local.volume.d0"), None);
+}
+
+#[test]
+fn statuses() {
+    assert_eq!(status(Qemu::Running { version: 3 })["state"], "running");
+    assert_eq!(status(Qemu::Running { version: 3 })["version"], 3);
+    assert_eq!(
+        status(Qemu::Exited {
+            at: 1,
+            asked: false
+        })["state"],
+        "crashed"
+    );
+    assert_eq!(status(Qemu::Fenced)["state"], "fenced");
+}

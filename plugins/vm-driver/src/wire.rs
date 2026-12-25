@@ -1,0 +1,257 @@
+//! What the VM driver reads from the `desired` cache, as JSON, and what it
+//! writes as a VM's status in its observed entry.
+//!
+//! Two kinds of desired entry concern it:
+//!
+//! - `vm-qemu.host.<host>`, which the placement controller writes: the VMs
+//!   placed on the host, by id. The driver follows this one key and claims
+//!   each VM it lists, so it needs no listing of the cache.
+//! - `vm-qemu.vm.<id>`, one per VM: its power state and spec.
+//!
+//! Both are read strictly: an unknown field, a format other than this
+//! build's, or a spec `VmSpec::check` refuses is an error, and the driver
+//! acts on nothing from that entry.
+
+use std::net::Ipv4Addr;
+
+use anyhow::{Context as _, Result, bail};
+use nl_vm_qemu::{Addressing, CloudInit, Desired, Disk, Mac, Nic, Power, Qemu, VmId, VmSpec};
+use serde::Deserialize;
+
+/// The format of both entries this build reads.
+pub const FORMAT: u32 = 1;
+/// The plugin's stream name, the first part of every key it claims.
+pub const PLUGIN: &str = "vm-qemu";
+/// Most VMs one host's entry lists.
+pub const MAX_VMS: usize = 4096;
+/// Longest desired entry read: a VM's spec with a full seed is a few KiB, a
+/// host's list of 4096 ids under 300 KiB.
+pub const MAX_ENTRY: usize = 512 * 1024;
+
+/// The desired entry listing a host's VMs.
+pub fn host_key(host: &str) -> String {
+    format!("{PLUGIN}.host.{host}")
+}
+
+/// A VM's desired entry and claim key.
+pub fn vm_key(id: &VmId) -> String {
+    format!("{PLUGIN}.vm.{}", id.as_str())
+}
+
+/// The VM a claim key names, if it is one.
+pub fn vm_of(key: &str) -> Option<VmId> {
+    key.strip_prefix(&format!("{PLUGIN}.vm."))
+        .and_then(|id| VmId::new(id).ok())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostEntry {
+    format: u32,
+    vms: Vec<String>,
+}
+
+/// The VMs a host's entry lists, sorted, each once.
+pub fn host_vms(bytes: &[u8]) -> Result<Vec<VmId>> {
+    if bytes.len() > MAX_ENTRY {
+        bail!("host entry is {} bytes, over {MAX_ENTRY}", bytes.len());
+    }
+    let e: HostEntry = serde_json::from_slice(bytes).context("a host entry")?;
+    if e.format != FORMAT {
+        bail!("host entry format {}, this build reads {FORMAT}", e.format);
+    }
+    if e.vms.len() > MAX_VMS {
+        bail!("host entry lists {} VMs, over {MAX_VMS}", e.vms.len());
+    }
+    let mut vms = e
+        .vms
+        .iter()
+        .map(|v| VmId::new(v).map_err(|e| anyhow::anyhow!("VM id {v:?}: {e}")))
+        .collect::<Result<Vec<_>>>()?;
+    vms.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    vms.dedup();
+    Ok(vms)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum PowerWire {
+    On,
+    Off,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskWire {
+    serial: String,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default)]
+    boot: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NicWire {
+    mac: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, untagged)]
+enum NetWire {
+    Dhcp {
+        dhcp: bool,
+    },
+    Static {
+        /// `a.b.c.d/prefix`.
+        address: String,
+        #[serde(default)]
+        gateway: Option<Ipv4Addr>,
+        #[serde(default)]
+        dns: Vec<Ipv4Addr>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloudInitWire {
+    user: String,
+    #[serde(default)]
+    ssh_keys: Vec<String>,
+    host_name: String,
+    networks: Vec<NetWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpecWire {
+    vcpus: u16,
+    memory_mib: u32,
+    disks: Vec<DiskWire>,
+    #[serde(default)]
+    nics: Vec<NicWire>,
+    #[serde(default)]
+    cloud_init: Option<CloudInitWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VmEntry {
+    format: u32,
+    power: PowerWire,
+    spec: SpecWire,
+}
+
+fn mac(s: &str) -> Result<Mac> {
+    let parts: Vec<&str> = s.split(':').collect();
+    let mut b = [0u8; 6];
+    if parts.len() != 6 {
+        bail!("MAC {s:?} is not six bytes");
+    }
+    for (o, p) in b.iter_mut().zip(parts) {
+        if p.len() != 2 {
+            bail!("MAC {s:?} is not six two-digit bytes");
+        }
+        *o = u8::from_str_radix(p, 16).with_context(|| format!("MAC {s:?}"))?;
+    }
+    Mac::new(b).map_err(|e| anyhow::anyhow!("MAC {s:?}: {e}"))
+}
+
+fn addressing(n: NetWire) -> Result<Addressing> {
+    Ok(match n {
+        NetWire::Dhcp { dhcp: true } => Addressing::Dhcp,
+        NetWire::Dhcp { dhcp: false } => bail!("a network is DHCP or has an address"),
+        NetWire::Static {
+            address,
+            gateway,
+            dns,
+        } => {
+            let (a, p) = address
+                .split_once('/')
+                .with_context(|| format!("address {address:?} has no prefix"))?;
+            Addressing::Static {
+                address: a.parse().with_context(|| format!("address {address:?}"))?,
+                prefix: p
+                    .parse()
+                    .with_context(|| format!("prefix of {address:?}"))?,
+                gateway,
+                dns,
+            }
+        }
+    })
+}
+
+/// A VM's desired entry at `version`, for the VM `id` its key names.
+pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
+    if bytes.len() > MAX_ENTRY {
+        bail!("VM entry is {} bytes, over {MAX_ENTRY}", bytes.len());
+    }
+    let e: VmEntry = serde_json::from_slice(bytes).context("a VM entry")?;
+    if e.format != FORMAT {
+        bail!("VM entry format {}, this build reads {FORMAT}", e.format);
+    }
+    let cloud_init = match e.spec.cloud_init {
+        None => None,
+        Some(c) => Some(CloudInit {
+            user: c.user,
+            ssh_keys: c.ssh_keys,
+            host_name: c.host_name,
+            networks: c
+                .networks
+                .into_iter()
+                .map(addressing)
+                .collect::<Result<_>>()?,
+        }),
+    };
+    let spec = VmSpec {
+        id: id.clone(),
+        vcpus: e.spec.vcpus,
+        memory_mib: e.spec.memory_mib,
+        disks: e
+            .spec
+            .disks
+            .into_iter()
+            .map(|d| Disk {
+                serial: d.serial,
+                read_only: d.read_only,
+                boot: d.boot,
+            })
+            .collect(),
+        nics: e
+            .spec
+            .nics
+            .iter()
+            .map(|n| mac(&n.mac).map(|mac| Nic { mac }))
+            .collect::<Result<_>>()?,
+        cloud_init,
+    };
+    spec.check()
+        .map_err(|e| anyhow::anyhow!("VM {}: {e}", id.as_str()))?;
+    Ok(Desired {
+        version,
+        power: match e.power {
+            PowerWire::On => Power::On,
+            PowerWire::Off => Power::Off,
+        },
+        spec,
+    })
+}
+
+/// A VM's status for its observed entry: what QEMU is doing, and the
+/// desired version it runs. No times: when something was seen is the log's
+/// order.
+pub fn status(qemu: Qemu) -> serde_json::Value {
+    use serde_json::json;
+    match qemu {
+        Qemu::Absent => json!({ "state": "stopped" }),
+        Qemu::Starting { version, .. } => json!({ "state": "starting", "version": version }),
+        Qemu::Running { version } => json!({ "state": "running", "version": version }),
+        Qemu::Stopping { .. } => json!({ "state": "stopping" }),
+        Qemu::Exited { asked: true, .. } => json!({ "state": "stopped" }),
+        Qemu::Exited { asked: false, .. } => json!({ "state": "crashed" }),
+        Qemu::Fenced => json!({ "state": "fenced" }),
+    }
+}
+
+#[cfg(test)]
+mod tests;

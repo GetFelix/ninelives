@@ -894,8 +894,11 @@ place, and its directory `fsync`ed. Before `role`, the join calls `syncfs` on
 9. Write every credential file, the four root files in `trust/`, and `env`.
    Keys come from `join/pending/keys`; if that is already gone, each
    installed key must match its certificate, or the run fails permanently.
-10. `syncfs`, then remove `join/pending/keys`, so no second copy of a key
-    outlives the join.
+10. Move the cluster key's file, if the join attested, from
+    `join/pending/cluster-key` to `tpm/cluster-key` (0440) and `syncfs`,
+    before anything is removed ([attested join](attested-join.md)). Then
+    `syncfs`, remove `join/pending/keys`, so no second copy of a key
+    outlives the join, and remove the AK's file.
 11. Zero the config partition and `fdatasync` it (skipped on a cloud image).
 12. `syncfs`, write `role`, remove `join/pending/`, exit 0.
 

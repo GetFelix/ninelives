@@ -36,6 +36,7 @@ use crate::record::{self, MachineState, Record};
 use crate::runtime;
 use crate::select::{self, JoinEnv, RoleFile};
 use crate::sys::{self, Forked};
+use crate::tpm;
 use crate::watchdog::{self, linux::Watchdog};
 
 pub(crate) struct Booted {
@@ -318,6 +319,15 @@ impl BootOps for Linux {
             self.console.write(&crate::fault::credential_record(got));
         }
         made
+    }
+
+    fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32> {
+        tpm::linux::give_device(access).map_err(Errno::raw_os_error)
+    }
+
+    fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {
+        let data = self.data.as_ref().ok_or(Errno::BADF.raw_os_error())?;
+        tpm::linux::copy_event_log(data, holder).map_err(Errno::raw_os_error)
     }
 
     fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32> {

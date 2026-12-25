@@ -10,6 +10,7 @@ use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::record::{MachineState, Record};
 use crate::runtime;
+use crate::tpm;
 use crate::watchdog;
 
 pub(crate) trait BootOps {
@@ -34,6 +35,12 @@ pub(crate) trait BootOps {
     /// Step 5: makes or fixes one directory beneath `$DATA`, then sets its
     /// project and that project's quota; a failure says which.
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)>;
+    /// Step 5: gives `/dev/tpmrm0` to the join and `nl-tpm`, or `nl-tpm`
+    /// alone (`tpm::access`).
+    fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32>;
+    /// Step 5 after it, where the device was given: copies the firmware's
+    /// event log to `$DATA/join/eventlog` (`tpm`).
+    fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32>;
     /// Step 5 on `/run`: makes or fixes one node beneath it.
     fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32>;
     /// One step of the cgroup tree, under `cgroups::MOUNT`.
@@ -163,12 +170,12 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     // whether that service has finished; never read here. A failure is
     // recorded and boot goes on without it: the service, given no fd 3,
     // fails closed, and its retries are the machine's.
-    if emergency.is_none()
+    let first_boot = emergency.is_none()
         && degraded.is_none()
-        && let Some(c) = config
-        && let Some(gate) = c.config_partition_gate()
-        && ops.absent(gate)
-    {
+        && config
+            .and_then(Config::config_partition_gate)
+            .is_some_and(|gate| ops.absent(gate));
+    if first_boot {
         let opened = ops.open_config_partition();
         ops.record(&Record {
             step: Some(opened.err().map_or(CONFIG_PARTITION, |f| f.step)),
@@ -194,6 +201,38 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 degraded = Some(f);
                 break;
             }
+        }
+    }
+    // Step 5, once `$DATA/join` is made: the TPM's two root-only files
+    // (attested-join.md, "How the join reaches the TPM"). The device goes
+    // to the join and `nl-tpm` on a join's first boot and to `nl-tpm` on
+    // any other; the log is for the join alone. Neither stops boot or makes
+    // it `degraded`: a join without them sends version 1, an attested join
+    // stops with its own reason, and `nl-tpm` exits. The log is copied only
+    // where the device was given, so securityfs is never mounted on a
+    // machine with no TPM.
+    let join_boot = first_boot && degraded.is_none();
+    if let Some(c) = config
+        && let Some(access) = tpm::access(c, join_boot)
+    {
+        let given = ops.tpm_device(access);
+        ops.record(&Record {
+            step: Some(tpm::DEVICE_STEP),
+            result: given.ok().map(tpm::Device::result),
+            error: given.err(),
+            ..Record::new(MachineState::Booting)
+        });
+        if join_boot
+            && given == Ok(tpm::Device::Given)
+            && let Some(holder) = tpm::holder(c)
+        {
+            let copied = ops.event_log(holder);
+            ops.record(&Record {
+                step: Some(tpm::EVENT_LOG_STEP),
+                result: copied.ok().map(tpm::Log::result),
+                error: copied.err(),
+                ..Record::new(MachineState::Booting)
+            });
         }
     }
     // Step 5 on `/run`, with or without the data partition: the request

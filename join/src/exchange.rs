@@ -15,6 +15,7 @@
 use std::time::Duration;
 
 use crate::answer::{self, Expected, kinds_for};
+use crate::attest::{self, Attester, Evidence};
 use crate::clock;
 use crate::config::{JoinConfig, TokenSecret};
 use crate::keys::{self, KeySet};
@@ -22,7 +23,9 @@ use crate::state::{
     Data, ISSUED, ISSUER_ROOT, ISSUERS, MODE_PENDING, Reason, Role, Stop, classify,
 };
 use crate::tls::{EXPORTER_LEN, Session};
-use crate::wire::{Kind, Message, ProofEntry, Refusal};
+use crate::wire::{
+    ATTESTED_VERSION, Attested, Kind, Message, PROTOCOL_VERSION, ProofEntry, Refusal,
+};
 
 /// A connection to the issuer, as the exchange uses it.
 pub trait Channel {
@@ -81,6 +84,11 @@ pub enum Outcome {
     /// The issuer asked for a retry: exit 75 once `delay` has passed (or
     /// the run's timeout ends the wait sooner).
     RetryAfter(Duration),
+    /// The Join was version 2 and the issuer refused it as unreadable before
+    /// any challenge: an issuer from before the attested join. Nothing was
+    /// spent or saved, so the run waits [`OLDER_ISSUER_RETRY`] and exits 75,
+    /// and the machine joins once the issuer is upgraded.
+    OlderIssuer,
     /// A core join held for an operator: show `fingerprint` on the console,
     /// then exit 75. The fingerprint is the join's own, computed from its
     /// keys, never the issuer's.
@@ -89,6 +97,10 @@ pub enum Outcome {
         fingerprint: String,
     },
 }
+
+/// How long a run waits before its retry when the issuer is older than the
+/// attested join.
+pub const OLDER_ISSUER_RETRY: Duration = Duration::from_secs(60);
 
 /// What the exchange needs from the image and the machine.
 pub struct Local<'a> {
@@ -137,6 +149,11 @@ pub fn issuer_lines(config: &JoinConfig, join_env: &[&str]) -> Vec<u8> {
 
 /// Runs steps 6 (after the handshake) to 8.
 ///
+/// With an `attester`, the Join is version 2, and if the issuer's Challenge
+/// asks for attestation the join sends the Endorse, opens the Activate's
+/// credential, and adds the TPM's evidence to the Proof
+/// (attested-join.md). Without one, the Join is version 1.
+///
 /// # Errors
 ///
 /// - [`Stop::Retry`]: the connection failed, or a filesystem error worth
@@ -152,6 +169,7 @@ pub fn exchange(
     data: &impl Data,
     config: &JoinConfig,
     local: &Local<'_>,
+    attester: Option<&mut dyn Attester>,
 ) -> Result<Outcome, Stop> {
     // Hello, or a refusal while the issuer's own clock is unsynchronized.
     match channel.receive()? {
@@ -164,28 +182,74 @@ pub fn exchange(
     // is dropped, like the config's own copy.
     let secret = TokenSecret::new(*config.token_secret().expose());
     channel.send(&Message::Join {
+        version: if attester.is_some() {
+            ATTESTED_VERSION
+        } else {
+            PROTOCOL_VERSION
+        },
         token_id: *config.token_id(),
         secret,
     })?;
 
-    let (nonce, kinds) = match channel.receive()? {
-        Message::Challenge { nonce, time, kinds } => {
+    let (nonce, kinds, attest) = match channel.receive()? {
+        Message::Challenge {
+            nonce,
+            time,
+            kinds,
+            attest,
+        } => {
+            // A version 1 Join is never answered with attestation.
+            if attest && attester.is_none() {
+                return Err(protocol());
+            }
             issuer_clock(local, time)?;
             // Keys are made only for a set some role needs.
             if !kinds_of_a_role(&kinds) {
                 return Err(protocol());
             }
-            (nonce, kinds)
+            (nonce, kinds, attest)
+        }
+        // An issuer that serves version 2 reads any well-formed Join, so a
+        // bad request here, before a challenge, says the issuer is older.
+        // The connection is the pinned issuer's, so no one else can send
+        // it. The token is untouched; joining as version 1 instead would
+        // quietly join without attestation on an image built for it.
+        Message::Refused(Refusal::BadRequest) if attester.is_some() => {
+            return Ok(Outcome::OlderIssuer);
         }
         Message::Refused(refusal) => return refused(refusal),
         _ => return Err(protocol()),
+    };
+
+    // attested-join.md, steps 3 and 4: the Endorse, and the credential.
+    let tpm = match attester {
+        Some(tpm) if attest => {
+            let secret = endorse(channel, data, tpm)?;
+            match secret {
+                Ok(secret) => Some((tpm, secret)),
+                Err(refusal) => return refused(refusal),
+            }
+        }
+        _ => None,
     };
 
     // Step 7: the keys are saved before the Proof can be sent.
     let keys = keys::prepare(data, &kinds)?;
     let exporter = channel.exporter()?;
     let entries = proof(&keys, &exporter, &nonce, config.token_id())?;
-    channel.send(&Message::Proof { entries })?;
+    // attested-join.md, step 5: the TPM's evidence, over this session.
+    let attested = match tpm {
+        Some((tpm, secret)) => {
+            let q = attest::qualifying(&exporter, &nonce, config.token_id());
+            Some(Box::new(attested(secret, tpm.attest(&q)?)))
+        }
+        None => None,
+    };
+    let own = match &attested {
+        Some(a) => keys.fingerprint_attested(&a.cluster_key),
+        None => keys.fingerprint(),
+    };
+    channel.send(&Message::Proof { entries, attested })?;
 
     match channel.receive()? {
         Message::Issued(issued) => {
@@ -219,7 +283,6 @@ pub fn exchange(
             if kinds != kinds_for(Role::Core) {
                 return Err(protocol());
             }
-            let own = keys.fingerprint();
             // Not secret: both are shown on consoles.
             if fingerprint != own {
                 return Err(Stop::Permanent(Reason::Fingerprint));
@@ -230,6 +293,39 @@ pub fn exchange(
         }
         Message::Refused(refusal) => refused(refusal),
         _ => Err(protocol()),
+    }
+}
+
+/// Sends the Endorse and opens the Activate's credential: the secret, or
+/// the issuer's refusal.
+fn endorse(
+    channel: &mut impl Channel,
+    data: &impl Data,
+    tpm: &mut dyn Attester,
+) -> Result<Result<[u8; 32], Refusal>, Stop> {
+    let endorsement = tpm.endorse(data)?;
+    channel.send(&Message::Endorse {
+        ek: endorsement.ek,
+        ak: endorsement.ak,
+        ek_certificate: endorsement.ek_certificate,
+    })?;
+    match channel.receive()? {
+        Message::Activate { credential, secret } => Ok(Ok(tpm.activate(&credential, &secret)?)),
+        Message::Refused(refusal) => Ok(Err(refusal)),
+        _ => Err(protocol()),
+    }
+}
+
+fn attested(secret: [u8; 32], e: Evidence) -> Attested {
+    Attested {
+        secret,
+        quote: e.quote,
+        quote_signature: e.quote_signature,
+        pcrs: e.pcrs,
+        event_log: e.event_log,
+        cluster_key: e.cluster_key,
+        certify: e.certify,
+        certify_signature: e.certify_signature,
     }
 }
 

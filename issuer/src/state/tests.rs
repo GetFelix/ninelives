@@ -507,6 +507,153 @@ fn only_a_core_node_has_a_raft_token() {
     );
 }
 
+/// A core token 3 for `c3`, pinned to EK `[0xe4; 32]`.
+fn pinned() -> State {
+    let mut s = started();
+    let Entry::TokenMade(t) = testutil::token_made(3, Role::Core, "c3") else {
+        panic!()
+    };
+    s.apply(&Entry::TokenMade(TokenMade {
+        ek: Some([0xe4; 32]),
+        ..t
+    }))
+    .unwrap();
+    s
+}
+
+/// The recorded cluster key, a `TPMT_PUBLIC` the TPM code reads.
+fn cluster_key() -> Vec<u8> {
+    ninelives_join::tpm::command::cluster_key_template()
+}
+
+#[test]
+fn a_pinned_token_joins_only_with_its_ek_and_held_cluster_key() {
+    let joined = |attested| {
+        let Entry::Joined(j) = testutil::joined(3, Role::Core, "c3", 300, 300) else {
+            panic!()
+        };
+        Entry::Joined(Joined { attested, ..j })
+    };
+    // Held with the cluster key, which the approved fingerprint covers.
+    let mut s = pinned();
+    let Entry::Held { keys, time, .. } = testutil::held(3, Role::Core, 300) else {
+        panic!()
+    };
+    let held = |cluster_key| Entry::Held {
+        token: id(3),
+        keys: keys.clone(),
+        time,
+        cluster_key,
+    };
+    assert_eq!(refuse(&mut s, &held(None)), Refusal::Attestation);
+    s.apply(&held(Some(cluster_key()))).unwrap();
+    let approve = |fingerprint| Entry::Approved {
+        token: id(3),
+        fingerprint,
+        operator: "ana".into(),
+        time: NOW,
+    };
+    assert_eq!(
+        refuse(
+            &mut s,
+            &approve(shown_fingerprint(&held_fingerprint(&keys)))
+        ),
+        Refusal::Fingerprint
+    );
+    s.apply(&approve(shown_fingerprint(&held_fingerprint_attested(
+        &keys,
+        Some(&cluster_key()),
+    ))))
+    .unwrap();
+    // Not attested, another EK, another cluster key: refused.
+    assert_eq!(refuse(&mut s, &joined(None)), Refusal::Attestation);
+    let other_ek = AttestedJoin {
+        ek: [0xe5; 32],
+        cluster_key: cluster_key(),
+    };
+    assert_eq!(
+        refuse(&mut s, &joined(Some(other_ek))),
+        Refusal::Attestation
+    );
+    let mut other_key = cluster_key();
+    other_key.push(0);
+    let other_key = AttestedJoin {
+        ek: [0xe4; 32],
+        cluster_key: other_key,
+    };
+    assert_eq!(
+        refuse(&mut s, &joined(Some(other_key))),
+        Refusal::Attestation
+    );
+    let right = AttestedJoin {
+        ek: [0xe4; 32],
+        cluster_key: cluster_key(),
+    };
+    s.apply(&joined(Some(right.clone()))).unwrap();
+    assert_eq!(s.node("c3").unwrap().attested, Some(right));
+    assert_eq!(s.ek_holder(&[0xe4; 32], "other"), Some("c3"));
+    assert_eq!(s.ek_holder(&[0xe4; 32], "c3"), None);
+    // A second token for the same EK, under way at the same time, joins no
+    // other node while this one lives.
+    let Entry::TokenMade(t) = testutil::token_made(5, Role::Core, "c5") else {
+        panic!()
+    };
+    s.apply(&Entry::TokenMade(TokenMade {
+        ek: Some([0xe4; 32]),
+        ..t
+    }))
+    .unwrap();
+    let Entry::Joined(j) = testutil::joined(5, Role::Core, "c5", 500, 500) else {
+        panic!()
+    };
+    let second = Entry::Joined(Joined {
+        attested: Some(AttestedJoin {
+            ek: [0xe4; 32],
+            cluster_key: cluster_key(),
+        }),
+        ..j
+    });
+    assert_eq!(refuse(&mut s, &second), Refusal::Attestation);
+    s.apply(&Entry::NodeRevoked {
+        node: "c3".into(),
+        operator: "ana".into(),
+        time: NOW,
+    })
+    .unwrap();
+    s.apply(&second).unwrap();
+    // An unpinned token's Joined may not claim attestation.
+    let mut s = with_worker();
+    s.apply(&testutil::token_made(4, Role::Worker, "w4"))
+        .unwrap();
+    let Entry::Joined(j) = testutil::joined(4, Role::Worker, "w4", 400, 400) else {
+        panic!()
+    };
+    let claimed = Entry::Joined(Joined {
+        attested: Some(AttestedJoin {
+            ek: [1; 32],
+            cluster_key: cluster_key(),
+        }),
+        ..j
+    });
+    assert_eq!(refuse(&mut s, &claimed), Refusal::Attestation);
+}
+
+#[test]
+fn a_failed_attestation_closes_a_pinned_token_and_no_other() {
+    let failed = |token| Entry::AttestationFailed {
+        token: id(token),
+        check: 4,
+        time: NOW,
+    };
+    let mut s = pinned();
+    s.apply(&failed(3)).unwrap();
+    assert!(s.token(&id(3)).unwrap().blocked);
+    assert_eq!(refuse(&mut s, &failed(3)), Refusal::TokenClosed);
+    let mut s = started();
+    s.apply(&testutil::token_made(5, Role::Core, "c5")).unwrap();
+    assert_eq!(refuse(&mut s, &failed(5)), Refusal::Attestation);
+}
+
 #[test]
 fn approve_takes_exactly_what_the_console_shows() {
     let Entry::Held { keys, .. } = testutil::held(2, Role::Core, 200) else {

@@ -210,6 +210,14 @@ impl Intake for Cluster {
         }
         Ok(Published::Written(offset))
     }
+
+    async fn publish_name_request(
+        &self,
+        _payload: Vec<u8>,
+        _expected: u64,
+    ) -> Result<Published, WriteError> {
+        panic!("fx run publishes no request to the name service")
+    }
 }
 
 fn ask(inputs: &[&str]) -> Ask {

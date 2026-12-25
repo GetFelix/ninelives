@@ -1,8 +1,8 @@
 //! `fx`: asks a NineLives cluster's log why a record exists, what a
 //! workload held after an input, what another module would have decided and
-//! what a path in the name service's tree names,
-//! asks its admission to run a module, and reads the issuer's registry as an
-//! operator.
+//! what a path in the name service's tree names and holds, asks its
+//! admission to run a module and its name service to bind a name, and reads
+//! the issuer's registry as an operator.
 //!
 //! A client run by a person on their own computer, with their own
 //! credentials (decision 0011). The design is docs/components/fx.md.
@@ -10,6 +10,8 @@
 #![deny(unsafe_code)]
 
 mod at;
+mod bind;
+mod cat;
 mod config;
 mod controlplane;
 mod intake;
@@ -183,6 +185,114 @@ fn main() -> ExitCode {
                 };
                 let viewer = ls::Viewer::of(principal);
                 listed(ls::ls(&felix, viewer, &ask).await, json)
+            })
+        }
+        Command::Cat {
+            path,
+            last,
+            json,
+            conn,
+        } => {
+            // Checked before connecting, so a path that names no one thing
+            // costs nothing.
+            if let Err(error) = cat::check(&path) {
+                return fail(&format!("fx cat: {error}"));
+            }
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let principal = match std::fs::read_to_string(&conn.token_file) {
+                Ok(token) => tree::principal(&token),
+                Err(error) => {
+                    return fail(&format!("{}: {error}", conn.token_file.display()));
+                }
+            };
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let felix = match felix::Felix::connect(&conn).await {
+                    Ok(felix) => felix,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                match cat::cat(&felix, ls::Viewer::of(principal), &path, last).await {
+                    Ok(catted) => {
+                        let text = if json {
+                            let mut j = cat::json(&catted);
+                            j.push('\n');
+                            j
+                        } else {
+                            cat::text(&catted)
+                        };
+                        out(&text, ExitCode::SUCCESS)
+                    }
+                    Err(why) => stopped("cat", &why, json),
+                }
+            })
+        }
+        Command::Bind {
+            path,
+            target,
+            root,
+            wait,
+            json,
+            conn,
+        } => {
+            let command = if target.is_some() { "bind" } else { "unbind" };
+            // What the name service rejects from anyone is refused before
+            // connecting, so nothing is written for it.
+            let request = match bind::request(&path, target.as_deref(), root) {
+                Ok(request) => request,
+                Err(error) => return fail(&format!("fx {command}: {error}")),
+            };
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let client = match felix::client(&conn).await {
+                    Ok(client) => client,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                let felix = felix::Felix::over(client.clone(), &conn);
+                let submitter = intake::Submitter::over(client, &conn);
+                let ask = bind::Ask { request, wait };
+                match bind::send(&felix, &submitter, &ask).await {
+                    Ok(sent) => {
+                        let text = if json {
+                            let mut j = bind::json(&sent);
+                            j.push('\n');
+                            j
+                        } else {
+                            bind::text(&sent)
+                        };
+                        let code = match sent.settled {
+                            bind::Settled::Accepted => ExitCode::SUCCESS,
+                            bind::Settled::Rejected { .. } => ExitCode::from(1),
+                        };
+                        out(&text, code)
+                    }
+                    Err(bind::Stopped::Unasked(error)) => fail(&format!("fx {command}: {error:#}")),
+                    Err(bind::Stopped::NotRunning(why)) => {
+                        request_stopped(command, &format!("{why:#}"), None, json)
+                    }
+                    Err(bind::Stopped::MayHaveAsked { asked_at, why }) => {
+                        request_stopped(command, &format!("{why:#}"), Some(asked_at), json)
+                    }
+                    Err(bind::Stopped::Unsettled { request, why }) => {
+                        request_stopped(command, &format!("{why:#}"), Some(request), json)
+                    }
+                }
             })
         }
         Command::At {
@@ -422,12 +532,13 @@ fn main() -> ExitCode {
                     }
                     Err(run::Stopped::Unasked(error)) => fail(&format!("fx run: {error:#}")),
                     Err(run::Stopped::NoAdmission(why)) => {
-                        run_stopped(&format!("{why:#}"), None, json)
+                        request_stopped("run", &format!("{why:#}"), None, json)
                     }
                     Err(run::Stopped::MayHaveAsked { asked_at, why }) => {
-                        run_stopped(&format!("{why:#}"), Some(asked_at), json)
+                        request_stopped("run", &format!("{why:#}"), Some(asked_at), json)
                     }
-                    Err(run::Stopped::Unsettled { request, why }) => run_stopped(
+                    Err(run::Stopped::Unsettled { request, why }) => request_stopped(
+                        "run",
                         &format!("the request at sys.intake:{request}: {why:#}"),
                         Some(request),
                         json,
@@ -455,16 +566,17 @@ fn listed(answer: Result<ls::Listing, String>, json: bool) -> ExitCode {
     }
 }
 
-/// Prints why `fx run` stopped with nothing settled, escaped, with exit
-/// status 1. `request` is the `sys.intake` offset it asked at, if it got that
-/// far, so a script can look for the decision rather than ask twice.
-fn run_stopped(why: &str, request: Option<u64>, json: bool) -> ExitCode {
+/// Prints why `fx run`, `fx bind` or `fx unbind` stopped with nothing
+/// settled, escaped, with exit status 1. `request` is the offset it asked
+/// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
+/// look for the decision rather than ask twice.
+fn request_stopped(command: &str, why: &str, request: Option<u64>, json: bool) -> ExitCode {
     if json {
         let mut j = render::run_stopped_json(why, request);
         j.push('\n');
         return out(&j, ExitCode::from(1));
     }
-    stopped("run", why, false)
+    stopped(command, why, false)
 }
 
 /// Prints why `fx <command>` stopped, escaped, and exits 1.

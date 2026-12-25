@@ -1,6 +1,6 @@
 # Name service
 
-Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built on branch `names/program` ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, is built on branch `names/fx` ([fx ls](fx.md#fx-ls)).
+Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built on branch `names/program` ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, and slice 3, `fx bind`, `fx unbind` and `fx cat`, are built on branch `names/fx` ([fx ls](fx.md#fx-ls), [fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind), [fx cat](fx.md#fx-cat)).
 
 ## What it does
 
@@ -98,7 +98,13 @@ On `sys.names.in`, in the system namespace, as JSON:
 {"format": 1, "op": "unbind", "view": "root", "path": "/svc/orders"}
 ```
 
-`view` is `own` (the requester's view) or `root`. The requester is the
+`view` is `own` (the requester's view) or `root`. A client writes these bytes
+with the program's crate (`nl_names::Ask`), with no space and in this field
+order, and checks them first with the program's own checks that need
+neither the requester nor the tree (`Ask::check`: `bad_path`, `built_in`,
+`not_yours` for `/u/` in the root view, `bad_target`), so it never publishes
+what the program rejects from anyone. `fx bind` takes a target as
+`stream:<name>`, `workload:<id>` or `cache:<cache>/<key>`. The requester is the
 principal the broker recorded as the record's publisher, never a field of
 the request, as admission does with intake. A bind to a path already bound in
 that view replaces it; an unbind of a path not bound is rejected as
@@ -196,7 +202,7 @@ writes as an `entry` output too, at most 1,024 names, once the cache exists.
 |---|---|
 | `names` (the workload) | Read `sys.names.in`; write `wl.names.out` (felixd's node grants, as for any workload) |
 | `names`'s holder, folding its view | Write felixd's `views` cache (felixd's node grants, as `felixd init` sets them) |
-| A principal who binds | Publish on `sys.names.in` |
+| A principal who binds | Publish on `sys.names.in`; read on `wl.names.out` and `workloads`, for `fx bind` to see the decision and that `names` runs |
 | A client that resolves | `cache.read` on the `names/entry/` prefix of `views`, which reads this view and no other |
 | An operator | As a principal; the program's policy lists operators by principal, as admission's does |
 
@@ -217,11 +223,18 @@ as a system workload of the namespace, like admission, until then.
    crate natively for the path rules, the principal's segment, the keys
    (`own_view`, `entry_key`, `split_key`) and the fold of `entry` outputs
    (`Tree::apply`), so a client reads the tree by the rules the program
-   writes it by. `fx cat`, showing what a name's target holds, is left for a
-   slice of its own.
+   writes it by.
 3. `fx bind` and `fx unbind`, which publish requests the way `fx run` does,
    through the same writer, extended by one call (I13 is widened, in that
-   slice's design change).
+   slice's design change). Built on branch `names/fx`
+   ([fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind)): the writer has a
+   third method, a conditional publish on `sys.names.in`, and fx.md's I13
+   says so. The request is built and checked by the program's crate
+   (`Ask`, `Ask::check`, `Ask::encode`), and fx waits for the `decision`
+   keyed by the request's offset as `fx run` waits for admission's. The
+   same slice adds `fx cat <path>` ([fx cat](fx.md#fx-cat)), which resolves
+   a path as `fx ls` does and shows the target: a stream's last records, a
+   workload's last outputs, decoded, or a cache entry's value.
 4. Mission control shows the tree in its resource tree.
 5. Once NineLives ships a felixd with views (felixd PR 422), the spec sets
    `view = "entry"` and clients read `views` instead.
@@ -294,6 +307,7 @@ is [#273](https://github.com/GetFelix/ninelives/issues/273)'s.
 | The same requests replayed from 0 and from a snapshot; the fold of `entry` outputs against the rendering | N4, N6 | Unit, under felixd-runtime |
 | One decision per request, including unreadable and oversized ones; a full tree's rendering under 4 MiB | N5, N8 | Unit and a fuzz target on request parsing |
 | Resolution order, shadowing, missing targets | N7 and the failure rows | Unit, in fx against an in-memory log |
+| A client's request bytes and its check: every request `Ask::check` refuses, the program rejects with the same reason and words, from any requester; `fx bind` and `fx unbind` against the program's own `decide` | N1 to N3 seen from a client, N5 | Unit, in the program and in fx |
 | The program beside admission in the smoke cluster, a bind, a failover, a resolve | Failover of the program and the cache | qemu, the smoke job |
 
 ## Open questions

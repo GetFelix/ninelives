@@ -2,15 +2,17 @@
 
 The `fx` command: asks a NineLives cluster's log why a record exists, what a
 workload's state was after an input, and what a changed module would have
-decided over its history, and asks the cluster's admission to run a module.
-It is a
+decided over its history, and what a name in the name service's tree names
+and holds; asks the cluster's admission to run a module, and its name
+service to bind a name. It is a
 client a person runs on their own computer, with their own Felix credentials
 ([decision 0011](../../docs/decisions/0011-fx-is-a-client.md)); it is never
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
 `fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
-commands but Log.
+commands but Log. `fx ls`, `fx cat`, `fx bind` and `fx unbind` are built on
+branch `names/fx`.
 
 ## What it does
 
@@ -81,6 +83,26 @@ as a spec conflict), or if its spec sets anything fx run would send as the
 default.
 
 ```sh
+fx bind /svc/orders stream:orders
+fx bind /svc/eur cache:prices/eur --root
+fx unbind /svc/orders
+fx ls /svc/
+fx cat /svc/orders
+```
+
+ask the name service ([names.md](../../docs/components/names.md)) to bind
+`/svc/orders` to stream `orders` in your own view, or with `--root` in the
+root view, which only its operators change; unbind it; list a directory of
+the tree; and show what a name holds: a stream's last 10 records (`--last`),
+a workload's last 10 outputs, or a cache entry's value. A target is
+`stream:<name>`, `workload:<id>` or `cache:<cache>/<key>`. `bind` and
+`unbind` publish one request on `sys.names.in` and wait up to 60 seconds
+(`--wait-secs`) for the name service's decision, accepted or rejected with
+its reason; what it rejects from anyone, such as a path under `/proc`,
+`/stream` or `/sys` (`built_in`), is refused before anything is written, by
+the program's own checks. `ls` and `cat` read only.
+
+```sh
 fx issuer list nodes
 fx issuer alerts --after <hash>
 fx issuer keys --jwks
@@ -118,8 +140,9 @@ and CA file are required.
   test fails if it names anything else. A stream's tail is read by asking for
   a record past its end.
 - `fx run` writes only the module's hash-named values in `modules` and one
-  request on `sys.intake` (I13), through `src/intake.rs`, which a test holds
-  to those two calls and which no other command's code names.
+  request on `sys.intake`, and `fx bind` and `fx unbind` only one request on
+  `sys.names.in` (I13), through `src/intake.rs`, which a test holds to those
+  three calls and which no other command's code names.
 - Everything printed from the log is escaped to printable ASCII (I2).
 - A walk is bounded: 64 hops, 65,536 records searched for a claim, no
   record visited twice (I3).
@@ -146,12 +169,16 @@ and CA file are required.
 
 Exit status: 0 when the walk reached a source record, a record felixd wrote
 itself or the answer to an effect request, the state was rebuilt, the
-comparison ran, whatever it found, or the workload was accepted and recorded;
-1 when any stopped early (the reason is printed), or `fx run`'s request was
-rejected, not settled in time, or may have been published with its answer
-lost (the intake offset it asked at is printed), or admission does not run;
-2 for a usage, settings or connection error, a module file that cannot be
-read or that felixd would refuse, or a write Felix refused.
+comparison ran, whatever it found, the workload was accepted and recorded,
+the name service accepted the request, or `fx ls` or `fx cat` showed the
+path; 1 when any stopped early (the reason is printed), or `fx run`'s,
+`fx bind`'s or `fx unbind`'s request was rejected, not settled in time, or
+may have been published with its answer lost (the offset it asked at is
+printed), or admission or the name service does not run, or `fx ls` or
+`fx cat` found nothing bound or nothing there; 2 for a usage, settings or
+connection error, a module file that cannot be read or that felixd would
+refuse, a name request the name service rejects from anyone, or a write
+Felix refused.
 
 ## Building and testing
 

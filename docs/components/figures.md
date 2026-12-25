@@ -2,7 +2,8 @@
 
 Status: design, in review ([#339](https://github.com/GetFelix/ninelives/issues/339)).
 Mission control's graphs and alert rules are built on sample data
-([mission-control.md](mission-control.md)). Nothing else here is built.
+([mission-control.md](mission-control.md)). The report, the folds and the rules are
+built as a library in [`system/figures/`](../../system/figures/). Nothing runs them yet.
 
 ## What it does
 
@@ -71,12 +72,15 @@ for a view, with these keys:
 | Key | Holds | Kept |
 |---|---|---|
 | `node/<machine>/now`, `vm/<owner>/<name>/now` | The last report's figures and its time | While it exists |
-| `…/m/<hour>` | 60 minutes: the average and the highest of each | 24 hours |
-| `…/h/<day>` | 24 hours: the same | 35 days |
-| `…/d/<month>` | The days of a month: the same | 2 years |
+| `…/m/2026-12-24T21` | The 60 minutes of an hour: the average and the highest of each | 24 hours |
+| `…/h/2026-12-24` | The 24 hours of a day: the same | 35 days |
+| `…/d/2026-12` | The days of a month: the same | 2 years |
 
-The value of a full hour is written once, when it is over. The one that runs is
-written each minute, so a graph is a minute behind at most. Views leave the cache by a
+Hours, days and months are in UTC. Each value is written again when a step of it is
+over: an hour's each minute, a day's each hour, a month's each day. So the graph of the
+last hour is a minute behind at most. The last time is two minutes after its end, when
+no report that waited can still be about it. An average counts each report for the time
+it spans, and a day's comes from the reports and not from its hours' averages. Views leave the cache by a
 time to live, as answers to calls do
 ([felixd](https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md)).
 A gap in the reports is a gap in the graph.
@@ -87,6 +91,8 @@ of the table above.
 
 **Room.** A cluster with 1,000 VMs holds about 200 MB of these in the cache, one with
 30 VMs about 6 MB. Reports of 32 machines come to about 3 KB a second.
+The minutes cost more, since an hour's value is written whole each time: up to 60 KB a
+second with 1,000 VMs, before the log is compacted.
 
 ### Who may read
 
@@ -119,7 +125,9 @@ Another system workload. A rule is a request like any other, for the types
   machine that is off sends nothing, so `alerts` sets its alarm to the moment at which
   the next machine would count as quiet.
 - **`for_s`**: it has to be over the limit in each report of that time, so one peak
-  tells nobody. It is over when it has been under the limit for as long.
+  tells nobody. It is over when it has been under the limit for as long. After more than
+  a minute without the figure, the time starts anew. A rule about `quiet` has none,
+  since `above` is a time already, 30 seconds at least.
 - **`tell`** names a target that an operator set up: a web address, with its secret
   held by `felixd-http`
   ([web calls](https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md)),
@@ -198,10 +206,9 @@ minutes in place of reports, so a peak shorter than one may be missed.
 
 ## Order of work
 
-1. The report: `nl-figures`' readers and its record, as a library with fixtures. Needs
-   nothing.
-2. The folds of `figures` and `alerts`, as functions over reports. Needs nothing. Mission
-   control's rules move onto the second.
+1. The report: `nl-figures`' readers and its record, as a library with fixtures. Built.
+2. The folds of `figures` and `alerts`, as functions over reports. Built, but for the
+   fuzz target of the ports' text. Mission control's rules move onto the second later.
 3. The service in the image, with its port rules. Needs Felix in the image (step 1 of the
    plan) and a way to publish as the machine.
 4. The two workloads. Needs felixd's SDK and the alarm. Without the time to live, views

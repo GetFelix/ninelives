@@ -17,6 +17,7 @@ use super::*;
 use crate::cert::tests::{NOW as NOW_S, World};
 use crate::entry::{Entry, Id, TokenMade};
 use crate::join::Why;
+use crate::testutil::{core_address, form_alone};
 
 pub(crate) const NOW: u64 = NOW_S * 1000;
 const MINUTE: u64 = 60_000;
@@ -157,8 +158,10 @@ impl Lab {
                 operator: "ana".into(),
                 time: NOW,
                 ek: None,
+                address: (role == Role::Core).then(|| core_address(node)),
             }))
             .unwrap();
+        form_alone(&mut self.shared.registry().unwrap(), role, node);
     }
 
     fn handle(&self, link: &mut Script) -> Done {
@@ -464,14 +467,14 @@ fn a_certified_connection_keeps_checks_1_and_3() {
     assert_eq!(link.sent.len(), 1);
     assert_eq!(refused(&link), Refusal::BadRequest);
     assert!(!lab.joined("node-2"));
-    // A Fetch reaches the Fetch checks: felixd's certificate is refused.
+    // A Fetch is retired: refused with bad_request, whoever asks.
     let raft_token = Message::Fetch(ninelives_join::wire::Fetch::RaftToken);
     let mut link = Script::new(peer(1), vec![message(&raft_token)]).certified(&leaf);
     assert!(matches!(
         lab.handle(&mut link),
-        Done::Fetch(fetch::Note::Refused(fetch::Why::Kind))
+        Done::Fetch(fetch::Note::Refused(fetch::Why::Retired))
     ));
-    assert_eq!(refused(&link), Refusal::TokenRefused);
+    assert_eq!(refused(&link), Refusal::BadRequest);
     // A message no client sends first.
     let hello = Message::Hello {
         time: Duration::from_millis(NOW),
@@ -693,9 +696,7 @@ fn which_ends_are_failures() {
     assert!(Done::Assert(assertion::Note::Refused(assertion::Why::Kind)).failed());
     assert!(!Done::Assert(assertion::Note::Refused(assertion::Why::Limit)).failed());
     assert!(!Done::Assert(assertion::Note::Asserted).failed());
-    assert!(Done::Fetch(fetch::Note::Refused(fetch::Why::Kind)).failed());
-    assert!(!Done::Fetch(fetch::Note::Refused(fetch::Why::NotYet)).failed());
-    assert!(!Done::Fetch(fetch::Note::Fetched).failed());
+    assert!(!Done::Fetch(fetch::Note::Refused(fetch::Why::Retired)).failed());
     assert!(Done::Admin(admin::Note::Refused(admin::Why::Operator)).failed());
     assert!(!Done::Admin(admin::Note::Refused(admin::Why::Disk)).failed());
     assert!(!Done::Dropped(io::ErrorKind::TimedOut).failed());

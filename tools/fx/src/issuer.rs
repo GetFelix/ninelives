@@ -9,7 +9,7 @@
 //! issuer sends is printed escaped (I2).
 
 use std::fmt::Write as _;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -66,9 +66,14 @@ pub(crate) enum Ask {
         node: String,
         lifetime: Option<u8>,
         source: Option<Source>,
+        /// A core machine's fixed address (formation.md).
+        address: Option<IpAddr>,
         /// Where the config goes, created new, mode 0600.
         out: PathBuf,
     },
+    /// Fix the founding set of the cluster's Raft group (formation.md):
+    /// 1, 3 or 5 core nodes, member 1 first.
+    Form(Vec<String>),
 }
 
 impl Ask {
@@ -77,7 +82,11 @@ impl Ask {
     pub(crate) fn writes(&self) -> bool {
         matches!(
             self,
-            Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::Approve { .. } | Ask::MakeToken { .. }
+            Ask::RevokeNode(_)
+                | Ask::RevokeToken(_)
+                | Ask::Approve { .. }
+                | Ask::MakeToken { .. }
+                | Ask::Form(_)
         )
     }
 
@@ -95,6 +104,7 @@ impl Ask {
                 node,
                 lifetime,
                 source,
+                address,
                 ..
             } => Command::MakeToken {
                 role: *role,
@@ -103,6 +113,10 @@ impl Ask {
                 source: *source,
                 // The EK pin for an attested core join is not taken yet.
                 ek: None,
+                address: *address,
+            },
+            Ask::Form(nodes) => Command::Form {
+                nodes: nodes.clone(),
             },
             _ => return None,
         })
@@ -128,6 +142,7 @@ impl Ask {
                 node,
                 lifetime,
                 source,
+                address,
                 out,
             } => {
                 let mut said = format!(
@@ -136,15 +151,37 @@ impl Ask {
                     escape(node.as_bytes()),
                     lifetime.map_or_else(|| default_lifetime(*role).to_string(), |m| m.to_string())
                 );
+                if let Some(address) = address {
+                    let _ = write!(said, ", for the machine at {address}");
+                }
                 if let Some(source) = source {
                     let _ = write!(said, ", redeemable only from {}", prefix(*source));
                 }
                 let _ = write!(said, ", and write its config to {}", out.display());
                 said
             }
+            Ask::Form(nodes) => format!(
+                "form the cluster's Raft group from {}, once and for good: {}. \
+                 Their joins then finish once approved",
+                if nodes.len() == 1 {
+                    "1 core node".to_owned()
+                } else {
+                    format!("{} core nodes", nodes.len())
+                },
+                members(nodes)
+            ),
             _ => String::new(),
         }
     }
+}
+
+/// The founding set as member numbers and node ids.
+fn members(nodes: &[String]) -> String {
+    (1..)
+        .zip(nodes)
+        .map(|(n, node)| format!("member {n} {}", escape(node.as_bytes())))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The issuer's default token lifetime for `role` (issuer.md, "Make
@@ -277,7 +314,11 @@ pub(crate) struct Got {
 /// fails after sending is not retried, since the issuer may have done it.
 pub(crate) fn run(link: &mut dyn Link, ask: &Ask) -> Result<Got, Fail> {
     match ask {
-        Ask::RevokeNode(_) | Ask::RevokeToken(_) | Ask::Approve { .. } | Ask::MakeToken { .. } => {
+        Ask::RevokeNode(_)
+        | Ask::RevokeToken(_)
+        | Ask::Approve { .. }
+        | Ask::MakeToken { .. }
+        | Ask::Form(_) => {
             let command = ask.command().ok_or_else(protocol)?;
             write(link, ask, &command)
         }
@@ -381,6 +422,7 @@ fn write(link: &mut dyn Link, ask: &Ask, command: &Command) -> Result<Got, Fail>
             "approved token {}; the machine's join finishes on its next retry",
             hex(token)
         ),
+        (Ask::Form(nodes), _) => format!("formed the cluster: {}", members(nodes)),
         _ => return Err(protocol()),
     };
     Ok(Got {
@@ -800,7 +842,15 @@ pub(crate) fn answered(ask: &Ask, outcome: Outcome) -> String {
             format!("the issuer has no token {}", hex(token))
         }
         (Ask::MakeToken { .. }, Outcome::Refused) => {
-            "the issuer refused: the node id has joined before, or the issuer has no Start yet"
+            "the issuer refused: the node id has joined before, the issuer has no Start yet, \
+             or the address is not one a core machine can have (a founder keeps the one Form \
+             recorded)"
+                .to_owned()
+        }
+        (Ask::Form(_), Outcome::Refused) => {
+            "the issuer refused: the cluster is formed already, a core node has joined already, \
+             two nodes share an address, or a node has no open core token with an address, or \
+             open tokens that disagree (fx issuer list tokens shows them)"
                 .to_owned()
         }
         (Ask::RevokeToken(_), Outcome::Refused) => {

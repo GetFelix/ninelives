@@ -1,6 +1,7 @@
 # Sign-in through an identity provider
 
-Status: **Accepted**, 2026-12-25, with the picks under [Choices](#choices) (choice 5: by person). Not built yet. Answers
+Status: **Accepted**, 2026-12-25, with the picks under [Choices](#choices)
+(choice 5: by person). Not built yet. Answers
 [#338](https://github.com/GetFelix/ninelives/issues/338) and the "Sign-in" and
 "Access" paragraphs of [mission control](mission-control.md#interfaces), under
 [0016](../decisions/0016-mission-control-for-teams.md) and

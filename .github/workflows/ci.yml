@@ -662,7 +662,44 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
-
+  vm-import:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.vm_import == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: plugins/vm-import
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py plugins/vm-import
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
 
   vm-console:
     needs: kernel-changes
@@ -811,6 +848,47 @@ jobs:
         run: cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
       - name: test
         # The replay tests build the module for wasm32 and run it in felixd's runtime.
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  figures:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.figures == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/figures
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py system/figures
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins, with wasm32-unknown-unknown.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: clippy, as a workload links it
+        run: cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
+      - name: test
         run: cargo test --locked
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
@@ -1286,6 +1364,33 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
+      # The test ceremony (issuer.md, "A test ceremony") is built only with
+      # its feature, which no image build turns on, so it is linted and
+      # tested on its own.
+      - name: clippy, with the test ceremony
+        run: cargo clippy --locked --all-targets --features test-ceremony -- -D warnings
+      - name: test, with the test ceremony
+        run: cargo test --locked --features test-ceremony
+      # A machine joins a real issuer (#5; join.md, "Test plan"): nl-issuer
+      # built as the image builds it, with no features, provisioned by the
+      # test ceremony; nl-join with the config on a loop device as its fd 3.
+      # Root for the loop devices. No image: the qemu test waits on a
+      # join_env in the production image (join.md).
+      - name: A storage machine joins the issuer
+        run: |
+          cargo build --locked --bin nl-issuer
+          cp target/debug/nl-issuer "$RUNNER_TEMP/nl-issuer"
+          cargo build --locked --features test-ceremony --bin nl-test-ceremony
+          (cd ../join && rustup toolchain install && cargo build --locked --bin nl-join)
+          sudo python3 -I ../scripts/join_test.py host --issuer-bin "$RUNNER_TEMP/nl-issuer" \
+            --join-bin ../join/target/debug/nl-join --ceremony-bin target/debug/nl-test-ceremony \
+            --work "$RUNNER_TEMP/join-test/work" --out "$RUNNER_TEMP/join-test/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: join-test-logs
+          path: ${{ runner.temp }}/join-test/out/
+          if-no-files-found: warn
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -1322,6 +1427,7 @@ jobs:
       ops: ${{ steps.diff.outputs.ops }}
       vm_backup: ${{ steps.diff.outputs.vm_backup }}
       vm_images: ${{ steps.diff.outputs.vm_images }}
+      vm_import: ${{ steps.diff.outputs.vm_import }}
       vm_console: ${{ steps.diff.outputs.vm_console }}
       guest_dhcp: ${{ steps.diff.outputs.guest_dhcp }}
       library: ${{ steps.diff.outputs.library }}
@@ -1334,6 +1440,7 @@ jobs:
       storage_local_driver: ${{ steps.diff.outputs.storage_local_driver }}
       vm_placement: ${{ steps.diff.outputs.vm_placement }}
       names: ${{ steps.diff.outputs.names }}
+      figures: ${{ steps.diff.outputs.figures }}
       volume_copies: ${{ steps.diff.outputs.volume_copies }}
       vm_ha: ${{ steps.diff.outputs.vm_ha }}
       storage_replicated: ${{ steps.diff.outputs.storage_replicated }}
@@ -3714,7 +3821,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, vm-images, vm-console, net-bridge, guest-dhcp, network, library, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, vm-images, vm-import, vm-console, net-bridge, guest-dhcp, network, library, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

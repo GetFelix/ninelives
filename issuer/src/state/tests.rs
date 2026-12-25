@@ -265,8 +265,8 @@ fn renewal_replaces_one_service_and_supersedes_the_old_serials() {
     }
     // The other services are untouched.
     assert!(s.is_current(&s.node("c1").unwrap().certs[&Kind::FelixdClient].serial));
-    // I2: one current serial per node and kind.
-    for kind in Kind::ALL {
+    // I2: one current serial per node and kind, for the core node's kinds.
+    for &kind in ninelives_join::answer::kinds_for(Role::Core) {
         let current = (0..1000)
             .map(id)
             .filter(|serial| {

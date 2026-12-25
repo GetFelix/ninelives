@@ -166,7 +166,7 @@ pub trait Link {
     fn peer(&self) -> IpAddr;
 
     /// The client certificate it presented, which rustls checked chains to
-    /// the cluster, internal or Raft root and is valid now.
+    /// the cluster, internal, Raft or storage root and is valid now.
     fn client_certificate(&self) -> Option<&[u8]>;
 
     /// Its exporter output (label `EXPORTER-ninelives-join`, empty

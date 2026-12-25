@@ -42,8 +42,8 @@ impl std::error::Error for ConfigError {}
 /// The server's TLS settings: TLS 1.3 only, ring, no session resumption
 /// and no early data. It presents `chain` (`server.pem`: its leaf, then
 /// the issuer root) with `key`. A client certificate is optional; one that
-/// is sent must chain to one of `client_roots` (the cluster, internal and
-/// Raft roots) and be valid now or have been valid at its own end, or be a
+/// is sent must chain to one of `client_roots` (the cluster, internal,
+/// Raft and storage roots) and be valid now or have been valid at its own end, or be a
 /// lone self-signed P-256 certificate, as an operator's is. The issuer
 /// checks either against the registry before acting on it, and takes an
 /// expired one only for a break-glass renewal.

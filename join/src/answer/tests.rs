@@ -47,6 +47,7 @@ struct World {
     cluster: TestCa,
     internal: TestCa,
     raft: TestCa,
+    storage: TestCa,
     keys: KeySet,
     issued: Issued,
     own_env: usize,
@@ -58,6 +59,7 @@ impl World {
             cluster: TestCa::new("cluster"),
             internal: TestCa::new("internal"),
             raft: TestCa::new("raft"),
+            storage: TestCa::new("storage"),
             keys: KeySet::generate(kinds_for(role)).unwrap(),
             issued: Issued {
                 node_id: "node-7".to_owned(),
@@ -67,6 +69,7 @@ impl World {
                 cluster_root: Vec::new(),
                 internal_root: Vec::new(),
                 raft_root: Vec::new(),
+                storage_root: Vec::new(),
                 certs: Vec::new(),
                 env: vec![
                     ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
@@ -78,6 +81,7 @@ impl World {
         w.issued.cluster_root = w.cluster.root_der.clone();
         w.issued.internal_root = w.internal.root_der.clone();
         w.issued.raft_root = w.raft.root_der.clone();
+        w.issued.storage_root = w.storage.root_der.clone();
         w.issued.certs = w
             .keys
             .kinds()
@@ -92,6 +96,7 @@ impl World {
             Ca::Cluster => &self.cluster,
             Ca::Internal => &self.internal,
             Ca::Raft => &self.raft,
+            Ca::Storage => &self.storage,
         }
     }
 
@@ -115,6 +120,7 @@ impl World {
             cluster: self.cluster.pin(),
             internal: self.internal.pin(),
             raft: self.raft.pin(),
+            storage: self.storage.pin(),
         };
         check(
             &self.issued,
@@ -256,6 +262,7 @@ fn roots_must_be_the_pinned_self_signed_cas() {
         spec.not_before = nb;
         spec.not_after = na;
         w.issued.raft_root = testcert::sign(&spec, &w.raft.root);
+        w.issued.storage_root = testcert::sign(&spec, &w.storage.root);
         w.fails(Reason::Roots);
     }
 

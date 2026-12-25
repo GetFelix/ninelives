@@ -90,6 +90,7 @@ impl Maker {
             cluster: [0; 32],
             internal: [0; 32],
             raft: [0; 32],
+            storage: [0; 32],
         };
         let name = "issuer.invalid".to_owned();
         JoinConfig::new(
@@ -516,6 +517,7 @@ fn make_token<D: Disk>(
         cluster: start.roots.cluster,
         internal: start.roots.internal,
         raft: start.roots.raft,
+        storage: start.roots.storage,
     };
     let made = JoinConfig::new(
         token,
@@ -688,6 +690,7 @@ fn list(state: &State, cas: &Cas, table: Table, after: Option<&[u8]>) -> Option<
                 (Ca::Cluster, &cas.cluster),
                 (Ca::Internal, &cas.internal),
                 (Ca::Raft, &cas.raft),
+                (Ca::Storage, &cas.storage),
             ]
             .into_iter()
             .filter(|(ca, _)| ca.code() > after)

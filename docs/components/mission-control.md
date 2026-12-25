@@ -150,11 +150,29 @@ plugin never changes a role by itself.
 
 ## Interfaces
 
-**Styles.** `assets/tokens.css` is `getfelix-tokens.css` v1.1 copied byte for
-byte; a pull request that changes it changes the shared file first.
+**Styles.** `assets/tokens.css` is the GetFelix design language's tokens, v1.2,
+which KBL uses too; a change to a shared token goes to both repositories.
 `assets/app.css` sets NineLives' `--brand-mark` and the components, using
 tokens only. Inter is bundled (`assets/inter-latin.woff2`); JetBrains Mono is
 not, and monospace text falls back to `ui-monospace`.
+
+**Shape and motion.** v1.2 takes from Material 3 Expressive what helps in a
+dense console, and leaves its very round shapes and bouncy springs.
+
+- Corners are small, and larger only on a larger surface: 2 px where two parts
+  of one control meet, 4 px for a tag in a row, 6 px for controls and rows,
+  8 px for tiles and menus, 10 px for cards.
+- Only what is round is round: a dot, a face, a meter. A button, a field, a
+  chip or a tab is never a pill.
+- Shape says what a control is doing. Tabs and choices sit together as one
+  control in parts; the chosen part takes its full corners and the accent; a
+  pressed control tightens at its corners.
+- A selected row is filled and bold, with no stripe. Where the system
+  forces its own colours and drops fills, what is chosen has an outline.
+- A shape that says nothing goes: the circle in a hero card's corner is gone.
+- Changes of colour and shape follow Material 3's standard springs, written as
+  CSS `linear()` easings, in 140 to 220 ms without a bounce. With reduced
+  motion they are instant. A web view without `linear()` gets plain easings.
 
 **Data.** The desktop build reads what `felixd ps` reads, through the same
 crate as `fx` ([fx.md](fx.md#interfaces)) and with the person's own Felix token
@@ -356,8 +374,8 @@ until the reader can check who may read a file there.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
   the moment every other page shows, and the top-bar button returns all of
   them to live.
-- I4. Styles use tokens only. `assets/tokens.css` is identical to the shared
-  file, and `assets/app.css` defines no token but `--brand-mark`.
+- I4. Styles use tokens only. The shared tokens in `assets/tokens.css` are the
+  same as in KBL's copy, and `assets/app.css` defines no token but `--brand-mark`.
 - I5. The sample tells one consistent story: worker-2 stops reporting at
   13:52:02, temp-stats moves to worker-3, exactly one machine holds each
   lease at any moment, and the workload that needs an operator is listed

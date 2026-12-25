@@ -436,23 +436,21 @@ impl Caches for Felix {
 mod tests {
     #[test]
     fn i1_no_other_module_reaches_the_client() {
-        for (file, source) in [
-            ("check.rs", include_str!("check.rs")),
-            ("cluster.rs", include_str!("cluster.rs")),
-            ("conn.rs", include_str!("conn.rs")),
-            ("follow.rs", include_str!("follow.rs")),
-            ("formats.rs", include_str!("formats.rs")),
-            ("lib.rs", include_str!("lib.rs")),
-            ("path.rs", include_str!("path.rs")),
-            ("requests.rs", include_str!("requests.rs")),
-            ("settings.rs", include_str!("settings.rs")),
-            ("testing.rs", include_str!("testing.rs")),
-            ("walk.rs", include_str!("walk.rs")),
-        ] {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(src).unwrap() {
+            let path = entry.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            if file == "felix.rs" || !file.ends_with(".rs") {
+                continue;
+            }
+            seen += 1;
+            let source = std::fs::read_to_string(&path).unwrap();
             for name in ["felix_client", "felix::client", "felix::open"] {
                 assert!(!source.contains(name), "{file} names {name}");
             }
         }
+        assert!(seen > 10, "{seen}");
         // Handed out only by the two functions behind the feature.
         let code = include_str!("felix.rs");
         let code = code.split("#[cfg(test)]").next().unwrap();

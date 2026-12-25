@@ -312,3 +312,56 @@ fn times() {
         assert_eq!(parse_iso8601(&iso), Some(t), "{iso}");
     }
 }
+
+// AWS's "Authenticating Requests: Using Query Parameters (AWS Signature
+// Version 4)", its example GET of test.txt for 86400 s.
+#[test]
+fn aws_presigned_url_example() {
+    let r = bare(Method::Get, "/test.txt", &[]);
+    let url = r
+        .presign(&example(), &Credentials::new(ACCESS, SECRET), TIME, 86400)
+        .unwrap();
+    assert_eq!(
+        url,
+        "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256\
+         &X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request\
+         &X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host\
+         &X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+    );
+}
+
+#[test]
+fn a_presigned_part_signs_its_checksum_and_its_query() {
+    let mut r = bare(
+        Method::Put,
+        "/examplebucket/images/abc",
+        &[("partNumber", "2"), ("uploadId", "x~1")],
+    );
+    r.headers
+        .push(("x-amz-checksum-sha256".to_owned(), "AAAA".to_owned()));
+    let creds = Credentials::new(ACCESS, SECRET);
+    let url = r.presign(&example(), &creds, TIME, 900).unwrap();
+    assert!(url.contains("partNumber=2&uploadId=x~1"), "{url}");
+    assert!(
+        url.contains("X-Amz-SignedHeaders=host%3Bx-amz-checksum-sha256"),
+        "{url}"
+    );
+    // Another checksum is another signature.
+    let mut other = r.clone();
+    other.headers[0].1 = "BBBB".to_owned();
+    assert_ne!(other.presign(&example(), &creds, TIME, 900).unwrap(), url);
+    // Expiry in S3's range only.
+    assert!(r.presign(&example(), &creds, TIME, 0).is_err());
+    assert!(r.presign(&example(), &creds, TIME, 604_801).is_err());
+    let mut post = bare(
+        Method::Post,
+        "/examplebucket/images/abc",
+        &[("uploads", "")],
+    );
+    post.headers.clear();
+    assert!(
+        post.presign(&example(), &creds, TIME, 900)
+            .unwrap()
+            .contains("uploads=&")
+    );
+}

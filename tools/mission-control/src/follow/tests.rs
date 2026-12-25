@@ -1,5 +1,5 @@
 use ninelives_reader::cluster::{Behind, Standing};
-use ninelives_reader::status::{Failure, Lease, NodeInfo};
+use ninelives_reader::status::{Failure, Lease, NodeInfo, WorkloadSpec};
 
 use super::*;
 
@@ -12,7 +12,12 @@ fn found(id: &str, holder: Option<&str>, state: State) -> Found {
         holder: Ok(holder.map(|owner| Lease::held(owner, 3))),
         found: Ok(Standing {
             state,
+            spec: WorkloadSpec::decode(
+                br#"{"module":"aa","input":"in","output":"wl.x.out","state":"running"}"#,
+            )
+            .unwrap(),
             outputs: 1_235,
+            last_written: Some(1_233),
             last_micros: None,
             behind: Some(Behind {
                 at_least: 12,
@@ -134,12 +139,14 @@ fn a_request_has_its_asker_and_its_answer() {
         by: Some("sam@acme".to_string()),
         what: Some(("stats".to_string(), Change::Stop)),
         answer,
+        answered_at: Some(3),
     };
     let refused = entry(asked(Answer::Refused {
         reason: "not_owner".to_string(),
         detail: "owned by lee".to_string(),
     }));
     assert_eq!(refused.outcome, Outcome::Refused);
+    assert_eq!(refused.why.as_deref(), Some("/proc/admission@3"));
     assert_eq!(refused.detail, "not_owner: owned by lee");
     assert_eq!((refused.who.as_str(), refused.at_ms), ("sam@acme", AT));
     assert_eq!(

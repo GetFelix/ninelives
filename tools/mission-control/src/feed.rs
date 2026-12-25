@@ -306,6 +306,21 @@ fn list(names: &[&str]) -> String {
     }
 }
 
+/// `YYYY-MM-DD HH:MM:SS UTC`. The date is by Howard Hinnant's algorithm, whose
+/// terms are named as there.
+#[allow(clippy::arithmetic_side_effects)] // Far below the limit for any u64.
+pub(crate) fn stamp(at: Millis) -> String {
+    let z = at / 86_400_000 + 719_468;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + z / 146_097 * 400 + u64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {}", utc(at))
+}
+
 /// `HH:MM:SS UTC`.
 pub(crate) fn utc(at: Millis) -> String {
     let s = at / 1000;
@@ -337,6 +352,13 @@ mod tests {
         Problem::Refused {
             grant: "cache.read on workloads".to_string(),
         }
+    }
+
+    #[test]
+    fn a_stamp_has_the_date() {
+        assert_eq!(stamp(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(stamp(951_782_400_000), "2000-02-29 00:00:00 UTC");
+        assert_eq!(stamp(1_798_186_197_700), "2026-12-25 08:09:57 UTC");
     }
 
     #[test]

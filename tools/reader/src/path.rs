@@ -56,6 +56,16 @@ impl StreamRef {
             Space::System => None,
         }
     }
+
+    /// The stream as a person gives it: a workload stands for its output.
+    pub fn path(&self) -> String {
+        let name = &self.name;
+        match (self.output_of(), self.space) {
+            (Some(id), _) => format!("/proc/{id}"),
+            (None, Space::System) => format!("/sys/{}", name.strip_prefix("sys.").unwrap_or(name)),
+            (None, Space::Workload) => format!("/stream/{name}"),
+        }
+    }
 }
 
 impl fmt::Display for StreamRef {
@@ -69,6 +79,13 @@ impl fmt::Display for StreamRef {
 pub struct At {
     pub stream: StreamRef,
     pub offset: u64,
+}
+
+impl At {
+    /// The record as a person gives it: what [`parse_at`] reads.
+    pub fn path(&self) -> String {
+        format!("{}@{}", self.stream.path(), self.offset)
+    }
 }
 
 impl fmt::Display for At {
@@ -321,6 +338,18 @@ mod tests {
         assert_eq!(at.offset, 41);
         assert_eq!(at.stream.output_of(), Some("stats"));
         assert_eq!(output_of(&output_stream("a-1")), Some("a-1"));
+    }
+
+    #[test]
+    fn a_record_is_written_as_it_is_read() {
+        for text in [
+            "/proc/stats@41",
+            "/stream/sensors.temp@0",
+            "/stream/wl.stats.merge@7",
+            "/sys/specs@10",
+        ] {
+            assert_eq!(parse_at(text).unwrap().path(), text);
+        }
     }
 
     #[test]

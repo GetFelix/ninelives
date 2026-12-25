@@ -603,9 +603,10 @@ landlock = { read = ["/usr", "/var/lib/ninelives/probe-fill"], execute = ["/usr"
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
 
-# Writes 48 MiB to stdout as fast as its pipe takes them, then exits (#50;
-# init.md, I14 and the I15 size bound). PID 1 reads it a few chunks a wakeup
-# and drops what the worker cannot take, so the loop keeps going; what is
+# Writes 48 MiB to stdout, the first 16 as fast as its pipe takes them, then
+# exits (#50; init.md, I14 and the I15 size bound). PID 1 reads it a few
+# chunks a wakeup and drops what the worker cannot take, so the loop keeps
+# going; the other 32 are paced so that a disk keeps up with them. What is
 # written goes to $DATA/init/output/probe-flood, which must stay within two
 # files of 16 MiB. fault_image.py's flood fault reads that bound back on the
 # next boot. It needs no state directory: it writes only to its pipe.

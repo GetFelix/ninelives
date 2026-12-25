@@ -169,3 +169,140 @@ fn a_reply_a_byte_at_a_time_ends_at_the_limit() {
     let until = Instant::now() + Duration::from_millis(50);
     assert!(matches!(s.read_message(Some(until)), Err(QmpError::Slow)));
 }
+
+#[test]
+fn screen_command_lines() {
+    let get: Value = serde_json::from_str(&Command::GetScreenFd.line(3)).unwrap();
+    assert_eq!(
+        get,
+        serde_json::json!({"execute": "getfd", "id": 3, "arguments": {"fdname": "nl-screen"}})
+    );
+    let add: Value = serde_json::from_str(&Command::AddScreenClient.line(4)).unwrap();
+    assert_eq!(
+        add,
+        serde_json::json!({"execute": "add_client", "id": 4,
+            "arguments": {"protocol": "vnc", "fdname": "nl-screen", "skipauth": true}})
+    );
+}
+
+/// A QEMU that takes the descriptor `getfd` carries and writes an RFB
+/// greeting into it on `add_client`, as its VNC server does.
+#[test]
+fn a_screen_client_goes_to_qemu_with_getfd() {
+    use std::io::{BufRead as _, BufReader};
+    use std::os::unix::net::UnixStream;
+
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+
+    let (driver, qemu) = UnixStream::pair().unwrap();
+    let fake = std::thread::spawn(move || {
+        let mut out = qemu.try_clone().unwrap();
+        writeln!(out, r#"{{"QMP": {{"version": {{"qemu": {{"micro": 2, "minor": 2, "major": 8}}}}, "capabilities": []}}}}"#).unwrap();
+        let mut reader = BufReader::new(qemu.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        writeln!(out, r#"{{"return": {{}}, "id": 1}}"#).unwrap();
+        // getfd: the line and the descriptor together.
+        let mut buf = [0u8; 256];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = RecvAncillaryBuffer::new(&mut space);
+        let msg = recvmsg(
+            &qemu,
+            &mut [std::io::IoSliceMut::new(&mut buf)],
+            &mut control,
+            RecvFlags::empty(),
+        )
+        .unwrap();
+        let mut fds = Vec::new();
+        for m in control.drain() {
+            if let RecvAncillaryMessage::ScmRights(f) = m {
+                fds.extend(f);
+            }
+        }
+        let got: Value = serde_json::from_slice(&buf[..msg.bytes]).unwrap();
+        assert_eq!(got["execute"], "getfd");
+        assert_eq!(fds.len(), 1);
+        writeln!(out, r#"{{"return": {{}}, "id": 2}}"#).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("add_client"), "{line}");
+        let mut client = UnixStream::from(fds.pop().unwrap());
+        client.write_all(b"RFB 003.008\n").unwrap();
+        writeln!(out, r#"{{"return": {{}}, "id": 3}}"#).unwrap();
+    });
+    driver.set_read_timeout(Some(REPLY_LIMIT)).unwrap();
+    let mut session = Session::handshake(driver).unwrap();
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    session.add_screen_client(theirs.as_fd()).unwrap();
+    drop(theirs);
+    fake.join().unwrap();
+    let mut greeting = [0u8; 12];
+    (&mine).read_exact(&mut greeting).unwrap();
+    assert_eq!(&greeting, b"RFB 003.008\n");
+}
+
+/// The same against a real QEMU, where qemu-system-x86_64 is installed: the
+/// screen's options from the command line, no listener, and a client added
+/// over QMP gets QEMU's RFB greeting.
+#[test]
+fn a_real_qemu_greets_a_screen_client() {
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command as Process, Stdio};
+
+    if Process::new("qemu-system-x86_64")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("nl-vm-qemu-screen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let qmp = dir.join("qmp.sock");
+    let mut child = Process::new("qemu-system-x86_64")
+        .args([
+            "-nodefaults",
+            "-no-user-config",
+            "-display",
+            "none",
+            "-vnc",
+            "none",
+        ])
+        .args([
+            "-device",
+            "bochs-display",
+            "-machine",
+            "q35",
+            "-accel",
+            "tcg",
+            "-S",
+        ])
+        .arg("-qmp")
+        .arg(format!("unix:{},server=on,wait=off", qmp.display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stream = None;
+    for _ in 0..100 {
+        if let Ok(s) = UnixStream::connect(&qmp) {
+            stream = Some(s);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let stream = stream.unwrap();
+    stream.set_read_timeout(Some(REPLY_LIMIT)).unwrap();
+    let mut session = Session::handshake(stream).unwrap();
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    session.add_screen_client(theirs.as_fd()).unwrap();
+    drop(theirs);
+    mine.set_read_timeout(Some(REPLY_LIMIT)).unwrap();
+    let mut greeting = [0u8; 12];
+    (&mine).read_exact(&mut greeting).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(&greeting, b"RFB 003.008\n");
+}

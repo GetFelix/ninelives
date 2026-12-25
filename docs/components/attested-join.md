@@ -347,6 +347,10 @@ to the join's on a first boot ([How the join reaches the TPM](#how-the-join-reac
 - **No cluster key.** On a machine that joined without attestation it makes
   no socket and waits to be stopped, since the init restarts a service that
   exits.
+- **Its profile.** [`images/seccomp/tpm.toml`](../../images/seccomp/tpm.toml),
+  recorded from `nl-tpm` signing against swtpm ([init design](init.md#service-profiles)):
+  Unix stream sockets only, the caller's `SO_PEERCRED`, the device's reads
+  and writes and no `ioctl` but `FIONBIO`, no TCP and no file writes.
 
 A compromised `nl-tpm` can sign renewals for this machine's own identity,
 which the machine already holds, and extend PCRs, which makes the next
@@ -392,7 +396,8 @@ join runs at its own uid after the privilege drop:
   after it succeeds (T71), holds one only on its own boot.
   `/dev/tpm0`, the raw device without the resource manager, stays
   `root:root 0600`: nothing uses it. A machine with no TPM has no
-  `/dev/tpmrm0`, and the join sends version 1 (above).
+  `/dev/tpmrm0`: the launcher leaves the device's Landlock rule out, and
+  the join sends version 1 (above).
 - **The firmware's event log**, `/sys/kernel/security/tpm0/binary_bios_measurements`,
   which securityfs makes `root:root 0440`. Right after the device is given,
   and only then, so securityfs is never mounted on a machine with no TPM,

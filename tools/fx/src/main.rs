@@ -1,7 +1,8 @@
 //! `fx`: asks a NineLives cluster's log why a record exists, what a
-//! workload held after an input, and what another module would have decided,
-//! asks its admission to run a module, and reads the issuer's registry as an
-//! operator.
+//! workload held after an input, what another module would have decided and
+//! what a path in the name service's tree names and holds, asks its
+//! admission to run a module and its name service to bind a name, and reads
+//! the issuer's registry as an operator.
 //!
 //! A client run by a person on their own computer, with their own
 //! credentials (decision 0011). The design is docs/components/fx.md.
@@ -9,13 +10,18 @@
 #![deny(unsafe_code)]
 
 mod at;
+mod bind;
+mod cat;
+mod computed;
 mod config;
 mod controlplane;
 mod intake;
 mod issuer;
+mod ls;
 mod render;
 mod replace;
 mod run;
+mod tree;
 mod whatif;
 
 use std::io::Write;
@@ -112,6 +118,17 @@ fn main() -> ExitCode {
             }
         }
         Command::Why { record, json, conn } => {
+            if let Some(asked) = record.split_once('@').and_then(|(p, _)| computed::parse(p)) {
+                let top = asked.map_or_else(|_| String::new(), |p| p.dir.top().to_owned());
+                return fail(&format!(
+                    "fx why: a computed path names what is there now, so it takes no @<offset>; \
+                     give fx why /{top}/<name>, or the record's own path, such as \
+                     /proc/<id>@<offset>"
+                ));
+            }
+            if let Some(asked) = computed::parse(&record) {
+                return computed_why(asked, json, &conn);
+            }
             let start = match path::parse_at(&record) {
                 Ok(at) => at,
                 Err(error) => return fail(&error.to_string()),
@@ -147,6 +164,155 @@ fn main() -> ExitCode {
                 out(&text, code)
             })
         }
+        Command::Ls { path, json, conn } => {
+            if let Some(asked) = computed::parse(&path) {
+                return computed_ls(asked, json, &conn);
+            }
+            let ask = match ls::parse(&path) {
+                Ok(ask) => ask,
+                Err(error) => return fail(&error),
+            };
+            // fx's own paths and the computed ones are answered before
+            // connecting: they work with no name service, or no cluster.
+            if let Some(answer) = ls::unread(&ask) {
+                return listed(answer, json);
+            }
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let principal = match std::fs::read_to_string(&conn.token_file) {
+                Ok(token) => tree::principal(&token),
+                Err(error) => {
+                    return fail(&format!("{}: {error}", conn.token_file.display()));
+                }
+            };
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let felix = match felix::Felix::connect(&conn).await {
+                    Ok(felix) => felix,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                let viewer = ls::Viewer::of(principal);
+                listed(ls::ls(&felix, viewer, &ask).await, json)
+            })
+        }
+        Command::Cat {
+            path,
+            last,
+            json,
+            conn,
+        } => {
+            if let Some(asked) = computed::parse(&path) {
+                return computed_cat(asked, last, json, &conn);
+            }
+            // Checked before connecting, so a path that names no one thing
+            // costs nothing.
+            if let Err(error) = cat::check(&path) {
+                return fail(&format!("fx cat: {error}"));
+            }
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let principal = match std::fs::read_to_string(&conn.token_file) {
+                Ok(token) => tree::principal(&token),
+                Err(error) => {
+                    return fail(&format!("{}: {error}", conn.token_file.display()));
+                }
+            };
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let felix = match felix::Felix::connect(&conn).await {
+                    Ok(felix) => felix,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                match cat::cat(&felix, ls::Viewer::of(principal), &path, last).await {
+                    Ok(catted) => {
+                        let text = if json {
+                            let mut j = cat::json(&catted);
+                            j.push('\n');
+                            j
+                        } else {
+                            cat::text(&catted)
+                        };
+                        out(&text, ExitCode::SUCCESS)
+                    }
+                    Err(why) => stopped("cat", &why, json),
+                }
+            })
+        }
+        Command::Bind {
+            path,
+            target,
+            root,
+            wait,
+            json,
+            conn,
+        } => {
+            let command = if target.is_some() { "bind" } else { "unbind" };
+            // What the name service rejects from anyone is refused before
+            // connecting, so nothing is written for it.
+            let request = match bind::request(&path, target.as_deref(), root) {
+                Ok(request) => request,
+                Err(error) => return fail(&format!("fx {command}: {error}")),
+            };
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let client = match felix::client(&conn).await {
+                    Ok(client) => client,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                let felix = felix::Felix::over(client.clone(), &conn);
+                let submitter = intake::Submitter::over(client, &conn);
+                let ask = bind::Ask { request, wait };
+                match bind::send(&felix, &submitter, &ask).await {
+                    Ok(sent) => {
+                        let text = if json {
+                            let mut j = bind::json(&sent);
+                            j.push('\n');
+                            j
+                        } else {
+                            bind::text(&sent)
+                        };
+                        let code = match sent.settled {
+                            bind::Settled::Accepted => ExitCode::SUCCESS,
+                            bind::Settled::Rejected { .. } => ExitCode::from(1),
+                        };
+                        out(&text, code)
+                    }
+                    Err(bind::Stopped::Unasked(error)) => fail(&format!("fx {command}: {error:#}")),
+                    Err(bind::Stopped::NotRunning(why)) => {
+                        request_stopped(command, &format!("{why:#}"), None, json)
+                    }
+                    Err(bind::Stopped::MayHaveAsked { asked_at, why }) => {
+                        request_stopped(command, &format!("{why:#}"), Some(asked_at), json)
+                    }
+                    Err(bind::Stopped::Unsettled { request, why }) => {
+                        request_stopped(command, &format!("{why:#}"), Some(request), json)
+                    }
+                }
+            })
+        }
         Command::At {
             position,
             path,
@@ -159,6 +325,9 @@ fn main() -> ExitCode {
                 Ok(target) => target,
                 Err(error) => return fail(&error.to_string()),
             };
+            if let Some(asked) = computed::parse(&path) {
+                return computed_at(asked, target, json, &conn);
+            }
             let id = match at::parse_workload(&path) {
                 Ok(id) => id,
                 Err(error) => return fail(&error.to_string()),
@@ -384,12 +553,13 @@ fn main() -> ExitCode {
                     }
                     Err(run::Stopped::Unasked(error)) => fail(&format!("fx run: {error:#}")),
                     Err(run::Stopped::NoAdmission(why)) => {
-                        run_stopped(&format!("{why:#}"), None, json)
+                        request_stopped("run", &format!("{why:#}"), None, json)
                     }
                     Err(run::Stopped::MayHaveAsked { asked_at, why }) => {
-                        run_stopped(&format!("{why:#}"), Some(asked_at), json)
+                        request_stopped("run", &format!("{why:#}"), Some(asked_at), json)
                     }
-                    Err(run::Stopped::Unsettled { request, why }) => run_stopped(
+                    Err(run::Stopped::Unsettled { request, why }) => request_stopped(
+                        "run",
                         &format!("the request at sys.intake:{request}: {why:#}"),
                         Some(request),
                         json,
@@ -400,16 +570,188 @@ fn main() -> ExitCode {
     }
 }
 
-/// Prints why `fx run` stopped with nothing settled, escaped, with exit
-/// status 1. `request` is the `sys.intake` offset it asked at, if it got that
-/// far, so a script can look for the decision rather than ask twice.
-fn run_stopped(why: &str, request: Option<u64>, json: bool) -> ExitCode {
+/// Runs `go` on a connection to the cluster, on a runtime of its own.
+fn connected<F, Fut>(conn: &conn::Conn, go: F) -> ExitCode
+where
+    F: FnOnce(felix::Felix) -> Fut,
+    Fut: std::future::Future<Output = ExitCode>,
+{
+    if let Err(error) = conn::check_files(conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        match felix::Felix::connect(conn).await {
+            Ok(felix) => go(felix).await,
+            Err(error) => fail(&format!("{error:#}")),
+        }
+    })
+}
+
+/// `fx ls` on one of #505's computed paths.
+fn computed_ls(asked: Result<computed::Path, String>, json: bool, conn: &conn::Conn) -> ExitCode {
+    let path = match asked {
+        Ok(path) => path,
+        Err(error) => return fail(&format!("fx ls: {error}")),
+    };
+    connected(conn, |felix| async move {
+        match computed::ls(&felix, &path).await {
+            Ok(listing) => {
+                let text = if json {
+                    let mut j = computed::json(&listing);
+                    j.push('\n');
+                    j
+                } else {
+                    computed::text(&listing)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(why) => stopped("ls", &why, json),
+        }
+    })
+}
+
+/// `fx cat` on one of #505's computed paths.
+fn computed_cat(
+    asked: Result<computed::Path, String>,
+    last: u64,
+    json: bool,
+    conn: &conn::Conn,
+) -> ExitCode {
+    let path = match asked {
+        Ok(path) if path.file.is_some() => path,
+        Ok(path) => {
+            let dir = path.name.as_deref().map_or_else(
+                || format!("/{}/", path.dir.top()),
+                |n| format!("/{}/{n}/", path.dir.top()),
+            );
+            return fail(&format!(
+                "fx cat: {dir} is a directory; fx ls lists it, and fx cat shows one name under a \
+                 resource, such as /{}/<name>/state",
+                path.dir.top()
+            ));
+        }
+        Err(error) => return fail(&format!("fx cat: {error}")),
+    };
+    connected(conn, |felix| async move {
+        match computed::cat(&felix, &path, last).await {
+            Ok(catted) => {
+                let text = if json {
+                    let mut j = cat::json(&catted);
+                    j.push('\n');
+                    j
+                } else {
+                    cat::text(&catted)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(why) => stopped("cat", &why, json),
+        }
+    })
+}
+
+/// `fx at` on one of #505's computed paths.
+fn computed_at(
+    asked: Result<computed::Path, String>,
+    target: at::Target,
+    json: bool,
+    conn: &conn::Conn,
+) -> ExitCode {
+    let path = match asked {
+        Ok(path) => path,
+        Err(error) => return fail(&format!("fx at: {error}")),
+    };
+    connected(conn, |felix| async move {
+        match computed::at(&felix, &path, target).await {
+            Ok(then) => {
+                let text = if json {
+                    let mut j = computed::at_json(&then);
+                    j.push('\n');
+                    j
+                } else {
+                    computed::at_text(&then)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("at", &format!("{error:#}"), json),
+        }
+    })
+}
+
+/// `fx why` on one of #505's computed paths: the walk from the record that
+/// set it.
+fn computed_why(asked: Result<computed::Path, String>, json: bool, conn: &conn::Conn) -> ExitCode {
+    let path = match asked {
+        Ok(path) => path,
+        Err(error) => return fail(&format!("fx why: {error}")),
+    };
+    connected(conn, |felix| async move {
+        let (lead, start) = match computed::why_from(&felix, &path).await {
+            Ok(found) => found,
+            Err(why) => return stopped("why", &why, json),
+        };
+        let walk = walk::why(&felix, start, walk::Limits::default()).await;
+        let text = if json {
+            let mut j = render::json(&walk);
+            if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&j) {
+                map.insert(
+                    "path".to_owned(),
+                    serde_json::json!(render::escape(path.text.as_bytes())),
+                );
+                map.insert(
+                    "from".to_owned(),
+                    serde_json::json!(render::escape(lead.as_bytes())),
+                );
+                j = serde_json::Value::Object(map).to_string();
+            }
+            j.push('\n');
+            j
+        } else {
+            format!("{lead}\n{}", render::text(&walk))
+        };
+        let code = if walk.end.complete() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        };
+        out(&text, code)
+    })
+}
+
+/// Prints what `fx ls` found, or why it found nothing, with exit status 1.
+fn listed(answer: Result<ls::Listing, String>, json: bool) -> ExitCode {
+    match answer {
+        Ok(listing) => {
+            let text = if json {
+                let mut j = ls::json(&listing);
+                j.push('\n');
+                j
+            } else {
+                ls::text(&listing)
+            };
+            out(&text, ExitCode::SUCCESS)
+        }
+        Err(why) => stopped("ls", &why, json),
+    }
+}
+
+/// Prints why `fx run`, `fx bind` or `fx unbind` stopped with nothing
+/// settled, escaped, with exit status 1. `request` is the offset it asked
+/// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
+/// look for the decision rather than ask twice.
+fn request_stopped(command: &str, why: &str, request: Option<u64>, json: bool) -> ExitCode {
     if json {
         let mut j = render::run_stopped_json(why, request);
         j.push('\n');
         return out(&j, ExitCode::from(1));
     }
-    stopped("run", why, false)
+    stopped(command, why, false)
 }
 
 /// Prints why `fx <command>` stopped, escaped, and exits 1.

@@ -5,7 +5,9 @@ use dioxus::prelude::*;
 
 use super::PageHead;
 use crate::Route;
-use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, Scroll};
+use crate::data::Tally;
+use crate::feed::Feed;
+use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
 
 /// Effect time p95 over the last 24 h, one value an hour, seconds.
 pub(crate) const EFFECT_P95: [f64; 24] = [
@@ -128,36 +130,56 @@ pub(crate) fn needs() -> [Need; 3] {
 #[component]
 pub(crate) fn Overview() -> Element {
     let needs = needs();
-    let parts = vec![
-        Part {
-            label: "Keeping up",
-            count: 7,
-            color: "var(--series-1)",
-        },
-        Part {
-            label: "Behind",
-            count: 2,
-            color: "var(--series-2)",
-        },
-        Part {
-            label: "Needs an operator",
-            count: 1,
-            color: "var(--danger)",
-        },
-    ];
+    let feed = use_context::<Feed>();
+    let read = feed.workloads.read();
+    let notice = read.notice("workloads");
+    let tally = match read.value() {
+        Some(all) => Some(Tally::of(all)),
+        None => read.empty().then(Tally::default),
+    };
+    drop(read);
+    let (running, of_all, need) = match &tally {
+        Some(t) => (
+            t.running().to_string(),
+            format!("of {}", t.all),
+            format!("{} needs an operator", t.need_operator),
+        ),
+        None => ("–".to_string(), String::new(), "not known".to_string()),
+    };
+    let parts = tally.map(|tally| {
+        vec![
+            Part {
+                label: "Keeping up",
+                count: tally.keeping_up(),
+                color: "var(--series-1)",
+            },
+            Part {
+                label: "Behind",
+                count: tally.behind,
+                color: "var(--series-2)",
+            },
+            Part {
+                label: "Needs an operator",
+                count: tally.need_operator,
+                color: "var(--danger)",
+            },
+        ]
+    });
     rsx! {
         PageHead {
             title: "Mission control",
             lede: "Where the cluster stands and what needs you. Each section below sums up one page; open it for the detail.",
         }
 
+        ReadNotice { notice }
+
         div { class: "kpis",
             Kpi {
                 label: "Workloads running",
-                value: "9",
-                small: "of 10".to_string(),
+                value: running,
+                small: of_all,
                 hero: "primary",
-                "1 needs an operator"
+                {need}
             }
             Kpi {
                 label: "Effect time p95",
@@ -217,7 +239,11 @@ pub(crate) fn Overview() -> Element {
                 title: "Workloads by state",
                 meta: "Open Workloads".to_string(),
                 meta_link: Route::Workloads {},
-                Donut { parts, noun: "workloads" }
+                if let Some(parts) = parts {
+                    Donut { parts, noun: "workloads" }
+                } else {
+                    p { class: "note", "Not known: the workloads have not been read." }
+                }
             }
         }
 

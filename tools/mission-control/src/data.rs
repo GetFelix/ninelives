@@ -456,33 +456,67 @@ pub(crate) const TAIL: [(u32, &str, &str, &str); 13] = [
 /// One workload as the log stands at 14:05:00.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Workload {
-    pub(crate) name: &'static str,
-    pub(crate) holder: &'static str,
+    pub(crate) name: String,
+    pub(crate) holder: String,
     pub(crate) epoch: u32,
-    pub(crate) state: &'static str,
-    pub(crate) lag: &'static str,
-    pub(crate) last: &'static str,
+    pub(crate) state: String,
+    pub(crate) lag: String,
+    /// The input records it has not read yet, once it has started.
+    pub(crate) behind: Option<u64>,
+    pub(crate) last: String,
     pub(crate) needs_operator: bool,
     pub(crate) system: bool,
 }
 
-const fn w(
-    name: &'static str,
-    holder: &'static str,
-    epoch: u32,
-    state: &'static str,
-    lag: &'static str,
-    last: &'static str,
-) -> Workload {
+fn w(name: &str, holder: &str, epoch: u32, state: &str, lag: &str, last: &str) -> Workload {
     Workload {
-        name,
-        holder,
+        name: name.to_string(),
+        holder: holder.to_string(),
         epoch,
-        state,
-        lag,
-        last,
+        state: state.to_string(),
+        lag: lag.to_string(),
+        behind: lag.split(' ').next().and_then(|n| n.parse().ok()),
+        last: last.to_string(),
         needs_operator: false,
         system: false,
+    }
+}
+
+/// More records behind than this, and a workload counts as behind.
+const KEEPS_UP: u64 = 10;
+
+/// How a cluster's workloads stand, counted.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Tally {
+    pub(crate) all: u32,
+    pub(crate) need_operator: u32,
+    pub(crate) behind: u32,
+    /// The one furthest behind, and by how many records.
+    pub(crate) most_behind: Option<(String, u64)>,
+}
+
+impl Tally {
+    pub(crate) fn of(workloads: &[Workload]) -> Tally {
+        let count = |f: &dyn Fn(&Workload) -> bool| {
+            u32::try_from(workloads.iter().filter(|w| f(w)).count()).unwrap_or(u32::MAX)
+        };
+        Tally {
+            all: count(&|_| true),
+            need_operator: count(&|w| w.needs_operator),
+            behind: count(&|w| !w.needs_operator && w.behind.is_some_and(|n| n > KEEPS_UP)),
+            most_behind: workloads
+                .iter()
+                .filter_map(|w| Some((w.name.clone(), w.behind.filter(|n| *n > 0)?)))
+                .max_by_key(|(_, n)| *n),
+        }
+    }
+
+    pub(crate) fn running(&self) -> u32 {
+        self.all.saturating_sub(self.need_operator)
+    }
+
+    pub(crate) fn keeping_up(&self) -> u32 {
+        self.running().saturating_sub(self.behind)
     }
 }
 
@@ -712,6 +746,16 @@ mod tests {
         assert_eq!(clock(0), "13:40:00");
         assert_eq!(clock(LOST_S), "13:52:07");
         assert_eq!(clock(SPAN_S), "14:05:00");
+    }
+
+    #[test]
+    fn a_tally_counts_each_workload_once() {
+        let t = Tally::of(&workloads());
+        assert_eq!((t.all, t.running(), t.need_operator), (10, 9, 1));
+        assert_eq!((t.keeping_up(), t.behind), (7, 2));
+        assert_eq!(t.most_behind, Some(("line-4-vision".to_string(), 41)));
+        assert_eq!(t.keeping_up() + t.behind + t.need_operator, t.all);
+        assert_eq!(Tally::of(&[]), Tally::default());
     }
 
     #[test]

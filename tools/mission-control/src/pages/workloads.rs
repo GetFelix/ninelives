@@ -4,8 +4,9 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
-use crate::data::{self, EFFECTS, RAW_9407, RECORDS};
-use crate::ui::{Kpi, Panel, Scroll};
+use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Tally};
+use crate::feed::Feed;
+use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::{Moment, Route};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,7 +40,16 @@ pub(crate) fn Workloads() -> Element {
     let mut stop_open = use_signal(|| false);
     let state_at = use_signal(|| 9412u32);
 
-    let all = data::workloads();
+    let feed = use_context::<Feed>();
+    let read = feed.workloads.read();
+    let notice = read.notice("workloads");
+    let all = read.value().cloned().unwrap_or_default();
+    drop(read);
+    let tally = Tally::of(&all);
+    let (most, most_by) = match tally.most_behind.clone() {
+        Some((name, n)) => (name, n.to_string()),
+        None => ("every workload keeps up".to_string(), "0".to_string()),
+    };
     let picked = moment
         .workload
         .read()
@@ -49,9 +59,16 @@ pub(crate) fn Workloads() -> Element {
         .iter()
         .find(|w| w.name == picked)
         .or_else(|| all.iter().find(|w| w.name == "temp-alerts"))
+        .or(all.first())
         .cloned();
     let Some(w) = w else {
-        return rsx! {};
+        return rsx! {
+            PageHead {
+                title: "Workloads",
+                lede: "Every workload, its holder and how far behind it is.",
+            }
+            ReadNotice { notice }
+        };
     };
     let is_ta = w.name == "temp-alerts";
     let is_cam = w.name == "cam-dedupe";
@@ -60,7 +77,7 @@ pub(crate) fn Workloads() -> Element {
     } else if w.system {
         format!("{} · system", w.state)
     } else {
-        w.state.to_string()
+        w.state.clone()
     };
     let lease = if is_cam {
         "never claimed"
@@ -106,20 +123,27 @@ pub(crate) fn Workloads() -> Element {
             },
         }
 
+        ReadNotice { notice }
+
         div { class: "kpis",
-            Kpi { label: "Workloads", value: "10", hero: "primary", "9 running" }
+            Kpi {
+                label: "Workloads",
+                value: "{tally.all}",
+                hero: "primary",
+                "{tally.running()} running"
+            }
             Kpi {
                 label: "Need an operator",
-                value: "1",
+                value: "{tally.need_operator}",
                 spark: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
                 span { class: "bad", "cam-dedupe since 13:58" }
             }
             Kpi {
                 label: "Most behind",
-                value: "41",
+                value: most_by,
                 small: "records".to_string(),
                 spark: vec![0.0, 1.7, 5.0, 8.3, 10.8, 14.9, 17.4, 19.0, 21.5, 23.2, 24.0, 24.0],
-                "line-4-vision"
+                {most}
             }
             Kpi {
                 label: "Effects in flight",
@@ -131,7 +155,7 @@ pub(crate) fn Workloads() -> Element {
 
         Panel {
             title: "All workloads",
-            meta: "10 · needs you first · press a row to open it below".to_string(),
+            meta: format!("{} · needs you first · press a row to open it below", tally.all),
             Scroll { label: "All workloads",
                 table { class: "table", style: "min-width:680px",
                     thead {
@@ -150,21 +174,21 @@ pub(crate) fn Workloads() -> Element {
                                 key: "{row.name}",
                                 class: if row.name == w.name { "click sel" } else { "click" },
                                 onclick: move |_| {
-                                    moment.workload.set(Some(row.name.to_string()));
+                                    moment.workload.set(Some(row.name.clone()));
                                     stop_open.set(false);
                                 },
                                 td { class: "mono",
-                                    {row.name}
+                                    "{row.name}"
                                     if row.system {
                                         " "
                                         span { class: "dim", "system" }
                                     }
                                 }
-                                td { class: if row.needs_operator { "mono dim" } else { "mono" }, {row.holder} }
+                                td { class: if row.needs_operator { "mono dim" } else { "mono" }, "{row.holder}" }
                                 td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.epoch}" }
-                                td { class: if row.needs_operator { "warn" } else { "" }, {row.state} }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, {row.lag} }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, {row.last} }
+                                td { class: if row.needs_operator { "warn" } else { "" }, "{row.state}" }
+                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.lag}" }
+                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.last}" }
                             }
                         }
                     }
@@ -174,7 +198,7 @@ pub(crate) fn Workloads() -> Element {
 
         section { class: "panel",
             div { class: "panel-head",
-                h2 { class: "panel-title mono", {w.name} }
+                h2 { class: "panel-title mono", "{w.name}" }
                 div { class: "actions",
                     Link { class: "btn", to: Route::Why {}, "Why" }
                     Link { class: "btn", to: Route::Run {}, "Change spec" }
@@ -189,7 +213,7 @@ pub(crate) fn Workloads() -> Element {
                 dt { "Lease" }
                 dd { {lease} }
                 dt { "Input lag" }
-                dd { {w.lag} }
+                dd { "{w.lag}" }
                 dt { "Submitted by" }
                 dd { {submitted} }
                 dt { "Spec" }

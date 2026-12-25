@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use crate::access::{self, Act};
 use crate::audit::{Outcome, Source};
 use crate::data::{self, Role};
+use crate::feed::Feed;
 use crate::teams::{self, Session};
 use crate::view::View;
 use crate::{LOGO_DARK, LOGO_LIGHT, Moment, Route};
@@ -192,18 +193,20 @@ pub(crate) fn Shell() -> Element {
     });
 
     let machines = data::machines();
-    let workloads = data::workloads();
+    let feed = use_context::<Feed>();
+    let read = feed.workloads.read();
+    let workloads = read.value().cloned().unwrap_or_default();
+    let workloads_notice = read.notice("workloads");
+    drop(read);
+    let known = workloads.clone();
 
     let mut jump = move || {
         let q = query.read().trim().to_lowercase();
         if q.is_empty() {
             return;
         }
-        if let Some(w) = data::workloads()
-            .into_iter()
-            .find(|w| w.name.contains(q.as_str()))
-        {
-            moment.workload.set(Some(w.name.to_string()));
+        if let Some(w) = known.iter().find(|w| w.name.contains(q.as_str())) {
+            moment.workload.set(Some(w.name.clone()));
             nav.push(Route::Workloads {});
         } else if let Some(m) = data::machines()
             .into_iter()
@@ -519,6 +522,9 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
                 ul { class: "tree-list",
+                    if let Some(n) = workloads_notice {
+                        li { class: "t-note", "{n.title} {n.detail}" }
+                    }
                     match tree_by() {
                         TreeBy::Machine if datacenter => rsx! {
                             li { class: "t0",

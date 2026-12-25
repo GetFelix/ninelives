@@ -219,8 +219,8 @@ does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
-fx maps itself; /vm, /vol, /net, /node, /app and /lib, kept for computed paths
-not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+fx maps itself; /vm and /node, computed as above; /vol, /net, /app and /lib,
+kept for computed paths not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
 name in the name service's tree, which fx ls and fx cat read and fx bind and
 fx unbind change.
 

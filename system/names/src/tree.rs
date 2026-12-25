@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::path::{principal_of, segment_of};
+use crate::path::{check_name, principal_of, segment_of};
 use crate::target::Target;
 
 /// The most names in all views together (N8), so a full tree's rendering
@@ -34,7 +34,9 @@ pub fn entry_key(view: &str, path: &str) -> String {
 /// A key split back into its view and its path. Neither a segment nor a path
 /// holds `:`, so a key splits one way only. `None` for a key that is
 /// neither `root:<path>` nor `u:<segment>:<path>`, with a segment that
-/// decodes as a principal and a path that starts with `/`.
+/// decodes as a principal and a path that is a name's. So a client that
+/// shows the names of a tree shows only bytes a path may hold, whoever wrote
+/// the outputs it folded.
 pub fn split_key(key: &str) -> Option<(&str, &str)> {
     let (view, path) = if let Some(path) = key.strip_prefix("root:") {
         (ROOT_VIEW, path)
@@ -44,7 +46,8 @@ pub fn split_key(key: &str) -> Option<(&str, &str)> {
         let view = key.get(..key.len().checked_sub(path.len())?.checked_sub(1)?)?;
         (view, path)
     };
-    path.starts_with('/').then_some((view, path))
+    check_name(path).ok()?;
+    Some((view, path))
 }
 
 /// The format of the rendering and of the snapshot, which are the same JSON.

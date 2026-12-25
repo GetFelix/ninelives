@@ -8,12 +8,12 @@ inputs produced a record. It is a client on the user's own computer
 
 Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/),
 and `fx issuer`'s commands but Log. `fx ls` and `fx cat`, which read the name
-service's tree, and `fx bind` and `fx unbind`, which change it, are built on
-branch `names/fx` ([`fx ls`](#fx-ls), [`fx cat`](#fx-cat),
+service's tree, and `fx bind` and `fx unbind`, which change it, are built
+([`fx ls`](#fx-ls), [`fx cat`](#fx-cat),
 [`fx bind` and `fx unbind`](#fx-bind-and-fx-unbind)). The computed paths
 `/vm` and `/node` ([#505](https://github.com/GetFelix/ninelives/issues/505)),
-which `fx ls`, `fx cat`, `fx at` and `fx why` take, are built on the same
-branch ([Computed paths](#computed-paths)).
+which `fx ls`, `fx cat`, `fx at` and `fx why` take, are built
+too ([Computed paths](#computed-paths)).
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)).
 

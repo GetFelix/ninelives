@@ -85,6 +85,11 @@ fn keys_split_back_into_their_view_and_path() {
         "u:Alice:/svc",
         "other:/svc",
         "u:_zz:/svc",
+        "root:/",
+        "root:/svc/",
+        "root:/svc/../a",
+        "root:/svc/\u{1b}[2J",
+        "root:/svc/a\nb",
     ] {
         assert_eq!(split_key(bad), None, "{bad:?}");
     }
@@ -105,6 +110,9 @@ fn entry_outputs_fold_into_the_tree() {
     let keys: Vec<&str> = tree.entries().map(|(key, _)| key).collect();
     assert_eq!(keys, ["root:/svc/a"]);
     assert!(tree.apply("nobody:/svc/a", b"").is_err());
+    let hostile = "root:/svc/\u{1b}[2Jb";
+    let payload = entry("d", 3).encode().unwrap();
+    assert!(tree.apply(hostile, &payload).is_err());
     assert!(tree.apply("root:/svc/b", b"{}").is_err());
     assert_eq!(tree.len(), 1);
 }

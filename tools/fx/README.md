@@ -11,8 +11,8 @@ in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
 `fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
-commands but Log. `fx ls`, `fx cat`, `fx bind` and `fx unbind` are built on
-branch `names/fx`, and so are the computed paths `/vm` and `/node`.
+commands but Log. So are `fx ls`, `fx cat`, `fx bind` and `fx unbind`, and the
+computed paths `/vm` and `/node`.
 
 ## What it does
 

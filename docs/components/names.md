@@ -1,6 +1,6 @@
 # Name service
 
-Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built on branch `names/program` ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, and slice 3, `fx bind`, `fx unbind` and `fx cat`, are built on branch `names/fx` ([fx ls](fx.md#fx-ls), [fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind), [fx cat](fx.md#fx-cat)). #505's computed paths `/vm` and `/node` are built on the same branch ([Computed paths](#computed-paths)).
+Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, and slice 3, `fx bind`, `fx unbind` and `fx cat`, are built ([fx ls](fx.md#fx-ls), [fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind), [fx cat](fx.md#fx-cat)). #505's computed paths `/vm` and `/node` are built too ([Computed paths](#computed-paths)).
 
 ## What it does
 
@@ -198,7 +198,7 @@ writes as an `entry` output too, at most 1,024 names, once the cache exists.
 
 ### Computed paths
 
-Built on branch `names/fx` for `/vm` and `/node`, the first slice of
+Built for `/vm` and `/node`, the first slice of
 [#505](https://github.com/GetFelix/ninelives/issues/505) ([fx's computed
 paths](fx.md#computed-paths)). `/vol`, `/net`, `/app` and `/lib` stay
 reserved and not built.
@@ -275,11 +275,11 @@ as a system workload of the namespace, like admission, until then.
 
 1. The program (`system/names/`), its decisions and `entry` outputs, with
    replay tests; deployed beside admission in the test image's smoke cluster,
-   with `render`. The program and its tests are built on branch
-   `names/program`; the deployment is not.
+   with `render`. The program and its tests are built;
+   the deployment is not.
 2. fx resolves any path, read only, from the rendering and the outputs after
    it, and `fx ls <dir>` lists a directory. fx's paths keep working with no
-   name service running. Built on branch `names/fx` as `fx ls <path>`
+   name service running. Built as `fx ls <path>`
    ([fx ls](fx.md#fx-ls)): a directory, or what one path names. fx links this
    crate natively for the path rules, the principal's segment, the keys
    (`own_view`, `entry_key`, `split_key`) and the fold of `entry` outputs
@@ -287,7 +287,7 @@ as a system workload of the namespace, like admission, until then.
    writes it by.
 3. `fx bind` and `fx unbind`, which publish requests the way `fx run` does,
    through the same writer, extended by one call (I13 is widened, in that
-   slice's design change). Built on branch `names/fx`
+   slice's design change). Built
    ([fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind)): the writer has a
    third method, a conditional publish on `sys.names.in`, and fx.md's I13
    says so. The request is built and checked by the program's crate
@@ -297,11 +297,11 @@ as a system workload of the namespace, like admission, until then.
    a path as `fx ls` does and shows the target: a stream's last records, a
    workload's last outputs, decoded, or a cache entry's value.
 4. Mission control shows the tree in its resource tree.
-
-The computed paths are #505's, beside these slices: `/vm` and `/node` are
-built on branch `names/fx` ([Computed paths](#computed-paths)).
 5. Once NineLives ships a felixd with views (felixd PR 422), the spec sets
    `view = "entry"` and clients read `views` instead.
+
+The computed paths are #505's, beside these slices: `/vm` and `/node` are
+built ([Computed paths](#computed-paths)).
 
 ## Invariants
 

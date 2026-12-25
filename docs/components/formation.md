@@ -148,16 +148,25 @@ on every member and no machine composes it:
 
 | Field | Value |
 |---|---|
-| `display_name` | The cluster name |
+| `display_name` | The cluster name: its `FELIX_RAFT_CLUSTER_ID`, the one name the issuer keeps for the cluster |
 | `idp_issuers` | One entry: `issuer` the cluster's issuer name, `audiences` the control-plane name, `jwks` the active and standby assertion public keys, `single_use_jti: true`, `max_token_lifetime_seconds: 60`, `claim_mappings` `sub` and `groups` |
 | `initial_admin_principals` | `group:<issuer name>#operators` |
-| `groupings` | `group:<issuer name>#felixd` to felixd's node role; `group:<issuer name>#broker` to the broker role; for each founding node, `group:<issuer name>#node-<id>` to that node's `node.manage` role |
-| `policies` | `node.manage` over `node:<id>` for each founding node's role |
+| `groupings` | `group:<issuer name>#felixd` to felixd's node role, `role:felixd.default.node` (NineLives runs felixd in the `default` namespace, [felixd-contract.md](../felixd-contract.md)); `group:<issuer name>#broker` to `role:ninelives.broker`; `group:<issuer name>#operators` to `role:ninelives.operator`; for each founding node, `group:<issuer name>#node-<id>` to `role:node-<id>` |
+| `policies` | `node.view` over `cluster:*` for `role:ninelives.broker`, which a broker's credential needs for Felix's catalog feeds; `tenant.manage`, `node.view` and `node.manage` over `cluster:*` for `role:ninelives.operator`; `node.manage` over `node:<id>` for each founder's `role:node-<id>`. Felix lets only the bootstrap write cluster-scope rules ([Felix control plane](https://github.com/GetFelix/felix/blob/v0.8.1/docs/control-plane.md#metadata-api-authorization), "Day 0"), so they are here or nowhere |
 
 felixd's node role gets its policies from `felixd init` (below); a
-grouping may name a role before it has policies. Storage nodes joined
-later get their `node.manage` from the operator's token command, as the
-join design already says.
+grouping may name a role before it has policies.
+
+**Open: storage nodes joined after formation.** The join design has the
+operator's token command grant `node.manage` over `node:<id>` to a new
+storage node's group. Felix writes a policy only for a caller with
+`rbac.policy.manage` over the rule's object, and a node scope is contained
+by no other scope, `cluster:*` included, so after the bootstrap nobody may
+be able to write that rule. Slice 5's qemu test with a storage machine
+settles it against Felix 0.8.1. If it holds, the fix is a Felix change (a
+cluster-scope rule allowing node grants), not a broader broker role: a
+broker that can manage every node is what Felix's node scope exists to
+prevent.
 
 The bootstrap listener stays on after formation, on loopback, because the
 init cannot change a running service's environment and a restart to drop

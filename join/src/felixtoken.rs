@@ -468,7 +468,7 @@ fn check_host(host: &str) -> Result<(), Error> {
     }
 }
 
-fn check_tenant(tenant: &str) -> Result<(), Error> {
+pub(crate) fn check_tenant(tenant: &str) -> Result<(), Error> {
     let ok = !tenant.is_empty()
         && tenant.len() <= 63
         && tenant
@@ -575,7 +575,7 @@ fn content_length(answer: &[u8]) -> Option<usize> {
 }
 
 /// The status and the body of an HTTP/1.1 answer with a `Content-Length`.
-fn http_answer(answer: &[u8]) -> Result<(u16, &[u8]), Error> {
+pub(crate) fn http_answer(answer: &[u8]) -> Result<(u16, &[u8]), Error> {
     let end = answer
         .windows(4)
         .take(HEAD_MAX)
@@ -630,7 +630,7 @@ fn http_answer(answer: &[u8]) -> Result<(u16, &[u8]), Error> {
     Ok((status, body))
 }
 
-fn first_line(body: &[u8]) -> String {
+pub(crate) fn first_line(body: &[u8]) -> String {
     body.iter()
         .take_while(|&&b| b != b'\n')
         .take(200)
@@ -646,7 +646,7 @@ fn first_line(body: &[u8]) -> String {
 
 /// A top-level JSON value, as far as this needs one.
 #[derive(Debug, PartialEq, Eq)]
-enum Value {
+pub(crate) enum Value {
     /// A string with no escapes.
     String(Vec<u8>),
     /// A non-negative integer.
@@ -657,7 +657,7 @@ enum Value {
 
 /// The keys and values of a JSON object, top level only. Strings with
 /// escapes are read as [`Value::Other`]; nested values are skipped.
-fn flat_object(json: &[u8]) -> Option<Vec<(Vec<u8>, Value)>> {
+pub(crate) fn flat_object(json: &[u8]) -> Option<Vec<(Vec<u8>, Value)>> {
     let mut p = Parser { s: json, i: 0 };
     p.ws();
     p.expect(b'{')?;

@@ -119,16 +119,16 @@ pub(crate) fn Library(find: Find) -> Element {
                                 "You give: "
                                 {library::gives(e).join(" · ")}
                             }
+                            if library::start_off(e).is_some() {
+                                p { class: "xs muted", "Can't be started yet" }
+                            }
                         }
                     }
                 }
             }
         }
         p { class: "note",
-            "These entries come with mission control. "
-            if entries.iter().all(|e| library::start_off(e).is_some()) {
-                "Their programs are not published yet, so none can be started."
-            }
+            "These entries come with mission control."
         }
     }
 }

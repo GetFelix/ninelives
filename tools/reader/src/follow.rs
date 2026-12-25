@@ -361,6 +361,8 @@ mod tests {
         put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
         let out = "wl.names.out".to_owned();
         log.slow.insert(out, Duration::from_secs(12));
+        // Asking for a stream that is not there would hold up each look.
+        log.streams.insert("sys.intake".to_owned(), Vec::new());
         let news = heard(&log, Duration::from_secs(15), true);
         // Only what is new is read the second time.
         assert_eq!(
@@ -386,6 +388,7 @@ mod tests {
     fn a_failed_connection_ends_it_and_a_refusal_does_not() {
         let mut log = MemLog {
             broken: Some(ReadError::Failed("closed".into())),
+            streams: [("sys.intake".to_owned(), Vec::new())].into(),
             ..MemLog::default()
         };
         let news = heard(&log, Duration::from_secs(9), false);

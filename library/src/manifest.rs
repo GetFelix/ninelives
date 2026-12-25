@@ -438,6 +438,7 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         }
     }
     let one_of = one_of(&mut r, &ids);
+    let ordered = ordered(&mut r, &settings);
     r.end();
     if problems.len() > before {
         return None;
@@ -449,6 +450,7 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         names,
         settings,
         one_of,
+        ordered,
     })
 }
 
@@ -532,6 +534,7 @@ fn kind(r: &mut Reader<'_>) -> Option<Kind> {
         "field" => Some(Kind::Field),
         "fields" => Some(Kind::Fields),
         "pairs" => Some(Kind::Pairs),
+        "output" => Some(Kind::Output),
         "json" => Some(Kind::Json),
         "number" => {
             let (min, max) = (r.maybe_number("min"), r.maybe_number("max"));
@@ -556,7 +559,9 @@ fn kind(r: &mut Reader<'_>) -> Option<Kind> {
         _ => {
             r.problem(
                 "type",
-                format!("{kind:?} is not text, number, duration, field, fields, pairs or json"),
+                format!(
+                    "{kind:?} is not text, number, duration, field, fields, pairs, output or json"
+                ),
             );
             None
         }
@@ -588,6 +593,40 @@ fn one_of(r: &mut Reader<'_>, ids: &BTreeSet<&str>) -> Vec<Vec<String>> {
                 "one-of",
                 format!("{name:?} is not a setting of this program"),
             );
+        }
+        read.push(names);
+    }
+    read
+}
+
+/// Pairs of settings that hold numbers, the lower one first.
+fn ordered(r: &mut Reader<'_>, settings: &[Setting]) -> Vec<[String; 2]> {
+    let pairs = match r.left.remove("ordered") {
+        None => return Vec::new(),
+        Some(Value::Array(pairs)) => pairs,
+        Some(_) => {
+            r.problem("ordered", "is not a list of pairs of settings");
+            return Vec::new();
+        }
+    };
+    let mut read = Vec::new();
+    for pair in pairs {
+        let names = match pair.as_array().map(Vec::as_slice) {
+            Some([Value::String(low), Value::String(high)]) if low != high => {
+                [low.clone(), high.clone()]
+            }
+            _ => {
+                r.problem("ordered", "holds something that is not two settings");
+                continue;
+            }
+        };
+        for name in &names {
+            let what = match settings.iter().find(|s| s.id == *name).map(|s| &s.kind) {
+                Some(Kind::Number { .. }) => continue,
+                Some(_) => "is not a number",
+                None => "is not a setting of this program",
+            };
+            r.problem("ordered", format!("{name:?} {what}"));
         }
         read.push(names);
     }

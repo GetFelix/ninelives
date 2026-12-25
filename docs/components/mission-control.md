@@ -188,9 +188,11 @@ and client certificate:
 
 It looks every two seconds, and every read is bounded, so a look costs the
 same however long the streams are. What a bound leaves out is shown as "not
-known". Lease history and effects are not read yet. Machine figures
-(CPU, memory, disk, network) need the machines' reports, which are designed in
-[figures.md](figures.md) and not built.
+known", and so is how far behind a workload is when an input it has read from is
+gone, or when a machine has it and it has no output stream. Lease history and
+effects are not read yet. Machine figures (CPU, memory, disk, network) need the
+machines' reports, which are designed in [figures.md](figures.md) and not
+built.
 
 How far behind a workload is can be a range. A workload that writes nothing
 for an input, as a filter does, leaves no mark of having read it until its next
@@ -218,7 +220,8 @@ payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 over names, summaries and settings and a tab for each category. The search and
 the category are the page's address, as a table's view is. An entry names its
 category in its manifest; one this build has no words for is shown by its id.
-Each entry has a page: who publishes it, what it may see, its settings, and
+One whose module no release ships yet says that it can't be started. Each entry
+has a page: who publishes it, what it may see, its settings, and
 what the page of a run will show. The entries are read by `nl-library`, the
 crate that checks them ([library.md](library.md)). They are the ones in
 `library/entries/` and come with the app, on the sample and on a cluster alike:

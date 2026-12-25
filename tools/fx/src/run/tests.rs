@@ -71,6 +71,9 @@ impl Cluster {
         let decisions = names::output_stream(names::ADMISSION);
         log.streams.insert(decisions.clone(), Vec::new());
         log.streams.insert(names::SPECS.to_owned(), Vec::new());
+        for input in ["orders", "prices", "sys.names.in", "wl.prices.out"] {
+            log.streams.insert(input.to_owned(), Vec::new());
+        }
         let cluster = Cluster {
             log: RefCell::new(log),
             intake: RefCell::new(Vec::new()),
@@ -280,6 +283,33 @@ fn runs_a_module_through_admission_as_the_user() {
     ));
     // The tail came from a refused write, then one write at it.
     assert_eq!(*cluster.publishes.borrow(), [u64::MAX, 2]);
+}
+
+/// Admission would accept it, and the workload would wait for a stream nobody
+/// writes.
+#[test]
+fn a_mistyped_input_is_refused_before_anything_is_written() {
+    let cluster = Cluster::new(Admission::Decides);
+    let asked = ask(&["orders", "ordres"]);
+    let Err(Stopped::Unasked(why)) = submit(&cluster, &asked, &counter()) else {
+        panic!()
+    };
+    let why = why.to_string();
+    assert!(why.starts_with("there is no stream ordres,"), "{why}");
+    assert!(cluster.puts.borrow().is_empty() && cluster.publishes.borrow().is_empty());
+}
+
+#[test]
+fn an_input_that_is_there_or_made_with_the_workload_is_not_refused() {
+    let cluster = Cluster::new(Admission::Decides);
+    // Felix says there is none for a moment, as of one just made.
+    let log = cluster.log.borrow();
+    log.unserved.borrow_mut().insert("orders".to_owned(), 1);
+    drop(log);
+    submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+    let own = names::input_stream(ID);
+    let submitted = submit(&cluster, &ask(&[&own]), &counter()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
 }
 
 #[test]

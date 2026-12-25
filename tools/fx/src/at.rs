@@ -521,10 +521,10 @@ pub(crate) async fn snapshots<L: Log>(
     let snaps_tail = tail(log, &snaps).await?;
     // A workload that never archived has no such stream. One whose spec
     // archives has it, so it is waited for.
-    let archive_tail = match log.tail(&archive).await {
-        Err(ReadError::NoStream) if spec.archive_every.is_none() => 0,
-        Ok(tail) => tail,
-        Err(_) => tail(log, &archive).await?,
+    let archive_tail = match walk::known_tail(log, &archive).await {
+        Ok(Some(tail)) => tail,
+        Ok(None) if spec.archive_every.is_none() => 0,
+        _ => tail(log, &archive).await?,
     };
     let mut found = Vec::new();
     // The archive first: the sort keeps equals in order and the nearest

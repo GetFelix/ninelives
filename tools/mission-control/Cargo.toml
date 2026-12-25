@@ -37,10 +37,18 @@ web-sys = { version = "0.3.107", optional = true, features = [
   "Window",
 ] }
 
+# Reads a cluster as the person using the app: the connection and record
+# formats fx uses, never with the reader's `write` feature. For the desktop
+# build only. The web build sends nothing (I2, decision 0020), so WebAssembly
+# cannot link it with any feature; mission-control.yml checks that too. Nor can
+# Windows, where the reader cannot yet check who may read a secret file.
+[target.'cfg(unix)'.dependencies]
+ninelives-reader = { path = "../reader", optional = true }
+
 [features]
 default = ["web"]
 web = ["dioxus/web", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
-desktop = ["dioxus/desktop"]
+desktop = ["dioxus/desktop", "dep:ninelives-reader"]
 mobile = ["dioxus/mobile"]
 
 [lints]

@@ -80,7 +80,7 @@ impl Submitter {
 /// else may have been.
 fn answered(error: &anyhow::Error) -> WriteError {
     match read_error(error) {
-        ReadError::Failed(why) => WriteError::Unknown(why),
+        ReadError::Failed(why) | ReadError::Refused(why) => WriteError::Unknown(why),
         refused => WriteError::NotWritten(refused),
     }
 }

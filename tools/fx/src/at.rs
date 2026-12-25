@@ -188,7 +188,7 @@ pub(crate) fn failed(stream: &StreamRef, error: ReadError) -> anyhow::Error {
         .into(),
         ReadError::NotWritten => anyhow!("{} has no record there yet", stream.name),
         ReadError::NoStream => anyhow!("Felix knows no stream {}", stream.name),
-        ReadError::NotReady(why) | ReadError::Failed(why) => {
+        ReadError::NotReady(why) | ReadError::Refused(why) | ReadError::Failed(why) => {
             anyhow!("reading {}: {why}", stream.name)
         }
     }

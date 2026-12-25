@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 use crate::access::{self, Act};
 use crate::audit::Outcome;
+use crate::connect;
 use crate::data;
 use crate::feed::{Feed, Host};
 use crate::teams::{self, Session};
@@ -500,10 +501,19 @@ pub(crate) fn Shell() -> Element {
                         }
                         span { class: "needs-word", " need you" }
                     }
-                    span {
-                        class: "chip new",
-                        title: "Every figure in this build is a fixed sample; it reads no cluster yet",
-                        "Sample data"
+                    if connect::CONNECTS {
+                        button {
+                            class: "chip new",
+                            title: "Every figure is a fixed sample. Go to the connection settings",
+                            onclick: move |_| connect::again(),
+                            "Sample data"
+                        }
+                    } else {
+                        span {
+                            class: "chip new",
+                            title: "Every figure in this build is a fixed sample; it reads no cluster yet",
+                            "Sample data"
+                        }
                     }
                     button {
                         class: "{pos_class}",

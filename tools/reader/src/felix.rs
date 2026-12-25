@@ -8,18 +8,21 @@
 //! hands it out, for `fx run`.
 
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use felix_client::{
-    BrokerError, Client, ClientConfig, ClientIdentity, CursorErrorReason, ErrorCode,
+    AuthError, BrokerError, Client, ClientConfig, ClientIdentity, CursorErrorReason, ErrorCode,
     ReconnectPolicy, Seed, SubscribeCursorError, TokenFuture, TokenProvider, quic_client_config,
     quic_client_config_with_identity, root_store_from_pem_file,
 };
 
+use crate::check;
 use crate::conn::{Broker, Conn, read_token};
 use crate::path::{Space, StreamRef};
+use crate::settings::Setting;
 use crate::walk::{Log, Page, ReadError, Rec};
 
 /// Streams have one shard, as felixd uses them.
@@ -51,14 +54,35 @@ pub async fn client(conn: &Conn) -> Result<Arc<Client>> {
     open(conn).await
 }
 
+/// The message on top alone, and why `path` cannot be opened when that is it.
+/// The reason under a file that does not parse can quote the file, which may
+/// be a key.
+fn outer(error: &anyhow::Error, path: &Path) -> anyhow::Error {
+    let opened = std::fs::metadata(path).and_then(|m| match m.is_file() {
+        true => std::fs::File::open(path).map(drop),
+        false => Ok(()),
+    });
+    match opened {
+        Ok(()) => anyhow::Error::msg(error.to_string()),
+        Err(why) => anyhow::anyhow!("{error}: {why}"),
+    }
+}
+
+/// Whether loading an identity failed at its key, not its certificate.
+fn of_key(error: &anyhow::Error) -> bool {
+    error.to_string().contains("private key")
+}
+
 async fn open(conn: &Conn) -> Result<Arc<Client>> {
     // The CA file is the only trust root: fx never passes `None`, which
     // would mean the platform's roots.
-    let roots = Arc::new(root_store_from_pem_file(&conn.ca_file)?);
+    let roots =
+        Arc::new(root_store_from_pem_file(&conn.ca_file).map_err(|e| outer(&e, &conn.ca_file))?);
     let quinn = match &conn.identity {
         Some((cert, key)) => quic_client_config_with_identity(
             Some(roots),
-            ClientIdentity::from_pem_files(cert, key)?,
+            ClientIdentity::from_pem_files(cert, key)
+                .map_err(|e| outer(&e, if of_key(&e) { key } else { cert }))?,
             true,
         )?,
         None => quic_client_config(Some(roots), true)?,
@@ -94,6 +118,54 @@ async fn open(conn: &Conn) -> Result<Arc<Client>> {
 impl Felix {
     pub async fn connect(conn: &Conn) -> Result<Felix> {
         Ok(Felix::reading(open(conn).await?, conn))
+    }
+
+    /// Connects, and reads once to see that the token may. When something is
+    /// wrong, says which setting to look at. No message holds the token or
+    /// the key.
+    pub async fn check(conn: &Conn) -> Result<Felix, Vec<(Setting, String)>> {
+        let faults = check::files(conn);
+        if !faults.is_empty() {
+            return Err(faults);
+        }
+        let one = |setting, why: String| vec![(setting, why)];
+        // As in `outer`, a file that does not parse is not quoted.
+        let roots = root_store_from_pem_file(&conn.ca_file)
+            .map_err(|e| one(Setting::CaFile, e.to_string()))?;
+        if let Some((cert, key)) = &conn.identity {
+            let identity = ClientIdentity::from_pem_files(cert, key).map_err(|e| {
+                let at = if of_key(&e) {
+                    Setting::KeyFile
+                } else {
+                    Setting::CertFile
+                };
+                one(at, e.to_string())
+            })?;
+            quic_client_config_with_identity(Some(Arc::new(roots)), identity, true).map_err(
+                |_| {
+                    let why = "This key does not belong to the certificate, or is of a kind Felix cannot use.";
+                    one(Setting::KeyFile, why.to_owned())
+                },
+            )?;
+        }
+        let felix = Felix::connect(conn).await.map_err(|error| {
+            let why = format!("{error:#}");
+            let at = match error.downcast_ref::<AuthError>() {
+                Some(_) => {
+                    let why = format!(
+                        "The brokers refused this token. It may have expired or been revoked, or be for another tenant than {}: {why}",
+                        conn.tenant
+                    );
+                    return one(Setting::TokenFile, why);
+                }
+                None => check::at_fault(&why),
+            };
+            one(at, why)
+        })?;
+        match felix.cache_get(check::CACHE, check::KEY).await {
+            Ok(_) => Ok(felix),
+            Err(error) => Err(vec![check::unread(conn, error)]),
+        }
     }
 
     /// Reads through `client`, a connection [`client`] made.
@@ -136,6 +208,7 @@ pub fn read_error(error: &anyhow::Error) -> ReadError {
     match error.downcast_ref::<BrokerError>().map(|b| &b.code) {
         Some(ErrorCode::NotFound) => ReadError::NoStream,
         Some(ErrorCode::ShardUnavailable) => ReadError::NotReady(format!("{error:#}")),
+        Some(ErrorCode::Forbidden) => ReadError::Refused(format!("{error:#}")),
         _ => ReadError::Failed(format!("{error:#}")),
     }
 }
@@ -239,10 +312,12 @@ mod tests {
     #[test]
     fn i1_no_other_module_reaches_the_client() {
         for (file, source) in [
+            ("check.rs", include_str!("check.rs")),
             ("conn.rs", include_str!("conn.rs")),
             ("formats.rs", include_str!("formats.rs")),
             ("lib.rs", include_str!("lib.rs")),
             ("path.rs", include_str!("path.rs")),
+            ("settings.rs", include_str!("settings.rs")),
             ("testing.rs", include_str!("testing.rs")),
             ("walk.rs", include_str!("walk.rs")),
         ] {

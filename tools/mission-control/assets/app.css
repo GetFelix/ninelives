@@ -99,6 +99,18 @@ a.chip,button.chip{cursor:pointer}
 .page-lede{margin:var(--space-2) 0 0;color:var(--muted);max-width:760px}
 .actions{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center}
 /* card */
+.connect{max-width:720px;margin:0 auto;padding:var(--space-6) var(--space-4)}
+.connect .logo{height:28px;width:auto;margin-bottom:var(--space-5)}
+.connect h1{margin:0 0 var(--space-2)}
+.connect p{margin:0 0 var(--space-4);color:var(--muted)}
+.connect form{display:grid;gap:var(--space-4)}
+.setting{display:grid;gap:var(--space-1)}
+.setting label{font-weight:var(--weight-medium)}
+.setting label .muted{font-weight:var(--weight-regular)}
+.setting .hint{color:var(--muted);font-size:var(--text-sm)}
+.setting .fault{color:var(--danger);font-size:var(--text-sm);overflow-wrap:anywhere}
+.setting .input[aria-invalid=true]{border-color:var(--danger)}
+.connect .acts{display:flex;flex-wrap:wrap;gap:var(--space-2)}
 .panel{background:var(--card-fill);border:1px solid var(--card-line);box-shadow:var(--card-shadow);border-radius:var(--radius-xl);padding:var(--surface-pad);margin-bottom:var(--surface-gap)}
 .panel-head{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);align-items:baseline;justify-content:space-between;margin-bottom:var(--space-4)}
 .panel-title{font:var(--weight-bold) var(--text-md)/1.3 var(--font-sans);color:var(--text);margin:0}

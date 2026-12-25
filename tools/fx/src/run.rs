@@ -504,7 +504,7 @@ fn read(error: ReadError) -> anyhow::Error {
         ReadError::NotWritten => anyhow::anyhow!("past the stream's end"),
         ReadError::NoStream => anyhow::anyhow!("Felix knows no such stream"),
         ReadError::NotReady(why) => anyhow::anyhow!("no broker serves it right now: {why}"),
-        ReadError::Failed(why) => anyhow::anyhow!("{why}"),
+        ReadError::Refused(why) | ReadError::Failed(why) => anyhow::anyhow!("{why}"),
     }
 }
 

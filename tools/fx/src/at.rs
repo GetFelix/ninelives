@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::module::{self, Head};
@@ -21,10 +20,9 @@ use felixd_core::snapshot::{self, Manifest, Record as SnapRecord, Taken};
 use felixd_core::spec::{SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names};
 use felixd_runtime::{Input, Runtime, Workload};
-use tokio::time::Instant;
 
 use ninelives_reader::path::{BadPath, StreamRef, rfc3339_micros, valid_id};
-use ninelives_reader::walk::{self, Log, READY_WITHIN, ReadError, Rec};
+use ninelives_reader::walk::{self, Log, ReadError, Rec};
 
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
@@ -85,10 +83,6 @@ pub(crate) const PAGE: u64 = 256;
 
 /// Records read at a time looking for one record, as felixd does.
 const LOOK_RECORDS: u64 = 16;
-
-/// The pause before a stream that is not served yet is asked for again. As
-/// felixd's.
-const SERVED_PAUSE: Duration = Duration::from_millis(200);
 
 /// The state a replay rebuilt and how it got there.
 #[derive(Debug)]
@@ -213,26 +207,15 @@ impl std::fmt::Display for Trimmed {
 
 impl std::error::Error for Trimmed {}
 
-/// Calls `call` until Felix serves `stream`, as felixd does: a stream just
-/// created, or whose leader is moving, is refused for a moment. One still
-/// refused after that is an error and never taken to be empty, since a stream
-/// fx is not shown would give a state that lacks its records.
-pub(crate) async fn served<T, F, Fut>(stream: &StreamRef, mut call: F) -> Result<T>
+/// As [`walk::served`]. A stream still refused after that is an error and never
+/// taken to be empty, since a stream fx is not shown would give a state that
+/// lacks its records.
+pub(crate) async fn served<T, F, Fut>(stream: &StreamRef, call: F) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, ReadError>>,
 {
-    let started = Instant::now();
-    loop {
-        match call().await {
-            Err(ReadError::NoStream | ReadError::NotReady(_))
-                if started.elapsed() < READY_WITHIN =>
-            {
-                tokio::time::sleep(SERVED_PAUSE).await;
-            }
-            answer => return answer.map_err(|e| failed(stream, e)),
-        }
-    }
+    walk::served(call).await.map_err(|e| failed(stream, e))
 }
 
 /// The offset the next record of `stream` will have.

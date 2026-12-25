@@ -1016,7 +1016,6 @@ name = "ninelives-fx"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64",
  "felix-client",
  "felixd-core",
  "felixd-runtime",
@@ -1051,9 +1050,11 @@ name = "ninelives-reader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "felix-client",
  "felixd-core",
  "futures-util",
+ "nl-names",
  "rustix",
  "serde_json",
  "tokio",

@@ -19,4 +19,5 @@ pub mod peer;
 pub mod region;
 pub mod socket;
 pub mod state;
+pub mod store;
 pub mod volume;

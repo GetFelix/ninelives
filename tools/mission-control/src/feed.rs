@@ -13,6 +13,39 @@ use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
 use crate::teams::{self, NOW_MS};
 
+/// What the console is open on.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Place {
+    /// The fixed sample. Its tenant is the session's, which can change.
+    Sample,
+    Cluster {
+        /// The name in the brokers' certificate.
+        name: String,
+        tenant: String,
+        namespace: String,
+    },
+}
+
+impl Place {
+    pub(crate) fn sample(&self) -> bool {
+        *self == Place::Sample
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Place::Sample => "lab-west",
+            Place::Cluster { name, .. } => name,
+        }
+    }
+
+    pub(crate) fn tenant<'a>(&'a self, session: &'a teams::Session) -> &'a str {
+        match self {
+            Place::Sample => &session.tenant,
+            Place::Cluster { tenant, .. } => tenant,
+        }
+    }
+}
+
 /// What the pages read, one signal each. Whoever feeds it writes the signals,
 /// and every page that read one follows.
 #[derive(Clone, Copy)]
@@ -45,6 +78,16 @@ impl Feed {
 }
 
 impl Feed {
+    /// A cluster nothing has been read from yet.
+    pub(crate) fn unread() -> Feed {
+        Feed {
+            whole: false,
+            machines: Signal::new(Read::Loading),
+            workloads: Signal::new(Read::Loading),
+            requests: Signal::new(Read::Loading),
+        }
+    }
+
     /// Whether every read is current.
     pub(crate) fn current(&self) -> bool {
         self.machines.read().current()

@@ -1,0 +1,292 @@
+//! A cluster's answers, as the pages read them. In the desktop build only.
+
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use dioxus::prelude::*;
+use ninelives_reader::cluster::{Look, Node, Unread, Workload as Found};
+use ninelives_reader::follow::{News, follow};
+use ninelives_reader::requests::{Answer, Asked, Change};
+use ninelives_reader::status::State;
+use ninelives_reader::walk::ReadError;
+
+use crate::audit::{Entry, Outcome, Source};
+use crate::connect::Form;
+use crate::data::{Lag, Stand, Workload, thousands};
+use crate::feed::{Feed, Host, Millis, Problem, Read};
+
+/// How long a machine that stopped reporting stays listed. After that it is
+/// taken to be gone for good.
+const LOST_FOR_MS: Millis = 3_600_000;
+/// The most characters of a record's own words a page shows.
+const MOST: usize = 300;
+
+/// Follows the cluster `form` names and fills `feed`, until the scope that
+/// calls this goes.
+pub(crate) fn begin(form: Form, feed: Feed) {
+    spawn(async move {
+        // The form passed its check, so its settings are good.
+        let Ok(conn) = crate::live::conn(&form) else {
+            return;
+        };
+        let mut seen = Seen::default();
+        follow(&conn, |news| tell(feed, &mut seen, news, now())).await;
+    });
+}
+
+fn now() -> Millis {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| {
+        Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
+    })
+}
+
+fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
+    let all = |why: &str| {
+        again(feed.workloads, failed(why), at);
+        again(feed.machines, failed(why), at);
+        again(feed.requests, failed(why), at);
+    };
+    match news {
+        News::Cluster(Ok(Look { workloads, nodes })) => {
+            let hosts = nodes
+                .map(|nodes| seen.hosts(nodes, &workloads, at))
+                .map_err(|e| problem(e, "cache.read on nodes and drains"));
+            again(feed.machines, hosts, at);
+            again(feed.workloads, Ok(rows(workloads)), at);
+        }
+        News::Cluster(Err(error)) => {
+            again(
+                feed.workloads,
+                Err(problem(error.clone(), "cache.read on workloads and leases")),
+                at,
+            );
+            // They are read together, and only the first refusal is known.
+            again(
+                feed.machines,
+                failed(&format!(
+                    "The workloads could not be read: {}",
+                    said(&error)
+                )),
+                at,
+            );
+        }
+        News::Requests(asked) => again(
+            feed.requests,
+            asked
+                .map(|all| all.into_iter().map(entry).collect())
+                .map_err(|e| problem(e, "stream.read on sys.intake and wl.admission.out")),
+            at,
+        ),
+        News::Slow => all("The cluster is slow to answer."),
+        News::Lost(why) => all(&clean(&why)),
+    }
+}
+
+fn again<T: Clone + 'static>(mut read: Signal<Read<T>>, found: Result<T, Problem>, at: Millis) {
+    let before = read.peek().clone();
+    read.set(before.then(found, at));
+}
+
+fn failed<T>(why: &str) -> Result<T, Problem> {
+    Err(Problem::Failed {
+        why: why.to_string(),
+    })
+}
+
+fn problem(error: ReadError, grant: &str) -> Problem {
+    match error {
+        ReadError::Refused(_) => Problem::Refused {
+            grant: grant.to_string(),
+        },
+        error => Problem::Failed { why: said(&error) },
+    }
+}
+
+fn said(error: &ReadError) -> String {
+    match error {
+        ReadError::Refused(why) | ReadError::NotReady(why) | ReadError::Failed(why) => clean(why),
+        ReadError::NoStream => "Felix does not serve it.".to_string(),
+        ReadError::Trimmed { .. } | ReadError::NotWritten => {
+            "It moved while it was read.".to_string()
+        }
+    }
+}
+
+/// Text from a record or a peer, safe to show in a line: no control
+/// characters, none that turn or hide the text around them, and not too long.
+fn clean(text: &str) -> String {
+    let hides = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let mut out: String = text
+        .chars()
+        .take(MOST)
+        .map(|c| if hides(c) { '\u{fffd}' } else { c })
+        .collect();
+    if text.chars().nth(MOST).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// The workloads as the pages list them: those that need someone first,
+/// felixd's own last.
+fn rows(found: Vec<Found>) -> Vec<Workload> {
+    let mut rows: Vec<Workload> = found.into_iter().map(row).collect();
+    rows.sort_by(|a, b| {
+        let key = |w: &Workload| (!w.needs_operator(), w.system);
+        key(a).cmp(&key(b)).then_with(|| a.name.cmp(&b.name))
+    });
+    rows
+}
+
+fn row(found: Found) -> Workload {
+    let (stand, state, behind, last) = match &found.found {
+        Ok(at) => {
+            let (stand, state) = match &at.state {
+                State::Running => (Stand::Runs, "running".to_string()),
+                State::Claiming => (Stand::Waits, "starting".to_string()),
+                State::Waiting => (Stand::Waits, "waiting for a machine".to_string()),
+                State::Stopped => (Stand::Stopped, "stopped".to_string()),
+                state @ State::Degraded(_) => (Stand::Waits, clean(&state.to_string())),
+                state @ (State::Failed(_) | State::NeedsOperator(_)) => {
+                    (Stand::NeedsYou, clean(&state.to_string()))
+                }
+            };
+            let last = at.outputs.checked_sub(1);
+            let behind = at.behind.map(|b| Lag {
+                at_least: b.at_least,
+                at_most: b.at_most,
+            });
+            (stand, state, behind, last)
+        }
+        Err(why) => {
+            let why = match why {
+                Unread::Records(why) => clean(why),
+                Unread::Read(error) => said(error),
+            };
+            (Stand::Unknown, format!("not known: {why}"), None, None)
+        }
+    };
+    let known = stand != Stand::Unknown;
+    let (holder, epoch) = match &found.holder {
+        Ok(Some(lease)) => (clean(&lease.owner), lease.epoch.to_string()),
+        Ok(None) => ("none".to_string(), "–".to_string()),
+        Err(_) => ("not known".to_string(), "–".to_string()),
+    };
+    Workload {
+        name: clean(&found.id),
+        holder,
+        epoch,
+        stand,
+        state,
+        lag: behind.map_or_else(|| "not known".to_string(), |lag| lag.to_string()),
+        behind,
+        last: match last {
+            Some(offset) => format!("@{}", thousands(offset)),
+            None if known => "none".to_string(),
+            None => "not known".to_string(),
+        },
+        system: found.system,
+    }
+}
+
+fn entry(asked: Asked) -> Entry {
+    let (what, object) = match asked.what {
+        Some((id, Change::Run)) => ("run", clean(&id)),
+        Some((id, Change::Stop)) => ("stop", clean(&id)),
+        None => ("unreadable request", "–".to_string()),
+    };
+    let (outcome, detail) = match asked.answer {
+        Answer::Waiting => (
+            Outcome::Waiting,
+            "Admission has not answered yet.".to_string(),
+        ),
+        Answer::Accepted => (Outcome::Done, "accepted".to_string()),
+        Answer::Refused { reason, detail } => {
+            (Outcome::Refused, clean(&format!("{reason}: {detail}")))
+        }
+        Answer::Unknown => (Outcome::Unknown, "Its answer was not found.".to_string()),
+    };
+    Entry {
+        source: Source::Intake,
+        seq: asked.offset,
+        at_ms: asked.micros / 1000,
+        who: asked
+            .by
+            .map_or_else(|| "not recorded".to_string(), |by| clean(&by)),
+        what: what.to_string(),
+        object,
+        outcome,
+        detail,
+    }
+}
+
+/// Every machine seen while the app was open. A machine's entry goes away when
+/// it stops renewing it, so what is left to show of a lost one is what was
+/// last seen.
+#[derive(Default)]
+struct Seen(BTreeMap<String, Last>);
+
+struct Last {
+    at: Millis,
+    /// It was marked to drain and held nothing, so it was let go on purpose.
+    let_go: bool,
+}
+
+impl Seen {
+    /// The machines as of `at`: `nodes`, and those that stopped reporting.
+    fn hosts(
+        &mut self,
+        nodes: BTreeMap<String, Node>,
+        workloads: &[Found],
+        at: Millis,
+    ) -> Vec<Host> {
+        for (id, node) in &nodes {
+            let last = Last {
+                at,
+                let_go: node.draining && node.leases == 0,
+            };
+            self.0.insert(id.clone(), last);
+        }
+        // A lease outlives its holder's entry for a while, so this finds a
+        // machine lost just before the app was opened.
+        for lease in workloads
+            .iter()
+            .filter_map(|w| w.holder.as_ref().ok()?.as_ref())
+        {
+            let unseen = Last { at, let_go: false };
+            self.0.entry(lease.owner.clone()).or_insert(unseen);
+        }
+        self.0.retain(|id, last| {
+            nodes.contains_key(id) || (!last.let_go && at.saturating_sub(last.at) < LOST_FOR_MS)
+        });
+        self.0
+            .keys()
+            .map(|id| {
+                let node = nodes.get(id);
+                Host {
+                    id: clean(id),
+                    group: "Machines".to_string(),
+                    lost: node.is_none(),
+                    word: node.map_or_else(|| "lost".to_string(), word),
+                }
+            })
+            .collect()
+    }
+}
+
+/// How a machine that reports is doing.
+fn word(node: &Node) -> String {
+    match &node.info {
+        _ if node.draining => "draining".to_string(),
+        Err(_) => "not readable".to_string(),
+        Ok(info) if info.blocked => "takes no work".to_string(),
+        Ok(info) => format!("{} of {}", node.leases, info.max_workloads),
+    }
+}
+
+#[cfg(test)]
+mod tests;

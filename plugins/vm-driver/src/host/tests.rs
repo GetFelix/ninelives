@@ -384,3 +384,88 @@ fn what_runs_here() {
     assert!(runs_here(&seen(Qemu::Fenced, None)));
     assert!(runs_here(&seen(Qemu::Running { version: 1 }, None)));
 }
+
+fn keys(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|n| format!("vm-qemu.vm.{n}")).collect()
+}
+
+#[test]
+fn a_vm_off_the_list_is_stopped_only_once_a_second_read_leaves_it_off() {
+    // #478: web-1 ran here; a list that lags behind leaves it off.
+    let mut stops = Stops::default();
+    let list = keys(&["db"]);
+    let here: Vec<String> = keys(&["web-1"]).into_iter().collect();
+    let doubtful = stops.doubtful(&list, &keys(&[]), &here);
+    assert_eq!(doubtful, keys(&["web-1"]));
+    // No second read yet, or one that found the list older or gone: it
+    // counts as listed and runs on.
+    assert_eq!(
+        stops.follow(&list, doubtful.clone(), None),
+        keys(&["db", "web-1"])
+    );
+    // A second read that names it (placed here again): runs on.
+    let again = keys(&["db", "web-1"]);
+    assert_eq!(
+        stops.follow(&list, doubtful.clone(), Some(&again)),
+        keys(&["db", "web-1"])
+    );
+    // One that leaves it off too: stopped, and not asked about again.
+    assert_eq!(stops.follow(&list, doubtful, Some(&list)), keys(&["db"]));
+    assert!(stops.doubtful(&list, &keys(&[]), &here).is_empty());
+    // Listed again later: forgotten, and asked about afresh if it goes off.
+    let _ = stops.follow(&keys(&["db", "web-1"]), BTreeSet::new(), None);
+    assert_eq!(stops.doubtful(&list, &keys(&[]), &here), keys(&["web-1"]));
+    // Its task ended: the same.
+    let _ = stops.follow(&list, keys(&["web-1"]), Some(&list));
+    stops.ended("vm-qemu.vm.web-1");
+    assert_eq!(stops.doubtful(&list, &keys(&[]), &here), keys(&["web-1"]));
+}
+
+#[test]
+fn a_vm_taken_off_the_list_is_doubtful_too() {
+    let stops = Stops::default();
+    let listed = keys(&["db", "web-1"]);
+    assert_eq!(
+        stops.doubtful(&keys(&["db"]), &listed, &[]),
+        keys(&["web-1"])
+    );
+}
+
+#[test]
+fn the_list_version_is_kept_and_only_raised() {
+    let dir = std::env::temp_dir().join(format!("nl-vm-floor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("host-list");
+    assert_eq!(read_floor(&path).unwrap(), 0);
+    raise_floor(&path, 7).unwrap();
+    raise_floor(&path, 5).unwrap();
+    assert_eq!(read_floor(&path).unwrap(), 7);
+    std::fs::write(&path, "seven").unwrap();
+    assert!(read_floor(&path).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct Lagging(StdMutex<Option<(u64, Vec<u8>)>>);
+
+impl desired::Source for Lagging {
+    async fn get(&self, _: &str) -> Result<Option<(u64, Vec<u8>)>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+#[tokio::test]
+async fn a_second_read_counts_only_at_no_lower_version() {
+    let source = Lagging(StdMutex::new(Some((
+        4,
+        br#"{"format":1,"vms":["db"]}"#.to_vec(),
+    ))));
+    assert_eq!(read_again(&source, "k", 5, false).await, None);
+    assert_eq!(
+        read_again(&source, "k", 4, false).await,
+        Some(keys(&["db"]))
+    );
+    *source.0.lock().unwrap() = None;
+    assert_eq!(read_again(&source, "k", 4, false).await, None);
+    assert_eq!(read_again(&source, "k", 4, true).await, Some(keys(&[])));
+}

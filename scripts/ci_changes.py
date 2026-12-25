@@ -33,8 +33,9 @@ import re
 import sys
 
 # What goes into an image, and the scripts that build, boot and check it.
+# join/ is in every image since #5 (nl-join, nl-tpm, nl-renew).
 IMAGE = re.compile(
-    r"^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|"
+    r"^(kernel/|images/|rootfs/|init/|join/|boot/|tools/(image|boot)\.sh$|"
     r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"
     r"image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|"
     r"fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")
@@ -55,7 +56,7 @@ CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
     "fx": re.compile(r"^(tools/(fx|reader)/|join/|images/components\.toml$)"),
     "mission_control": re.compile(
-        r"^(tools/(mission-control|reader)/|tools/fx/Cargo\.toml$|scripts/mission_control_pages\.py$|\.github/workflows/mission-control\.yml$)"),
+        r"^(tools/(mission-control|reader)/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),

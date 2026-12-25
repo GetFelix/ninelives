@@ -37,7 +37,7 @@ const LOOK_BACK: u64 = 16;
 const FOLD_PAGE: u64 = 4_096;
 
 /// Whether `top`, a path's first segment, is one of #505's computed paths,
-/// which no name shadows and which are not built yet.
+/// which no name shadows. Those built are `crate::computed`'s.
 pub(crate) fn computed(top: &str) -> bool {
     BUILT_IN.contains(&top) && !STREAMS.contains(&top)
 }
@@ -296,7 +296,7 @@ pub(crate) enum Item {
     Dir { name: String },
     /// One of fx's own paths, at `/`.
     BuiltIn { name: String },
-    /// One of #505's computed paths, at `/`, not built yet.
+    /// One of #505's computed paths, at `/`.
     Computed { name: String },
 }
 

@@ -12,7 +12,7 @@ in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 
 `fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
 commands but Log. `fx ls`, `fx cat`, `fx bind` and `fx unbind` are built on
-branch `names/fx`.
+branch `names/fx`, and so are the computed paths `/vm` and `/node`.
 
 ## What it does
 
@@ -101,6 +101,21 @@ a workload's last 10 outputs, or a cache entry's value. A target is
 its reason; what it rejects from anyone, such as a path under `/proc`,
 `/stream` or `/sys` (`built_in`), is refused before anything is written, by
 the program's own checks. `ls` and `cat` read only.
+
+```sh
+fx ls /vm
+fx cat /vm/web-1/state
+fx at 2026-12-24T09:00:00Z /vm/web-1
+fx why /vm/web-1
+fx ls /node
+fx cat /node/node-a/log
+```
+
+list the VMs in vm-qemu's desired state and the machines in felixd's `nodes`
+cache, and show one's `state`, `spec` or `log`; show a VM's spec as it was at
+a time, from `vm-placement`'s outputs, also for a VM deleted since; and walk
+back from the output that set it to the request (fx.md, [Computed
+paths](../../docs/components/fx.md#computed-paths)).
 
 ```sh
 fx issuer list nodes

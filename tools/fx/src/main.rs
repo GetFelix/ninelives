@@ -12,6 +12,7 @@
 mod at;
 mod bind;
 mod cat;
+mod computed;
 mod config;
 mod controlplane;
 mod intake;
@@ -117,6 +118,17 @@ fn main() -> ExitCode {
             }
         }
         Command::Why { record, json, conn } => {
+            if let Some(asked) = record.split_once('@').and_then(|(p, _)| computed::parse(p)) {
+                let top = asked.map_or_else(|_| String::new(), |p| p.dir.top().to_owned());
+                return fail(&format!(
+                    "fx why: a computed path names what is there now, so it takes no @<offset>; \
+                     give fx why /{top}/<name>, or the record's own path, such as \
+                     /proc/<id>@<offset>"
+                ));
+            }
+            if let Some(asked) = computed::parse(&record) {
+                return computed_why(asked, json, &conn);
+            }
             let start = match path::parse_at(&record) {
                 Ok(at) => at,
                 Err(error) => return fail(&error.to_string()),
@@ -153,6 +165,9 @@ fn main() -> ExitCode {
             })
         }
         Command::Ls { path, json, conn } => {
+            if let Some(asked) = computed::parse(&path) {
+                return computed_ls(asked, json, &conn);
+            }
             let ask = match ls::parse(&path) {
                 Ok(ask) => ask,
                 Err(error) => return fail(&error),
@@ -193,6 +208,9 @@ fn main() -> ExitCode {
             json,
             conn,
         } => {
+            if let Some(asked) = computed::parse(&path) {
+                return computed_cat(asked, last, json, &conn);
+            }
             // Checked before connecting, so a path that names no one thing
             // costs nothing.
             if let Err(error) = cat::check(&path) {
@@ -307,6 +325,9 @@ fn main() -> ExitCode {
                 Ok(target) => target,
                 Err(error) => return fail(&error.to_string()),
             };
+            if let Some(asked) = computed::parse(&path) {
+                return computed_at(asked, target, json, &conn);
+            }
             let id = match at::parse_workload(&path) {
                 Ok(id) => id,
                 Err(error) => return fail(&error.to_string()),
@@ -547,6 +568,160 @@ fn main() -> ExitCode {
             })
         }
     }
+}
+
+/// Runs `go` on a connection to the cluster, on a runtime of its own.
+fn connected<F, Fut>(conn: &conn::Conn, go: F) -> ExitCode
+where
+    F: FnOnce(felix::Felix) -> Fut,
+    Fut: std::future::Future<Output = ExitCode>,
+{
+    if let Err(error) = conn::check_files(conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        match felix::Felix::connect(conn).await {
+            Ok(felix) => go(felix).await,
+            Err(error) => fail(&format!("{error:#}")),
+        }
+    })
+}
+
+/// `fx ls` on one of #505's computed paths.
+fn computed_ls(asked: Result<computed::Path, String>, json: bool, conn: &conn::Conn) -> ExitCode {
+    let path = match asked {
+        Ok(path) => path,
+        Err(error) => return fail(&format!("fx ls: {error}")),
+    };
+    connected(conn, |felix| async move {
+        match computed::ls(&felix, &path).await {
+            Ok(listing) => {
+                let text = if json {
+                    let mut j = computed::json(&listing);
+                    j.push('\n');
+                    j
+                } else {
+                    computed::text(&listing)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(why) => stopped("ls", &why, json),
+        }
+    })
+}
+
+/// `fx cat` on one of #505's computed paths.
+fn computed_cat(
+    asked: Result<computed::Path, String>,
+    last: u64,
+    json: bool,
+    conn: &conn::Conn,
+) -> ExitCode {
+    let path = match asked {
+        Ok(path) if path.file.is_some() => path,
+        Ok(path) => {
+            let dir = path.name.as_deref().map_or_else(
+                || format!("/{}/", path.dir.top()),
+                |n| format!("/{}/{n}/", path.dir.top()),
+            );
+            return fail(&format!(
+                "fx cat: {dir} is a directory; fx ls lists it, and fx cat shows one name under a \
+                 resource, such as /{}/<name>/state",
+                path.dir.top()
+            ));
+        }
+        Err(error) => return fail(&format!("fx cat: {error}")),
+    };
+    connected(conn, |felix| async move {
+        match computed::cat(&felix, &path, last).await {
+            Ok(catted) => {
+                let text = if json {
+                    let mut j = cat::json(&catted);
+                    j.push('\n');
+                    j
+                } else {
+                    cat::text(&catted)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(why) => stopped("cat", &why, json),
+        }
+    })
+}
+
+/// `fx at` on one of #505's computed paths.
+fn computed_at(
+    asked: Result<computed::Path, String>,
+    target: at::Target,
+    json: bool,
+    conn: &conn::Conn,
+) -> ExitCode {
+    let path = match asked {
+        Ok(path) => path,
+        Err(error) => return fail(&format!("fx at: {error}")),
+    };
+    connected(conn, |felix| async move {
+        match computed::at(&felix, &path, target).await {
+            Ok(then) => {
+                let text = if json {
+                    let mut j = computed::at_json(&then);
+                    j.push('\n');
+                    j
+                } else {
+                    computed::at_text(&then)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("at", &format!("{error:#}"), json),
+        }
+    })
+}
+
+/// `fx why` on one of #505's computed paths: the walk from the record that
+/// set it.
+fn computed_why(asked: Result<computed::Path, String>, json: bool, conn: &conn::Conn) -> ExitCode {
+    let path = match asked {
+        Ok(path) => path,
+        Err(error) => return fail(&format!("fx why: {error}")),
+    };
+    connected(conn, |felix| async move {
+        let (lead, start) = match computed::why_from(&felix, &path).await {
+            Ok(found) => found,
+            Err(why) => return stopped("why", &why, json),
+        };
+        let walk = walk::why(&felix, start, walk::Limits::default()).await;
+        let text = if json {
+            let mut j = render::json(&walk);
+            if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&j) {
+                map.insert(
+                    "path".to_owned(),
+                    serde_json::json!(render::escape(path.text.as_bytes())),
+                );
+                map.insert(
+                    "from".to_owned(),
+                    serde_json::json!(render::escape(lead.as_bytes())),
+                );
+                j = serde_json::Value::Object(map).to_string();
+            }
+            j.push('\n');
+            j
+        } else {
+            format!("{lead}\n{}", render::text(&walk))
+        };
+        let code = if walk.end.complete() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        };
+        out(&text, code)
+    })
 }
 
 /// Prints what `fx ls` found, or why it found nothing, with exit status 1.

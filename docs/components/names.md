@@ -1,6 +1,6 @@
 # Name service
 
-Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built on branch `names/program` ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, and slice 3, `fx bind`, `fx unbind` and `fx cat`, are built on branch `names/fx` ([fx ls](fx.md#fx-ls), [fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind), [fx cat](fx.md#fx-cat)).
+Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built on branch `names/program` ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, and slice 3, `fx bind`, `fx unbind` and `fx cat`, are built on branch `names/fx` ([fx ls](fx.md#fx-ls), [fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind), [fx cat](fx.md#fx-cat)). #505's computed paths `/vm` and `/node` are built on the same branch ([Computed paths](#computed-paths)).
 
 ## What it does
 
@@ -196,6 +196,67 @@ built-ins at `/`; a cache has no prefix read, so a directory listing comes
 from the rendering, or from a `<view>:<dir>/` listing entry the program
 writes as an `entry` output too, at most 1,024 names, once the cache exists.
 
+### Computed paths
+
+Built on branch `names/fx` for `/vm` and `/node`, the first slice of
+[#505](https://github.com/GetFelix/ninelives/issues/505) ([fx's computed
+paths](fx.md#computed-paths)). `/vol`, `/net`, `/app` and `/lib` stay
+reserved and not built.
+
+**A kind's directory.** A resource kind gets a top-level directory from its
+plugin's declaration ([plugins.md](../plugins.md#what-a-declaration-says)):
+the new field `path`, a top-level segment such as `vm`. The declaration's
+`noun` is not enough, since the directories #505 names differ from the nouns
+for volumes (`volume`, `/vol`) and networks (`network`, `/net`). A resource's
+key in felixd's `desired` and `observed` caches is `<plugin>.<noun>.<name>`,
+which felixd's driver workloads already fix, so `noun` and the plugin's name
+say where its records are and no other field is added for that. The
+declaration also names, in `desired_by`, the control workload whose
+`desired` outputs felixd puts in `desired`, which is where `fx at` and
+`fx why` read a resource's history. `path` must be one of the reserved
+segments (N1): reserving another is a change to `BUILT_IN` made before the
+plugin's install is accepted, so no stored name is ever shadowed by a new
+kind. Until the `plugins` cache exists, fx and the shared reader
+(`ninelives-reader`'s `resources`) hold the first-party declarations as
+values; reading them from the cache is the next step, and then a new kind
+gets a path with no change to fx.
+
+Machines are felixd's own, not a plugin's: `/node` is fixed, read from the
+`nodes` cache, as mission control lists machines.
+
+**What a resource's names point at.** Each resource is a directory holding
+the same few names where they make sense. None takes a command.
+
+| Path | Points at | On the log? |
+|---|---|---|
+| `/vm/<name>/state` | `observed`, key `vm-qemu.vm.<name>`: what vm-qemu's driver last saw (felixd-driver's entry: status, desired version acted on, epoch, host) | No: a driver's cache entry, not replayed, no history |
+| `/vm/<name>/spec` | `desired`, key `vm-qemu.vm.<name>`: power and spec, what `vm-placement` wants | Yes: `vm-placement`'s `desired` outputs keyed by it, on `wl.vm-placement.out` |
+| `/vm/<name>/log` | `obs.<host>.vm-qemu`, the events about that key, on the host its observed entry names | A stream: read, not replayed |
+| `/node/<id>/state` | `nodes`, key `<id>`, with its mark in `drains` and the leases that name it | No: a cache with a TTL |
+| `/node/<id>/log` | `sys.facts`, the facts node `<id>` wrote | Yes, while a scheduler runs, and trimmed below its oldest snapshot |
+
+A node has no `spec`: what operators want of a machine (0014's requests)
+is not a record per machine yet.
+
+**A resource exists while its desired entry does.** `/vm/<name>` is a path
+only while `desired` holds `vm-qemu.vm.<name>`. A deleted VM has no path,
+even while its driver still reports tearing it down, and `fx at` before the
+delete still shows it from `wl.vm-placement.out`. A VM with a desired entry
+and no observed one is listed, with no `state` or `log` yet.
+
+**Not yet** (the rest of #505): mission control's resource tree still shows
+its sample's VMs; it lists machines from the same `nodes` read, and should
+list VMs through the reader's `resources::list`, which `fx ls /vm` uses,
+once its desktop build reads them. `vm-placement` and the projector that
+puts its `desired` outputs in `desired` are not built, nor is
+storage-local's driver, so `/vol` waits; it would be one more declaration,
+but volumes have ids (`v<hex>-d0`), not names. `/net` (networks are
+`network/<name>` records, not driver resources), `/app` (no app records
+yet, decision 0025) and `/lib` (no library index yet). The control part's
+namespace: fx reads `desired`, `observed` and `wl.vm-placement.out` in the
+namespace it connects to, while vm-qemu's manifest puts its controllers in
+`plg.vm` and vm-placement.md in `system` (0019).
+
 ### Programs and grants
 
 | Who | Grants |
@@ -236,6 +297,9 @@ as a system workload of the namespace, like admission, until then.
    a path as `fx ls` does and shows the target: a stream's last records, a
    workload's last outputs, decoded, or a cache entry's value.
 4. Mission control shows the tree in its resource tree.
+
+The computed paths are #505's, beside these slices: `/vm` and `/node` are
+built on branch `names/fx` ([Computed paths](#computed-paths)).
 5. Once NineLives ships a felixd with views (felixd PR 422), the spec sets
    `view = "entry"` and clients read `views` instead.
 

@@ -31,6 +31,8 @@ pub(crate) enum Through {
     BuiltIn,
     /// A name in the tree, and where the tree came from.
     Name { bound: Bound, names: Names },
+    /// One of #505's computed paths, and what it points at in words.
+    Computed { points: String },
 }
 
 /// What `fx cat` shows.
@@ -366,6 +368,7 @@ fn heading(c: &Catted) -> String {
     };
     let how = match &c.through {
         Through::BuiltIn => "fx's own path".to_owned(),
+        Through::Computed { points } => format!("computed: {points}"),
         Through::Name { bound, .. } => format!(
             "{} view, bound to {} by {} at sys.names.in@{}{}",
             bound.seen.word(),
@@ -546,6 +549,7 @@ fn line_json(line: &Line) -> Value {
 pub(crate) fn json(c: &Catted) -> String {
     let through = escaped(match &c.through {
         Through::BuiltIn => json!({ "kind": "built-in" }),
+        Through::Computed { points } => json!({ "kind": "computed", "points": points }),
         Through::Name { bound, .. } => json!({
             "kind": "name",
             "view": bound.seen.word(),

@@ -112,12 +112,14 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
+       fx why /vm/<name>[/spec] [--json] [settings]
        fx ls <path> [--json] [settings]
        fx cat <path> [--last <n>] [--json] [settings]
        fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
        fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
+       fx at <offset|time> /vm/<name>[/spec]|/node/<id>[/log] [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
@@ -143,6 +145,14 @@ lists fx's own paths too. Given a path with no trailing /, it lists the
 names under it, or else shows what that one name is bound to. Each name
 shows its view and who bound it. fx's own paths answer with no read, and
 work with no name service running. It reads only.
+
+/vm and /node are computed: /vm/<name> is a VM vm-qemu's desired state
+holds, /node/<id> a machine in felixd's nodes cache. Under each, state is
+what was last seen, spec what is wanted (VMs only) and log the records
+about it. ls lists them, cat shows one; at <offset|time> shows a VM's spec
+as of an offset or time on vm-placement's output stream, or a machine's
+last fact on sys.facts; why walks back from the output that set a VM's
+spec. A deleted VM has no path, and at before its delete still shows it.
 
 cat shows what a path names, resolved as ls resolves it: a stream's last 10
 records (or --last, at most 1000), a workload's last 10 outputs, or a cache
@@ -389,6 +399,10 @@ pub(crate) fn parse(
         ("unbind", [path]) => Shape::Bind(path.clone(), None),
         ("unbind", _) => return Err("give one path, such as fx unbind /svc/orders".to_owned()),
         ("at", [position, path, verb]) if verb == "inspect" => {
+            Shape::At(position.clone(), path.clone())
+        }
+        // A computed path's state is read, not rebuilt: no export to call.
+        ("at", [position, path]) if crate::computed::parse(path).is_some() => {
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
@@ -1229,8 +1243,16 @@ mod tests {
         };
         assert!(from_start && json);
         assert_eq!(max_inputs, 50);
+        // A computed path's state is read, so it takes no export.
+        for given in [&["41", "/vm/web-1"][..], &["41", "/node/node-a/log"]] {
+            let Ok(Command::At { path, .. }) = at(given) else {
+                panic!("{given:?}")
+            };
+            assert_eq!(Some(path.as_str()), given.get(1).copied());
+        }
         for bad in [
             &["41", "/proc/stats"][..],
+            &["41", "/svc/orders"],
             &["41", "/proc/stats", "dump"],
             &["41", "/proc/stats", "inspect", "more"],
             &["41", "/proc/stats", "inspect", "--max-inputs", "0"],

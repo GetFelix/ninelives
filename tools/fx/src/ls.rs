@@ -29,7 +29,8 @@ pub(crate) enum Ask {
     Stream(String, StreamRef),
     /// The directory of one of fx's own paths, which fx does not list yet.
     BuiltInDir(String),
-    /// Under one of #505's computed paths, not built yet.
+    /// Under one of #505's computed paths that is not built yet. `/vm` and
+    /// `/node` are parsed by [`crate::computed::parse`] first.
     Computed(String),
 }
 
@@ -303,6 +304,9 @@ pub(crate) fn text(listing: &Listing) -> String {
                     Item::Name { name, bound } => format!("{name}  {}", bound_text(bound)),
                     Item::Dir { name } => format!("{name}/"),
                     Item::BuiltIn { name } => format!("{name}/  fx's own path"),
+                    Item::Computed { name } if crate::computed::built(name) => {
+                        format!("{name}/  computed (#505)")
+                    }
                     Item::Computed { name } => format!("{name}/  computed, not built yet (#505)"),
                 };
                 let _ = writeln!(out, "{line}");
@@ -396,9 +400,12 @@ pub(crate) fn json(listing: &Listing) -> String {
                 Item::BuiltIn { name } => {
                     json!({ "name": name, "path": child(name, "/"), "kind": "built-in" })
                 }
-                Item::Computed { name } => {
-                    json!({ "name": name, "path": child(name, "/"), "kind": "computed" })
-                }
+                Item::Computed { name } => json!({
+                    "name": name,
+                    "path": child(name, "/"),
+                    "kind": "computed",
+                    "built": crate::computed::built(name),
+                }),
             })
             .collect(),
     };

@@ -433,7 +433,9 @@ machines serve it, and its declarations.
 # ui.toml in ninelives:vm-qemu
 [[resource]]
 kind = "ninelives:vm/driver@1"
-noun = "vm"                       # fx vm …
+noun = "vm"                       # fx vm …; keys <plugin>.<noun>.<name> in desired and observed
+path = "vm"                       # its computed paths, /vm/<name> (names.md, "Computed paths")
+desired_by = "vm-placement"       # the control workload whose desired outputs fill desired
 plural = "Virtual machines"
 tree = "machine"                  # shown under the machine that hosts it
 icon = "vm"                       # from the design language's set

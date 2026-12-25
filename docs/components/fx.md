@@ -10,7 +10,10 @@ Status: `fx why` and `fx at` are built, in [`tools/fx/`](../../tools/fx/),
 and `fx issuer`'s commands but Log. `fx ls` and `fx cat`, which read the name
 service's tree, and `fx bind` and `fx unbind`, which change it, are built on
 branch `names/fx` ([`fx ls`](#fx-ls), [`fx cat`](#fx-cat),
-[`fx bind` and `fx unbind`](#fx-bind-and-fx-unbind)).
+[`fx bind` and `fx unbind`](#fx-bind-and-fx-unbind)). The computed paths
+`/vm` and `/node` ([#505](https://github.com/GetFelix/ninelives/issues/505)),
+which `fx ls`, `fx cat`, `fx at` and `fx why` take, are built on the same
+branch ([Computed paths](#computed-paths)).
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)).
 
@@ -70,7 +73,8 @@ names point, not how people write them.
 | `/proc/<id>` | Workload `<id>`. Where a stream is meant, its output stream `wl.<id>.out`. `<id>` follows felixd's id rule: 1 to 64 bytes of `a-z`, `0-9` and `-`. |
 | `/stream/<name>` | Stream `<name>` in the workload namespace. `<name>` is 1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and does not start with `sys.`. |
 | `/sys/<name>` | System stream `sys.<name>`, in the system namespace (`<namespace>.sys`), such as `/sys/specs` or `/sys/intake`. |
-| `/vm`, `/vol`, `/net`, `/node`, `/app`, `/lib` and paths under them | Kept for the computed paths [#505](https://github.com/GetFelix/ninelives/issues/505) adds. Not built yet: fx says so. |
+| `/vm/<name>`, `/node/<id>` and the names under them | Computed: a VM in vm-qemu's desired state, a machine in felixd's `nodes` cache, each a directory of `state`, `spec` (VMs only) and `log` ([Computed paths](#computed-paths)). |
+| `/vol`, `/net`, `/app`, `/lib` and paths under them | Kept for the computed paths [#505](https://github.com/GetFelix/ninelives/issues/505) adds. Not built yet: fx says so. |
 | Any other path, such as `/svc/orders` or `/u/<you>/today` | A name in the name service's tree, in your view and then the root view ([names.md](names.md#resolution)). `fx ls` and `fx cat` resolve names, and `fx bind` and `fx unbind` change them; `why`, `at`, `what-if` and `run` take fx's own paths. |
 
 A position follows a path after `@`: `@<offset>`, a decimal offset on the
@@ -86,6 +90,7 @@ refused. A path names exactly one stream.
 | `fx ls <path>` | For a name: `workloads` (whether `names` runs), the `names` workload's latest snapshot and its rendering, and the `entry` outputs after it. Nothing for fx's own paths | Nothing | names.md, slice 2 |
 | `fx cat <path>` | What `fx ls` reads to resolve a name, then the target: a stream's or a workload's output stream's last records, or one cache key | Nothing | names.md, slice 3 |
 | `fx bind <path> <target>`, `fx unbind <path>` | `workloads` (whether `names` runs); the name service's decision on `wl.names.out` | One request on `sys.names.in` | names.md, slice 3 |
+| `fx ls`, `fx cat`, `fx at`, `fx why` on `/vm` and `/node` | `desired`, `observed`, `nodes`, `drains` and `leases`; a VM's host stream or `sys.facts`; for `at` and `why`, `wl.vm-placement.out` or `sys.facts` back from a point | Nothing | #505 ([Computed paths](#computed-paths)) |
 | `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs or bound effects, and the same for each upstream workload | Nothing | 1 |
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
@@ -111,14 +116,15 @@ ones with no read at all, so they work with no name service running
   it and the directories under it, in your view and in the root view, yours
   shadowing the root's for the same path. At `/` the built-ins are listed
   too: `proc/`, `stream/` and `sys/` as fx's own paths, and #505's six as
-  computed, not built yet.
+  computed, `vm/` and `node/` built and the others not yet.
 - A path with no trailing `/` lists the names under it, if there are any,
   and otherwise shows what that one name is bound to: your view first, then
   the root view.
 - `/proc/<id>`, `/stream/<name>` and `/sys/<name>` show the stream fx maps
   them to. `/proc/`, `/stream/` and `/sys/` themselves are not listed yet
-  (they would be felixd's workloads and Felix's streams), and the computed
-  paths say they are not built.
+  (they would be felixd's workloads and Felix's streams). `/vm` and `/node`
+  are listed from felixd's caches ([Computed paths](#computed-paths)), and
+  the other computed paths say they are not built.
 
 Every name shows its target, the view it came from and who bound it at which
 `sys.names.in` offset, and says when it shadows the root view's name, so a
@@ -165,7 +171,8 @@ the path as `fx ls` does: fx's own paths with no read, so `fx cat
 /stream/orders` and `fx cat /proc/stats` work with no name service running,
 and any other path in your view and then the root view. A directory, `/`,
 `/proc/`, `/stream/` or `/sys/` is refused (that is `fx ls`), and so are the
-computed paths. Then, by target:
+computed paths not built yet; `/vm` and `/node` are below ([Computed
+paths](#computed-paths)). Then, by target:
 
 - **A stream**: its last `n` records, 10 by default and at most 1,000, each
   with its offset, append time, the publisher Felix recorded and its bytes.
@@ -204,6 +211,77 @@ error, including a directory or a computed path, refused before connecting.
 `fx cat` does not follow a stream as it grows, and does not show a record
 at an offset (`fx why <path>@<offset>` does); both can come when someone
 needs them.
+
+### Computed paths
+
+`/vm` and `/node`, the first slice of
+[#505](https://github.com/GetFelix/ninelives/issues/505) (names.md,
+[Computed paths](names.md#computed-paths)). They are computed from felixd's
+caches and streams, need no name service, and no bind can shadow them.
+
+| Path | What it is |
+|---|---|
+| `/vm/` | Every VM: each key `vm-qemu.vm.<name>` of `desired`, with its `observed` entry. A line says what is wanted (power) and what vm-qemu's driver last saw, on which host |
+| `/vm/<name>/` | Its `state` (`observed`), `spec` (`desired`) and `log` (`obs.<host>.vm-qemu`, the events about it), each with what it points at |
+| `/node/` | Every machine in felixd's `nodes` cache, with its build, what it holds, its live leases and whether it is drained: what mission control lists as machines, read by the same code (`ninelives-reader`'s `cluster::machines`) |
+| `/node/<id>/` | Its `state` (`nodes`, with `drains`) and `log` (`sys.facts`, its facts) |
+
+The VM listing reads `desired` and `observed` through `ninelives-reader`'s
+`resources::list`, which mission control's resource tree can read through
+too. `fx ls` does that listing; on one VM or machine it reads its keys only.
+A VM with no desired entry has no path: never made, or deleted. A VM with a
+desired entry and no observed one is listed, and has no `state` or `log`
+yet. A key or node id that is no path segment is left out and counted. A
+machine that stopped renewing its `nodes` entry is not listed; mission
+control keeps such a machine as lost for an hour, and fx keeps no state.
+
+**`fx cat`** on `state` or `spec` shows the cache entry's value, as for a
+name bound to a cache entry; on `log`, the last `n` records about the VM or
+machine among the stream's last 4,096 records (`--last`, as for a stream).
+A directory is refused.
+
+**`fx at <offset|time> <path>`** shows what the log held as of a point, by
+reading back from it, with no replay and no export (it takes no `inspect`):
+
+- `/vm/<name>` or `/vm/<name>/spec`: the last `desired` output keyed
+  `vm-qemu.vm.<name>` on `wl.vm-placement.out` below the point, an offset on
+  that stream (the state after the record at it) or a time, placed as for a
+  workload. An empty output is the VM's delete. So a deleted VM, which has no
+  path now, shows as it was before its delete, and as deleted after it; one
+  with no such output down to offset 0 did not exist yet.
+- `/node/<id>` or `/node/<id>/log`: the last fact node `<id>` wrote on
+  `sys.facts` below the point.
+- `state` of a VM or a machine is refused, saying why: a driver's `observed`
+  entry and the `nodes` cache keep no history. So is a VM's `log`, which is a
+  stream to `fx cat`.
+
+fx reads back at most 65,536 records, and says so rather than guess, as it
+does when Felix has trimmed the records it would need.
+
+**`fx why /vm/<name>`** (or `/spec`) walks back from the `desired` output
+that set the VM's spec now, on `wl.vm-placement.out`: through
+`vm-placement`'s step to the admission decision and the request. It takes no
+`@<offset>`, since a computed path names what is there now; `fx why
+/proc/vm-placement@<offset>` walks from an older one. A VM's `state` and
+`log` and a machine's paths are refused: a driver or the machine wrote them,
+not a workload, so there is no step to walk back through. A desired entry
+with no `desired` output behind it is said to have been written by
+something else.
+
+**Output.** `fx ls --json` has `fx ls`'s shape: `path`, `directory`,
+`entries` with `name`, `path` and `kind` (`resource`, or `computed` with
+`points`: a `cache` and `key`, or a `stream`), and `from`. `fx cat --json` is
+`fx cat`'s, with `through` of kind `computed`. `fx at --json` has `path`,
+`stream`, `end`, `what` and `found` (`null`, or the record's `offset`,
+`appended`, `publisher`, `step`, `epoch`, `deleted` and `value`). `fx why
+--json` is the walk with `path` and `from`. Exit status as for the command on
+any other path.
+
+**Where the records are.** fx reads `desired`, `observed` and
+`wl.vm-placement.out` in the namespace it connects to. vm-qemu's manifest
+puts its controllers in `plg.vm`, and vm-placement.md in `system` (0019):
+reading there is open until one of them is built. Nothing writes
+`wl.vm-placement.out` or `desired` yet (vm-placement.md, "Not yet").
 
 ### `fx bind` and `fx unbind`
 

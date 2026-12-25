@@ -68,7 +68,7 @@ impl Hypervisor for MoveHost {
     async fn running(&self) -> Result<Vec<VmId>> {
         Ok(Vec::new())
     }
-    async fn open_disks(&self, _: &VmId, _: u64, _: u64, _: &ActionKey) -> Result<Verdict> {
+    async fn open_disks(&self, _: &VmSpec, _: u64, _: u64, _: &ActionKey) -> Result<Verdict> {
         Ok(Verdict::Done)
     }
     async fn start(&self, _: &VmSpec, _: u64, _: u64, _: &ActionKey) -> Result<Verdict> {
@@ -112,8 +112,8 @@ impl Hypervisor for Arc<MoveHost> {
     async fn running(&self) -> Result<Vec<VmId>> {
         self.as_ref().running().await
     }
-    async fn open_disks(&self, vm: &VmId, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {
-        self.as_ref().open_disks(vm, v, e, k).await
+    async fn open_disks(&self, spec: &VmSpec, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {
+        self.as_ref().open_disks(spec, v, e, k).await
     }
     async fn start(&self, spec: &VmSpec, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {
         self.as_ref().start(spec, v, e, k).await

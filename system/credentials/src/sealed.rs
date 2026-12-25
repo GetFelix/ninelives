@@ -6,7 +6,7 @@
 //! core machine that joins adds an entry and changes no hash.
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::digest::{Context, Digest, SHA256, digest};
 use rustls::crypto::aws_lc_rs::hpke::DH_KEM_P256_HKDF_SHA256_AES_256;
 use rustls::crypto::hpke::{EncapsulatedSecret, Hpke as _, HpkePrivateKey, HpkePublicKey};
 use zeroize::Zeroizing;
@@ -24,8 +24,12 @@ const TAG: usize = 16;
 pub type Hash = [u8; 32];
 
 pub(crate) fn sha256(bytes: &[u8]) -> Hash {
+    fixed(&digest(&SHA256, bytes))
+}
+
+fn fixed(digest: &Digest) -> Hash {
     let mut hash = [0; 32];
-    hash.copy_from_slice(digest(&SHA256, bytes).as_ref());
+    hash.copy_from_slice(digest.as_ref());
     hash
 }
 
@@ -183,7 +187,10 @@ impl DataKey {
     /// two keys that were chosen for it, one ciphertext opens to two values
     /// (C8).
     fn commitment(&self) -> Hash {
-        sha256(&[b"ninelives credential data key\0", self.0.as_slice()].concat())
+        let mut hash = Context::new(&SHA256);
+        hash.update(b"ninelives credential data key\0");
+        hash.update(self.0.as_slice());
+        fixed(&hash.finish())
     }
 
     /// Seals it to one core machine's key or the recovery key.
@@ -217,12 +224,16 @@ impl Sealed {
     ) -> Result<(Sealed, DataKey), Closed> {
         let mut key = DataKey(Zeroizing::new([0; 32]));
         aws_lc_rs::rand::fill(key.0.as_mut_slice()).map_err(|_| Closed)?;
+        // With room for the tag. Otherwise the vector moves when it is added,
+        // and leaves the plain value behind in memory.
+        let mut plain = Vec::with_capacity(value.0.len().saturating_add(TAG));
+        plain.extend_from_slice(value.as_bytes());
         let mut sealed = Sealed {
             name,
             version,
             targets,
             commitment: key.commitment(),
-            value: value.0.to_vec(),
+            value: plain,
         };
         let bound = Aad::from(sealed.head().done());
         // The key encrypts this and nothing else, so its nonce is always 0.

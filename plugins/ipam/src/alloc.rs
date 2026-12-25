@@ -8,7 +8,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
-use crate::Network;
+use crate::{Network, NetworkError};
 
 /// The input record a decision came from, which `fx why` follows (I4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +32,15 @@ pub enum Input {
     /// A network's entry, or its deletion.
     Network {
         name: String,
+        network: Option<Network>,
+    },
+    /// A request admission let through to make, change or delete a
+    /// network, whatever its public shape turns out to be: the controller
+    /// is the one writer of `network/<name>`, so a VLAN is never two
+    /// networks' and a network in use keeps its shape.
+    Request {
+        name: String,
+        /// The new entry, or `None` to delete.
         network: Option<Network>,
     },
     /// A VM's NICs, or its deletion.
@@ -68,9 +77,37 @@ pub enum Refusal {
     PoolFull,
 }
 
-/// A record the step writes to `ipam.leases`.
+/// Why a network request was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkRefusal {
+    /// A name not of a-z, 0-9 and -, 1 to 32.
+    Name,
+    /// The entry does not check.
+    Check(NetworkError),
+    /// Another network has the VLAN.
+    VlanTaken { network: String },
+    /// A NIC holds a lease on it: it can't be deleted, and its VLAN,
+    /// subnet and responder can't change, until no NIC does.
+    InUse { vm: String, nic: u8 },
+    /// No such network to delete.
+    NoNetwork,
+}
+
+/// A record the step writes to `ipam.leases`, or, for a network, the
+/// `network/<name>` entry it writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
+    /// `network/<name>` is written as `network`, or deleted.
+    NetworkEntry {
+        name: String,
+        network: Option<Network>,
+        cause: Cause,
+    },
+    NetworkRefused {
+        name: String,
+        reason: NetworkRefusal,
+        cause: Cause,
+    },
     Leased {
         vm: String,
         nic: u8,
@@ -148,6 +185,29 @@ impl Ipam {
                 }
                 self.retry(rec, &mut out, |ask| ask.network == *name);
             }
+            Input::Request { name, network } => match self.request(name, network.as_ref()) {
+                Ok(()) => {
+                    out.push(Outcome::NetworkEntry {
+                        name: name.clone(),
+                        network: network.clone(),
+                        cause: rec.cause.clone(),
+                    });
+                    match network {
+                        Some(n) => {
+                            self.networks.insert(name.clone(), n.clone());
+                        }
+                        None => {
+                            self.networks.remove(name);
+                        }
+                    }
+                    self.retry(rec, &mut out, |ask| ask.network == *name);
+                }
+                Err(reason) => out.push(Outcome::NetworkRefused {
+                    name: name.clone(),
+                    reason,
+                    cause: rec.cause.clone(),
+                }),
+            },
             Input::Vm { vm, nics } => {
                 let nics = nics.clone().unwrap_or_default();
                 let held: Vec<NicKey> = self
@@ -182,6 +242,68 @@ impl Ipam {
             self.retry(rec, &mut out, |_| true);
         }
         out
+    }
+
+    /// Whether a network request may be written.
+    fn request(&self, name: &str, network: Option<&Network>) -> Result<(), NetworkRefusal> {
+        let name_ok = (1..=32).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !name.starts_with('-')
+            && !name.ends_with('-');
+        if !name_ok {
+            return Err(NetworkRefusal::Name);
+        }
+        let in_use = self
+            .leases
+            .iter()
+            .find(|(_, h)| h.network == name)
+            .map(|((vm, nic), _)| NetworkRefusal::InUse {
+                vm: vm.clone(),
+                nic: *nic,
+            });
+        let old = self.networks.get(name);
+        let Some(n) = network else {
+            if old.is_none() {
+                return Err(NetworkRefusal::NoNetwork);
+            }
+            return in_use.map_or(Ok(()), Err);
+        };
+        n.check().map_err(NetworkRefusal::Check)?;
+        if let Some((other, _)) = self
+            .networks
+            .iter()
+            .find(|(other, o)| other.as_str() != name && o.vlan == n.vlan)
+        {
+            return Err(NetworkRefusal::VlanTaken {
+                network: other.clone(),
+            });
+        }
+        let reshaped = old.is_some_and(|o| {
+            o.vlan != n.vlan
+                || o.subnet != n.subnet
+                || o.prefix != n.prefix
+                || o.responder != n.responder
+        });
+        if reshaped {
+            return in_use.map_or(Ok(()), Err);
+        }
+        // A pool or gateway that no longer holds a leased address would
+        // leave a lease outside I2.
+        if let Some(((vm, nic), _)) = self.leases.iter().find(|(_, h)| {
+            h.network == name
+                && (n.is_infrastructure(h.address)
+                    || (h.asked.is_none()
+                        && !(u32::from(n.pool.0)..=u32::from(n.pool.1))
+                            .contains(&u32::from(h.address))))
+        }) {
+            return Err(NetworkRefusal::InUse {
+                vm: vm.clone(),
+                nic: *nic,
+            });
+        }
+        Ok(())
     }
 
     /// Ends the quarantines that are over at `now`; whether any did.

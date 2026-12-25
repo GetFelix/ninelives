@@ -9,6 +9,8 @@ NineLives' IPAM controller ([guest-leases.md](../../docs/components/guest-leases
 
 A network that is deleted, or whose entry does not check, refuses new leases; leases it gave stay until their NICs change.
 
+A request to make, change or delete a network (`Input::Request`) is decided in the same step, since the controller holds the leases it depends on: the name is checked, the entry is checked, a VLAN is one network's, and a network a NIC holds a lease on can't be deleted or have its VLAN, subnet or responder changed, nor a pool or gateway that would leave a lease outside I2. An accepted request is the `network/<name>` entry the step writes. The request's public shape is not settled here.
+
 **Not yet:** the workload around the step (reading the network and VM streams, writing `ipam.leases`, the cache the responder reads), which comes with felixd's workload runtime.
 
 ```

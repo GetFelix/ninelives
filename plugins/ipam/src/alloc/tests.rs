@@ -72,6 +72,16 @@ impl Log {
         )
     }
 
+    fn request(&mut self, at: u64, name: &str, n: Option<Network>) -> Vec<Outcome> {
+        self.at(
+            at,
+            Input::Request {
+                name: name.into(),
+                network: n,
+            },
+        )
+    }
+
     fn vm(&mut self, at: u64, vm: &str, nics: Option<Vec<NicAsk>>) -> Vec<Outcome> {
         self.at(
             at,
@@ -96,6 +106,19 @@ fn summary(out: &[Outcome]) -> Vec<String> {
             Outcome::Released {
                 vm, nic, address, ..
             } => format!("{vm}/{nic} released {address}"),
+            Outcome::NetworkEntry { name, network, .. } => {
+                format!(
+                    "network {name} {}",
+                    if network.is_some() {
+                        "written"
+                    } else {
+                        "deleted"
+                    }
+                )
+            }
+            Outcome::NetworkRefused { name, reason, .. } => {
+                format!("network {name} refused {reason:?}")
+            }
         })
         .collect()
 }
@@ -299,4 +322,94 @@ fn networks_are_checked() {
     );
     assert_eq!(bad(|n| n.dns = vec![ip("1.1.1.1"); 4]), NetworkError::Dns);
     assert_eq!(prod().check(), Ok(()));
+}
+
+#[test]
+fn network_requests_write_the_entry_and_keep_vlans_and_shapes() {
+    let mut l = Log::new();
+    let mut lab = prod();
+    lab.vlan = 121;
+    assert_eq!(
+        summary(&l.request(1, "lab", Some(lab.clone()))),
+        ["network lab written"]
+    );
+    // A second network on lab's VLAN.
+    let mut clash = prod();
+    clash.vlan = 121;
+    assert_eq!(
+        summary(&l.request(2, "dev", Some(clash))),
+        ["network dev refused VlanTaken { network: \"lab\" }"]
+    );
+    assert!(
+        summary(&l.request(3, "Bad_Name", Some(prod())))
+            .join("")
+            .contains("Name")
+    );
+    let mut bad = prod();
+    bad.vlan = 0;
+    assert!(
+        summary(&l.request(4, "zero", Some(bad)))
+            .join("")
+            .contains("Check(Vlan)")
+    );
+    // A NIC waiting for lab gets its lease when lab is written.
+    let mut l = Log::new();
+    assert!(
+        summary(&l.vm(
+            1,
+            "web-1",
+            Some(vec![NicAsk {
+                network: "lab".into(),
+                ..ask(0, 1, None)
+            }])
+        ))
+        .join("")
+        .contains("NoNetwork")
+    );
+    let out = summary(&l.request(2, "lab", Some(lab.clone())));
+    assert_eq!(out[0], "network lab written");
+    assert!(out[1].starts_with("web-1/0 "), "{out:?}");
+    // In use: no delete, no new VLAN; more DNS is fine.
+    assert!(
+        summary(&l.request(3, "lab", None))
+            .join("")
+            .contains("InUse")
+    );
+    let mut moved = lab.clone();
+    moved.vlan = 300;
+    assert!(
+        summary(&l.request(4, "lab", Some(moved)))
+            .join("")
+            .contains("InUse")
+    );
+    let mut more = lab.clone();
+    more.dns = vec![ip("10.20.0.2"), ip("10.20.0.5")];
+    assert_eq!(
+        summary(&l.request(5, "lab", Some(more))),
+        ["network lab written"]
+    );
+    // Once the VM is gone, it can be deleted; deleting it again is refused.
+    l.vm(6, "web-1", None);
+    assert_eq!(summary(&l.request(7, "lab", None)), ["network lab deleted"]);
+    assert!(
+        summary(&l.request(8, "lab", None))
+            .join("")
+            .contains("NoNetwork")
+    );
+}
+
+#[test]
+fn a_narrower_pool_may_not_leave_a_lease_outside_it() {
+    let mut l = Log::new();
+    l.request(1, "prod", Some(prod()));
+    let first = summary(&l.vm(2, "web-1", Some(vec![ask(0, 1, None)])));
+    assert_eq!(first.len(), 1);
+    let mut narrow = prod();
+    let leased: Ipv4Addr = first[0].split(' ').nth(1).unwrap().parse().unwrap();
+    narrow.pool = (Ipv4Addr::from(u32::from(leased) + 1), narrow.pool.1);
+    assert!(
+        summary(&l.request(3, "prod", Some(narrow)))
+            .join("")
+            .contains("InUse")
+    );
 }

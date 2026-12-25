@@ -75,14 +75,11 @@ PAGES = [
 # A laptop, a small window beside something else, and a phone.
 SIZES = [(1440, 900), (1024, 768), (390, 844)]
 
-# What is wrong today, each with the issue that will fix it: axe rules by page,
-# and pages wider than the screen by width. "*" is every page, for a fault in
-# what surrounds them.
-KNOWN_RULES = dict.fromkeys([
-    ("aria-required-children", "*"), ("html-has-lang", "*"), ("link-in-text-block", "*"), ("listitem", "*"),
-    ("scrollable-region-focusable", "capacity"), ("scrollable-region-focusable", "stats"),
-    ("scrollable-region-focusable", "workloads"), ("target-size", "cluster")], "#485")
-KNOWN_WIDE = dict.fromkeys([("access", 1024), ("access", 390), ("audit", 390), ("stats", 390), ("vm", 390)], "#485")
+# What is wrong and has to wait, each with the issue that will fix it: axe rules
+# by (rule, page), and pages wider than the screen by (page, width). The page
+# "*" is every page, for a fault in what surrounds them.
+KNOWN_RULES: dict[tuple[str, str], str] = {}
+KNOWN_WIDE: dict[tuple[str, int], str] = {}
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 

@@ -233,7 +233,7 @@ pub(crate) fn Access() -> Element {
                             for g in s.grants().all().iter() {
                                 li { key: "{g}",
                                     span { class: if g.source == Source::Felix { "chip" } else { "chip new" }, "{g.source.name()}" }
-                                    span { class: "mono xs", " {g}" }
+                                    span { class: "mono xs", style: "overflow-wrap:anywhere", " {g}" }
                                 }
                             }
                         }

@@ -354,8 +354,8 @@ not cover yet:
   that breaks a WCAG 2.2 A or AA rule axe-core can check. CI keeps the
   screenshots with each run. The pages are served under `csp.txt`, and
   anything it refuses fails the page; the keys, the timeline and the saved
-  export are used under it too. What is wrong today is listed in the script
-  ([#485](https://github.com/GetFelix/ninelives/issues/485)).
+  export are used under it too. A fault that has to
+  wait is listed in the script with its issue.
 - I2: the buttons are rendered with `disabled`; a test checks no module
   depends on a networking crate.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.

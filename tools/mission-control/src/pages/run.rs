@@ -162,7 +162,7 @@ fn History() -> Element {
                                     th { style: "width:16%", "Workload" }
                                     th { style: "width:12%", "Answer" }
                                     th { "Detail" }
-                                    th { style: "width:7%", "Why" }
+                                    th { style: "width:16%", "Record" }
                                 }
                             }
                             tbody {
@@ -183,8 +183,10 @@ fn History() -> Element {
                                             }
                                         }
                                         td { class: "muted", "{e.detail}" }
-                                        td {
-                                            Link { to: Route::Why { from: e.why.unwrap_or_default() }, "Why" }
+                                        td { class: "mono",
+                                            if let Some(from) = e.why {
+                                                Link { to: Route::Why { from: from.clone() }, title: "Why", "{from}" }
+                                            }
                                         }
                                     }
                                 }
@@ -213,7 +215,7 @@ fn Sample() -> Element {
         .map_or_else(|_| s.fuel.clone(), data::thousands);
     let add = "color:var(--accent-2-ink)";
     let diff = [
-        ("  sys.specs@319 → @320".to_string(), "color:var(--subtle)"),
+        ("  /sys/specs@319 → @320".to_string(), "color:var(--subtle)"),
         (format!("+ id         {}", s.id), add),
         (
             format!("+ module     sha256:4b07…c11e  ({}, 3.1 MiB)", s.module),
@@ -342,7 +344,7 @@ fn Sample() -> Element {
                     }
                 } else {
                     div { class: "panel-head",
-                        span { class: "panel-meta", "pinned to sys.specs@319 · wl.admission.out@413" }
+                        span { class: "panel-meta", "pinned to /sys/specs@319 · /proc/admission@413" }
                         button {
                             class: "btn",
                             onclick: move |_| {

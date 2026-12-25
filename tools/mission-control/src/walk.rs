@@ -340,6 +340,16 @@ mod tests {
     }
 
     #[test]
+    fn every_place_the_sample_shows_is_one_fx_takes() {
+        for trail in crate::trail::sample() {
+            for at in trail.hops.iter().map(|h| &h.at).chain([&trail.start]) {
+                let read = parse_at(at).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(read.path(), *at);
+            }
+        }
+    }
+
+    #[test]
     fn an_effects_answer_ends_it() {
         let t = walked(&effects_pipeline(), "/proc/weather@2");
         assert!(t.complete && t.foot.contains("effect's answer"), "{t:?}");

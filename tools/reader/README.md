@@ -11,6 +11,8 @@ same thing for the same record.
 | `settings` | The settings a connection takes, and what is wrong with each |
 | `felix` | The connection, over TLS 1.3 with the cluster CA as the only trust root |
 | `check` | Which setting to look at when a connection does not work |
+| `cluster` | Every workload and node, as `felixd ps` shows them |
+| `requests` | The latest requests, and what admission answered |
 | `path` | Paths such as `/proc/stats@41`, and the streams they name |
 | `formats` | felixd's records, read with felixd's own decoders |
 | `walk` | The walk from a record back to the input it came from |

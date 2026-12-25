@@ -1,12 +1,14 @@
 //! The log, read from Felix as the person running fx.
 //!
 //! This is the only code in the crate that talks to Felix, and it calls only
-//! `read`, `offset_for_time` and `cache_get` (I1). Tests fail if this file
-//! names a call that writes, or another file names the client.
+//! `read`, `offset_for_time`, `cache_get`, `cache_get_versioned` and
+//! `watch_cache_retained` (I1). Tests fail if this file names a call that
+//! writes, or another file names the client.
 //!
 //! The client itself can write, so it stays in here. Only the `write` feature
 //! hands it out, for `fx run`.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -14,12 +16,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use felix_client::{
-    AuthError, BrokerError, Client, ClientConfig, ClientIdentity, CursorErrorReason, ErrorCode,
-    ReconnectPolicy, Seed, SubscribeCursorError, TokenFuture, TokenProvider, quic_client_config,
-    quic_client_config_with_identity, root_store_from_pem_file,
+    AuthError, BrokerError, CacheWatchFilter, CacheWatchItem, Client, ClientConfig, ClientIdentity,
+    CursorErrorReason, ErrorCode, ReconnectPolicy, Seed, SubscribeCursorError, TokenFuture,
+    TokenProvider, quic_client_config, quic_client_config_with_identity, root_store_from_pem_file,
 };
 
 use crate::check;
+use crate::cluster::Caches;
 use crate::conn::{Broker, Conn, read_token};
 use crate::path::{Space, StreamRef};
 use crate::settings::Setting;
@@ -307,16 +310,66 @@ impl Log for Felix {
     }
 }
 
+impl Caches for Felix {
+    async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        // The client has no call that lists a cache. A watch gives the
+        // entries there are first, and says how many.
+        let listed = self
+            .bounded(async {
+                let mut watch = self
+                    .client
+                    .watch_cache_retained(
+                        &self.tenant,
+                        &self.namespace,
+                        cache,
+                        CacheWatchFilter::Prefix(String::new()),
+                    )
+                    .await?;
+                let count = watch
+                    .retained_count()
+                    .with_context(|| format!("{cache} did not say how many entries it holds"))?;
+                let mut entries = BTreeMap::new();
+                for _ in 0..count {
+                    let Some(CacheWatchItem::Change(change)) = watch.recv().await else {
+                        anyhow::bail!("{cache} ended before its last entry");
+                    };
+                    if let Some(value) = change.value {
+                        entries.insert(change.key, value.to_vec());
+                    }
+                }
+                Ok(entries)
+            })
+            .await;
+        match listed {
+            // A cache nobody made yet holds nothing.
+            Err(ReadError::NoStream) => Ok(BTreeMap::new()),
+            listed => listed,
+        }
+    }
+
+    async fn version(&self, cache: &str, key: &str) -> Result<Option<u64>, ReadError> {
+        let value = self
+            .bounded(
+                self.client
+                    .cache_get_versioned(&self.tenant, &self.namespace, cache, key),
+            )
+            .await?;
+        Ok(value.map(|v| v.version))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn i1_no_other_module_reaches_the_client() {
         for (file, source) in [
             ("check.rs", include_str!("check.rs")),
+            ("cluster.rs", include_str!("cluster.rs")),
             ("conn.rs", include_str!("conn.rs")),
             ("formats.rs", include_str!("formats.rs")),
             ("lib.rs", include_str!("lib.rs")),
             ("path.rs", include_str!("path.rs")),
+            ("requests.rs", include_str!("requests.rs")),
             ("settings.rs", include_str!("settings.rs")),
             ("testing.rs", include_str!("testing.rs")),
             ("walk.rs", include_str!("walk.rs")),
@@ -383,6 +436,16 @@ mod tests {
                 &rest[..rest.find('(').unwrap()]
             })
             .collect();
-        assert_eq!(calls, ["read", "cache_get", "read", "offset_for_time"]);
+        assert_eq!(
+            calls,
+            [
+                "read",
+                "cache_get",
+                "read",
+                "offset_for_time",
+                "watch_cache_retained",
+                "cache_get_versioned"
+            ]
+        );
     }
 }

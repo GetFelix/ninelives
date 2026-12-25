@@ -1,0 +1,180 @@
+use felixd_core::class::ErrorClass;
+use felixd_core::merge::Entry;
+
+use super::*;
+use crate::testing::{MemLog, claim, module, output, run};
+
+fn spec(id: &str, inputs: &[&str]) -> Vec<u8> {
+    let input = match inputs {
+        [one] => format!(r#""input":"{one}""#),
+        many => format!(r#""inputs":{many:?}"#),
+    };
+    format!(
+        r#"{{"module":"{}",{input},"output":"wl.{id}.out","state":"running"}}"#,
+        module('a')
+    )
+    .into_bytes()
+}
+
+/// `stats` runs on node-a, one input behind; nobody holds `idle`.
+fn cluster() -> MemLog {
+    let mut log = MemLog::default();
+    log.put("sensors.temp", 7, b"21.5".to_vec());
+    log.put("sensors.temp", 8, b"21.6".to_vec());
+    log.cache
+        .insert("stats".into(), spec("stats", &["sensors.temp"]));
+    log.cache
+        .insert("idle".into(), spec("idle", &["sensors.temp"]));
+    log.put("wl.stats.out", 0, claim(1, None, "node-a"));
+    log.put("wl.stats.out", 1, output(1, 7, b"warm"));
+    held(&mut log, "stats", "node-a", 1);
+    let node = br#"{"version":"0.2.0-preview.3","max_workloads":8,"held":1}"#;
+    cached(&mut log, "nodes", "node-a", node.to_vec());
+    log
+}
+
+fn cached(log: &mut MemLog, cache: &str, key: &str, value: Vec<u8>) {
+    log.caches.insert((cache.into(), key.into()), value);
+}
+
+fn held(log: &mut MemLog, id: &str, node: &str, epoch: u64) {
+    cached(log, "leases", id, Lease::held(node, epoch).encode());
+}
+
+fn row(log: &MemLog, id: &str) -> Workload {
+    let found = run(look(log, &Memory::default())).unwrap();
+    found.workloads.into_iter().find(|w| w.id == id).unwrap()
+}
+
+fn standing_of(log: &MemLog, id: &str) -> Standing {
+    row(log, id).found.unwrap()
+}
+
+#[test]
+fn a_look_shows_every_workload_and_node() {
+    let log = cluster();
+    let found = run(look(&log, &Memory::default())).unwrap();
+    let ids: Vec<&str> = found.workloads.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["idle", "stats"]);
+    let node = &found.nodes["node-a"];
+    assert_eq!(node.info.as_ref().unwrap().max_workloads, 8);
+    assert_eq!((node.leases, node.draining), (1, false));
+
+    let stats = row(&log, "stats");
+    assert_eq!(stats.holder, Some(Lease::held("node-a", 1)));
+    let at = stats.found.unwrap();
+    assert_eq!(at.state, State::Running);
+    assert_eq!((at.outputs, at.behind), (2, Some(1)));
+    assert_eq!(at.last_micros, Some(1_700_000_000_000_001));
+
+    // Nothing has run it, so everything on its input is ahead of it.
+    let idle = standing_of(&log, "idle");
+    assert_eq!(idle.state, State::Waiting);
+    assert_eq!((idle.outputs, idle.behind), (0, Some(9)));
+}
+
+#[test]
+fn a_node_whose_entry_is_gone_is_not_there() {
+    let mut log = cluster();
+    log.caches.remove(&("nodes".into(), "node-a".into()));
+    let found = run(look(&log, &Memory::default())).unwrap();
+    assert!(found.nodes.is_empty());
+    // Its lease can outlive the entry, and is still the workload's holder.
+    assert!(row(&log, "stats").holder.is_some());
+}
+
+#[test]
+fn a_drained_node_says_so() {
+    let mut log = cluster();
+    cached(&mut log, "drains", "node-a", b"{}".to_vec());
+    assert!(run(look(&log, &Memory::default())).unwrap().nodes["node-a"].draining);
+}
+
+#[test]
+fn a_failure_counts_only_for_the_spec_it_names() {
+    let mut log = cluster();
+    let failed = output::encode_failure(1, 5, ErrorClass::Poison, "bad step");
+    log.put("wl.stats.out", 2, failed);
+    let at = ("workloads".to_owned(), "stats".to_owned());
+    log.versions.insert(at.clone(), 5);
+    assert!(matches!(
+        standing_of(&log, "stats").state,
+        State::Failed(f) if f.detail == "bad step"
+    ));
+    log.versions.insert(at, 6);
+    assert_eq!(standing_of(&log, "stats").state, State::Running);
+}
+
+#[test]
+fn several_inputs_are_counted_from_the_merge_log() {
+    let mut log = cluster();
+    log.put("sensors.humidity", 4, b"40".to_vec());
+    let both = spec("both", &["sensors.temp", "sensors.humidity"]);
+    log.cache.insert("both".into(), both);
+    let mut next = [0, 4];
+    let entry = Entry {
+        input: 0,
+        offset: 7,
+        timestamp_micros: 0,
+    };
+    let merged = merge::encode_entry(1, entry, &mut next);
+    log.put("wl.both.merge", 3, merged);
+    // Taken: temp up to 8 of 9, humidity up to 4 of 5.
+    assert_eq!(standing_of(&log, "both").behind, Some(2));
+}
+
+#[test]
+fn what_the_bound_hides_is_not_guessed() {
+    let mut log = cluster();
+    for i in 2..40 {
+        log.put("wl.stats.out", i, claim(i, None, "node-a"));
+    }
+    let at = standing_of(&log, "stats");
+    assert_eq!((at.state, at.behind), (State::Running, None));
+}
+
+#[test]
+fn one_unreadable_workload_does_not_hide_the_others() {
+    let mut log = cluster();
+    log.cache.insert("odd".into(), b"{not json".to_vec());
+    held(&mut log, "odd", "node-a", 3);
+    assert!(matches!(row(&log, "odd").found, Err(Unread::Records(_))));
+    assert_eq!(standing_of(&log, "stats").state, State::Running);
+
+    cached(&mut log, "leases", "stats", b"?".to_vec());
+    let stats = row(&log, "stats");
+    assert_eq!(stats.holder, None);
+    assert!(matches!(stats.found, Err(Unread::Records(why)) if why.contains("lease")));
+}
+
+#[test]
+fn a_snapshot_is_read_once_until_the_stream_moves() {
+    let mut log = cluster();
+    let snap = |input| {
+        snapshot::encode(
+            SnapshotHeader {
+                input_offset: input,
+                ..Default::default()
+            },
+            1,
+            b"state",
+        )
+    };
+    log.put("wl.stats.snap", 0, snap(7));
+    let memory = Memory::default();
+    let behind = |log: &MemLog| {
+        let found = run(look(log, &memory)).unwrap();
+        let stats = found.workloads.into_iter().find(|w| w.id == "stats");
+        stats.unwrap().found.unwrap().behind
+    };
+    let cost = |log: &MemLog| {
+        let before = log.reads.get();
+        assert!(behind(log).is_some());
+        log.reads.get() - before
+    };
+    let first = cost(&log);
+    assert_eq!(cost(&log), first - 1);
+    // It took input 8 and wrote nothing, which only the snapshot shows.
+    log.put("wl.stats.snap", 1, snap(8));
+    assert_eq!(behind(&log), Some(0));
+}

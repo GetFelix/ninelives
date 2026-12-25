@@ -18,7 +18,10 @@ which reads a Proxmox backup ([vm-import.md](vm-import.md)). So are
 `fx library list`, `show` and `start` ([`fx library`](#fx-library)), though no
 entry's module is published yet, so there is none to start.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
-[`fx run`](#fx-run)).
+[`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
+own Felix tokens and `felixd init` after formation, are built
+([`fx cluster`](#fx-cluster)); they need an operator client certificate under
+the cluster CA, which nothing issues yet (formation.md, open point).
 
 ## What it does
 
@@ -40,8 +43,9 @@ names point, not how people write them.
   no scripting language. A prompt that reads commands is not planned.
 - **It never uses a machine's credentials.** Not the node token, not the
   admission token, not the control plane token. Operator commands that need
-  them (`felixd init`, `felixd drain`, `felixd run --upgrade-at`, system
-  workloads) stay with `felixd`, run by an operator.
+  them (`felixd drain`, `felixd run --upgrade-at`, system workloads) stay
+  with `felixd`, run by an operator. `felixd init` is still felixd's, run by
+  `fx cluster init` with the operator's own tokens ([`fx cluster`](#fx-cluster)).
 - **It writes nothing but requests.** `fx why`, `fx ls`, `fx cat`, `fx at`
   and `fx what-if` make no write call at all. `fx run` publishes one request
   on `sys.intake` and uploads its module, which is what felixd's submitter
@@ -105,6 +109,9 @@ refused. A path names exactly one stream.
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
+| `fx issuer remove-operator <name>` | The issuer's answer | With `--yes`, Remove operator at the issuer, then `refresh-tokens/revoke` for `op/<name>` at the control plane | [`fx cluster`](#fx-cluster) |
+| `fx cluster token --audience controlplane\|broker` | An assertion from the issuer, Felix's exchange or refresh | The operator's own token files, on their computer | [`fx cluster`](#fx-cluster) |
+| `fx cluster init` | What `fx cluster token` reads, for both audiences | Nothing itself: with `--yes`, it runs `felixd init`, which creates the namespace, its caches and grants and admission's spec | [`fx cluster`](#fx-cluster) |
 | `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
 | `fx vm import <backup> --dry-run` | A Proxmox backup on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
 
@@ -799,8 +806,9 @@ Decided:
 - **Commands that change the registry.** `fx issuer revoke-node <id>`,
   `fx issuer revoke-token <token>`, `fx issuer approve <token>
   <fingerprint>`, `fx issuer make-token <role> <node> --out <path>
-  [--address <ip>] [--lifetime-mins <n>] [--from <prefix>]` and
-  `fx issuer form <node>...`. A core or storage token takes the machine's
+  [--address <ip>] [--lifetime-mins <n>] [--from <prefix>]`,
+  `fx issuer form <node>...` and `fx issuer remove-operator <name>`, which
+  also revokes the operator in Felix ([`fx cluster`](#fx-cluster)). A core or storage token takes the machine's
   fixed address with `--address`, which fx requires for both and refuses
   for a worker's ([A broker's own address](formation.md#a-brokers-own-address)); `form` sends 1, 3 or 5 core nodes, member 1 first (both
   follow the [formation design](formation.md)). Without `--yes`
@@ -839,6 +847,81 @@ Decided:
   the issuer's own records, since the check is that the console vouches for
   the keys and not the issuer.
 - **Not yet.** Log (#269).
+
+### `fx cluster`
+
+An operator's own Felix access, which formation leaves to them
+([formation](formation.md#operators-felix-access)): the cluster tenant
+trusts one identity provider, the issuer, and makes `group:<iss>#operators`
+tenant admin. So an operator's Felix token starts as an assertion the
+issuer signs for their operator certificate (`sub` `op/<name>`, issuer.md,
+Assertions), exchanged at the control plane
+(`POST /v1/tenants/{t}/token/exchange`) over TLS with their client
+certificate.
+
+| Command | What it does |
+|---|---|
+| `fx cluster token --audience controlplane\|broker` | Makes the operator's token for that audience good for 10 more minutes and prints its file, to give as `--token-file` |
+| `fx cluster init` | Gets both tokens, then runs `felixd init` once with them; without `--yes` it prints what it would run and the SHA-256 of felixd and of the admission module, and sends nothing |
+| `fx issuer remove-operator <name>` | Remove operator at the issuer, then revokes `op/<name>`'s Felix principal, so their refresh chains end too |
+
+Settings: the issuer settings, which carry the operator certificate the
+assertion is for; the control plane settings less `--token-file`, with
+`--cert-file` and `--key-file` required, since the control plane takes no
+connection without a client certificate and binds the exchange to it (S10);
+and `--token-dir` (`FX_TOKEN_DIR`). `fx cluster init` adds `--felixd`,
+`--admission`, `--brokers`, `--server-name`, `--namespace` (default
+`default`, the namespace the seed groups felixd's machines into) and
+`--replication-factor`.
+
+Decided:
+
+- **One chain per audience, refreshed by fx.** A machine's helper leaves
+  refreshing to its service ([felix-tokens.md](felix-tokens.md)); on a
+  person's computer nothing else would, so fx refreshes, and only fx touches
+  the files. A token with less than 10 minutes left is refreshed; a refresh
+  Felix refuses (401 or 403: ended, revoked or run out) starts a new chain
+  from a new assertion. An exchange's access token lives no longer than its
+  assertion, 60 seconds, so fx refreshes it at once into a full one.
+  Without the refresh token every command would cost an assertion, and the
+  issuer alerts at six a day.
+- **Where.** `<token-dir>/<tenant>/`: `controlplane.jwt`,
+  `controlplane.refresh`, `broker.jwt`, `broker.refresh`. The default
+  `<token-dir>` is `$XDG_STATE_HOME/ninelives-fx`, else
+  `~/.local/state/ninelives-fx`. Both directories are made 0700 and must be
+  the user's and closed to others; each file is 0600, read only after the
+  same check as a key file (I7), and replaced whole: written to a new name,
+  synced, renamed, the directory synced, the refresh token before the
+  access token, as Felix asks.
+- **One fx at a time.** A lock file in the tenant's directory is held while
+  a token is checked, refreshed or exchanged. Two fx refreshing at once
+  would send one spent refresh token, and Felix ends the whole chain on that.
+- **A refresh whose answer is lost is not sent again.** Once the request has
+  gone out, the refresh token is set aside unless a replacement came: it may
+  be spent, and presenting it again would end the chain. The next run
+  starts a new chain. A request that never left keeps it.
+- **`felixd init`'s arguments.** Every connection setting goes as a flag,
+  and felixd starts with an empty environment, so no `FELIX_*` variable of
+  the person's changes where it connects or what it trusts. Tokens go as
+  files, never on the command line. No grant flag is passed: never
+  `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
+  waits on the lease key (threat model, worker). Its exit is fx's: 0, or
+  exit 1 naming felixd's status.
+- **Which felixd and admission.** The operator gives both files. fx prints
+  their SHA-256 in the preview, to compare with felixd's release at the
+  version the image pins, since admission's module decides what runs on
+  every machine.
+- **Removing an operator.** Issuer first, so no new assertion is signed, then
+  Felix, whose revocation cutoff also refuses an assertion signed before it
+  (as [replacing a machine](replace-compromised.md) orders a machine's).
+  An operator the issuer's list no longer holds is still revoked in Felix,
+  so a run whose revocation failed is repeated as it was. `--yes` needs the
+  control plane settings, with a token that has `tenant.manage`.
+- **Open.** The client certificate. NineLives' control plane and brokers take
+  only a certificate under the cluster CA, issued to the token's principal,
+  for an operator `felix:principal:<SHA-256 of iss|op/name>`. Nothing issues
+  one yet ([formation](formation.md#operators-felix-access), open point), so
+  these commands work once an operator holds one.
 
 ### Output
 
@@ -985,7 +1068,10 @@ without the fields this fx does not know.
   only after the request passes the name service's own checks that need
   neither the requester nor the tree. No command writes a spec, a lease, a
   workload's streams, the tree or any other cache, and the read-only commands
-  cannot reach either adapter.
+  cannot reach either adapter. `fx cluster init` writes nothing itself: it
+  runs `felixd init`, the one program fx starts, only from `cluster.rs`, with
+  the operator's own tokens, and `fx cluster token` writes only the
+  operator's token files on their own computer.
 
 ## Failure modes
 
@@ -1138,6 +1224,7 @@ answered by I2.
 | Computed paths | Against two in-memory logs, the namespace connected to and `system`: `/vm`, `/vol` and `/node` listed from the records vm-placement, the drivers and felixd write, and the same resources from the reader's `resources::list`; what each name points at; `cat` of a value and of the records about one resource; `at` before and after a delete, by offset and time, and trimmed history; `why` from the output behind a spec; a desired entry in the namespace connected to, or no `system`, lists nothing; every kind in a reserved directory; text and JSON, escaped | unit |
 | `fx bind`, `fx unbind` | Against an in-memory log whose name service is the program's own `decide`: the request bytes exact for each target and view; accepted, rejected (`not_operator`, `not_bound`) and not decided before the wait; a built-in path and the program's other caller-free rejections refused before publishing, with its reason; no name service; a refused write retried at the new tail; a lost answer not retried; target parsing; text and JSON, escaped. In the program's crate: every request the client check refuses, the program rejects with the same reason and words, from any requester | unit |
 | `fx library` | The entries fx carries are those in `library/entries/`; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
+| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator revokes `op/<name>` after the issuer, also when the list holds them no more, and not when the issuer refused | unit |
 | I13 | The two writing adapters' sources have only the three writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the writes, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 

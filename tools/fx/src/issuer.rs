@@ -74,6 +74,9 @@ pub(crate) enum Ask {
     /// Fix the founding set of the cluster's Raft group (formation.md):
     /// 1, 3 or 5 core nodes, member 1 first.
     Form(Vec<String>),
+    /// Take an operator off the list (issuer.md, Remove operator); fx then
+    /// revokes their Felix principal, `op/<name>` (formation.md).
+    RemoveOperator(String),
 }
 
 impl Ask {
@@ -87,6 +90,7 @@ impl Ask {
                 | Ask::Approve { .. }
                 | Ask::MakeToken { .. }
                 | Ask::Form(_)
+                | Ask::RemoveOperator(_)
         )
     }
 
@@ -118,6 +122,7 @@ impl Ask {
             Ask::Form(nodes) => Command::Form {
                 nodes: nodes.clone(),
             },
+            Ask::RemoveOperator(name) => Command::RemoveOperator { name: name.clone() },
             _ => return None,
         })
     }
@@ -169,6 +174,11 @@ impl Ask {
                     format!("{} core nodes", nodes.len())
                 },
                 members(nodes)
+            ),
+            Ask::RemoveOperator(name) => format!(
+                "remove operator {} from its list: from then on they get no Admin and no \
+                 assertion, until a root-signed list with a higher sequence number names them",
+                escape(name.as_bytes())
             ),
             _ => String::new(),
         }
@@ -289,6 +299,45 @@ impl Link for Tls {
     }
 }
 
+impl crate::tokens::Issuer for Tls {
+    fn assertion(&mut self) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+        let mut session = tls::connect(&self.addresses, Arc::clone(&self.config), &self.name)
+            .map_err(|_| {
+                "could not reach the issuer, or it is not the one the root pin names".to_owned()
+            })?;
+        session
+            .send(&Message::Assert)
+            .map_err(|_| "the connection to the issuer failed".to_owned())?;
+        asserted(
+            session
+                .receive()
+                .map_err(|_| "the connection to the issuer failed".to_owned())?,
+        )
+    }
+}
+
+/// The assertion in the issuer's answer to Assert, or why there is none.
+pub(crate) fn asserted(message: Message) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    use ninelives_join::wire::Refusal;
+    match message {
+        Message::Assertion { jwt, .. } => Ok(zeroize::Zeroizing::new(jwt.into_bytes())),
+        Message::Refused(Refusal::Retry(wait)) => Err(format!(
+            "the issuer asks to wait {} s: an operator gets 24 assertions a day, and fx keeps a \
+             refresh token so that it needs few",
+            wait.as_secs()
+        )),
+        Message::Refused(Refusal::TokenRefused) => Err(
+            "the issuer refused: this operator is not on its list, was removed, or the list has \
+             run out"
+                .to_owned(),
+        ),
+        Message::Refused(Refusal::BadRequest) => {
+            Err("the issuer did not take the request (bad_request)".to_owned())
+        }
+        _ => Err("the issuer answered out of turn".to_owned()),
+    }
+}
+
 fn pem_file(path: &std::path::Path, label: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     ninelives_join::pem::decode(label, &text).ok_or_else(|| {
@@ -318,7 +367,8 @@ pub(crate) fn run(link: &mut dyn Link, ask: &Ask) -> Result<Got, Fail> {
         | Ask::RevokeToken(_)
         | Ask::Approve { .. }
         | Ask::MakeToken { .. }
-        | Ask::Form(_) => {
+        | Ask::Form(_)
+        | Ask::RemoveOperator(_) => {
             let command = ask.command().ok_or_else(protocol)?;
             write(link, ask, &command)
         }
@@ -423,6 +473,10 @@ fn write(link: &mut dyn Link, ask: &Ask, command: &Command) -> Result<Got, Fail>
             hex(token)
         ),
         (Ask::Form(nodes), _) => format!("formed the cluster: {}", members(nodes)),
+        (Ask::RemoveOperator(name), _) => format!(
+            "removed operator {} from the issuer's list",
+            escape(name.as_bytes())
+        ),
         _ => return Err(protocol()),
     };
     Ok(Got {
@@ -864,6 +918,13 @@ pub(crate) fn answered(ask: &Ask, outcome: Outcome) -> String {
             "the issuer refused: no join is held for that token with that fingerprint, or the \
              token is blocked or already approved. Check the fingerprint on the machine's console"
                 .to_owned()
+        }
+        (Ask::RemoveOperator(name), Outcome::NotFound) => format!(
+            "the issuer's list has no operator {}, or they were removed already",
+            escape(name.as_bytes())
+        ),
+        (Ask::RemoveOperator(_), Outcome::Refused) => {
+            "the issuer refused: an operator cannot remove themselves".to_owned()
         }
         (_, Outcome::NotFound) => "the issuer answered not found".to_owned(),
         (_, Outcome::Refused) => "the issuer refused the command".to_owned(),

@@ -3,7 +3,10 @@
 Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slices 2 and 3
 are built (the issuer, the join's checks, `fx issuer form` and `nl-form`), and slice 4's
 services are in the production image, `nl-form` and a broker for each role among them; only
-a qemu formation (slice 5) shows them working together. Part of
+a qemu formation (slice 5) shows them working together. Slice 6 is built:
+the issuer's assertions for operators, `fx cluster token` and
+`fx cluster init`; they wait on the open point under [Operators' Felix
+access](#operators-felix-access), an operator's client certificate. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
@@ -288,6 +291,48 @@ end a refresh chain Felix already gave them; the operator tool's removal
 also revokes `op/<name>` in Felix, as revocation already does for
 machines.
 
+Built ([issuer design](issuer.md#assertions), [fx](fx.md#fx-cluster)):
+
+- The issuer reads an Assert's client certificate as Admin does, against
+  the operator list, before the machine checks. A removed operator's key,
+  or any listed key once the list has run out, is refused `token_refused`.
+  The count is per `op/<name>`, 24 a day, with the `assertions` alert on the
+  sixth.
+- `fx cluster token --audience controlplane|broker` keeps the operator's
+  token good and prints its file; `fx cluster init` gets both and runs
+  `felixd init` with them; `fx issuer remove-operator` removes at the
+  issuer, then revokes `op/<name>` in Felix.
+- **Where an operator's refresh token lives.** A machine's helper writes
+  its tokens and leaves refreshing to its service (felix-tokens.md). On a
+  person's computer fx is the only user of its files, so fx refreshes. It
+  keeps one chain per audience in `<token-dir>/<tenant>/`, by default
+  `$XDG_STATE_HOME/ninelives-fx` or `~/.local/state/ninelives-fx`:
+  `controlplane.jwt`, `controlplane.refresh`, `broker.jwt` and
+  `broker.refresh`. The directories are 0700 and the files 0600, the user's
+  own, refused otherwise; each is replaced whole, the refresh token first.
+  A lock file keeps two fx from spending one refresh token. A refresh whose
+  answer was lost is set aside, never sent again, since Felix ends a chain
+  when a spent token comes back. Why keep it at all: an exchange's access
+  token lives no longer than its assertion, 60 seconds, and without a
+  refresh token every command costs an assertion, which the issuer alerts
+  on at six a day. The refresh chain lasts as long as Felix's refresh
+  lifetime (30 days by default), so removal revokes it in Felix.
+
+**Open: an operator's client certificate.** NineLives' control plane and
+brokers take a connection only with a client certificate under the cluster
+CA (`FELIX_CONTROLPLANE_TLS_CLIENT_CA`, `FELIX_TLS_REQUIRE_CERT`), and bind
+the token to it: Felix checks the exchange's principal, the SHA-256 of
+`<iss>|op/<name>`, against the certificate's `felix:principal:` URI. The
+operator's self-signed certificate is not under that CA, and nothing issues
+an operator one: requirements S10 leaves it to the operator tooling
+design, which is not written. Until one exists, `fx cluster` has nothing to
+present, and its commands take `--cert-file` and `--key-file` for when it
+does. The likely way, for its owner to decide: the issuer signs a
+short-lived cluster client certificate for the operator's own listed key,
+on an Admin connection, with that one principal. It adds no power to the
+issuer, which already signs the operator's assertions, but it is a new kind
+of certificate under the cluster CA, which 0008 lists.
+
 ## `felixd init`
 
 `felixd init` creates felixd's namespaces, caches and system streams and
@@ -333,6 +378,7 @@ New assets and where they sit:
 | Founding set, member numbers, addresses | Issuer registry | Operators, through Form and token commands |
 | Seed | `credentials/form/` on founding members | `form`'s group; the join writes it, and `nl-form`'s Landlock rules only read it |
 | Operator assertions | The issuer, per Admin connection | Listed operators |
+| An operator's Felix tokens | fx's token directory on the operator's own computer, 0700, files 0600 | That operator, with their client certificate's key |
 
 | Threat | What stops it |
 |---|---|
@@ -347,6 +393,7 @@ New assets and where they sit:
 | Bootstrap reached from the network | It listens on 127.0.0.1 only |
 | The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
 | An operator key is stolen | Removing the operator at the issuer stops new assertions; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default |
+| An operator's token files are copied off their computer | Felix binds the exchange and every refresh to the client certificate's principal, so the files alone are useless without that certificate's key. With the key as well, removing the operator revokes `op/<name>` in Felix, which ends the chain |
 | A founding member never comes up | The group does not form and nothing is written; the operator wipes and rejoins it, or issues new tokens and a new cluster. Form cannot be redone, deliberately |
 
 ## Slices
@@ -365,7 +412,8 @@ New assets and where they sit:
    open point above.
 5. A qemu test: one founding core machine and a test issuer, formed,
    bootstrapped, a token exchanged; then three.
-6. Operator assertions at the issuer and `fx cluster init`.
+6. Operator assertions at the issuer and `fx cluster init`. *Built,*
+   waiting on an operator's client certificate (open point above).
 7. Adding a core member after formation.
 
 ## Decided

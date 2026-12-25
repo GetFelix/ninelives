@@ -30,7 +30,9 @@ pub(crate) struct CpConn {
     /// `host:port`; the host is the name on the control plane's certificate.
     pub(crate) address: String,
     pub(crate) tenant: String,
-    pub(crate) token_file: PathBuf,
+    /// The person's Felix token, the bearer of every call but the two that
+    /// mint one (`fx cluster token`), which have none.
+    pub(crate) token_file: Option<PathBuf>,
     pub(crate) ca_file: PathBuf,
     pub(crate) identity: Option<(PathBuf, PathBuf)>,
     pub(crate) timeout: Duration,
@@ -69,6 +71,34 @@ pub(crate) fn spelled(issuer: &str) -> Result<(), String> {
 pub(crate) fn settings(
     given: &[(&str, String)],
     env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<CpConn>, String> {
+    read_settings(given, env, true)
+}
+
+/// The control plane for the calls that mint a token (`fx cluster`),
+/// which carry no bearer: no `--token-file`, and the client certificate
+/// required, since the exchange is bound to it and NineLives' control
+/// plane takes no connection without one (S10).
+pub(crate) fn minting(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<CpConn, String> {
+    let conn = read_settings(given, env, false)?
+        .ok_or("--control-plane or FX_CONTROL_PLANE is required")?;
+    if conn.identity.is_none() {
+        return Err(
+            "--cert-file and --key-file are required: the control plane takes no connection \
+             without your client certificate, and binds your Felix token to it"
+                .to_owned(),
+        );
+    }
+    Ok(conn)
+}
+
+fn read_settings(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+    bearer: bool,
 ) -> Result<Option<CpConn>, String> {
     let get = |flag: &str| -> Option<String> {
         let var = SETTINGS
@@ -115,7 +145,11 @@ pub(crate) fn settings(
     Ok(Some(CpConn {
         address,
         tenant,
-        token_file: need("--token-file")?.into(),
+        token_file: if bearer {
+            Some(need("--token-file")?.into())
+        } else {
+            None
+        },
         ca_file: need("--ca-file")?.into(),
         identity,
         timeout: std::time::Duration::from_secs(30),
@@ -187,30 +221,84 @@ impl Https {
     }
 
     fn request(&self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
-        let token = ninelives_reader::conn::read_token(&self.conn.token_file)?;
+        let file = self
+            .conn
+            .token_file
+            .as_ref()
+            .ok_or("--token-file is required with --control-plane")?;
+        let token = ninelives_reader::conn::read_token(file)?;
+        let answer = self
+            .send(method, path, Some(token.as_bytes()), body.as_bytes())
+            .map_err(|failed| failed.message)?;
+        parse_answer(&answer)
+    }
+
+    /// The tenant, as the paths name it.
+    pub(crate) fn tenant(&self) -> &str {
+        &self.conn.tenant
+    }
+
+    /// One request with `bearer`, if any, and its whole answer, unread.
+    /// A failure says whether the request was sent, since a refresh token
+    /// sent with an answer lost may have been spent.
+    pub(crate) fn send(
+        &self,
+        method: &str,
+        path: &str,
+        bearer: Option<&[u8]>,
+        body: &[u8],
+    ) -> Result<Vec<u8>, Failed> {
+        let before = |message: String| Failed {
+            sent: false,
+            message,
+        };
         let name = ServerName::try_from(self.host.clone())
-            .map_err(|_| "the control plane's host is not a DNS name".to_owned())?;
+            .map_err(|_| before("the control plane's host is not a DNS name".to_owned()))?;
         let addresses = self
             .conn
             .address
             .to_socket_addrs()
-            .map_err(|e| format!("{}: {e}", escape(self.conn.address.as_bytes())))?;
-        let tcp = connect(addresses, self.conn.timeout)?;
+            .map_err(|e| before(format!("{}: {e}", escape(self.conn.address.as_bytes()))))?;
+        let tcp = connect(addresses, self.conn.timeout).map_err(before)?;
         tcp.set_read_timeout(Some(self.conn.timeout))
             .and_then(|()| tcp.set_write_timeout(Some(self.conn.timeout)))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| before(e.to_string()))?;
         let client = rustls::ClientConnection::new(Arc::clone(&self.config), name)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| before(e.to_string()))?;
         let mut tls = rustls::StreamOwned::new(client, tcp);
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.conn.address,
-            body.len()
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n",
+            self.conn.address
+        )
+        .into_bytes();
+        if let Some(bearer) = bearer {
+            request.extend_from_slice(b"Authorization: Bearer ");
+            request.extend_from_slice(bearer);
+            request.extend_from_slice(b"\r\n");
+        }
+        request.extend_from_slice(
+            format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
         );
-        tls.write_all(request.as_bytes())
+        request.extend_from_slice(body);
+        let request = zeroize::Zeroizing::new(request);
+        // The handshake runs inside the first write, so a refused
+        // certificate is an error before anything was sent.
+        tls.conn.complete_io(&mut tls.sock).map_err(|e| {
+            before(format!(
+                "the TLS handshake with the control plane failed: {e}"
+            ))
+        })?;
+        let after = |message: String| Failed {
+            sent: true,
+            message,
+        };
+        tls.write_all(&request)
             .and_then(|()| tls.flush())
-            .map_err(|e| format!("the request to the control plane failed: {e}"))?;
+            .map_err(|e| after(format!("the request to the control plane failed: {e}")))?;
         let mut answer = Vec::new();
         let read = Read::by_ref(&mut tls)
             .take(
@@ -223,13 +311,24 @@ impl Https {
         if let Err(e) = read
             && e.kind() != std::io::ErrorKind::UnexpectedEof
         {
-            return Err(format!("reading the control plane's answer failed: {e}"));
+            return Err(after(format!(
+                "reading the control plane's answer failed: {e}"
+            )));
         }
         if answer.len() > MAX_ANSWER {
-            return Err("the control plane's answer is too long".to_owned());
+            return Err(after("the control plane's answer is too long".to_owned()));
         }
-        parse_answer(&answer)
+        Ok(answer)
     }
+}
+
+/// A request that got no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Failed {
+    /// Whether the request went out: an answer lost after it may mean the
+    /// control plane acted.
+    pub(crate) sent: bool,
+    pub(crate) message: String,
 }
 
 /// Connects to the first of `addresses` that answers: a name can resolve to

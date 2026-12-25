@@ -6,8 +6,10 @@ the list, how one is started, updated and watched, and what is built first.
 The workloads considered are in
 [workload-library-candidates](workload-library-candidates.md).
 
-**Nothing can be started from it yet.** Built so far: the check of a manifest,
-and mission control's two pages, on the four entries kept in `library/entries/`.
+**Nothing can be started from it yet.** Built so far: reading and checking
+an entry, making the request that starts it, the list of what is offered as a
+fold of the log, and mission control's two pages on the entries kept in
+`library/entries/`.
 What the rest needs, and what is missing, was read from the code on 2026-12-25
 and is in [What can run today](#what-can-run-today).
 

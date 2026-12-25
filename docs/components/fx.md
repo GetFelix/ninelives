@@ -15,8 +15,8 @@ service's tree, and `fx bind` and `fx unbind`, which change it, are built
 which `fx ls`, `fx cat`, `fx at` and `fx why` take, are built
 too ([Computed paths](#computed-paths)), and so is `fx vm import --dry-run`,
 which reads a Proxmox backup ([vm-import.md](vm-import.md)). So are
-`fx library list`, `show` and `start` ([`fx library`](#fx-library)), though no
-entry's module is published yet, so there is none to start.
+`fx library list`, `show` and `start` ([`fx library`](#fx-library)). Four of
+the eight entries can be started: felixd's releases ship their modules.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
 own Felix tokens and `felixd init` after formation, are built
@@ -426,8 +426,18 @@ or none. fx reads on until it has the whole range, and stops with an error
 after 20 seconds without progress. `fx why` reads the same way. When `fx at`
 looks up a stream's end or a time, and Felix does not know the stream or no
 broker serves it, fx asks again for as long, then stops with an error. It never
-takes such a stream for an empty one. Any other read that fails this way is an
-error at once.
+takes such a stream for an empty one, except the archive of a workload whose
+spec keeps none. Any other read that fails this way is an error at once.
+
+**A stream that does not exist.** Felix 0.8.1 answers a read of one with
+`shard_unavailable` and the reason `not_assigned`: no broker was ever given the
+stream. For a moment it says the same of a stream just made, and a broker that
+just came up may say it of one that has records. So where a missing stream has
+a meaning, as for a new workload's name or a mistyped input, fx asks twice, and
+felix-client itself tries for about two seconds each time. A cache that is
+answered so is an error, and never an empty cache. Neither is an input that a
+workload has read from taken for one that does not exist: how far behind that
+workload is is then not known.
 
 **A time relies on append times.** Felix finds the place of a time by a search
 that expects append times to rise along the stream. They can fall where a
@@ -582,7 +592,13 @@ workload is ask for it again as it is, which restarts it, or give a workload
 that has never run another module or inputs.
 
 Each `--in` path names one stream (`/proc/<id>` names that workload's output
-stream). Several are merged through a merge log, as felixd does. The spec is
+stream), and it has to exist. Admission does not check that, and the workload
+would wait for a mistyped name without a word, so `fx run` looks for each before
+writing anything. The workload's own input stream, `wl.<id>.in`, is made with
+it and need not be there. A stream the user may not read is left to
+admission.
+
+Several inputs are merged through a merge log, as felixd does. The spec is
 felixd's defaults for everything else: snapshot cadence, limits, no effects,
 no group, no labels. Settings beyond the module and its inputs, upgrades,
 skips and stops stay with `felixd run`, an operator tool; a later slice can
@@ -598,7 +614,7 @@ separate writing adapter:
    it with `felixd run`, or as a library entry.
 2. Check that admission runs: `workloads` holds its entry. Without it a
    request would wait forever. If `workloads` holds an entry for `<id>`,
-   check the request against it as above.
+   check the request against it as above. Check that the inputs exist.
 3. Read where `wl.admission.out` and `sys.specs` end, past their tails, so
    the decision and the record are after them.
 4. felixd checks that admission's module reads the record level a spec
@@ -639,7 +655,7 @@ The workload library is a list of ready-made workloads that need settings and
 no code ([workload-library.md](../workload-library.md)).
 
 `fx library list [--json]` prints each entry's name, category and what it
-does. `fx library show <publisher>/<name> [--json]` prints what one reads and
+does, and says which can't be started yet. `fx library show <publisher>/<name> [--json]` prints what one reads and
 its settings: what each takes, what it is when left out, and which are needed.
 Both print the entries this fx was built with and connect to nothing. Once
 the program `library` runs, they will read the cluster's own list
@@ -674,9 +690,7 @@ the second counts as a change to the first.
 connecting: the entry's module is published, the entry has one program and
 needs no plugin, and the form is right. A module given with `--module` is also
 run on the settings, as every machine will run it, so one that takes no
-settings, or refuses these together, stops the start here. Without `--module`,
-and in mission control, nobody checks that: the workload is accepted and then
-fails on each machine. Then on the cluster:
+settings, or refuses these together, stops the start here. Then on the cluster:
 
 - admission runs, and its module knows the record level this start needs: the
   entry's, or 12 when it is lower and a setting is given or a stream is new,
@@ -691,11 +705,15 @@ fails on each machine. Then on the cluster:
   is uploaded again, which repairs it. Without `cache.read` on the chunks,
   `--module` uploads it, and a start without it goes ahead and prints them as
   `not checked`. Mission control's page asks often and looks at the last chunk
-  only, until the start itself;
+  only, until the start itself. Without `--module`, fx runs the cluster's copy
+  on the settings too, before it asks. Mission control has no Wasm engine and
+  relies on the form, which knows what the library's modules refuse;
 - a machine that is up, and not full, drained or kept for other work, knows
   that level, and so does the machine admission runs on, which records what
   admission accepted;
-- the name is free, and each stream that was named exists.
+- the name is free, and each stream that was named exists. A name is free when
+  the cluster has no entry for its workload and Felix knows no output stream of
+  it, or an empty one.
 
 Everything that is missing is said at once. A check that the person may not
 make, such as listing the machines, does not stop the start; fx prints it as
@@ -1109,6 +1127,7 @@ without the fields this fx does not know.
 | `fx run`'s module imports something or is not a component | Exit 2 before connecting | Nothing was written, and felixd would refuse it on every node |
 | Admission does not run (`workloads` has no entry for it) | Exit 1 before writing anything | Nothing would decide the request |
 | The workload has output and the request changes its module or inputs, or its spec sets what `fx run` would send as the default | Exit 2 before writing anything, naming what differs | Admission would accept it and the node would park it, or the settings would be reset without a word |
+| An `--in` of `fx run` names a stream that does not exist | Exit 2 before writing anything, naming it | Admission would accept it, and the workload would wait for records nobody writes |
 | Admission does not decide within `--wait-secs` | Exit 1, naming the request's intake offset; the request may be decided later | Admission is a workload; fx reports what it saw and leaves the request on the log |
 | The answer to `fx run`'s publish is lost | Exit 1, saying the request may have been published and naming the intake offset it was asked at | Retrying could ask twice; admission decides whatever is on the log |
 | Admission accepts another spec than was sent (module included) | Exit 1, saying admission's module is older and the workload runs without the missing settings | felixd says the same; the user decides |

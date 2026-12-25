@@ -22,5 +22,5 @@ pub use ask::{
     put_module, wait_for,
 };
 pub use ready::{Ready, Reason, ready};
-pub use start::{NotStarted, Read, Start, Started, start};
+pub use start::{NotStarted, Read, Start, Started, start, start_checked};
 pub use writes::connect;

@@ -151,8 +151,8 @@ fn a_name_that_makes_too_long_an_id_is_said_at_the_name() {
 fn a_fault_is_a_sentence() {
     assert_eq!(fault("is needed"), "This is needed.");
     assert_eq!(
-        fault("one of above, below is needed"),
-        "One of above, below is needed."
+        fault("one of \"Alert above\" (above), \"Alert below\" (below) is needed"),
+        "One of \"Alert above\" (above), \"Alert below\" (below) is needed."
     );
     assert_eq!(fault("holds no pair"), "This holds no pair.");
 }

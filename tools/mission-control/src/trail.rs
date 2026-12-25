@@ -83,6 +83,9 @@ pub(crate) fn sample() -> Vec<Trail> {
         .collect()
 }
 
+/// The module the sample's workload runs, by its SHA-256.
+const MODULE: &str = "3f0c9a1e7b52d8464be1c07f95a2386dd40b7ce9182fa6530e97b4c1d86a25f3";
+
 fn hop(s: &Said) -> Hop {
     Hop {
         at: s.r#ref.to_string(),
@@ -97,7 +100,11 @@ fn hop(s: &Said) -> Hop {
         } else {
             Held::Unchecked("no lease on a device stream".to_string())
         },
-        more: Vec::new(),
+        more: if s.kind == "output" {
+            vec![("Module".to_string(), MODULE.to_string())]
+        } else {
+            Vec::new()
+        },
         body: s.body.to_string(),
         workload: Some("temp-alerts".to_string()),
     }

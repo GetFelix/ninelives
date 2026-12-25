@@ -116,9 +116,10 @@ impl Netlink {
         })
     }
 
-    /// Bridges with no uplink, for tests on a kernel without 802.1Q.
-    #[cfg(test)]
-    pub(crate) fn standalone(max_learned: u32) -> Result<Self, Error> {
+    /// Bridges with no uplink, for tests on a kernel without 802.1Q, here
+    /// and in the crates that use the taps socket (feature `test-util`).
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn standalone(max_learned: u32) -> Result<Self, Error> {
         let mut nl = Self::open("", max_learned)?;
         nl.uplink = None;
         Ok(nl)

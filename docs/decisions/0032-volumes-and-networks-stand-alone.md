@@ -1,6 +1,6 @@
 # 0032: Volumes and networks are things of their own, and a VM's description says which it uses
 
-**Status:** Proposed. Extends [0021](0021-vm-disks-are-files.md), whose volumes come
+**Status:** Accepted, 2026-12-25. Extends [0021](0021-vm-disks-are-files.md), whose volumes come
 only with a VM, and changes one rule of the accepted
 [guest-network](../components/guest-network.md) design. The design is
 [volumes-and-networks.md](../components/volumes-and-networks.md).

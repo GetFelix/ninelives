@@ -16,9 +16,10 @@ Nothing here is built. The compute kernel profile in
 #347 carries what it needs: bridge, 802.1Q, TUN and nftables' bridge
 family.
 
-[0032](../decisions/0032-volumes-and-networks-stand-alone.md) (Proposed) adds one
-more bridge, `nll0`, for guests on the machines' own network. It has the machine's
-address, so G4 would hold for the VLAN bridges only. See
+[0032](../decisions/0032-volumes-and-networks-stand-alone.md) adds one more bridge,
+`nll0`, for guests on the machines' own network. It has the machine's address, so G4
+holds for the other bridges only. Private networks may also go between machines
+through a tunnel, with numbers from 4096 up in place of a VLAN. See
 [volumes-and-networks.md](volumes-and-networks.md#lan-how).
 
 ## What it does

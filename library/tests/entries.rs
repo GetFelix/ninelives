@@ -43,8 +43,12 @@ fn each_entry_is_where_its_id_says() {
     assert_eq!(
         ids,
         [
+            "getfelix/check-records",
             "getfelix/filter-and-route",
             "getfelix/latest-value",
+            "getfelix/mask-fields",
+            "getfelix/only-changes",
+            "getfelix/remove-duplicates",
             "getfelix/rolling-summary",
             "getfelix/threshold-alert"
         ]
@@ -60,6 +64,10 @@ fn each_entry_is_where_its_id_says() {
 fn the_settings_felixd_shows_for_each_are_accepted() {
     let shown = [
         (
+            "getfelix/check-records",
+            given(&[("schema", r#"{"type":"object","required":["id"]}"#)]),
+        ),
+        (
             "getfelix/filter-and-route",
             given(&[
                 ("field", "/level"),
@@ -67,6 +75,22 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             ]),
         ),
         ("getfelix/latest-value", given(&[("key", "/id")])),
+        (
+            "getfelix/mask-fields",
+            given(&[
+                ("keep", "/page,/at"),
+                ("hash", "/user/email"),
+                ("salt", "6f1c0a5be2d94c7788a3"),
+            ]),
+        ),
+        (
+            "getfelix/only-changes",
+            given(&[("key", "/door"), ("value", "/state")]),
+        ),
+        (
+            "getfelix/remove-duplicates",
+            given(&[("same", "/id"), ("within", "1d")]),
+        ),
         (
             "getfelix/rolling-summary",
             given(&[("value", "/temp"), ("key", "/room"), ("every", "5m")]),
@@ -144,6 +168,24 @@ fn what_the_module_would_refuse_is_found_first() {
             [format!("routes: {why}")]
         );
     }
+    let mask = "getfelix/mask-fields";
+    assert_eq!(
+        at(mask, &given(&[("salt", "s")])),
+        ["keep: one of keep, remove, hash is needed"]
+    );
+    assert_eq!(
+        at(mask, &given(&[("keep", "/a/*/b, c"), ("remove", " , ")])),
+        [
+            "keep: \"c\" is not a field such as /user/email",
+            "remove: holds no field"
+        ]
+    );
+    let check = "getfelix/check-records";
+    assert_eq!(
+        at(check, &given(&[("schema", "7")])),
+        ["schema: is JSON, but not an object"]
+    );
+    assert!(at(check, &given(&[("schema", "{")]))[0].starts_with("schema: is not JSON: "));
     let long = "x".repeat(settings::MAX_VALUE + 1);
     assert_eq!(
         at(route, &given(&[("field", "/a"), ("other", &long)])),

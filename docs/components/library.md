@@ -206,7 +206,7 @@ index played back, with the program.
 ## Open questions
 
 - **Who holds the signing key, and where.** Needed before the first index.
-  Until then the four entries are files in `library/entries/`, with zeros for
+  Until then the eight entries are files in `library/entries/`, with zeros for
   the module's hash.
 - **Where felixd publishes the four modules.** Its releases hold only
   `felixd`. The hashes come from there.

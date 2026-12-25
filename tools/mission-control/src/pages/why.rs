@@ -143,10 +143,15 @@ fn OnCluster(from: String) -> Element {
     let mut text = use_signal(|| from.clone());
     let mut picked = use_signal(|| 0usize);
     let mut bad = use_signal(|| false);
+    // The field keeps its own text, as the search field in shell.rs does.
+    let mut fields = use_signal(|| 0u32);
     // The page stays when only the record in its address changes.
     if *asked.peek() != from {
         asked.set(from.clone());
-        text.set(from.clone());
+        if *text.peek() != from {
+            text.set(from.clone());
+            fields.set(fields.peek().wrapping_add(1));
+        }
         picked.set(0);
         bad.set(false);
     }
@@ -205,19 +210,22 @@ fn OnCluster(from: String) -> Element {
                     e.prevent_default();
                     go();
                 },
-                input {
-                    class: "input",
-                    style: "flex:1 1 220px;width:auto",
-                    spellcheck: "false",
-                    autocomplete: "off",
-                    "aria-label": "Record",
-                    "aria-invalid": bad(),
-                    placeholder: "/proc/<workload>@<offset>",
-                    value: "{text}",
-                    oninput: move |e| {
-                        text.set(e.value());
-                        bad.set(false);
-                    },
+                for n in [fields()] {
+                    input {
+                        key: "{n}",
+                        class: "input",
+                        style: "flex:1 1 220px;width:auto",
+                        spellcheck: "false",
+                        autocomplete: "off",
+                        "aria-label": "Record",
+                        "aria-invalid": bad(),
+                        placeholder: "/proc/<workload>@<offset>",
+                        initial_value: "{text}",
+                        oninput: move |e| {
+                            text.set(e.value());
+                            bad.set(false);
+                        },
+                    }
                 }
                 button { class: "btn primary", r#type: "submit", "Follow" }
             }

@@ -1,5 +1,5 @@
 //! What the app does to the page it is drawn in: keys that work wherever
-//! focus is, and saving a file.
+//! focus is, its title, and saving a file.
 //!
 //! The browser build calls the browser's own interfaces. Dioxus's
 //! `document::eval` would compile a string as code there, and the content
@@ -7,7 +7,7 @@
 //! mobile builds draw in the system's web view and reach it only through a
 //! script.
 
-pub(crate) use imp::{asked_state, on_key, save};
+pub(crate) use imp::{asked_state, on_key, save, set_title};
 
 /// The keys that move the shared moment.
 fn is_step(key: &str) -> bool {
@@ -71,6 +71,13 @@ mod imp {
             .map(str::to_string)
     }
 
+    /// Names the browser's tab.
+    pub(crate) fn set_title(title: &str) {
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            document.set_title(title);
+        }
+    }
+
     /// Saves `text` as a file the person downloads.
     pub(crate) fn save(name: &str, mime: &str, text: &str) {
         // Each step fails only if the browser lacks the interface.
@@ -129,6 +136,11 @@ mod imp {
     /// Only the web build has an address to ask with.
     pub(crate) fn asked_state() -> Option<String> {
         None
+    }
+
+    /// Names the window.
+    pub(crate) fn set_title(title: &str) {
+        document::document().set_title(title.to_string());
     }
 
     /// Saves `text` as a file the person downloads.

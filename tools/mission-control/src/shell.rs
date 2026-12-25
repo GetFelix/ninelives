@@ -251,7 +251,11 @@ pub(crate) fn Shell() -> Element {
     let mut session = use_context::<Signal<Session>>();
     let nav = use_navigator();
     let route = use_route::<Route>();
+    // The search field keeps its own text (no `value`): the desktop webview gets
+    // a render a moment after a key, and would put back what was there before
+    // the next one. A new field, by its number, is how it is emptied.
     let mut query = use_signal(String::new);
+    let mut searches = use_signal(|| 0u32);
     let mut miss = use_signal(|| false);
     let mut tree_by = use_signal(|| TreeBy::Machine);
     let mut tree_open = use_signal(|| false);
@@ -318,6 +322,7 @@ pub(crate) fn Shell() -> Element {
             return;
         }
         query.set(String::new());
+        searches.set(searches.peek().wrapping_add(1));
         miss.set(false);
     };
 
@@ -488,21 +493,23 @@ pub(crate) fn Shell() -> Element {
                         circle { cx: "11", cy: "11", r: "6" }
                         path { d: "M20 20l-4-4" }
                     }
-                    input {
-                        id: "jump",
-                        r#type: "search",
-                        placeholder: "Jump to a workload, machine or record",
-                        "aria-label": "Jump to a workload, machine or record",
-                        value: "{query}",
-                        oninput: move |e| {
-                            query.set(e.value());
-                            miss.set(false);
-                        },
-                        onkeydown: move |e| {
-                            if e.key() == Key::Enter {
-                                jump();
-                            }
-                        },
+                    for n in [searches()] {
+                        input {
+                            key: "{n}",
+                            id: "jump",
+                            r#type: "search",
+                            placeholder: "Jump to a workload, machine or record",
+                            "aria-label": "Jump to a workload, machine or record",
+                            oninput: move |e| {
+                                query.set(e.value());
+                                miss.set(false);
+                            },
+                            onkeydown: move |e| {
+                                if e.key() == Key::Enter {
+                                    jump();
+                                }
+                            },
+                        }
                     }
                     if miss() {
                         span { class: "xs muted",

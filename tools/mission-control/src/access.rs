@@ -439,7 +439,7 @@ pub(crate) fn templates(scope: &Scope) -> Vec<Template> {
         Template {
             id: "viewer",
             name: "Viewer",
-            about: "See every workload, record and request in the tenant",
+            about: "See every program, record and request in the tenant",
             grants: viewer,
         },
         Template {

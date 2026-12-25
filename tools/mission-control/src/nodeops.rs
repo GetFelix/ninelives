@@ -168,9 +168,9 @@ pub(crate) fn preview(
                 ("ttl", "none: it stays until an undrain".to_string()),
             ],
             Some(if action == Action::DrainReturn {
-                "The return intent is a node fact the scheduler reads (felixd #82): when the machine rejoins, its workloads go back to it. Until the scheduler reads it, this is a plain drain."
+                "The return intent is a node fact the scheduler reads (felixd #82): when the machine rejoins, its programs go back to it. Until the scheduler reads it, this is a plain drain."
             } else {
-                "Its workloads stop as in a clean shutdown and are claimed elsewhere at once; nothing moves back after an undrain."
+                "Its programs stop as in a clean shutdown and are claimed elsewhere at once; nothing moves back after an undrain."
             }),
         ),
         Action::Undrain => (

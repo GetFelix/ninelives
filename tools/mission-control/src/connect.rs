@@ -54,7 +54,7 @@ pub(crate) const FIELDS: [Field; 9] = [
     field(
         "FX_NAMESPACE",
         "Namespace",
-        "The namespace workloads run in. Left empty, it is default.",
+        "The namespace programs run in. Left empty, it is default.",
         false,
     ),
     field(

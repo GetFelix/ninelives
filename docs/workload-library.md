@@ -9,8 +9,8 @@ The workloads considered are in
 **Nothing can be started from it yet,** because no entry's module is
 published. Built so far: reading and checking an entry, making the request
 that starts it, the list of what is offered as a fold of the log, mission
-control's two pages on the entries kept in `library/entries/`, and
-`fx library list`, `show` and `start`.
+control's pages on the entries kept in `library/entries/`, with a form that
+starts one, and `fx library list`, `show` and `start`.
 What the rest needs, and what is missing, was read from the code on 2026-12-25
 and is in [What can run today](#what-can-run-today).
 
@@ -177,7 +177,7 @@ The steps are those of [#481](https://github.com/GetFelix/ninelives/issues/481).
 | When | What |
 |---|---|
 | **Step 1**, live and read-only (approved) | The library page, and watching streams: state, machine, moves, how far behind, their own figures. It needs no new right |
-| **Early in step 2** | Start and stop a stream entry. `fx run` already does this, so the sending code can be shared. It doesn't have to wait for company sign-in ([#338](https://github.com/GetFelix/ninelives/issues/338)), because the desktop app connects with the settings `fx` uses |
+| **Early in step 2** | Start a stream entry (built) and stop one (not yet). Mission control and `fx` share the sending code. It doesn't have to wait for company sign-in ([#338](https://github.com/GetFelix/ninelives/issues/338)), because the desktop app connects with the settings `fx` uses |
 | **Step 3**, with VMs | Systems, then apps, their updates, console, logs and graphs |
 
 ## Commands
@@ -194,7 +194,7 @@ fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3
 
 The last one starts the app `boiler`. No stream was named with `--in`, so it gets a new one, `wl.boiler-alert.in`, and prints it. An operator then grants whoever sends the readings publish on that stream.
 
-`start` first checks that the cluster can run the entry and says everything that is missing. What it checks, sends and waits for is in the crate `ninelives-start` (`tools/start/`), which Mission control will use for its own form. Until admission reads typed requests ([#504](https://github.com/GetFelix/ninelives/issues/504)), it sends the one felixd request inside the start, so it takes entries with one program only.
+`start` first checks that the cluster can run the entry and says everything that is missing. What it checks, sends and waits for is in the crate `ninelives-start` (`tools/start/`), which Mission control uses for its own form. Until admission reads typed requests ([#504](https://github.com/GetFelix/ninelives/issues/504)), it sends the one felixd request inside the start, so it takes entries with one program only.
 
 ## What can run today
 

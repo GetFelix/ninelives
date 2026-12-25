@@ -4,7 +4,7 @@ Starts a workload on a NineLives cluster and says what became of it. It
 holds what a start may write to Felix, what is checked before, and the wait
 for admission's answer. It is a library on the user's own computer:
 [`fx`](../fx/) uses it for `fx run` and `fx library start`, and mission
-control's desktop app will use it to start entries of the
+control's desktop app uses it to start entries of the
 [workload library](../../docs/workload-library.md), so both start the same
 thing and give the same reasons.
 

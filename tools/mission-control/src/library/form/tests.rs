@@ -124,7 +124,7 @@ fn copies_are_a_whole_number_above_zero() {
     form.copies = " 1 ".to_string();
     assert_eq!(form.problems(&alert), BTreeMap::new());
     assert!(form.command(&alert).contains(" --copies 1 "));
-    for wrong in ["", "0", "-1", "two", "1.5"] {
+    for wrong in ["", "0", "-1", "two", "1.5", "100"] {
         form.copies = wrong.to_string();
         assert!(form.problems(&alert).contains_key(COPIES), "{wrong:?}");
     }

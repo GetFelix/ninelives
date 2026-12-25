@@ -32,6 +32,7 @@ pub(crate) const APP: &str = "app";
 pub(crate) const COPIES: &str = "copies";
 /// As `fx` takes when none is given.
 const USUAL_COPIES: &str = "3";
+const MOST_COPIES: u32 = 99;
 
 pub(crate) fn setting(program: &Program, id: &str) -> String {
     format!("program.{}.setting.{id}", program.name)
@@ -94,7 +95,10 @@ impl Form {
         let found = start::body(entry, &none, &self.app, &given, copies.unwrap_or(1));
         let mut by_field = BTreeMap::new();
         if copies.is_none() {
-            by_field.insert(COPIES.to_string(), "is not a whole number".to_string());
+            by_field.insert(
+                COPIES.to_string(),
+                format!("is not a whole number from 1 to {MOST_COPIES}"),
+            );
         }
         for problem in found.err().unwrap_or_default() {
             // What is wrong with a program's id is the name's to put right.
@@ -109,9 +113,10 @@ impl Form {
         by_field
     }
 
-    /// How many machines keep each stream, if that is a number.
+    /// How many machines keep each stream, if that is a number `fx` takes.
     pub(crate) fn copies(&self) -> Option<u32> {
-        self.copies.trim().parse().ok()
+        let copies = self.copies.trim().parse().ok()?;
+        (1..=MOST_COPIES).contains(&copies).then_some(copies)
     }
 
     /// The problem to show beside the field at `place`, if it is time to.

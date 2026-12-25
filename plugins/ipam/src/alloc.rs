@@ -12,6 +12,8 @@ use std::ops::RangeInclusive;
 
 use crate::{Kind, LAN_VLAN, Network, NetworkError};
 
+pub mod undo;
+
 /// The input record a decision came from, which `fx why` follows (I4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cause {

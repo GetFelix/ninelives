@@ -167,8 +167,8 @@ or a `create` for a VM that was deleted.
 A test makes 600 histories of requests, undoes each from a random moment, and compares:
 what differs is what was listed, and no volume is made, lost or taken from another VM.
 
-`fx undo` around it, the same for networks, and the guard against a change in between
-(`if`) come next.
+ipam has the same for networks. `fx undo` around both, and the guard against a change in
+between (`if`), come next.
 
 ## Not yet
 

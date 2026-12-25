@@ -4,7 +4,7 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
-use crate::data::{self, ADMIT_S, EVENTS, Event, LOST_S, MOVED_S, Machine, Role, SPAN_S, TAIL};
+use crate::data::{self, ADMIT_S, EVENTS, LOST_S, MOVED_S, Machine, Role, SPAN_S, TAIL};
 use crate::ui::{Kpi, Panel};
 use crate::{Moment, Route};
 
@@ -49,7 +49,7 @@ struct Marker {
     title: String,
 }
 
-fn markers(events: &'static [Event]) -> Vec<Marker> {
+fn markers(events: &'static [data::Event]) -> Vec<Marker> {
     let mut out: Vec<Marker> = Vec::new();
     for ev in events {
         match out.last_mut() {

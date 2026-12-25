@@ -33,8 +33,8 @@ needed = ["libm.so.6", "libnettle.so.8", "libgnutls.so.30", "libcap.so.2", "libs
 
 # The join's programs (scripts/init-build.sh build --join), in every
 # variant: nl-join, the first-boot join (#5); nl-tpm, which signs with the
-# cluster key (#268); nl-renew, the renewal helper (#63). No service runs
-# them yet. As for nl-issuer, the loader is a DT_NEEDED entry on x86_64 only.
+# cluster key (#268); nl-renew, the renewal helper (#63). Only the
+# production image runs them (images/production/init.toml). As for nl-issuer, the loader is a DT_NEEDED entry on x86_64 only.
 [[executable]]
 path = "/usr/lib/ninelives/nl-join"
 origin = "ninelives-join (this commit)"

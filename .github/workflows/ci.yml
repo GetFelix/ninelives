@@ -1413,8 +1413,8 @@ jobs:
       # A machine joins a real issuer (#5; join.md, "Test plan"): nl-issuer
       # built as the image builds it, with no features, provisioned by the
       # test ceremony; nl-join with the config on a loop device as its fd 3.
-      # Root for the loop devices. No image: the qemu test waits on a
-      # join_env in the production image (join.md).
+      # Root for the loop devices. No image: that is the qemu test's
+      # (join.md).
       - name: A storage machine joins the issuer
         run: |
           cargo build --locked --bin nl-issuer
@@ -1639,6 +1639,33 @@ jobs:
         with:
           name: kernel-config-qemu-compute-${{ matrix.arch }}
           path: /__w/_temp/kernel/qemu-compute-${{ matrix.arch }}.config
+          if-no-files-found: ignore
+      # The guest profile's kernel (app-runner.md, the runner VM's): resolved
+      # from the same tree and held to the same checks, with its fragments
+      # and kernel/profiles/guest.toml. It is built with the runner image;
+      # until then the resolved config is what review reads.
+      - name: "Guest profile: resolve, checks 1 to 4"
+        id: guest
+        if: always() && steps.resolve.outcome == 'success'
+        run: |
+          scripts/kernel_build.sh resolve "${{ matrix.arch }}" "$WORK" --profile guest
+          cp "$WORK/out-guest/.config" "$WORK/qemu-guest-${{ matrix.arch }}.config"
+          diff -u "kernel/resolved/qemu-guest-${{ matrix.arch }}.config" "$WORK/out-guest/.config"
+          python3 -I scripts/check_kernel_config.py config --arch "${{ matrix.arch }}" --target qemu \
+            --profile guest --config "$WORK/out-guest/.config" --source "$(echo "$WORK"/src/linux-*)"
+          python3 -I scripts/check_kernel_config.py emit --arch "${{ matrix.arch }}" --profile guest cmdline > "$WORK/cmdline-guest"
+          python3 -I scripts/check_kernel_config.py emit --arch "${{ matrix.arch }}" --profile guest sysctl > "$WORK/sysctl-guest"
+          # The checker the base image's check 4 fetched at KHC_COMMIT.
+          (cd "$WORK/khc" && python3 -I bin/kernel-hardening-checker -m json \
+            -c "$WORK/out-guest/.config" -l "$WORK/cmdline-guest" -s "$WORK/sysctl-guest") > "$WORK/hardening-guest.json"
+          python3 -I scripts/check_kernel_config.py hardening --arch "${{ matrix.arch }}" --profile guest \
+            --report "$WORK/hardening-guest.json"
+      - name: Upload the guest profile's config
+        if: always() && steps.resolve.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kernel-config-qemu-guest-${{ matrix.arch }}
+          path: /__w/_temp/kernel/qemu-guest-${{ matrix.arch }}.config
           if-no-files-found: ignore
       - name: Build
         run: scripts/kernel_build.sh build "${{ matrix.arch }}" "$WORK"

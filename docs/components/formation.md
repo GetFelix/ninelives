@@ -1,7 +1,8 @@
 # Cluster formation
 
 Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slice 2 is built
-(the issuer, the join's checks and `fx issuer form`); `nl-form` and the image are not yet. Part of
+(the issuer, the join's checks and `fx issuer form`), and slice 4's control plane is in the
+production image; `nl-form` is not built yet, so a formed cluster has no tenant. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
@@ -168,6 +169,18 @@ settles it against Felix 0.8.1. If it holds, the fix is a Felix change (a
 cluster-scope rule allowing node grants), not a broader broker role: a
 broker that can manage every node is what Felix's node scope exists to
 prevent.
+
+**Open: a broker's own address and its role's settings.** Felix starts a
+broker with `FELIX_NODE_ID` only beside `FELIX_NODE_ADVERTISE_ADDR`, the
+address and internal port its peers reach it on, an IP address and port.
+Nothing gives a machine that value: the issuer knows a core machine's
+address, but a storage machine has none fixed (pick 2), and a storage
+broker also needs `FELIX_CLIENT_ADVERTISE_ADDR`. And one init service has
+one env and one port list on every role it runs on, while a core broker
+and a storage broker differ (`FELIX_NODE_ROLE=internal` and no client port
+on core, [join design](join.md#core-machines-are-internal-only)). Until
+both are answered the image's broker runs as a core broker on both roles,
+which fails safe, and exits at start for want of its address.
 
 The bootstrap listener stays on after formation, on loopback, because the
 init cannot change a running service's environment and a restart to drop

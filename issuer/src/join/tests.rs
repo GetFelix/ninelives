@@ -375,7 +375,7 @@ fn a_worker_waits_for_a_storage_broker_and_a_core_never_does() {
 
     lab.token(2, Role::Core, "core-1");
     let i = issued(lab.redeem(2, &keys(Role::Core)));
-    assert_eq!(env(&i, "FELIX_BROKERS"), None);
+    assert_eq!(env(&i, "FELIX_BROKERS"), Some(""));
 
     with_storage(&mut lab);
     issued(lab.redeem(3, &k));

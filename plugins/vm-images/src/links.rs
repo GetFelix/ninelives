@@ -18,6 +18,7 @@ use ring::hkdf::{HKDF_SHA256, Salt};
 use ring::rand::SecureRandom;
 
 use crate::ImageId;
+use crate::record::{base64, unbase64};
 
 const SALT: &[u8] = b"ninelives nl-links answer v1";
 
@@ -28,9 +29,10 @@ pub enum What {
     Read,
     /// Start a multipart upload: one link, to create it.
     Create,
-    /// The rest of an upload: a link per part, one to list the parts the
+    /// The rest of an upload: a link for each of up to [`PARTS_PER_ANSWER`]
+    /// parts from `first` (counted from 0), then one to list the parts the
     /// store holds, and one to complete it.
-    Upload { upload_id: String },
+    Upload { upload_id: String, first: u32 },
     /// Abort an upload.
     Abort { upload_id: String },
     /// Delete an image's object, once its record is gone.
@@ -59,6 +61,10 @@ impl fmt::Display for Malformed {
 }
 
 impl std::error::Error for Malformed {}
+
+/// The most part links one answer carries, so an answer stays well under
+/// a Felix message however large the image: about 400 bytes a link.
+pub const PARTS_PER_ANSWER: u32 = 1000;
 
 /// The longest upload id taken; S3's are well under it.
 const MAX_UPLOAD_ID: usize = 1024;
@@ -97,9 +103,10 @@ impl Request {
         match &self.what {
             What::Read => out.push(1),
             What::Create => out.push(2),
-            What::Upload { upload_id } => {
+            What::Upload { upload_id, first } => {
                 out.push(3);
                 put_str(&mut out, upload_id);
+                out.extend_from_slice(&first.to_le_bytes());
             }
             What::Abort { upload_id } => {
                 out.push(4);
@@ -122,6 +129,7 @@ impl Request {
             2 => What::Create,
             3 => What::Upload {
                 upload_id: f.str(MAX_UPLOAD_ID)?.to_owned(),
+                first: u32::from_le_bytes(f.array()?),
             },
             4 => What::Abort {
                 upload_id: f.str(MAX_UPLOAD_ID)?.to_owned(),
@@ -152,25 +160,49 @@ pub struct Link {
     pub url: String,
 }
 
+/// What `nl-links` grants: the signed links, in order, and the image's key
+/// where the request needs it (`read` and `create`), with its wrapped form
+/// for the record on `create`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Granted {
+    pub links: Vec<Link>,
+    pub key: Option<[u8; 32]>,
+    pub wrapped: Option<Vec<u8>>,
+}
+
+/// The longest wrapped key an answer carries: nonce, key and tag.
+const MAX_WRAPPED: usize = 12 + 32 + 16;
+
 /// What `nl-links` answers, before sealing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    Links(Vec<Link>),
+    Granted(Granted),
     /// Why not: a short word (`grant`, `state`, `record`, `failed`).
     Refused(String),
 }
 
 impl Answer {
-    /// One line each: `link <method> <url>`, or `refused <reason>`.
+    /// One line each: `link <method> <url>`, then `key <base64>` and
+    /// `wrapped <base64>` where given; or `refused <reason>`.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = String::new();
         match self {
-            Answer::Links(links) => {
-                for l in links {
+            Answer::Granted(g) => {
+                for l in &g.links {
                     out.push_str("link ");
                     out.push_str(&l.method);
                     out.push(' ');
                     out.push_str(&l.url);
+                    out.push('\n');
+                }
+                if let Some(key) = &g.key {
+                    out.push_str("key ");
+                    out.push_str(&base64(key));
+                    out.push('\n');
+                }
+                if let Some(wrapped) = &g.wrapped {
+                    out.push_str("wrapped ");
+                    out.push_str(&base64(wrapped));
                     out.push('\n');
                 }
             }
@@ -193,7 +225,35 @@ impl Answer {
             return Ok(Answer::Refused(why.to_owned()));
         }
         let mut links = Vec::new();
+        let mut key = None;
+        let mut wrapped = None;
         for line in text.split_terminator('\n') {
+            if let Some(b64) = line.strip_prefix("key ") {
+                if key.is_some() || wrapped.is_some() {
+                    return Err(Malformed);
+                }
+                let bytes: [u8; 32] = unbase64(b64)
+                    .ok_or(Malformed)?
+                    .try_into()
+                    .map_err(|_| Malformed)?;
+                key = Some(bytes);
+                continue;
+            }
+            if let Some(b64) = line.strip_prefix("wrapped ") {
+                if wrapped.is_some() {
+                    return Err(Malformed);
+                }
+                let bytes = unbase64(b64).ok_or(Malformed)?;
+                if bytes.is_empty() || bytes.len() > MAX_WRAPPED {
+                    return Err(Malformed);
+                }
+                wrapped = Some(bytes);
+                continue;
+            }
+            // Links come first.
+            if key.is_some() || wrapped.is_some() {
+                return Err(Malformed);
+            }
             let rest = line.strip_prefix("link ").ok_or(Malformed)?;
             let (method, url) = rest.split_once(' ').ok_or(Malformed)?;
             if !matches!(method, "GET" | "PUT" | "POST" | "DELETE")
@@ -210,7 +270,11 @@ impl Answer {
         if links.is_empty() || !text.ends_with('\n') {
             return Err(Malformed);
         }
-        Ok(Answer::Links(links))
+        Ok(Answer::Granted(Granted {
+            links,
+            key,
+            wrapped,
+        }))
     }
 }
 

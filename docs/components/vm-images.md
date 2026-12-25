@@ -64,8 +64,10 @@ tenant that uploaded it (or `system` for an image every tenant may use):
   and its own SHA-256, which is what a publisher lists. fx checks that one
   before converting, when the person gives it (`--sha256`).
 
-The object is `<prefix>/images/<id>` in the bucket: the image's present
-blocks, each encrypted, in order. The observed entry has
+The object is `<prefix>/images/<namespace>/<id>` in the bucket: the
+image's present blocks, each encrypted, in order. The namespace is in the
+key because the same image uploaded by two namespaces is two objects under
+two keys. The observed entry has
 `state`: `uploading`, `uploaded`, `ready`, or `refused` with a reason
 (`checksum`, `length`, `incomplete`, `quota`).
 
@@ -113,7 +115,7 @@ A request goes on `plg.vm.images.links` with Felix's publisher stamp:
 | Field | Value |
 |---|---|
 | request | 16 random bytes |
-| what | `read` (an image), `upload` (create a multipart upload, its parts and the completion), `abort`, `delete` |
+| what | `read` (an image), `create` (a multipart upload), `upload` (from a given part, up to 1000 part links, then the list and complete links), `abort`, `delete` |
 | image | its id and namespace |
 | upload id | for `upload` after the create, and `abort` |
 | key | an X25519 public key the requester made for this request only |

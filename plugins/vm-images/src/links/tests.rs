@@ -21,6 +21,7 @@ fn requests_read_back() {
         What::Create,
         What::Upload {
             upload_id: "2~abc".into(),
+            first: 1000,
         },
         What::Abort {
             upload_id: "2~abc".into(),
@@ -38,7 +39,7 @@ fn requests_read_back() {
 
 #[test]
 fn answers_read_back_and_odd_ones_do_not() {
-    let links = Answer::Links(vec![
+    let links = vec![
         Link {
             method: "GET".into(),
             url: "https://s3.example/b/images/x?X-Amz-Signature=ab".into(),
@@ -47,8 +48,19 @@ fn answers_read_back_and_odd_ones_do_not() {
             method: "PUT".into(),
             url: "https://s3.example/b/images/x?partNumber=1".into(),
         },
-    ]);
-    assert_eq!(Answer::decode(&links.encode()), Ok(links));
+    ];
+    for (key, wrapped) in [
+        (None, None),
+        (Some([9; 32]), None),
+        (Some([9; 32]), Some(vec![3; 60])),
+    ] {
+        let answer = Answer::Granted(Granted {
+            links: links.clone(),
+            key,
+            wrapped,
+        });
+        assert_eq!(Answer::decode(&answer.encode()), Ok(answer));
+    }
     let refused = Answer::Refused("grant".into());
     assert_eq!(Answer::decode(&refused.encode()), Ok(refused));
     for bad in [
@@ -58,6 +70,9 @@ fn answers_read_back_and_odd_ones_do_not() {
         b"link GET https://x y\n",
         b"link GET https://x",
         b"refused two words\n",
+        b"key CQkJ\n",
+        b"link GET https://x\nkey AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nlink GET https://y\n",
+        b"link GET https://x\nwrapped \n",
         b"other\n",
     ] {
         assert_eq!(
@@ -72,10 +87,14 @@ fn answers_read_back_and_odd_ones_do_not() {
 #[test]
 fn a_sealed_answer_opens_only_with_its_requests_key_and_id() {
     let rng = SystemRandom::new();
-    let answer = Answer::Links(vec![Link {
-        method: "GET".into(),
-        url: "https://s3.example/b/k".into(),
-    }]);
+    let answer = Answer::Granted(Granted {
+        links: vec![Link {
+            method: "GET".into(),
+            url: "https://s3.example/b/k".into(),
+        }],
+        key: Some([4; 32]),
+        wrapped: None,
+    });
 
     let opener = Opener::new(&rng).unwrap();
     let req = request(opener.public(), What::Read);

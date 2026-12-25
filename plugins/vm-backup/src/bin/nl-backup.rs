@@ -151,20 +151,24 @@ mod linux {
             .ok()
             .and_then(nl_vm_images::record::Record::from_text)
             .ok_or_else(|| UsageError::Args("the record does not read".into()))?;
-        // `link <url>` and `key <base64>`, one line each.
-        let (link, key) = std::str::from_utf8(link)
-            .ok()
-            .and_then(|t| {
-                let mut lines = t.split_terminator('\n');
-                let link = lines.next()?.strip_prefix("link ")?;
-                let key = nl_vm_images::record::unbase64(lines.next()?.strip_prefix("key ")?)?;
-                let key: [u8; 32] = key.try_into().ok()?;
-                lines
-                    .next()
-                    .is_none()
-                    .then_some((link, nl_vm_images::blocks::ImageKey(key)))
+        // nl-links's answer to the read, as opened: one GET link and the
+        // image's key.
+        let granted = match nl_vm_images::links::Answer::decode(link) {
+            Ok(nl_vm_images::links::Answer::Granted(g)) => Some(g),
+            _ => None,
+        };
+        let (link, key) = granted
+            .and_then(|g| {
+                let key = g.key?;
+                match g.links.as_slice() {
+                    [only] if only.method == "GET" && g.wrapped.is_none() => {
+                        Some((only.url.clone(), nl_vm_images::blocks::ImageKey(key)))
+                    }
+                    _ => None,
+                }
             })
             .ok_or_else(|| UsageError::Args("the link descriptor does not read".into()))?;
+        let link = link.as_str();
         let text = read_path(&command.config, MAX_CONFIG_FILE)?;
         let text = String::from_utf8(text)
             .map_err(|_| UsageError::Args("the config is not UTF-8".into()))?;

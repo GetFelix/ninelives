@@ -20,6 +20,8 @@ pub mod https;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod image;
 #[cfg(all(feature = "host", target_os = "linux"))]
+pub mod links;
+#[cfg(all(feature = "host", target_os = "linux"))]
 pub mod repo;
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod s3;

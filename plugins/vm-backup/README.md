@@ -55,11 +55,25 @@ cargo test --features host
 `image-fetch` puts a VM image into a descriptor storage-local made
 ([vm-images.md](../../docs/components/vm-images.md), "Fetching onto a
 machine"). The image's record (`nl_vm_images::record::Record`, as text)
-comes on one descriptor, and the signed link and the image's key (`link
-<url>` and `key <base64>`) on another; the link must name this machine's
+comes on one descriptor, and `nl-links`'s opened answer to the read (one
+`link GET <url>` line and a `key <base64>` line) on another; the link must name this machine's
 endpoint and bucket, or nothing is sent. It reads the encrypted object 8
 blocks at a time, opens each block with the key, which checks it, writes it
 at its place so absent blocks stay holes, and reads a range once more when
 a block does not open. It checks the object's parts as they end and the
 image's SHA-256 last. It reads no key from the machine. `Request::presign`
 in the S3 module gives the links `nl-links` hands out.
+
+`links::Signer::answer` is `nl-links`'s decision: given a request, who sent
+it (its principal and grants on the namespace) and the image's record and
+state, it signs the links that request may have, valid for 15 minutes, or
+refuses with one word (`grant`, `state`, `record`, `failed`). A compute
+machine reads an image that is uploaded or ready and gets its key; a
+principal with `image.upload` creates an upload, which makes the image's
+key and its wrapped form for the record, then gets the part links of an
+upload it wrote, 1000 at a time, each signing that part's
+`x-amz-checksum-sha256` from the record, with the list and complete links;
+the same principal may abort it; `image.delete` deletes an object whose
+record is gone. An image's object is `<prefix>/images/<namespace>/<id>`.
+The service around it (Felix's request and reply streams, sealing) comes
+next.

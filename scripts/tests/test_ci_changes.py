@@ -37,7 +37,7 @@ class Outputs(unittest.TestCase):
     def test_each_crate_runs_its_own_job_and_those_that_build_from_it(self):
         self.assertEqual(ran("pull_request", "tools/fx/src/run.rs"), {"fx"})
         self.assertEqual(ran("pull_request", "tools/reader/src/walk.rs"), {"fx", "mission_control"})
-        self.assertEqual(ran("pull_request", "tools/start/src/ready.rs"), {"fx"})
+        self.assertEqual(ran("pull_request", "tools/start/src/ready.rs"), {"fx", "mission_control"})
         self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         # nl-backup fetches images with its record and checks; storage-local

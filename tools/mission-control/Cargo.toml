@@ -17,11 +17,6 @@ path = "src/main.rs"
 dioxus = { version = "0.7.10", features = ["router"] }
 # The audit export's digest (decision 0015). Already in the tree through Dioxus.
 sha2 = "0.10.9"
-# Reads a cluster as the person using the app: the connection and record
-# formats fx uses. For the desktop build only: the web build sends nothing (I2,
-# decision 0020), and mission-control.yml checks that it links no network
-# client. Never with the reader's `write` feature.
-ninelives-reader = { path = "../reader", optional = true }
 # The browser's own interfaces, for the web build (src/page.rs). All three are
 # already in the tree through Dioxus.
 js-sys = { version = "0.3.107", optional = true }
@@ -41,6 +36,13 @@ web-sys = { version = "0.3.107", optional = true, features = [
   "Url",
   "Window",
 ] }
+
+# Reads a cluster as the person using the app: the connection and record
+# formats fx uses, never with the reader's `write` feature. For the desktop
+# build only. The web build sends nothing (I2, decision 0020), so WebAssembly
+# cannot link it with any feature; mission-control.yml checks that too.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ninelives-reader = { path = "../reader", optional = true }
 
 [features]
 default = ["web"]

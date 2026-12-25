@@ -329,7 +329,7 @@ fn Setting(
                 oninput: move |e| onchange.call(e.value()),
             }
             span { class: "hint", id: "{var}-hint", {hint} }
-            if let Some(why) = fault {
+            if let Some(why) = &fault {
                 span { class: "fault", id: "{var}-fault", {why} }
             }
         }

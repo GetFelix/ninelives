@@ -109,7 +109,10 @@ pub struct Member<'a> {
 /// role"). A principal's certificate carries its one URI and nothing else.
 /// A core node that is a Raft member (`member`) also has its address on
 /// the Raft and API certificates, and its member name on the Raft one,
-/// which Felix's peer mTLS checks (felix#2802).
+/// which Felix's peer mTLS checks (felix#2802). A machine with a fixed
+/// `address` has it on the broker's internal certificate, which its peers
+/// dial it at, and a storage machine on the client listener's too, which
+/// clients dial it at (formation.md, "A broker's own address").
 #[must_use]
 pub fn names(
     kind: Kind,
@@ -118,6 +121,7 @@ pub fn names(
     incarnation: &Id,
     start: &Start,
     member: Option<&Member<'_>>,
+    address: Option<IpAddr>,
 ) -> Vec<Name> {
     let principal = |service| {
         let sub = subject(node, incarnation, service);
@@ -131,9 +135,12 @@ pub fn names(
         Kind::FelixdClient => vec![principal(Service::Felixd)],
         Kind::BrokerControlPlaneClient => vec![principal(Service::Broker)],
         // A core broker is internal-only and never carries the cluster's
-        // broker name.
-        Kind::BrokerTls if role == Role::Storage => vec![dns(node), dns(&start.broker)],
-        Kind::BrokerTls | Kind::BrokerInternal | Kind::StoragePeer => vec![dns(node)],
+        // broker name, nor the address clients would dial.
+        Kind::BrokerTls if role == Role::Storage => {
+            [vec![dns(node), dns(&start.broker)], ip(address)].concat()
+        }
+        Kind::BrokerInternal => [vec![dns(node)], ip(address)].concat(),
+        Kind::BrokerTls | Kind::StoragePeer => vec![dns(node)],
         Kind::ControlPlaneRaft => match member {
             Some(m) => vec![
                 dns(node),
@@ -147,6 +154,11 @@ pub fn names(
             None => vec![dns(&start.control_plane), dns(node)],
         },
     }
+}
+
+/// The iPAddress name for `address`, if there is one.
+fn ip(address: Option<IpAddr>) -> Vec<Name> {
+    address.into_iter().map(Name::Ip).collect()
 }
 
 /// An address as an iPAddress holds it: 4 or 16 bytes.
@@ -545,6 +557,9 @@ pub struct Leaf<'a> {
     /// A core node's Raft membership, once the cluster is formed; `None`
     /// for every other node, and for a core node that joined before.
     pub member: Option<Member<'a>>,
+    /// The machine's fixed address, for a core or storage node whose token
+    /// gave one (formation.md); `None` for a worker.
+    pub address: Option<IpAddr>,
 }
 
 /// Why a certificate was not signed.
@@ -640,6 +655,7 @@ fn plan(leaf: &Leaf<'_>, start: &Start, ca: &CaKey) -> Result<Plan, SignError> {
             &leaf.incarnation,
             start,
             leaf.member.as_ref(),
+            leaf.address,
         ),
     })
 }

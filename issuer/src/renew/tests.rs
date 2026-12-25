@@ -18,7 +18,7 @@ use crate::cert::tests::{NOW as NOW_S, World};
 use crate::entry::TokenMade;
 use crate::join::{self, Answer, Joins, Policy};
 use crate::log;
-use crate::testutil::{CLUSTER, cluster_env, core_address, form_alone, seed_key};
+use crate::testutil::{CLUSTER, cluster_env, form_alone, machine_address, seed_key};
 
 pub(crate) const NOW: u64 = NOW_S * 1000;
 pub(crate) const HOUR_MS: u64 = 3_600_000;
@@ -149,7 +149,7 @@ impl Lab {
                 operator: "ana".into(),
                 time: now,
                 ek: None,
-                address: Some(core_address(node)),
+                address: Some(machine_address(node)),
             }))
             .unwrap();
         form_alone(&mut self.reg, Role::Core, node);
@@ -822,7 +822,7 @@ fn a_raft_member_s_renewal_keeps_its_member_name_and_address() {
     let at = NOW + HALF_LIFE;
     let (_, answer) = lab.renew_service(&m, Service::ControlPlane, at);
     let certs = renewed(answer, Note::Renewed);
-    let address = core_address("core-1");
+    let address = machine_address("core-1");
     let names = |kind: Kind| {
         let c = certs.iter().find(|c| c.kind == kind).unwrap();
         join_der::sans(&join_der::parse(&c.leaf).unwrap())
@@ -847,6 +847,30 @@ fn a_raft_member_s_renewal_keeps_its_member_name_and_address() {
             format!("{:?}", San::Dns(b"core-1")),
             format!("{:?}", San::Ip(address)),
         ]
+    );
+    // Its broker's internal certificate keeps the address its peers dial
+    // (formation.md, "A broker's own address"); the client listener of a
+    // core broker never has it.
+    let (_, answer) = lab.renew_service(&m, Service::Broker, at);
+    let certs = renewed(answer, Note::Renewed);
+    let names = |kind: Kind| {
+        let c = certs.iter().find(|c| c.kind == kind).unwrap();
+        join_der::sans(&join_der::parse(&c.leaf).unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|n| format!("{n:?}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(Kind::BrokerInternal),
+        [
+            format!("{:?}", San::Dns(b"core-1")),
+            format!("{:?}", San::Ip(address)),
+        ]
+    );
+    assert_eq!(
+        names(Kind::BrokerTls),
+        [format!("{:?}", San::Dns(b"core-1"))]
     );
 }
 

@@ -56,7 +56,8 @@ pub struct Token {
     pub ek: Option<Hash>,
     /// For a held attested redemption, the cluster key it certified.
     pub held_cluster_key: Option<Vec<u8>>,
-    /// For a core token, the machine's fixed address (formation.md).
+    /// For a core or storage token, the machine's fixed address
+    /// (formation.md).
     pub address: Option<IpAddr>,
 }
 
@@ -101,8 +102,8 @@ pub struct Node {
     pub raft_token: Option<Vec<u8>>,
     /// For an incarnation that joined attested: its EK pin and cluster key.
     pub attested: Option<AttestedJoin>,
-    /// The address its current incarnation's token carried: a core
-    /// machine's, from tokens made since formation.md.
+    /// The address its current incarnation's token carried: a core or
+    /// storage machine's, from tokens made since formation.md.
     pub address: Option<IpAddr>,
 }
 
@@ -232,7 +233,7 @@ pub enum Refusal {
     /// A second Formed; a Formed after a core node joined, or naming a node
     /// without an unrevoked core token at the address it records; or a
     /// founder's new token at another address (formation.md). Also an
-    /// address on a token that is not a core one.
+    /// address on a worker's token.
     Formation,
 }
 
@@ -785,7 +786,7 @@ impl State {
         if t.ek.is_some() && t.role != Role::Core {
             return Err(Refusal::TokenMismatch);
         }
-        if t.address.is_some() && t.role != Role::Core {
+        if t.address.is_some() && t.role == Role::Worker {
             return Err(Refusal::Formation);
         }
         // A founder keeps the address the founding set fixed for it.

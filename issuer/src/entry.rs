@@ -103,9 +103,11 @@ pub struct TokenMade {
     /// For an attested core join, the SHA-256 of the EK's `TPMT_PUBLIC`
     /// (attested-join.md). Tag 10, after the time, so older entries read.
     pub ek: Option<Hash>,
-    /// For a core token, the machine's fixed address, which its Raft peers
-    /// dial (formation.md). Tag 11, 4 or 16 bytes; tokens made before it
-    /// have none.
+    /// For a core or storage token, the machine's fixed address, which its
+    /// Raft peers, its broker's peers and a storage broker's clients dial
+    /// (formation.md). Tag 11, 4 or 16 bytes; core tokens made before
+    /// formation.md, and storage tokens made before storage machines had
+    /// one, have none.
     pub address: Option<IpAddr>,
 }
 
@@ -937,12 +939,13 @@ impl Entry {
                         .map(|c| address_from_bytes(c).ok_or(EntryError::Field(11)))
                         .transpose()?,
                 };
-                // Only a core token is attested, and only a core machine's
-                // address is fixed.
+                // Only a core token is attested, and a worker's address is
+                // never fixed. A storage token from before storage machines
+                // had addresses reads without one.
                 if t.ek.is_some() && t.role != Role::Core {
                     return Err(EntryError::Field(10));
                 }
-                if t.address.is_some() && t.role != Role::Core {
+                if t.address.is_some() && t.role == Role::Worker {
                     return Err(EntryError::Field(11));
                 }
                 let lifetime = t.expiry.checked_sub(t.time).ok_or(EntryError::Field(6))?;

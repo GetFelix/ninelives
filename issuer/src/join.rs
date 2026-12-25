@@ -15,9 +15,10 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use ninelives_join::answer::{
-    BROKER_NODE_ID_ENV, ISSUER_OWN_ENV, JOIN_OWN_ENV, NODE_ID_ENV, RAFT_CLUSTER_ID_ENV,
-    RAFT_EXISTING, RAFT_NEW, RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for,
-    raft_peer, valid_cluster_id,
+    BROKER_INTERNAL_PORT, BROKER_NODE_ID_ENV, CLIENT_ADVERTISE_ENV, ISSUER_OWN_ENV, JOIN_OWN_ENV,
+    NODE_ADVERTISE_ENV, NODE_ID_ENV, RAFT_CLUSTER_ID_ENV, RAFT_EXISTING, RAFT_NEW,
+    RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for, raft_peer, socket_address,
+    valid_cluster_id,
 };
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX, proof_message};
 use ninelives_join::state::Role;
@@ -258,8 +259,9 @@ pub enum Why {
     /// `FELIX_RAFT_CLUSTER_ID`, which the Raft certificate names: `retry`,
     /// once an operator fixes the config.
     NoClusterId,
-    /// A core node joining after Form whose token carries no address: one
-    /// made before formation.md. A new token is needed.
+    /// A core node joining after Form, or a storage node, whose token
+    /// carries no address: one made before formation.md gave that role one.
+    /// A new token is needed.
     NoAddress,
     /// The peer list is longer than one env value, or names an address
     /// twice (two live members at one address).
@@ -320,6 +322,9 @@ struct Parts {
     /// A Raft member's number and address, which its Raft and API
     /// certificates name.
     member: Option<(u64, IpAddr)>,
+    /// The machine's fixed address, which its broker's certificates name
+    /// (formation.md, "A broker's own address").
+    address: Option<IpAddr>,
     seed: Option<Vec<u8>>,
 }
 
@@ -917,19 +922,45 @@ impl<D: Disk> Joins<'_, D> {
         Ok(env)
     }
 
-    /// The env values, and for a core node of a formed cluster its Raft
-    /// values, its certificates' member names and, for a founder, the
-    /// bootstrap seed (formation.md, "What a core machine is given").
+    /// The env values, the broker's advertised addresses, and for a core
+    /// node of a formed cluster its Raft values, its certificates' member
+    /// names and, for a founder, the bootstrap seed (formation.md, "What a
+    /// core machine is given" and "A broker's own address").
     fn parts(&self, token: &Token, now: u64) -> Result<Parts, Why> {
         let mut env = self.env(&token.node, token.role, now)?;
         let raft = match token.role {
             Role::Core => self.raft(&token.node, token.address)?,
             Role::Storage | Role::Worker => None,
         };
+        // A Raft member's broker is at the address its peers know it by,
+        // which Form fixed for a founder; a storage machine's at its
+        // token's. A worker runs no broker.
+        let address = match (token.role, &raft) {
+            (Role::Core, Some(r)) => Some(r.address),
+            (Role::Core, None) => token.address,
+            (Role::Storage, _) => Some(token.address.ok_or(Why::NoAddress)?),
+            (Role::Worker, _) => None,
+        };
+        if let Some(at) = address {
+            env.push((
+                NODE_ADVERTISE_ENV.to_owned(),
+                socket_address(at, BROKER_INTERNAL_PORT),
+            ));
+            // Only a storage broker serves clients (join.md, "Core machines
+            // are internal-only"), at the port FELIX_BROKERS names.
+            if token.role == Role::Storage {
+                env.push((
+                    CLIENT_ADVERTISE_ENV.to_owned(),
+                    socket_address(at, self.policy.broker_port),
+                ));
+            }
+            env.sort();
+        }
         let Some(raft) = raft else {
             return Ok(Parts {
                 env,
                 member: None,
+                address,
                 seed: None,
             });
         };
@@ -950,6 +981,7 @@ impl<D: Disk> Joins<'_, D> {
         Ok(Parts {
             env,
             member: Some((raft.number, raft.address)),
+            address,
             seed,
         })
     }
@@ -1072,6 +1104,7 @@ impl<D: Disk> Joins<'_, D> {
                     spki: s.spki,
                     now,
                     member,
+                    address: parts.address,
                 },
                 start,
                 self.cas,

@@ -66,7 +66,7 @@ pub(crate) enum Ask {
         node: String,
         lifetime: Option<u8>,
         source: Option<Source>,
-        /// A core machine's fixed address (formation.md).
+        /// A core or storage machine's fixed address (formation.md).
         address: Option<IpAddr>,
         /// Where the config goes, created new, mode 0600.
         out: PathBuf,
@@ -843,8 +843,8 @@ pub(crate) fn answered(ask: &Ask, outcome: Outcome) -> String {
         }
         (Ask::MakeToken { .. }, Outcome::Refused) => {
             "the issuer refused: the node id has joined before, the issuer has no Start yet, \
-             or the address is not one a core machine can have (a founder keeps the one Form \
-             recorded)"
+             or the address is not one a core or storage machine can have (a founder keeps the \
+             one Form recorded)"
                 .to_owned()
         }
         (Ask::Form(_), Outcome::Refused) => {

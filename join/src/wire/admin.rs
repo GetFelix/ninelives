@@ -104,8 +104,8 @@ pub fn valid_founders(nodes: &[String]) -> bool {
             .all(|(i, n)| !nodes.iter().take(i).any(|m| m == n))
 }
 
-/// A core machine's address on the wire and in the registry: its 4 or 16
-/// bytes, the length saying which family.
+/// A core or storage machine's fixed address on the wire and in the
+/// registry: its 4 or 16 bytes, the length saying which family.
 #[must_use]
 pub fn address_bytes(address: IpAddr) -> Vec<u8> {
     match address {
@@ -208,9 +208,9 @@ pub enum Command {
     /// tag 4 the node id; tag 5, optional, the lifetime in minutes, 1 byte,
     /// `1..=60`; tag 6, optional, the source range as [`Source::encode`];
     /// tag 7, optional, the EK's pin (attested-join.md), only for a core
-    /// token, which the issuer checks; tag 8, optional, the core machine's
+    /// token, which the issuer checks; tag 8, optional, the machine's
     /// fixed address, 4 or 16 bytes (formation.md), which the issuer
-    /// requires on a core token and refuses on any other.
+    /// requires on a core or storage token and refuses on a worker's.
     MakeToken {
         /// The role it joins as.
         role: Role,
@@ -223,7 +223,8 @@ pub enum Command {
         /// The SHA-256 of the machine's EK `TPMT_PUBLIC`, for an attested
         /// core join.
         ek: Option<[u8; 32]>,
-        /// The core machine's fixed address, which its Raft peers dial.
+        /// A core or storage machine's fixed address, which its Raft
+        /// peers, its broker's peers and a storage broker's clients dial.
         address: Option<IpAddr>,
     },
     /// Code 2: revoke a token. Tag 3 the token id.

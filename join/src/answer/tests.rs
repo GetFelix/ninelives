@@ -10,7 +10,9 @@ const JOIN_ENV: &[&str] = &[
     "FELIX_AUTH_TENANT",
     "FELIX_BOOTSTRAP_TOKEN",
     "FELIX_BROKERS",
+    "FELIX_CLIENT_ADVERTISE_ADDR",
     "FELIX_CONTROLPLANE_URL",
+    "FELIX_NODE_ADVERTISE_ADDR",
     "FELIX_NODE_ID",
     "FELIX_RAFT_CLUSTER_ID",
     "FELIX_RAFT_INITIAL_CLUSTER_STATE",
@@ -624,6 +626,76 @@ fn the_raft_certificate_names_this_member_at_its_address() {
         w.api_names(sans);
         w.fails(Reason::Certificates);
     }
+}
+
+#[test]
+fn a_broker_s_advertised_addresses_are_checked() {
+    // A storage broker at its fixed address, for peers and for clients; a
+    // core broker at its member address, for peers only.
+    let storage = || {
+        let mut w = World::new(Role::Storage);
+        w.set_env("FELIX_NODE_ID", Some("node-7"));
+        w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("10.0.0.21:5001"));
+        w.set_env("FELIX_CLIENT_ADVERTISE_ADDR", Some("10.0.0.21:5000"));
+        w
+    };
+    assert_eq!(storage().check(), Ok(()));
+    let mut w = World::member(true);
+    w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("[fd00::12]:5001"));
+    assert_eq!(w.check(), Ok(()));
+    // Any client port the issuer's config gives, and an IPv6 address.
+    let mut w = storage();
+    w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("[fd00::21]:5001"));
+    w.set_env("FELIX_CLIENT_ADVERTISE_ADDR", Some("[fd00::21]:7000"));
+    assert_eq!(w.check(), Ok(()));
+
+    type Change = Box<dyn Fn(&mut World)>;
+    let changes: Vec<Change> = vec![
+        // Not the internal port, port 0, an address nothing can reach, a
+        // second spelling, a name.
+        Box::new(|w| w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("10.0.0.21:5000"))),
+        Box::new(|w| w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("10.0.0.21:0"))),
+        Box::new(|w| w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("0.0.0.0:5001"))),
+        Box::new(|w| w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("10.0.0.021:5001"))),
+        Box::new(|w| w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("node-7:5001"))),
+        // The client address without the peer one, at another address, at
+        // port 0, or broadcast.
+        Box::new(|w| w.set_env("FELIX_NODE_ADVERTISE_ADDR", None)),
+        Box::new(|w| w.set_env("FELIX_CLIENT_ADVERTISE_ADDR", Some("10.0.0.22:5000"))),
+        Box::new(|w| w.set_env("FELIX_CLIENT_ADVERTISE_ADDR", Some("10.0.0.21:0"))),
+        Box::new(|w| {
+            w.set_env("FELIX_CLIENT_ADVERTISE_ADDR", Some("255.255.255.255:5000"));
+        }),
+    ];
+    for (n, change) in changes.iter().enumerate() {
+        let mut w = storage();
+        change(&mut w);
+        assert_eq!(
+            w.check(),
+            Err(Stop::Permanent(Reason::Values)),
+            "change {n}"
+        );
+    }
+    // A core broker takes no client address, and is at its member's.
+    let mut w = World::member(false);
+    w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("[fd00::12]:5001"));
+    w.set_env("FELIX_CLIENT_ADVERTISE_ADDR", Some("[fd00::12]:5000"));
+    w.fails(Reason::Values);
+    let mut w = World::member(false);
+    w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("10.0.0.11:5001"));
+    w.fails(Reason::Values);
+    // A worker runs no broker.
+    let mut w = World::new(Role::Worker);
+    w.set_env("FELIX_NODE_ADVERTISE_ADDR", Some("10.0.0.31:5001"));
+    w.fails(Reason::Values);
+    assert_eq!(
+        socket_address("fd00::21".parse().unwrap(), BROKER_INTERNAL_PORT),
+        "[fd00::21]:5001"
+    );
+    assert_eq!(
+        socket_address("10.0.0.21".parse().unwrap(), 5000),
+        "10.0.0.21:5000"
+    );
 }
 
 #[test]

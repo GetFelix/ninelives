@@ -517,7 +517,7 @@ fn make(
         lifetime,
         source,
         ek: None,
-        address: (role == Role::Core).then(|| crate::testutil::core_address(node)),
+        address: (role != Role::Worker).then(|| crate::testutil::machine_address(node)),
     }
 }
 
@@ -1061,7 +1061,7 @@ fn a_core_token_takes_an_ek_pin_and_no_other_does() {
         lifetime: None,
         source: None,
         ek: Some([0xe4; 32]),
-        address: Some(crate::testutil::core_address("core-3")),
+        address: Some(crate::testutil::machine_address("core-3")),
     };
     let config = made(lab.run("ana", &pinned, NOW).0);
     let token = lab.registry.state().token(config.token_id()).unwrap();
@@ -1369,7 +1369,7 @@ fn core_token(node: &str, address: Option<IpAddr>) -> Command {
 }
 
 #[test]
-fn a_core_token_needs_a_usable_address_and_no_other_takes_one() {
+fn a_core_or_storage_token_needs_a_usable_address_and_a_worker_s_takes_none() {
     let mut lab = Lab::new();
     let address = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 11));
     let config = made(lab.run("ana", &core_token("core-1", Some(address)), NOW).0);
@@ -1397,18 +1397,31 @@ fn a_core_token_needs_a_usable_address_and_no_other_takes_one() {
             "{bad:?}"
         );
     }
-    for role in [Role::Storage, Role::Worker] {
-        let with = Command::MakeToken {
-            role,
-            node: "node-5".into(),
-            lifetime: None,
-            source: None,
-            ek: None,
-            address: Some(address),
-        };
-        assert_eq!(lab.send("ana", &with, NOW).0, answered(Outcome::Refused));
+    let token = |role, address| Command::MakeToken {
+        role,
+        node: "node-5".into(),
+        lifetime: None,
+        source: None,
+        ek: None,
+        address,
+    };
+    // A storage token needs one as a core token does (formation.md, "A
+    // broker's own address"); a worker's takes none.
+    for bad in [
+        token(Role::Storage, None),
+        token(
+            Role::Storage,
+            Some(IpAddr::V4(std::net::Ipv4Addr::BROADCAST)),
+        ),
+        token(Role::Worker, Some(address)),
+    ] {
+        assert_eq!(lab.send("ana", &bad, NOW).0, answered(Outcome::Refused));
     }
     assert_eq!(lab.entries(), before);
+    let storage = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 21));
+    let config = made(lab.run("ana", &token(Role::Storage, Some(storage)), NOW).0);
+    let t = lab.registry.state().token(config.token_id()).unwrap();
+    assert_eq!((t.role, t.address), (Role::Storage, Some(storage)));
 }
 
 fn form(nodes: &[&str]) -> Command {
@@ -1424,7 +1437,7 @@ fn form_writes_the_founding_set_once() {
         made(
             lab.run(
                 "ana",
-                &core_token(node, Some(crate::testutil::core_address(node))),
+                &core_token(node, Some(crate::testutil::machine_address(node))),
                 NOW,
             )
             .0,
@@ -1450,9 +1463,9 @@ fn form_writes_the_founding_set_once() {
     assert_eq!(
         formed,
         [
-            ("core-3", 1, crate::testutil::core_address("core-3")),
-            ("core-1", 2, crate::testutil::core_address("core-1")),
-            ("core-2", 3, crate::testutil::core_address("core-2")),
+            ("core-3", 1, crate::testutil::machine_address("core-3")),
+            ("core-1", 2, crate::testutil::machine_address("core-1")),
+            ("core-2", 3, crate::testutil::machine_address("core-2")),
         ]
     );
     let entries = lab.registry.entries().unwrap();
@@ -1476,7 +1489,7 @@ fn form_names_only_unjoined_core_nodes_with_open_tokens() {
         made(
             lab.run(
                 "ana",
-                &core_token(node, Some(crate::testutil::core_address(node))),
+                &core_token(node, Some(crate::testutil::machine_address(node))),
                 NOW,
             )
             .0,
@@ -1489,7 +1502,7 @@ fn form_names_only_unjoined_core_nodes_with_open_tokens() {
     let revoked = made(
         lab.run(
             "ana",
-            &core_token("core-4", Some(crate::testutil::core_address("core-4"))),
+            &core_token("core-4", Some(crate::testutil::machine_address("core-4"))),
             NOW,
         )
         .0,
@@ -1534,7 +1547,7 @@ fn form_names_only_unjoined_core_nodes_with_open_tokens() {
 #[test]
 fn a_founder_s_new_token_keeps_its_address() {
     let mut lab = Lab::new();
-    let address = crate::testutil::core_address("core-1");
+    let address = crate::testutil::machine_address("core-1");
     made(lab.run("ana", &core_token("core-1", Some(address)), NOW).0);
     assert_eq!(
         lab.send("ana", &form(&["core-1"]), NOW).0,

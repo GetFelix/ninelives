@@ -5,8 +5,9 @@
 //! key, Intermediate ([`crate::rotation`]), Break glass, the commands that
 //! keep the list itself (Operators, Remove operator), and the ones that act
 //! on the registry alone: Revoke token, Approve, Revoke node and Refuse
-//! serial. Form, and the core address Make token takes, come from the
-//! cluster formation design (formation.md), which also retires
+//! serial. Form, and the fixed address Make token takes for a core or
+//! storage machine, come from the cluster formation design (formation.md),
+//! which also retires
 //! Store Raft token: it is refused and writes nothing.
 
 use std::net::{IpAddr, SocketAddr};
@@ -352,15 +353,16 @@ fn run<D: Disk>(
             ek,
             address,
         } => {
-            // Only a core machine attests (attested-join.md), and every
-            // core machine, and only a core machine, has a fixed address
-            // (formation.md).
+            // Only a core machine attests (attested-join.md). Every
+            // machine that runs a broker, core or storage, has a fixed
+            // address, which its peers and a storage broker's clients
+            // dial, and a worker has none (formation.md).
             if ek.is_some() && *role != Role::Core {
                 return bare(Outcome::Refused);
             }
             match (*role, address) {
-                (Role::Core, Some(a)) if usable_address(*a) => {}
-                (Role::Storage | Role::Worker, None) => {}
+                (Role::Core | Role::Storage, Some(a)) if usable_address(*a) => {}
+                (Role::Worker, None) => {}
                 _ => return bare(Outcome::Refused),
             }
             let made = Made {
@@ -503,7 +505,7 @@ struct Context<'a> {
     now: u64,
 }
 
-/// Whether a core machine can be reached at `address`: not the
+/// Whether a core or storage machine can be reached at `address`: not the
 /// unspecified address, not multicast and not IPv4's broadcast. Loopback
 /// is allowed, for a one-machine cluster under test.
 fn usable_address(address: IpAddr) -> bool {

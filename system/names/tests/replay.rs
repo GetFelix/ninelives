@@ -19,6 +19,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use felixd_runtime::{Emit, Input, Limits, Runtime, Stepped, Workload};
+use nl_names::Tree;
 use serde_json::{Value, json};
 
 /// The module, built once per test binary with the test policy, which lists
@@ -292,12 +293,15 @@ fn the_rendering_is_the_entries_folded_by_key() {
     let requests = history();
     let mut wl = load();
     let mut folded: BTreeMap<String, Value> = BTreeMap::new();
+    // The fold clients use, from the library, gives the same tree.
+    let mut tree = Tree::default();
     for ((who, payload), offset) in requests.iter().zip(0..) {
         for (name, key, payload) in outputs(wl.step(input(offset, *who, payload)).unwrap()) {
             if name != "entry" {
                 continue;
             }
             let key = String::from_utf8(key).unwrap();
+            tree.apply(&key, &payload).unwrap();
             if payload.is_empty() {
                 folded.remove(&key);
             } else {
@@ -313,6 +317,7 @@ fn the_rendering_is_the_entries_folded_by_key() {
     assert_eq!(rendering["format"], 1);
     assert_eq!(rendering["entries"], json!(folded));
     assert!(!folded.is_empty());
+    assert_eq!(tree.encode().unwrap(), wl.inspect().unwrap().into_bytes());
 }
 
 #[test]

@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::Policy;
 use crate::path::{BUILT_IN, Path, USERS, principal_of, segment_of};
 use crate::target::Target;
-use crate::tree::{Entry, MAX_ENTRY, MAX_NAMES, MAX_VIEW, Tree};
+use crate::tree::{Entry, MAX_ENTRY, MAX_NAMES, MAX_VIEW, ROOT_VIEW, Tree, entry_key, own_view};
 
 /// The largest request read, in bytes (N8). A longer one is `unreadable`
 /// without being parsed.
@@ -251,7 +251,7 @@ fn judge(
             "the root view takes binds from operators only".to_owned(),
         ));
     }
-    let key = format!("{view}:{}", path.text);
+    let key = entry_key(&view, path.text);
     match request.op {
         Op::Unbind => {
             if request.target.is_some() {
@@ -314,10 +314,8 @@ fn judge(
 /// requester written as a segment.
 fn view_key(view: View, requester: &str) -> Result<String, Rejection> {
     match view {
-        View::Root => Ok("root".to_owned()),
-        View::Own => segment_of(requester)
-            .map(|segment| format!("u:{segment}"))
-            .ok_or_else(|| {
+        View::Root => Ok(ROOT_VIEW.to_owned()),
+        View::Own => own_view(requester).ok_or_else(|| {
                 (
                     Reason::BadPath,
                     "the requester, written as a segment, is not 1 to 64 bytes, so it has no view of its own"

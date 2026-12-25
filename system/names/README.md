@@ -7,6 +7,9 @@ The name service's program ([names.md](../../docs/components/names.md), [#11](ht
 | `decide(policy, tree, offset, publisher, payload)` | The whole program: the request's outputs, and the tree changed if it was accepted. Reads nothing else, so a replay decides the same (N4) |
 | `segment_of`, `principal_of` | A principal written as a path segment and back: `a-z`, `0-9`, `-` and `.` as themselves, any other byte as `_` and two lowercase hex digits. An escape of a byte written as itself does not decode, so the encoding is one-to-one (N3) |
 | `Target` | `{"stream": ...}` (felixd's and fx's stream name rule, not `sys.`), `{"workload": ...}` (felixd's id rule) or `{"cache": ..., "key": ...}` (the stream name rule, and a key of 1 to 255 bytes). Checked for form only (N7) |
+| `check_name`, `check_dir` | A name's path (`/` and 1 to 16 segments, no trailing `/`), and a directory (`/`, or a name's path and `/`) |
+| `ROOT_VIEW`, `own_view`, `entry_key`, `split_key` | Keys of the tree, `<view>:<path>`, where the view is `root` or `u:<segment>`, built and split back |
+| `Tree::apply`, `Tree::entries` | Folds one `entry` output into a tree, an empty payload deleting its key, as felixd's views fold them; and the names in key order. fx links this crate natively and resolves names with them ([fx ls](../../docs/components/fx.md#fx-ls)), so a client reads the tree by the rules the program writes it by |
 | `Tree::encode`, `Tree::decode` | The rendering, `{"format":1,"entries":{"<view>:<path>": <entry>}}`, which is also the snapshot (layout `ninelives.names.tree/1`, in 1 MiB chunks). Each value is the latest `entry` payload under its key, so the outputs folded by key give it back (N6) |
 
 **Built-in top-level segments** (`built_in`, in every view, N1): `proc`, `stream` and `sys`, and the six [#505](https://github.com/GetFelix/ninelives/issues/505) adds for computed paths, `vm`, `vol`, `net`, `node`, `app` and `lib`.

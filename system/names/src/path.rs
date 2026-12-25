@@ -62,6 +62,23 @@ impl<'a> Path<'a> {
     }
 }
 
+/// Checks `text` as the path of a name, as a request's path is checked:
+/// `/` and 1 to 16 segments, at most 255 bytes, no trailing `/`.
+pub fn check_name(text: &str) -> Result<(), String> {
+    Path::parse(text).map(|_| ())
+}
+
+/// Checks `text` as a directory: `/`, or a name's path and a trailing `/`.
+pub fn check_dir(text: &str) -> Result<(), String> {
+    if text == "/" {
+        return Ok(());
+    }
+    let Some(name) = text.strip_suffix('/') else {
+        return Err("a directory is / or a path that ends with /".to_owned());
+    };
+    check_name(name)
+}
+
 /// Whether `segment` is a path segment: 1 to 64 bytes of `a-z`, `0-9`, `-`,
 /// `_` and `.`, and not `.` or `..`.
 pub(crate) fn valid_segment(segment: &str) -> bool {

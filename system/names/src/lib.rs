@@ -22,9 +22,12 @@ mod target;
 mod tree;
 
 pub use decide::{DECISION, Decision, ENTRY, Emitted, MAX_REQUEST, Outcome, Reason, decide};
-pub use path::{BUILT_IN, principal_of, segment_of};
+pub use path::{BUILT_IN, check_dir, check_name, principal_of, segment_of};
 pub use target::Target;
-pub use tree::{Entry, MAX_ENTRY, MAX_NAMES, MAX_VIEW, Rendering, Tree};
+pub use tree::{
+    Entry, MAX_ENTRY, MAX_NAMES, MAX_VIEW, ROOT_VIEW, Rendering, Tree, entry_key, own_view,
+    split_key,
+};
 
 // The component: wit-bindgen's bindings and exports, and the snapshot layout
 // section, which need `unsafe` (decision 0005).

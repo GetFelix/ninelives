@@ -116,3 +116,16 @@ fn the_built_ins_include_505s() {
     assert!(!BUILT_IN.contains(&USERS));
     assert!(!BUILT_IN.contains(&"svc"));
 }
+
+#[test]
+fn names_and_directories_are_checked_apart() {
+    assert_eq!(check_name("/svc/orders"), Ok(()));
+    assert!(check_name("/svc/").is_err());
+    assert!(check_name("/").is_err());
+    assert_eq!(check_dir("/"), Ok(()));
+    assert_eq!(check_dir("/svc/"), Ok(()));
+    assert_eq!(check_dir("/u/p_3aalice/"), Ok(()));
+    for bad in ["", "/svc", "//", "/svc//", "svc/", "/Svc/", "/../"] {
+        assert!(check_dir(bad).is_err(), "{bad:?}");
+    }
+}

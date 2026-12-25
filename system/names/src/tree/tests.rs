@@ -61,3 +61,50 @@ fn a_tree_of_another_format_or_shape_is_refused() {
     assert!(Tree::decode(br#"{"format":1,"entries":{},"more":1}"#).is_err());
     assert!(Tree::decode(b"not json").is_err());
 }
+
+#[test]
+fn keys_split_back_into_their_view_and_path() {
+    assert_eq!(own_view("p:alice").as_deref(), Some("u:p_3aalice"));
+    assert_eq!(own_view(&"x".repeat(65)), None);
+    for (view, path) in [
+        ("root", "/svc/orders"),
+        ("u:p_3aalice", "/svc/orders"),
+        ("u:a.b-c", "/u/a.b-c/x"),
+    ] {
+        let key = entry_key(view, path);
+        assert_eq!(split_key(&key), Some((view, path)), "{key}");
+    }
+    for bad in [
+        "",
+        "root",
+        "root:svc",
+        "u:",
+        "u:alice",
+        "u:alice:svc",
+        "u::/svc",
+        "u:Alice:/svc",
+        "other:/svc",
+        "u:_zz:/svc",
+    ] {
+        assert_eq!(split_key(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn entry_outputs_fold_into_the_tree() {
+    let mut tree = Tree::default();
+    let a = entry("a", 0);
+    tree.apply("root:/svc/a", &a.encode().unwrap()).unwrap();
+    tree.apply("u:alice:/svc/a", &entry("b", 1).encode().unwrap())
+        .unwrap();
+    tree.apply("root:/svc/a", &entry("c", 2).encode().unwrap())
+        .unwrap();
+    assert_eq!(tree.get("root:/svc/a"), Some(&entry("c", 2)));
+    tree.apply("u:alice:/svc/a", b"").unwrap();
+    tree.apply("u:alice:/svc/gone", b"").unwrap();
+    let keys: Vec<&str> = tree.entries().map(|(key, _)| key).collect();
+    assert_eq!(keys, ["root:/svc/a"]);
+    assert!(tree.apply("nobody:/svc/a", b"").is_err());
+    assert!(tree.apply("root:/svc/b", b"{}").is_err());
+    assert_eq!(tree.len(), 1);
+}

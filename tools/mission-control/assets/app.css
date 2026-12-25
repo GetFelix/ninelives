@@ -46,7 +46,7 @@ button,input{font:inherit;color:inherit}
 .search-toggle,.scrim,.drawer-head,.drawer-ctx,.crumbs-ctx,.reqs-narrow{display:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .tree{grid-area:tree;display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3);background:var(--panel);border-right:1px solid var(--line);overflow-y:auto}
-.tree-by{display:flex;flex-wrap:nowrap;gap:0;align-self:stretch;margin-bottom:var(--space-2)}.tree-by .btn{flex:1 1 auto;justify-content:center;padding:0 var(--space-1)}
+.seg.tree-by{display:flex;flex-wrap:nowrap;gap:0;align-self:stretch;margin-bottom:var(--space-2)}.tree-by .btn{flex:1 1 auto;justify-content:center;padding:0 var(--space-1)}
 .tree-list,.tree-list ul{list-style:none;margin:0;padding:0}
 .t-h{margin:var(--space-3) 0 var(--space-1);padding:0 var(--space-2);color:var(--magenta);font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);text-transform:uppercase;letter-spacing:var(--tracking-label)}
 .t-row{display:flex;align-items:center;gap:var(--space-2);min-height:calc(var(--row-height) - var(--space-2));padding:0 var(--space-2);border-radius:var(--radius-md);color:var(--text);font-size:var(--text-sm)}

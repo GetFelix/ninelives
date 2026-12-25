@@ -71,16 +71,19 @@ fn run(command: Command) -> ExitCode {
             // A storage or core token's node grant, written before the
             // token: a grant with no token is no use to anyone, a token with
             // no grant joins a machine whose broker cannot manage its node.
-            let rule = match &ask {
+            let node_grant = match &ask {
                 issuer::Ask::MakeToken { role, node, .. } if config::needs_grant(*role) => {
-                    Some(controlplane::Policy::node(&conn.name, node))
+                    Some(controlplane::NodeGrant::new(&conn.name, node))
                 }
                 _ => None,
             };
             if ask.writes() && !yes {
                 let mut text = issuer::preview(&ask, &conn);
-                if let Some(rule) = &rule {
-                    text.push_str(&controlplane::preview_grant(rule, control_plane.as_deref()));
+                if let Some(node_grant) = &node_grant {
+                    text.push_str(&controlplane::preview_grant(
+                        node_grant,
+                        control_plane.as_deref(),
+                    ));
                 }
                 if let issuer::Ask::RemoveOperator(name) = &ask {
                     text.push_str(&cluster::preview_revoke(
@@ -98,8 +101,8 @@ fn run(command: Command) -> ExitCode {
                 Ok(link) => link,
                 Err(error) => return fail(&error),
             };
-            let mut granted = None;
-            if let Some(rule) = &rule {
+            let mut granted = false;
+            if let Some(node_grant) = &node_grant {
                 let Some(cp) = control_plane.as_deref() else {
                     return fail(
                         "a storage or core token needs its node's grant at the control plane: give \
@@ -110,8 +113,8 @@ fn run(command: Command) -> ExitCode {
                     Ok(grants) => grants,
                     Err(error) => return fail(&error),
                 };
-                match controlplane::grant(&mut grants, rule) {
-                    Ok(done) => granted = Some(done),
+                match controlplane::grant(&mut grants, node_grant) {
+                    Ok(()) => granted = true,
                     Err(error) => return fail(&format!("{error}; no token was made")),
                 }
             }
@@ -119,15 +122,15 @@ fn run(command: Command) -> ExitCode {
                 Ok(got) => {
                     let text = if json {
                         let mut j = issuer::json_of(&ask, &got);
-                        if let Some(done) = granted {
-                            j = controlplane::with_grant_json(&j, done);
+                        if granted {
+                            j = controlplane::with_grant_json(&j);
                         }
                         j.push('\n');
                         j
                     } else {
                         let mut t = String::new();
-                        if let (Some(rule), Some(done)) = (&rule, granted) {
-                            t.push_str(&controlplane::grant_text(rule, done));
+                        if let (Some(node_grant), true) = (&node_grant, granted) {
+                            t.push_str(&controlplane::grant_text(node_grant));
                         }
                         t.push_str(&issuer::text(&ask, &got));
                         t

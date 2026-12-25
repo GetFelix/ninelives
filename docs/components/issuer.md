@@ -252,7 +252,9 @@ Decided, for the issuer's side:
   `default` namespace NineLives uses), and two roles of NineLives' own
   with cluster-scope rules, which only the bootstrap can write:
   `role:ninelives.broker` (`node.view`) and `role:ninelives.operator`
-  (`tenant.manage`, `node.view`, `node.manage`).
+  (`tenant.manage`, `node.view`, `node.manage`, and since 2026-12-25
+  `rbac.policy.manage` and `rbac.assignment.manage`, for node grants after
+  formation: [formation](formation.md#a-storage-machine-joined-after-formation)).
 
 ### Renewal
 
@@ -754,8 +756,9 @@ expired while every issuer was down. Decided, for break-glass:
 and never revoked (join check 5). The default lifetime is 15 minutes, or 60
 for a core role. `core-dev` is refused unless the issuer runs in development
 mode. A core or storage token also needs the Felix grant the operator tool
-then writes: `node.manage` over `node:<id>` for `group:<iss>#node-<id>`
-(0009). The issuer does not write it.
+then writes: `node.manage` over `node:<id>` for `role:node-<id>`, and
+that role's grouping for `group:<iss>#node-<id>` (0009; formation.md, "A
+storage machine joined after formation"). The issuer does not write it.
 
 **Revoke node** is step 1 of the operator tool's revocation
 ([join design](join.md#renewal-and-revocation)). Renewals, assertions and

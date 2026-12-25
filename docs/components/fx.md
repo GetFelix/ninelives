@@ -845,18 +845,26 @@ Decided:
   was lost, a token may exist with its config gone, and it runs out within
   its lifetime.
 - **A storage or core token's grant.** Such a machine's broker manages its
-  own node, through `node.manage` over `node:<id>` granted to
+  own node, through `node.manage` over `node:<id>` for `role:node-<id>`,
+  a role of that node's alone, and that role's grouping for
   `group:<iss>#node-<id>`, which the operator's tool writes and the issuer
-  does not (issuer.md, Make token). `fx issuer make-token core|storage`
-  writes it at the control plane before it asks for the token, with
-  `--control-plane host:port` and the tenant, token file and CA it already
-  takes for Felix: it reads the tenant's policies first and adds the rule
-  only if it is missing, since Felix keeps every rule it is given. A grant
-  that fails stops the command with no token made: a grant without a token
-  is of use to no one, and a token without its grant joins a machine whose
-  broker cannot manage its node. Without the control plane settings, the
-  preview names the grant and a run refuses. The operator needs `rbac.view`
-  and `rbac.policy.manage` over the node.
+  does not (issuer.md, Make token): the same rule and grouping the seed
+  writes for a founder, and nothing else. `fx issuer make-token
+  core|storage` writes them at the control plane before it asks for the
+  token, the rule first, since Felix assigns only a role that has rules,
+  with `--control-plane host:port` and the tenant, token file and CA it
+  already takes for Felix. It does not read the tenant first: an
+  operator's `rbac.view` is over the tenant, and Felix lists a rule over a
+  node only to a caller who can view a scope holding it. So a second run
+  writes both again; Felix keeps every copy, a copy grants nothing more,
+  and removing a rule or grouping removes every copy. A grant that fails
+  stops the command with no token made: a grant without a token is of use
+  to no one, and a token without its grant joins a machine whose broker
+  cannot manage its node. Without the control plane settings, the preview
+  names the grant and a run refuses. The operator needs
+  `rbac.policy.manage` and `rbac.assignment.manage` over a scope holding
+  the node, which the seed gives the operator role over `cluster:*`
+  ([formation](formation.md#a-storage-machine-joined-after-formation)).
 - **Approve** takes the fingerprint exactly as the held machine's console
   shows it, eight groups of four hex digits, as eight words or one quoted
   line, either case: the first 16 bytes of the key set's SHA-256, which the

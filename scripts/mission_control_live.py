@@ -195,8 +195,15 @@ def check(a, stack, work, processes):
     stack("run", "--rm", "-T", "felix-fleet")
     stack("up", "-d", "--no-build", "felixd-1", "felixd-2", "felixd-3")
     print(stack.cli("init", "--grant-wide-publish", f"{WASM}/admission.wasm"), flush=True)
+    admin = f"Authorization: Bearer {stack.token('p:admin', 'felix-controlplane')}"
     # felixd does not let the name service read sys.names.in yet (felixd#465), so
     # its requests come on a stream it may read. What it writes is the same.
+    stream = {
+        "stream": NAMES_IN, "kind": "Stream", "shards": 1, "replication_factor": 3,
+        "retention": {"max_age_seconds": None, "max_size_bytes": None},
+        "consistency": "Quorum", "delivery": "AtLeastOnce", "durable": True,
+    }
+    stack.post(8443, "/v1/tenants/dev/namespaces/default/streams", stream, admin)
     for id, module, source, *more in (
         ("counter", "counter", "in"),
         ("windows", "window", "wl.counter.out"),
@@ -209,11 +216,10 @@ def check(a, stack, work, processes):
         ), flush=True)
     stack("--profile", "producer", "up", "-d", "producer")
 
-    admin = f"Authorization: Bearer {stack.token('p:admin', 'felix-controlplane')}"
     for thing, action in (("stream", "stream.subscribe"), ("cache", "cache.read")):
         rule = {"subject": "p:viewer", "object": f"{thing}:dev/*/*", "action": action}
         stack.post(8443, "/v1/tenants/dev/rbac/policies", rule, admin)
-    rule = {"subject": "p:operator", "object": f"stream:dev/*/{NAMES_IN}", "action": "stream.publish"}
+    rule = {"subject": "p:operator", "object": f"stream:dev/default/{NAMES_IN}", "action": "stream.publish"}
     stack.post(8443, "/v1/tenants/dev/rbac/policies", rule, admin)
     token = work / "viewer.jwt"
     viewer(stack, token)

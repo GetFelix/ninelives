@@ -368,6 +368,8 @@ fn produced(stepped: Stepped) -> Vec<Produced> {
                 Emit::Request(r) => Produced::Request {
                     kind: r.kind,
                     credential: r.credential,
+                    target: r.target,
+                    key: r.key,
                     body: r.body,
                     held: r.held,
                 },

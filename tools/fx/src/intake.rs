@@ -169,11 +169,12 @@ mod tests {
         for (file, source) in [
             ("at.rs", include_str!("at.rs")),
             ("config.rs", include_str!("config.rs")),
-            ("felix.rs", include_str!("felix.rs")),
-            ("path.rs", include_str!("path.rs")),
-            ("records.rs", include_str!("records.rs")),
+            ("conn.rs", include_str!("../../reader/src/conn.rs")),
+            ("felix.rs", include_str!("../../reader/src/felix.rs")),
+            ("path.rs", include_str!("../../reader/src/path.rs")),
+            ("formats.rs", include_str!("../../reader/src/formats.rs")),
             ("render.rs", include_str!("render.rs")),
-            ("walk.rs", include_str!("walk.rs")),
+            ("walk.rs", include_str!("../../reader/src/walk.rs")),
             ("whatif.rs", include_str!("whatif.rs")),
         ] {
             let code = code(source);

@@ -40,6 +40,8 @@ fn record(header: OutputHeader, decision: &Produced) -> Vec<u8> {
         Produced::Request {
             kind,
             credential,
+            target,
+            key,
             body,
             held,
         } => output::encode_request(
@@ -48,6 +50,8 @@ fn record(header: OutputHeader, decision: &Produced) -> Vec<u8> {
             Requested {
                 kind,
                 credential: credential.as_deref(),
+                target: target.as_deref(),
+                key: key.as_deref(),
                 body,
                 held: *held,
             },

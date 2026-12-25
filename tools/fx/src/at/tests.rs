@@ -55,6 +55,7 @@ pub(crate) fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
         owner: None,
         failure: None,
         record: None,
+        view: None,
     }
 }
 

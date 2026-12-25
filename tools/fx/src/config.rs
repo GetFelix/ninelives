@@ -694,7 +694,7 @@ enum Shape {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use ninelives_reader::conn::Broker;
 
     use super::*;
 

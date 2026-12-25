@@ -136,6 +136,7 @@ pub(crate) fn spec_of(id: &str, module: &str, inputs: Vec<String>) -> WorkloadSp
         labels: Default::default(),
         render: false,
         record: None,
+        view: None,
     };
     spec.say_reads();
     spec

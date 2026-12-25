@@ -13,15 +13,25 @@ own and no `unsafe`; its cryptography is ring's, as vm-backup's.
 | `links` | Asking `nl-links` for signed links: the request (read, create, upload, abort, delete; the image, its namespace and a one-time X25519 key) and the answer (`link <method> <url>` lines, or a refusal), sealed with X25519, HKDF-SHA256 and ChaCha20-Poly1305 to the request's key, the request id as associated data |
 | `qcow2` | A reader for versions 2 and 3 with zlib-compressed clusters, for fx to convert on the uploading computer. No backing file, encryption, external data file, zstd or extended L2 entries. Bounded by the file and the declared size: the L1 table read once, each L2 table and cluster at most one cluster, a compressed cluster at most its declared length and inflated to exactly one cluster, every offset inside the file and past the header's cluster |
 
-**Not yet:** `nl-links`; fx's `image` commands; `nl-backup`'s `image-fetch`;
-storage-local's cache and the `open-image` message.
+| `flat` (feature `flat`) | A container image flattened into one read-only disk ([app-runner.md](../../docs/components/app-runner.md), #508): the manifest (under an index, the machine type's), its config and its layers read by digest through `Blobs` (`OciDir` reads an OCI layout), each blob checked whole against its descriptor before any of it is read, each layer's contents against the config's diff id. Layers are tar, gzip or zstd (several frames, skippable ones skipped), applied in order with their whiteouts and opaque directories, which take only what lower layers made; files' bytes go to a spill file the caller gives. Refused: a `..`, a name under a symlink or a file, a device node, a hard link to a directory or to nothing, a layer type not listed, more than 128 layers or 64 GiB unpacked. The disk is EROFS, uncompressed: 4 KiB blocks, one extended inode per file, every file's data in whole blocks of its own, entries in name order, no extended attributes, no volume id, no build time, no checksum, so its SHA-256 depends on the image and `FORMAT` (1) alone. Capabilities are dropped and listed; the entry point, command, environment, user and directory are returned for the description |
+
+The flattener is a feature, off by default, so storage-local and `nl-backup`, which
+run on cluster machines, build none of it (app-runner.md, R1). `examples/flatten.rs`
+flattens an OCI layout from the command line.
+
+**Not yet:** `nl-links`'s service; fx's `image` commands; fetching onto a machine,
+which needs the link over Felix.
 
 ## Build and test
 
 ```sh
-cargo test
+cargo test --features flat
 cargo test --release -- --ignored   # a 4 GiB object's parts and fetch
 ```
+
+The flattener's tests read the disks back with `fsck.erofs --extract` where
+erofs-utils is installed, and check set-id bits and the layout by reading the
+disk itself.
 
 The qcow2 tests read the files in [`testdata/`](testdata/), which qemu-img
 made from bytes the tests build, and files written to the wrong layout by

@@ -546,12 +546,18 @@ jobs:
       - name: rustfmt
         run: cargo fmt --check
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        # Without the flattener, as storage-local and nl-backup build it,
+        # and with it, as fx does.
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features flat -- -D warnings
       - name: test
         # The qcow2 reader against the files in testdata/, which qemu-img
         # made; the runner has no qemu-img, so the comparison with a local
-        # one is skipped here.
-        run: cargo test --locked
+        # one is skipped here. The flattener's disks are read back with
+        # fsck.erofs where erofs-utils is installed, and by their layout
+        # otherwise.
+        run: cargo test --locked --features flat
       - name: a 4 GiB image's parts and fetch, in release
         run: cargo test --locked --release -- --ignored
       - name: Install cargo-deny

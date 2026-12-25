@@ -256,13 +256,13 @@ fn Answer(last: Last, place: Place) -> Element {
         Sent::Kept(why) => (format!("{app} was not sent."), why),
         Sent::Maybe(why) => (
             format!("{app} may have been asked for."),
-            format!("{why} Look for it on Run before you try again."),
+            format!("{why} Look for it under Activity before you try again."),
         ),
         // Admission may still take it, so a second try could start two.
         Sent::Unsettled(why) => (
             format!("{app} was asked for."),
             format!(
-                "{why} It may run already, or still be accepted. Look for it on Run before you try again."
+                "{why} It may run already, or still be accepted. Look for it under Activity before you try again."
             ),
         ),
     };

@@ -400,7 +400,7 @@ pub fn flatten<S: Read + Write + Seek>(
         manifest,
         program,
         capabilities: tree
-            .capabilities
+            .capable()
             .iter()
             .map(|p| String::from_utf8_lossy(p).into_owned())
             .collect(),
@@ -522,12 +522,12 @@ impl<R: Read> Read for ZstdFrames<R> {
                     self.active = false;
                     continue;
                 }
+                // Until the frame's window is full there is nothing to collect
+                // yet, and a window is often 8 MiB. Each call reads blocks or
+                // fails, so this ends with the blob.
                 self.dec
                     .decode_blocks(&mut self.src, BlockDecodingStrategy::UptoBytes(1 << 20))
                     .map_err(io::Error::other)?;
-                if self.dec.can_collect() == 0 && !self.dec.is_finished() {
-                    return Err(io::Error::other("a zstd frame decoded to nothing"));
-                }
                 continue;
             }
             if self.src.fill_buf()?.is_empty() {

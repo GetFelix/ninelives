@@ -427,6 +427,8 @@ fn pax(mut body: &[u8], p: &mut Pending) -> Result<(), TarError> {
                 p.mtime = Some(decimal(whole)?);
             }
             b"SCHILY.xattr.security.capability" => p.capabilities = true,
+            // Its data is a map and the parts that are not zeros.
+            _ if key.starts_with(b"GNU.sparse.") => return Err(TarError::Kind(b'S')),
             _ => {}
         }
     }

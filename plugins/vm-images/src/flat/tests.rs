@@ -597,6 +597,29 @@ fn zstd_in_several_frames_and_a_skippable_one() {
     assert_eq!(out, layer);
 }
 
+/// Most tools write a window of 1 to 8 MiB, and nothing can be collected
+/// before it is full.
+#[test]
+fn a_zstd_frame_with_a_window_of_8_mib() {
+    let raw: Vec<u8> = (0..(9u32 << 20)).map(|i| (i % 251) as u8).collect();
+    // A frame of raw blocks: no content size, no checksum, window 2^23.
+    let mut z = 0xFD2F_B528u32.to_le_bytes().to_vec();
+    z.extend([0, (23 - 10) << 3]);
+    let blocks: Vec<&[u8]> = raw.chunks(128 << 10).collect();
+    for (n, block) in blocks.iter().enumerate() {
+        let last = u32::from(n + 1 == blocks.len());
+        let header = last | (block.len() as u32) << 3;
+        z.extend_from_slice(&header.to_le_bytes()[..3]);
+        z.extend_from_slice(block);
+    }
+    let mut out = Vec::new();
+    ZstdFrames::new(&z[..]).read_to_end(&mut out).unwrap();
+    assert!(out == raw);
+    // Cut inside a block.
+    let cut = ZstdFrames::new(&z[..z.len() - 9]).read_to_end(&mut Vec::new());
+    assert!(cut.is_err());
+}
+
 #[test]
 fn a_whiteout_takes_only_what_lower_layers_made() {
     let lower = TarBuf::default()
@@ -618,4 +641,75 @@ fn a_whiteout_takes_only_what_lower_layers_made() {
         .collect();
     names.sort();
     assert_eq!(names, ["new", "x"]);
+}
+
+/// The paths of the tree after `layers`.
+fn paths(layers: &[Vec<u8>]) -> (Vec<String>, Vec<Vec<u8>>) {
+    fn walk(t: &tree::Tree<Cursor<Vec<u8>>>, i: usize, at: &str, out: &mut Vec<String>) {
+        let tree::Body::Dir(children) = &t.node(i).unwrap().body else {
+            return;
+        };
+        for (name, &c) in children {
+            let path = format!("{at}/{}", String::from_utf8_lossy(name));
+            out.push(path.clone());
+            walk(t, c, &path, out);
+        }
+    }
+    let mut t = tree::Tree::new(Cursor::new(Vec::new())).unwrap();
+    for layer in layers {
+        t.apply(&layer[..]).unwrap();
+    }
+    let mut out = Vec::new();
+    walk(&t, tree::ROOT, "", &mut out);
+    (out, t.capable())
+}
+
+/// A whiteout hides a lower layer's files at any depth, and none of its own
+/// layer's, whichever comes first.
+#[test]
+fn a_whiteout_after_what_its_layer_made_below_it() {
+    let lower = TarBuf::default()
+        .file("d/sub/old", 0o644, b"")
+        .file("d/other/old", 0o644, b"")
+        .file("e/sub/old", 0o644, b"")
+        .end();
+    let upper = TarBuf::default()
+        .dir("d/sub/", 0o755)
+        .file("d/sub/new", 0o644, b"")
+        .file("d/other/new", 0o644, b"")
+        .file("d/.wh..wh..opq", 0o644, b"")
+        .file("e/sub/new", 0o644, b"")
+        .file("e/.wh.sub", 0o644, b"")
+        .end();
+    let (paths, _) = paths(&[lower, upper]);
+    assert_eq!(
+        paths,
+        [
+            "/d",
+            "/d/other",
+            "/d/other/new",
+            "/d/sub",
+            "/d/sub/new",
+            "/e",
+            "/e/sub",
+            "/e/sub/new"
+        ]
+    );
+}
+
+#[test]
+fn only_a_file_that_is_left_is_listed_for_its_capabilities() {
+    let capable = |t: TarBuf, path: &str| {
+        t.pax(&[("SCHILY.xattr.security.capability", b"\x01")])
+            .file(path, 0o755, b"")
+    };
+    let mut lower = TarBuf::default();
+    for path in ["gone", "replaced", "kept"] {
+        lower = capable(lower, path);
+    }
+    let upper = TarBuf::default()
+        .file(".wh.gone", 0o644, b"")
+        .file("replaced", 0o755, b"")
+        .end();
+    assert_eq!(paths(&[lower.end(), upper]).1, [b"/kept"]);
 }

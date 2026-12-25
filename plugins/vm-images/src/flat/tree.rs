@@ -41,8 +41,9 @@ pub(crate) struct Tree<S> {
     pub(crate) nodes: Vec<Node>,
     pub(crate) spill: S,
     spill_len: u64,
-    /// Files that had capabilities, by path, which are not carried over.
-    pub(crate) capabilities: BTreeSet<Vec<u8>>,
+    /// Files that had capabilities, which are not carried over: each path,
+    /// and the node a layer put there.
+    capabilities: BTreeMap<Vec<Vec<u8>>, Index>,
 }
 
 pub(crate) const ROOT: Index = 0;
@@ -60,7 +61,7 @@ impl<S: Read + Write + Seek> Tree<S> {
             nodes: vec![dir(0o755, 0, 0, 0)],
             spill,
             spill_len: 0,
-            capabilities: BTreeSet::new(),
+            capabilities: BTreeMap::new(),
         })
     }
 
@@ -82,16 +83,11 @@ impl<S: Read + Write + Seek> Tree<S> {
             };
             let dir = self.parent(parent, &mut made, &entry.path)?;
             if last.as_slice() == b".wh..wh..opq" {
-                let keep: Vec<Vec<u8>> = parent.to_vec();
-                self.opaque(dir, &keep, &made)?;
+                self.hide(dir, &mut parent.to_vec(), None, &made)?;
                 continue;
             }
             if let Some(hidden) = last.strip_prefix(b".wh.") {
-                let mut path = parent.to_vec();
-                path.push(hidden.to_vec());
-                if !made.contains(&path) {
-                    self.children_mut(dir)?.remove(hidden);
-                }
+                self.hide(dir, &mut parent.to_vec(), Some(hidden), &made)?;
                 continue;
             }
             let mut path = parent.to_vec();
@@ -117,13 +113,13 @@ impl<S: Read + Write + Seek> Tree<S> {
                         Ok(())
                     })?;
                     self.spill_len = self.spill_len.saturating_add(len);
-                    if entry.capabilities {
-                        self.capabilities.insert(join(&path));
-                    }
                     let i = self.push(Node {
                         body: Body::File { at, len },
                         ..meta(&entry)
                     })?;
+                    if entry.capabilities {
+                        self.capabilities.insert(path.clone(), i);
+                    }
                     self.children_mut(dir)?.insert(last.clone(), i);
                 }
                 Kind::Symlink => {
@@ -186,19 +182,47 @@ impl<S: Read + Write + Seek> Tree<S> {
         Ok(at)
     }
 
-    fn opaque(
+    /// Takes away what lower layers made in the directory `dir` at `path`,
+    /// or of its entry `only`. What this layer made stays wherever it is
+    /// below, whichever came first in the archive, with the directories that
+    /// lead to it.
+    fn hide(
         &mut self,
         dir: Index,
-        path: &[Vec<u8>],
+        path: &mut Vec<Vec<u8>>,
+        only: Option<&[u8]>,
         made: &BTreeSet<Vec<Vec<u8>>>,
     ) -> Result<(), FlatError> {
-        let children = self.children_mut(dir)?;
-        children.retain(|name, _| {
-            let mut p = path.to_vec();
-            p.push(name.clone());
-            made.contains(&p)
-        });
+        let children: Vec<(Vec<u8>, Index)> = self
+            .children(dir)?
+            .iter()
+            .filter(|(name, _)| only.is_none_or(|only| only == name.as_slice()))
+            .map(|(name, i)| (name.clone(), *i))
+            .collect();
+        for (name, i) in children {
+            path.push(name.clone());
+            let holds = match self.node(i).map(|n| &n.body) {
+                Some(Body::Dir(_)) => {
+                    self.hide(i, path, None, made)?;
+                    !self.children(i)?.is_empty()
+                }
+                _ => false,
+            };
+            if !holds && !made.contains(path) {
+                self.children_mut(dir)?.remove(&name);
+            }
+            path.pop();
+        }
         Ok(())
+    }
+
+    /// The files of the finished tree that had capabilities.
+    pub(crate) fn capable(&self) -> Vec<Vec<u8>> {
+        self.capabilities
+            .iter()
+            .filter(|(path, i)| self.lookup(path) == Some(**i))
+            .map(|(path, _)| join(path))
+            .collect()
     }
 
     fn lookup(&self, parts: &[Vec<u8>]) -> Option<Index> {

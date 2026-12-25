@@ -102,3 +102,12 @@ fn pax_records_that_do_not_hold() {
         assert!(matches!(entries(&t), Err(TarError::Header(_))), "{body:?}");
     }
 }
+
+#[test]
+fn a_sparse_file_in_pax_form_is_refused() {
+    let t = TarBuf::default()
+        .pax(&[("GNU.sparse.major", b"1"), ("GNU.sparse.name", b"db")])
+        .file("GNUSparseFile.0/db", 0o644, b"1\n0\n5\nhello")
+        .end();
+    assert!(matches!(entries(&t), Err(TarError::Kind(b'S'))));
+}

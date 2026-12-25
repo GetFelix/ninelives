@@ -195,6 +195,10 @@ fn a_tar_that_does_not_add_up_is_refused() {
     });
     assert!(why(&tar(&[binary])).contains("size"));
 
+    // A file inside what another reader takes for a directory's bytes.
+    let hidden = entry(b"docs/", b'5', &good);
+    assert!(why(&tar(&[hidden, good.clone()])).contains("directory has a size"));
+
     let notes = |notes: &[u8], kind| why(&tar(&[entry(b"x", kind, notes), good.clone()]));
     assert!(notes(&note("size", "1"), b'x').contains("change its size"));
     assert!(notes(&note("GNU.sparse.major", "1"), b'x').contains("change its size"));

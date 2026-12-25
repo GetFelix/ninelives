@@ -36,7 +36,8 @@ tokio = { version = "1.54.2", default-features = false, features = ["test-util"]
 
 [features]
 # Hands out the client the reader reads through, which can also write. For
-# `fx run` alone: mission control must not turn it on.
+# ninelives-start and `fx bind` alone, which hold every write there is: another
+# program writes through ninelives-start and does not turn this on itself.
 write = []
 # A log in memory, for the tests of programs that use this crate.
 testing = ["tokio/test-util"]

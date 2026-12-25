@@ -21,14 +21,17 @@ same thing for the same record.
 | `path` | Paths such as `/proc/stats@41`, and the streams they name |
 | `formats` | felixd's records, read with felixd's own decoders |
 | `walk` | The walk from a record back to the input it came from |
+| `error` | A read that failed, in words |
 
 It reads and does not write. The interface everything reads through has no
 method for it, a test fails if `src/felix.rs` calls anything but `read`,
 `offset_for_time`, `cache_get`, `cache_get_versioned` and
 `watch_cache_retained`, and no other file may name the client. The
 client itself could write what its user may, so the crate keeps it private
-unless the `write` feature is on. `fx` turns that on for `fx run`. Mission
-control must not.
+unless the `write` feature is on. [`ninelives-start`](../start/) turns that
+on for the two writes a start makes, and `fx` for `fx bind`'s one. Mission
+control must not turn it on itself: it will start things through
+`ninelives-start`.
 
 What it returns came from the log and may be hostile. A program escapes it
 before showing it.

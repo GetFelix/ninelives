@@ -6,7 +6,7 @@
 //! writes, or another file names the client.
 //!
 //! The client itself can write, so it stays in here. Only the `write` feature
-//! hands it out, for `fx run`.
+//! hands it out, for `ninelives-start` and `fx bind`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;

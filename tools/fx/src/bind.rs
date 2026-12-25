@@ -4,7 +4,7 @@
 //! The request goes on `sys.names.in` as names.md's JSON, written by the
 //! program's own crate, and the `names` program decides it under its policy,
 //! with the requester the broker recorded as the record's publisher. fx
-//! publishes that one request, through [`Intake`], and reads the rest (I13).
+//! publishes that one request, through [`NameRequests`], and reads the rest (I13).
 //! What the program rejects whoever asks (a path that is no name's path, a
 //! built-in path, `/u/` in the root view, a target of the wrong form) is
 //! refused before anything is written, by the program's own checks.
@@ -18,12 +18,13 @@ use felixd_core::output;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use crate::intake::Intake;
+use crate::intake::NameRequests;
 use crate::render::{escape, escaped};
-use crate::run::{Unpublished, publish_at_tail, read, wait_for};
+use ninelives_reader::error::said;
 use ninelives_reader::names::WORKLOAD;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::Log;
+use ninelives_start::{Unpublished, publish_at_tail, wait_for};
 use nl_names::{DECISION, Decision, Op, Outcome, REQUESTS, Target, View};
 
 /// What to ask the name service.
@@ -148,7 +149,7 @@ fn decisions_stream() -> StreamRef {
 }
 
 /// Publishes `ask`'s request and waits for the name service's decision.
-pub(crate) async fn send<L: Log, I: Intake>(
+pub(crate) async fn send<L: Log, I: NameRequests>(
     log: &L,
     intake: &I,
     ask: &Ask,
@@ -163,7 +164,7 @@ pub(crate) async fn send<L: Log, I: Intake>(
     let running = log
         .cache_get(names::WORKLOADS, WORKLOAD)
         .await
-        .map_err(read)
+        .map_err(said)
         .with_context(|| format!("read {WORKLOAD}'s entry in the workloads cache"))
         .map_err(Stopped::Unasked)?;
     if running.is_none() {
@@ -177,7 +178,7 @@ pub(crate) async fn send<L: Log, I: Intake>(
     let from = log
         .tail(&decisions)
         .await
-        .map_err(read)
+        .map_err(said)
         .with_context(|| format!("read where {} ends", decisions.name))
         .map_err(Stopped::Unasked)?;
     let request = publish_at_tail(

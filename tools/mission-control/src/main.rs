@@ -12,6 +12,8 @@ mod connect;
 mod data;
 mod feed;
 #[cfg(all(feature = "desktop", unix))]
+mod follow;
+#[cfg(all(feature = "desktop", unix))]
 mod live;
 mod nodeops;
 mod page;
@@ -127,7 +129,12 @@ fn App() -> Element {
     // The first screen, until the person goes on to the console.
     let first = use_signal(connect::first);
     let last = use_signal(|| None);
-    use_context_provider(|| connect::First { open: first, last });
+    let cluster = use_signal(|| None);
+    use_context_provider(|| connect::First {
+        open: first,
+        last,
+        cluster,
+    });
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );
@@ -136,21 +143,27 @@ fn App() -> Element {
         document::Stylesheet { href: APP_CSS }
         document::Style { {font} }
         if let Some(form) = first() {
-            connect::Connect { form, onsample: connect::leave }
+            connect::Connect { form }
         } else {
-            Console {}
+            Console { on: cluster() }
         }
     }
 }
 
-/// The console on the sample cluster.
+/// The console on the cluster `on` names, or on the sample. Going back to the
+/// first screen drops it, and with it the connection.
 #[component]
-fn Console() -> Element {
+fn Console(#[props(!optional)] on: Option<connect::Form>) -> Element {
+    let place = use_context_provider(|| {
+        on.as_ref()
+            .map_or(feed::Place::Sample, connect::Form::place)
+    });
     let at = use_signal(|| data::SPAN_S);
-    let workload = use_signal(|| Some("temp-alerts".to_string()));
+    let workload = use_signal(|| place.sample().then(|| "temp-alerts".to_string()));
     use_context_provider(|| Moment { at, workload });
-    use_context_provider(|| {
-        feed::Feed::sample(page::asked_state().and_then(|s| feed::State::named(&s)))
+    use_context_provider(|| match on {
+        Some(form) => connect::follow(form),
+        None => feed::Feed::sample(page::asked_state().and_then(|s| feed::State::named(&s))),
     });
     let session = use_signal(teams::Session::new);
     use_context_provider(|| session);

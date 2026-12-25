@@ -460,26 +460,55 @@ pub(crate) const TAIL: [(u32, &str, &str, &str); 13] = [
 pub(crate) struct Workload {
     pub(crate) name: String,
     pub(crate) holder: String,
-    pub(crate) epoch: u32,
+    pub(crate) epoch: u64,
+    pub(crate) stand: Stand,
+    /// `stand` in words, with the reason when there is one.
     pub(crate) state: String,
     pub(crate) lag: String,
     /// The input records it has not read yet, once it has started.
     pub(crate) behind: Option<u64>,
     pub(crate) last: String,
-    pub(crate) needs_operator: bool,
     pub(crate) system: bool,
 }
 
-fn w(name: &str, holder: &str, epoch: u32, state: &str, lag: &str, last: &str) -> Workload {
+/// How a workload stands, for counting and colour.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Stand {
+    Runs,
+    /// It should run and no machine runs it yet.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Waits,
+    /// Someone stopped it.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Stopped,
+    /// Nothing runs it until a person acts.
+    NeedsYou,
+    /// Its records could not be read.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Unknown,
+}
+
+impl Workload {
+    pub(crate) fn needs_operator(&self) -> bool {
+        self.stand == Stand::NeedsYou
+    }
+
+    /// It runs and does not keep up with its input.
+    pub(crate) fn falls_behind(&self) -> bool {
+        self.stand == Stand::Runs && self.behind.is_some_and(|n| n > KEEPS_UP)
+    }
+}
+
+fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -> Workload {
     Workload {
         name: name.to_string(),
         holder: holder.to_string(),
         epoch,
+        stand: Stand::Runs,
         state: state.to_string(),
         lag: lag.to_string(),
         behind: lag.split(' ').next().and_then(|n| n.parse().ok()),
         last: last.to_string(),
-        needs_operator: false,
         system: false,
     }
 }
@@ -492,7 +521,12 @@ pub(crate) const KEEPS_UP: u64 = 10;
 pub(crate) struct Tally {
     pub(crate) all: u32,
     pub(crate) need_operator: u32,
+    pub(crate) running: u32,
+    /// Of those that run.
     pub(crate) behind: u32,
+    /// Stopped, or waiting for a machine.
+    pub(crate) idle: u32,
+    pub(crate) unknown: u32,
     /// The one furthest behind, and by how many records.
     pub(crate) most_behind: Option<(String, u64)>,
 }
@@ -504,17 +538,17 @@ impl Tally {
         };
         Tally {
             all: count(&|_| true),
-            need_operator: count(&|w| w.needs_operator),
-            behind: count(&|w| !w.needs_operator && w.behind.is_some_and(|n| n > KEEPS_UP)),
+            need_operator: count(&Workload::needs_operator),
+            running: count(&|w| w.stand == Stand::Runs),
+            behind: count(&Workload::falls_behind),
+            idle: count(&|w| matches!(w.stand, Stand::Waits | Stand::Stopped)),
+            unknown: count(&|w| w.stand == Stand::Unknown),
             most_behind: workloads
                 .iter()
+                .filter(|w| w.stand != Stand::Stopped)
                 .filter_map(|w| Some((w.name.clone(), w.behind.filter(|n| *n > 0)?)))
                 .max_by_key(|(_, n)| *n),
         }
-    }
-
-    pub(crate) fn running(&self) -> u32 {
-        self.all.saturating_sub(self.need_operator)
     }
 
     /// How many need `whom`: "1 needs you", "2 need you".
@@ -528,7 +562,7 @@ impl Tally {
     }
 
     pub(crate) fn keeping_up(&self) -> u32 {
-        self.running().saturating_sub(self.behind)
+        self.running.saturating_sub(self.behind)
     }
 }
 
@@ -557,7 +591,7 @@ pub(crate) fn workloads() -> Vec<Workload> {
         "not started",
         "none",
     );
-    cam.needs_operator = true;
+    cam.stand = Stand::NeedsYou;
     let mut admission = w("admission", "core-1", 3, "running", "0", "@412");
     admission.system = true;
     let mut scheduler = w("scheduler", "core-2", 2, "running", "0", "@2,290");
@@ -778,7 +812,7 @@ mod tests {
     #[test]
     fn a_tally_counts_each_workload_once() {
         let t = Tally::of(&workloads());
-        assert_eq!((t.all, t.running(), t.need_operator), (10, 9, 1));
+        assert_eq!((t.all, t.running, t.need_operator), (10, 9, 1));
         assert_eq!((t.keeping_up(), t.behind), (7, 2));
         assert_eq!(t.most_behind, Some(("line-4-vision".to_string(), 41)));
         assert_eq!(t.keeping_up() + t.behind + t.need_operator, t.all);
@@ -821,8 +855,8 @@ mod tests {
     #[test]
     fn needs_operator_comes_first() {
         let ws = workloads();
-        assert!(ws.first().is_some_and(|w| w.needs_operator));
-        assert_eq!(ws.iter().filter(|w| w.needs_operator).count(), 1);
+        assert!(ws.first().is_some_and(|w| w.needs_operator()));
+        assert_eq!(ws.iter().filter(|w| w.needs_operator()).count(), 1);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use super::PageHead;
 use crate::Route;
 use crate::audit::Outcome;
-use crate::data::{Tally, Workload};
+use crate::data::{Stand, Tally, Workload};
 use crate::feed::{Feed, Host, Read};
 use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
 
@@ -37,7 +37,7 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
                 ("Machines", "8 of 9 reporting".to_string()),
                 (
                     "Workloads",
-                    known(|t| format!("{} running, {}", t.running(), t.needing("you"))),
+                    known(|t| format!("{} running, {}", t.running, t.needing("you"))),
                 ),
                 ("Last move", "temp-stats, 13:52:19".to_string()),
             ],
@@ -169,7 +169,7 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
         .value()
         .into_iter()
         .flatten()
-        .filter(|w| w.needs_operator);
+        .filter(|w| w.needs_operator());
     let lost = machines.value().into_iter().flatten().filter(|m| m.lost);
     Needs {
         items: stuck
@@ -188,7 +188,14 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
                 page_name: "Workloads",
             }))
             .collect(),
-        sure: workloads.current() && machines.current(),
+        // One that could not be read may need someone too.
+        sure: workloads.current()
+            && machines.current()
+            && !workloads
+                .value()
+                .into_iter()
+                .flatten()
+                .any(|w| w.stand == Stand::Unknown),
     }
 }
 
@@ -217,7 +224,7 @@ pub(crate) fn Overview() -> Element {
     drop(read);
     let (running, of_all, need) = match &tally {
         Some(t) => (
-            t.running().to_string(),
+            t.running.to_string(),
             format!("of {}", t.all),
             t.needing("an operator"),
         ),
@@ -243,7 +250,7 @@ pub(crate) fn Overview() -> Element {
     drop(requests);
     let none = tally.as_ref().is_some_and(|t| t.all == 0);
     let parts = tally.map(|tally| {
-        vec![
+        let mut parts = vec![
             Part {
                 label: "Keeping up",
                 count: tally.keeping_up(),
@@ -259,7 +266,18 @@ pub(crate) fn Overview() -> Element {
                 count: tally.need_operator,
                 color: "var(--danger)",
             },
-        ]
+        ];
+        // The sample has neither, and most clusters most of the time.
+        for (label, count) in [("Not running", tally.idle), ("Not known", tally.unknown)] {
+            if count > 0 {
+                parts.push(Part {
+                    label,
+                    count,
+                    color: "var(--muted)",
+                });
+            }
+        }
+        parts
     });
     rsx! {
         PageHead {

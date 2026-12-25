@@ -77,6 +77,10 @@ pub struct MemLog {
     pub caches: HashMap<(String, String), Vec<u8>>,
     /// The versions of cache values, by cache and key.
     pub versions: HashMap<(String, String), u64>,
+    /// How long listing a cache takes.
+    pub delay: std::time::Duration,
+    /// What listing a cache fails with.
+    pub broken: Option<ReadError>,
     pub reads: std::cell::Cell<u64>,
     /// The most offsets each next page of a stream covers: 0 for a page
     /// with no progress. Whole pages once used up.
@@ -186,6 +190,10 @@ impl Log for MemLog {
 
 impl Caches for MemLog {
     async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        tokio::time::sleep(self.delay).await;
+        if let Some(error) = &self.broken {
+            return Err(error.clone());
+        }
         if cache == "workloads" {
             return Ok(self.cache.clone().into_iter().collect());
         }

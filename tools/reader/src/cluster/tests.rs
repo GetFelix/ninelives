@@ -56,7 +56,7 @@ fn a_look_shows_every_workload_and_node() {
     let found = run(look(&log, &Memory::default())).unwrap();
     let ids: Vec<&str> = found.workloads.iter().map(|w| w.id.as_str()).collect();
     assert_eq!(ids, ["idle", "stats"]);
-    let node = &found.nodes["node-a"];
+    let node = &found.nodes.as_ref().unwrap()["node-a"];
     assert_eq!(node.info.as_ref().unwrap().max_workloads, 8);
     assert_eq!((node.leases, node.draining), (1, false));
 
@@ -78,7 +78,7 @@ fn a_node_whose_entry_is_gone_is_not_there() {
     let mut log = cluster();
     log.caches.remove(&("nodes".into(), "node-a".into()));
     let found = run(look(&log, &Memory::default())).unwrap();
-    assert!(found.nodes.is_empty());
+    assert!(found.nodes.unwrap().is_empty());
     // Its lease can outlive the entry, and is still the workload's holder.
     assert!(row(&log, "stats").holder.is_some());
 }
@@ -87,7 +87,8 @@ fn a_node_whose_entry_is_gone_is_not_there() {
 fn a_drained_node_says_so() {
     let mut log = cluster();
     cached(&mut log, "drains", "node-a", b"{}".to_vec());
-    assert!(run(look(&log, &Memory::default())).unwrap().nodes["node-a"].draining);
+    let nodes = run(look(&log, &Memory::default())).unwrap().nodes.unwrap();
+    assert!(nodes["node-a"].draining);
 }
 
 #[test]
@@ -177,4 +178,20 @@ fn a_snapshot_is_read_once_until_the_stream_moves() {
     // It took input 8 and wrote nothing, which only the snapshot shows.
     log.put("wl.stats.snap", 1, snap(8));
     assert_eq!(behind(&log), Some(0));
+}
+
+#[test]
+fn a_workload_whose_stream_is_not_served_does_not_hold_up_the_rest() {
+    let mut log = cluster();
+    // Its tail counts a record that never commits.
+    log.put("wl.idle.out", 0, output(1, 7, b"x"));
+    log.commits.insert("wl.idle.out".into(), 0);
+    let took = run(async {
+        let began = tokio::time::Instant::now();
+        look(&log, &Memory::default()).await.unwrap();
+        began.elapsed()
+    });
+    assert_eq!(took, ROW_WITHIN);
+    assert!(matches!(row(&log, "idle").found, Err(Unread::Read(_))));
+    assert_eq!(standing_of(&log, "stats").state, State::Running);
 }

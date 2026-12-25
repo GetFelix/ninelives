@@ -366,6 +366,7 @@ mod tests {
             ("check.rs", include_str!("check.rs")),
             ("cluster.rs", include_str!("cluster.rs")),
             ("conn.rs", include_str!("conn.rs")),
+            ("follow.rs", include_str!("follow.rs")),
             ("formats.rs", include_str!("formats.rs")),
             ("lib.rs", include_str!("lib.rs")),
             ("path.rs", include_str!("path.rs")),

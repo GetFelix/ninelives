@@ -134,7 +134,7 @@ pub(crate) fn Workloads() -> Element {
                 label: "Workloads",
                 value: "{tally.all}",
                 hero: "primary",
-                "{tally.running()} running"
+                "{tally.running} running"
             }
             Kpi {
                 label: "Need an operator",
@@ -200,11 +200,11 @@ pub(crate) fn Workloads() -> Element {
                                         span { class: "dim", "system" }
                                     }
                                 }
-                                td { class: if row.needs_operator { "mono dim" } else { "mono" }, "{row.holder}" }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.epoch}" }
-                                td { class: if row.needs_operator { "warn" } else { "" }, "{row.state}" }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.lag}" }
-                                td { class: if row.needs_operator { "num dim" } else { "num" }, "{row.last}" }
+                                td { class: if row.needs_operator() { "mono dim" } else { "mono" }, "{row.holder}" }
+                                td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.epoch}" }
+                                td { class: if row.needs_operator() { "warn" } else { "" }, "{row.state}" }
+                                td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.lag}" }
+                                td { class: if row.needs_operator() { "num dim" } else { "num" }, "{row.last}" }
                             }
                         }
                     }

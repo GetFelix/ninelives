@@ -1,0 +1,149 @@
+use ninelives_reader::cluster::Standing;
+use ninelives_reader::status::{Failure, Lease, NodeInfo};
+
+use super::*;
+
+const AT: Millis = 1_797_689_100_000;
+
+fn found(id: &str, holder: Option<&str>, state: State) -> Found {
+    Found {
+        id: id.to_string(),
+        system: false,
+        holder: holder.map(|owner| Lease::held(owner, 3)),
+        found: Ok(Standing {
+            state,
+            outputs: 1_235,
+            last_micros: None,
+            behind: Some(12),
+        }),
+    }
+}
+
+fn node(draining: bool, leases: usize) -> Node {
+    let info = br#"{"version":"0.2.0","max_workloads":8,"held":1}"#;
+    Node {
+        info: Ok(NodeInfo::decode(info).unwrap()),
+        draining,
+        leases,
+    }
+}
+
+fn nodes(all: &[(&str, bool, usize)]) -> BTreeMap<String, Node> {
+    all.iter()
+        .map(|(id, draining, leases)| (id.to_string(), node(*draining, *leases)))
+        .collect()
+}
+
+fn lost(hosts: &[Host]) -> Vec<&str> {
+    let lost = hosts.iter().filter(|h| h.lost);
+    lost.map(|h| h.id.as_str()).collect()
+}
+
+#[test]
+fn a_machine_whose_entry_goes_away_is_lost_until_it_is_back() {
+    let mut seen = Seen::default();
+    let both = nodes(&[("node-a", false, 1), ("node-b", false, 0)]);
+    let first = seen.hosts(both.clone(), &[], AT);
+    assert!(lost(&first).is_empty());
+    assert_eq!(first[0].word, "1 of 8");
+    let one = nodes(&[("node-b", false, 1)]);
+    assert_eq!(lost(&seen.hosts(one.clone(), &[], AT + 2_000)), ["node-a"]);
+    assert!(lost(&seen.hosts(both, &[], AT + 4_000)).is_empty());
+    seen.hosts(one.clone(), &[], AT + 6_000);
+    let later = seen.hosts(one, &[], AT + 4_000 + LOST_FOR_MS);
+    assert_eq!(later.len(), 1);
+}
+
+#[test]
+fn a_drained_machine_that_goes_is_not_lost() {
+    let mut seen = Seen::default();
+    seen.hosts(nodes(&[("node-a", true, 0), ("node-b", true, 1)]), &[], AT);
+    let after = seen.hosts(BTreeMap::new(), &[], AT + 2_000);
+    assert_eq!(lost(&after), ["node-b"]);
+}
+
+#[test]
+fn a_lease_names_a_machine_lost_before_the_app_was_opened() {
+    let held = [found("stats", Some("node-a"), State::Running)];
+    let hosts = Seen::default().hosts(nodes(&[("node-b", false, 0)]), &held, AT);
+    assert_eq!(lost(&hosts), ["node-a"]);
+}
+
+#[test]
+fn a_row_says_what_the_records_say() {
+    let r = row(found("stats", Some("node-a"), State::Running));
+    assert_eq!((r.holder.as_str(), r.epoch), ("node-a", 3));
+    assert_eq!((r.lag.as_str(), r.last.as_str()), ("12", "@1,234"));
+    assert!(r.falls_behind());
+
+    let failure = Failure {
+        class: ninelives_reader::status::ErrorClass::Poison,
+        detail: "bad \u{1b}[2J step\u{202e}".to_string(),
+    };
+    let r = row(found("stats", None, State::Failed(failure)));
+    assert!(r.needs_operator() && !r.falls_behind());
+    assert_eq!(r.holder, "none");
+    assert!(
+        r.state.contains("bad \u{fffd}[2J step\u{fffd}"),
+        "{}",
+        r.state
+    );
+
+    let mut unread = found("stats", None, State::Running);
+    unread.found = Err(Unread::Read(ReadError::NotReady("no leader".to_string())));
+    let r = row(unread);
+    assert_eq!(r.stand, Stand::Unknown);
+    assert_eq!(r.state, "not known: no leader");
+    assert_eq!(
+        (r.lag.as_str(), r.last.as_str()),
+        ("not known", "not known")
+    );
+}
+
+#[test]
+fn what_needs_someone_is_first_and_felixds_own_last() {
+    let needs = State::NeedsOperator(ninelives_reader::status::Parked {
+        reason: "module_missing".to_string(),
+        detail: String::new(),
+    });
+    let mut own = found("admission", None, State::Running);
+    own.system = true;
+    let all = vec![
+        own,
+        found("b", None, State::Running),
+        found("z", None, needs),
+        found("a", None, State::Stopped),
+    ];
+    let names: Vec<String> = rows(all).into_iter().map(|w| w.name).collect();
+    assert_eq!(names, ["z", "a", "b", "admission"]);
+}
+
+#[test]
+fn a_request_has_its_asker_and_its_answer() {
+    let asked = |answer| Asked {
+        offset: 7,
+        micros: AT * 1000,
+        by: Some("sam@acme".to_string()),
+        what: Some(("stats".to_string(), Change::Stop)),
+        answer,
+    };
+    let refused = entry(asked(Answer::Refused {
+        reason: "not_owner".to_string(),
+        detail: "owned by lee".to_string(),
+    }));
+    assert_eq!(refused.outcome, Outcome::Refused);
+    assert_eq!(refused.detail, "not_owner: owned by lee");
+    assert_eq!((refused.who.as_str(), refused.at_ms), ("sam@acme", AT));
+    assert_eq!(
+        (refused.what.as_str(), refused.object.as_str()),
+        ("stop", "stats")
+    );
+    assert_eq!(entry(asked(Answer::Unknown)).outcome, Outcome::Unknown);
+    assert_eq!(entry(asked(Answer::Waiting)).outcome, Outcome::Waiting);
+}
+
+#[test]
+fn long_text_is_cut() {
+    assert_eq!(clean(&"x".repeat(MOST)).chars().count(), MOST);
+    assert!(clean(&"x".repeat(MOST + 1)).ends_with('…'));
+}

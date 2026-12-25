@@ -6,7 +6,8 @@
 //! are. What a bound leaves out is said to be unknown, never guessed.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 use felixd_core::lease::Lease;
 use felixd_core::node::NodeInfo;
@@ -16,6 +17,7 @@ use felixd_core::spec::WorkloadSpec;
 use felixd_core::status::{self, Found, State};
 use felixd_core::{merge, names};
 use futures_util::{StreamExt, stream};
+use tokio::time::timeout;
 
 use crate::formats::workloads_value;
 use crate::path::{StreamRef, valid_id};
@@ -23,6 +25,9 @@ use crate::walk::{Log, ReadError, Rec, read};
 
 /// Workloads read at the same time.
 const AT_ONCE: usize = 8;
+/// How long one workload's streams may take, so that one whose brokers are
+/// away does not hold up the others.
+const ROW_WITHIN: Duration = Duration::from_secs(5);
 /// How many records back from a stream's tail a look goes for the last output
 /// or snapshot. Claims, trims and notes come after those.
 const LOOK_BACK: u64 = 16;
@@ -43,8 +48,9 @@ pub struct Look {
     /// By id.
     pub workloads: Vec<Workload>,
     /// The nodes that keep their entry in `nodes`, by id. The entry goes away
-    /// when a node stops renewing it.
-    pub nodes: BTreeMap<String, Node>,
+    /// when a node stops renewing it. A token may read the workloads and not
+    /// these.
+    pub nodes: Result<BTreeMap<String, Node>, ReadError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,27 +113,9 @@ pub struct Memory {
 pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, ReadError> {
     let specs = log.entries(names::WORKLOADS).await?;
     let leases = log.entries(names::LEASES).await?;
-    let entries = log.entries(names::NODES).await?;
-    let drains: BTreeSet<String> = log.entries(names::DRAINS).await?.into_keys().collect();
-
     let leases: BTreeMap<&str, Result<Lease, String>> = leases
         .iter()
         .map(|(id, v)| (id.as_str(), Lease::decode(v).map_err(|e| e.to_string())))
-        .collect();
-    let nodes = entries
-        .iter()
-        .map(|(id, value)| {
-            let held = leases
-                .values()
-                .filter(|l| l.as_ref().is_ok_and(|l| l.owner == *id))
-                .count();
-            let node = Node {
-                info: NodeInfo::decode(value).map_err(|e| e.to_string()),
-                draining: drains.contains(id),
-                leases: held,
-            };
-            (id.clone(), node)
-        })
         .collect();
     let rows = specs.iter().map(|(id, spec)| {
         let lease = leases.get(id.as_str());
@@ -135,7 +123,14 @@ pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, Rea
             let holder = lease.and_then(|l| l.as_ref().ok()).cloned();
             let found = match lease {
                 Some(Err(why)) => Err(Unread::Records(format!("its lease: {why}"))),
-                _ => standing(log, memory, id, spec, holder.as_ref()).await,
+                _ => {
+                    let read = standing(log, memory, id, spec, holder.as_ref());
+                    timeout(ROW_WITHIN, read).await.unwrap_or_else(|_| {
+                        let within = ROW_WITHIN.as_secs();
+                        let why = format!("no answer within {within} seconds");
+                        Err(Unread::Read(ReadError::NotReady(why)))
+                    })
+                }
             };
             Workload {
                 id: id.clone(),
@@ -145,10 +140,31 @@ pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, Rea
             }
         }
     });
+    // Listed after the leases, so a node that starts meanwhile and claims one
+    // is not a holder without an entry.
+    let nodes = nodes(log, &leases).await;
     Ok(Look {
         workloads: stream::iter(rows).buffered(AT_ONCE).collect().await,
         nodes,
     })
+}
+
+async fn nodes<L: Caches>(
+    log: &L,
+    leases: &BTreeMap<&str, Result<Lease, String>>,
+) -> Result<BTreeMap<String, Node>, ReadError> {
+    let entries = log.entries(names::NODES).await?;
+    let drains = log.entries(names::DRAINS).await?;
+    let node = |(id, value): (String, Vec<u8>)| {
+        let owned = |l: &&Result<Lease, String>| l.as_ref().is_ok_and(|l| l.owner == id);
+        let node = Node {
+            info: NodeInfo::decode(&value).map_err(|e| e.to_string()),
+            draining: drains.contains_key(&id),
+            leases: leases.values().filter(owned).count(),
+        };
+        (id, node)
+    };
+    Ok(entries.into_iter().map(node).collect())
 }
 
 async fn standing<L: Log + Caches>(

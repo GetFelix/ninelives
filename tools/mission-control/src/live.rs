@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use ninelives_reader::conn::Conn;
 use ninelives_reader::felix::Felix;
 use ninelives_reader::settings::{self, Fault, Setting};
 
@@ -55,12 +56,23 @@ fn whole(form: &Form, home: Option<&Path>, here: Option<&Path>) -> Form {
     out
 }
 
-/// Connects and reads once.
-pub(crate) async fn check(form: &Form) -> Check {
+/// The form with its paths whole, from this home and working directory.
+fn here(form: &Form) -> Form {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let here = std::env::current_dir().ok();
-    let form = &whole(form, home.as_deref(), here.as_deref());
-    let conn = match settings::conn(&|s: Setting| form.get(s.var())) {
+    whole(form, home.as_deref(), here.as_deref())
+}
+
+/// The connection the form's settings describe.
+pub(crate) fn conn(form: &Form) -> Result<Conn, Vec<(Setting, Fault)>> {
+    let form = here(form);
+    settings::conn(&|s: Setting| form.get(s.var()))
+}
+
+/// Connects and reads once.
+pub(crate) async fn check(form: &Form) -> Check {
+    let form = &here(form);
+    let conn = match conn(form) {
         Ok(conn) => conn,
         Err(faults) => {
             return Check::Failed(faults.into_iter().map(|(s, f)| (s.var(), say(f))).collect());
@@ -73,11 +85,18 @@ pub(crate) async fn check(form: &Form) -> Check {
         "Your token may read tenant {}, namespace {}.",
         conn.tenant, conn.namespace
     );
-    Check::Passed(match kept_at().map(|p| keep(&p, form)) {
-        Some(Ok(())) => read,
-        Some(Err(why)) => format!("{read} The settings could not be kept: {why}."),
-        None => format!("{read} The settings were not kept: there is no home directory."),
-    })
+    let (said, kept) = match kept_at().map(|p| keep(&p, form)) {
+        Some(Ok(())) => (read, true),
+        Some(Err(why)) => (
+            format!("{read} The settings could not be kept: {why}."),
+            false,
+        ),
+        None => (
+            format!("{read} The settings were not kept: there is no home directory."),
+            false,
+        ),
+    };
+    Check::Passed { said, kept }
 }
 
 fn say(fault: Fault) -> String {

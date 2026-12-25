@@ -1,5 +1,12 @@
 //! What a page that follows a view is sent.
 #![deny(unsafe_code)]
+// clippy.toml allows these in tests, but not in their helpers.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use nl_web::live::{Follower, Full, MAX_BYTES, MAX_KEYS, Value, View};
 

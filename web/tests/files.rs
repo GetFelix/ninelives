@@ -1,5 +1,12 @@
 //! What a browser gets for a path.
 #![deny(unsafe_code)]
+// clippy.toml allows these in tests, but not in their helpers.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use nl_web::files::{Answer, answer};
 use nl_web::site::Site;

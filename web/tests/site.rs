@@ -1,6 +1,13 @@
 //! What is a site and what isn't: tars as the usual programs write them, and
 //! ones that no program should have written.
 #![deny(unsafe_code)]
+// clippy.toml allows these in tests, but not in their helpers.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use nl_web::site::{MAX_BYTES, MAX_FILES, Refused, Site};
 

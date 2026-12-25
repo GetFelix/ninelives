@@ -226,6 +226,27 @@ impl Felix {
         Felix::reading(client, conn)
     }
 
+    /// A reader of `namespace` in the same tenant, over the same connection
+    /// and as the same principal: where a computed path's records are kept
+    /// when the program that writes them runs in another namespace than the
+    /// one connected to (docs/components/names.md, "Where a kind's records
+    /// are"). It reads, as this one does, and nothing more.
+    pub fn beside(&self, namespace: &str) -> Felix {
+        Felix {
+            client: Arc::clone(&self.client),
+            tenant: self.tenant.clone(),
+            namespace: namespace.to_owned(),
+            system: format!("{namespace}.sys"),
+            timeout: self.timeout,
+            lists: Mutex::default(),
+        }
+    }
+
+    /// The namespace this reads.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     fn reading(client: Arc<Client>, conn: &Conn) -> Felix {
         Felix {
             client,

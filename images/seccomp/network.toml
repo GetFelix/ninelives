@@ -1,0 +1,106 @@
+# The network service's applier, `nl-network apply` (docs/components/network.md,
+# "The applier's sockets"; docs/components/init.md, "Service profiles").
+# scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/network.bpf for each architecture; a call not
+# listed here is refused with EKEYREJECTED.
+#
+# Recorded from nl-network under strace on glibc 2.39 (x86_64), as root in a
+# network namespace with a veth whose far end held a DHCP server: start,
+# the NIC brought up and its packet socket opened with its filter locked,
+# CAP_NET_RAW dropped, the parser connected, a DISCOVER, an offer, a
+# REQUEST and an ack, the lease applied (address, MTU, default route) and
+# resolv.conf written, renewals at T1, a NAK that took the address and the
+# route away, and DISCOVERs again; and once more against
+# scripts/dhcp_server.py on a veth, whose replies come through the host's
+# own stack with their UDP checksum not filled in. Calls only aarch64 has are listed beside
+# their x86_64 forms; scripts/image_seccomp.py leaves out what an
+# architecture lacks.
+#
+# Socket families are held to the three network.md names: routing netlink,
+# packet and Unix. Only SOL_SOCKET options are allowed, and only those it
+# sets, so the xtables and every other protocol's options are refused, and
+# with them any way to change the packet filter from here (S7).
+#
+# Not allowed, though a run outside the image makes it: sched_getaffinity,
+# which glibc's pthread_getattr_np makes for std's main-thread stack guard
+# after reading /proc/self/maps. The service's Landlock rules give it no
+# /proc, so glibc stops before it, and std goes on without the guard's
+# bounds.
+
+program = "/usr/lib/ninelives/nl-network"
+
+[[allow]]
+why = "Routing netlink: the link dump and the link events' socket, and the address, route and link requests (rtnl.rs, apply.rs)"
+calls = ["socket"]
+args = [{ arg = 0, in = [16] }, { arg = 1, mask = 0xf, in = [3] }, { arg = 2, in = [0] }]   # AF_NETLINK, SOCK_RAW, NETLINK_ROUTE
+
+[[allow]]
+why = "One packet socket per NIC, opened while it still holds CAP_NET_RAW; afterwards the kernel refuses another (sys.rs)"
+calls = ["socket"]
+args = [{ arg = 0, in = [17] }, { arg = 1, mask = 0xf, in = [3] }]   # AF_PACKET, SOCK_RAW
+
+[[allow]]
+why = "Its connection to the parser's socket, /run/ninelives/network/parse"
+calls = ["socket"]
+args = [{ arg = 0, in = [1] }, { arg = 1, mask = 0xf, in = [5] }]   # AF_UNIX, SOCK_SEQPACKET
+
+[[allow]]
+why = "Binding the netlink sockets (the events' to the link group) and each packet socket to its NIC; connecting to the parser"
+calls = ["bind", "connect"]
+
+[[allow]]
+why = "Each packet socket's classic BPF filter and its lock (filter.rs), attached before the bind; the netlink socket's and the parser connection's timeouts"
+calls = ["setsockopt"]
+args = [{ arg = 1, in = [1] }, { arg = 2, in = [26, 44, 66, 67] }]   # SOL_SOCKET; SO_ATTACH_FILTER, SO_LOCK_FILTER, SO_RCVTIMEO_NEW, SO_SNDTIMEO_NEW
+
+[[allow]]
+why = "Each packet socket's PACKET_AUXDATA, so each frame read says whether the kernel has filled in its UDP checksum (sys.rs, recv_frame)"
+calls = ["setsockopt"]
+args = [{ arg = 1, in = [263] }, { arg = 2, in = [8] }]   # SOL_PACKET; PACKET_AUXDATA
+
+[[allow]]
+why = "Netlink requests and replies, frames out of the packet sockets, and one frame and answer at a time on the parser's connection"
+calls = ["sendto", "recvfrom"]
+
+[[allow]]
+why = "Frames into the packet sockets, each with its PACKET_AUXDATA control message"
+calls = ["recvmsg"]
+
+[[allow]]
+why = "Waiting on the packet sockets and the link events with the next timer as the timeout"
+calls = ["ppoll", "poll"]
+
+[[allow]]
+why = "Dropping CAP_NET_RAW once every packet socket is open (service.rs, drop_net_raw): out of the ambient set, then out of the permitted, effective and inheritable sets"
+calls = ["prctl"]
+args = [{ arg = 0, in = [47] }, { arg = 1, in = [3] }]   # PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER
+
+[[allow]]
+why = "Reading and lowering its own capability sets; without CAP_SETPCAP capset can only take away"
+calls = ["capget", "capset"]
+
+[[allow]]
+why = "/run/resolv/resolv.conf, written to resolv.conf.tmp beside it, synced and renamed over; the dynamic loader's libraries; write is also the one stdout line per event"
+calls = ["open", "openat", "close", "read", "write", "fsync", "rename", "renameat", "renameat2", "fstat", "newfstatat"]
+
+[[allow]]
+why = "The dynamic loader reads its libraries with pread64"
+calls = ["pread64"]
+
+[[allow]]
+why = "The transaction ids and the retransmit jitter come from getrandom(2), and std's hash seed at start"
+calls = ["getrandom"]
+
+[[allow]]
+why = "Instant through the vDSO, a real call where the clock source has none; every timer of the state machine uses it"
+calls = ["clock_gettime", "gettimeofday"]
+
+[[allow]]
+why = "Memory: glibc's allocator; madvise and mremap were not seen in the runs, but a long-running process's allocator makes them for large or freed blocks"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup (stack guard, SIGPIPE), the launcher's execve; a panic aborts through glibc's abort (blocked signals, SIGABRT to itself)"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "rt_sigaction",
+         "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "access", "faccessat", "faccessat2", "getpid", "gettid",
+         "tgkill", "exit", "exit_group"]

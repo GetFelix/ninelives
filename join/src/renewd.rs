@@ -28,6 +28,7 @@ mod linux {
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::sync::Arc;
+    use std::thread::sleep;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use ninelives_join::answer::{ATTESTED_ENV, ISSUER_NAME_ENV, ISSUERS_ENV};
@@ -41,7 +42,8 @@ mod linux {
 
     /// `nl-tpm`'s socket (attested-join.md, "Its socket").
     const TPM_SOCKET: &str = "/run/ninelives/tpm/sign";
-    /// The most one sleep lasts, so a clock that jumps is noticed.
+    /// The most one sleep until a renewal is due lasts, so a clock that
+    /// jumps is noticed. The waits between attempts are slept whole.
     const MAX_SLEEP: Duration = Duration::from_secs(600);
 
     fn say(service: Service, line: &str) {
@@ -53,10 +55,6 @@ mod linux {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
-    }
-
-    fn sleep(d: Duration) {
-        std::thread::sleep(d.min(MAX_SLEEP));
     }
 
     struct Args {
@@ -171,7 +169,7 @@ mod linux {
             }
             let due = renewal::due(&current, jitter);
             if !expired && now < due {
-                sleep(Duration::from_secs(due.saturating_sub(now)));
+                sleep(Duration::from_secs(due.saturating_sub(now)).min(MAX_SLEEP));
                 continue;
             }
             let wait = match connect_and_renew(
@@ -211,17 +209,23 @@ mod linux {
         keys: &ninelives_join::keys::KeySet,
         tpm: Option<&mut TpmSocket>,
     ) -> Result<Attempt, String> {
-        let pin = renewal::issuer_pin(data).map_err(|e| format!("the issuer root: {e}"))?;
+        let pins = renewal::issuer_pins(data).map_err(|e| format!("the issuer root: {e}"))?;
         let (leaf, pkcs8) =
             renewal::identity(current, keys, service).map_err(|e| format!("{e}"))?;
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec()));
-        let config = tls::client_config_as(issuer_name, pin, CertificateDer::from(leaf), key)
-            .map_err(|_| "the client certificate is not one TLS can use".to_owned())?;
-        let Ok(session) = tls::connect(addresses, Arc::new(config), issuer_name) else {
-            return Ok(Attempt::Retry(RETRY_SOON));
-        };
-        let mut conn = RenewSession(session);
-        let tpm = tpm.map(|t| t as &mut dyn renewal::Tpm);
-        renewal::attempt(data, service, &mut conn, tpm).map_err(|e| format!("{e}"))
+        // While the issuer's root is being rotated there are two, and its
+        // certificate chains to one of them.
+        for pin in pins {
+            let leaf = CertificateDer::from(leaf.clone());
+            let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec()));
+            let config = tls::client_config_as(issuer_name, pin, leaf, key)
+                .map_err(|_| "the client certificate is not one TLS can use".to_owned())?;
+            let Ok(session) = tls::connect(addresses, Arc::new(config), issuer_name) else {
+                continue;
+            };
+            let mut conn = RenewSession(session);
+            let tpm = tpm.map(|t| t as &mut dyn renewal::Tpm);
+            return renewal::attempt(data, service, &mut conn, tpm).map_err(|e| format!("{e}"));
+        }
+        Ok(Attempt::Retry(RETRY_SOON))
     }
 }

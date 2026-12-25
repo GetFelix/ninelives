@@ -141,7 +141,7 @@ impl<S: Read + Write> Volume<S> {
     /// Sends a frame of the guest's to the peer, trying a broken connection
     /// once more. False when the peer counts as failed, or the volume is
     /// over.
-    fn to_peer(&mut self, frame: &Frame) -> bool {
+    fn send_to_peer(&mut self, frame: &Frame) -> bool {
         let Some(peer) = self.peer.as_mut() else {
             return true;
         };
@@ -238,7 +238,7 @@ impl<S: Read + Write> Volume<S> {
         // Noted in every state: in Both, until the next flush of both, since
         // a power cut may take what the peer answered and didn't flush.
         self.regions.note(offset, length);
-        if to_peer && !self.to_peer(&frame) {
+        if to_peer && !self.send_to_peer(&frame) {
             return self.waiting();
         }
         Outcome::Answered
@@ -287,7 +287,7 @@ impl<S: Read + Write> Volume<S> {
             return o;
         }
         if self.state == State::Both {
-            if !self.to_peer(&Frame::Flush) {
+            if !self.send_to_peer(&Frame::Flush) {
                 return self.waiting();
             }
             // Both flushed: the copies are equal, and the map is trusted.

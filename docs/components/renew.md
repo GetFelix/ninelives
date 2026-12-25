@@ -215,7 +215,7 @@ learns the place is open, below; the stagger lands with the restart.
 | Landlock read | `/usr/lib/ninelives/nl-renew` and its libraries, `$DATA/credentials/<service>`, `$DATA/trust/` |
 | Landlock write | `$DATA/credentials/<service>`, `$DATA/trust-inbox/<service>`; the control plane's helper also its restart FIFO |
 | Network | TCP to the issuer port (7443) only (S7); the `nl-tpm` socket, a Unix socket, needs no network rule |
-| Seccomp | Its own profile, recorded as the join's is |
+| Seccomp | [`images/seccomp/renew.toml`](../../images/seccomp/renew.toml): recorded from a real renewal ([init design](init.md#service-profiles)); `socket` Unix, IPv4 or IPv6 streams only, no `listen` |
 
 ## Slices
 

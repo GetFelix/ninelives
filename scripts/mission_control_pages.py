@@ -58,6 +58,7 @@ PAGES = [
     ("/capacity", "/capacity", "capacity"),
     ("/workloads", "/workloads", "workloads"),
     ("/why?:from", "/why", "why"),
+    ("/why?:from", "/why?from=/proc/temp-stats@20511", "why-record"),
     ("/run", "/run", "run"),
     ("/run/:noun", "/run/vm", "run-vm"),
     ("/stats", "/stats", "stats"),

@@ -8,6 +8,7 @@ mod create;
 mod machines;
 mod node;
 mod overview;
+mod records;
 mod resource;
 mod run;
 mod stats;

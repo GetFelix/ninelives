@@ -23,6 +23,8 @@ nl-vm-qemu = { path = "../vm-qemu" }
 nl-driver-host = { path = "../driver-host" }
 # The attach socket's messages, from the side that answers them.
 nl-storage-local = { path = "../storage-local" }
+# The console socket's messages, and its serving end.
+nl-vm-console = { path = "../vm-console" }
 # The taps socket's messages, from the side that answers them.
 nl-net-bridge = { path = "../net-bridge" }
 # The pool socket's SCM_RIGHTS and its non-blocking flag, without unsafe.

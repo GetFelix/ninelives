@@ -27,6 +27,7 @@ use rustix::net::{
     listen as listen_on, recvmsg, sendmsg, socket_with, sockopt::socket_peercred,
 };
 
+use crate::images::ImageError;
 use crate::{StepError, Store, VolumeId};
 use wire::{Entry, MAX_LIST, MAX_MESSAGE, Reason, Reply, Request};
 
@@ -222,6 +223,12 @@ pub fn answer(store: &mut Store, request: &Request) -> (Reply, Option<OwnedFd>) 
             Err(e) => (Reply::Refused(reason(&e)), None),
         },
         Request::List { after } => (list(store, after.as_ref()), None),
+        Request::OpenImage {
+            image, namespace, ..
+        } => match store.images().open(namespace, image) {
+            Ok((fd, length)) => (Reply::Opened { length }, Some(fd)),
+            Err(e) => (Reply::Refused(image_reason(&e)), None),
+        },
     }
 }
 
@@ -270,5 +277,19 @@ pub fn reason(e: &StepError) -> Reason {
         | StepError::TooManySnapshots
         | StepError::Record(_)
         | StepError::Io(_) => Reason::Failed,
+        StepError::Image(e) => image_reason(e),
+    }
+}
+
+fn image_reason(e: &ImageError) -> Reason {
+    match e {
+        ImageError::Missing => Reason::NoImage,
+        ImageError::Namespace => Reason::ImageNamespace,
+        ImageError::InUse => Reason::InUse,
+        ImageError::NoRoom { .. }
+        | ImageError::Fetching
+        | ImageError::Checksum
+        | ImageError::Record
+        | ImageError::Io(_) => Reason::Failed,
     }
 }

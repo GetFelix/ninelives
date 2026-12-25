@@ -101,11 +101,29 @@ pub fn client_config_as(
     certificate: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
 ) -> Result<ClientConfig, ConfigError> {
+    client_config_with_chain(issuer_name, issuer_root, vec![certificate], key)
+}
+
+/// As [`client_config_as`], presenting a whole chain: a service's leaf and
+/// the intermediate it was issued under. The issuer trusts only the CA
+/// roots for client certificates (0008: the intermediates are online and
+/// replaced), so a machine's certificate is checked only with its
+/// intermediate beside it.
+///
+/// # Errors
+///
+/// As [`client_config_as`].
+pub fn client_config_with_chain(
+    issuer_name: &str,
+    issuer_root: [u8; 32],
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<ClientConfig, ConfigError> {
     client_config_at(
         issuer_name,
         issuer_root,
         Arc::new(rustls::time_provider::DefaultTimeProvider),
-        Some((certificate, key)),
+        Some((chain, key)),
     )
 }
 
@@ -113,7 +131,7 @@ fn client_config_at(
     issuer_name: &str,
     issuer_root: [u8; 32],
     time: Arc<dyn TimeProvider>,
-    identity: Option<(CertificateDer<'static>, PrivateKeyDer<'static>)>,
+    identity: Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>,
 ) -> Result<ClientConfig, ConfigError> {
     let name = DnsName::try_from(issuer_name.to_owned()).map_err(|_| ConfigError)?;
     // rustls marks ring's provider deprecated because ring has no
@@ -138,8 +156,8 @@ fn client_config_at(
         .with_custom_certificate_verifier(Arc::new(verifier));
     let mut config = match identity {
         None => builder.with_no_client_auth(),
-        Some((certificate, key)) => builder
-            .with_client_auth_cert(vec![certificate], key)
+        Some((chain, key)) => builder
+            .with_client_auth_cert(chain, key)
             .map_err(|_| ConfigError)?,
     };
     config.resumption = rustls::client::Resumption::disabled();

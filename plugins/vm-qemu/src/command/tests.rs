@@ -71,6 +71,10 @@ fn the_whole_command_line() {
         "-no-user-config",
         "-display",
         "none",
+        "-vnc",
+        "none",
+        "-device",
+        "bochs-display",
         "-machine",
         "q35,accel=kvm,kernel-irqchip=split,smm=off,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars",
         "-cpu",
@@ -137,8 +141,8 @@ fn the_whole_command_line() {
 fn the_largest_vm_fits_the_pool() {
     let s = spec(MAX_DISKS, MAX_NICS);
     let a = args(&s).unwrap();
-    // 44 for the machine, 8 per disk, 4 per NIC.
-    assert_eq!(a.len(), 124);
+    // 48 for the machine, 8 per disk, 4 per NIC.
+    assert_eq!(a.len(), 128);
     assert!(a.len() <= MAX_ARGS);
     assert!(
         a.iter()

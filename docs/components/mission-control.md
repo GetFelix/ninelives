@@ -194,6 +194,22 @@ record of felixd's own, such as a claim, there is no such check, so the page
 says what the record says of itself and who published it. A
 payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 
+**A workload's spec on a cluster.** The page lists what the spec says a person
+would ask: what it reads, its module and upgrades, its owner, labels, limits and
+what it may ask for from outside the log. It is the newest spec, from the
+`workloads` cache. The one a past record ran under is in Why.
+
+**A workload's records on a cluster.** Below the picked workload are its last 50
+records, and the claims in its last 256: each time a machine took it, with the
+machine's own name for itself and who the broker says published it. Both are read when the workload is picked, on a connection of their own. The
+page says when the workload has written more since, and reads again when asked.
+
+**Paths.** A page writes a record and a workload the way fx takes them:
+`/proc/stats@41`, `/sys/intake@12`, `/stream/sensors.temp@7`, and `/proc/stats`
+for the workload. The search box takes the same: a record opens in Why, a
+workload on Workloads. Machines, drains and grants have no path until the name
+service serves the tree ([names.md](names.md)).
+
 **Run on a cluster** lists the last 50 requests with admission's answers. It
 starts nothing yet.
 

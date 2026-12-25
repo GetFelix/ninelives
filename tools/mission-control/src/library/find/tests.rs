@@ -72,18 +72,22 @@ fn a_search_holds_every_word_wherever_it_is() {
 #[test]
 fn the_closest_comes_first() {
     let mut entries = sample();
-    entries.retain(|e| ["only-changes", "remove-duplicates"].contains(&e.id.name.as_str()));
-    let words = |words: &str| Find {
-        words: words.to_string(),
+    entries.truncate(2);
+    let [far, near] = entries.as_mut_slice() else {
+        panic!("the library has two entries");
+    };
+    // By name alone, the one that only mentions it would come first.
+    far.name = "A".to_string();
+    far.summary = "Counts otters.".to_string();
+    near.name = "Otters".to_string();
+    near.category = far.category.clone();
+    let find = Find {
+        words: "otter".to_string(),
         category: None,
     };
-    let first = |find: Find| {
-        let sections = find.sections(&entries);
-        sections[0].entries[0].id.name.clone()
-    };
-    // Both summaries hold "record".
-    assert_eq!(first(words("record")), "only-changes");
-    assert_eq!(first(words("remove")), "remove-duplicates");
+    let sections = find.sections(&entries);
+    let names: Vec<&str> = sections[0].entries.iter().map(|e| &*e.name).collect();
+    assert_eq!(names, ["Otters", "A"]);
 }
 
 #[test]

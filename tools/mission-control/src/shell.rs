@@ -541,7 +541,7 @@ pub(crate) fn Shell() -> Element {
     } else {
         (Vec::new(), Vec::new())
     };
-    let jumps_to = "Jump to a workload, machine, path or library entry";
+    let jumps_to = "Jump to anything by name: a workload, machine, path or library entry";
     let waits = if feed.whole {
         None
     } else {

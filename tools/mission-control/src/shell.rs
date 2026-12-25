@@ -656,7 +656,7 @@ pub(crate) fn Shell() -> Element {
                 button {
                     class: "btn tree-toggle",
                     "aria-expanded": tree_open(),
-                    "aria-label": "Resources",
+                    "aria-label": "Menu",
                     onclick: move |_| tree_open.toggle(),
                     svg {
                         view_box: "0 0 24 24",
@@ -668,7 +668,7 @@ pub(crate) fn Shell() -> Element {
                         "aria-hidden": "true",
                         path { d: "M4 7h16M4 12h16M4 17h16" }
                     }
-                    span { class: "tree-toggle-text", "Resources" }
+                    span { class: "tree-toggle-text", "Menu" }
                 }
             }
             if tree_open() {
@@ -678,12 +678,12 @@ pub(crate) fn Shell() -> Element {
                     onclick: move |_| tree_open.set(false),
                 }
             }
-            aside { class: "tree", "aria-label": "Resources",
+            aside { class: "tree", "aria-label": "Pages and names",
                 div { class: "drawer-head",
-                    span { class: "strong", "Resources" }
+                    span { class: "strong", "Menu" }
                     button {
                         class: "icon-btn",
-                        "aria-label": "Close resources",
+                        "aria-label": "Close menu",
                         onclick: move |_| tree_open.set(false),
                         svg {
                             view_box: "0 0 24 24",

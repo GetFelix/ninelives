@@ -5,8 +5,9 @@ are built (the issuer, the join's checks, `fx issuer form` and `nl-form`), and s
 services are in the production image, `nl-form` and a broker for each role among them; only
 a qemu formation (slice 5) shows them working together. Slice 6 is built:
 the issuer's assertions for operators, `fx cluster token` and
-`fx cluster init`; they wait on the missing part under [Operators' Felix
-access](#operators-felix-access), an operator's client certificate. Part of
+`fx cluster init`, with the operator's client certificate from `nl-people`
+([Operators' Felix access](#operators-felix-access)); `nl-people` is not in
+the issuer image yet ([issuer design](issuer.md#nl-people-beside-the-issuer)). Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
@@ -311,7 +312,11 @@ Built ([issuer design](issuer.md#assertions), [fx](fx.md#fx-cluster)):
 - `fx cluster token --audience controlplane|broker` keeps the operator's
   token good and prints its file; `fx cluster init` gets both and runs
   `felixd init` with them; `fx issuer remove-operator` removes at the
-  issuer, then revokes `op/<name>` in Felix.
+  issuer, then at `nl-people`, then revokes `op/<name>` in Felix.
+- Both `fx cluster` commands first get the operator's client certificate
+  from `nl-people` (below) and keep it beside the tokens as
+  `operator.pem`, asking for a new one when it has less than 10 minutes
+  left.
 - **Where an operator's refresh token lives.** A machine's helper writes
   its tokens and leaves refreshing to its service (felix-tokens.md). On a
   person's computer fx is the only user of its files, so fx refreshes. It
@@ -338,9 +343,8 @@ handshake; `nl-issuer` signs none ([sign-in, Operators'
 certificates](sign-in.md#operators-certificates), amended 2026-12-25). The
 operator tool gets a new one when the one it holds has less than 10
 minutes left, and sends a new operator list and Remove operator to
-`nl-people` as well as the issuer. That is not built yet. Until it is,
-`fx cluster` has nothing to present, and takes `--cert-file` and
-`--key-file` for when it does.
+`nl-people` as well as the issuer. `fx cluster` and `fx issuer
+remove-operator` do.
 
 ## `felixd init`
 
@@ -388,7 +392,7 @@ New assets and where they sit:
 | Seed | `credentials/form/` on founding members | `form`'s group; the join writes it, and `nl-form`'s Landlock rules only read it |
 | Operator assertions | The issuer, per Admin connection | Listed operators |
 | An operator's Felix tokens | fx's token directory on the operator's own computer, 0700, files 0600 | That operator, with their client certificate's key |
-| An operator's client certificate, one hour | `nl-people`, per Certify ([sign-in](sign-in.md#operators-certificates)); the operator's own computer | The holder of that operator's listed key |
+| An operator's client certificate, one hour | `nl-people`, per Certify ([sign-in](sign-in.md#operators-certificates)); `operator.pem` in fx's token directory | The holder of that operator's listed key |
 
 | Threat | What stops it |
 |---|---|
@@ -403,7 +407,7 @@ New assets and where they sit:
 | Bootstrap reached from the network | It listens on 127.0.0.1 only |
 | The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
 | An operator key is stolen | Removing the operator at the issuer and at `nl-people` stops new assertions and certificates; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default, and a certificate already signed lasts an hour at most |
-| An operator's token files are copied off their computer | Felix binds the exchange and every refresh to the client certificate's principal, so the files alone are useless without that certificate's key. With the key as well, removing the operator revokes `op/<name>` in Felix, which ends the chain |
+| An operator's token files are copied off their computer | Felix binds the exchange and every refresh to the client certificate's principal, so the files alone are useless without that certificate's key, which is the operator's listed key. With the key as well, removing the operator revokes `op/<name>` in Felix, which ends the chain |
 | A founding member never comes up | The group does not form and nothing is written; the operator wipes and rejoins it, or issues new tokens and a new cluster. Form cannot be redone, deliberately |
 
 ## Slices
@@ -431,10 +435,12 @@ New assets and where they sit:
    permissions". What Felix does with the storage broker's
    registration is reported, not checked, since it is the open point
    above. felixd's registration and a client's record through a storage
-   broker wait for an operator's client certificate, without which slice 6
-   can't get the admin token `felixd init` and a client's grants need.
+   broker wait for `nl-people` in the issuer image, which gives an
+   operator the client certificate that `felixd init` and a client's grants
+   need.
 6. Operator assertions at the issuer and `fx cluster init`. *Built,*
-   waiting on that certificate (above).
+   with the operator's client certificate from `nl-people`, which waits
+   for the issuer image.
 7. Adding a core member after formation.
 
 ## Decided

@@ -715,8 +715,8 @@ New work this design needs, in order:
   an operator certificate for their first install, not only a grant.
 - Whether the profile limits for third-party host plugins live in their
   own repository or in a fork of `images/`.
-- Where `nl-sandbox` resolves credentials from, since felixd resolves none
-  yet: a secret source on the issuer machines, or one per plugin namespace.
+- Decided in [0034](decisions/0034-credentials-are-sealed-to-the-core-machines.md): where
+  `nl-sandbox` resolves credentials from. It asks `nl-credentials` on the core machines.
 - Whether `nl-sandbox` and `nl-egress` run on every worker that names a
   sandboxed plugin, or only on machines with an `egress` label, so the
   wider S18 row stays on a few machines.

@@ -45,6 +45,25 @@ fn vm_qemus_limits_and_unknown_fields_are_refused() {
         with(&|v| v["disks"][0]["size_gib"] = json!(0)),
         Err(BodyError::Limit(_))
     ));
+    // A disk is new or names a volume, never both or neither, and a volume
+    // is named once.
+    for disks in [
+        json!([{"size_gib": 1, "volume": "pgdata", "boot": true}]),
+        json!([{"boot": true}]),
+        json!([{"volume": "pgdata", "image": "library/debian", "boot": true}]),
+        json!([{"volume": "PG", "boot": true}]),
+        json!([{"size_gib": 1, "boot": true}, {"volume": "pg"}, {"volume": "pg"}]),
+        json!([{"size_gib": 1, "name": "pg", "boot": true}, {"volume": "pg"}]),
+        json!([{"size_gib": 1, "boot": true, "serial": "cloud_init"}]),
+    ] {
+        assert!(
+            matches!(
+                with(&|v| v["disks"] = disks.clone()),
+                Err(BodyError::Limit(_))
+            ),
+            "{disks}"
+        );
+    }
     assert!(matches!(
         with(&|v| v["disks"][0]["image"] = json!("debian")),
         Err(BodyError::Limit(_))
@@ -90,4 +109,25 @@ fn stop_delete_and_start_bodies() {
     assert!(delete(&json!({})).is_err());
     assert!(start(&json!({})).is_ok());
     assert!(start(&json!({"at": 1})).is_err());
+}
+
+#[test]
+fn volume_bodies() {
+    let v = volume(&json!({"size_gib": 100, "on": {"machine": "pve-2"}})).unwrap();
+    assert_eq!((v.size_gib, v.copies), (100, 1));
+    assert_eq!(v.on.unwrap().machine.as_deref(), Some("pve-2"));
+    assert!(volume(&json!({"size_gib": 0})).is_err());
+    assert!(volume(&json!({"size_gib": 1, "copies": 3})).is_err());
+    assert!(volume(&json!({"size_gib": 1, "image": "debian"})).is_err());
+    assert!(volume(&json!({"size_gib": 1, "host": "pve-2"})).is_err());
+    assert_eq!(grow(&json!({"size_gib": 200})).unwrap().size_gib, 200);
+    assert!(grow(&json!({})).is_err());
+    assert!(empty(&json!({})).is_ok());
+    assert!(volume_name_ok(&"a".repeat(80)) && !volume_name_ok(&"a".repeat(81)));
+    assert!(!volume_name_ok("") && !volume_name_ok("pg_data"));
+    // A disk that names a volume adds nothing to what the VM needs.
+    let ask = vm(&json!({"vcpus": 1, "memory_mib": 512,
+        "disks": [{"size_gib": 2, "boot": true}, {"volume": "pgdata", "serial": "pg"}]}))
+    .unwrap();
+    assert_eq!(ask.need().pool_bytes, (2 << 30) + crate::VARS_BYTES);
 }

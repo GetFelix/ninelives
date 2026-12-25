@@ -11,8 +11,9 @@ version, after the VM jail ([#345](https://github.com/GetFelix/ninelives/issues/
 The net-bridge helper in #349 is not decided here.
 [0033](0033-vm-volumes-on-xfs.md) changes two things: volumes are on an XFS partition
 of their own and not on the data partition, and a snapshot or roll back shares
-blocks and is no longer a copy. [0032](0032-volumes-and-networks-stand-alone.md) lets a
-volume exist without a VM.
+blocks and is no longer a copy. [0035](0035-a-copy-is-promised-no-room.md) makes one
+exception to the promise of room, for a copy made for a try.
+[0032](0032-volumes-and-networks-stand-alone.md) lets a volume exist without a VM.
 
 ## Context
 

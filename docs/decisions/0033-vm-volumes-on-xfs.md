@@ -1,8 +1,9 @@
 # 0033: VM volumes are on an XFS partition of their own, so a snapshot is instant
 
-**Status:** Accepted, 2026-12-25. It changes two things in [0021](0021-vm-disks-are-files.md): where
-the files are, and that a snapshot is a copy of a stopped volume. The rest of 0021
-holds: raw files, no device-mapper, no capability, descriptors for QEMU.
+**Status:** Accepted, 2026-12-25. Room for checksums was added the same day. It changes
+two things in [0021](0021-vm-disks-are-files.md): where the files are, and that a
+snapshot is a copy of a stopped volume. The rest of 0021 holds: raw files, no
+device-mapper, no capability, descriptors for QEMU.
 
 ## Context
 
@@ -31,12 +32,19 @@ user and still without a capability. The data partition stays ext4.**
 - **The file format stays raw.** Nothing new parses bytes a guest wrote.
 - **Room is still promised in full.** A snapshot or a copy is counted at its volume's
   whole size, as today, so a guest never meets a full disk. A snapshot of a 100 GiB
-  volume needs 100 GiB free and takes next to none, and a copy of a whole app needs as
-  much free as all its volumes are large. The page shows both numbers.
+  volume needs 100 GiB free and takes next to none. A copy made for a try is the one
+  exception ([0035](0035-a-copy-is-promised-no-room.md)). The page shows both numbers.
 - **There is a limit to the pause.** `nl-storage-local` counts the pieces a file is in before
   it clones. Above a limit it says so and offers the snapshot with the VM stopped.
 - **Live snapshots are offered once they have been measured** with real guests on real
   disks. Clones for new VMs and snapshots of stopped VMs don't wait for that.
+- **Room is left for checksums (added 2026-12-25).** The XFS is made with 4,096 byte
+  sectors, and an empty partition of 1% of its size, rounded up to a MiB, comes right
+  after it. dm-integrity can then be put under the volumes later, with the data left
+  where it is. It isn't switched on now: a guest may change a page while it is being
+  written, and a good block then reads as damaged unless encryption sits above the
+  checksums. So it comes with S16
+  ([disk-checksums](../experiments/disk-checksums/README.md)).
 
 ## Options considered
 
@@ -70,7 +78,8 @@ user and still without a capability. The data partition stays ext4.**
   weakness.
 - No file system tool is in the image. The build has to write an empty XFS that the init
   can grow, as it does for ext4, and one grown from very small ends up in too many parts.
-  Whether the build can write one large enough is an open question for the image's design.
+  So the build makes one for each of 14 sizes, and the init writes the largest that fits
+  at first boot: [volumes-partition.md](../components/volumes-partition.md).
 - A snapshot makes the disk's later writes land elsewhere, so a disk with many snapshots
   gets into more pieces. `nl-storage-local` reports the count, and what to do about it is
   to be found out.
@@ -83,15 +92,11 @@ every one of 15 clones of a file under constant writes was exactly one moment. W
 for a file in one piece and up to 9.6 s for one in 320,000, which only 4 KiB writes at
 random made.
 
-## Open question
+## A copy that won't live long
 
-**A smaller promise for a copy that won't live long.** An app that is copied for an
-hour to try an update writes little, and asking for its full size rules it out on a
-machine that is more than half promised. It could be promised a part, such as a tenth,
-with an end time, and be paused when it has used that up, before any other volume feels
-it. What has to be found first is how to hold it to that part. XFS counts shared
-blocks in full for each file that has them, so a quota can't, and a check from time to
-time can be outrun by a fast writer. Until there is an answer, a copy needs its full
+This was an open question here. [0035](0035-a-copy-is-promised-no-room.md) answers it: a
+copy made for a try is promised no room, and `nl-storage-local` deletes it when the free
+room falls under a line. Snapshots and copies that are kept are still promised their full
 size.
 
 ## Reopen when

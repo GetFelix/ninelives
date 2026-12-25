@@ -235,6 +235,8 @@ partitions only by GPT name, on the root's disk (init design, boot step 4).
 | 4, 5 | `ninelives-root-b`, `ninelives-verity-b` | as 2 and 3 | as 2 and 3 | Empty until M3 | The M3 updater | Proposed: reserved now so the layout does not change at M3. #8 decides. |
 | 6 | `ninelives-config` | NineLives config, no filesystem | 1 MiB, fixed | Zeros in the image. Provisioning writes the join config here before first boot; on a cloud it stays empty and the join reads cloud metadata. Format: [join design](join.md#the-config-partition). | Provisioning, before first boot; zeroed by the join after it succeeds | Never. The join reads it raw through an fd PID 1 opens before the drop ([join design](join.md#reading-it-without-root)). |
 | 7 | `ninelives-data` | Linux data | The target's `data_mib`, fixed (qemu: 128 MiB); growing to the disk is M5's | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
+| 8 | `ninelives-volumes` | Linux data | Compute images only, planned ([#584](https://github.com/GetFelix/ninelives/issues/584)). The target's size, fixed at first | A marker, then zeros. An empty XFS from first boot on ([volumes partition design](volumes-partition.md)) | The init, once; then the storage service | `nosuid,nodev,noexec`, by the init |
+| 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB | Zeros, for dm-integrity later (0033) | Nobody yet | Never |
 
 What is mutable where, at run time:
 

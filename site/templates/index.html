@@ -19,7 +19,7 @@
       <p class="stage"><span class="dot" aria-hidden="true"></span>{{ d.project.stage }}{% for ms in d.milestones %}{% if ms.status == "next" %}, {{ ms.id }} next{% endif %}{% endfor %}</p>
     </div>
     <h1 class="rise" style="--d:1">An operating system with <em>the Felix log</em> at its core.</h1>
-    <p class="lede rise" style="--d:2">A cluster that can show you <strong>why it did something</strong>, and replay it. Every request, decision and output is a record in one log, so when something breaks at 3 AM the answer is in the log, not in someone's memory. An image boots in qemu; a booted machine runs no services yet.</p>
+    <p class="lede rise" style="--d:2">A cluster that can show you <strong>why it did something</strong>, and replay it. Every request, decision and output is a record in one log, so when something breaks at 3 AM the answer is in the log, not in someone's memory. Today an image boots in qemu, and in our tests machines join and form a cluster by themselves.</p>
     <div class="actions rise" style="--d:3">
       <a class="btn primary" href="/roadmap/">See the roadmap <span class="arrow" aria-hidden="true">&rarr;</span></a>
       <a class="btn" href="#open-questions">Decisions</a>

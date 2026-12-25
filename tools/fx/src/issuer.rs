@@ -41,6 +41,8 @@ pub(crate) struct IssuerConn {
     pub(crate) cert_file: PathBuf,
     /// Its PKCS#8 P-256 key, PEM, private to the user.
     pub(crate) key_file: PathBuf,
+    /// `nl-people` beside the issuer, `host:port`, in the order to try.
+    pub(crate) people: Vec<String>,
 }
 
 /// What `fx issuer` was asked.
@@ -338,7 +340,10 @@ pub(crate) fn asserted(message: Message) -> Result<zeroize::Zeroizing<Vec<u8>>, 
     }
 }
 
-fn pem_file(path: &std::path::Path, label: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+pub(crate) fn pem_file(
+    path: &std::path::Path,
+    label: &str,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     ninelives_join::pem::decode(label, &text).ok_or_else(|| {
         format!(

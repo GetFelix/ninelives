@@ -599,12 +599,15 @@ fn say((setting, fault): &(Setting, Fault)) -> String {
     }
 }
 
-pub(crate) const ISSUER_SETTINGS: [(&str, &str); 5] = [
+pub(crate) const ISSUER_SETTINGS: [(&str, &str); 6] = [
     ("--issuer", "FX_ISSUER"),
     ("--issuer-name", "FX_ISSUER_NAME"),
     ("--issuer-root", "FX_ISSUER_ROOT"),
     ("--operator-cert", "FX_OPERATOR_CERT"),
     ("--operator-key", "FX_OPERATOR_KEY"),
+    // nl-people beside the issuer: by default each issuer address's host
+    // at port 7444 (sign-in.md).
+    ("--people", "FX_PEOPLE"),
 ];
 
 /// `fx issuer`'s words and settings, after the word `issuer`.
@@ -848,12 +851,28 @@ pub(crate) fn issuer_conn(
     let name = need("--issuer-name")?;
     let root = hex32(&need("--issuer-root")?)
         .ok_or("--issuer-root is the 64 hex digits of the root's SHA-256")?;
+    let people = match need("--people") {
+        Ok(list) => {
+            let people: Vec<String> = list.split(',').map(|a| a.trim().to_owned()).collect();
+            for a in &people {
+                broker(a).map_err(|_| {
+                    format!(
+                        "nl-people address {:?} is not host:port",
+                        crate::render::escape(a.as_bytes())
+                    )
+                })?;
+            }
+            people
+        }
+        Err(_) => crate::people::default_addresses(&addresses),
+    };
     Ok(IssuerConn {
         addresses,
         name,
         root,
         cert_file: need("--operator-cert")?.into(),
         key_file: need("--operator-key")?.into(),
+        people,
     })
 }
 

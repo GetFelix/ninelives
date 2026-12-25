@@ -320,6 +320,41 @@ impl CaKey {
         &self.root
     }
 
+    /// The intermediate's `notBefore`, in seconds since the epoch.
+    #[must_use]
+    pub fn not_before(&self) -> u64 {
+        self.not_before
+    }
+
+    /// The intermediate's subject, as DER: a leaf's issuer.
+    pub(crate) fn subject(&self) -> &[u8] {
+        &self.subject
+    }
+
+    /// The intermediate's key id, a leaf's authorityKeyIdentifier.
+    pub(crate) fn key_id(&self) -> &[u8] {
+        &self.key_id
+    }
+
+    /// Signs a tbsCertificate with the intermediate's key and wraps it as a
+    /// certificate. The caller reads it back and checks it before sending
+    /// it (I5).
+    pub(crate) fn sign_tbs(
+        &self,
+        tbs: &[u8],
+        rng: &dyn SecureRandom,
+    ) -> Result<Vec<u8>, SignError> {
+        let signature = self.pair.sign(rng, tbs).map_err(|_| SignError::Sign)?;
+        let mut bits = Vec::with_capacity(signature.as_ref().len().saturating_add(1));
+        bits.push(0);
+        bits.extend_from_slice(signature.as_ref());
+        Ok(der::seq(&[
+            tbs,
+            &der::tlv(SEQUENCE, ECDSA_WITH_SHA256)?,
+            &der::tlv(BIT_STRING, &bits)?,
+        ])?)
+    }
+
     /// Whether this intermediate signed `cert`, a leaf: its issuer is the
     /// intermediate's subject and the signature verifies with its key. A
     /// leaf of the right root through another of its intermediates is not

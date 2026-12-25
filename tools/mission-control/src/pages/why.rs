@@ -161,7 +161,8 @@ fn OnCluster(from: String) -> Element {
         asked.set(from.clone());
         if *text.peek() != from {
             text.set(from.clone());
-            fields.set(fields.peek().wrapping_add(1));
+            let n = *fields.peek();
+            fields.set(n.wrapping_add(1));
         }
         picked.set(0);
         bad.set(false);

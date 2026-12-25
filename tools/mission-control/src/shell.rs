@@ -303,7 +303,7 @@ pub(crate) fn Shell() -> Element {
     drop(read);
     let known = workloads.clone();
 
-    let mut jump = move || {
+    let jump = use_callback(move |()| {
         let q = query.read().trim().to_lowercase();
         if q.is_empty() {
             return;
@@ -328,9 +328,10 @@ pub(crate) fn Shell() -> Element {
             return;
         }
         query.set(String::new());
-        searches.set(searches.peek().wrapping_add(1));
+        let n = *searches.peek();
+        searches.set(n.wrapping_add(1));
         miss.set(false);
-    };
+    });
 
     let at = *moment.at.read();
     let live = !feed.whole || moment.live();
@@ -518,7 +519,7 @@ pub(crate) fn Shell() -> Element {
                             },
                             onkeydown: move |e| {
                                 if e.key() == Key::Enter {
-                                    jump();
+                                    jump(());
                                 }
                             },
                         }

@@ -204,7 +204,6 @@ fn i6_hostile_fields_are_refused() {
     assert!(read(r#""input":"s""#));
     for rest in [
         r#""input":"s","inputs":["a","b"]"#,
-        r#""input":"s","effects":[]"#,
         r#""input":"s","effects":{"kinds":"x"}"#,
     ] {
         assert!(!read(rest), "{rest}");

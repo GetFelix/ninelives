@@ -61,8 +61,12 @@ fn decisions() {
     let mut s = seen(Some(record(8192, "web-1")));
     s.file_length = Some(12_288);
     assert_eq!(d(Some(&want), &s), step("grow"));
-    // Another VM's, another machine's, or deleted: left as it is.
-    assert_eq!(d(Some(&want), &seen(Some(record(8192, "db")))), Next::Wait);
+    // Another VM's: handed to the one it is attached to now.
+    assert_eq!(
+        d(Some(&want), &seen(Some(record(8192, "db")))),
+        step("hand")
+    );
+    // Another machine's, or deleted: left as it is.
     assert_eq!(
         d(Some(&set(3, "pve-1", "web-1", 8192)), &seen(None)),
         Next::Wait
@@ -190,6 +194,22 @@ async fn steps_on_a_real_store() {
             .unwrap(),
         Verdict::Done
     );
+    // Attached to db-1 now: handed, then settled.
+    let moved = set(5, "pve-2", "db-1", 16_384);
+    assert_eq!(
+        d(Some(&moved), &plugin.see(RES).await.unwrap()),
+        step("hand")
+    );
+    assert_eq!(
+        plugin
+            .act(RES, "hand", Some(&moved), 5, 6, &key("hand", 5, 13))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let s = plugin.see(RES).await.unwrap();
+    assert_eq!(plugin.status(&s)["owner"], "db-1");
+    assert_eq!(d(Some(&moved), &s), Next::Settled);
     // An older epoch is refused: a later holder has acted.
     assert_eq!(
         plugin
@@ -199,7 +219,7 @@ async fn steps_on_a_real_store() {
                 Some(&Desired::Deleted),
                 5,
                 4,
-                &key("delete", 5, 13)
+                &key("delete", 6, 16)
             )
             .await
             .unwrap(),

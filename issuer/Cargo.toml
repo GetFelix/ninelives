@@ -21,6 +21,14 @@ path = "src/lib.rs"
 name = "nl-issuer"
 path = "src/main.rs"
 
+# The People CA's service on the issuer machine (docs/components/sign-in.md):
+# nl-people provision --data PATH, with its partition on fd 3, then
+# nl-people serve --data PATH [--listen ADDR] on port 7444. Its own uid and
+# files, beside nl-issuer's; this crate's code, not its keys.
+[[bin]]
+name = "nl-people"
+path = "src/people_main.rs"
+
 # A throwaway ceremony for tests and development (issuer.md, "A test
 # ceremony"): roots made on the spot, a provisioning request and answer, and
 # its operator's Make token. Never on in an image build: scripts/init-build.sh

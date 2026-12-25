@@ -182,7 +182,7 @@ fn expired_but_chains(
 
 /// Whether `der` reads as a certificate whose issuer is its subject and
 /// whose ECDSA P-256 SHA-256 signature its own key made.
-fn self_signed_p256(der: &[u8]) -> bool {
+pub(crate) fn self_signed_p256(der: &[u8]) -> bool {
     let Ok(cert) = join_der::parse(der) else {
         return false;
     };
@@ -287,7 +287,7 @@ pub fn accept(sock: TcpStream, config: Arc<ServerConfig>) -> io::Result<TlsLink>
 
 impl TlsLink {
     /// Sends TLS's close and stops; errors are of no use by now.
-    fn close(mut self) {
+    pub fn close(mut self) {
         self.conn.send_close_notify();
         let _ = self.conn.complete_io(&mut self.sock);
     }

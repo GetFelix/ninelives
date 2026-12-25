@@ -28,9 +28,19 @@ def result(page: str, *rules: str, problems=(), wide="") -> dict:
 
 class Pages(unittest.TestCase):
     def test_every_route_is_opened_and_none_is_made_up(self):
-        routes = set(re.findall(r'#\[route\("([^"]+)"\)\]', ROUTER.read_text(encoding="utf-8")))
+        router = ROUTER.read_text(encoding="utf-8")
+        routes = set(re.findall(r'#\[route\("([^"]+)"\)\]', router))
+        redirects = set(re.findall(r'#\[redirect\("([^"]+)",', router))
         self.assertGreater(len(routes), 10)
-        self.assertEqual({p[0] for p in mp.PAGES}, routes)
+        self.assertEqual(redirects, {"/workloads"})
+        self.assertEqual({p[0] for p in mp.PAGES}, routes | redirects)
+        self.assertLessEqual(set(mp.TABS), routes)
+
+    def test_the_tabs_are_the_apps(self):
+        nav = (ROUTER.parent / "nav.rs").read_text(encoding="utf-8")
+        for row, entry in (("MACHINES", "Machines"), ("ACTIVITY", "Activity")):
+            tabs = re.findall(r"Tab::(\w+)", re.search(rf"const {row}: .*? = \[(.*?)\];", nav, re.S)[1])
+            self.assertEqual([tab for of, tab in mp.TABS.values() if of == entry], tabs)
 
     def test_each_screenshot_has_its_own_name(self):
         names = [p[2] for p in mp.PAGES]
@@ -40,7 +50,7 @@ class Pages(unittest.TestCase):
 class Scripts(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "no node to read them with")
     def test_what_runs_in_the_page_is_javascript(self):
-        for name in ("READY", "LOOK", "AXE", "MIDDLE", "PRESS"):
+        for name in ("READY", "LOOK", "AXE", "MIDDLE", "PRESS", "SHOWS", "TAB", "PLACES", "OPEN"):
             with self.subTest(name):
                 read = subprocess.run(["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'))"],
                                       input=getattr(mp, name), text=True, capture_output=True, timeout=30)
@@ -70,6 +80,22 @@ class Problems(unittest.TestCase):
         self.assertIn("I1", mp.problems(seen(sample=False), [])[0])
         self.assertIn("section.panel by 90 px", mp.problems(seen(cut=["section.panel by 90 px"]), [])[0])
         self.assertIn("panicked", mp.problems(seen(), ["panicked at src/main.rs"])[0])
+
+
+class Tabs(unittest.TestCase):
+    def look(self, entries, tabs, on=None) -> dict:
+        return {"entries": entries, "tabs": tabs, "tabsOn": tabs if on is None else on}
+
+    def test_the_shown_tab_and_its_entry_are_marked(self):
+        self.assertEqual(mp.nav_problems("/why?:from", self.look(["Activity"], ["Why"])), [])
+        self.assertIn("[]", mp.nav_problems("/why?:from", self.look(["Activity"], []))[0])
+        self.assertIn("Audit", mp.nav_problems("/why?:from", self.look(["Activity"], ["Audit", "Why"]))[0])
+        self.assertIn("sidebar marks []", mp.nav_problems("/cluster", self.look([], ["Cluster"]))[0])
+        self.assertEqual(len(mp.nav_problems("/cluster", self.look(["Machines"], ["Cluster"], on=[]))), 1)
+
+    def test_a_page_that_is_alone_has_no_row(self):
+        self.assertEqual(mp.nav_problems("/machines/:id", self.look(["Machines"], [])), [])
+        self.assertIn("not []", mp.nav_problems("/machines/:id", self.look(["Machines"], ["Machines"]))[0])
 
 
 class States(unittest.TestCase):

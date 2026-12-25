@@ -281,7 +281,12 @@ mod tests {
                 "A time, such as 90s or 5m, 1s or longer",
                 "1m",
             ),
-            ("check-records", "schema", "A JSON object", "It has to be given"),
+            (
+                "check-records",
+                "schema",
+                "A JSON object",
+                "It has to be given",
+            ),
             (
                 "mask-fields",
                 "remove",

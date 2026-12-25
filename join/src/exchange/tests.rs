@@ -49,9 +49,9 @@ fn a_worker_join_ends_with_the_answer_saved() {
     };
     assert_eq!(issuer.sent[0], join.encode().unwrap().to_vec());
 
-    // One proof for the one kind, verifying over the exporter, the nonce
-    // and the token id.
-    assert_eq!(issuer.proof.len(), 1);
+    // One proof for each of the worker's two kinds, felixd's and the
+    // storage peer's, verifying over the exporter, the nonce and the token id.
+    assert_eq!(issuer.proof.len(), 2);
     for e in &issuer.proof {
         let message = keys::proof_message(&EXPORTER, &NONCE, &TOKEN_ID, e.kind, &e.spki);
         let point = e.spki.strip_prefix(&SPKI_PREFIX).unwrap();

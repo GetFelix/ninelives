@@ -4,10 +4,10 @@
 //!
 //! | Path | Holds |
 //! |---|---|
-//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
+//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
 //! | `issuer/keys/server.pem` | The server leaf, then the issuer root |
 //! | `issuer/request` | A provisioning request's body, while its answer is awaited |
-//! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft |
+//! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft, storage |
 //! | `issuer/config` | What the request set: [`Config`] |
 //! | `issuer/registry` | The registry, made last: its presence means provisioned |
 //!
@@ -61,6 +61,7 @@ const SERVER_KEY: &str = "issuer/keys/server.key";
 const CLUSTER_KEY: &str = "issuer/keys/cluster.key";
 const INTERNAL_KEY: &str = "issuer/keys/internal.key";
 const RAFT_KEY: &str = "issuer/keys/raft.key";
+const STORAGE_KEY: &str = "issuer/keys/storage.key";
 /// The log key (security-log.md). An issuer provisioned before it has none.
 const LOG_KEY: &str = "issuer/keys/log.key";
 const KEY_LABEL: &str = "PRIVATE KEY";
@@ -328,7 +329,12 @@ pub fn step<D: Disk>(
     pem::push(&mut server, CERT_LABEL, &answer.issuer_root);
     data.write(SERVER_PEM, &server, FILE_MODE)?;
     let mut ca = Vec::new();
-    for (intermediate, root) in [&answer.cluster, &answer.internal, &answer.raft] {
+    for (intermediate, root) in [
+        &answer.cluster,
+        &answer.internal,
+        &answer.raft,
+        &answer.storage,
+    ] {
         pem::push(&mut ca, CERT_LABEL, intermediate);
         pem::push(&mut ca, CERT_LABEL, root);
     }
@@ -400,6 +406,7 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
         (CLUSTER_KEY, &made.cluster),
         (INTERNAL_KEY, &made.internal),
         (RAFT_KEY, &made.raft),
+        (STORAGE_KEY, &made.storage),
         (assertion.as_str(), &made.assertion),
         (LOG_KEY, &made.log),
     ] {
@@ -430,6 +437,7 @@ fn pending(data: &impl Data) -> Result<Option<(Request, Made)>, InstallError> {
         cluster: read_key(data, CLUSTER_KEY)?,
         internal: read_key(data, INTERNAL_KEY)?,
         raft: read_key(data, RAFT_KEY)?,
+        storage: read_key(data, STORAGE_KEY)?,
         assertion: read_key(data, &assertion)?,
         log: read_key(data, LOG_KEY)?,
     };
@@ -477,9 +485,10 @@ pub struct Loaded {
     pub server_chain: Vec<Vec<u8>>,
     /// The server key, PKCS#8.
     pub server_key: Zeroizing<Vec<u8>>,
-    /// The three CAs.
+    /// The four CAs.
     pub cas: crate::cert::Cas,
-    /// The cluster, internal and Raft roots, for client certificates.
+    /// The cluster, internal, Raft and storage roots, for client
+    /// certificates.
     pub client_roots: Vec<Vec<u8>>,
     /// What the ceremony set.
     pub config: Config,
@@ -509,7 +518,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         return Err(InstallError::Config);
     }
     let ca = certificates(&data.read(CA_PEM, MAX_FILE)?)?;
-    let [ci, cr, ii, ir, ri, rr] = ca.as_slice() else {
+    let [ci, cr, ii, ir, ri, rr, si, sr] = ca.as_slice() else {
         return Err(InstallError::Config);
     };
     let provisioned = |intermediate: &Vec<u8>, root: &Vec<u8>| Provisioned {
@@ -524,6 +533,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
             provisioned(ci, cr),
             provisioned(ii, ir),
             provisioned(ri, rr),
+            provisioned(si, sr),
         ],
     )
     .map_err(|e| match e {
@@ -555,7 +565,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         server_chain,
         server_key: read_key(data, SERVER_KEY)?,
         cas,
-        client_roots: vec![cr.clone(), ir.clone(), rr.clone()],
+        client_roots: vec![cr.clone(), ir.clone(), rr.clone(), sr.clone()],
         config,
         assertion_keys,
         log_key,

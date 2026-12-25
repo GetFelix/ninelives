@@ -230,6 +230,52 @@ fn a_workload_whose_stream_is_not_served_does_not_hold_up_the_rest() {
     assert_eq!(standing_of(&log, "stats").state, State::Running);
 }
 
+/// It has a spec, a lease or none, and no stream yet.
+#[test]
+fn a_workload_just_started_is_starting_and_not_unread() {
+    let mut log = cluster();
+    let idle = standing_of(&log, "idle");
+    assert_eq!((idle.state, idle.outputs), (State::Waiting, 0));
+    assert_eq!(idle.behind, range(9, 9));
+    held(&mut log, "idle", "node-a", 0);
+    assert_eq!(standing_of(&log, "idle").state, State::Claiming);
+    // Its input is new too.
+    log.cache
+        .insert("idle".into(), spec("idle", &["wl.idle.in"]));
+    let idle = standing_of(&log, "idle");
+    assert_eq!((idle.state, idle.behind), (State::Claiming, range(0, 0)));
+}
+
+/// A broker that just came up can say there is no such stream.
+#[test]
+fn a_stream_with_records_is_not_taken_for_a_new_one() {
+    let log = cluster();
+    let memory = Memory::default();
+    let found = |id: &str| {
+        let found = run(look(&log, &memory)).unwrap();
+        found.workloads.into_iter().find(|w| w.id == id).unwrap()
+    };
+    assert!(found("stats").found.is_ok());
+    let mut unserved = log.unserved.borrow_mut();
+    unserved.insert("wl.stats.out".to_owned(), 1);
+    drop(unserved);
+    let unread = Err(Unread::Read(ReadError::Unassigned));
+    assert_eq!(found("stats").found, unread);
+    assert!(found("stats").found.is_ok());
+}
+
+/// Whatever a broker says of the caches, a look does not show an empty
+/// cluster for it.
+#[test]
+fn caches_no_broker_was_given_are_no_empty_cluster() {
+    let log = MemLog {
+        broken: Some(ReadError::Unassigned),
+        ..cluster()
+    };
+    let found = run(look(&log, &Memory::default()));
+    assert_eq!(found, Err(ReadError::Unassigned));
+}
+
 #[test]
 fn the_name_service_is_the_systems_own() {
     let mut log = cluster();

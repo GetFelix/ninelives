@@ -15,6 +15,7 @@ use felixd_core::output::{self, Record as OutRecord};
 use felixd_core::response::{self, Outcome, Record as ResponseRecord};
 use felixd_core::spec::WorkloadSpec;
 use felixd_core::{DecodeError, merge};
+use futures_util::future::join_all;
 use tokio::time::Instant;
 
 use crate::formats;
@@ -63,6 +64,10 @@ pub enum ReadError {
     NotWritten,
     /// Felix knows no such stream, or does not serve it yet.
     NoStream,
+    /// No broker was ever given the stream: there is none, or it was made a
+    /// moment ago. A broker that just came up can also say it of a stream
+    /// that has records, so [`known_tail`] asks twice.
+    Unassigned,
     /// No broker serves the stream right now, as while its leader moves.
     NotReady(String),
     /// The token does not allow the read, as Felix said it.
@@ -121,7 +126,7 @@ where
     let started = Instant::now();
     loop {
         match call().await {
-            Err(ReadError::NoStream | ReadError::NotReady(_))
+            Err(ReadError::NoStream | ReadError::Unassigned | ReadError::NotReady(_))
                 if started.elapsed() < READY_WITHIN =>
             {
                 tokio::time::sleep(SERVED_PAUSE).await;
@@ -129,6 +134,31 @@ where
             answer => return answer,
         }
     }
+}
+
+/// Where `stream` ends, or `None` when there is no such stream. Felix also
+/// says that for a moment of one just made, or whose leader moves, so it is
+/// asked once more.
+pub async fn known_tail<L: Log>(log: &L, stream: &StreamRef) -> Result<Option<u64>, ReadError> {
+    let mut tail = log.tail(stream).await;
+    if matches!(tail, Err(ReadError::NoStream | ReadError::Unassigned)) {
+        tokio::time::sleep(SERVED_PAUSE).await;
+        tail = log.tail(stream).await;
+    }
+    match tail {
+        Ok(tail) => Ok(Some(tail)),
+        Err(ReadError::NoStream | ReadError::Unassigned) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// [`known_tail`] of each, asked together: felix-client tries for a second or
+/// more before it says there is no such stream.
+pub async fn known_tails<L: Log>(
+    log: &L,
+    streams: &[StreamRef],
+) -> Vec<Result<Option<u64>, ReadError>> {
+    join_all(streams.iter().map(|stream| known_tail(log, stream))).await
 }
 
 /// Reads at `from` until the page gets past it, as felixd's `advancing`. A
@@ -818,7 +848,7 @@ pub(crate) fn read_stop(error: ReadError) -> Stop {
     match error {
         ReadError::Trimmed { oldest } => Stop::Trimmed { oldest },
         ReadError::NotWritten => Stop::NotWritten,
-        ReadError::NoStream => Stop::NoStream,
+        ReadError::NoStream | ReadError::Unassigned => Stop::NoStream,
         ReadError::NotReady(e) | ReadError::Refused(e) | ReadError::Failed(e) => {
             Stop::ReadFailed(e)
         }

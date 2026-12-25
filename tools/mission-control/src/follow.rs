@@ -142,6 +142,9 @@ fn said(error: &ReadError) -> String {
     match error {
         ReadError::Refused(why) | ReadError::NotReady(why) | ReadError::Failed(why) => clean(why),
         ReadError::NoStream => "Felix does not serve it.".to_string(),
+        ReadError::Unassigned => {
+            "No broker has it: it does not exist, or was made a moment ago.".to_string()
+        }
         ReadError::Trimmed { .. } | ReadError::NotWritten => {
             "It moved while it was read.".to_string()
         }

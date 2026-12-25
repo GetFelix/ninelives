@@ -221,7 +221,7 @@ async fn records<L: Log>(
 ) -> Result<Shown, String> {
     let tail = match log.tail(&stream).await {
         Ok(tail) => tail,
-        Err(ReadError::NoStream) => {
+        Err(ReadError::NoStream | ReadError::Unassigned) => {
             return Err(format!(
                 "Felix knows no stream {}: the name points at a stream that does not exist, or no \
                  broker serves it yet",

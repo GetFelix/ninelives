@@ -1,9 +1,10 @@
 # Web gateway (`nl-web`, `nl-web-certs`)
 
-Status: design, in review, for the plan's step after the app runner. It builds on
+Status: design, in review ([#548](https://github.com/GetFelix/ninelives/issues/548)). It builds on
 [0025](../decisions/0025-apps-are-directories.md),
-[0026](../decisions/0026-a-program-sees-its-names.md) and
-[0027](../decisions/0027-questions-are-records-first.md), and on felixd's
+[0026](../decisions/0026-a-program-sees-its-names.md),
+[0027](../decisions/0027-questions-are-records-first.md) and its exception
+[0030](../decisions/0030-web-software-in-a-vm.md), and on felixd's
 [requests with answers](https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md).
 Nothing in it is built.
 
@@ -35,8 +36,8 @@ gateways can stand side by side, and one can be switched off at any time.
   shared board. This one takes plain HTTP, from people and programs that Felix
   doesn't know, and gives them no Felix rights.
 - **Call out.** That is `felixd-http` (felixd #455).
-- **Pass web software in a VM through unrecorded.** 0027 doesn't allow it. See
-  the first open question.
+- **Record what people do in web software in a VM.** It lets them in and passes
+  the connection on ([Web software in a VM](#web-software-in-a-vm)).
 
 ## Interfaces
 
@@ -72,6 +73,8 @@ A request to admission, like any other
 - `calls`: which program of the app hears what is under a path. The longest path
   wins.
 - `live`: outputs of a program that a page may follow.
+- `pages`: a VM of the app and one of its ports, `{"to": "cloud", "port": 80}`, in
+  place of `site`, `calls` and `live`.
 - `who`: `"anyone"`, `{"people": true}` for everyone who can sign in, or groups.
   There is no default. A request without it is refused.
 
@@ -90,7 +93,7 @@ For a request under a `calls` path the gateway publishes to the program's input
 
 ```json
 {"call": 1, "id": "01JG…", "what": "receipts:desk/web@1",
- "by": 1798190400000000, "as": "p:okta|ana",
+ "by": 1798190400000000, "as": "p:okta|ana", "as_groups": ["accounting"],
  "web": {"method": "POST", "path": "/api/receipts", "query": "draft=1",
          "headers": [["content-type", "application/json"]]}}
 ```
@@ -99,6 +102,8 @@ For a request under a `calls` path the gateway publishes to the program's input
   them ([#338](https://github.com/GetFelix/ninelives/issues/338)), or
   `anyone`. The program believes it because its settings name the gateway's
   principal, and from no other publisher. What a browser sends can't set it.
+- **`as_groups`** is those of the person's groups that the address or the
+  program's settings name, and no others.
 - **`id`** is new for each request. If the page sent `Idempotency-Key`, it is the
   SHA-256 of the person, the host and that key instead, each with its length in
   front, so a page that tries
@@ -152,6 +157,37 @@ Every answer of every kind carries `strict-transport-security`,
 `frame-ancestors 'none'`, and for files a `content-security-policy` that allows
 only the address itself. An entry that needs more says so, and the page that asks
 for the address shows it.
+
+### Web software in a VM
+
+An address with `pages` passes whole connections to a program that is a web site
+already, such as Nextcloud ([0030](../decisions/0030-web-software-in-a-vm.md)). The
+person signs in at the gateway first, unless `who` is `anyone`. What they do after
+that is not on the log, and every place that shows the address says so.
+
+- **Only a VM.** The decision names a VM of the app. Admission refuses a workload
+  there with `not_a_vm`.
+- **The way in.** The gateway connects from the edge machine's outer card to the
+  address that the VM's lease records, and to the one port. The guest network's
+  rules stay as they are: a guest still can't open a connection to a machine. The
+  edge machine's own filter takes answers to the connections it opened, and
+  nothing else from guests. So `edge` can't have its outer card on a network that
+  is listed in `guest.machines`.
+- **Requests are written anew.** One HTTP/1.1 connection to the VM at a time per
+  browser connection, with the request put together from what the gateway
+  understood: one length, no `transfer-encoding` it didn't write, no header twice
+  that may come once. What is unclear is answered 400. WebSockets are passed on
+  after their first request.
+- **What is taken out and put in.** The gateway's own cookies never reach the VM,
+  and an answer can't set one with their names. `x-forwarded-for`, `-proto` and
+  `-host` are the gateway's, whatever the browser sent. The program isn't told who
+  signed in, since anyone else on its network could say the same.
+- **Security headers** are left to the program, but for
+  `strict-transport-security`.
+- **Limits.** Bodies of any size, in both directions, 5 minutes with nothing sent,
+  and 200 connections per person.
+- **What is recorded:** each session's start and end per address, on
+  `plg.web.sessions`, and counts per minute: requests, bytes, errors and times.
 
 ### Sign-in
 
@@ -223,6 +259,9 @@ says so before it is sent.
   from another.
 - **W6.** No private key leaves the machine it was made on.
 - **W7.** An address is never open to `anyone` unless the request said so.
+- **W8.** Nothing passes to a VM before the gateway has checked who is there, and
+  only to a VM and port that an accepted `web/open` names. No workload is reached
+  other than by a call.
 
 ## Failure modes
 
@@ -244,14 +283,17 @@ says so before it is sent.
   it can read and not write. `nl-web-certs`: another user, port 443 out to the
   authority, and no port in.
 - **Reaches.** `nl-web`: Felix, the store of files, the identity provider. Not
-  another machine's services, a guest, or the deployment's other networks (S18).
+  another machine's services or the deployment's other networks (S18). Of the
+  guests, the address and port of those that an open address names.
 - **Trusts.** Nothing from a browser. The HTTP parser is a widely used Rust one,
-  behind size and time limits. Request smuggling needs two parsers that differ,
-  and there is one: what goes on is a record.
+  behind size and time limits. Request smuggling needs two parsers that differ.
+  For calls there is one, since what goes on is a record. For `pages` there are two,
+  which is why each request is written anew.
 - **What a break-in gets.** Whoever takes over an edge machine can act as anyone
   who may use the addresses there, towards those apps, and see what goes by until
-  it is found. They can't read other streams, start or stop anything, reach a
-  guest or sign in to Felix as a person. Every call they made is on the log with
+  it is found, passwords for software in VMs included. They can't read other
+  streams, start or stop anything, reach a guest beyond the open ports or sign in to
+  Felix as a person. Every call they made is on the log with
   that machine as its publisher. The answer is to revoke the machine
   ([replace-compromised.md](replace-compromised.md)) and to change the key for
   sessions.
@@ -276,6 +318,8 @@ says so before it is sent.
 | W3: with the gateway's own token, publish to a program that isn't named and read another's answer | felixd's test cluster |
 | W4: known secrets in cookies and headers, then a search of every record | felixd's test cluster |
 | W6, renewal, a failed order, a wrong clock | Against a local ACME test server |
+| W8: a VM that isn't named, a second port, a workload in `pages`; no session, and one for another host | felixd's test cluster, qemu |
+| `pages`: a set of known smuggling requests; an upload of 5 GB; a WebSocket for an hour; Nextcloud's and Gitea's own web tests | Unit, CI, and by hand before it is offered |
 | Sign-in, sign-out everywhere, a person taken out of a group | Against a small provider in the test |
 | Limits: slow heads, large heads, many connections, a program that never answers | Load test in CI |
 | Two ports open and no more, from both sides | qemu, `edge` image |
@@ -291,22 +335,14 @@ says so before it is sent.
 4. `nl-web-certs` with HTTP-01.
 5. The `edge` profile and image.
 6. Sign-in, after #338.
-7. DNS-01, after web calls.
+7. `pages`, after sign-in.
+8. DNS-01, after web calls.
 
 ## Open questions
 
-- **Web software in a VM.** Most of what people want to run, such as Nextcloud or
-  Vaultwarden, is a web site already, with uploads, long downloads and
-  WebSockets. As calls it would be slow, large on the log, and partly
-  impossible. The proposal is a third kind of path, `pages`: the gateway checks
-  who is there as for any address, then passes the connection to the VM's port.
-  The log has the address, who may use it, and who signed in when, and not each
-  request. The program in the VM is as recorded as it is today when its VM has an
-  address on the network. **This is an exception to 0027 and needs a decision
-  record.** Without it, such a VM keeps an address of its own and gets no sign-in
-  or certificate from the cluster. It also needs a way in: a guest may not talk to
-  the machines' network ([guest-network.md](guest-network.md)), so the edge
-  machine's outer card would be the one that reaches guests.
+- **Telling a program in a VM who signed in**, so that people sign in once. A
+  signed header would do for programs that check one, and few do. Many can use the
+  cluster's identity provider themselves, which needs nothing from the gateway.
 - **Who writes the gateway's grants.** Each open address needs two: publish to
   the program's input, and read its answers for the gateway. A standing grant on
   every program would break W3. Pick: what acts on admission's decision writes

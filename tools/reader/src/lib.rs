@@ -14,6 +14,8 @@
 //! - [`cluster`]: every workload and node, as `felixd ps` shows them.
 //! - [`follow`]: a cluster looked at again and again, for a page that is live.
 //! - [`resources`]: plugins' resources, from the `desired` and `observed` caches.
+//! - [`library`]: the workload library's entries, from the `library` program's view.
+//! - [`apps`]: apps, folded from admission's decisions about them.
 //! - [`names`]: the name service's tree, and what a path names in it.
 //! - [`requests`]: the latest requests, and what admission answered.
 //! - [`path`]: the paths people type, and the streams they name.
@@ -27,6 +29,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod apps;
 pub mod check;
 pub mod cluster;
 pub mod conn;
@@ -34,6 +37,7 @@ pub mod error;
 pub mod felix;
 pub mod follow;
 pub mod formats;
+pub mod library;
 pub mod names;
 mod once;
 pub mod path;

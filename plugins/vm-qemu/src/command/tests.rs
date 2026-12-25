@@ -1,5 +1,5 @@
 use super::*;
-use crate::spec::{Disk, MAX_DISKS, MAX_NICS, Mac, Nic, VmId};
+use crate::spec::{App, Disk, MAX_DISKS, MAX_NICS, Mac, Nic, Source, VmId};
 
 fn spec(disks: usize, nics: usize) -> VmSpec {
     VmSpec {
@@ -8,7 +8,7 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
         memory_mib: 4096,
         disks: (0..disks)
             .map(|i| Disk {
-                volume: format!("vm-d{i}"),
+                source: Source::Volume(format!("vm-d{i}")),
                 serial: format!("d{i}"),
                 read_only: i == 1,
                 boot: i == 0,
@@ -22,6 +22,7 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
             .collect(),
         vars: "vm-vars".into(),
         cloud_init: None,
+        app: None,
     }
 }
 
@@ -240,4 +241,81 @@ fn the_largest_seeded_vm_fits_the_pool() {
     assert!(args(&s).is_err());
     s.cloud_init = None;
     assert!(args(&s).is_ok());
+}
+
+fn with_app(disks: usize, nics: usize) -> VmSpec {
+    let mut s = spec(disks, nics);
+    s.app = Some(App {
+        description: br#"{"format":1,"containers":[]}"#.to_vec(),
+    });
+    s
+}
+
+#[test]
+fn an_app_gets_its_channel_and_its_description_disk() {
+    let s = with_app(2, 1);
+    assert_eq!(
+        fd_order(&s),
+        [
+            Fd::Control,
+            Fd::Console,
+            Fd::FirmwareVars,
+            Fd::AppChannel,
+            Fd::Disk(0),
+            Fd::Disk(1),
+            Fd::Description,
+            Fd::Nic(0)
+        ]
+    );
+    let a = args(&s).unwrap();
+    assert_eq!(
+        after(&a, "-chardev"),
+        [
+            "socket,id=qmp,fd=0,server=on,wait=off",
+            "socket,id=console,fd=3,server=on,wait=off",
+            "socket,id=app-channel,fd=5,server=on,wait=off"
+        ]
+    );
+    assert!(after(&a, "-blockdev").contains(
+        &"driver=raw,node-name=app,read-only=on,file.driver=file,file.filename=/dev/fdset/8,file.read-only=on"
+    ));
+    let devices = after(&a, "-device");
+    assert!(devices.contains(&"virtio-blk-pci,drive=app,serial=app"));
+    assert!(devices.contains(&"virtio-serial-pci,id=app-bus"));
+    assert!(
+        devices.contains(&"virtserialport,bus=app-bus.0,chardev=app-channel,name=ninelives.app.0")
+    );
+    assert!(after(&a, "-netdev").contains(&"tap,id=nic0,fd=9"));
+    // A VM without an app has no serial bus.
+    let plain = args(&spec(2, 1)).unwrap();
+    assert!(
+        !after(&plain, "-device")
+            .iter()
+            .any(|d| d.starts_with("virtio-serial"))
+    );
+}
+
+#[test]
+fn the_largest_app_vm_fits_the_pool() {
+    let s = with_app(MAX_DISKS - 1, MAX_NICS);
+    let a = args(&s).unwrap();
+    assert!(a.len() <= MAX_ARGS, "{}", a.len());
+    assert_eq!(fd_order(&s).len(), 16);
+    assert!(args(&with_app(MAX_DISKS, 1)).is_err());
+}
+
+#[test]
+fn an_image_disk_is_opened_read_only_like_a_volume() {
+    let mut s = with_app(2, 0);
+    s.disks[1].source = Source::Image {
+        id: "ab".repeat(32),
+        namespace: "system".into(),
+    };
+    let a = args(&s).unwrap();
+    let blocks = after(&a, "-blockdev");
+    assert!(
+        blocks.contains(&"driver=raw,node-name=disk1,file=disk1-file,read-only=on,discard=unmap")
+    );
+    // Nothing of the image's id reaches the command line: it is an fd.
+    assert!(!a.iter().any(|x| x.contains(&"ab".repeat(32))));
 }

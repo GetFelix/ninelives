@@ -15,7 +15,9 @@
 use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, Result, bail};
-use nl_vm_qemu::{Addressing, CloudInit, Desired, Disk, Mac, Nic, Power, Qemu, VmId, VmSpec};
+use nl_vm_qemu::{
+    Addressing, App, CloudInit, Desired, Disk, Mac, Nic, Power, Qemu, Source, VmId, VmSpec,
+};
 use serde::Deserialize;
 
 /// The format of both entries this build reads.
@@ -83,7 +85,16 @@ enum PowerWire {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiskWire {
-    volume: String,
+    /// A volume the VM owns, or
+    #[serde(default)]
+    volume: Option<String>,
+    /// an image of kind `disk`, read-only (app-runner.md). Exactly one.
+    #[serde(default)]
+    image: Option<String>,
+    /// The image's namespace, the VM's own or `system`, which the
+    /// controller checked; only with `image`.
+    #[serde(default)]
+    namespace: Option<String>,
     serial: String,
     #[serde(default)]
     read_only: bool,
@@ -135,6 +146,10 @@ struct SpecWire {
     nics: Vec<NicWire>,
     #[serde(default)]
     cloud_init: Option<CloudInitWire>,
+    /// The app runner's description, as admission checked it
+    /// (app-runner.md, "The description").
+    #[serde(default)]
+    app: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -214,13 +229,24 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .spec
             .disks
             .into_iter()
-            .map(|d| Disk {
-                volume: d.volume,
-                serial: d.serial,
-                read_only: d.read_only,
-                boot: d.boot,
+            .map(|d| {
+                let source = match (d.volume, d.image, d.namespace) {
+                    (Some(v), None, None) => Source::Volume(v),
+                    (None, Some(id), Some(namespace)) => Source::Image { id, namespace },
+                    _ => bail!(
+                        "disk {:?} names neither or both of a volume and an image, \
+                         or an image without its namespace",
+                        d.serial
+                    ),
+                };
+                Ok(Disk {
+                    source,
+                    serial: d.serial,
+                    read_only: d.read_only,
+                    boot: d.boot,
+                })
             })
-            .collect(),
+            .collect::<Result<_>>()?,
         nics: e
             .spec
             .nics
@@ -229,6 +255,14 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .collect::<Result<_>>()?,
         vars: e.spec.vars,
         cloud_init,
+        // Written back as serde_json writes a value: no spaces, keys in
+        // order, so the bytes the guest reads follow from the entry alone.
+        app: e
+            .spec
+            .app
+            .map(|a| serde_json::to_vec(&a).map(|description| App { description }))
+            .transpose()
+            .context("the app description")?,
     };
     spec.check()
         .map_err(|e| anyhow::anyhow!("VM {}: {e}", id.as_str()))?;

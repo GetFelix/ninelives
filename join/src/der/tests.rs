@@ -222,3 +222,36 @@ fn extensions_are_held_to_der() {
     let other = ext(&[0x55, 0x1d, 0x0e], None, &der(0x04, &[1, 2, 3]));
     assert!(parse(&with_tbs(&parts(&spki, Some(other)))).is_ok());
 }
+
+#[test]
+fn sans_read_dns_uri_and_ip_and_nothing_else() {
+    let spki = Signer::new("k").spki();
+    let names = [
+        der(0x82, b"core-a"),
+        der(0x86, b"felix:principal:raft-member:lab:2"),
+        der(0x87, &[10, 0, 0, 11]),
+        der(0x87, &[0xfd; 16]),
+    ]
+    .concat();
+    let san = ext(&[0x55, 0x1d, 0x11], None, &der(0x30, &names));
+    let c = with_tbs(&parts(&spki, Some(san)));
+    let cert = parse(&c).unwrap();
+    assert_eq!(
+        sans(&cert).unwrap(),
+        vec![
+            San::Dns(b"core-a"),
+            San::Uri(b"felix:principal:raft-member:lab:2"),
+            San::Ip("10.0.0.11".parse().unwrap()),
+            San::Ip(std::net::IpAddr::from([0xfd; 16])),
+        ]
+    );
+    // No extension: no names.
+    let none = with_tbs(&parts(&spki, None));
+    assert_eq!(sans(&parse(&none).unwrap()).unwrap(), vec![]);
+    // An address of another length, another kind of name, an empty list.
+    for bad in [der(0x87, &[10, 0, 0]), der(0x81, b"a@b"), Vec::new()] {
+        let san = ext(&[0x55, 0x1d, 0x11], None, &der(0x30, &bad));
+        let c = with_tbs(&parts(&spki, Some(san)));
+        assert!(sans(&parse(&c).unwrap()).is_err());
+    }
+}

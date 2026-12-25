@@ -68,9 +68,11 @@ class Parsing(unittest.TestCase):
         self.assertEqual(sc.project_id("foobar"), 0xBF9CF968)
 
     def test_addresses_and_macs_agree(self):
-        # The test image's network service gives MAC ...:XX the address 10.77.0.<XX>.
+        # The bridge's DHCP server leases MAC ...:XX the address 10.77.0.<XX>.
         for n in sc.MACHINES:
             self.assertEqual(sc.addr(n), f"{sc.NETWORK}.{10 + n}")
+            self.assertEqual(sc.mac(n), f"52:54:00:4e:4c:{10 + n:02x}")
+        self.assertEqual(sc.leases(), {bytes.fromhex(f"5254004e4c{10 + n:02x}"): sc.addr(n) for n in sc.MACHINES})
         cmd = bi.qemu_command("qemu", "kvm", pathlib.Path("d.raw"), pathlib.Path("c.fd"), pathlib.Path("v.fd"),
                               pathlib.Path("s.log"), snapshot=False, nic=(sc.tap(2), 12), memory_mib=sc.MEMORY_MIB)
         self.assertIn("virtio-net-pci,netdev=net0,mac=52:54:00:4e:4c:0c", cmd)

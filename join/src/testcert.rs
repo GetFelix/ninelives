@@ -129,6 +129,8 @@ pub(crate) struct Spec {
     pub(crate) long_serial: Option<[u8; 16]>,
     /// A subjectAltName dNSName, for a TLS server's leaf.
     pub(crate) dns: Option<String>,
+    /// More subjectAltName entries after it, each a whole GeneralName.
+    pub(crate) sans: Vec<Vec<u8>>,
 }
 
 impl Spec {
@@ -143,6 +145,7 @@ impl Spec {
             serial: 1,
             long_serial: None,
             dns: None,
+            sans: Vec::new(),
         }
     }
 
@@ -157,6 +160,7 @@ impl Spec {
             serial: 2,
             long_serial: None,
             dns: None,
+            sans: Vec::new(),
         }
     }
 }
@@ -193,10 +197,13 @@ pub(crate) fn sign(spec: &Spec, issuer: &Signer) -> Vec<u8> {
             &der(0x04, &seq(&list)),
         ]));
     }
-    if let Some(dns) = &spec.dns {
+    if spec.dns.is_some() || !spec.sans.is_empty() {
+        let mut names: Vec<Vec<u8>> = spec.dns.iter().map(|d| der(0x82, d.as_bytes())).collect();
+        names.extend(spec.sans.iter().cloned());
+        let names: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
         exts.push(seq(&[
             &der(0x06, &[0x55, 0x1d, 0x11]),
-            &der(0x04, &seq(&[&der(0x82, dns.as_bytes())])),
+            &der(0x04, &seq(&names)),
         ]));
     }
     let exts: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();

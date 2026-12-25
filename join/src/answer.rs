@@ -37,6 +37,19 @@ pub const ENV_FILE_MAX: usize = 4096;
 /// The env name that must equal the node id.
 pub const NODE_ID_ENV: &str = "FELIXD_NODE_ID";
 
+/// The config's issuer addresses, comma-separated in the config's order,
+/// which the join writes to `join/env` for the renewal helpers (renew.md).
+pub const ISSUERS_ENV: &str = "NINELIVES_ISSUERS";
+/// The name on the issuer's server certificate, from the config.
+pub const ISSUER_NAME_ENV: &str = "NINELIVES_ISSUER_NAME";
+
+/// `1` if the machine joined with attestation, else `0`: whether its
+/// renewals carry the cluster key's signature (renew.md).
+pub const ATTESTED_ENV: &str = "NINELIVES_ATTESTED";
+
+/// The `join/env` names the join itself fills, never the issuer.
+pub const JOIN_OWN_ENV: [&str; 3] = [ISSUERS_ENV, ISSUER_NAME_ENV, ATTESTED_ENV];
+
 static ALGS: &[&dyn SignatureVerificationAlgorithm] = &[webpki::ring::ECDSA_P256_SHA256];
 
 /// What the answer is checked against.
@@ -48,6 +61,8 @@ pub struct Expected<'a> {
     pub keys: &'a KeySet,
     /// Every name the image's services list in `join_env`.
     pub join_env: &'a [&'a str],
+    /// The bytes of the join's own env lines, which share `join/env`.
+    pub own_env: usize,
     /// The local clock, since the epoch.
     pub now: Duration,
 }
@@ -140,12 +155,13 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
     if kinds_for(issued.role) != expected.keys.kinds() {
         return Err(());
     }
-    let mut size = 0usize;
+    let mut size = expected.own_env;
     let mut node_id = None;
     for (name, value) in &issued.env {
         if !wire::valid_env_name(name)
             || !wire::valid_env_value(value)
             || !expected.join_env.contains(&name.as_str())
+            || JOIN_OWN_ENV.contains(&name.as_str())
             || name.starts_with("LD_")
             || name == "GLIBC_TUNABLES"
         {
@@ -175,7 +191,7 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<(), ()> {
 }
 
 /// A root that passed: its DER, kept for webpki to anchor on.
-struct Anchor<'a> {
+pub(crate) struct Anchor<'a> {
     der: CertificateDer<'a>,
 }
 
@@ -220,7 +236,19 @@ pub(crate) fn valid_at(cert: &Cert<'_>, now: Duration) -> bool {
     cert.not_before <= now && now <= cert.not_after
 }
 
-fn check_leaf(
+/// A root already installed on the machine, as an anchor: a self-signed
+/// P-256 CA that webpki reads. No pin: it is the machine's own trust.
+pub(crate) fn installed_anchor(der_bytes: &[u8]) -> Option<Anchor<'_>> {
+    let cert = der::parse(der_bytes).ok()?;
+    if !self_signed_p256_ca(&cert) {
+        return None;
+    }
+    let der = CertificateDer::from(der_bytes);
+    webpki::anchor_from_trusted_cert(&der).ok()?;
+    Some(Anchor { der })
+}
+
+pub(crate) fn check_leaf(
     cert: &wire::IssuedCert,
     spki: &[u8; SPKI_LEN],
     anchor: &Anchor<'_>,

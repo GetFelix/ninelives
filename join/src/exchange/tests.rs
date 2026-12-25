@@ -408,7 +408,7 @@ fn run_attested(
     )
     .unwrap();
     let local = Local {
-        join_env: JOIN_ENV,
+        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS", "NINELIVES_ATTESTED"],
         now: &now,
     };
     exchange(issuer, disk, &config, &local, Some(tpm))
@@ -453,6 +453,11 @@ fn an_attested_join_endorses_activates_and_proves() {
         Ok(Outcome::Saved)
     );
     assert_eq!(tpm.steps, ["endorse", "activate", "attest"]);
+    // The renewal helpers learn that this machine renews with its cluster key.
+    assert_eq!(
+        disk.file(crate::state::ISSUERS).unwrap(),
+        b"NINELIVES_ATTESTED=1\n"
+    );
     // Join version 2, the Endorse, the Proof with the evidence.
     let join = Message::Join {
         version: ATTESTED_VERSION,
@@ -489,6 +494,10 @@ fn a_join_with_a_tpm_and_a_token_without_an_ek_proves_as_before() {
     assert_eq!(
         run_attested(&mut issuer, &disk, cas.roots(), &mut tpm),
         Ok(Outcome::Saved)
+    );
+    assert_eq!(
+        disk.file(crate::state::ISSUERS).unwrap(),
+        b"NINELIVES_ATTESTED=0\n"
     );
     assert!(tpm.steps.is_empty());
     let types: Vec<u8> = issuer.sent.iter().map(|f| sent_type(f)).collect();
@@ -621,5 +630,72 @@ fn an_older_issuer_s_bad_request_to_version_2_leaves_the_token_for_later() {
     assert_eq!(
         run_attested(&mut issuer, &Disk::default(), cas.roots(), &mut tpm),
         Err(Stop::Permanent(Reason::BadRequest))
+    );
+}
+
+fn config_with(addresses: &[&str], cas: &Cas) -> Box<JoinConfig> {
+    JoinConfig::new(
+        TOKEN_ID,
+        TokenSecret::new(SECRET),
+        addresses.iter().map(|a| a.parse().unwrap()).collect(),
+        "issuer.cluster.example".to_owned(),
+        cas.roots(),
+    )
+    .unwrap()
+}
+
+/// The issuer's addresses and name, for the renewal helpers, only under
+/// the names the image's services take: the init refuses a `join/env`
+/// naming any other.
+#[test]
+fn the_issuer_lines_are_the_config_s_and_only_the_listed_ones() {
+    let cas = Cas::new();
+    let config = config_with(&["192.0.2.1:7443", "[2001:db8::1]:7443"], &cas);
+    assert_eq!(
+        issuer_lines(
+            &config,
+            &["FELIXD_NODE_ID", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME", "NINELIVES_ATTESTED"],
+            true
+        ),
+        b"NINELIVES_ISSUERS=192.0.2.1:7443,[2001:db8::1]:7443\nNINELIVES_ISSUER_NAME=issuer.cluster.example\nNINELIVES_ATTESTED=1\n"
+    );
+    assert_eq!(
+        issuer_lines(&config, &["NINELIVES_ISSUER_NAME"], false),
+        b"NINELIVES_ISSUER_NAME=issuer.cluster.example\n"
+    );
+    assert_eq!(
+        issuer_lines(&config, &["NINELIVES_ATTESTED"], false),
+        b"NINELIVES_ATTESTED=0\n"
+    );
+    assert!(issuer_lines(&config, JOIN_ENV, true).is_empty());
+}
+
+#[test]
+fn step_8_saves_the_issuer_lines() {
+    let cas = Cas::new();
+    let disk = Disk::default();
+    let mut issuer = Issuer::new(vec![
+        hello(),
+        challenge(Role::Worker),
+        issued(&cas, Role::Worker, "node-7"),
+    ]);
+    let config = config_with(&["192.0.2.1:7443"], &cas);
+    let join_env: &[&str] = &[
+        "FELIXD_NODE_ID",
+        "FELIX_BROKERS",
+        "NINELIVES_ISSUERS",
+        "NINELIVES_ATTESTED",
+    ];
+    let local = Local {
+        join_env,
+        now: &now,
+    };
+    assert_eq!(
+        exchange(&mut issuer, &disk, &config, &local, None),
+        Ok(Outcome::Saved)
+    );
+    assert_eq!(
+        disk.file(crate::state::ISSUERS).unwrap(),
+        b"NINELIVES_ISSUERS=192.0.2.1:7443\nNINELIVES_ATTESTED=0\n"
     );
 }

@@ -356,6 +356,8 @@ something that may have happened.
 Steps 1 and 2 need nothing that isn't on main. Step 6 needs requests with
 answers.
 
+*Built:* step 3, with image disks opened read-only from storage-local's cache.
+
 ## Open questions
 
 - **Whether felixd takes kinds that come and go.** Today a node's kinds are fixed

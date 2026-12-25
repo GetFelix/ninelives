@@ -42,6 +42,9 @@ impl Record<UnixStream> for Scripted {
     }
 }
 
+/// Longer than one frame moves.
+const LENGTH: u64 = MAX_WRITE as u64 + 4 * REGION;
+
 const T: Ticket = Ticket {
     epoch: 2,
     session: 1,
@@ -51,7 +54,7 @@ fn disk(name: &str, answer: Answer) -> (VolumeDisk<UnixStream, Scripted>, UnixSt
     let dir = crate::copy::tests::dir(name);
     let kept = Arc::new(Kept(
         Arc::new(Gate::new(1)),
-        Arc::new(CopyFile::create(&dir.join("p.raw"), 4 * REGION).unwrap()),
+        Arc::new(CopyFile::create(&dir.join("p.raw"), LENGTH).unwrap()),
     ));
     let (holder, mut keeper_end) = UnixStream::pair().unwrap();
     let cut = keeper_end.try_clone().unwrap();
@@ -59,7 +62,7 @@ fn disk(name: &str, answer: Answer) -> (VolumeDisk<UnixStream, Scripted>, UnixSt
     let peer = PeerSession::open(holder, "v", "c0", T).unwrap();
     let gate = Gate::new(2);
     gate.raise(T, |_| Ok(())).unwrap();
-    let ours = CopyFile::create(&dir.join("o.raw"), 4 * REGION).unwrap();
+    let ours = CopyFile::create(&dir.join("o.raw"), LENGTH).unwrap();
     (
         VolumeDisk {
             volume: Volume::both(gate, T, ours, peer),
@@ -91,4 +94,14 @@ fn a_volume_taken_over_elsewhere_errors_from_then_on() {
     assert_eq!(d.write(0, &[1]), Err(nbd::ESHUTDOWN));
     assert_eq!(d.flush(), Err(nbd::ESHUTDOWN));
     assert_eq!(d.read(0, &mut [0u8; 1]), Err(nbd::EIO));
+}
+
+#[test]
+fn a_long_zero_goes_to_the_peer_in_steps() {
+    let (mut d, _cut) = disk("zero", Answer::Dropped);
+    d.write(LENGTH - 1, &[9]).unwrap();
+    d.zero(0, LENGTH).unwrap();
+    let mut back = [1u8; 1];
+    d.read(LENGTH - 1, &mut back).unwrap();
+    assert_eq!((back, d.record.drops), ([0], 0));
 }

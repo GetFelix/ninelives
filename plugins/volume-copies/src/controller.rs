@@ -80,8 +80,9 @@ pub enum Output {
         gone: String,
         new: String,
     },
-    /// The copy on `machine` left the record, as the new one was added in
-    /// its place. Its service deletes it if it comes back.
+    /// The copy on `machine` left the record: the new one was added in its
+    /// place, or it was the new one and the old one's machine came back.
+    /// Its service deletes the file.
     Dropped { volume: String, machine: String },
 }
 
@@ -120,14 +121,17 @@ impl Controller {
                 Vec::new()
             }
             Input::Lease { machine, held, at } => {
+                let mut out = Vec::new();
                 if held {
                     self.leases.insert(machine.clone());
                     self.lost.remove(&machine);
+                    out = self.back(&machine);
                 } else {
                     self.leases.remove(&machine);
                     self.lost.entry(machine).or_insert(at);
                 }
-                self.rebuild(at)
+                out.extend(self.rebuild(at));
+                out
             }
             Input::Tick { at } => self.rebuild(at),
             Input::Make {
@@ -161,6 +165,33 @@ impl Controller {
                 None => Vec::new(),
             },
         }
+    }
+
+    /// A machine that is back keeps its copies: one still being made again
+    /// elsewhere is called off, and what was made of it leaves the record.
+    /// Otherwise the machine's own copy would leave once the new one is
+    /// added, even while its VM runs on it.
+    fn back(&mut self, machine: &str) -> Vec<Output> {
+        let mut out = Vec::new();
+        for (volume, record) in &mut self.volumes {
+            let Some(new) = record.replacing.remove(machine) else {
+                continue;
+            };
+            record.placed.remove(&new);
+            if let Some(copy) = record.copy_on(&new).map(str::to_owned) {
+                record.copies.remove(&copy);
+                record.current.remove(&copy);
+            }
+            out.push(Output::Dropped {
+                volume: volume.clone(),
+                machine: new,
+            });
+            out.push(Output::Record {
+                volume: volume.clone(),
+                record: record.clone(),
+            });
+        }
+        out
     }
 
     /// Makes again, elsewhere, every copy whose machine has been away for
@@ -284,13 +315,17 @@ impl Controller {
         }
     }
 
-    /// After an accepted `add` of a copy made again in place of one whose
-    /// machine stayed away, the old copy leaves the record. Returns its
-    /// machine.
+    /// Once a copy made again in place of one whose machine stayed away
+    /// counts, the old copy leaves the record: at its `add`, or before the
+    /// first open at its `made`, since a volume never has three copies that
+    /// count and its holder writes to two. Returns the old one's machine.
     fn replaced(record: &mut Record, ask: &Ask) -> Option<String> {
-        let Ask::Add { copy, .. } = ask else {
+        let (Ask::Add { copy, .. } | Ask::Made { copy }) = ask else {
             return None;
         };
+        if !record.current.contains(copy) {
+            return None;
+        }
         let new = record.copies.get(copy)?.clone();
         let gone = record
             .replacing

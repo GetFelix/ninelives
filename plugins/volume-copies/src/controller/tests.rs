@@ -447,3 +447,67 @@ fn a_machine_back_in_time_keeps_its_copy_and_two_machines_cannot_rebuild() {
     assert!(c.step(Input::Tick { at: 100 + AWAY }).is_empty());
     assert_eq!(record(&c).placed.len(), 2);
 }
+
+fn lease(c: &mut Controller, machine: &str, held: bool, at: i64) -> Vec<Output> {
+    c.step(Input::Lease {
+        machine: machine.into(),
+        held,
+        at,
+    })
+}
+
+#[test]
+fn a_machine_back_while_its_copy_is_made_again_keeps_it() {
+    let mut c = three();
+    lease(&mut c, "b", false, 100);
+    c.step(Input::Tick { at: 100 + AWAY });
+    asked(&mut c, "c", Ask::Made { copy: "cc".into() }).unwrap();
+    let out = lease(&mut c, "b", true, 100 + AWAY + 1);
+    assert_eq!(
+        out[0],
+        Output::Dropped {
+            volume: "v".into(),
+            machine: "c".into()
+        }
+    );
+    let r = record(&c);
+    assert_eq!(r.placed, BTreeSet::from(["a".to_owned(), "b".to_owned()]));
+    assert_eq!(r.hosts(), r.placed);
+    assert!(r.replacing.is_empty());
+    // An add that was on its way finds no such copy.
+    let g = r.generation;
+    let late = Ask::Add {
+        copy: "cc".into(),
+        epoch: 1,
+        generation: g,
+    };
+    assert_eq!(asked(&mut c, "a", late), Err(Refusal::NoSuchCopy));
+    assert!(record(&c).copies.contains_key("cb"));
+}
+
+#[test]
+fn before_the_first_open_a_copy_made_again_takes_the_old_ones_place() {
+    let mut c = Controller::default();
+    for name in ["a", "b", "c"] {
+        c.step(Input::Machine {
+            name: name.into(),
+            facts: machine(),
+        });
+        lease(&mut c, name, true, 0);
+    }
+    c.machines.get_mut("c").unwrap().room_bytes = 50 * GIB;
+    c.step(Input::Make {
+        volume: "v".into(),
+        length: 10 * GIB,
+        labels: BTreeSet::new(),
+    });
+    asked(&mut c, "a", Ask::Made { copy: "ca".into() }).unwrap();
+    asked(&mut c, "b", Ask::Made { copy: "cb".into() }).unwrap();
+    lease(&mut c, "b", false, 100);
+    c.step(Input::Tick { at: 100 + AWAY });
+    asked(&mut c, "c", Ask::Made { copy: "cc".into() }).unwrap();
+    // Two copies count, never three: the holder writes to one peer.
+    let two = BTreeSet::from(["ca".to_owned(), "cc".to_owned()]);
+    assert_eq!(record(&c).current, two);
+    assert!(record(&c).copy_on("b").is_none());
+}

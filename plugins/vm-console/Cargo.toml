@@ -14,6 +14,14 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 # The service's loop: the console descriptors as async sockets, its timers
 # and channels. The version vm-driver already links.
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt", "sync", "time", "io-util"] }
+# The Bus over Felix, at the version vm-driver links: only for the service's
+# own binary and the driver's host, so the crate's tests and the driver's
+# socket code build without it.
+felix-client = { version = "0.8.1", optional = true }
+anyhow = { version = "1.0.104", optional = true }
+
+[features]
+felix = ["dep:felix-client", "dep:anyhow"]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", default-features = false, features = ["test-util", "rt-multi-thread"] }

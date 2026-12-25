@@ -19,8 +19,15 @@ screen one end of a new socket pair whose other end goes to QEMU's VNC
 server over QMP (`getfd`, `add_client`). `QemuHost` is the socket's
 `Host`, and its `console_vms` the VMs `running` lists.
 
-**Not yet:** the `Bus` over felix-client and the binary that runs the
-service; `fx vm console`; mission control's console tab.
+With the `felix` feature, `felix::FelixBus` is the `Bus` over a Felix
+connection the caller makes with `publishers: true`: each VM's `in` stream
+from its tail, subscribed again if Felix drops it; records on
+`plg.vm.console.sessions` acknowledged per message; `out` messages; and
+`sessions()`, every record, for the start's `unclosed`.
+
+**Not yet:** the binary that makes the connection and runs the service
+(with felixd's workload runtime on compute machines); `fx vm console`;
+mission control's console tab.
 
 ## Build and test
 

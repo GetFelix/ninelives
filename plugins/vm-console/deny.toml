@@ -2,12 +2,25 @@
 # compute machines only.
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# The felix feature too: it is what the service's binary runs.
+all-features = true
 
 [advisories]
 yanked = "deny"
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
+# vm-driver's list: the permissive licenses felix-client's TLS and QUIC
+# stack adds.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "MIT-0",
+    "Zlib",
+    "Unicode-3.0",
+]
 confidence-threshold = 0.93
 
 [bans]

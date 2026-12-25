@@ -639,6 +639,7 @@ name = "nl-vm-console"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "tokio",
 ]
 
 [[package]]

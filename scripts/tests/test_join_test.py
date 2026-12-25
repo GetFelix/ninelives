@@ -102,7 +102,8 @@ class Outputs(unittest.TestCase):
         self.config = config({n: hashlib.sha256(k).digest() for n, k in keys.items()})
         (self.data / "join").mkdir()
         (self.data / "join" / "role").write_text("storage\n")
-        (self.data / "join" / "env").write_text("FELIXD_NODE_ID=storage-1\nFELIX_BROKERS=storage-1:7000\n")
+        (self.data / "join" / "env").write_text("FELIXD_NODE_ID=storage-1\nFELIX_BROKERS=storage-1:7000\n"
+                                                "FELIX_CLIENT_ADVERTISE_ADDR=192.0.2.21:7000\nFELIX_NODE_ADVERTISE_ADDR=192.0.2.21:5001\n")
         for kind in jt.ROLE_KINDS["storage"]:
             service, stem = jt.KIND_FILES[kind]
             (self.data / "credentials" / service).mkdir(parents=True, exist_ok=True)
@@ -128,6 +129,11 @@ class Outputs(unittest.TestCase):
     def test_another_role_or_node_fails(self):
         self.assertTrue(jt.output_errors(self.data, self.config, "worker", "storage-1"))
         self.assertTrue(jt.output_errors(self.data, self.config, "storage", "storage-2"))
+
+    def test_a_broker_with_no_address_fails(self):
+        env = self.data / "join" / "env"
+        env.write_text(env.read_text().replace("192.0.2.21:5001", "192.0.2.22:5001"))
+        self.assertIn("does not say where the machine's broker is", self.errors()[0])
 
     def test_pending_or_failed_state_left_behind_fails(self):
         (self.data / "join" / "pending").mkdir()

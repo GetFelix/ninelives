@@ -682,7 +682,10 @@ join's role and values start (#6): `nl-tpm`, the renewal helpers, the
 control plane and `nl-form` on core machines (`nl-form` once, at a uid of
 its own, `form`, reaching only the bootstrap listener on loopback;
 [formation](formation.md#the-cluster-tenant)), the broker on core and
-storage machines and felixd on every role ([init design](init.md#programs-it-starts)). Booted as built, with an
+storage machines, as `broker` on core and its role variant `broker-storage`
+on storage, one program at one account with each role's own settings and
+ports ([formation](formation.md#a-brokers-own-address), [init
+design](init.md#role-variants)), and felixd on every role ([init design](init.md#programs-it-starts)). Booted as built, with an
 all-zero config partition, the join exits 78 and the machine is
 `degraded`; `boot_image.py` accepts that state only after that exit, and
 only when no service that needs the join has started. *Built so

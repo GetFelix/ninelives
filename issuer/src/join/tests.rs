@@ -16,7 +16,7 @@ use crate::cert::tests::{NOW as NOW_S, World, serial_of};
 use crate::entry::TokenMade;
 use crate::log;
 use crate::seed::SeedKey;
-use crate::testutil::{CLUSTER, core_address, form_alone, seed_key};
+use crate::testutil::{CLUSTER, form_alone, machine_address, seed_key};
 
 const NOW: u64 = NOW_S * 1000;
 const MINUTE: u64 = 60_000;
@@ -25,6 +25,8 @@ const PORT: u16 = 7000;
 const JOIN_ENV: &[&str] = &[
     "FELIXD_NODE_ID",
     "FELIX_BROKERS",
+    "FELIX_CLIENT_ADVERTISE_ADDR",
+    "FELIX_NODE_ADVERTISE_ADDR",
     "FELIX_NODE_ID",
     "FELIX_RAFT_CLUSTER_ID",
     "FELIX_RAFT_INITIAL_CLUSTER_STATE",
@@ -128,7 +130,7 @@ impl Lab {
                 operator: "ana".into(),
                 time,
                 ek: None,
-                address: (role == Role::Core).then(|| core_address(node)),
+                address: (role != Role::Worker).then(|| machine_address(node)),
             }))
             .unwrap();
         form_alone(&mut self.reg, role, node);
@@ -152,7 +154,7 @@ impl Lab {
                 operator: "ana".into(),
                 time: NOW,
                 ek: None,
-                address: Some(core_address(node)),
+                address: Some(machine_address(node)),
             }))
             .unwrap();
     }
@@ -715,10 +717,10 @@ fn the_policy_keeps_the_names_the_issuer_sets_itself() {
             Err(PolicyError::Env("FELIX_RAFT_CLUSTER_ID".into()))
         );
     }
-    // Room is left for the six values the issuer adds.
-    let many: Vec<(String, String)> = (0..26).map(|n| (format!("A{n:02}"), "x".into())).collect();
+    // Room is left for the eight values the issuer adds.
+    let many: Vec<(String, String)> = (0..24).map(|n| (format!("A{n:02}"), "x".into())).collect();
     assert!(Policy::new(true, PORT, many.clone()).is_ok());
-    let more: Vec<(String, String)> = (0..27).map(|n| (format!("A{n:02}"), "x".into())).collect();
+    let more: Vec<(String, String)> = (0..25).map(|n| (format!("A{n:02}"), "x".into())).collect();
     assert_eq!(Policy::new(true, PORT, more), Err(PolicyError::Order));
 }
 
@@ -741,7 +743,7 @@ fn three_founders(lab: &mut Lab) {
 }
 
 fn peer(member: u64, node: &str) -> String {
-    ninelives_join::answer::raft_peer(member, core_address(node))
+    ninelives_join::answer::raft_peer(member, machine_address(node))
 }
 
 #[test]
@@ -771,7 +773,7 @@ fn founders_get_the_same_peer_list_new_and_the_seed() {
         assert_eq!(env(&i, "FELIX_NODE_ID"), Some(node));
         assert_eq!(env(&i, "FELIX_RAFT_CLUSTER_ID"), Some(CLUSTER));
         assert_eq!(i.seed.as_deref(), Some(expected_seed.as_slice()));
-        let address = core_address(node);
+        let address = machine_address(node);
         let uri = format!("felix:principal:raft-member:{CLUSTER}:{member}");
         assert_eq!(
             names_of(&i, Kind::ControlPlaneRaft),
@@ -872,6 +874,71 @@ fn only_a_broker_s_role_gets_its_node_id_and_only_core_raft_values() {
     }
 }
 
+/// A broker's own address (formation.md): a storage machine's broker is
+/// advertised to peers and clients at its token's address, and its broker
+/// certificates name it; a core machine's to peers only, at its member
+/// address; a worker runs no broker.
+#[test]
+fn a_broker_is_advertised_at_its_machine_s_fixed_address() {
+    let mut lab = Lab::new(false);
+    three_founders(&mut lab);
+    lab.token(2, Role::Storage, "store-2");
+    let storage = issued(lab.redeem(2, &keys(Role::Storage)));
+    let at = machine_address("store-2");
+    let socket = |port| ninelives_join::answer::socket_address(at, port);
+    assert_eq!(
+        env(&storage, "FELIX_NODE_ADVERTISE_ADDR"),
+        Some(socket(5001).as_str())
+    );
+    assert_eq!(
+        env(&storage, "FELIX_CLIENT_ADVERTISE_ADDR"),
+        Some(socket(PORT).as_str())
+    );
+    let ip = join_der::San::Ip(at);
+    assert!(names_of(&storage, Kind::BrokerTls).contains(&ip));
+    assert!(names_of(&storage, Kind::BrokerInternal).contains(&ip));
+    assert!(!names_of(&storage, Kind::FelixdClient).contains(&ip));
+
+    let core = issued(lab.redeem(11, &keys(Role::Core)));
+    let member = machine_address("core-a");
+    assert_eq!(
+        env(&core, "FELIX_NODE_ADVERTISE_ADDR"),
+        Some(ninelives_join::answer::socket_address(member, 5001).as_str())
+    );
+    assert_eq!(env(&core, "FELIX_CLIENT_ADVERTISE_ADDR"), None);
+    let ip = join_der::San::Ip(member);
+    assert!(names_of(&core, Kind::BrokerInternal).contains(&ip));
+    assert!(!names_of(&core, Kind::BrokerTls).contains(&ip));
+
+    lab.token(3, Role::Worker, "work-1");
+    let worker = issued(lab.redeem(3, &keys(Role::Worker)));
+    for name in ["FELIX_NODE_ADVERTISE_ADDR", "FELIX_CLIENT_ADVERTISE_ADDR"] {
+        assert_eq!(env(&worker, name), None);
+    }
+
+    // A storage token made before storage machines had addresses: refused,
+    // as a core token without one is, and the token stays open.
+    lab.reg
+        .commit(&Entry::TokenMade(TokenMade {
+            token: token_id(30),
+            secret_hash: Sha256::digest(secret(30)).into(),
+            role: Role::Storage,
+            node: "store-old".into(),
+            expiry: NOW + 15 * MINUTE,
+            source: None,
+            operator: "ana".into(),
+            time: NOW,
+            ek: None,
+            address: None,
+        }))
+        .unwrap();
+    assert_eq!(
+        refusal(lab.redeem(30, &keys(Role::Storage))),
+        (Refusal::TokenRefused, Why::NoAddress)
+    );
+    assert!(lab.reg.state().node("store-old").is_none());
+}
+
 #[test]
 fn a_core_join_needs_the_cluster_id_and_an_address() {
     // No cluster id in the config: retry until an operator adds it.
@@ -916,7 +983,7 @@ fn a_core_join_needs_the_cluster_id_and_an_address() {
             operator: "ana".into(),
             time: NOW,
             ek: None,
-            address: Some(core_address("core-a")),
+            address: Some(machine_address("core-a")),
         }))
         .unwrap();
     assert_eq!(

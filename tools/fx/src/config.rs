@@ -711,20 +711,20 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             "--out, --address, --lifetime-mins and --from are for fx issuer make-token".to_owned(),
         );
     }
-    // The issuer requires a core token's address and refuses any other's
-    // (formation.md); saying so here costs nothing and sends nothing.
+    // The issuer requires a core or storage token's address and refuses a
+    // worker's (formation.md); saying so here costs nothing and sends
+    // nothing.
     if let Ask::MakeToken { role, address, .. } = &ask {
+        use ninelives_join::state::Role;
         match (role, address) {
-            (ninelives_join::state::Role::Core, None) => {
-                return Err(
-                    "a core token needs the machine's fixed address: --address <ip>".to_owned(),
-                );
+            (Role::Core | Role::Storage, None) => {
+                return Err(format!(
+                    "a {} token needs the machine's fixed address: --address <ip>",
+                    role.name()
+                ));
             }
-            (
-                ninelives_join::state::Role::Storage | ninelives_join::state::Role::Worker,
-                Some(_),
-            ) => {
-                return Err("--address is for a core token".to_owned());
+            (Role::Worker, Some(_)) => {
+                return Err("--address is for a core or storage token".to_owned());
             }
             _ => {}
         }
@@ -1095,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn a_core_token_needs_an_address_and_no_other_takes_one() {
+    fn a_core_or_storage_token_needs_an_address_and_a_worker_s_takes_none() {
         use crate::issuer::Ask;
         let none = |_: &str| None;
         for (words, needle) in [
@@ -1139,7 +1139,11 @@ mod tests {
                     "--address",
                     "10.0.0.1",
                 ],
-                "for a core token",
+                "for a core or storage token",
+            ),
+            (
+                &["make-token", "storage", "s-1", "--out", "x"][..],
+                "a storage token needs the machine's fixed address",
             ),
         ] {
             let error = parse(&issuer_args(words), &none).unwrap_err();
@@ -1164,6 +1168,31 @@ mod tests {
             panic!()
         };
         assert_eq!(address, Some("fd00::2".parse().unwrap()));
+        let Command::Issuer { ask, .. } = parse(
+            &issuer_args(&[
+                "make-token",
+                "storage",
+                "store-2",
+                "--out",
+                "x",
+                "--address",
+                "10.0.0.22",
+            ]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let Ask::MakeToken { role, address, .. } = ask else {
+            panic!()
+        };
+        assert_eq!(
+            (role, address),
+            (
+                ninelives_join::state::Role::Storage,
+                Some("10.0.0.22".parse().unwrap())
+            )
+        );
     }
 
     #[test]
@@ -1178,7 +1207,15 @@ mod tests {
             "--ca-file",
             "/tmp/ca.pem",
         ];
-        let mut words = vec!["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"];
+        let mut words = vec![
+            "make-token",
+            "storage",
+            "store-3",
+            "--out",
+            "/tmp/s.cfg",
+            "--address",
+            "10.0.0.23",
+        ];
         words.extend_from_slice(&cp);
         let Command::Issuer { control_plane, .. } = parse(&issuer_args(&words), &none).unwrap()
         else {
@@ -1225,7 +1262,15 @@ mod tests {
         assert!(parse(&issuer_args(&["list", "nodes"]), &half).is_ok());
         assert!(
             parse(
-                &issuer_args(&["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"]),
+                &issuer_args(&[
+                    "make-token",
+                    "storage",
+                    "store-3",
+                    "--out",
+                    "/tmp/s.cfg",
+                    "--address",
+                    "10.0.0.23"
+                ]),
                 &half
             )
             .unwrap_err()
@@ -1233,12 +1278,28 @@ mod tests {
         );
         // The group granted holds the issuer's name as its certificate has
         // it.
-        let mut words = issuer_args(&["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"]);
+        let mut words = issuer_args(&[
+            "make-token",
+            "storage",
+            "store-3",
+            "--out",
+            "/tmp/s.cfg",
+            "--address",
+            "10.0.0.23",
+        ]);
         let at = words.iter().position(|w| w == "--issuer-name").unwrap();
         words[at + 1] = words[at + 1].to_uppercase();
         assert!(parse(&words, &none).unwrap_err().contains("lower case"));
         // The address names its certificate's host.
-        let mut words = vec!["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"];
+        let mut words = vec![
+            "make-token",
+            "storage",
+            "store-3",
+            "--out",
+            "/tmp/s.cfg",
+            "--address",
+            "10.0.0.23",
+        ];
         words.extend_from_slice(&["--control-plane", "10.0.0.5:8443"]);
         assert!(parse(&issuer_args(&words), &none).is_err());
     }

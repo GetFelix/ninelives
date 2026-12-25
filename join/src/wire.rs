@@ -498,7 +498,7 @@ pub enum MessageError {
     BadRow,
     /// A Form whose founding set is not 1, 3 or 5 distinct node ids.
     BadFounders,
-    /// A core address that is not 4 or 16 bytes.
+    /// A machine address that is not 4 or 16 bytes.
     BadAddress,
 }
 

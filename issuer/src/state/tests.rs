@@ -690,9 +690,9 @@ fn formed_numbers_the_founders_in_order_once() {
             .map(|f| (f.node.as_str(), f.member, f.address))
             .collect::<Vec<_>>(),
         [
-            ("c2", 1, testutil::core_address("c2")),
-            ("c1", 2, testutil::core_address("c1")),
-            ("c3", 3, testutil::core_address("c3")),
+            ("c2", 1, testutil::machine_address("c2")),
+            ("c1", 2, testutil::machine_address("c1")),
+            ("c3", 3, testutil::machine_address("c3")),
         ]
     );
     assert_eq!(s.member("c2"), Some(1));
@@ -728,7 +728,7 @@ fn formed_names_only_core_nodes_with_a_token_at_their_address() {
     else {
         panic!()
     };
-    members[0].address = testutil::core_address("c2");
+    members[0].address = testutil::machine_address("c2");
     let elsewhere = Entry::Formed {
         members,
         operator,
@@ -762,7 +762,7 @@ fn formed_names_only_core_nodes_with_a_token_at_their_address() {
         panic!()
     };
     s.apply(&Entry::TokenMade(TokenMade {
-        address: Some(testutil::core_address("c3")),
+        address: Some(testutil::machine_address("c3")),
         ..t
     }))
     .unwrap();
@@ -794,23 +794,31 @@ fn formed_is_refused_once_a_core_node_has_joined() {
 }
 
 #[test]
-fn only_a_core_token_has_an_address_and_a_founder_keeps_its_own() {
+fn a_worker_s_token_has_no_address_and_a_founder_keeps_its_own() {
     let mut s = with_core_tokens();
-    let Entry::TokenMade(t) = testutil::token_made(20, Role::Storage, "s1") else {
+    let Entry::TokenMade(t) = testutil::token_made(20, Role::Worker, "w1") else {
         panic!()
     };
-    let storage = Entry::TokenMade(TokenMade {
-        address: Some(testutil::core_address("s1")),
+    let worker = Entry::TokenMade(TokenMade {
+        address: Some(testutil::machine_address("w1")),
         ..t
     });
-    assert_eq!(refuse(&mut s, &storage), Refusal::Formation);
+    assert_eq!(refuse(&mut s, &worker), Refusal::Formation);
+    // A storage token has its machine's address (formation.md, "A broker's
+    // own address").
+    s.apply(&testutil::token_made(22, Role::Storage, "s1"))
+        .unwrap();
+    assert_eq!(
+        s.token(&id(22)).unwrap().address,
+        Some(testutil::machine_address("s1"))
+    );
     s.apply(&testutil::formed(&["c1", "c2", "c3"])).unwrap();
     // A founder's next token: at its own address, and as core.
     let Entry::TokenMade(t) = testutil::token_made(21, Role::Core, "c1") else {
         panic!()
     };
     let moved = Entry::TokenMade(TokenMade {
-        address: Some(testutil::core_address("c2")),
+        address: Some(testutil::machine_address("c2")),
         ..t.clone()
     });
     assert_eq!(refuse(&mut s, &moved), Refusal::Formation);
@@ -843,7 +851,7 @@ fn a_core_node_joined_after_form_gets_the_next_number_once() {
     assert_eq!(s.member("c2"), Some(3));
     assert_eq!(
         s.node("c3").unwrap().address,
-        Some(testutil::core_address("c3"))
+        Some(testutil::machine_address("c3"))
     );
     // A worker gets none.
     s.apply(&testutil::token_made(1, Role::Worker, "w1"))

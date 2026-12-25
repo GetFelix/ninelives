@@ -49,14 +49,18 @@ import check_image as ci  # noqa: E402
 # (issuer.md, "Where it runs").
 ISSUER_NAME = "issuer.join-test.example"
 ISSUER_ADDR = ("127.0.0.1", 7443)
-ROLE, NODE = "storage", "storage-1"
+# The machine that joins, at the fixed address its token gives it. Nothing
+# connects to it here.
+ROLE, NODE, NODE_ADDR = "storage", "storage-1", "192.0.2.21"
 # The names a storage machine's answer carries (issuer/src/join.rs, env):
-# the node id under its two names, and the storage brokers with Felix's client port, this
-# machine's own among them. The join refuses an answer with a name the
+# the node id under its two names, the storage brokers with Felix's client
+# port, this machine's own among them, and where its own broker is reached,
+# by its peers and by clients. The join refuses an answer with a name the
 # image's services do not list in join_env, so --join-env lists them as the
 # production image's felixd and broker services do.
-JOIN_ENV = ("FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_NODE_ID")
+JOIN_ENV = ("FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_CLIENT_ADVERTISE_ADDR", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID")
 BROKER_PORT = 7000
+INTERNAL_PORT = 5001
 # The partition, the join config's layout (join.md, "The config partition").
 PARTITION = 1 << 20
 MAGIC = b"NLJOIN01"
@@ -184,6 +188,10 @@ def output_errors(data: pathlib.Path, config: bytes, role: str, node: str) -> li
     env = (join / "env").read_text() if (join / "env").is_file() else ""
     if f"FELIXD_NODE_ID={node}\n" not in env:
         errors.append(f"join/env does not name the node {node}: {env!r}")
+    # A storage machine's broker is reached at its token's address (formation.md).
+    advertised = {f"FELIX_NODE_ADVERTISE_ADDR={NODE_ADDR}:{INTERNAL_PORT}", f"FELIX_CLIENT_ADVERTISE_ADDR={NODE_ADDR}:{BROKER_PORT}"}
+    if role == "storage" and not advertised <= set(env.splitlines()):
+        errors.append(f"join/env does not say where the machine's broker is: {env!r}")
     for kind in ROLE_KINDS[role]:
         service, stem = KIND_FILES[kind]
         for ext in ("pem", "key"):
@@ -374,7 +382,7 @@ class Host:
 
     def joined(self) -> str | None:
         config_file = self.work / "join-config"
-        log(self.ceremony("make-token", "--role", ROLE, "--node", NODE, "--out", str(config_file)))
+        log(self.ceremony("make-token", "--role", ROLE, "--node", NODE, "--address", NODE_ADDR, "--out", str(config_file)))
         self.config = config_file.read_bytes()
         # The directories the init makes at boot step 5 (init.md), here
         # root's, since nothing else runs.

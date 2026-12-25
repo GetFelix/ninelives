@@ -332,7 +332,7 @@ fn a_test_ceremony_provisions_an_issuer_and_its_operator_makes_a_token() {
         &certificate,
         Role::Storage,
         "storage-1",
-        None,
+        Some("192.0.2.21".parse().unwrap()),
     )
     .unwrap();
     assert_eq!(config.len(), PARTITION_SIZE);

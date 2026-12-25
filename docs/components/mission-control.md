@@ -170,8 +170,8 @@ and client certificate:
 It looks every two seconds, and every read is bounded, so a look costs the
 same however long the streams are. What a bound leaves out is shown as "not
 known". Lease history and effects are not read yet. Machine figures
-(CPU, memory, disk, network) need the collector's machine reports, whose read
-path is not designed.
+(CPU, memory, disk, network) need the machines' reports, which are designed in
+[figures.md](figures.md) and not built.
 
 How far behind a workload is can be a range. A workload that writes nothing
 for an input, as a filter does, leaves no mark of having read it until its next
@@ -282,10 +282,10 @@ against the sample; none is sent until the read path
 ([#274](https://github.com/GetFelix/ninelives/issues/274)), `nl-ops` and the
 VM driver ([#264](https://github.com/GetFelix/ninelives/issues/264)) exist.
 
-**Alerts (designed, previewed, not sent).** An alert rule is a record on
-`sys.alerts` (`ninelives:alert/rule@1`: subject, metric, threshold, how many
-reports running, target), set through a request like any other write.
-Whether it fires is decided by a workload that folds the collector's reports
+**Alerts (designed, previewed, not sent).** An alert rule is set by a
+request like any other write (`ninelives:alert/set@1` on `sys.intake`,
+[figures.md](figures.md#alerts)): subject, figure, limit, for how long, target.
+Whether it fires is decided by a workload that folds the machines' reports
 and the rules, so a firing traces back with `fx why` and replay checks it.
 The notification is an effect (`ninelives:notify/mail@1` or
 `ninelives:notify/webhook@1`, 0013), sent at most once per firing under that
@@ -490,8 +490,6 @@ not cover yet:
 
 ## Open questions
 
-- Where machine figures come from: the collector's reports need a read path
-  over mutual TLS.
 - Per-tenant audit reads need a Felix change: until then only an operator can
   read the control-plane audit log.
 - Step-up sign-in (asking the IdP for a fresh login before a reimage or a

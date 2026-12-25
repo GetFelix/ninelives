@@ -5,8 +5,7 @@ Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not 
 splits", and the DNS row under it, within what
 [#69](https://github.com/GetFelix/ninelives/issues/69) decided for the
 applier ([Bounding the clock and the network helpers](init.md#bounding-the-clock-and-the-network-helpers)).
-The choices that are Gabriel's are at the end, each with a pick. Not
-built.
+The choices are at the end, each with its pick.
 
 ## What it does
 
@@ -33,6 +32,8 @@ only the parser's typed answers.
   (15, 119), NTP servers (42), static routes (33), vendor options (43),
   proxy and boot options are read past and dropped. A search domain from
   the network would make short names resolve somewhere the network chose.
+- **No RELEASE.** A restart or a reboot asks for the same address again,
+  which the cluster's records of peer addresses rely on.
 - **No lease kept across boots** (no INIT-REBOOT). Each boot starts with a
   DISCOVER; a cloud's server gives the same address back. The service
   writes nothing to `$DATA` and runs with or without the data partition.
@@ -104,10 +105,12 @@ again, so a parser bug reaches no further than a typed lease would.
 
 ### Which NICs
 
-A NIC is one rtnetlink reports as `ARPHRD_ETHER`, with a parent device
+A NIC is one rtnetlink reports as `ARPHRD_ETHER` with a MAC, never
+loopback, that the service's `--nic` arguments allow. `--nic any`, on
+every image today, takes a link with a parent device
 (`IFLA_PARENT_DEV_NAME`, which bridges, VLANs, taps and veths lack) and no
-`IFLA_INFO_KIND`, and whose name or MAC the service's `--nic` arguments
-allow: `--nic any` on every image today. Each gets its own lease. Default
+`IFLA_INFO_KIND`; `name:<name>` and `mac:<MAC>` take that link as the
+image names it. Each gets its own lease. Default
 routes carry metric 100 plus the NIC's position in index order, so the
 first NIC's wins and the next takes over if that lease ends.
 
@@ -144,7 +147,8 @@ current ones counts; in REQUESTING, RENEWING and REBINDING only from the
 server chosen. A NAK goes back to INIT after 10 s, never at once. At T1 a
 REQUEST goes to the server's address at the Ethernet address the ack came
 from; at T2 it is broadcast; at the lease's end the address and its routes
-are removed. A new ack that changes nothing changes nothing on the NIC.
+are removed. A NAK while renewing or rebinding removes them at once. A new
+ack that changes nothing changes nothing on the NIC.
 
 ### `/run/resolv/resolv.conf`
 
@@ -165,12 +169,13 @@ lookup, which TLS must then hold.
 - N3. Every address and route the applier adds comes from a lease that
   passed the bounds above; it never touches loopback or an interface that
   is not a chosen NIC.
-- N4. Every frame the applier sends is a DISCOVER, REQUEST or RELEASE it
-  built itself, from its own MAC, to port 67.
+- N4. Every frame the applier sends is a DISCOVER or REQUEST it built
+  itself, from its own MAC, to port 67.
 - N5. No NIC sends more than one DISCOVER in 4 s, or restarts from a NAK
   sooner than 10 s, whatever the network sends.
 - N6. A lease is never used past its end; at its end the address and every
-  route it added are gone.
+  route it added are gone. The address carries the lease as its kernel
+  lifetime, so this holds even with the applier stopped.
 
 ## Failure modes
 

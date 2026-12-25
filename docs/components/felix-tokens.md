@@ -4,8 +4,8 @@ Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not 
 [#6](https://github.com/GetFelix/ninelives/issues/6), and the `nl-renew`
 row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere)
-("Assertion request, token exchange, felixd refresh"). The choices that are
-Gabriel's are at the end, each with a pick.
+("Assertion request, token exchange, felixd refresh"). The choices are at
+the end, each with its pick.
 
 The join gives each service certificates. Felix wants tokens: a broker
 needs a `felix-controlplane` token for its node credential, and felixd a

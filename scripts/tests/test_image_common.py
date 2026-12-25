@@ -286,7 +286,7 @@ class Variants(unittest.TestCase):
     # The production image's own services (#5, #6): the join, then Felix,
     # felixd, their renewal helpers and nl-tpm.
     PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd", "control-plane", "form", "broker",
-                  "felixd"]
+                  "broker-storage", "felixd"]
 
     def test_production_adds_the_join_and_felix(self):
         config = ic.tomllib.loads(ic.variant_init_config("production").decode())
@@ -308,7 +308,7 @@ class Variants(unittest.TestCase):
                 self.assertGreater(s["phase"], join["phase"], s["name"])
         users = {(u["name"], u["uid"], u["gid"]) for u in ic.variant_users("production")["user"]}
         for s in config["service"]:
-            owner = s.get("renews", s["name"])
+            owner = s.get("renews", s.get("role_variant_of", s["name"]))
             self.assertIn((owner, s["uid"], s["gid"]), users, s["name"])
         programs = ["join", "tpm", "renew", "felix-controlplane", "form", "felix-broker", "felixd"]
         self.assertEqual(ic.variant_files("production"),

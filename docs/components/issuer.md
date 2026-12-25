@@ -190,10 +190,18 @@ Decided, for the issuer's side:
   it on every role, and the init refuses a machine's whole join env when a
   value its role's services list is missing. `FELIXD_NODE_ID` is the node id, and so
   is `FELIX_NODE_ID` on every role that runs a broker (core and storage).
+  On those roles `FELIX_NODE_ADVERTISE_ADDR` is the machine's fixed address
+  at the broker's internal port, 5001, and on storage
+  `FELIX_CLIENT_ADVERTISE_ADDR` is the same address at the client port from
+  `config` ([formation](formation.md#a-brokers-own-address)); a core
+  machine's is its Raft member address. A storage token without an address,
+  one made before storage machines had one, is refused with
+  `token_refused`, and the token stays open.
   Every other value comes from `config`, which may not use those names, the
   Raft values below, or the join's own (`NINELIVES_*`,
-  `FELIX_BOOTSTRAP_TOKEN`). The image must list `FELIX_NODE_ID` in a
-  service's `join_env` before storage machines join an issuer that sends it.
+  `FELIX_BOOTSTRAP_TOKEN`). The image must list `FELIX_NODE_ID` and the
+  advertised addresses in a service's `join_env` before machines join an
+  issuer that sends them.
 - A re-delivery signs each certificate again with the same serial, key,
   incarnation and validity: `notBefore` and `notAfter` are worked out from
   the Joined entry's time, so the to-be-signed bytes are those of the first
@@ -508,7 +516,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | Entry | Type | Fields |
 |---|---|---|
 | Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the five roots' fingerprints, the storage root's last ([0029](../decisions/0029-storage-peer-certificates.md)); the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
-| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)); for a core token, the machine's address, tag 11, 4 or 16 bytes, absent in tokens made before it ([formation](formation.md)) |
+| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)); for a core or storage token, the machine's address, tag 11, 4 or 16 bytes, absent in core tokens made before it and storage tokens made before storage machines had one, never on a worker's ([formation](formation.md)) |
 | TokenRevoked | 3 | Token id; operator; time |
 | Held | 4 | Token id; the proven kinds and public keys; time; for an attested join, the cluster key |
 | Blocked | 5 | Token id; time |
@@ -559,7 +567,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 
 | Command | Code | Arguments | Result |
 |---|---|---|---|
-| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)); the core machine's address, required on a core token and refused on any other ([formation](formation.md)) | The join config blob, ready for the config partition; refused for a core token without a usable address (not unspecified, multicast or broadcast), or for a founder at another address than Form recorded |
+| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)); the machine's fixed address, required on a core or storage token and refused on a worker's ([formation](formation.md)) | The join config blob, ready for the config partition; refused for a core or storage token without a usable address (not unspecified, multicast or broadcast), a worker's with one, or for a founder at another address than Form recorded |
 | Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
 | Approve | 3 | Token id; the fingerprint the operator read on the console: the first 16 bytes of the held keys' SHA-256, all the console shows | done; not found; refused if no Held matches, if the token is Blocked, or if the 16 bytes differ from the first 16 of the Held keys' fingerprint |
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |

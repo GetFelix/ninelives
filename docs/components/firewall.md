@@ -53,7 +53,9 @@ Felix release it ships ([#6](https://github.com/GetFelix/ninelives/issues/6)).
 - a UDP port in `connect_local`, and one port in both of a service's
   `connect` and `connect_local`;
 - `listen` or `listen_local` on a `once` service, two services listening
-  on one port, and one port in both of a service's lists;
+  on one port, unless one is the other's role variant, which never runs on
+  the same machine ([init.md](init.md#role-variants)), and one port in both
+  of a service's lists;
 - `metadata = true` on anything but the `first_boot` service, or with no
   `machine.metadata`;
 - a `machine.metadata` address that is not a unicast address on the network:

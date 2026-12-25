@@ -651,9 +651,9 @@ Decided:
   `fx issuer revoke-token <token>`, `fx issuer approve <token>
   <fingerprint>`, `fx issuer make-token <role> <node> --out <path>
   [--address <ip>] [--lifetime-mins <n>] [--from <prefix>]` and
-  `fx issuer form <node>...`. A core token takes the machine's fixed
-  address with `--address`, which fx requires for core and refuses for any
-  other role; `form` sends 1, 3 or 5 core nodes, member 1 first (both
+  `fx issuer form <node>...`. A core or storage token takes the machine's
+  fixed address with `--address`, which fx requires for both and refuses
+  for a worker's ([A broker's own address](formation.md#a-brokers-own-address)); `form` sends 1, 3 or 5 core nodes, member 1 first (both
   follow the [formation design](formation.md)). Without `--yes`
   each prints the issuer it would ask, what it would ask and as which
   operator, sends nothing and exits 0. With `--yes` it sends the command

@@ -20,7 +20,7 @@ roles = ["core", "storage", "worker"]
 phase = 2
 kind = "once"
 first_boot = true
-exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BOOTSTRAP_TOKEN,FELIX_BROKERS,FELIX_CONTROLPLANE_URL,FELIX_NODE_ID,FELIX_RAFT_CLUSTER_ID,FELIX_RAFT_INITIAL_CLUSTER_STATE,FELIX_RAFT_NODE_ID,FELIX_RAFT_PEERS,FELIX_SERVER_NAME,NINELIVES_ATTESTED,NINELIVES_ISSUERS,NINELIVES_ISSUER_NAME"]
+exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BOOTSTRAP_TOKEN,FELIX_BROKERS,FELIX_CLIENT_ADVERTISE_ADDR,FELIX_CONTROLPLANE_URL,FELIX_NODE_ADVERTISE_ADDR,FELIX_NODE_ID,FELIX_RAFT_CLUSTER_ID,FELIX_RAFT_INITIAL_CLUSTER_STATE,FELIX_RAFT_NODE_ID,FELIX_RAFT_PEERS,FELIX_SERVER_NAME,NINELIVES_ATTESTED,NINELIVES_ISSUERS,NINELIVES_ISSUER_NAME"]
 uid = 920
 gid = 920
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
@@ -187,22 +187,22 @@ stop_timeout_s = 5
 run_timeout_s = 300
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
-# The broker, on core and storage machines (join.md, "Core machines are
-# internal-only"). It cannot start yet: Felix needs FELIX_NODE_ADVERTISE_ADDR,
-# an address and port its peers reach it on, beside FELIX_NODE_ID, and no
-# design gives a machine that value (a storage machine has no fixed
-# address, formation.md), so it exits at start and is restarted. It is
-# here because the join writes credentials/broker on both roles, which
-# the init makes only for a service in the config, and so its settings
-# are reviewed now. What differs between a core broker and a storage one
-# is open too, since one service has one env and one port list on every
-# role: until then it runs as a core broker everywhere, which fails safe.
-# FELIX_NODE_ROLE = internal places no shard on it (T72), and only the
-# internal port is listed, so the client port stays closed (S7). The
-# client listener is configured as S10 asks for when it opens.
+# The broker (formation.md, "A broker's own address"), as two services that
+# run one program at one account, uid 1102, and never on one machine: the
+# init's role variants (init.md, "Role variants"). Both share the broker's
+# credential directory, which the join writes as credentials/broker, and its
+# renewal helper, renew-broker. Each advertises its machine's fixed address,
+# which the issuer gives in FELIX_NODE_ADVERTISE_ADDR at the internal port,
+# 5001, the port FELIX_INTERNAL_BIND binds.
+#
+# On a core machine, `broker`: internal-only (join.md, "Core machines are
+# internal-only"). FELIX_NODE_ROLE = internal places no shard on it (T72),
+# and only the internal port is listed, so the client port stays closed
+# (S7); its client listener is configured as S10 asks for, and nothing
+# reaches it.
 [[service]]
 name = "broker"
-roles = ["core", "storage"]
+roles = ["core"]
 phase = 4
 kind = "long-running"
 exec = ["/usr/lib/felix/felix-broker"]
@@ -212,10 +212,40 @@ state_dir = "broker"
 quota = "64G"
 on_launcher_loss = "reboot"
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_NODE_ROLE = "internal", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker/durable" }
-join_env = ["FELIX_CONTROLPLANE_URL", "FELIX_NODE_ID"]
+join_env = ["FELIX_CONTROLPLANE_URL", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID"]
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
 landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/broker", "/var/lib/ninelives/credentials/broker"], execute = ["/usr/lib"] }
 listen = ["udp/5001"]
+# The metrics listener, on loopback only.
+listen_local = ["tcp/9100"]
+connect = ["tcp/8443", "udp/5001"]
+stop_timeout_s = 60
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 1000, memory_min = "0", memory_low = "512M", memory_max = "4G", io_weight = 1000, pids_max = 1024 }
+
+# On a storage machine, `broker-storage`: the cluster's brokers, which hold
+# tenants' shards and serve clients. It has no FELIX_NODE_ROLE, so the
+# control plane places shards on it, and it listens on the client port, 5000,
+# as well as the internal one. The issuer gives FELIX_CLIENT_ADVERTISE_ADDR at
+# the client port its config names, the one FELIX_BROKERS lists. Its own
+# state directory holds its log.
+[[service]]
+name = "broker-storage"
+roles = ["storage"]
+role_variant_of = "broker"
+phase = 4
+kind = "long-running"
+exec = ["/usr/lib/felix/felix-broker"]
+uid = 1102
+gid = 1102
+state_dir = "broker-storage"
+quota = "64G"
+on_launcher_loss = "reboot"
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker-storage/durable" }
+join_env = ["FELIX_CLIENT_ADVERTISE_ADDR", "FELIX_CONTROLPLANE_URL", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID"]
+seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/broker-storage", "/var/lib/ninelives/credentials/broker"], execute = ["/usr/lib"] }
+listen = ["udp/5000", "udp/5001"]
 # The metrics listener, on loopback only.
 listen_local = ["tcp/9100"]
 connect = ["tcp/8443", "udp/5001"]

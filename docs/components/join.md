@@ -319,8 +319,8 @@ from its registry, never taken from the request.
 | Kind | CA | Names | EKU | Service | Files in `$DATA/credentials/<service>/` |
 |---|---|---|---|---|---|
 | felixd client | cluster | URI `felix:principal:<felixd principal>` | client | felixd (every role) | `client.pem`, `client.key` |
-| Broker client listener | cluster | DNS: the node id's name; on a storage broker also the cluster's broker name, never on a core broker ([Core machines are internal-only](#core-machines-are-internal-only)) | server | broker (core, storage, core-dev) | `tls.pem`, `tls.key` |
-| Broker internal | internal | DNS = node id | server, client | broker | `internal.pem`, `internal.key` |
+| Broker client listener | cluster | DNS: the node id's name; on a storage broker also the cluster's broker name and IP = its fixed address, never on a core broker ([Core machines are internal-only](#core-machines-are-internal-only)) | server | broker (core, storage, core-dev) | `tls.pem`, `tls.key` |
+| Broker internal | internal | DNS = node id; for a core or storage machine with a fixed address also IP = that address ([formation](formation.md#a-brokers-own-address)) | server, client | broker | `internal.pem`, `internal.key` |
 | Broker control-plane client | cluster | URI `felix:principal:<broker principal>` | client | broker | `cp-client.pem`, `cp-client.key` |
 | Control-plane API | cluster | DNS: the control plane's name, the node id's name; for a Raft member also IP = its address | server | control plane (core) | `api.pem`, `api.key` |
 | Control-plane Raft | Raft | DNS = member id (the node id); for a Raft member also URI `felix:principal:raft-member:<cluster id>:<member number>` and IP = its address | server, client | control plane | `raft.pem`, `raft.key` |
@@ -628,6 +628,13 @@ decimal from 1; peers as `<number>=<address>:9444` in number order, an IPv6
 address in brackets, written exactly as the issuer writes them, no address
 twice, this machine's number among them; `new` with a seed, or `existing`
 without one. A seed without the Raft values is refused.
+Following [A broker's own address](formation.md#a-brokers-own-address):
+`FELIX_NODE_ADVERTISE_ADDR`, when sent, is only on a role that runs a
+broker, at port 5001, and on a Raft member at the address the peer list
+gives it; `FELIX_CLIENT_ADVERTISE_ADDR`, when sent, is only on a storage
+machine, beside it, at the same address and any port but 0. Each is an
+address a connection can go to (not unspecified, multicast or broadcast),
+an IPv6 address in brackets, written exactly as the issuer writes it.
 The node id is one lowercase DNS label: letters, digits and inner hyphens,
 starting with a letter. Role `4` stays free for `core-dev` (J18); until the
 image lists it, an Issued naming it does not read, which is the permanent
@@ -776,7 +783,8 @@ and the machine a new incarnation.
   `GLIBC_TUNABLES` even if listed, every value is printable ASCII under
   1 KiB, the whole file fits the init's 4096 bytes
   ([init design](init.md#the-config)), and `FELIXD_NODE_ID` equals the
-  node id;
+  node id; the Raft values and the broker's advertised addresses are as
+  [the answer's format](#the-exchange-with-the-issuer) says above;
 - the issuer's time in Issued is within 60 seconds of the local clock,
   as it was in Hello ([Time](#time)).
 

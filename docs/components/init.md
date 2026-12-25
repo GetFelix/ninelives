@@ -101,14 +101,16 @@ design. Every one runs under its own non-zero uid from its first instruction
 | nl-tpm | `nl-tpm` ([attested-join.md](attested-join.md#renewal)) | core | 3 | Signs renewals with the cluster key for the renewal helpers' uids; the only process that opens the TPM after the join. |
 | control-plane | Felix release | core | 3 | Raft over mutual TLS with the member's certificate, the API over TLS with the cluster's client CA, the bootstrap listener on loopback ([formation.md](formation.md)). |
 | form | `nl-form` ([formation.md](formation.md#the-cluster-tenant)) | core | 4, once each boot | Makes the cluster tenant through its own control plane's bootstrap listener, once, and records that it has; every later boot it reads the record and exits 0 at once. Its own uid, `form`, not the control plane's (below). |
-| broker | Felix release | core, storage | 4 | Needs the control plane. Cannot start until a design gives it the address it advertises (`FELIX_NODE_ADVERTISE_ADDR`); runs as a core broker on both roles until the core and storage settings can differ (images/production/init.toml). |
+| broker, broker-storage | Felix release | core; storage | 4 | Needs the control plane. One program as two services, `broker` on core (internal-only) and its [role variant](#role-variants) `broker-storage` on storage (shards and clients), at one account; each advertises its machine's fixed address, which the issuer sends ([formation.md](formation.md#a-brokers-own-address)). |
 | felixd | felixd release | all | 5 | Needs Felix ([felixd-contract.md](../felixd-contract.md#starting)). |
 
 The Felix services are named for the directories the join writes their
 certificates into, `credentials/control-plane`, `credentials/broker` and
 `credentials/felixd`, because the init makes `credentials/<service>` for
 each service in the config and nothing else; a role whose credential
-directory had no service would fail its join. The production image's entries are in
+directory had no service would fail its join. A role variant has no
+directory of its own and uses its service's, so `broker-storage` reads
+`credentials/broker`, which the join writes on a storage machine too. The production image's entries are in
 `images/production/init.toml` (#6).
 
 `nl-form` needs two things that are the control plane's on paper: the
@@ -211,7 +213,9 @@ What each part is for:
   uid and gid, and `init check` allows it only with a Landlock write list of
   exactly that service's credential directory. The other exception is
   `state_of`, the one service that works in the `config_partition`
-  service's state ([Serving the provisioned state](#serving-the-provisioned-state)).
+  service's state ([Serving the provisioned state](#serving-the-provisioned-state)),
+  and a role variant, which is another service on other roles
+  ([Role variants](#role-variants)).
 - `env` names files, not secrets. felixd presents the client certificate that
   `FELIX_CLIENT_CERT_FILE` and `FELIX_CLIENT_KEY_FILE` name
   ([contract](../felixd-contract.md#running-it)).
@@ -348,6 +352,10 @@ What each part is for:
   `config_partition` service's `state_dir` at its uid and gid, in a later
   phase: an issuer's `nl-issuer serve`
   ([Serving the provisioned state](#serving-the-provisioned-state)).
+- `role_variant_of = "<service>"` makes a service that service on other
+  roles, with its own env, ports and `state_dir` but the service's account,
+  credential directory and renewal helper: the production image's
+  `broker-storage` ([Role variants](#role-variants)).
 
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
@@ -358,7 +366,8 @@ the config with them ([image.md](image.md#checks), "Only allowed users and
 groups"). `root` is 0:0 and `init` is `init_uid`:`init_gid`; the groups
 `root`, `init`, `nl-stop` (901) and `nl-inspect` (902) have those numbers.
 Each service runs as the user named for it, a renewal helper as its
-service's and a `state_of` service as its provisioning service's, with the config's uid and gid, and its gid is the group named for
+service's, a `state_of` service as its provisioning service's and a role
+variant as the service's it varies, with the config's uid and gid, and its gid is the group named for
 it or one of the two fixed groups. An account that no service runs as is
 refused, so the image names exactly the users its config needs. The files
 must be in the form the build writes: seven fields in `passwd`, four in
@@ -1940,6 +1949,47 @@ sharing is named in the config, as `renews` is, rather than allowed for
 any two services with the same `state_dir`, so a typo that gives two
 services one uid is still refused.
 
+#### Role variants
+
+One init service has one `env`, one port list and one set of Landlock rules
+on every role it runs on. When a program must run differently on two roles,
+as Felix's broker does (internal-only on core, serving clients on storage:
+[formation](formation.md#a-brokers-own-address)), the second form is a
+role variant: `role_variant_of = "<service>"`. `init check` allows it only
+like this:
+
+- it names a service that is not itself a role variant, a renewal helper, a
+  `state_of` service, the `first_boot` service or the `config_partition`
+  one;
+- it runs that service's `exec` under its `seccomp`, with its `kind` and
+  `phase`, at its uid and gid;
+- its roles meet neither the service's nor any other variant's of it, so no
+  machine runs two of them, and a uid, a port and a credential directory
+  are still one service's on any one machine;
+- it has no `first_boot`, `config_partition`, `renews`, `state_of`,
+  `console`, `children` or `ambient`.
+
+What it shares: the account (it runs as the user named for the service,
+and has none of its own), the credential directory, which the init makes
+only for the service and the join writes under the service's name, and the
+service's renewal helper, which renews the service, never a variant, and
+runs on every role any of them runs on. A variant and its service may list
+the same `listen` port, since only one of them is on a machine. What is its
+own: `env`, `join_env`, the port lists, Landlock rules, `state_dir`,
+`quota`, rlimits and cgroup limits. PID 1 needs nothing new for it: on a
+role it is the one service of that name and uid that runs, and the packet
+filter's ruleset for the role holds only its ports.
+
+Decided: a variant, not one service with settings per role. Per-role
+settings would put a choice into every field PID 1, the packet filter and
+the image checks read; a variant is a whole service like any other, checked
+by the same rules, and the only new thing is what it shares. Decided: the
+same program and filter, kind and phase, because what the variant shares
+is an account, and an account shared by two different programs would let
+either rewrite what the other keeps. Decided: named in the config, as
+`renews` and `state_of` are, so a typo that gives two services one uid is
+still refused.
+
 #### The provisioning block on the console
 
 While `nl-issuer provision` waits for the ceremony's answer it exits 75,
@@ -3000,6 +3050,7 @@ lands at a random point of the shutdown.
 | The config partition reaches the join as fd 3 on a first boot only, after its checks, and no other service or launcher holds it | Unit, built: `config_partition` picks the one `ninelives-config` on the root's disk and fails each check (none, two, a root on two disks, a refused open, another device behind the fd, the wrong size on the fd or in sysfs, before LBA 34, into the last 33 sectors, an overlap) with the fd closed; `boot_plan` opens it after the data partition and before the launchers only with a join and no `join/role`, and records a failure without degrading; `launcher::gaps` keeps a third fd; `phases` releases the join's launcher once, when the join is done after exit 0, and never another's. qemu waits for an image that runs the join: the test image has none, and adding one would need `nl-join` and a first-boot probe in it | I11, I20 |
 | On an issuer the config partition reaches the `config_partition` service as fd 3 while its file is absent, and nothing else holds it | Unit, built: `init check` refuses a second such service, one beside a join, a long-running one, one in phase 0, one that is the join, one with `ambient`, `join_env` or `console`, one without a `state_dir`, and a file that is absolute, has an empty, `.` or `..` component, or lies outside `<state_dir>/`; the config names the file as the gate and that service, alone, as the holder; `boot_plan` looks the file up after the data partition and opens the partition before the launchers only when it is absent, and opens nothing when it is there; the lookup on a real directory counts only "no such file" as absent, not a link, a path out of `$DATA`, a directory or a socket; `phases` releases that service's launcher once, when it is done after exit 0. The launcher's side is the join's (the fd rows above). qemu waits for an issuer image | I11, I20 |
 | `state_of`: the issuer's serving service runs at the provisioning service's uid and gid with no `state_dir` of its own; `init check` refuses it naming another service, no service, or itself, at another uid or gid, in the same or an earlier phase, `once`, with its own `state_dir`, with `ambient`, and a second service naming the same one; without it the shared uid is refused. *Built:* unit tests and `tests/check.rs` | unit | issuer.md, the files table |
+| `role_variant_of`: a service's role variant runs its `exec` under its `seccomp`, kind and phase, at its uid and gid, on roles none of its other forms runs on, as the service's user, with the service's credential directory and renewal helper, and may share its `listen` ports; `init check` refuses one naming no service, itself, another variant, a renewal helper or the join, at another uid, program, filter or phase, on a role the service runs on, or with `ambient`, and a helper that renews a variant or runs on fewer roles than all of them; without it the shared uid and ports are refused. *Built:* unit tests, and the production config in `tests/check.rs` | unit | formation.md, "A broker's own address" |
 | The `config_partition` service exits 75: `<state_dir>/block` is read and shown as `provisioning` records, a line each with its `line` and `block`; a block not in `nl-issuer`'s form, over 1 KiB, not a regular file or behind a link is recorded and not shown, no file records nothing, and its other exits and the join's 75 read nothing. *Built:* unit tests of the form check (the issuer's 755-byte layout, every short last line, each malformed variant), the read on a real directory, the record, the machine and the loop. qemu waits for an issuer image | issuer.md, provisioning |
 | `$DATA/join/env` planted with `LD_PRELOAD`, `GLIBC_TUNABLES`, a symlink, a FIFO, an oversized file and binary bytes; with the FIFO the main loop keeps running (watchdog petted, stop requests handled) | qemu | I12, I14, hostile inputs |
 | `init check` rejects overlapping `env` and `join_env`, `LD_*`, and uid 0 or a shared uid | unit | I12 |

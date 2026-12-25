@@ -48,11 +48,13 @@ pub const MAX_EVENT_LOG: usize = 32 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
 
 const TAG_TYPE: u16 = 1;
-const LAST_TAG: u16 = 10;
+const LAST_TAG: u16 = 11;
 /// Issued's repeatable tags: one record per kind's certificates, and one per
 /// env value.
 const TAG_CERTS: u16 = 9;
 const TAG_ENV: u16 = 10;
+/// Issued's storage root (0029), after the env lines.
+const TAG_STORAGE_ROOT: u16 = 11;
 /// Renewed's one repeatable tag: one record per kind's certificates.
 const TAG_RENEWED_CERTS: u16 = 2;
 
@@ -118,17 +120,20 @@ pub enum Kind {
     ControlPlaneApi,
     /// The control plane's Raft certificate.
     ControlPlaneRaft,
+    /// The link between a VM disk's two copies (0029).
+    StoragePeer,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
         Kind::BrokerControlPlaneClient,
         Kind::ControlPlaneApi,
         Kind::ControlPlaneRaft,
+        Kind::StoragePeer,
     ];
 
     /// The kind with this wire value.
@@ -147,6 +152,7 @@ impl Kind {
             Kind::BrokerControlPlaneClient => 4,
             Kind::ControlPlaneApi => 5,
             Kind::ControlPlaneRaft => 6,
+            Kind::StoragePeer => 7,
         }
     }
 }
@@ -225,6 +231,8 @@ pub struct Issued {
     pub internal_root: Vec<u8>,
     /// The Raft CA's root, in DER.
     pub raft_root: Vec<u8>,
+    /// The storage CA's root, in DER (0029).
+    pub storage_root: Vec<u8>,
     /// One entry per kind, kinds strictly increasing.
     pub certs: Vec<IssuedCert>,
     /// `join/env`'s values, names strictly increasing.
@@ -456,7 +464,7 @@ pub enum MessageError {
     BadCommand(u8),
     /// An AdminAnswer outcome this protocol does not define.
     BadOutcome(u8),
-    /// An Intermediate's CA that is not cluster, internal or Raft.
+    /// An Intermediate's CA that is not cluster, internal, Raft or storage.
     BadCa(u8),
     /// An Intermediate's step this protocol does not define.
     BadStep(u8),
@@ -796,7 +804,7 @@ impl Message {
             TYPE_AWAITING_APPROVAL => &[2],
             TYPE_ACTIVATE => &[2, 3],
             TYPE_REFUSED => &[2, 3],
-            TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10],
+            TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10, TAG_STORAGE_ROOT],
             TYPE_RENEW => &[2, 3, 4],
             TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
             TYPE_ASSERT => &[],
@@ -1125,6 +1133,10 @@ fn encode_issued(body: &mut Vec<u8>, issued: &Issued) -> Result<(), MessageError
         let line = format!("{name}={value}");
         records::push(body, TAG_ENV, line.as_bytes())?;
     }
+    if !cert_len_ok(&issued.storage_root) {
+        return Err(MessageError::BadCert);
+    }
+    records::push(body, TAG_STORAGE_ROOT, &issued.storage_root)?;
     Ok(())
 }
 
@@ -1190,6 +1202,7 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         env.push((name.to_owned(), value.to_owned()));
     }
     check_env(env.iter().map(|(n, v)| (n.as_str(), v.as_str())))?;
+    let storage_root = root(TAG_STORAGE_ROOT)?;
 
     Ok(Message::Issued(Box::new(Issued {
         node_id,
@@ -1199,6 +1212,7 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         cluster_root,
         internal_root,
         raft_root,
+        storage_root,
         certs,
         env,
     })))

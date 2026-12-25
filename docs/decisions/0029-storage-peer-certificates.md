@@ -1,6 +1,6 @@
 # 0029: The storage peer link has a certificate kind and a root of its own
 
-**Status:** Proposed. It adds a seventh certificate kind to
+**Status:** Accepted, 2026-12-25. It adds a seventh certificate kind to
 [0008](0008-ca-keys-and-machine-certificates.md) and the join's table, for
 [0022](0022-vm-disks-on-two-machines.md)'s link between a volume's two copies.
 
@@ -31,7 +31,7 @@ A seventh kind, **storage peer**, under a new **storage root**:
 
 | Kind | CA | Names | EKU | Service | Files in `$DATA/credentials/storage-replicated/` |
 |---|---|---|---|---|---|
-| Storage peer | storage | DNS = node id | server, client | `storage-replicated` (compute machines whose image carries the plugin) | `peer.pem`, `peer.key` |
+| Storage peer | storage | DNS = node id | server, client | `storage-replicated` (worker machines, whose image carries the plugin) | `peer.pem`, `peer.key` |
 
 - **Its own root**, `trust/storage.pem`, as 0008 gives the Raft and issuer
   their own: the keeper trusts only this root, so whether a caller is a
@@ -39,7 +39,10 @@ A seventh kind, **storage peer**, under a new **storage root**:
   yearly ceremony signs one more intermediate.
 - **Issued only to machines whose image carries the plugin**, from the
   issuer's registry like every other kind, never from the request. A machine
-  without the plugin never holds one.
+  without the plugin never holds one. The registry knows a machine by its
+  role, and the VMs, so their disks' copies, run on workers, whose one
+  image carries the plugin: so the rule is the worker role. Core and
+  storage machines hold none.
 - **24 hours, renewed at 12**, like every machine certificate (S19), by the
   same `nl-renew` the other services use.
 - **The keeper checks more than the chain:** the certificate's node id must be

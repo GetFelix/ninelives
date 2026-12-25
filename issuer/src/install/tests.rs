@@ -204,7 +204,7 @@ fn a_request_then_its_answer_provision_the_issuer() {
     let keys = crate::rotation::DataKeys(issuer.data.clone());
     let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
     assert_eq!(loaded.server_chain.len(), 2);
-    assert_eq!(loaded.client_roots.len(), 3);
+    assert_eq!(loaded.client_roots.len(), 4);
     assert_eq!(loaded.config.broker_port, c.request.broker_port);
     assert_eq!(loaded.config.addresses, c.request.addresses);
     assert_eq!(loaded.assertion_keys.len(), 1);

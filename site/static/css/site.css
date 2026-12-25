@@ -685,6 +685,7 @@ main { display: block; }
   .lost-art svg { max-width: 560px; margin: 0; }
   .section-head { grid-template-columns: 1fr; margin-bottom: 40px; }
   .nav .gh span { display: none; }
+  .nav a, .nav button { padding: 11px 8px; white-space: nowrap; }
 }
 /* Phone */
 @media (max-width: 680px) {

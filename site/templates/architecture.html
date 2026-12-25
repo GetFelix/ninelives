@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% block title %}Architecture | NineLives{% endblock title %}
+{% block ogtitle %}{{ section.title }}{% endblock ogtitle %}
+{% block head %}
+<link rel="stylesheet" href="{{ get_url(path='css/architecture.css') }}?h={{ get_hash(path='css/architecture.css', sha_type=256, base64=false) | truncate(length=12, end='') }}">
+<script defer src="{{ get_url(path='js/architecture.js') }}?h={{ get_hash(path='js/architecture.js', sha_type=256, base64=false) | truncate(length=12, end='') }}"></script>
+{% endblock head %}
+{% block main %}
+{% set a = load_data(path="data/architecture.toml") %}
+{% set v = load_data(path="data/architecture_view.json") %}
+{% set o = a.overview %}
+{% set url = "/architecture/" %}
+<header class="page-head arch-head">
+  <div class="wrap">
+    <p class="eyebrow">Architecture</p>
+    <h1>{{ section.title }}</h1>
+    <p class="lede">{{ section.description }}</p>
+  </div>
+</header>
+<div class="page-body arch-page"><div class="wrap">
+  {{<arch_show show={a.show} />}}
+
+  <div class="arch" id="map">
+    <h2 class="al al-ask">People ask</h2>
+    <div class="people">
+      {%- for b in o.people %}
+      {%- set part = url ~ b.part ~ "/" %}
+      {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="ask" />}}
+      {%- endfor %}
+    </div>
+    <span class="wire wx" aria-hidden="true"></span>
+
+    <h2 class="al al-log">The log remembers</h2>
+    <span class="band" aria-hidden="true"></span>
+    <p class="felix"><a href="/architecture/log/" id="at-log">Felix, the replicated log</a><span>, newest last</span></p>
+    {{<arch_step n={1} name={a.steps[0].name} />}}
+    <div class="rec r1"><b>{{ o.records[0].name }}</b> <code>{{ o.records[0].code }}</code></div>
+    {{<arch_step n={2} name={a.steps[1].name} up={true} />}}
+    {%- set part = url ~ o.admission.part ~ "/" %}
+    {{<arch_box b={o.admission} thing={v.things.admission} href={part} tone="decide" area="admission" />}}
+    {{<arch_step n={3} name={a.steps[2].name} />}}
+    <div class="rec r2"><b>{{ o.records[1].name }}</b> <code>{{ o.records[1].code }}</code></div>
+    {{<arch_step n={4} name={a.steps[3].name} up={true} />}}
+    {%- set part = url ~ o.placement.part ~ "/" %}
+    {{<arch_box b={o.placement} thing={v.things.placement} href={part} tone="decide" area="placement" />}}
+    {{<arch_step n={5} name={a.steps[4].name} />}}
+    <div class="rec r3"><b>{{ o.records[2].name }}</b> <code>{{ o.records[2].code }}</code></div>
+    {{<arch_step n={6} name={a.steps[5].name} />}}
+    {%- set part = url ~ o.drivers.part ~ "/" %}
+    {{<arch_box b={o.drivers} thing={v.things.driver} href={part} tone="do" area="drivers" />}}
+    {{<arch_step n={7} name={a.steps[6].name} up={true} />}}
+    <div class="rec r4"><b>{{ o.records[3].name }}</b> <code>{{ o.records[3].code }}</code></div>
+    {{<arch_step n={8} name={a.steps[7].name} />}}
+    <p class="seen">You see it running, and <code>fx why</code> walks back through all of it.</p>
+    <span class="rest" aria-hidden="true"><i></i><i></i><i></i><i>now</i></span>
+
+    <div class="names">
+      <h3 id="at-names"><a href="/architecture/names/">One tree of names over it</a></h3>
+      <ul>
+        {%- for n in o.names %}
+        {%- set key = "name-" ~ n %}
+        {%- set thing = v.things[key] %}
+        <li data-state="{{ thing.is }}"><code>/{{ n }}</code><i class="as"><span class="sr-only">({{ thing.label }})</span></i></li>
+        {%- endfor %}
+      </ul>
+    </div>
+    <div class="reads">
+      <h3>One log, read three ways</h3>
+      <div class="row">
+        {%- for b in o.readings %}
+        {%- set part = url ~ b.part ~ "/" %}
+        {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="log" />}}
+        {%- endfor %}
+      </div>
+    </div>
+
+    <h2 class="al al-decide">Programs decide</h2>
+    <div class="deciders">
+      {%- for b in o.deciders %}
+      {%- set part = url ~ b.part ~ "/" %}
+      {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="decide" />}}
+      {%- endfor %}
+    </div>
+
+    <h2 class="al al-do">Machines do it</h2>
+    <span class="wire wi" aria-hidden="true"><small>inputs</small></span>
+    <span class="wire up wo" aria-hidden="true"><small>outputs</small></span>
+    <span class="group" aria-hidden="true"></span>
+    {%- set part = url ~ o.programs.part ~ "/" %}
+    {{<arch_box b={o.programs} thing={v.things.program} href={part} tone="do" area="programs" />}}
+    <div class="row asks">
+      {%- for b in o.asks %}
+      {%- set part = url ~ b.part ~ "/" %}
+      {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="do" />}}
+      {%- endfor %}
+    </div>
+    <div class="row kinds">
+      {%- for b in o.kinds %}
+      {%- set part = url ~ b.part ~ "/" %}
+      {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="do" />}}
+      {%- endfor %}
+    </div>
+    <div class="row vms">
+      {%- for b in o.vms %}
+      {%- set part = url ~ b.part ~ "/" %}
+      {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="do" />}}
+      {%- endfor %}
+    </div>
+    <div class="image">
+      <h3>Under all of it, one read-only image</h3>
+      <div class="row">
+        {%- for b in o.image %}
+        {%- set part = url ~ b.part ~ "/" %}
+        {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="out" />}}
+        {%- endfor %}
+      </div>
+    </div>
+    <div class="roles">
+      <h3>Each machine has a role</h3>
+      <div class="row">
+        {%- for b in o.roles %}
+        {%- set part = url ~ b.part ~ "/" %}
+        {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="out" />}}
+        {%- endfor %}
+      </div>
+    </div>
+
+    <h2 class="al al-out">Outside</h2>
+    <div class="outside">
+      {%- for b in o.outside %}
+      {%- set part = url ~ b.part ~ "/" %}
+      {{<arch_box b={b} thing={v.things[b.id]} href={part} tone="out" />}}
+      {%- endfor %}
+    </div>
+  </div>
+
+  <section class="page-after" id="request">
+    <h2>One request, from start to finish</h2>
+    <p class="lede">Pick a step to see it on the picture. Programs take the same way today, with felixd doing steps 4 to 7.</p>
+    <ol class="arch-steps">
+      {%- for s in a.steps %}
+      <li>
+        <a class="go" href="#step-{{ loop.index }}"><b>{{ loop.index }}</b><span class="sr-only">. </span>{{ s.name }}</a>
+        <p>{{ s.text }}</p>
+        <nav aria-label="Steps">
+          {% if loop.index > 1 %}<a href="#step-{{ loop.index - 1 }}">&larr; Back</a>{% endif %}
+          <a class="shut" href="#request">Close</a>
+          {% if loop.index < 8 %}<a class="next" href="#step-{{ loop.index + 1 }}">Next &rarr;</a>{% endif %}
+        </nav>
+      </li>
+      {%- endfor %}
+    </ol>
+  </section>
+
+  <section class="page-after" id="parts">
+    <h2>Each part, opened up</h2>
+    <ul class="arch-parts">
+      {%- for q in section.pages %}{% for p in a.parts %}{% if p.id == q.slug %}
+      <li class="t-{{ p.lane }}"><a href="{{ q.permalink }}"><b>{{ q.title }}</b><span>{{ q.description }}</span></a></li>
+      {%- endif %}{% endfor %}{% endfor %}
+    </ul>
+  </section>
+
+  <section class="page-after" id="shipped">
+    <h2>Recently shipped</h2>
+    <ul class="arch-news">
+      {%- for t in v.shipped %}
+      <li><time datetime="{{ t.since }}">{{ t.when }}</time><a href="/architecture/{{ t.part }}/">{{ t.news }}</a><span data-state="{{ t.is }}"><i class="as" data-state="{{ t.is }}" aria-hidden="true"></i>{{ t.label }}</span></li>
+      {%- endfor %}
+    </ul>
+  </section>
+
+  <section class="page-after" id="decisions">
+    <h2>Where each decision is drawn</h2>
+    <p class="lede">Each one has a <a href="{{ config.extra.repo }}/tree/main/docs/decisions">record</a> with the options turned down and what would reopen it.</p>
+    <ul class="arch-records">
+      {%- for d in v.decisions %}
+      <li><code>{{ d.n }}</code><div><a href="{{ d.url }}">{{ d.title }}</a>{% if d.status != "Accepted" %} <em>{{ d.status }}</em>{% endif %}
+        <small>{% for q in section.pages %}{% if q.slug in d.parts %}<a href="{{ q.permalink }}">{{ q.title }}</a> {% endif %}{% endfor %}</small></div></li>
+      {%- endfor %}
+    </ul>
+  </section>
+</div></div>
+{% endblock main %}

@@ -161,6 +161,7 @@ a.chip,button.chip{cursor:pointer}
 .count-row{display:grid;grid-template-columns:170px minmax(0,1fr) 260px;gap:var(--space-3);align-items:center;border-top:1px solid var(--line);padding:var(--space-1) 0}
 /* dense tables: admin-console rows, a header that stays, a ticked column */
 .table.dense td{height:calc(var(--row-height) - var(--space-1));padding:0 var(--space-2);font-size:var(--text-sm);white-space:nowrap}
+.table.dense.wraps td{white-space:normal;padding:var(--space-1) var(--space-2)}
 .table.dense th{padding:var(--space-2)}
 .table.sticky thead th{position:sticky;top:0;z-index:1;background:var(--card-fill)}
 .table .check{width:32px;padding-right:0}

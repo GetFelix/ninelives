@@ -206,7 +206,7 @@ pub(crate) fn Access() -> Element {
                 div { class: "cols",
                     Panel { title: "What you can do".to_string(), meta: format!("as {} in {}", s.role, s.tenant),
                         Scroll { label: "What you can do",
-                            table { class: "table dense",
+                            table { class: "table dense wraps",
                                 tbody {
                                     for (label , act) in checklist() {
                                         tr { key: "{label}",

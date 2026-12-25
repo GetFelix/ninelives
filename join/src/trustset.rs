@@ -43,11 +43,12 @@ const TAG_ISSUER: u16 = 4;
 const TAG_CLUSTER: u16 = 5;
 const TAG_INTERNAL: u16 = 6;
 const TAG_RAFT: u16 = 7;
-const TAG_NEXT: u16 = 8;
-const TAG_SIGNATURE: u16 = 9;
-const ROOT_TAGS: [u16; 4] = [TAG_ISSUER, TAG_CLUSTER, TAG_INTERNAL, TAG_RAFT];
+const TAG_STORAGE: u16 = 8;
+const TAG_NEXT: u16 = 9;
+const TAG_SIGNATURE: u16 = 10;
+const ROOT_TAGS: [u16; 5] = [TAG_ISSUER, TAG_CLUSTER, TAG_INTERNAL, TAG_RAFT, TAG_STORAGE];
 
-/// The four CAs a machine trusts, in the order of the set's tags.
+/// The five CAs a machine trusts, in the order of the set's tags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ca {
     /// The issuer CA: who may answer a join or a renewal.
@@ -58,11 +59,13 @@ pub enum Ca {
     Internal,
     /// Control-plane Raft.
     Raft,
+    /// The link between a VM disk's two copies (0029).
+    Storage,
 }
 
 impl Ca {
-    /// All four, in tag order.
-    pub const ALL: [Ca; 4] = [Ca::Issuer, Ca::Cluster, Ca::Internal, Ca::Raft];
+    /// All five, in tag order.
+    pub const ALL: [Ca; 5] = [Ca::Issuer, Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Storage];
 
     /// The file the root goes to under a generation's directory.
     #[must_use]
@@ -72,6 +75,7 @@ impl Ca {
             Ca::Cluster => "cluster.pem",
             Ca::Internal => "internal.pem",
             Ca::Raft => "raft.pem",
+            Ca::Storage => "storage.pem",
         }
     }
 }
@@ -84,7 +88,7 @@ pub struct TrustSet {
     /// Higher is newer; the join's set is 1.
     pub generation: u64,
     /// One or two roots for each CA, in [`Ca::ALL`]'s order.
-    pub roots: [Vec<Vec<u8>>; 4],
+    pub roots: [Vec<Vec<u8>>; 5],
     /// The SubjectPublicKeyInfo of the issuer root that must sign the next
     /// generation.
     pub next_signer: Vec<u8>,
@@ -103,6 +107,7 @@ impl TrustSet {
             Ca::Cluster => 1,
             Ca::Internal => 2,
             Ca::Raft => 3,
+            Ca::Storage => 4,
         };
         self.roots.get(i).map_or(&[], Vec::as_slice)
     }
@@ -240,6 +245,7 @@ pub fn parse(bytes: &[u8]) -> Result<TrustSet, Refused> {
         roots_of(TAG_CLUSTER)?,
         roots_of(TAG_INTERNAL)?,
         roots_of(TAG_RAFT)?,
+        roots_of(TAG_STORAGE)?,
     ];
     let next_signer = one(TAG_NEXT)?;
     if p256_point(next_signer).is_none() {
@@ -370,7 +376,7 @@ pub struct Unsigned<'a> {
     /// The generation.
     pub generation: u64,
     /// One or two roots per CA, in [`Ca::ALL`]'s order.
-    pub roots: [&'a [Vec<u8>]; 4],
+    pub roots: [&'a [Vec<u8>]; 5],
     /// The issuer root that signs the next generation.
     pub next_signer: &'a [u8; SPKI_LEN],
 }
@@ -461,12 +467,14 @@ pub(crate) mod tests {
         pub(crate) cluster: Vec<u8>,
         pub(crate) internal: Vec<u8>,
         pub(crate) raft: Vec<u8>,
+        pub(crate) storage: Vec<u8>,
         pub(crate) first: Vec<u8>,
     }
 
     pub(crate) fn cluster() -> Cluster {
         let issuer = Root::new("issuer-root");
         let (cluster, internal, raft) = (ca("cluster"), ca("internal"), ca("raft"));
+        let storage = ca("storage");
         let first = encode(&Unsigned {
             issuer_name: b"issuer.lab",
             generation: 1,
@@ -475,6 +483,7 @@ pub(crate) mod tests {
                 std::slice::from_ref(&cluster),
                 std::slice::from_ref(&internal),
                 std::slice::from_ref(&raft),
+                std::slice::from_ref(&storage),
             ],
             next_signer: &issuer.spki,
         })
@@ -484,6 +493,7 @@ pub(crate) mod tests {
             cluster,
             internal,
             raft,
+            storage,
             first,
         }
     }
@@ -514,6 +524,7 @@ pub(crate) mod tests {
                     &[c.cluster.clone(), new_cluster.clone()],
                     std::slice::from_ref(&c.internal),
                     std::slice::from_ref(&c.raft),
+                    std::slice::from_ref(&c.storage),
                 ],
                 next_signer: &c.issuer.spki,
             })
@@ -532,6 +543,7 @@ pub(crate) mod tests {
                     std::slice::from_ref(&new_cluster),
                     std::slice::from_ref(&c.internal),
                     std::slice::from_ref(&c.raft),
+                    std::slice::from_ref(&c.storage),
                 ],
                 next_signer: &c.issuer.spki,
             })
@@ -556,6 +568,7 @@ pub(crate) mod tests {
                     std::slice::from_ref(&new_cluster),
                     std::slice::from_ref(&c.internal),
                     std::slice::from_ref(&c.raft),
+                    std::slice::from_ref(&c.storage),
                 ],
                 next_signer: &c.issuer.spki,
             })
@@ -589,6 +602,7 @@ pub(crate) mod tests {
                     std::slice::from_ref(&c.cluster),
                     std::slice::from_ref(&c.internal),
                     std::slice::from_ref(&c.raft),
+                    std::slice::from_ref(&c.storage),
                 ],
                 next_signer: &next.spki,
             })
@@ -610,6 +624,7 @@ pub(crate) mod tests {
                         std::slice::from_ref(&c.cluster),
                         std::slice::from_ref(&c.internal),
                         std::slice::from_ref(&c.raft),
+                        std::slice::from_ref(&c.storage),
                     ],
                     next_signer: &next.spki,
                 })
@@ -640,6 +655,7 @@ pub(crate) mod tests {
                     std::slice::from_ref(&c.cluster),
                     std::slice::from_ref(&c.internal),
                     raft,
+                    std::slice::from_ref(&c.storage),
                 ],
                 next_signer: next,
             })
@@ -763,6 +779,7 @@ pub(crate) mod tests {
                 std::slice::from_ref(&c.cluster),
                 std::slice::from_ref(&c.internal),
                 &three,
+                std::slice::from_ref(&c.storage),
             ],
             next_signer: &c.issuer.spki,
         })
@@ -777,6 +794,7 @@ pub(crate) mod tests {
                 std::slice::from_ref(&c.cluster),
                 std::slice::from_ref(&c.internal),
                 &twice,
+                std::slice::from_ref(&c.storage),
             ],
             next_signer: &c.issuer.spki,
         })
@@ -803,6 +821,7 @@ pub(crate) mod tests {
                     std::slice::from_ref(&c.cluster),
                     std::slice::from_ref(&c.internal),
                     std::slice::from_ref(&c.raft),
+                    std::slice::from_ref(&c.storage),
                 ],
                 next_signer: &c.issuer.spki,
             })

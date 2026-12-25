@@ -49,6 +49,7 @@ impl Rig {
             (Ca::Cluster, &lab.w.cluster),
             (Ca::Internal, &lab.w.internal),
             (Ca::Raft, &lab.w.raft),
+            (Ca::Storage, &lab.w.storage),
         ] {
             keys.write(&provisioned_name(ca), &test.key.pkcs8).unwrap();
         }
@@ -110,6 +111,7 @@ impl Rig {
             Ca::Cluster => &self.lab.w.cluster,
             Ca::Internal => &self.lab.w.internal,
             Ca::Raft => &self.lab.w.raft,
+            Ca::Storage => &self.lab.w.storage,
         }
     }
 
@@ -138,13 +140,13 @@ impl Rig {
         self.lab.reg.state().rotations().get(ca).clone()
     }
 
-    fn provisioned(&self) -> [Provisioned; 3] {
+    fn provisioned(&self) -> [Provisioned; 4] {
         let p = |t: &TestCa| Provisioned {
             intermediate: t.intermediate.clone(),
             root: t.root.clone(),
         };
         let w = &self.lab.w;
-        [p(&w.cluster), p(&w.internal), p(&w.raft)]
+        [p(&w.cluster), p(&w.internal), p(&w.raft), p(&w.storage)]
     }
 }
 
@@ -294,7 +296,11 @@ fn a_leaf_under_the_superseded_intermediate_renews_under_the_new_one() {
         .map(|ca| rig.rotate(ca, at))
         .collect();
     std::mem::swap(&mut rig.lab.w.cas, rig.cas.get_mut().unwrap());
-    for service in Service::ALL {
+    // A core machine's services: it holds no storage peer.
+    for service in Service::ALL
+        .into_iter()
+        .filter(|s| *s != Service::StorageReplicated)
+    {
         let (_, answer) = rig.lab.renew_service(&m, service, at + HOUR_MS);
         let certs = match answer {
             (Message::Renewed { certs, .. }, _) => certs,

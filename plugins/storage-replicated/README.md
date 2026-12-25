@@ -9,12 +9,13 @@
 | `copy` | `volumes/<id>.raw`, its length fixed when made: writes, reads and zeros within it, a flush, and the SHA-256 of each 64 KiB region |
 | `region` | The regions written since the copies were last equal, in memory only, and whether that map can be trusted: only if it ran without a break since they were equal (V7) |
 | `holder` | The holder's states for a volume (both, hold, one, catching up, adding, over): where a write goes, when it is answered, and which event moves it on |
+| `nbd` | The NBD server QEMU attaches through, bounded because what QEMU sends is the guest's to shape (T95): fixed newstyle negotiation with `NBD_OPT_GO` (and `NBD_OPT_EXPORT_NAME`) for the one export, the block size offered with a 4 MiB maximum, simple replies, and read, write, write zeroes, flush and disconnect. Lengths are checked before anything is read; a request past the end gets an error and the stream stays in step |
 | `peer` | The holder's side of a session: the hello, accepted once the keeper has the epoch durable, then one frame at a time, waited for; a fence, a failed copy and silence (the stream's timeout) are told apart |
 | `volume` | The holder's write path: its own copy through its gate and the peer's through a session, one write at a time (V6), answered only when every copy that may count has it (V1). A lost peer holds writes until the record drops it; a peer back gets the noted regions, or after a restart every region that hashes differently, then writes hold, both flush and `add` is asked. A fence on either copy ends it here |
 | `keeper` | The keeper's side of a session: the hello raises the copy's gate and is answered once a new epoch is durable here (V4, V8); each frame then enters the gate, is applied, and is answered in order; a failure here closes the copy (V11) |
 | `state` | `state/<volume>`: the copy's random id and the highest epoch it has seen, parsed strictly and replaced whole with the file and directory synced |
 
-**Not yet:** the 3 s retry that tells a lost connection from a lost process, the NBD server QEMU attaches to, the peer connection and its TLS, the requests to the log, and the service around them.
+**Not yet:** the 3 s retry that tells a lost connection from a lost process, fuzzing the two parsers, the socket and its `SO_PEERCRED` check, the peer connection and its TLS, the requests to the log, and the service around them.
 
 ```
 cargo test

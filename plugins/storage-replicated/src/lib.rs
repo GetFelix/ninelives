@@ -13,6 +13,7 @@ pub mod frame;
 pub mod gate;
 pub mod holder;
 pub mod keeper;
+pub mod nbd;
 pub mod peer;
 pub mod region;
 pub mod state;

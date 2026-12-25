@@ -159,6 +159,8 @@ pub enum Method {
     Put,
     Head,
     Delete,
+    /// For a signed link only: a multipart upload's create and complete.
+    Post,
 }
 
 impl Method {
@@ -168,6 +170,7 @@ impl Method {
             Self::Put => "PUT",
             Self::Head => "HEAD",
             Self::Delete => "DELETE",
+            Self::Post => "POST",
         }
     }
 }
@@ -353,6 +356,67 @@ impl Request {
         Ok(())
     }
 
+    /// The request as a link that whoever holds it may send until
+    /// `expires` seconds after `time`: SigV4's query form. Headers already
+    /// on the request, such as `x-amz-checksum-sha256` for an upload's part,
+    /// are signed with `host` and must be sent as they are. The payload is
+    /// not signed (`UNSIGNED-PAYLOAD`), so a header like that is what binds
+    /// the body. `expires` is 1 s to 7 days, as S3 allows.
+    pub fn presign(
+        &self,
+        endpoint: &Endpoint,
+        creds: &Credentials,
+        time: i64,
+        expires: u32,
+    ) -> Result<String, S3Error> {
+        endpoint.check()?;
+        creds.check()?;
+        if !(1..=604_800).contains(&expires) {
+            return Err(S3Error::Config("expires"));
+        }
+        let date = amz_date(time)?;
+        let day = date.get(..8).unwrap_or_default();
+        let scope = format!("{day}/{}/s3/aws4_request", endpoint.region);
+        let mut headers: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .filter(|(k, _)| {
+                !matches!(
+                    k.as_str(),
+                    "host" | "x-amz-date" | "x-amz-content-sha256" | "authorization"
+                )
+            })
+            .cloned()
+            .collect();
+        headers.push(("host".to_owned(), endpoint.host_header()));
+        let (canonical_headers, signed) = canonical_headers(&headers);
+        let mut query = self.query.clone();
+        query.push(("X-Amz-Algorithm".to_owned(), "AWS4-HMAC-SHA256".to_owned()));
+        query.push((
+            "X-Amz-Credential".to_owned(),
+            format!("{}/{scope}", creds.access_key),
+        ));
+        query.push(("X-Amz-Date".to_owned(), date.clone()));
+        query.push(("X-Amz-Expires".to_owned(), expires.to_string()));
+        query.push(("X-Amz-SignedHeaders".to_owned(), signed.clone()));
+        let query = Self {
+            query,
+            ..self.clone()
+        }
+        .query_string();
+        let canonical = format!(
+            "{}\n{}\n{query}\n{canonical_headers}\n{signed}\nUNSIGNED-PAYLOAD",
+            self.method.as_str(),
+            self.path
+        );
+        let signature = signature(&canonical, creds, &endpoint.region, &date);
+        Ok(format!(
+            "https://{}{}?{query}&X-Amz-Signature={signature}",
+            endpoint.host_header(),
+            self.path
+        ))
+    }
+
     /// The HTTP/1.1 request line and headers, up to and including the blank
     /// line, for a signed request. The body, if any, follows.
     pub fn http_head(&self) -> String {
@@ -387,6 +451,21 @@ pub fn authorization(
     region: &str,
     date: &str,
 ) -> String {
+    let (canonical_headers, signed) = canonical_headers(headers);
+    let canonical =
+        format!("{method}\n{path}\n{query}\n{canonical_headers}\n{signed}\n{payload_sha256}");
+    let day = date.get(..8).unwrap_or_default();
+    let scope = format!("{day}/{region}/s3/aws4_request");
+    let signature = signature(&canonical, creds, region, date);
+    format!(
+        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
+        creds.access_key
+    )
+}
+
+/// The canonical headers block and the signed header names, from
+/// lower-case names, values with their runs of space made one.
+fn canonical_headers(headers: &[(String, String)]) -> (String, String) {
     let mut sorted: Vec<(String, String)> = headers
         .iter()
         .map(|(k, v)| {
@@ -397,17 +476,20 @@ pub fn authorization(
         })
         .collect();
     sorted.sort();
-    let mut canonical_headers = String::new();
+    let mut block = String::new();
     for (k, v) in &sorted {
-        let _ = writeln!(canonical_headers, "{k}:{v}");
+        let _ = writeln!(block, "{k}:{v}");
     }
     let signed = sorted
         .iter()
         .map(|(k, _)| k.as_str())
         .collect::<Vec<_>>()
         .join(";");
-    let canonical =
-        format!("{method}\n{path}\n{query}\n{canonical_headers}\n{signed}\n{payload_sha256}");
+    (block, signed)
+}
+
+/// SigV4's signature of a canonical request, hex.
+fn signature(canonical: &str, creds: &Credentials, region: &str, date: &str) -> String {
     let day = date.get(..8).unwrap_or_default();
     let scope = format!("{day}/{region}/s3/aws4_request");
     let to_sign = format!(
@@ -421,11 +503,7 @@ pub fn authorization(
     let k_region = hmac(k_date.as_ref(), region.as_bytes());
     let k_service = hmac(k_region.as_ref(), b"s3");
     let k_signing = hmac(k_service.as_ref(), b"aws4_request");
-    let signature = hex(hmac(k_signing.as_ref(), to_sign.as_bytes()).as_ref());
-    format!(
-        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
-        creds.access_key
-    )
+    hex(hmac(k_signing.as_ref(), to_sign.as_bytes()).as_ref())
 }
 
 /// One object in a listing.

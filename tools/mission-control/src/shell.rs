@@ -1207,7 +1207,7 @@ fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Ele
                     span { class: "t-dot {row.dot}" }
                 }
                 span { class: "t-name", title: "{row.path}", "{row.name}" }
-                span { class: "t-word {row.dot}", "{row.word}" }
+                span { class: "t-word {row.dot}", title: "{row.word}", "{row.word}" }
             }
         }
     }

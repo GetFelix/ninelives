@@ -44,7 +44,7 @@ pub(crate) fn Library(find: Find) -> Element {
     rsx! {
         PageHead {
             title: "Library",
-            lede: "Workloads you can start without writing code.",
+            lede: "Programs you can start without writing code.",
         }
         div { class: "toolbar",
             input {

@@ -316,6 +316,76 @@ class Checks(unittest.TestCase):
         self.assertTrue(any("publishes and reads" in w for w in ft.WAITING))
 
 
+class AMachineCannotGrant(unittest.TestCase):
+    def test_it_tries_a_cluster_rule_and_the_operators_role(self):
+        attempts = ft.grant_attempts("storage-1")
+        self.assertEqual([a[1] for a in attempts], ["rbac/policies", "rbac/groupings"])
+        self.assertEqual(attempts[0][2], {"subject": "role:node-storage-1", "object": "cluster:*",
+                                          "action": "rbac.policy.manage"})
+        self.assertEqual(attempts[1][2], {"user": f"group:{ft.ISSUER_NAME}#node-storage-1",
+                                          "role": "role:ninelives.operator"})
+
+    def test_only_403_for_both_passes(self):
+        m = ft.machines(1, 1)[1]
+        self.assertEqual(ft.refusal_errors(m, {"a rule": "403", "a grouping": "403"}), [])
+        errors = ft.refusal_errors(m, {"a rule": "204", "a grouping": "401"})
+        self.assertEqual(len(errors), 2)
+        self.assertIn("a rule at the control plane got 204", errors[0])
+        self.assertIn("got 401", errors[1])
+        self.assertIn("not tried", ft.refusal_errors(m, {})[0])
+        self.assertEqual(ft.refusal_errors(m, {"read": "credentials/broker/node-refresh.jwt is missing"}),
+                         ["storage-1: its own token was not tried: credentials/broker/node-refresh.jwt is missing"])
+
+    def attempts(self, answers):
+        """What `try_grants` sent and got from a control plane that gives
+        `answers`, a status and a body for each request."""
+        sent = []
+
+        class Conn:
+            def __init__(self, host, port, context=None, timeout=None):
+                self.to = (host, port)
+
+            def request(self, method, path, body=None, headers=None):
+                sent.append((self.to, method, path, json.loads(body), headers.get("Authorization")))
+
+            def getresponse(self):
+                status, body = answers[len(sent) - 1]
+                return mock.Mock(status=status, read=lambda: body)
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(ft.http.client, "HTTPSConnection", Conn), \
+                mock.patch.object(ft.ssl, "create_default_context") as ctx:
+            got = ft.try_grants(ft.machines(1, 1)[1], "formation-test", "https://10.77.0.11:8443", "chain\n",
+                                pathlib.Path(d, "c"), pathlib.Path(d, "k"), pathlib.Path(d, "ca"))
+        ctx.return_value.load_cert_chain.assert_called_once()
+        return got, sent
+
+    def test_each_attempt_is_a_post_with_the_machines_refreshed_token(self):
+        got, sent = self.attempts([(200, b'{"felix_token": "tok", "refresh_token": "next"}'), (403, b""), (403, b"")])
+        self.assertEqual(got, {"a rule": "403", "a grouping": "403"})
+        to = ("10.77.0.11", 8443)
+        tenant = "/v1/tenants/formation-test/"
+        self.assertEqual(sent[0], (to, "POST", tenant + "token/refresh",
+                                   {"refresh_token": "chain", "audience": "felix-controlplane"}, None))
+        self.assertEqual([(s[0], s[1], s[2], s[4]) for s in sent[1:]],
+                         [(to, "POST", tenant + "rbac/policies", "Bearer tok"),
+                          (to, "POST", tenant + "rbac/groupings", "Bearer tok")])
+
+    def test_a_machine_that_gets_no_token_shows_nothing(self):
+        for answer in [(401, b""), (200, b"{}"), (200, b"x"), (200, b"[]")]:
+            got, sent = self.attempts([answer])
+            self.assertEqual(len(sent), 1)
+            self.assertIn("not tried", ft.refusal_errors(ft.machines(1, 1)[1], got)[0])
+
+    def test_the_credentials_it_reads_are_the_brokers_in_the_image(self):
+        init = (REPO / "images" / "production" / "init.toml").read_text()
+        for rel in (ft.MACHINE_REFRESH, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
+            self.assertIn(f"/var/lib/ninelives/{rel}", init)
+
+
 class Supervisor(unittest.TestCase):
     """vms() with a stand-in for qemu that runs until it is killed: no QMP
     socket, so the power button fails and the kill after the wait ends it."""

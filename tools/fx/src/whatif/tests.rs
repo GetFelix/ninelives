@@ -16,6 +16,7 @@ use crate::at::tests::{
     stepped,
 };
 use crate::render;
+use ninelives_reader::by_call::Verdict;
 use ninelives_reader::testing::{MemLog, claim, run};
 
 /// The record the output stream holds for `decision` at `header`.
@@ -127,6 +128,7 @@ fn options() -> Options {
         from: Target::Offset(0),
         to: None,
         max_inputs: crate::config::MAX_INPUTS,
+        calls: false,
     }
 }
 
@@ -190,6 +192,66 @@ fn i12_another_module_shows_each_decision_it_makes_otherwise() {
     assert_eq!(json["complete"], true);
     assert_eq!(json["module"], module::hash(COUNTER_CHANGED));
     assert_eq!(json["inputs_run"], 15);
+}
+
+/// The counter with the calls of two people as its inputs, one of them sent
+/// again. What it decides differently is told once for each call.
+#[test]
+fn a_what_if_is_told_call_by_call() {
+    let call = |id: usize| {
+        let head = format!(r#"{{"call":1,"id":"c{id}","what":"c:counter/add@1","by":1}}"#);
+        [&(head.len() as u32).to_be_bytes()[..], head.as_bytes()].concat()
+    };
+    let mut inputs: Vec<Vec<u8>> = (0..12).map(call).collect();
+    inputs.push(call(11));
+    inputs.push(b"no call".to_vec());
+    let spec = spec(COUNTER, &["in"]);
+    let log = recorded_log(&spec, &[COUNTER, COUNTER_CHANGED], &inputs, inputs.len());
+    let by_call = Options {
+        calls: true,
+        ..options()
+    };
+
+    let same = compare(&log, COUNTER, by_call).unwrap();
+    let calls = same.calls.as_ref().unwrap();
+    assert_eq!((calls.calls.len(), calls.count(Verdict::Same)), (12, 12));
+    assert_eq!((calls.between, calls.between_changed), (1, 0));
+    let text = render::whatif_text(&same, "counter.wasm");
+    let line = "12 calls: 12 decided the same, 0 decided differently, 0 can't be told, 0 failed\n";
+    assert!(text.contains(line), "{text}");
+
+    let other = compare(&log, COUNTER_CHANGED, by_call).unwrap();
+    let calls = other.calls.as_ref().unwrap();
+    let different = calls
+        .calls
+        .iter()
+        .filter(|c| c.verdict == Verdict::Different);
+    let different: Vec<&[u64]> = different.map(|c| &c.inputs[..]).collect();
+    assert_eq!(different, [&[10][..], &[11, 12]]);
+    assert_eq!((calls.between, calls.between_changed), (1, 1));
+    let text = render::whatif_text(&other, "changed.wasm");
+    assert!(
+        text.contains("from p/in-writer, c:counter/add@1: decided differently"),
+        "{text}"
+    );
+    assert!(
+        !text.contains(" output 0: changed"),
+        "calls in place of inputs: {text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&render::whatif_json(&other, "changed.wasm")).unwrap();
+    assert_eq!(json["calls"]["count"], 12);
+    assert_eq!(json["calls"]["listed"][0]["verdict"], "different");
+    assert!(json["changes"].is_array(), "the inputs are still there");
+
+    // From a later input on, the calls before it are left out.
+    let late = Options {
+        from: Target::Offset(10),
+        ..by_call
+    };
+    let late = compare(&log, COUNTER, late).unwrap().calls.unwrap();
+    assert_eq!((late.calls.len(), late.earlier), (2, 10));
+    assert!(compare(&log, COUNTER, options()).unwrap().calls.is_none());
 }
 
 #[test]

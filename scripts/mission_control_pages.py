@@ -9,7 +9,9 @@ under the content security policy a host has to send (decision 0020). Chrome
 logs what the policy refuses as an error, so that fails the page. Each page in PAGES is opened at each width in SIZES with headless Chrome.
 
 Then the parts that reach outside Dioxus are used as a person would: the keys,
-a press on Cluster's timeline, and an export saved from Audit.
+a press on Cluster's timeline, the tabs above a page with the way back, a
+redirect, and an export saved from Audit. On a phone, the button that opens the
+drawer.
 
 Written to --out: a screenshot of what a person sees first, a second one of
 the whole page when it scrolls, report.json, and report.md, which also goes to
@@ -22,6 +24,9 @@ A page fails when it:
 - logs an error, which is also where a Rust panic shows;
 - is wider than the screen, unless KNOWN_WIDE lists it;
 - has a box that cuts off what does not fit, with no way to scroll to it;
+- marks another tab or another entry of the sidebar than TABS and ENTRY_OF say;
+- is the whole sample, wider than a phone, and has an entry of the sidebar
+  outside the window;
 - is shown in one state of its reads (`?state=`) and still has text only the
   whole sample may show, or says it is live when that state is not.
 
@@ -50,13 +55,15 @@ import time
 import urllib.error
 import urllib.request
 
-# (route in src/main.rs, address, screenshot name). A test holds the first
-# column to the router, so a new route needs a line here.
+# (route or redirect in src/main.rs, address, screenshot name). A test holds the
+# first column to the router, so a new route needs a line here.
 PAGES = [
     ("/", "/", "overview"),
     ("/cluster", "/cluster", "cluster"),
     ("/capacity", "/capacity", "capacity"),
-    ("/workloads", "/workloads", "workloads"),
+    ("/programs", "/programs", "programs"),
+    # Redirects to it, with what may follow an address.
+    ("/workloads", "/workloads?state=ready", "programs-redirected"),
     ("/library?:find", "/library", "library"),
     ("/library?:find", "/library?find=in-routing", "library-category"),
     # "alert", and "alert" in a category that has none.
@@ -80,6 +87,7 @@ PAGES = [
     ("/why?:from", "/why?from=/proc/temp-stats@20511", "why-record"),
     ("/run", "/run", "run"),
     ("/run/:noun", "/run/vm", "run-vm"),
+    ("/activity", "/activity", "activity"),
     ("/stats", "/stats", "stats"),
     ("/machines?:view", "/machines", "machines"),
     ("/machines/:id", "/machines/worker-1", "machine"),
@@ -104,14 +112,17 @@ PAGES = [
     ("/", "/?state=loading", "overview-loading"),
     ("/", "/?state=stale", "overview-stale"),
     ("/", "/?state=refused", "overview-refused"),
-    ("/workloads", "/workloads?state=ready", "workloads-ready"),
-    ("/workloads", "/workloads?state=empty", "workloads-empty"),
-    ("/workloads", "/workloads?state=stale", "workloads-stale"),
-    ("/workloads", "/workloads?state=failed", "workloads-failed"),
+    ("/programs", "/programs?state=ready", "programs-ready"),
+    ("/programs", "/programs?state=empty", "programs-empty"),
+    ("/programs", "/programs?state=stale", "programs-stale"),
+    ("/programs", "/programs?state=failed", "programs-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
+    ("/audit", "/audit?state=ready", "audit-not-yet"),
     ("/library?:find", "/library?state=ready", "library-ready"),
     ("/run", "/run?state=ready", "run-ready"),
-    ("/run", "/run?state=refused", "run-refused"),
+    ("/activity", "/activity?state=ready", "activity-ready"),
+    ("/activity", "/activity?state=empty", "activity-empty"),
+    ("/activity", "/activity?state=refused", "activity-refused"),
     ("/why?:from", "/why?state=ready", "why-start"),
     ("/why?:from", "/why?from=/proc/temp-alerts@9412&state=ready", "why-ready"),
     ("/why?:from", "/why?from=/proc/no-such@1&state=ready", "why-unknown"),
@@ -123,6 +134,36 @@ PAGES = [
     # The desktop app's first screen, with two settings at fault.
     ("/", "/?state=connect", "connect"),
 ]
+
+# The routes that share an entry of the sidebar (src/nav.rs): the entry, and the
+# tab marked as the page shown. No other route has a row of tabs above it.
+TABS = {
+    "/machines?:view": ("Machines", "Machines"),
+    "/cluster": ("Machines", "Cluster"),
+    "/capacity": ("Machines", "Capacity"),
+    "/activity": ("Activity", "Requests"),
+    "/why?:from": ("Activity", "Why"),
+    "/audit": ("Activity", "Audit"),
+}
+
+# The entry of the sidebar marked on every other page (src/nav.rs). The tree of
+# names marks its own rows, and no entry.
+ENTRY_OF = {
+    "/": "Overview",
+    "/programs": "Programs",
+    "/workloads": "Programs",
+    "/library?:find": "Library",
+    "/library/:publisher/:name": "Library",
+    "/library/:publisher/:name/start": "Library",
+    "/run": "Run",
+    "/run/:noun": "Run",
+    "/machines/:id": "Machines",
+    "/stats": "Stats",
+    "/access": "Access",
+    "/names/:..path": None,
+}
+# A plugin's resources have an entry for each noun.
+NOUNS = {"vm": "Virtual machines", "volume": "Volumes", "network": "Networks"}
 
 # A laptop, a small window beside something else, and a phone.
 SIZES = [(1440, 900), (1024, 768), (390, 844)]
@@ -198,7 +239,11 @@ const cut = [...document.querySelectorAll('body *')].filter((e) => {
   return ['hidden', 'clip'].includes(s.overflowX) && s.textOverflow !== 'ellipsis' && cutBy(e) > 1;
 }).slice(0, 5).map((e) => `${name(e)} by ${Math.round(cutBy(e))} px`);
 const inner = page ? page.scrollHeight - page.clientHeight : 0;
+const texts = (found) => [...document.querySelectorAll(found)].map((e) => e.textContent.trim());
 return {
+  entries: texts('.tree .nav a.on'),
+  tabs: texts('.page-tabs a[aria-current="page"]'),
+  tabsOn: texts('.page-tabs a.on'),
   heading: (document.querySelector('h1')?.textContent || '').trim(),
   sample: [...document.querySelectorAll('.chip')].some((c) => c.textContent.trim() === 'Sample data' && shown(c)),
   over,
@@ -206,6 +251,15 @@ return {
   cut,
   height: Math.max(doc.scrollHeight, window.innerHeight + inner),
 };
+"""
+
+# Each entry of the sidebar, and whether all of it is inside the window.
+ENTRIES = """
+return [...document.querySelectorAll('.tree .nav a')].map((a) => {
+  const r = a.getBoundingClientRect();
+  return [a.textContent.trim(),
+    r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth];
+});
 """
 
 AXE = """
@@ -360,6 +414,40 @@ def problems(look: dict, errors: list[str]) -> list[str]:
     return out + [f"console: {e[:400]}" for e in errors]
 
 
+def entry_due(route: str, address: str) -> str | None:
+    """The sidebar's entry a page marks, or None for none."""
+    if address == "/?state=connect":
+        return None  # The first screen has no sidebar.
+    if route in TABS:
+        return TABS[route][0]
+    if route.startswith("/r/"):
+        return NOUNS[address.split("/")[2]]
+    return ENTRY_OF[route]
+
+
+def nav_problems(route: str, address: str, look: dict) -> list[str]:
+    """What is wrong with the tabs and the sidebar's entry marked on a page at
+    `address`, from what LOOK says."""
+    entry, tab = entry_due(route, address), TABS.get(route, (None, None))[1]
+    out = []
+    due = [tab] if tab else []
+    for what in ("tabs", "tabsOn"):
+        if look[what] != due:
+            out.append(f"the tab marked as the page shown is {look[what]}, not {due}")
+            break
+    due = [entry] if entry else []
+    if look["entries"] != due:
+        out.append(f"the sidebar marks {look['entries']}, not {due}")
+    return out
+
+
+def outside(entries: list) -> list[str]:
+    """What is wrong with where the sidebar's entries are, from what ENTRIES says."""
+    if not entries:
+        return ["the sidebar has no entries"]
+    return [f"the sidebar's entry {name} is outside the window" for name, inside in entries if not inside]
+
+
 # Text only the whole sample may show, and workloads that a list which was
 # empty, refused or never read cannot name.
 SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp-alerts @"]
@@ -388,7 +476,7 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
 
 
 def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: pathlib.Path) -> dict:
-    _, address, name = page
+    route, address, name = page
     width, height = size
     browser.size(width, height)
     browser.errors()
@@ -408,9 +496,12 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
         browser.size(width, height)
     browser.run(axe + "\n;window.axe = axe;")
     found = browser.run(AXE, AXE_TAGS, wait=True)
-    bad = problems(look, browser.errors())
+    bad = problems(look, browser.errors()) + nav_problems(route, address, look)
     bad += state_problems(address, browser.run("return document.querySelector('.console')?.textContent ?? '';"),
                           browser.run("return document.querySelector('.pos')?.innerText ?? '';"))
+    # On a phone the sidebar is a drawer, closed until its button is pressed.
+    if width != SIZES[-1][0] and "state=" not in address:
+        bad += outside(browser.run(ENTRIES))
     if not ready:
         bad.append("not ready after 20 s: the heading, a font or an image is missing")
     if "error" in found:
@@ -433,6 +524,49 @@ const b = [...document.querySelectorAll('button')].find((b) => b.textContent.tri
 if (b) b.click();
 return !!b;
 """
+# Presses the tab with this name.
+TAB = """
+const a = [...document.querySelectorAll('.page-tabs a')].find((a) => a.textContent.trim() === arguments[0]);
+if (a) a.click();
+return !!a;
+"""
+# Where the row of tabs and each tab in it are.
+PLACES = """
+return JSON.stringify([...document.querySelectorAll('.page-tabs, .page-tabs a')].map((e) => {
+  const r = e.getBoundingClientRect();
+  return [r.left, r.top, r.width, r.height].map(Math.round);
+}));
+"""
+OPEN = """
+return document.title.startsWith(arguments[0] + ' ') && location.pathname === arguments[1]
+  && (document.querySelector('.page-tabs a[aria-current="page"]')?.textContent.trim() ?? '') === arguments[2];
+"""
+
+
+# The middle of the button that opens the drawer.
+DRAWER = """
+const r = document.querySelector('.tree-toggle').getBoundingClientRect();
+return [r.left + r.width / 2, r.top + r.height / 2];
+"""
+
+
+def drawer(browser: Browser, base: str, out: pathlib.Path) -> dict:
+    """Opens the drawer on a phone, where every entry has to be in view."""
+    width, height = SIZES[-1]
+    browser.size(width, height)
+    browser.errors()
+    browser.call("POST", "/url", {"url": base + "/"})
+    bad = [] if browser.until(READY) else ["the page did not render"]
+    if not bad:
+        browser.click(*browser.run(DRAWER))
+        deadline = time.monotonic() + 5
+        while (wrong := outside(browser.run(ENTRIES))) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        bad += wrong
+        time.sleep(0.3)  # for the slide to end
+        browser.shot(out / str(width) / "drawer.png")
+    bad += [f"console: {e[:400]}" for e in browser.errors()]
+    return {"page": "drawer", "address": "/", "width": width, "heading": "", "problems": bad, "wide": "", "axe": []}
 
 
 def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
@@ -469,7 +603,24 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
         browser.press(key, f"Key{key.upper()}")
     browser.press("Enter", "Enter")
     expect("the search box is empty after it goes to a page, and keeps the focus", browser.until(
-        "return document.title.startsWith('Workloads ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
+        "return document.title.startsWith('Programs ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
+
+    for first, *others in ([("Machines", "/machines"), ("Cluster", "/cluster"), ("Capacity", "/capacity")],
+                           [("Requests", "/activity"), ("Why", "/why"), ("Audit", "/audit")]):
+        browser.call("POST", "/url", {"url": base + first[1]})
+        expect(f"{first[0]} opens", browser.until(READY) and browser.until(OPEN, *first, first[0]))
+        places = browser.run(PLACES)
+        for name, path in others:
+            expect(f"the tab {name} opens its page and is marked", browser.run(TAB, name)
+                   and browser.until(OPEN, name, path, name, seconds=5))
+            expect(f"the tabs stay where they are on {name}", browser.run(PLACES) == places)
+        browser.call("POST", "/back", {})
+        expect(f"back from {others[1][0]} goes to {others[0][0]}",
+               browser.until(OPEN, *others[0], others[0][0], seconds=5))
+    browser.call("POST", "/url", {"url": base + "/workloads?state=ready"})
+    expect("/workloads goes to Programs, in the state it asks for",
+           browser.until(READY) and browser.until(OPEN, "Programs", "/programs", "")
+           and not browser.run("return document.querySelector('.console').textContent.includes('14:05:00');"))
 
     saved = out / "saved"
     shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's
@@ -484,7 +635,7 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
         time.sleep(0.1)
     expect("the export is saved as a file", any(f.stat().st_size for f in saved.glob("*.csv")))
     bad += [f"console: {e[:400]}" for e in browser.errors()]
-    return {"page": "keys, timeline and export", "address": "/cluster", "width": width, "heading": "",
+    return {"page": "keys, timeline, tabs and export", "address": "/cluster", "width": width, "heading": "",
             "problems": bad, "wide": "", "axe": []}
 
 
@@ -553,9 +704,9 @@ def main() -> int:
                 result = visit(browser, base, axe, page, size, args.out)
                 results.append(result)
                 print(f"{size[0]:>5} {result['address']:<28} {'; '.join(filter(None, [*result['problems'], result['wide']])) or 'ok'}", flush=True)
-        used = use(browser, base, args.out)
-        results.append(used)
-        print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
+        for used in (drawer(browser, base, args.out), use(browser, base, args.out)):
+            results.append(used)
+            print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
     text, ok = report(results, KNOWN_RULES, KNOWN_WIDE)
     (args.out / "report.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     (args.out / "report.md").write_text(text, encoding="utf-8")

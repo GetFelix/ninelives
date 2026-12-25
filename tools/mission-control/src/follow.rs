@@ -68,10 +68,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             // They are read together, and only the first refusal is known.
             again(
                 feed.machines,
-                failed(&format!(
-                    "The workloads could not be read: {}",
-                    said(&error)
-                )),
+                failed(&format!("The programs could not be read: {}", said(&error))),
                 at,
             );
         }

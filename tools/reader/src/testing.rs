@@ -15,6 +15,8 @@ use crate::cluster::Caches;
 use crate::path::StreamRef;
 use crate::walk::{Log, Page, ReadError, Rec};
 
+pub mod names;
+
 /// The bytes each felixd release wrote, one `name hex` pair a line.
 pub const FIXTURES: [(&str, &str); 4] = [
     ("0.1.0", include_str!("../tests/fixtures/felixd-0.1.0.txt")),
@@ -79,6 +81,8 @@ pub struct MemLog {
     pub versions: HashMap<(String, String), u64>,
     /// How long listing a cache takes.
     pub delay: std::time::Duration,
+    /// How long a page of a stream takes.
+    pub slow: HashMap<String, std::time::Duration>,
     /// What listing a cache fails with.
     pub broken: Option<ReadError>,
     pub reads: std::cell::Cell<u64>,
@@ -123,6 +127,9 @@ impl Log for MemLog {
     /// refused past it or below the oldest offset held.
     async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
         assert!(end - from <= 256);
+        if let Some(slow) = self.slow.get(&stream.name) {
+            tokio::time::sleep(*slow).await;
+        }
         let records = self.served(stream)?;
         if let Some(&oldest) = self.floors.get(&stream.name)
             && from < oldest

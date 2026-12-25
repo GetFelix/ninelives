@@ -168,6 +168,7 @@ dense console, and leaves its very round shapes and bouncy springs.
   control in parts; the chosen part takes its full corners and the accent; a
   pressed control tightens at its corners.
 - A selected row is filled and bold, with no stripe.
+- A shape that says nothing goes: the circle in a hero card's corner is gone.
 - Changes of colour and shape follow Material 3's standard springs, written as
   CSS `linear()` easings, in 140 to 220 ms without a bounce. With reduced
   motion they are instant.

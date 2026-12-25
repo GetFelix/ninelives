@@ -39,7 +39,6 @@
   --grad-secondary: linear-gradient(135deg, #0b7c8a 0%, #1d6fa3 100%);
   --grad-bar: linear-gradient(180deg, #38d9e0 0%, #7c4ddb 100%);
   --on-hero: #ffffff;
-  --hero-circle: rgba(255, 255, 255, 0.08);  /* the faint circle in a hero card's corner; decoration only */
 
   /* Tones: only for a figure with a recorded good or bad. A plain count stays --text. */
   --ok: #5ee0a0;

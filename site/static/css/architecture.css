@@ -308,7 +308,6 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
   .rec { font-size: 15px; }
   .rec code { font-size: 12px; }
   .arch > .felix { padding: 11px 14px 10px; }
-  .felix a { display: inline-block; max-width: 7.6em; }
   .reads .row { flex-direction: column; gap: 6px; }
   .reads .ab { padding: 5px 10px 6px; }
   .reads .ab :is(b, span:not(.sr-only)) { display: inline; margin-right: 5px; }
@@ -316,6 +315,7 @@ a.wire:focus-visible b { outline: 3px solid var(--amber-text); outline-offset: 4
   .arch > .roles { padding: 0 9px 9px; }
 }
 
+@media (min-width: 760px) and (max-width: 1019.98px) { .felix a { display: inline-block; max-width: 7.6em; } }
 @media (min-width: 760px) and (max-width: 899.98px) {
   .arch > .rec { padding: 11px 3px; font-size: 14px; }
   .rec code { font-size: 11.5px; }

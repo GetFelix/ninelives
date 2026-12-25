@@ -89,7 +89,7 @@ fn a_long_name_is_read_as_each_kind_of_tar_writes_it() {
         entry(b"././@LongLink", b'L', format!("{long}\0").as_bytes()),
         entry(&long.as_bytes()[..100], b'0', b"1"),
     ]);
-    assert_eq!(paths(&gnu), [long.clone()]);
+    assert_eq!(paths(&gnu), [&*long]);
     let notes = [note("mtime", "1798190400.5"), note("path", &long)].concat();
     let pax = tar(&[
         entry(b"PaxHeader/x", b'x', &notes),

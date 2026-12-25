@@ -130,7 +130,7 @@ fn route_of(which: Icon) -> Route {
         Icon::Cluster => Route::Cluster {},
         Icon::Capacity => Route::Capacity {},
         Icon::Workloads => Route::Workloads {},
-        Icon::Why => Route::Why {},
+        Icon::Why => Route::why(),
         Icon::Run => Route::Run {},
         Icon::Stats => Route::Stats {},
         Icon::Machines => Route::Machines {
@@ -310,7 +310,9 @@ pub(crate) fn Shell() -> Element {
         } else if let Some(m) = known_machines.iter().find(|m| m.id.contains(q.as_str())) {
             nav.push(machine_link(&m.id));
         } else if q.contains('@') {
-            nav.push(Route::Why {});
+            // Elsewhere than at a record, Why says how to write one.
+            let from = crate::trail::place(&query.peek()).unwrap_or_default();
+            nav.push(Route::Why { from });
         } else {
             miss.set(true);
             return;
@@ -334,7 +336,7 @@ pub(crate) fn Shell() -> Element {
     };
     // With no time to show, a phone shows the word instead.
     let pos_class = if pos_hm.is_empty() { "pos bare" } else { "pos" };
-    let replays_here = matches!(route, Route::Cluster {} | Route::Why {});
+    let replays_here = matches!(route, Route::Cluster {} | Route::Why { .. });
 
     let s = session.read().clone();
     let tenants = teams::tenants();
@@ -862,6 +864,9 @@ pub(crate) fn Shell() -> Element {
                             Link {
                                 key: "{label}",
                                 to: route_of(which),
+                                // The router compares whole addresses, and Why's
+                                // has the record in it.
+                                class: if which == Icon::Why && matches!(route, Route::Why { .. }) { "on" },
                                 active_class: "on",
                                 onclick: move |_| tree_open.set(false),
                                 {icon(which)}
@@ -939,7 +944,11 @@ pub(crate) fn Shell() -> Element {
                         }
                         span { class: "reqs-note", " · each request and admission's answer is a record" }
                     }
-                    Link { class: "xs reqs-all", to: Route::Audit {}, "All in Audit" }
+                    if feed.whole {
+                        Link { class: "xs reqs-all", to: Route::Audit {}, "All in Audit" }
+                    } else {
+                        Link { class: "xs reqs-all", to: Route::Run {}, "All in Run" }
+                    }
                     button {
                         class: "icon-btn reqs-narrow",
                         "aria-label": "Requests",
@@ -986,7 +995,11 @@ pub(crate) fn Shell() -> Element {
                                         }
                                         td { class: "r-detail xs muted ell", "{e.detail}" }
                                         td { class: "r-why",
-                                            Link { class: "xs", to: Route::Why {}, "Why" }
+                                            Link {
+                                                class: "xs",
+                                                to: Route::Why { from: e.why.clone().unwrap_or_default() },
+                                                "Why"
+                                            }
                                         }
                                     }
                                 }

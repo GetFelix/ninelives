@@ -113,13 +113,15 @@ fn said(error: &ReadError) -> String {
     }
 }
 
+/// Whether `c` moves, turns or hides the text around it.
+pub(crate) fn hides(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 /// Text from a record or a peer, safe to show in a line: no control
 /// characters, none that turn or hide the text around them, and not too long.
-fn clean(text: &str) -> String {
-    let hides = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
+pub(crate) fn clean(text: &str) -> String {
     let mut out: String = text
         .chars()
         .take(MOST)
@@ -210,6 +212,11 @@ fn entry(asked: Asked) -> Entry {
         }
         Answer::Unknown => (Outcome::Unknown, "Its answer was not found.".to_string()),
     };
+    // Admission's answer leads back to the request.
+    let why = match asked.answered_at {
+        Some(at) => format!("/proc/admission@{at}"),
+        None => format!("/sys/intake@{}", asked.offset),
+    };
     Entry {
         source: Source::Intake,
         seq: asked.offset,
@@ -221,6 +228,7 @@ fn entry(asked: Asked) -> Entry {
         object,
         outcome,
         detail,
+        why: Some(why),
     }
 }
 

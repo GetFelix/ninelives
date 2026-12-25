@@ -239,6 +239,7 @@ pub(crate) fn audit() -> (Vec<Read>, Vec<Entry>) {
         object: object.to_string(),
         outcome,
         detail: detail.to_string(),
+        why: None,
     };
     use Outcome::*;
     use Source::*;

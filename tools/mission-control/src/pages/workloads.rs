@@ -218,9 +218,16 @@ pub(crate) fn Workloads() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
+                if !whole {
+                    if let Some(from) = w.last_path() {
+                        div { class: "actions",
+                            Link { class: "btn", to: Route::Why { from }, "Why its last output" }
+                        }
+                    }
+                }
                 if whole {
                     div { class: "actions",
-                        Link { class: "btn", to: Route::Why {}, "Why" }
+                        Link { class: "btn", to: Route::why(), "Why" }
                         Link { class: "btn", to: Route::Run {}, "Change spec" }
                         button { class: "btn", onclick: move |_| stop_open.set(true), "Stop" }
                     }
@@ -429,7 +436,7 @@ fn LeasesView() -> Element {
                             td { class: "mono strong", "holding" }
                             td { "worker-1 was drained by gabriel@getfelix" }
                             td { class: "num",
-                                Link { to: Route::Why {}, "@8,120" }
+                                Link { to: Route::why(), "@8,120" }
                             }
                         }
                         tr {

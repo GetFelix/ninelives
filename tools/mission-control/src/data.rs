@@ -525,6 +525,15 @@ impl Workload {
         self.stand == Stand::NeedsYou
     }
 
+    /// Its last output record, as Why takes it.
+    pub(crate) fn last_path(&self) -> Option<String> {
+        let digits = self.last.strip_prefix('@')?.replace(',', "");
+        digits
+            .chars()
+            .all(|c| c.is_ascii_digit())
+            .then(|| format!("/proc/{}@{digits}", self.name))
+    }
+
     /// It runs and does not keep up with its input.
     pub(crate) fn falls_behind(&self) -> bool {
         self.stand == Stand::Runs && self.behind.is_some_and(|n| n.at_least > KEEPS_UP)
@@ -893,6 +902,13 @@ mod tests {
         assert_eq!(Tally::of(&[]), Tally::default());
         assert_eq!(t.needing("you"), "1 needs you");
         assert_eq!(Tally::default().needing("you"), "0 need you");
+    }
+
+    #[test]
+    fn a_workloads_last_record_has_a_path() {
+        let row = |last| w("a", "node-1", 1, "running", "0", last);
+        assert_eq!(row("@1,234").last_path().as_deref(), Some("/proc/a@1234"));
+        assert_eq!(row("none").last_path(), None);
     }
 
     #[test]

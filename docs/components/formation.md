@@ -318,21 +318,19 @@ Built ([issuer design](issuer.md#assertions), [fx](fx.md#fx-cluster)):
   on at six a day. The refresh chain lasts as long as Felix's refresh
   lifetime (30 days by default), so removal revokes it in Felix.
 
-**Not built: an operator's client certificate.** NineLives' control plane and
-brokers take a connection only with a client certificate under the cluster
-CA (`FELIX_CONTROLPLANE_TLS_CLIENT_CA`, `FELIX_TLS_REQUIRE_CERT`), and bind
-the token to it: Felix checks the exchange's principal, the SHA-256 of
-`<iss>|op/<name>`, against the certificate's `felix:principal:` URI. The
-operator's self-signed certificate is not under that CA, and nothing issues
-an operator one: requirements S10 leaves it to the operator tooling
-design, which is not written. Until one exists, `fx cluster` has nothing to
-present, and its commands take `--cert-file` and `--key-file` for when it
-does.
-
-Decided: `nl-people` signs it, under the People CA ([sign-in](sign-in.md#nl-people)),
-only for a key on the signed operator list and only with that operator's one principal.
-Brokers' client listeners and the control plane's API take that CA, so the issuer
-signs no new kind of certificate under the cluster CA. It is not built yet.
+**An operator's client certificate.** The control plane and the brokers
+take the exchange, and every refresh and call after it, only over a client
+certificate issued to the token's principal (S10): for an operator,
+`felix:principal:` and the SHA-256 of `<iss>|op/<name>`. `nl-people` on the
+issuer machine signs it under the People CA, for the operator's own listed
+key and that one principal, for an hour, with possession proven by the TLS
+handshake; `nl-issuer` signs none ([sign-in, Operators'
+certificates](sign-in.md#operators-certificates), amended 2026-12-25). The
+operator tool gets a new one when the one it holds has less than 10
+minutes left, and sends a new operator list and Remove operator to
+`nl-people` as well as the issuer. Not built yet: until
+it is, `fx cluster` has nothing to present, and takes `--cert-file` and
+`--key-file` for when it does.
 
 ## `felixd init`
 
@@ -380,6 +378,7 @@ New assets and where they sit:
 | Seed | `credentials/form/` on founding members | `form`'s group; the join writes it, and `nl-form`'s Landlock rules only read it |
 | Operator assertions | The issuer, per Admin connection | Listed operators |
 | An operator's Felix tokens | fx's token directory on the operator's own computer, 0700, files 0600 | That operator, with their client certificate's key |
+| An operator's client certificate, one hour | `nl-people`, per Certify ([sign-in](sign-in.md#operators-certificates)); the operator's own computer | The holder of that operator's listed key |
 
 | Threat | What stops it |
 |---|---|
@@ -393,7 +392,7 @@ New assets and where they sit:
 | A tampered seed | The issuer builds it and the join installs it from the pinned connection, in `credentials/form`, which `nl-form`'s Landlock rules only read; `nl-form` sends it verbatim and composes nothing |
 | Bootstrap reached from the network | It listens on 127.0.0.1 only |
 | The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
-| An operator key is stolen | Removing the operator at the issuer stops new assertions; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default |
+| An operator key is stolen | Removing the operator at the issuer and at `nl-people` stops new assertions and certificates; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default, and a certificate already signed lasts an hour at most |
 | An operator's token files are copied off their computer | Felix binds the exchange and every refresh to the client certificate's principal, so the files alone are useless without that certificate's key. With the key as well, removing the operator revokes `op/<name>` in Felix, which ends the chain |
 | A founding member never comes up | The group does not form and nothing is written; the operator wipes and rejoins it, or issues new tokens and a new cluster. Form cannot be redone, deliberately |
 

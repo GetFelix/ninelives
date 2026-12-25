@@ -1233,7 +1233,7 @@ answered by I2.
 
 | Question | Who decides | By when |
 |---|---|---|
-| Who issues users' tokens and client certificates | The operator tooling design (not written, [join.md](join.md)) | Before fx is used against a production cluster |
+| Who issues users' tokens and client certificates | Decided in [sign-in](sign-in.md): `nl-people` under the People CA, for a person's device key after an ID token, and for an operator's listed key for `op/<name>` ([Operators' certificates](sign-in.md#operators-certificates)) | Done for the design; built with `nl-people` |
 | A read-only role in felixd for the grants above | felixd | Slice 2 |
 | Which spec settings `fx run` offers beyond the module and inputs | This page, from what users ask for | After slice 3 |
 | Whether fx is published as a release binary, and how | NineLives maintainers | First published image (S12) |

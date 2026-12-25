@@ -182,8 +182,12 @@ Decided, for the issuer's side:
   slow machine should not need a new token. Proof kinds that are not the
   Challenge's are `bad_request`; every other refusal of a token or its keys
   is `token_refused`.
-- `FELIX_BROKERS` is every active storage broker as `<node id>:<port>`,
-  comma-separated, in node id order, with the client port from `config`. A
+- `FELIX_BROKERS` is every active storage broker as `<address>:<port>`,
+  at the fixed address its token gave it ([formation](formation.md)), an
+  IPv6 one in brackets, comma-separated, in node id order, with the client
+  port from `config`. A node id is no address a client can reach. A storage
+  machine whose token carried no address, one made before storage tokens
+  did, is left out. A
   node is active while it is not revoked and holds a certificate that has
   not run out. The list is a seed list, so when it would pass the 1023 bytes
   an env value may hold, it stops at the last broker that fits. A core join
@@ -834,6 +838,15 @@ certificates would let a compromised issuer mint operators. A signed list
 cannot be extended by anyone without the offline root. Why not Felix
 credentials: the issuer must work before the cluster exists, and must not
 trust the system it issues identities to.
+
+An operator's own Felix access needs a client certificate for their Felix
+principal, `op/<name>` under the cluster issuer, which Felix's listeners
+trust. The issuer signs none: `nl-people`, beside it on the issuer machine,
+certifies a listed operator's key for that principal under the People CA
+([sign-in, Operators' certificates](sign-in.md#operators-certificates)).
+That certificate is never an operator credential here: the issuer's Admin
+takes only the self-signed certificate of a listed key, and the People CA is
+not among the roots it takes client certificates under.
 
 ### Alerts
 

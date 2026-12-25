@@ -13,6 +13,7 @@ same thing for the same record.
 | `check` | Which setting to look at when a connection does not work |
 | `cluster` | Every workload and node, as `felixd ps` shows them |
 | `follow` | A cluster looked at again and again, for a page that is live |
+| `walk_back` | One walk with a time limit, for a page that shows why |
 | `requests` | The latest requests, and what admission answered |
 | `path` | Paths such as `/proc/stats@41`, and the streams they name |
 | `formats` | felixd's records, read with felixd's own decoders |

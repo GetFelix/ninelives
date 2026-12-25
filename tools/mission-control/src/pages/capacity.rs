@@ -7,7 +7,7 @@ use super::PageHead;
 use crate::Route;
 use crate::chart;
 use crate::data::{self, Machine, Role};
-use crate::ui::{Bar, Gauge, Panel};
+use crate::ui::{Bar, Gauge, Panel, Scroll};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Metric {
@@ -217,7 +217,7 @@ pub(crate) fn Capacity() -> Element {
         Panel {
             title: "Used and total",
             meta: "whole cluster · 8 of 9 machines reporting".to_string(),
-            div { class: "scroll",
+            Scroll { label: "Used and total",
                 table { class: "table", style: "min-width:620px",
                     thead {
                         tr {
@@ -396,7 +396,7 @@ pub(crate) fn Capacity() -> Element {
         }
 
         Panel { title: "Machines", meta: "9 · sorted by role".to_string(),
-            div { class: "scroll",
+            Scroll { label: "Machines",
                 table { class: "table", style: "min-width:860px",
                     thead {
                         tr {

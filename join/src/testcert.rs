@@ -125,6 +125,8 @@ pub(crate) struct Spec {
     pub(crate) ca: bool,
     pub(crate) ekus: Option<Vec<&'static [u8]>>,
     pub(crate) serial: u8,
+    /// A 16-byte serial in place of `serial`, as the issuer writes them.
+    pub(crate) long_serial: Option<[u8; 16]>,
     /// A subjectAltName dNSName, for a TLS server's leaf.
     pub(crate) dns: Option<String>,
 }
@@ -139,6 +141,7 @@ impl Spec {
             ca: true,
             ekus: None,
             serial: 1,
+            long_serial: None,
             dns: None,
         }
     }
@@ -152,6 +155,7 @@ impl Spec {
             ca: false,
             ekus: Some(ekus.to_vec()),
             serial: 2,
+            long_serial: None,
             dns: None,
         }
     }
@@ -198,7 +202,12 @@ pub(crate) fn sign(spec: &Spec, issuer: &Signer) -> Vec<u8> {
     let exts: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();
     let tbs = seq(&[
         &der(0xa0, &der(0x02, &[0x02])),
-        &der(0x02, &[spec.serial]),
+        &der(
+            0x02,
+            &spec
+                .long_serial
+                .map_or_else(|| vec![spec.serial], |s| s.to_vec()),
+        ),
         &alg,
         &name(&issuer.name),
         &seq(&[&time(spec.not_before), &time(spec.not_after)]),

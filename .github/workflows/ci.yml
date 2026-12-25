@@ -231,17 +231,17 @@ jobs:
           persist-credentials: false
       - name: unsafe only in mod sys (0005)
         working-directory: .
-        run: python3 scripts/check_unsafe.py tools/fx
+        run: python3 scripts/check_unsafe.py tools/fx tools/reader
       - name: Toolchain
         # Installs the version rust-toolchain.toml pins.
         run: rustup toolchain install
       - name: rustfmt
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: test
         # Includes the check that fx decodes the felixd images/components.toml pins.
-        run: cargo test --locked
+        run: cargo test --locked --workspace
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -279,7 +279,7 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         # Default features build the web client, which needs no system
-        # libraries. The desktop feature needs WebKitGTK and is checked locally (0012).
+        # libraries. mission-control.yml compiles the desktop feature.
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
@@ -296,6 +296,15 @@ jobs:
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: cargo deny
         run: cargo deny --locked check
+
+  # Every page opened in a browser, with screenshots, and the desktop app
+  # compiled (#481).
+  mission-control-pages:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.mission_control == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mission-control.yml
 
   storage-local:
     needs: kernel-changes
@@ -379,13 +388,13 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
-  vm-console:
+  net-bridge:
     needs: kernel-changes
-    if: needs.kernel-changes.outputs.vm_console == 'true'
+    if: needs.kernel-changes.outputs.net_bridge == 'true'
     runs-on: ubuntu-26.04
     defaults:
       run:
-        working-directory: plugins/vm-console
+        working-directory: plugins/net-bridge
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -394,16 +403,26 @@ jobs:
           persist-credentials: false
       - name: unsafe only in mod sys (0005)
         working-directory: .
-        run: python3 scripts/check_unsafe.py plugins/vm-console
+        run: python3 scripts/check_unsafe.py plugins/net-bridge
       - name: Toolchain
         # Installs the version rust-toolchain.toml pins.
         run: rustup toolchain install
       - name: rustfmt
         run: cargo fmt --check
       - name: clippy
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
-        run: cargo test --locked --all-features
+        run: cargo test --locked
+      - name: device and taps tests, in network namespaces of their own
+        # The runner's user may not make a network namespace, so these
+        # passed above without checking. Built as the user, run as root,
+        # with the kernel's bridge, 802.1Q and tun loaded; NL_NETNS_REQUIRED
+        # makes a test that cannot make one fail rather than pass.
+        run: |
+          sudo modprobe -a bridge 8021q tun
+          bin=$(cargo test --locked --lib --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.kind == ["lib"]) | .executable')
+          sudo NL_NETNS_REQUIRED=1 "$bin"
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -418,6 +437,52 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  guest-dhcp:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.guest_dhcp == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: plugins/guest-dhcp
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py plugins/guest-dhcp
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: tests with net-bridge's taps socket, in a network namespace
+        # As net-bridge's job: built as the user, run as root, so the test
+        # that gets its tap from a running net-bridge cannot pass unchecked.
+        run: |
+          sudo modprobe -a bridge tun
+          bin=$(cargo test --locked --lib --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.kind == ["lib"]) | .executable')
+          sudo NL_NETNS_REQUIRED=1 "$bin"
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
 
   vm-backup:
     needs: kernel-changes
@@ -458,6 +523,47 @@ jobs:
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: cargo deny
         run: cargo deny --locked check
+
+  vm-console:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.vm_console == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: plugins/vm-console
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py plugins/vm-console
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: test
+        run: cargo test --locked --all-features
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+
 
   vm-qemu:
     needs: kernel-changes
@@ -797,6 +903,8 @@ jobs:
       ops: ${{ steps.diff.outputs.ops }}
       vm_backup: ${{ steps.diff.outputs.vm_backup }}
       vm_console: ${{ steps.diff.outputs.vm_console }}
+      guest_dhcp: ${{ steps.diff.outputs.guest_dhcp }}
+      net_bridge: ${{ steps.diff.outputs.net_bridge }}
       vm_qemu: ${{ steps.diff.outputs.vm_qemu }}
       security_relay: ${{ steps.diff.outputs.security_relay }}
       vm_driver: ${{ steps.diff.outputs.vm_driver }}
@@ -1013,10 +1121,9 @@ jobs:
       # prepare fetched with the init's: nl-issuer, for the issuer image.
       - name: Build nl-issuer
         run: scripts/init-build.sh build --work /__w/_temp/init --issuer
-      # nl-join from join/Cargo.lock, which prepare fetched too: no image
-      # installs it yet (#5); built here so both builds are held to the same
-      # pins and compared.
-      - name: Build nl-join
+      # nl-join, nl-tpm and nl-renew from join/Cargo.lock, which prepare
+      # fetched too, for every image (#5).
+      - name: Build nl-join, nl-tpm and nl-renew
         run: scripts/init-build.sh build --work /__w/_temp/init --join
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -1039,7 +1146,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: join-x86_64
-          path: /__w/_temp/init/out/nl-join
+          path: |
+            /__w/_temp/init/out/nl-join
+            /__w/_temp/init/out/nl-tpm
+            /__w/_temp/init/out/nl-renew
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -1175,7 +1285,7 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --issuer
-      - name: Build nl-join, one job, cargo 400 days ahead
+      - name: Build nl-join, nl-tpm and nl-renew, one job, cargo 400 days ahead
         timeout-minutes: 20
         working-directory: other/checkout
         run: |
@@ -1198,7 +1308,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: join-x86_64-rebuild
-          path: /__w/_temp/init-other/out/nl-join
+          path: |
+            /__w/_temp/init-other/out/nl-join
+            /__w/_temp/init-other/out/nl-tpm
+            /__w/_temp/init-other/out/nl-renew
           if-no-files-found: error
 
   # Builds the x86_64 qemu production image from this commit: fetch and
@@ -1229,6 +1342,11 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-x86_64
+          path: ${{ runner.temp }}/image/join
       # Ubuntu 24.04 runners block unprivileged user namespaces for processes the
       # AppArmor profile does not name, and the container's unprivileged build
       # user needs one. The setting is the host's, so it is set here, before the
@@ -1240,9 +1358,9 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -1363,6 +1481,11 @@ jobs:
         with:
           name: init-x86_64-rebuild
           path: ${{ runner.temp }}/rebuild-in/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-x86_64-rebuild
+          path: ${{ runner.temp }}/rebuild-in/join
       # Ubuntu 24.04 runners block unprivileged user namespaces for processes the
       # AppArmor profile does not name, and the container's unprivileged build
       # user needs one. The setting is the host's, so it is set here, before the
@@ -1377,12 +1500,12 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
             --kernel "$RUNNER_TEMP/rebuild-in/kernel" --init "$RUNNER_TEMP/rebuild-in/init/init" \
-            --out "$RUNNER_TEMP/rebuild-out/b" --work "$RUNNER_TEMP/rebuild-work/elsewhere"
+            --join "$RUNNER_TEMP/rebuild-in/join" --out "$RUNNER_TEMP/rebuild-out/b" --work "$RUNNER_TEMP/rebuild-work/elsewhere"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/rebuild-out" "$RUNNER_TEMP/rebuild-work"
@@ -1484,18 +1607,13 @@ jobs:
           artifact-ids: ${{ needs.init-rebuild.outputs.join }}
           merge-multiple: true
           path: /__w/_temp/compare/join-b
-      # nl-join is in no image yet (#5), so it is held to the same check
-      # here, byte for byte.
-      - name: nl-join is the same both times
-        run: |
-          sha256sum /__w/_temp/compare/join-a/nl-join /__w/_temp/compare/join-b/nl-join
-          cmp /__w/_temp/compare/join-a/nl-join /__w/_temp/compare/join-b/nl-join
       - name: Compare the two builds
         run: |
           scripts/image-compare.sh --a /__w/_temp/compare/a --b /__w/_temp/compare/b \
             --kernel-a /__w/_temp/compare/kernel-a --kernel-b /__w/_temp/compare/kernel-b \
             --init-a /__w/_temp/compare/init-a --init-b /__w/_temp/compare/init-b \
             --issuer-a /__w/_temp/compare/issuer-a --issuer-b /__w/_temp/compare/issuer-b \
+            --join-a /__w/_temp/compare/join-a --join-b /__w/_temp/compare/join-b \
             --report /__w/_temp/compare/report --work /__w/_temp/compare/work
       - name: Summary
         if: always()
@@ -1603,6 +1721,11 @@ jobs:
         with:
           name: init-test-x86_64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-x86_64
+          path: ${{ runner.temp }}/image/join
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build and check the test image
@@ -1611,9 +1734,9 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -1857,6 +1980,11 @@ jobs:
         with:
           name: init-test-x86_64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-x86_64
+          path: ${{ runner.temp }}/image/join
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: felixd-main-x86_64
@@ -1870,10 +1998,10 @@ jobs:
           NL_VARIANT: test
           FELIXD_COMMIT: ${{ needs.felixd-main.outputs.commit }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --felixd "$RUNNER_TEMP/image/felixd/felixd" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -1989,6 +2117,11 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-x86_64
+          path: ${{ runner.temp }}/image/join
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build and check the development image
@@ -1997,9 +2130,9 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -2077,6 +2210,11 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-x86_64
+          path: ${{ runner.temp }}/image/join
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: issuer-x86_64
@@ -2089,10 +2227,10 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -2194,10 +2332,9 @@ jobs:
       # As on x86_64: nl-issuer, for image-issuer-aarch64.
       - name: Build nl-issuer
         run: scripts/init-build.sh build --work /__w/_temp/init --issuer
-      # nl-join from join/Cargo.lock, which prepare fetched too: no image
-      # installs it yet (#5); built here so both builds are held to the same
-      # pins and compared.
-      - name: Build nl-join
+      # nl-join, nl-tpm and nl-renew from join/Cargo.lock, which prepare
+      # fetched too, for every image (#5).
+      - name: Build nl-join, nl-tpm and nl-renew
         run: scripts/init-build.sh build --work /__w/_temp/init --join
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -2220,7 +2357,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: join-aarch64
-          path: /__w/_temp/init/out/nl-join
+          path: |
+            /__w/_temp/init/out/nl-join
+            /__w/_temp/init/out/nl-tpm
+            /__w/_temp/init/out/nl-renew
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
@@ -2346,7 +2486,7 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --issuer
-      - name: Build nl-join, one job, cargo 400 days ahead
+      - name: Build nl-join, nl-tpm and nl-renew, one job, cargo 400 days ahead
         timeout-minutes: 20
         working-directory: other/checkout
         run: |
@@ -2369,7 +2509,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: join-aarch64-rebuild
-          path: /__w/_temp/init-other/out/nl-join
+          path: |
+            /__w/_temp/init-other/out/nl-join
+            /__w/_temp/init-other/out/nl-tpm
+            /__w/_temp/init-other/out/nl-renew
           if-no-files-found: error
 
   image-aarch64:
@@ -2398,6 +2541,11 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-aarch64
+          path: ${{ runner.temp }}/image/join
       # Ubuntu 24.04 runners block unprivileged user namespaces for processes the
       # AppArmor profile does not name, and the container's unprivileged build
       # user needs one. The setting is the host's, so it is set here, before the
@@ -2409,9 +2557,9 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -2525,6 +2673,11 @@ jobs:
         with:
           name: init-aarch64-rebuild
           path: ${{ runner.temp }}/rebuild-in/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-aarch64-rebuild
+          path: ${{ runner.temp }}/rebuild-in/join
       # Ubuntu 24.04 runners block unprivileged user namespaces for processes the
       # AppArmor profile does not name, and the container's unprivileged build
       # user needs one. The setting is the host's, so it is set here, before the
@@ -2539,12 +2692,12 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
             --kernel "$RUNNER_TEMP/rebuild-in/kernel" --init "$RUNNER_TEMP/rebuild-in/init/init" \
-            --out "$RUNNER_TEMP/rebuild-out/b" --work "$RUNNER_TEMP/rebuild-work/elsewhere"
+            --join "$RUNNER_TEMP/rebuild-in/join" --out "$RUNNER_TEMP/rebuild-out/b" --work "$RUNNER_TEMP/rebuild-work/elsewhere"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/rebuild-out" "$RUNNER_TEMP/rebuild-work"
@@ -2643,18 +2796,13 @@ jobs:
           artifact-ids: ${{ needs.init-rebuild-aarch64.outputs.join }}
           merge-multiple: true
           path: /__w/_temp/compare/join-b
-      # nl-join is in no image yet (#5), so it is held to the same check
-      # here, byte for byte.
-      - name: nl-join is the same both times
-        run: |
-          sha256sum /__w/_temp/compare/join-a/nl-join /__w/_temp/compare/join-b/nl-join
-          cmp /__w/_temp/compare/join-a/nl-join /__w/_temp/compare/join-b/nl-join
       - name: Compare the two builds
         run: |
           scripts/image-compare.sh --a /__w/_temp/compare/a --b /__w/_temp/compare/b \
             --kernel-a /__w/_temp/compare/kernel-a --kernel-b /__w/_temp/compare/kernel-b \
             --init-a /__w/_temp/compare/init-a --init-b /__w/_temp/compare/init-b \
             --issuer-a /__w/_temp/compare/issuer-a --issuer-b /__w/_temp/compare/issuer-b \
+            --join-a /__w/_temp/compare/join-a --join-b /__w/_temp/compare/join-b \
             --report /__w/_temp/compare/report --work /__w/_temp/compare/work
       - name: Summary
         if: always()
@@ -2743,6 +2891,11 @@ jobs:
         with:
           name: init-test-aarch64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-aarch64
+          path: ${{ runner.temp }}/image/join
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build and check the test image
@@ -2751,9 +2904,9 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -2839,6 +2992,11 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-aarch64
+          path: ${{ runner.temp }}/image/join
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build and check the development image
@@ -2847,9 +3005,9 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -2931,6 +3089,11 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
+      # nl-join, nl-tpm and nl-renew, which every image installs (#5).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: join-aarch64
+          path: ${{ runner.temp }}/image/join
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: issuer-aarch64
@@ -2943,10 +3106,10 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
-            --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
+            --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/image"
@@ -3086,7 +3249,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, storage-local, ops, vm-backup, vm-console, vm-qemu, guest-boot, security-relay, vm-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, vm-console, net-bridge, guest-dhcp, vm-qemu, guest-boot, security-relay, vm-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

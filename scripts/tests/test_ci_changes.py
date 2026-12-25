@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_console", "vm_qemu", "security_relay", "vm_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_console", "net_bridge", "guest_dhcp", "vm_qemu", "security_relay", "vm_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -36,25 +36,33 @@ class Outputs(unittest.TestCase):
 
     def test_each_crate_runs_its_own_job_and_those_that_build_from_it(self):
         self.assertEqual(ran("pull_request", "tools/fx/src/run.rs"), {"fx"})
+        self.assertEqual(ran("pull_request", "tools/reader/src/walk.rs"), {"fx", "mission_control"})
         self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
-        # The VM driver serves the console socket with its wire.
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
+        self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
+        # The responder links net-bridge's taps socket messages, and the VM
+        # driver asks that socket for its taps.
+        self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge", "guest_dhcp", "vm_driver"})
         self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "guest_boot"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The driver links storage-local's attach socket messages.
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/attach/wire.rs"), {"storage_local", "vm_driver"})
         self.assertEqual(ran("pull_request", "issuer/src/lib.rs"), {"issuer", "security_relay"})
-        # The issuer and the fuzz targets build from the join.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs"), {"join", "fuzz", "issuer", "fx", "security_relay"})
+        # The issuer and the fuzz targets build from the join, and every
+        # image holds its programs (#5), so the x86_64 image jobs run too.
+        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "issuer", "fx", "security_relay"})
+        self.assertIn("run", ran("pull_request", "join/src/lib.rs"))
 
     def test_files_a_crates_tests_read_run_it(self):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))
         self.assertIn("init", ran("pull_request", "images/test/init.toml"))
         self.assertIn("fx", ran("pull_request", "images/components.toml"))
+        for f in ("scripts/mission_control_pages.py", ".github/workflows/mission-control.yml"):
+            self.assertEqual(ran("pull_request", f), {"mission_control"}, f)
 
     def test_the_workflow_and_the_unsafe_check_run_every_crate_job(self):
         for f in (".github/workflows/ci.yml", "scripts/check_unsafe.py"):
@@ -62,7 +70,7 @@ class Outputs(unittest.TestCase):
 
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
-                  "tools/boot.sh", "rootfs/x"):
+                  "tools/boot.sh", "rootfs/x", "join/src/renewd.rs"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -80,7 +88,8 @@ class Outputs(unittest.TestCase):
 
     def test_the_image_paths_are_the_ones_the_workflow_had(self):
         # The regex the kernel-changes job ran inline before #276, kept whole.
-        before = (r"^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
+        # join/ was added with #5, when the images started holding its programs.
+        before = (r"^(kernel/|images/|rootfs/|init/|join/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
                   r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")
@@ -111,6 +120,12 @@ class Workflow(unittest.TestCase):
             job = self.job(crate.replace("_", "-"))
             self.assertIn("needs: kernel-changes", job, crate)
             self.assertIn(f"if: needs.kernel-changes.outputs.{crate} == 'true'", job, crate)
+
+    def test_mission_controls_pages_open_when_it_changes(self):
+        job = self.job("mission-control-pages")
+        self.assertIn("needs: kernel-changes", job)
+        self.assertIn("if: needs.kernel-changes.outputs.mission_control == 'true'", job)
+        self.assertIn("mission-control-pages", re.search(r"needs: \[(.*)\]", self.job("ci-ok")).group(1))
 
     def test_aarch64_and_the_second_build_wait_for_full(self):
         jobs = re.findall(r"^  ([a-z0-9-]+):\n", self.ci, re.M)

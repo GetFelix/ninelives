@@ -5,10 +5,22 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-This first build reads no cluster. It shows a fixed sample cluster
+Its pages show a fixed sample cluster
 (`src/data.rs`), marked "Sample data" in the top bar of every page, and
-nothing in it sends a request: Submit on Run and Stop on a workload show the
+nothing in it writes: Submit on Run and Stop on a workload show the
 request they would write and are switched off.
+
+## Connecting to a cluster
+
+The desktop app asks for the settings [`fx`](../fx/README.md) takes and checks
+that it can read the cluster as you. It fills them in from fx's `FX_*`
+variables, or from the last check that passed. When something is wrong it says
+so beside the setting. It keeps the settings but never
+your token or key. The pages do not show a cluster yet; until they do, go on
+to the sample from the same screen.
+
+The web build has no network client and shows the sample only
+([decision 0020](../../docs/decisions/0020-browser-read-path.md)).
 
 ## Layout
 
@@ -78,8 +90,20 @@ dx bundle --platform web --release         # target/dx/mission-control/release/w
 dx build --platform desktop --release      # target/dx/mission-control/release/linux/app
 ```
 
+CI opens every page of the web build in Chrome at three widths and keeps the
+screenshots as the run's `mission-control-pages` artifact. To do the same on
+Linux, with Chrome, ChromeDriver and axe-core's `axe.min.js`:
+
+```sh
+python3 ../../scripts/mission_control_pages.py --site target/dx/mission-control/release/web/public \
+  --csp csp.txt --axe axe.min.js --out pages
+```
+
+A new route needs a line in that script's `PAGES`.
+
 The web build is static files; the router needs every unknown path to serve
-`index.html`. Mobile (`--platform android` or `ios`) needs the Android SDK or
+`index.html`. Send the one line in `csp.txt` as the `Content-Security-Policy`
+header of every response. Mobile (`--platform android` or `ios`) needs the Android SDK or
 Xcode and has not been built yet.
 
 ## Layout
@@ -88,8 +112,14 @@ Xcode and has not been built yet.
 - `src/shell.rs`: top bar, resource tree, request strip, keys and search.
 - `src/pages/`: one file per page.
 - `src/ui.rs`: cards, panels, gauges, donut, area chart.
+- `src/page.rs`: what goes around Dioxus to the page itself, keys and saving a
+  file, for the browser and for the desktop's web view.
 - `src/chart.rs`: chart geometry as strings, tested without a renderer.
 - `src/data.rs`: the sample cluster.
+- `src/connect.rs`: the desktop app's first screen, a field for each setting.
+- `src/live.rs`: checking a connection and keeping its settings, in the desktop
+  build only.
+- `src/feed.rs`: what the pages read, and how much is known of it.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,
   and the role templates.

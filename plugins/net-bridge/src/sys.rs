@@ -56,8 +56,9 @@ pub(crate) fn tap(name: &str, flags: u16) -> io::Result<OwnedFd> {
 }
 
 /// Moves the calling thread into a new network namespace of its own, for a
-/// test that makes devices. Fails without the capability.
-#[cfg(test)]
+/// test that makes devices, here or in a crate with feature `test-util`.
+/// Fails without the capability.
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn enter_new_netns() -> io::Result<()> {
     // SAFETY: CLONE_NEWNET changes only this thread's network namespace; no
     // descriptor table is unshared, so every thread's descriptors stay valid.

@@ -117,8 +117,8 @@ plugin never changes a role by itself.
 
 ## What it does not do
 
-- It reads no cluster yet. The first build shows a fixed sample cluster and
-  says so on every page.
+- Its pages show no cluster yet. The desktop build can check a connection to
+  one; every page shows a fixed sample cluster and says so.
 - It never runs on a NineLives machine and is never served by one (S1, S7).
 - It does not manage machines in this build. Drain, reboot, power, join
   tokens and revocation are designed in
@@ -159,6 +159,15 @@ not, and monospace text falls back to `ui-monospace`.
 Machine figures (CPU, memory, disk, network) need the collector's machine
 reports, whose read path is not designed. The sample in `src/data.rs` has the
 shape the pages need and is the only source in this build.
+
+The pages read a `Feed` (`src/feed.rs`): the machines, the workloads and the
+requests, each with how much is known of it: being read, current, out of date,
+refused or failed. A cluster will fill Overview, Workloads, the resource tree
+and the request strip first. Every other page then says "not available yet"
+and what it waits for (`waits` in `src/pages.rs`). To see this without a
+cluster, add `?state=` and one of `ready`, `empty`, `loading`, `stale`,
+`refused` or `failed` to a page's address in the web build. It is still the
+sample, and still says so.
 
 **Writes (planned, not built).** Submit on Run writes one request to
 `sys.intake`, the same request `fx run` writes; Stop writes a stop request for
@@ -251,12 +260,25 @@ code. The desktop and mobile builds use a script in the system's web view.
 `dx`. Keys: `[` and `]` step the moment, `L` returns to live, `Ctrl K`
 focuses the search box.
 
+**Connecting.** The desktop app opens on a form with one field for each
+setting `fx` takes, filled from the same `FX_*` variables or from the last
+connection that worked. Checking it reads the files, connects, and reads one
+key of the `workloads` cache. What is wrong is shown at the setting to look
+at, with the client's own message. When a check passes, the settings are kept in
+`ninelives/mission-control.env` under the person's configuration directory
+(`~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config`
+on Linux). The file holds names and paths. What the token and key files hold
+is never kept, shown or logged. The pages do not show a cluster yet, so the
+form leads on to the sample. On Windows the app shows the sample only,
+until the reader can check who may read a file there.
+
 ## Invariants
 
 - I1. Every page shows that the data is a sample while it is one: the top bar
   carries a "Sample data" chip on every route.
-- I2. Nothing sends. The Submit and Send stop request buttons are disabled
-  in this build, and no code path writes to a network.
+- I2. The web build sends nothing, and links no network client. The desktop
+  build connects to the brokers its settings name and reads; it writes
+  nothing, and Submit and Send stop request are disabled in both.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
   the moment every other page shows, and the top-bar button returns all of
   them to live.
@@ -284,7 +306,8 @@ focuses the search box.
 
 ## Failure modes
 
-- **The read path fails or is slow** (planned). A page shows what it last
+- **The read path fails or is slow** (the states are built, the reads are
+  not). A page shows what it last
   read with its time, and says it is stale; it never shows a sample in place
   of real data.
 - **A record version it does not know** (planned). Shown as raw bytes in hex
@@ -312,8 +335,8 @@ focuses the search box.
 ## Security
 
 It runs as the person who opened it, on their own computer, with nothing
-installed on any machine. In this build it has no credentials and makes no
-network request except loading its own files. When it reads a cluster it
+installed on any machine. The web build has no credentials and makes no
+network request except loading its own files. The desktop build
 follows [0011](../decisions/0011-fx-is-a-client.md): the person's own token
 and client certificate (S10), reads limited by their grants, and its only
 writes recorded requests that admission decides. The browser build never
@@ -356,8 +379,10 @@ not cover yet:
   `csp.txt`, and anything it refuses fails the page; the keys, the timeline
   and the saved export are used under it too. A fault that has to wait is
   listed in the script with its issue.
-- I2: the buttons are rendered with `disabled`; a test checks no module
-  depends on a networking crate.
+- I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
+  the web build's crates and fails if the reader or a network client is among
+  them. The desktop build uses the reader without its `write` feature, and the
+  reader's own tests hold it to calls that read.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.
 - I4: a CI check compares `assets/tokens.css` with the shared file's hash
   when the shared file has a home in a repository.
@@ -386,8 +411,6 @@ not cover yet:
 
 - Where machine figures come from: the collector's reports need a read path
   over mutual TLS.
-- Whether the decoders move from fx into a shared crate now or when mission
-  control first reads.
 - Per-tenant audit reads need a Felix change: until then only an operator can
   read the control-plane audit log.
 - Step-up sign-in (asking the IdP for a fresh login before a reimage or a

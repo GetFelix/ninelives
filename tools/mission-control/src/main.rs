@@ -8,7 +8,11 @@ mod access;
 mod alerts;
 mod audit;
 mod chart;
+mod connect;
 mod data;
+mod feed;
+#[cfg(all(feature = "desktop", unix))]
+mod live;
 mod nodeops;
 mod page;
 mod pages;
@@ -120,11 +124,10 @@ fn main() {
 
 #[component]
 fn App() -> Element {
-    let at = use_signal(|| data::SPAN_S);
-    let workload = use_signal(|| Some("temp-alerts".to_string()));
-    use_context_provider(|| Moment { at, workload });
-    let session = use_signal(teams::Session::new);
-    use_context_provider(|| session);
+    // The first screen, until the person goes on to the console.
+    let first = use_signal(connect::first);
+    let last = use_signal(|| None);
+    use_context_provider(|| connect::First { open: first, last });
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );
@@ -132,6 +135,26 @@ fn App() -> Element {
         document::Stylesheet { href: TOKENS }
         document::Stylesheet { href: APP_CSS }
         document::Style { {font} }
+        if let Some(form) = first() {
+            connect::Connect { form, onsample: connect::leave }
+        } else {
+            Console {}
+        }
+    }
+}
+
+/// The console on the sample cluster.
+#[component]
+fn Console() -> Element {
+    let at = use_signal(|| data::SPAN_S);
+    let workload = use_signal(|| Some("temp-alerts".to_string()));
+    use_context_provider(|| Moment { at, workload });
+    use_context_provider(|| {
+        feed::Feed::sample(page::asked_state().and_then(|s| feed::State::named(&s)))
+    });
+    let session = use_signal(teams::Session::new);
+    use_context_provider(|| session);
+    rsx! {
         Router::<Route> {}
     }
 }

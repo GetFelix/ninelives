@@ -18,7 +18,7 @@ use felixd_core::trim::Trim;
 
 use super::*;
 use crate::render;
-use crate::walk::tests::{MemLog, run};
+use ninelives_reader::testing::{MemLog, run};
 
 pub(crate) const COUNTER: &[u8] = include_bytes!("../../tests/fixtures/components/counter.wasm");
 pub(crate) const COUNTER_CHANGED: &[u8] =
@@ -55,6 +55,7 @@ pub(crate) fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
         owner: None,
         failure: None,
         record: None,
+        view: None,
     }
 }
 
@@ -765,15 +766,33 @@ fn the_linked_felixd_is_one_fx_reads_the_records_of() {
             .collect();
         assert_eq!(versions, [LINKED], "{krate} in Cargo.lock");
     }
-    // I9: `fx at` replays as the felixd the images run.
-    assert_eq!(
-        crate::records::tests::pinned_felixd(include_str!("../../../../images/components.toml"))
-            .as_deref(),
-        Some(LINKED),
-        "images/components.toml pins another felixd than fx links"
+    // I9: `fx at` replays as the felixd the images run, or as the next one: a
+    // pin moves in a pull request of its own (I12), after fx has.
+    let pinned = ninelives_reader::testing::pinned_felixd(include_str!(
+        "../../../../images/components.toml"
+    ))
+    .unwrap();
+    assert!(
+        may_ship(&pinned),
+        "images/components.toml pins felixd {pinned}, fx links {LINKED}"
     );
     // `fx at` replays records that `fx why` must be able to read too.
-    assert!(crate::records::FELIXD.contains(&LINKED));
+    assert_eq!(ninelives_reader::formats::NEWEST, LINKED);
+}
+
+/// Whether images with felixd `pinned` may ship beside this fx: it is the
+/// release fx links or the one before.
+fn may_ship(pinned: &str) -> bool {
+    let read = ninelives_reader::formats::FELIXD;
+    read.iter().rev().take(2).any(|v| *v == pinned)
+}
+
+#[test]
+fn i9_the_images_are_at_most_one_felixd_behind_fx() {
+    assert!(may_ship(LINKED));
+    assert!(may_ship("0.2.0-preview.2"));
+    assert!(!may_ship("0.2.0-preview.1"));
+    assert!(!may_ship("0.2.0-preview.4"));
 }
 
 #[test]
@@ -1219,5 +1238,67 @@ fn the_components_are_those_their_sums_name() {
     for (file, bytes) in built {
         // A module's hash is its sha256.
         assert_eq!(listed[file], module::hash(bytes), "{file}");
+    }
+}
+
+#[test]
+fn fx_at_takes_a_workload_and_an_offset_or_time() {
+    assert_eq!(parse_workload("/proc/stats").unwrap(), "stats");
+    for bad in ["/stream/in", "/proc/", "/proc/Stats", "/proc/a@1", "stats"] {
+        assert!(parse_workload(bad).is_err(), "{bad}");
+    }
+    assert_eq!(parse_position("41").unwrap(), Target::Offset(41));
+    assert_eq!(parse_position("0").unwrap(), Target::Offset(0));
+    assert!(parse_position("18446744073709551616").is_err());
+    let secs = |s: u64| Target::Time(s * 1_000_000);
+    assert_eq!(parse_position("1970-01-01T00:00:00Z").unwrap(), secs(0));
+    assert_eq!(
+        parse_position("2026-10-24T14:02:00Z").unwrap(),
+        secs(1_792_850_520)
+    );
+    assert_eq!(
+        parse_position("2026-10-24T07:02:00-07:00").unwrap(),
+        secs(1_792_850_520)
+    );
+    assert_eq!(
+        parse_position("2026-10-24T15:32:00+01:30").unwrap(),
+        secs(1_792_850_520)
+    );
+    assert_eq!(
+        parse_position("2024-02-29T23:59:59Z").unwrap(),
+        secs(1_709_251_199)
+    );
+    assert_eq!(
+        parse_position("9999-12-31T23:59:59Z").unwrap(),
+        secs(253_402_300_799)
+    );
+    assert_eq!(
+        parse_position("1970-01-01T00:00:00.5Z").unwrap(),
+        Target::Time(500_000)
+    );
+    // Below a microsecond is dropped.
+    assert_eq!(
+        parse_position("1970-01-01T00:00:01.123456789Z").unwrap(),
+        Target::Time(1_123_456)
+    );
+    for bad in [
+        "",
+        "41x",
+        "-1",
+        "2026-10-24 14:02:00Z",
+        "2026-10-24T14:02:00",
+        "2026-10-24T14:02Z",
+        "2026-10-24T24:00:00Z",
+        "2026-02-29T00:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "1969-12-31T23:59:59Z",
+        "1970-01-01T00:00:00+00:01",
+        "2026-10-24T14:02:00+0700",
+        "2026-10-24T14:02:00.Z",
+        "2026-10-24T14:02:00.1234567890Z",
+        "2026-10-24T14:02:00Zjunk",
+        "２026-10-24T14:02:00Z",
+    ] {
+        assert!(parse_position(bad).is_err(), "{bad}");
     }
 }

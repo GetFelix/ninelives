@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `net_bridge`, `vm_qemu`, `security_relay`, `vm_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `net_bridge`, `guest_dhcp`, `vm_qemu`, `security_relay`, `vm_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
@@ -53,12 +53,13 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 # files outside them its tests read.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
-    "fx": re.compile(r"^(tools/fx/|join/|images/components\.toml$)"),
+    "fx": re.compile(r"^(tools/(fx|reader)/|join/|images/components\.toml$)"),
     "mission_control": re.compile(
-        r"^(tools/mission-control/|scripts/mission_control_pages\.py$|\.github/workflows/mission-control\.yml$)"),
+        r"^(tools/(mission-control|reader)/|tools/fx/Cargo\.toml$|scripts/mission_control_pages\.py$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/storage-local/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/vm-backup/"),
+    "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),

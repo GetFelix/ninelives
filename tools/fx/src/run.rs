@@ -16,8 +16,8 @@ use felixd_runtime::Runtime;
 use tokio::time::Instant;
 
 use crate::intake::{Intake, Published, WriteError};
-use crate::path::StreamRef;
-use crate::walk::{self, Log, ReadError};
+use ninelives_reader::path::StreamRef;
+use ninelives_reader::walk::{self, Log, ReadError};
 
 /// Replicas of the workload's output and snapshot streams, as `felixd run`
 /// asks by default.
@@ -136,6 +136,7 @@ pub(crate) fn spec_of(id: &str, module: &str, inputs: Vec<String>) -> WorkloadSp
         labels: Default::default(),
         render: false,
         record: None,
+        view: None,
     };
     spec.say_reads();
     spec
@@ -503,7 +504,7 @@ fn read(error: ReadError) -> anyhow::Error {
         ReadError::NotWritten => anyhow::anyhow!("past the stream's end"),
         ReadError::NoStream => anyhow::anyhow!("Felix knows no such stream"),
         ReadError::NotReady(why) => anyhow::anyhow!("no broker serves it right now: {why}"),
-        ReadError::Failed(why) => anyhow::anyhow!("{why}"),
+        ReadError::Refused(why) | ReadError::Failed(why) => anyhow::anyhow!("{why}"),
     }
 }
 

@@ -28,6 +28,7 @@ pub(crate) fn start() -> Entry {
             cluster: [2; 32],
             internal: [3; 32],
             raft: [4; 32],
+            storage: [4; 32],
         },
         time: NOW,
         log_key: None,

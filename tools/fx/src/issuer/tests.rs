@@ -303,6 +303,7 @@ fn token_config(token: [u8; 16]) -> TokenConfig {
             cluster: [2; 32],
             internal: [3; 32],
             raft: [4; 32],
+            storage: [5; 32],
         },
     )
     .unwrap();

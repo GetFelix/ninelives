@@ -77,3 +77,14 @@ the same principal may abort it; `image.delete` deletes an object whose
 record is gone. An image's object is `<prefix>/images/<namespace>/<id>`.
 The service around it (Felix's request and reply streams, sealing) comes
 next.
+
+`upload` is the part of `fx image upload` that reads the raw image and
+talks to the store. `object_parts` reads the image a second time, encrypts
+it block by block and gives the object's part checksums for the record,
+refusing an image that changed since the first read. `send_batch` takes one
+of `nl-links`'s `upload` answers (up to 1000 part links, the list link and
+the complete link), lists what the store already holds, refuses a part held
+with another checksum, and sends the rest four at a time, each part
+encrypted again on the fly from the image file; `complete_body` is the
+completion's XML. `upload::Linked` is the same over HTTPS, for links that
+name the configured endpoint.

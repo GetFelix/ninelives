@@ -30,6 +30,8 @@ pub mod service;
 #[allow(unsafe_code)]
 #[cfg(all(feature = "host", target_os = "linux"))]
 pub mod sys;
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub mod upload;
 
 pub use retention::{Backup, MAX_TIME, Plan, Policy, PolicyError, Reason, plan};
 

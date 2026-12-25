@@ -224,10 +224,12 @@ fn an_upload_gets_its_parts_in_batches_with_their_checksums() {
     assert!(g.links[0].url.contains("uploadId=2~x%2Fy"));
     assert!(g.links[0].url.contains("x-amz-checksum-sha256"));
     assert_eq!(g.links[1000].method, "GET");
+    assert!(g.links[1000].url.contains("part-number-marker=0&"));
     assert_eq!(g.links[1001].method, "POST");
     let g = granted(ask(&up(1000), &ana, Some(&e), Some(&uploading)));
     assert_eq!(g.links.len(), 201 + 2);
     assert!(g.links[200].url.contains("partNumber=1201&"));
+    assert!(g.links[201].url.contains("part-number-marker=1000&"));
     assert_eq!(
         refusal(ask(&up(1201), &ana, Some(&e), Some(&uploading))),
         "record"

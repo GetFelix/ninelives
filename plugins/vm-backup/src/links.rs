@@ -235,7 +235,17 @@ impl Signer {
                         .push(("x-amz-checksum-sha256".to_owned(), base64(sum)));
                     requests.push(put);
                 }
-                requests.push(self.request(Method::Get, &key, vec![id()]));
+                // The parts the store holds from this batch on, for an upload
+                // that starts again: ListParts gives at most 1000 a page.
+                requests.push(self.request(
+                    Method::Get,
+                    &key,
+                    vec![
+                        ("max-parts".to_owned(), PARTS_PER_ANSWER.to_string()),
+                        ("part-number-marker".to_owned(), first.to_string()),
+                        id(),
+                    ],
+                ));
                 requests.push(self.request(Method::Post, &key, vec![id()]));
                 match self.links(&requests, now) {
                     Some(links) => Answer::Granted(Granted {

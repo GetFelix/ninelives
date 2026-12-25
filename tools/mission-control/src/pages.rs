@@ -6,6 +6,7 @@ mod capacity;
 mod cluster;
 mod create;
 mod machines;
+mod names;
 mod node;
 mod overview;
 mod records;
@@ -22,6 +23,7 @@ pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
 pub(crate) use create::Create;
 pub(crate) use machines::Machines;
+pub(crate) use names::Names;
 pub(crate) use node::Node;
 pub(crate) use overview::{Overview, needs};
 pub(crate) use resource::{Resource, Resources};
@@ -41,7 +43,11 @@ use crate::ui::Panel;
 /// `None` is a page the feed fills.
 pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
     Some(match route {
-        Route::Overview {} | Route::Workloads {} | Route::Why { .. } | Route::Run {} => {
+        Route::Overview {}
+        | Route::Workloads {}
+        | Route::Why { .. }
+        | Route::Run {}
+        | Route::Names { .. } => {
             return None;
         }
         Route::Cluster {} => (

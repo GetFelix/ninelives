@@ -1,0 +1,57 @@
+[package]
+name = "nl-vm-driver"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "ninelives:vm-qemu's driver: VMs from desired state, through felixd-driver (#264)"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+# felixd's driver runtime: claims, the action log, observed entries, the
+# desired tracker and the reconcile loop (felixd docs/driver-workloads.md).
+# The commit on felixd's main that added the reconcile loop (felixd #440).
+# Moves to a tag once a release has it.
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912" }
+nl-vm-qemu = { path = "../vm-qemu" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# ConditionalWrite, for an action log in memory; the version felixd-driver
+# links.
+felix-client = "0.8.0-preview.4"
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912", features = ["test-util"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

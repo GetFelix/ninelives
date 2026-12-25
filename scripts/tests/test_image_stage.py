@@ -122,8 +122,11 @@ class Generated(unittest.TestCase):
         passwd, group = st.passwd_group(ic.load_toml(ic.IMAGES / "users.toml"))
         self.assertEqual(passwd, "root:x:0:0:root:/nonexistent:/usr/sbin/nologin\n"
                                  "init:x:900:900:init:/nonexistent:/usr/sbin/nologin\n"
-                                 "time:x:910:910:time:/nonexistent:/usr/sbin/nologin\n")
-        self.assertEqual(group, "root:x:0:\ninit:x:900:\ntime:x:910:\nnl-stop:x:901:\nnl-inspect:x:902:\n")
+                                 "time:x:910:910:time:/nonexistent:/usr/sbin/nologin\n"
+                                 "network:x:911:911:network:/nonexistent:/usr/sbin/nologin\n"
+                                 "network-parse:x:912:912:network-parse:/nonexistent:/usr/sbin/nologin\n")
+        self.assertEqual(group, "root:x:0:\ninit:x:900:\ntime:x:910:\nnetwork:x:911:\nnetwork-parse:x:912:\n"
+                                "nl-stop:x:901:\nnl-inspect:x:902:\n")
 
     def test_the_inits_user_is_the_one_the_init_drops_to(self):
         import re
@@ -292,9 +295,13 @@ class JoinPrograms(unittest.TestCase):
         bins = [b["name"] for b in tomllib.loads((ic.ROOT / "join" / "Cargo.toml").read_text())["bin"]]
         self.assertEqual(sorted(bins), sorted(ic.JOIN_BINS))
 
+    def test_the_network_name_is_network_s_bin(self):
+        bins = [b["name"] for b in tomllib.loads((ic.ROOT / "network" / "Cargo.toml").read_text())["bin"]]
+        self.assertEqual(sorted(bins), sorted(ic.NETWORK_BINS))
+
     def test_executables_toml_lists_each_for_each_arch(self):
         execs = tomllib.loads((ic.IMAGES / "executables.toml").read_text())["executable"]
-        for name in ic.JOIN_BINS:
+        for name in ic.JOIN_BINS + ic.NETWORK_BINS:
             arches = sorted(a for e in execs if e["path"] == f"{ic.JOIN_DIR}/{name}" for a in e["arches"])
             self.assertEqual(arches, ["aarch64", "x86_64"], name)
 

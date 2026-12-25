@@ -54,6 +54,8 @@ pub(crate) enum Command {
         /// needs.
         control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
+    /// `fx vm import --dry-run`: a report on a backup, with no cluster.
+    Import(Box<crate::import::Ask>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -112,14 +114,15 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
-       fx why /vm/<name>[/spec] [--json] [settings]
+       fx why /vm/<name>[/spec]|/vol/<id>[/spec] [--json] [settings]
        fx ls <path> [--json] [settings]
        fx cat <path> [--last <n>] [--json] [settings]
        fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
        fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
-       fx at <offset|time> /vm/<name>[/spec]|/node/<id>[/log] [--json] [settings]
+       fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
+             [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
@@ -131,10 +134,15 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx issuer revoke-token <token> [--yes] [issuer settings]
        fx issuer approve <token> <fingerprint> [--yes] [issuer settings]
        fx issuer make-token core|storage|worker <node> --out <path>
-             [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
+             [--address <ip>] [--lifetime-mins <n>] [--from <prefix>] [--yes]
+             [issuer settings]
+       fx issuer form <node>... [--yes] [issuer settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
+       fx vm import <backup> --dry-run [--name <name>]
+             [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
+             [--without <disk|card|tpmstate0>]... [--notes] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -146,13 +154,24 @@ names under it, or else shows what that one name is bound to. Each name
 shows its view and who bound it. fx's own paths answer with no read, and
 work with no name service running. It reads only.
 
-/vm and /node are computed: /vm/<name> is a VM vm-qemu's desired state
-holds, /node/<id> a machine in felixd's nodes cache. Under each, state is
-what was last seen, spec what is wanted (VMs only) and log the records
-about it. ls lists them, cat shows one; at <offset|time> shows a VM's spec
-as of an offset or time on vm-placement's output stream, or a machine's
-last fact on sys.facts; why walks back from the output that set a VM's
-spec. A deleted VM has no path, and at before its delete still shows it.
+/vm, /vol and /node are computed: /vm/<name> is a VM vm-qemu's desired
+state holds, /vol/<id> a volume storage-local's does, /node/<id> a machine
+in felixd's nodes cache. Under each, state is what was last seen, spec what
+is wanted (VMs and volumes only) and log the records about it. ls lists
+them, cat shows one; at <offset|time> shows a spec as of an offset or time
+on vm-placement's output stream, or a machine's last fact on sys.facts; why
+walks back from the output that set a spec. A spec and its history are read
+in the system namespace, where vm-placement runs; the rest in the namespace
+connected to. A deleted VM or volume has no path, and at before its delete
+still shows it.
+
+/lib and /app are computed too. /lib/<publisher>/<entry> is the newest
+version of a library entry, from the library program's view in system;
+at reads its history on wl.library.out and why walks back from the output
+it was folded from. /app/<name> is an app admission accepted: spec is the
+decision that set what it holds, on wl.admission.out, and /app/<name>/<program>
+is the workload /proc/<name>-<program> or the VM /vm/<name>-<program>, which
+fx reads in its place. A stopped app is still listed.
 
 cat shows what a path names, resolved as ls resolves it: a stream's last 10
 records (or --last, at most 1000), a workload's last 10 outputs, or a cache
@@ -218,9 +237,17 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
+vm import says what of a Proxmox backup would come over to a cluster, what
+would differ, what stays behind and what isn't possible, with the option that
+goes on without it. <backup> is what vzdump wrote, .vma, .vma.zst or .vma.gz,
+or - for one on standard input. It reads the backup to its end, needs no
+settings, and sends and writes nothing; sending the VM isn't built yet. A
+setting's value that it has no use for, such as a password, is never shown.
+It exits 1 when something isn't possible.
+
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
-fx maps itself; /vm and /node, computed as above; /vol, /net, /app and /lib,
-kept for computed paths not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+fx maps itself; /vm, /vol, /node, /lib and /app, computed as above; /net,
+kept for a computed path not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
 name in the name service's tree, which fx ls and fx cat read and fx bind and
 fx unbind change.
 
@@ -279,6 +306,12 @@ pub(crate) fn parse(
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("vm") => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
+        }
         Some("node") => {
             let rest: Vec<String> = args.cloned().collect();
             if rest.iter().any(|a| a == "-h" || a == "--help") {
@@ -402,7 +435,7 @@ pub(crate) fn parse(
             Shape::At(position.clone(), path.clone())
         }
         // A computed path's state is read, not rebuilt: no export to call.
-        ("at", [position, path]) if crate::computed::parse(path).is_some() => {
+        ("at", [position, path]) if crate::computed::asked(path).is_some() => {
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
@@ -520,6 +553,7 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     let mut out = None;
     let mut lifetime = None;
     let mut source = None;
+    let mut address: Option<std::net::IpAddr> = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -553,6 +587,17 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             })?;
             if source.replace(prefix).is_some() {
                 return Err("--from given twice".to_owned());
+            }
+        } else if arg == "--address" {
+            let value = args.next().ok_or("--address needs an address")?;
+            let ip = value.parse::<std::net::IpAddr>().map_err(|_| {
+                format!(
+                    "--address {:?} is not an IP address, such as 10.0.0.11",
+                    crate::render::escape(value.as_bytes())
+                )
+            })?;
+            if address.replace(ip).is_some() {
+                return Err("--address given twice".to_owned());
             }
         } else if arg == "--after" {
             let value = args.next().ok_or("--after needs a hash")?;
@@ -606,21 +651,52 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             node: node_id(node)?,
             lifetime: lifetime.take(),
             source: source.take(),
+            address: address.take(),
             out: out
                 .take()
                 .ok_or("give the file for the config with --out <path>")?,
         },
+        ["form", nodes @ ..] if !nodes.is_empty() => {
+            let nodes = nodes
+                .iter()
+                .map(|n| node_id(n))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !ninelives_join::wire::admin::valid_founders(&nodes) {
+                return Err("fx issuer form takes 1, 3 or 5 core nodes, none twice".to_owned());
+            }
+            Ask::Form(nodes)
+        }
         _ => {
             return Err(
                 "give fx issuer list tokens|nodes|intermediates|images, alerts, keys, revoke-node <id>, \
-                 revoke-token <token>, approve <token> <fingerprint> or make-token <role> <node> \
-                 --out <path>"
+                 revoke-token <token>, approve <token> <fingerprint>, make-token <role> <node> \
+                 --out <path> or form <node>..."
                     .to_owned(),
             );
         }
     };
-    if lifetime.is_some() || source.is_some() || out.is_some() {
-        return Err("--out, --lifetime-mins and --from are for fx issuer make-token".to_owned());
+    if lifetime.is_some() || source.is_some() || out.is_some() || address.is_some() {
+        return Err(
+            "--out, --address, --lifetime-mins and --from are for fx issuer make-token".to_owned(),
+        );
+    }
+    // The issuer requires a core token's address and refuses any other's
+    // (formation.md); saying so here costs nothing and sends nothing.
+    if let Ask::MakeToken { role, address, .. } = &ask {
+        match (role, address) {
+            (ninelives_join::state::Role::Core, None) => {
+                return Err(
+                    "a core token needs the machine's fixed address: --address <ip>".to_owned(),
+                );
+            }
+            (
+                ninelives_join::state::Role::Storage | ninelives_join::state::Role::Worker,
+                Some(_),
+            ) => {
+                return Err("--address is for a core token".to_owned());
+            }
+            _ => {}
+        }
     }
     if yes && !ask.writes() {
         return Err("--yes is for the commands that change the registry".to_owned());
@@ -928,6 +1004,8 @@ mod tests {
                 "45",
                 "--from",
                 "2001:db8::/32",
+                "--address",
+                "10.0.0.11",
             ]),
             &none,
         )
@@ -943,9 +1021,118 @@ mod tests {
                 node: "core-1".to_owned(),
                 lifetime: Some(45),
                 source: Some(Source::V6(v6, 32)),
+                address: Some("10.0.0.11".parse().unwrap()),
                 out: PathBuf::from("/tmp/c.cfg"),
             }
         );
+    }
+
+    #[test]
+    fn fx_issuer_form_takes_one_three_or_five_node_ids() {
+        use crate::issuer::Ask;
+        let none = |_: &str| None;
+        let Command::Issuer { ask, yes, .. } = parse(
+            &issuer_args(&["form", "core-b", "core-a", "core-c", "--yes"]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert!(yes);
+        assert_eq!(
+            ask,
+            Ask::Form(vec![
+                "core-b".to_owned(),
+                "core-a".to_owned(),
+                "core-c".to_owned()
+            ])
+        );
+        for (words, needle) in [
+            (&["form"][..], "give fx issuer"),
+            (&["form", "a", "b"], "1, 3 or 5"),
+            (&["form", "a", "b", "c", "d"], "1, 3 or 5"),
+            (&["form", "a", "b", "a"], "none twice"),
+            (&["form", "Core_1"], "not a node id"),
+            (
+                &["form", "a", "--address", "10.0.0.1"],
+                "for fx issuer make-token",
+            ),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_core_token_needs_an_address_and_no_other_takes_one() {
+        use crate::issuer::Ask;
+        let none = |_: &str| None;
+        for (words, needle) in [
+            (
+                &["make-token", "core", "core-1", "--out", "x"][..],
+                "--address <ip>",
+            ),
+            (
+                &[
+                    "make-token",
+                    "core",
+                    "core-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0",
+                ],
+                "not an IP address",
+            ),
+            (
+                &[
+                    "make-token",
+                    "core",
+                    "core-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0.1",
+                    "--address",
+                    "10.0.0.2",
+                ],
+                "given twice",
+            ),
+            (
+                &[
+                    "make-token",
+                    "worker",
+                    "w-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0.1",
+                ],
+                "for a core token",
+            ),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+        let Command::Issuer { ask, .. } = parse(
+            &issuer_args(&[
+                "make-token",
+                "core",
+                "core-2",
+                "--out",
+                "x",
+                "--address",
+                "fd00::2",
+            ]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let Ask::MakeToken { address, .. } = ask else {
+            panic!()
+        };
+        assert_eq!(address, Some("fd00::2".parse().unwrap()));
     }
 
     #[test]
@@ -973,7 +1160,15 @@ mod tests {
         );
         // Without the settings it parses: the preview says what a run needs.
         let Command::Issuer { control_plane, .. } = parse(
-            &issuer_args(&["make-token", "core", "core-1", "--out", "/tmp/c.cfg"]),
+            &issuer_args(&[
+                "make-token",
+                "core",
+                "core-1",
+                "--out",
+                "/tmp/c.cfg",
+                "--address",
+                "10.0.0.1",
+            ]),
             &none,
         )
         .unwrap() else {

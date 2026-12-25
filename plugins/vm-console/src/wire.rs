@@ -22,6 +22,10 @@ pub enum Which {
     Serial,
     /// The screen, as RFB from QEMU's VNC server.
     Screen,
+    /// The app runner's channel, the virtio serial port `ninelives.app.0`
+    /// (app-runner.md): asked only on the driver's app socket, by
+    /// `nl-guest`, and refused on the console socket.
+    App,
 }
 
 impl Which {
@@ -29,6 +33,7 @@ impl Which {
         match self {
             Which::Serial => 0,
             Which::Screen => 1,
+            Which::App => 2,
         }
     }
 
@@ -36,6 +41,7 @@ impl Which {
         match b {
             0 => Some(Which::Serial),
             1 => Some(Which::Screen),
+            2 => Some(Which::App),
             _ => None,
         }
     }
@@ -44,6 +50,7 @@ impl Which {
         match self {
             Which::Serial => "serial",
             Which::Screen => "screen",
+            Which::App => "app",
         }
     }
 }

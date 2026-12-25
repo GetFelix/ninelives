@@ -2,6 +2,8 @@
 //! rule the layout fixes.
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
 use super::super::{Message, MessageError, read_frame};
 use super::*;
 
@@ -13,6 +15,7 @@ fn commands() -> Vec<Command> {
             lifetime: None,
             source: None,
             ek: None,
+            address: None,
         },
         Command::MakeToken {
             role: Role::Core,
@@ -20,6 +23,7 @@ fn commands() -> Vec<Command> {
             lifetime: Some(MAX_LIFETIME_MINUTES),
             source: Some(Source::V4([10, 1, 0, 0], 16)),
             ek: None,
+            address: None,
         },
         Command::MakeToken {
             role: Role::Storage,
@@ -30,6 +34,7 @@ fn commands() -> Vec<Command> {
                 32,
             )),
             ek: None,
+            address: None,
         },
         Command::MakeToken {
             role: Role::Core,
@@ -37,6 +42,36 @@ fn commands() -> Vec<Command> {
             lifetime: None,
             source: None,
             ek: Some([0xe4; 32]),
+            address: None,
+        },
+        Command::MakeToken {
+            role: Role::Core,
+            node: "core-3".to_owned(),
+            lifetime: None,
+            source: None,
+            ek: Some([0xe5; 32]),
+            address: Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 13))),
+        },
+        Command::MakeToken {
+            role: Role::Core,
+            node: "core-4".to_owned(),
+            lifetime: Some(60),
+            source: None,
+            ek: None,
+            address: Some(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 14))),
+        },
+        Command::Form {
+            nodes: vec!["core-1".to_owned()],
+        },
+        Command::Form {
+            nodes: vec![
+                "core-b".to_owned(),
+                "core-a".to_owned(),
+                "core-c".to_owned(),
+            ],
+        },
+        Command::Form {
+            nodes: (1..=5).map(|i| format!("core-{i}")).collect(),
         },
         Command::AllowImage {
             uki: [0x71; 32],
@@ -322,6 +357,7 @@ fn make_token_matches_the_hand_written_layout() {
         lifetime: Some(60),
         source: Some(Source::V4([192, 168, 1, 0], 24)),
         ek: None,
+        address: None,
     })
     .encode()
     .unwrap();
@@ -404,7 +440,7 @@ fn a_token_config_is_not_printed() {
 
 #[test]
 fn an_unknown_command_or_outcome_is_refused() {
-    for code in [0u8, 18, 255] {
+    for code in [0u8, 19, 255] {
         let body = records(&[(1, &[14]), (2, &[code]), (3, &[0; 16])]);
         assert!(
             matches!(err(&body), MessageError::BadCommand(c) if c == code),
@@ -501,6 +537,7 @@ fn a_lifetime_is_one_to_sixty_minutes() {
             lifetime: Some(minutes),
             source: None,
             ek: None,
+            address: None,
         })
         .encode();
         assert!(matches!(encoded, Err(MessageError::BadLifetime(_))));
@@ -541,6 +578,7 @@ fn a_source_is_a_prefix_of_its_family() {
         lifetime: None,
         source: Some(Source::V4([10, 0, 0, 1], 8)),
         ek: None,
+        address: None,
     })
     .encode();
     assert!(matches!(encoded, Err(MessageError::BadSource)));
@@ -1155,6 +1193,168 @@ fn a_log_answers_records_only_with_its_head() {
         MessageError::UnexpectedTag {
             message: 15,
             tag: 6
+        }
+    ));
+}
+
+#[test]
+fn make_token_with_an_address_matches_the_hand_written_layout() {
+    let frame = Message::Admin(Command::MakeToken {
+        role: Role::Core,
+        node: "c1".to_owned(),
+        lifetime: None,
+        source: None,
+        ek: None,
+        address: Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 11))),
+    })
+    .encode()
+    .unwrap();
+    let expected: &[u8] = &[
+        0, 0, 0, 29, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 1, // command: Make token
+        0, 3, 0, 1, 1, // role: core
+        0, 4, 0, 2, b'c', b'1', // node id
+        0, 8, 0, 4, 10, 0, 0, 11, // address: 10.0.0.11
+    ];
+    assert_eq!(frame.as_slice(), expected);
+    let v6 = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+    let frame = Message::Admin(Command::MakeToken {
+        role: Role::Core,
+        node: "c1".to_owned(),
+        lifetime: None,
+        source: None,
+        ek: None,
+        address: Some(IpAddr::V6(v6)),
+    })
+    .encode()
+    .unwrap();
+    assert_eq!(&frame[frame.len() - 20..frame.len() - 16], &[0, 8, 0, 16]);
+    assert_eq!(&frame[frame.len() - 16..], &v6.octets());
+}
+
+#[test]
+fn an_address_is_four_or_sixteen_bytes_and_only_make_token_s() {
+    for len in [0usize, 1, 3, 5, 15, 17, 32] {
+        let address = vec![7u8; len];
+        let body = records(&[(1, &[14]), (2, &[1]), (3, &[1]), (4, b"c"), (8, &address)]);
+        assert!(matches!(err(&body), MessageError::BadAddress), "{len}");
+    }
+    for (bytes, address) in [
+        (&[10u8, 0, 0, 1][..], IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))),
+        (&[0u8; 16][..], IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+    ] {
+        assert_eq!(address_from_bytes(bytes), Some(address));
+        assert_eq!(address_bytes(address), bytes.to_vec());
+    }
+    // Tag 8 is Make token's alone.
+    let body = records(&[(1, &[14]), (2, &[4]), (3, b"c"), (8, &[10, 0, 0, 1])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 14,
+            tag: 8
+        }
+    ));
+    // And no Admin message takes a tag past it.
+    let body = records(&[(1, &[14]), (2, &[1]), (3, &[1]), (4, b"c"), (9, &[0])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 14,
+            tag: 9
+        }
+    ));
+}
+
+#[test]
+fn form_matches_the_hand_written_layout() {
+    let frame = Message::Admin(Command::Form {
+        nodes: vec!["c".to_owned(), "a".to_owned(), "b".to_owned()],
+    })
+    .encode()
+    .unwrap();
+    let expected: &[u8] = &[
+        0, 0, 0, 29, // frame length
+        0, 1, 0, 1, 14, // type: Admin
+        0, 2, 0, 1, 18, // command: Form
+        0, 3, 0, 15, // the founding set
+        0, 1, 0, 1, b'c', // member 1
+        0, 2, 0, 1, b'a', // member 2
+        0, 3, 0, 1, b'b', // member 3
+    ];
+    assert_eq!(frame.as_slice(), expected);
+}
+
+fn founders(nodes: &[&[u8]]) -> Vec<u8> {
+    let list: Vec<(u16, &[u8])> = (1u16..).zip(nodes.iter().copied()).collect();
+    records(&list)
+}
+
+#[test]
+fn a_founding_set_is_one_three_or_five_distinct_node_ids() {
+    let ids: Vec<String> = (1..=6).map(|i| format!("core-{i}")).collect();
+    for n in [0usize, 2, 4, 6] {
+        let nodes: Vec<String> = ids.iter().take(n).cloned().collect();
+        assert!(!valid_founders(&nodes), "{n}");
+        let encoded = Message::Admin(Command::Form {
+            nodes: nodes.clone(),
+        })
+        .encode();
+        assert!(matches!(encoded, Err(MessageError::BadFounders)), "{n}");
+        let bytes: Vec<&[u8]> = nodes.iter().map(String::as_bytes).collect();
+        let list = founders(&bytes);
+        let body = records(&[(1, &[14]), (2, &[18]), (3, &list)]);
+        assert!(matches!(err(&body), MessageError::BadFounders), "{n}");
+    }
+    // A node named twice.
+    let nodes = vec!["a".to_owned(), "b".to_owned(), "a".to_owned()];
+    assert!(!valid_founders(&nodes));
+    assert!(matches!(
+        Message::Admin(Command::Form { nodes }).encode(),
+        Err(MessageError::BadFounders)
+    ));
+    let body = records(&[(1, &[14]), (2, &[18]), (3, &founders(&[b"a", b"b", b"a"]))]);
+    assert!(matches!(err(&body), MessageError::BadFounders));
+    // A node id that is not one.
+    for bad in [&b""[..], b"Core", b"-a", &[0xff]] {
+        let body = records(&[(1, &[14]), (2, &[18]), (3, &founders(&[b"a", bad, b"c"]))]);
+        assert!(matches!(err(&body), MessageError::BadNodeId), "{bad:?}");
+    }
+    assert!(matches!(
+        Message::Admin(Command::Form {
+            nodes: vec!["UP".to_owned()]
+        })
+        .encode(),
+        Err(MessageError::BadFounders)
+    ));
+}
+
+#[test]
+fn a_founding_set_s_records_are_numbered_from_one_in_order() {
+    let cases: &[Fields<'_>] = &[
+        &[(2, b"a")],                       // starts past 1
+        &[(1, b"a"), (3, b"b"), (4, b"c")], // a gap
+        &[(1, b"a"), (1, b"b"), (2, b"c")], // a repeat
+        &[(1, b"a"), (2, b"b"), (6, b"c")], // past 5
+        &[(1, b"a"), (2, b"b"), (3, b"c"), (0, b"d")],
+    ];
+    for list in cases {
+        let body = records(&[(1, &[14]), (2, &[18]), (3, &records(list))]);
+        assert!(matches!(err(&body), MessageError::BadFounders), "{list:?}");
+    }
+    // Truncated records inside.
+    let body = records(&[(1, &[14]), (2, &[18]), (3, &[0, 1, 0, 5, b'a'])]);
+    assert!(matches!(err(&body), MessageError::BadFounders));
+    // Form takes its list and nothing else.
+    let body = records(&[(1, &[14]), (2, &[18])]);
+    assert!(matches!(err(&body), MessageError::Missing(3)));
+    let body = records(&[(1, &[14]), (2, &[18]), (3, &founders(&[b"a"])), (4, &[1])]);
+    assert!(matches!(
+        err(&body),
+        MessageError::UnexpectedTag {
+            message: 14,
+            tag: 4
         }
     ));
 }

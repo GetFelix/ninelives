@@ -135,13 +135,27 @@ with your name. These take their own settings (`--issuer`, `--issuer-name`,
 ```sh
 fx issuer revoke-node node-7 --yes
 fx issuer make-token storage node-8 --out node-8.cfg --yes
+fx issuer make-token core core-1 --address 10.0.0.11 --out core-1.cfg --yes
+fx issuer form core-1 core-2 core-3 --yes
 ```
 
-change the registry: revoke a node or a token, or make a join token. Without
+change the registry: revoke a node or a token, make a join token, or form
+the cluster. A core token needs the machine's fixed address, which its Raft
+peers dial; `form` names the founding core nodes, member 1 first, once per
+cluster (the formation design, docs/components/formation.md). Without
 `--yes` each prints what it would send, to which issuer and as whom, and
 sends nothing. With it the command is sent once. `make-token` writes the
 token's config, padded to a config partition, to a new file only you can
 read; the file holds the token's secret, so fx prints only the token's id.
+
+```sh
+fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
+```
+
+says what of a Proxmox backup would come over to a cluster, what would differ
+and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
+needs no cluster and no settings, and sends nothing: moving the VM isn't built
+yet.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no

@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::spec::{Disk, VmId};
+use crate::spec::{Disk, Source, VmId};
 
 fn desired(version: u64, power: Power) -> Desired {
     Desired {
@@ -12,7 +12,7 @@ fn desired(version: u64, power: Power) -> Desired {
             vcpus: 2,
             memory_mib: 2048,
             disks: vec![Disk {
-                volume: "vm-boot".into(),
+                source: Source::Volume("vm-boot".into()),
                 serial: "boot".to_owned(),
                 read_only: false,
                 boot: true,
@@ -20,6 +20,7 @@ fn desired(version: u64, power: Power) -> Desired {
             nics: Vec::new(),
             vars: "vm-vars".into(),
             cloud_init: None,
+            app: None,
         },
     }
 }
@@ -50,7 +51,7 @@ fn starts_once_its_disks_are_open() {
         next(Some(&d), Qemu::Absent, ready(), Claim::Held, NOW),
         Step::Start {
             version: 3,
-            spec: d.spec.clone()
+            spec: Box::new(d.spec.clone())
         }
     );
     assert_eq!(
@@ -247,7 +248,7 @@ fn a_new_spec_restarts_and_the_same_one_written_again_does_not() {
         ),
         Step::Start {
             version: 4,
-            spec: d.spec.clone()
+            spec: Box::new(d.spec.clone())
         }
     );
 }

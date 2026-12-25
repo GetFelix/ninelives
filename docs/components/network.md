@@ -1,11 +1,13 @@
 # Network service (`nl-network`)
 
-Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not built yet. Answers the open question in
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Answers the open question in
 [init.md](init.md#open-questions), "Which DHCP client, and whether it
 splits", and the DNS row under it, within what
 [#69](https://github.com/GetFelix/ninelives/issues/69) decided for the
 applier ([Bounding the clock and the network helpers](init.md#bounding-the-clock-and-the-network-helpers)).
-The choices are at the end, each with its pick.
+The choices that are Gabriel's are at the end, each with a pick. Built in
+[`network/`](../../network/), and every image runs both services
+([Changes elsewhere](#changes-elsewhere)).
 
 ## What it does
 
@@ -75,8 +77,11 @@ and builds the few frames it sends itself from typed fields.
 
 - **One packet socket per NIC**: `AF_PACKET`, `SOCK_RAW`, protocol IPv4,
   bound to the NIC's index, with a classic BPF filter that passes only
-  unfragmented IPv4 UDP to port 68 and is locked (`SO_LOCK_FILTER`), so not
-  even the applier can widen it later. Packet sockets see frames below
+  unfragmented IPv4 UDP to port 68 that is for this NIC and is locked
+  (`SO_LOCK_FILTER`), so not even the applier can widen it later. The kernel
+  takes an 802.1Q tag off before a packet socket sees the frame and marks
+  one whose VLAN the machine has no link for as another host's, so a tagged
+  frame is dropped here, by its packet type. Packet sockets see frames below
   netfilter's IP hooks, which is why DHCP works before the address exists
   and why S7 and S18 do not cover this traffic: the filter and the frame
   builder are what bound it. No UDP socket and no port 68 listener, so no
@@ -94,7 +99,7 @@ Fixed layouts, one per datagram, little-endian, version byte first.
 
 | Message | From | Body |
 |---|---|---|
-| `frame` (1) | applier | the whole Ethernet frame, at most 1518 bytes |
+| `frame` (1) | applier | a flag byte, whose one bit says the kernel marked the frame's UDP checksum as not filled in yet (below), then the whole Ethernet frame, at most 1518 bytes |
 | `reply` (2) | parser | kind (offer, ack, nak), xid, chaddr, the frame's Ethernet source, yiaddr, server id, lease, T1, T2 (seconds, absent as 0), prefix length, router, up to 16 routes (destination, prefix, gateway), MTU, up to 3 DNS servers, each list with its count |
 | `ignored` (3) | parser | a reason code, for the record |
 
@@ -133,7 +138,7 @@ lease whole, except where a field is said to be dropped.
   NIC keeps its MTU.
 - **DNS**: option 6, unicast, not loopback; the first three kept.
 - **Times**: a lease of at least 60 s; T1 and T2 used only when
-  0 < T1 < T2 < lease, otherwise half and seven eighths of it; a lease over
+  30 s <= T1 < T2 < lease, otherwise half and seven eighths of it; a lease over
   7 days is scheduled as 7 days.
 - **Server**: option 54, unicast, present in every offer and ack.
 
@@ -147,13 +152,15 @@ current ones counts; in REQUESTING, RENEWING and REBINDING only from the
 server chosen. A NAK goes back to INIT after 10 s, never at once. At T1 a
 REQUEST goes to the server's address at the Ethernet address the ack came
 from; at T2 it is broadcast; at the lease's end the address and its routes
-are removed. A NAK while renewing or rebinding removes them at once. A new
-ack that changes nothing changes nothing on the NIC.
+are removed. A NAK while renewing or rebinding removes them at once. A new ack
+that changes nothing puts the same lease on the NIC again, which starts the
+address's kernel lifetime over and changes nothing else; without it the
+kernel would take the address away at the end of the first lease.
 
 ### `/run/resolv/resolv.conf`
 
-`nameserver` lines from the lease of the NIC whose default route wins, and
-nothing else, written to a temporary file in `/run/resolv` and renamed over.
+`nameserver` lines from the lease of the NIC whose default route wins, or
+the first NIC's with a lease when none has one, and nothing else, written to a temporary file in `/run/resolv` and renamed over.
 The image links `/etc/resolv.conf` to it (image.md's listed symlink).
 Nothing on a machine needs DNS today: the join and the renewal helpers
 connect by address, so a hostile resolver reaches only a future name
@@ -185,7 +192,8 @@ lookup, which TLS must then hold.
 | Parser crashes or hangs | The frame is dropped; the applier reconnects; the init restarts the parser | A lost reply is a retransmit |
 | Applier crashes | The init restarts it; leases start over with DISCOVER, the old addresses stay until the new ack replaces them | Same server, same address |
 | A hostile server answers first | Its lease is applied within the bounds | DHCP has no authentication; see Security |
-| Netlink refuses a change | Recorded; the lease is tried again on the next retransmit timer | A half-applied lease is finished or removed on the next one |
+| Netlink refuses a change | Recorded; the whole change is tried again after 4 s, doubling to 64 s, with the time the lease has left as the address's lifetime | A half-applied lease is finished or removed on the next one |
+| A flood to port 68 on one NIC | At most 64 frames are read from a NIC in a turn, and one refused reply is recorded in 10 s | The other NICs and every timer still get their turn; the flood is dropped by the socket's own buffer |
 | A NIC loses carrier | The lease is kept until its end; on carrier, RENEWING at once | A cable pull is not a new network |
 | A NIC appears after start | Ignored until a restart; recorded | Hot-plug on a cluster machine is rare; reopening a packet socket would need `CAP_NET_RAW` all the time |
 
@@ -196,10 +204,19 @@ T20 and T70 are this service's. What it defends against:
 - **Malformed packets.** Only the parser reads them, with no capability,
   no file and no socket to the network; its seccomp profile allows its
   Unix socket and nothing else. Every refusal is a typed reason. Parsing
-  refuses VLAN tags, fragments, bad IPv4 or UDP checksums, lengths that
+  refuses a VLAN tag still in the frame, fragments, bad IPv4 or UDP checksums, lengths that
   disagree and options past the frame. Long options split across several
   instances are joined as RFC 3396 says. Option 52 (overload) is not
   followed, so the `sname` and `file` fields are never read as options.
+  A UDP checksum the kernel marks as not filled in yet
+  (`TP_STATUS_CSUMNOTREADY` in the packet socket's `PACKET_AUXDATA`) is
+  not checked, as dhclient and dhcpcd do not check it: a reply from this
+  host's own stack, or from a virtio peer with checksum offload, such as a
+  DHCP server on the hypervisor or on a test host's bridge, carries its
+  checksum only once it leaves the host, so on a veth or a tap it is never
+  filled in. The applier reads that status from the kernel, not from the
+  frame, and passes it as the frame message's one flag; the IPv4 header's
+  checksum is checked either way.
 - **A hostile server on the segment.** It can give any lease the bounds
   allow, and so be the default gateway or the resolver. That is what any
   host on the link can already be by ARP; T2 holds it to availability:
@@ -220,7 +237,7 @@ T20 and T70 are this service's. What it defends against:
 
 ## Test plan
 
-- Unit and property tests in `network/` (no root): every refusal of the
+- Unit and property tests in `network/` (no root), built: every refusal of the
   frame parser, built and mutated replies (each byte, truncations, random
   bytes) never panic and either parse to a lease that passes the bounds or
   are refused; the lease bounds one rule at a time; the state machine on a
@@ -228,12 +245,30 @@ T20 and T70 are this service's. What it defends against:
   chaddr and server, NAK, renew, rebind, expiry, N6); the parser messages
   round trip and every wrong length is refused; the netlink requests byte
   for byte.
-- As root in a network namespace (CI, as net-bridge's job): a veth pair, a
-  small server on one end, the client on the other: address, routes, MTU
-  and resolv.conf as leased, then removed at expiry.
-- qemu: the test image's boot on qemu's user network gets 10.0.2.15/24 and
-  a default route through 10.0.2.2, and the inspector sees `CAP_NET_RAW`
-  gone from the applier and no capability in the parser.
+- As root in a network namespace (CI's `network` job, as net-bridge's),
+  built: a veth pair, a small server on one end, both services on the
+  other: address, default route, MTU and resolv.conf as leased, `CAP_NET_RAW`
+  gone from the applier, a renewal from the leased address when carrier
+  comes back, whose ack of the same lease starts the address's lifetime
+  over, and the address and route removed when the server answers one with a
+  NAK. A lease netlink refused is on the NIC after the next try, and a frame
+  with an 802.1Q tag is never read. A
+  server that answers through the host's own UDP stack, whose checksum a
+  veth never fills in, still gives its lease. The parser refuses another
+  uid and drops a malformed message.
+- qemu, built: the test image's services boot with `--rogue-ntp` puts the
+  machine on qemu's user network, whose DHCP server leases it 10.77.0.10
+  (`dhcpstart`); the boot fails unless the capture shows the guest's DHCP
+  request, the server's answer and then the guest on the link as
+  10.77.0.10, which nothing but the lease gives it. The launchers'
+  read-backs must show the applier's `CAP_NET_ADMIN` and `CAP_NET_RAW` and
+  the parser's nothing, and the inspector holds both processes within
+  their launchers' sets with a seccomp filter. The smoke test's three
+  machines lease their addresses from `scripts/dhcp_server.py` on the
+  host's bridge, so their Felix cluster forms only if the client works
+  over a tap, where the host's replies carry no UDP checksum. Not checked
+  yet: that `CAP_NET_RAW` is gone from the running applier (the inspector
+  allows a service to hold less than its launcher, not more).
 
 ## Decided
 
@@ -241,7 +276,7 @@ Accepted on 2026-12-25 with the pick in each row; the other options are kept for
 
 | Choice | Options | Decided, and why |
 |---|---|---|
-| Which client | dhcpcd with its privilege separation; our own small client in Rust | **Our own.** dhcpcd's separation starts as root to change uid and chroot, which no service may (S24), and its privileged side carries out what the unprivileged side asks rather than a bounded lease; it is tens of thousands of lines of C. The client here is a few thousand lines of Rust with no dependency beyond rustix and libc. |
+| Which client | dhcpcd with its privilege separation; our own small client in Rust | **Our own.** dhcpcd's separation starts as root to change uid and chroot, which no service may (S24), and its privileged side carries out what the unprivileged side asks rather than a bounded lease; it is tens of thousands of lines of C. The client here is about 3,000 lines of Rust with its comments, and 2,400 of tests, with no dependency beyond rustix and libc. |
 | Share guest-dhcp's parser | One wire crate for both; separate | **Separate for now.** guest-dhcp reads requests from a guest; this reads replies from the network, with other refusals. Only the checksum and framing (about 100 lines) are the same; a shared crate once both are merged. |
 | Where the parser runs | Its own service and uid (above); a child of the applier that drops its capabilities and confines itself | **Its own service**, as init.md's table says: its own uid, cgroup and init-compiled profile, with no new init code but the socket directory. A child pool cannot be used: pools are for services with no ambient capability. |
 | Which NICs | Every physical Ethernet NIC; only the first; ones the image or the config partition names | **Every physical Ethernet NIC**, default routes by metric. The `--nic` list lets an image name them later. |
@@ -250,10 +285,17 @@ Accepted on 2026-12-25 with the pick in each row; the other options are kept for
 
 ## Changes elsewhere
 
+All built:
+
 - init.md: the network row and the capability table name the two services;
   the applier keeps its sockets; its seccomp row adds `AF_UNIX` and
-  `AF_PACKET`; drop the kernel command line clause; `/run/ninelives/network`
-  made like `/run/ninelives/tpm`; `init check` holds `--caller`.
-- image.md: the `/etc/resolv.conf` link is added to `images/symlinks.toml`.
-- The test image's `network` stand-in (`init probe net`) is replaced, and
-  the smoke test's static addresses come from a DHCP server on its bridge.
+  `AF_PACKET`; the kernel command line clause is dropped;
+  `/run/ninelives/network` is made like `/run/ninelives/tpm`; `init check`
+  holds `--caller` to the applier's uid and refuses `CAP_NET_BIND_SERVICE`,
+  which nothing here needs.
+- image.md: the `/etc/resolv.conf` link is in `images/symlinks.toml`;
+  `nl-network` is built with the init's pins and installed in every
+  variant; both services are in the base `images/init.toml`, with users
+  911 and 912 and their recorded seccomp profiles.
+- The test image's `network` stand-in (`init probe net`) is gone, and the
+  smoke test's addresses come from a DHCP server on its bridge.

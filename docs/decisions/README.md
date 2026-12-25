@@ -34,6 +34,7 @@ the system does. These files say why it is built the way it is.
 | [0026](0026-a-program-sees-its-names.md) | What a program may touch is the list of names in its spec, bound once and turned into limits by admission | Proposed | Until a program has to lend a permission to another |
 | [0027](0027-questions-are-records-first.md) | A question between programs, into a VM or to and from the web is a record before anything acts on it, and so is its answer | Proposed | Until its measured cost rules out a common kind of app |
 | [0028](0028-small-vms-before-the-native-tier.md) | Existing software runs in VMs, small ones of our own for container images; felixd's native tier waits for a measured need | Proposed | Until small VMs measurably cost more than what they run |
+| [0029](0029-storage-peer-certificates.md) | The storage peer link between a volume's two copies has a certificate kind and a root of its own | Proposed | Until a link between machines can share a root without resting on a name check |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

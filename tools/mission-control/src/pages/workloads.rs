@@ -189,9 +189,12 @@ pub(crate) fn Workloads() -> Element {
                             tr {
                                 key: "{row.name}",
                                 class: if row.name == w.name { "click sel" } else { "click" },
-                                onclick: move |_| {
-                                    moment.workload.set(Some(row.name.clone()));
-                                    stop_open.set(false);
+                                onclick: {
+                                    let name = row.name.clone();
+                                    move |_| {
+                                        moment.workload.set(Some(name.clone()));
+                                        stop_open.set(false);
+                                    }
                                 },
                                 td { class: "mono",
                                     "{row.name}"

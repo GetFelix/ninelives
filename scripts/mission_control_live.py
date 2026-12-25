@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Mission control on a real cluster, while it is broken (#481).
+
+  mission_control_live.py --felixd-src DIR --felixd BIN --wasm DIR
+                          --follow BIN [--app BIN] --out DIR
+
+Brings up felixd's deploy/compose.yaml (three brokers, three felixd nodes)
+with docker, on a Linux host, submits work through admission, and follows the
+cluster with a token that may only read. Then it checks what the reader says
+while the cluster is broken:
+
+  - killing the node that holds a workload shows that node gone within the
+    lease time and a few seconds, and then the workload on another node;
+  - stopping every broker shows the cluster as lost, and starting them again
+    brings it back with nothing restarted here;
+  - revoking the token is said in so many words, and a new token in the same
+    file is taken up.
+
+`--follow` is the reader's `follow` example, the same loop the desktop app
+runs. With `--app`, the desktop app is open on the same cluster meanwhile,
+under Xvfb, and a screenshot is taken at each step. DIR in `--out` gets those,
+follow.txt and the containers' logs. The status is 0 only if every check held.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+IMAGE = "localhost/felixd:local"
+DOCKERFILE = """FROM public.ecr.aws/docker/library/ubuntu:24.04
+RUN groupadd --gid 65532 felixd && useradd --uid 65532 --gid 65532 --create-home felixd
+COPY felixd /usr/local/bin/felixd
+COPY *.wasm /usr/local/share/felixd/
+USER 65532:65532
+WORKDIR /home/felixd
+ENTRYPOINT ["felixd"]
+"""
+WASM = "/usr/local/share/felixd"
+# The nodes in deploy/compose.yaml run with a lease of four seconds.
+LEASE_S = 4
+# Two looks, and felixd's clocks not all being the same.
+SLACK_S = 6
+
+
+def run(*args, check=True, **kwargs):
+    done = subprocess.run([str(a) for a in args], capture_output=True, text=True, **kwargs)
+    if check and done.returncode:
+        raise SystemExit(f"{' '.join(map(str, args[:8]))}: {done.stdout}\n{done.stderr}")
+    return done.stdout
+
+
+class Follow:
+    """The follow example, and each line it printed with its time."""
+
+    def __init__(self, binary, env, out):
+        self.lines, self.file = [], open(out, "w")
+        self.process = subprocess.Popen(
+            [binary], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.process.stdout:
+            print(f"  {line}", end="", flush=True)
+            self.file.write(line)
+            self.file.flush()
+            at, _, rest = line.strip().partition(" ")
+            if re.fullmatch(r"[0-9.]+", at):
+                self.lines.append((float(at), rest))
+
+    def wait(self, what, pattern, within, since=0.0):
+        """The time of the first line from `since` on that matches."""
+        until = time.time() + within
+        while True:
+            for at, line in list(self.lines):
+                if at >= since and re.search(pattern, line):
+                    print(f"ok: {what}, {max(at - since, 0) if since else 0:.1f} s", flush=True)
+                    return at
+            if time.time() > until:
+                raise SystemExit(f"FAILED: {what}: nothing said {pattern!r} in {within} s")
+            if self.process.poll() is not None:
+                raise SystemExit(f"FAILED: {what}: follow stopped")
+            time.sleep(0.2)
+
+
+class Stack:
+    def __init__(self, src):
+        self.base = ["docker", "compose", "-f", f"{src}/deploy/compose.yaml"]
+
+    def __call__(self, *args, **kwargs):
+        return run(*self.base, *args, **kwargs)
+
+    def cli(self, *args):
+        return self("run", "--rm", "-T", "felixd", *args)
+
+    def post(self, port, path, body, *headers):
+        """POST from inside the control plane, where bootstrap listens."""
+        sent = [a for h in headers for a in ("--header", h)]
+        answer = self(
+            "exec", "-T", "felix-controlplane", "wget", "-qO-",
+            "--header", "Content-Type: application/json", *sent,
+            "--post-data", json.dumps(body), f"http://127.0.0.1:{port}{path}",
+        )
+        return json.loads(answer) if answer.strip() else {}
+
+    def token(self, principal, audience, *requested):
+        body = {"principal": principal, "audience": audience}
+        if requested:
+            body["requested"] = list(requested)
+        return self.post(
+            9095, "/internal/bootstrap/tenants/dev/dev-token", body,
+            "X-Felix-Bootstrap-Token: felix-dev-only-bootstrap-token",
+        )["felix_token"]
+
+
+def viewer(stack, path):
+    """A new token for p:viewer, in `path`."""
+    new = path.with_suffix(".new")
+    new.touch(mode=0o600)
+    new.write_text(stack.token("p:viewer", "felix-broker"))
+    new.replace(path)
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    for name in ("felixd-src", "felixd", "wasm", "follow", "out"):
+        cli.add_argument(f"--{name}", required=True, type=pathlib.Path)
+    cli.add_argument("--app", type=pathlib.Path)
+    a = cli.parse_args()
+    a.out.mkdir(parents=True, exist_ok=True)
+    work = a.out.parent / "live-work"
+    build = work / "image"
+    build.mkdir(parents=True, exist_ok=True)
+    shutil.copy(a.felixd, build / "felixd")
+    for module in a.wasm.glob("*.wasm"):
+        shutil.copy(module, build)
+    (build / "Dockerfile").write_text(DOCKERFILE)
+    run("docker", "build", "-q", "-t", IMAGE, build)
+
+    stack = Stack(a.felixd_src)
+    processes = []
+    try:
+        check(a, stack, work, processes)
+        print("live-result: ok")
+    finally:
+        for process in processes:
+            process.terminate()
+        logs = stack("--profile", "producer", "logs", "--no-color", check=False)
+        (a.out / "containers.txt").write_text(logs)
+        stack("--profile", "producer", "down", "-v", check=False)
+
+
+def check(a, stack, work, processes):
+    stack("up", "-d", "--wait", "broker-1", "broker-2", "broker-3")
+    stack("run", "--rm", "-T", "felix-fleet")
+    stack("up", "-d", "--no-build", "felixd-1", "felixd-2", "felixd-3")
+    print(stack.cli("init", "--grant-wide-publish", f"{WASM}/admission.wasm"), flush=True)
+    for id, module, source in (("counter", "counter", "in"), ("windows", "window", "wl.counter.out")):
+        print(stack.cli(
+            "run", "--id", id, "--input", source, "--replication-factor", "3",
+            "--snapshot-every", "25", f"{WASM}/{module}.wasm",
+        ), flush=True)
+    stack("--profile", "producer", "up", "-d", "producer")
+
+    admin = f"Authorization: Bearer {stack.token('p:admin', 'felix-controlplane')}"
+    for thing, action in (("stream", "stream.subscribe"), ("cache", "cache.read")):
+        rule = {"subject": "p:viewer", "object": f"{thing}:dev/*/*", "action": action}
+        stack.post(8443, "/v1/tenants/dev/rbac/policies", rule, admin)
+    token = work / "viewer.jwt"
+    viewer(stack, token)
+    ca = work / "ca.pem"
+    ca.write_text(stack("exec", "-T", "broker-1", "cat", "/var/lib/felix/ca.pem"))
+    home = work / "home"
+    home.mkdir(exist_ok=True)
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "FX_BROKERS": "172.29.0.11:5000,172.29.0.12:5000,172.29.0.13:5000",
+        "FX_SERVER_NAME": "localhost",
+        "FX_TENANT": "dev",
+        "FX_TOKEN_FILE": str(token),
+        "FX_CA_FILE": str(ca),
+    }
+    follow = Follow(a.follow, env, a.out / "follow.txt")
+    processes.append(follow.process)
+    follow.wait("both workloads run on three nodes",
+                r"nodes=\[node-1,node-2,node-3\].*counter@node-\d:running.*windows@node-\d:running", 90)
+    follow.wait("both requests are accepted", r"^requests windows:Accepted:p:dev counter:Accepted:p:dev", 30)
+
+    shot = screens(a, env, processes)
+    shot("1-overview")
+    shot("2-workloads", "counter")
+
+    state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]
+    victim = re.search(r"counter@(node-\d)", state)[1]
+    others = "[" + "".join(n for n in "123" if n != victim[-1]) + "]"
+    since = time.time()
+    run("docker", "kill", f"felixd-{victim}")
+    follow.wait(f"{victim}, killed, is gone within the lease time",
+                rf"nodes=\[(?!.*{victim}.*\])", LEASE_S + SLACK_S, since)
+    shot("3-node-lost", "home")
+    follow.wait("another node runs the counter", rf"counter@node-{others}:running", 60, since)
+    shot("4-moved")
+
+    since = time.time()
+    stack("stop", "-t", "2", "broker-1", "broker-2", "broker-3")
+    follow.wait("the brokers' stop is said", r"^cluster (lost|unread|slow)", 45, since)
+    time.sleep(3)
+    shot("5-brokers-stopped")
+    since = time.time()
+    stack("start", "broker-1", "broker-2", "broker-3")
+    follow.wait("the cluster is back", r"counter@node-\d:running", 180, since)
+    time.sleep(3)
+    shot("6-brokers-back")
+
+    since = time.time()
+    stack.post(8443, "/v1/tenants/dev/refresh-tokens/revoke", {"principal_id": "p:viewer"}, admin)
+    follow.wait("the token's end is said", r"^cluster lost .*token.*revoked", 60, since)
+    time.sleep(3)
+    shot("7-token-revoked")
+    # A token minted in the second of the revocation counts as revoked.
+    time.sleep(2)
+    since = time.time()
+    viewer(stack, token)
+    follow.wait("a new token is taken up", r"counter@node-\d:running", 60, since)
+    time.sleep(3)
+    shot("8-new-token")
+
+
+def screens(a, env, processes):
+    """Opens the app and returns what takes a screenshot of it."""
+    if not a.app:
+        return lambda *_: None
+    env = env | {
+        "DISPLAY": ":97",
+        "XDG_RUNTIME_DIR": env["HOME"],
+        "LIBGL_ALWAYS_SOFTWARE": "1",
+        "WEBKIT_DISABLE_COMPOSITING_MODE": "1",
+    }
+    processes.append(subprocess.Popen(["Xvfb", ":97", "-screen", "0", "1440x900x24"]))
+    time.sleep(2)
+    log = open(a.out / "app.txt", "w")
+    app = subprocess.Popen([a.app], env=env, cwd=a.app.parent, stdout=log, stderr=log)
+    processes.append(app)
+    time.sleep(15)
+
+    def shot(name, go=None):
+        if app.poll() is not None:
+            raise SystemExit(f"FAILED: the app stopped with {app.returncode}")
+        if go == "home":
+            # The logo, at the top left.
+            run("xdotool", "mousemove", "60", "25", "click", "1", env=env)
+        elif go:
+            run("xdotool", "key", "ctrl+k", env=env)
+            run("xdotool", "type", go, env=env)
+            run("xdotool", "key", "Return", env=env)
+        time.sleep(1.5)
+        run("import", "-window", "root", a.out / f"{name}.png", env=env)
+
+    return shot
+
+
+if __name__ == "__main__":
+    sys.exit(main())

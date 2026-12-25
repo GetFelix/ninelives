@@ -2,7 +2,9 @@
 
 The deciding parts of VM backups ([#336](https://github.com/GetFelix/ninelives/issues/336)). plugins.md makes backups a plugin of their own, with a backup-target interface beside `volume/provider@1`; its controller is deterministic, so what it decides is a pure function of what the log holds. This crate is those functions. Snapshots, which backups read from, are in [storage-local](../storage-local/).
 
-So far: **retention**. `plan(policy, backups)` says which backups a policy keeps and which it prunes, newest first, with the rules that kept each.
+So far: **retention**, and the **controller**'s step (`controller::Controller`): from schedules, backups asked for, where each VM is, `nl-backup`'s start reports and each step's outcome, all at the log's time, which backups, prunes and collections to ask for. A collection never runs beside a backup: a due one goes first, and waits for the live backups. A start report for a step given up is refused, a step not started within its deadline is given up, and one whose outcome is unknown counts as live until its deadline and 10 minutes have passed since it started.
+
+Retention: `plan(policy, backups)` says which backups a policy keeps and which it prunes, newest first, with the rules that kept each.
 
 | Rule | Keeps |
 |---|---|

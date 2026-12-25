@@ -7,6 +7,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod controller;
 mod retention;
 
 #[cfg(all(feature = "host", target_os = "linux"))]

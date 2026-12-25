@@ -10,7 +10,7 @@ MinIO, Ceph's object gateway and the cloud providers' stores with one
 client. Snapshots come from `storage-local` (#336, part 1); which backups
 to keep is `plugins/vm-backup`'s retention (part 2).
 
-**Status:** design. Snapshots and retention are built; nothing below is.
+**Status:** design. Snapshots, retention and the controller's step are built; the rest below is not.
 
 ## What it does
 
@@ -101,6 +101,27 @@ keeps a copy off the cluster.
 Each step is a driver step under 0013: fenced, keyed, with an outcome on
 the action log. A backup's record on the log (VM, backup id, time, manifest
 key, bytes uploaded) is what retention plans over and what `fx why` shows.
+
+### The controller
+
+`plugins/vm-backup`'s `controller` is the step, over the log's time alone
+(each input's append time), so a replay asks for the same steps.
+
+| Input | |
+|---|---|
+| A VM's schedule, or its removal | How often (at least an hour) and the retention policy. A schedule that keeps nothing is not taken |
+| A backup asked for now | Goes as soon as nothing keeps it back |
+| The machine a VM is on | From the placement controller; a backup runs there |
+| `nl-backup`'s start report | A report for a step that is not live (given up, or never asked) is refused |
+| A step's outcome | Backed up (id and time), pruned, collected, failed, or unknown |
+| Anything else | Only its time, so a schedule falls due |
+
+It asks for a backup once a VM's last backup, or its last try, is a
+schedule's length old; for prunes after each backup, as retention plans;
+and for a collection a week after the last one (or the first backup), on
+the first-named machine. The request types for a schedule and for a backup
+now are not in admission's table yet (`ninelives:backup/schedule@1` and
+`backup/now@1` are proposed), nor is a restore.
 
 ### Retention and collection
 

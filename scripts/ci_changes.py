@@ -61,7 +61,7 @@ CRATES = {
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
-    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local)/"),
+    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local|net-bridge)/"),
     "join": re.compile(r"^join/"),
     "fuzz": re.compile(r"^join/"),
     "issuer": re.compile(r"^(issuer/|join/)"),

@@ -34,7 +34,12 @@ question. The service keeps it in memory.**
 - **A credential says where it may be sent**, with address, and that can't be changed
   without giving the value again. So nobody gets a password by pointing a box's name at
   a machine of their own.
-- **Nobody can read one back**, operators included. It can be replaced or deleted.
+- **The person signs what they set**, and each core machine checks the signature and the
+  grant itself before it writes the version in a book of its own. A version is used when
+  more than half of them have it. The log carries the request, but a forged record on it
+  can't put another value in.
+- **Nobody can read one back**, operators included. It can be replaced, one version can
+  be ended while the next is in use, or all of it deleted.
 - **Every time one is given out is on the log**: which version, to which machine, for
   what. When a machine is taken over, that list says what has to be changed.
 - **The core machines' sealing keys are vouched for by a certificate kind of their
@@ -51,6 +56,10 @@ question. The service keeps it in memory.**
   (T24), and could ask for any credential in another's name. So holding them there gives
   away little more. When Felix closes that gap, this service is what is left, and 0034
   is to be looked at again.
+- **Believing the accepted record, with no signature.** Simpler, and what every other
+  request does. But storage machines hold the `system` namespace's records, so one that
+  is taken over could swap the backups' key for its own. Reading a secret is bad, and
+  that would be worse.
 - **Sealed to every machine that may need it, with no service in between.** Nothing to
   run. Each new or replaced machine then needs somebody to type every password again.
 - **A secrets server in a VM**, such as OpenBao. More than is needed here, and a VM
@@ -63,6 +72,10 @@ question. The service keeps it in memory.**
 
 - The yearly ceremony signs one more intermediate, and core machines join with one more
   certificate.
+- Core machines keep a small file that isn't on the log: the books. It is the one place
+  where this design departs from "state is on the log", because the log is what it
+  guards against. Losing one costs nothing while the others are there.
+- Setting needs more than half of the core machines, as the control plane does.
 - S8 says that credentials are never written to Felix streams. It would say "never in
   the clear".
 - Sealed values outlive their deletion on old disk blocks and in copies of a broker's
@@ -74,6 +87,8 @@ question. The service keeps it in memory.**
 
 ## Reopen when
 
+- Records on Felix are signed, so that a broker can't forge an accepted one. The books
+  can then go.
 - Felix no longer keeps every tenant's signing keys on core machines (T24).
 - A company needs its own secrets server to be the only source.
 - Machines have a TPM-sealed key (S16), which could hold the sealing key.

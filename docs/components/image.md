@@ -990,7 +990,7 @@ that a pin change touches nothing else (I12) is `scripts/check_pins.py` in the
 python job ([#101](https://github.com/GetFelix/ninelives/issues/101)). The size budget in
 `images/budget.toml` was set from the first build plus 20%. The UKI and ESP
 limits were raised by the splash's 691,254 bytes plus 20% when the splash was
-added. The ESP check also
+added, and the aarch64 root's for felixd 0.2.0-preview.3. The ESP check also
 requires the UKI to hold exactly the sections the build writes and the kernel
 of the same run, and the partition check requires the design's sizes and an
 all-zero config partition, and the data filesystem check reads the built

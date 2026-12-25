@@ -5,8 +5,9 @@ use dioxus::prelude::*;
 
 use super::PageHead;
 use crate::Route;
-use crate::data::Tally;
-use crate::feed::Feed;
+use crate::audit::Outcome;
+use crate::data::{Tally, Workload};
+use crate::feed::{Feed, Host, Read};
 use crate::ui::{AreaChart, Donut, Gauge, Kpi, Panel, Part, ReadNotice, Scroll};
 
 /// Effect time p95 over the last 24 h, one value an hour, seconds.
@@ -104,46 +105,113 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
 /// One thing that needs a person: what happened, since when, and the page that
 /// shows it.
 pub(crate) struct Need {
-    what: &'static str,
-    detail: &'static str,
-    since: &'static str,
+    what: String,
+    detail: String,
+    since: String,
     page: Route,
     page_name: &'static str,
 }
 
-/// What needs a person now, newest first. The top bar counts these.
-pub(crate) fn needs() -> [Need; 3] {
-    [
-        Need {
-            what: "cam-dedupe needs an operator.",
-            detail: "Its module was never stored (module_missing), so no machine can run it.",
-            since: "13:58:40",
-            page: Route::Workloads {},
-            page_name: "Workloads",
-        },
-        Need {
-            what: "worker-2 stopped reporting.",
-            detail: "Its lease on temp-stats ran out and worker-3 took it over 12 s later.",
-            since: "13:52:02",
-            page: Route::Cluster {},
-            page_name: "Cluster",
-        },
-        Need {
-            what: "GPU memory on gpu-1 is at 81%.",
-            detail: "Inference requests still finish; a second vision workload may not fit.",
-            since: "13:40:00",
-            page: Route::Capacity {},
-            page_name: "Capacity",
-        },
+/// What needs a person now.
+pub(crate) struct Needs {
+    pub(crate) items: Vec<Need>,
+    /// Everything it is worked out from was read, and is current.
+    pub(crate) sure: bool,
+}
+
+/// What needs a person, newest first. The top bar counts these.
+pub(crate) fn needs(feed: &Feed) -> Needs {
+    if feed.whole {
+        return Needs {
+            items: sample_needs(),
+            sure: true,
+        };
+    }
+    found_needs(&feed.workloads.read(), &feed.machines.read())
+}
+
+fn sample_needs() -> Vec<Need> {
+    let need = |what: &str, detail: &str, since: &str, page, page_name| Need {
+        what: what.to_string(),
+        detail: detail.to_string(),
+        since: since.to_string(),
+        page,
+        page_name,
+    };
+    vec![
+        need(
+            "cam-dedupe needs an operator.",
+            "Its module was never stored (module_missing), so no machine can run it.",
+            "13:58:40",
+            Route::Workloads {},
+            "Workloads",
+        ),
+        need(
+            "worker-2 stopped reporting.",
+            "Its lease on temp-stats ran out and worker-3 took it over 12 s later.",
+            "13:52:02",
+            Route::Cluster {},
+            "Cluster",
+        ),
+        need(
+            "GPU memory on gpu-1 is at 81%.",
+            "Inference requests still finish; a second vision workload may not fit.",
+            "13:40:00",
+            Route::Capacity {},
+            "Capacity",
+        ),
     ]
+}
+
+/// The workloads and machines that need a person, as far as they were read.
+fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> Needs {
+    let stuck = workloads
+        .value()
+        .into_iter()
+        .flatten()
+        .filter(|w| w.needs_operator);
+    let lost = machines.value().into_iter().flatten().filter(|m| m.lost);
+    Needs {
+        items: stuck
+            .map(|w| Need {
+                what: format!("{} needs an operator.", w.name),
+                detail: format!("State: {}.", w.state),
+                since: "–".to_string(),
+                page: Route::Workloads {},
+                page_name: "Workloads",
+            })
+            .chain(lost.map(|m| Need {
+                what: format!("{} stopped reporting.", m.id),
+                detail: "What it held moves to another machine when its leases end.".to_string(),
+                since: "–".to_string(),
+                page: Route::Workloads {},
+                page_name: "Workloads",
+            }))
+            .collect(),
+        sure: workloads.current() && machines.current(),
+    }
 }
 
 #[component]
 pub(crate) fn Overview() -> Element {
-    let needs = needs();
     let feed = use_context::<Feed>();
+    let whole = feed.whole;
+    let Needs { items: needs, sure } = needs(&feed);
+    let hosts = feed.machines.read();
+    let (up, of_hosts, lost) = match hosts.value() {
+        Some(all) => {
+            let lost = all.iter().filter(|h| h.lost).count();
+            (
+                all.len().saturating_sub(lost).to_string(),
+                format!("of {}", all.len()),
+                format!("{lost} stopped reporting"),
+            )
+        }
+        None => ("–".to_string(), String::new(), "not known".to_string()),
+    };
+    drop(hosts);
     let read = feed.workloads.read();
-    let notice = read.notice("workloads");
+    let old = read.stale();
     let tally = read.value().map(|all| Tally::of(all));
     let sections = sections(tally.as_ref());
     drop(read);
@@ -155,6 +223,25 @@ pub(crate) fn Overview() -> Element {
         ),
         None => ("–".to_string(), String::new(), "not known".to_string()),
     };
+    let (most, most_by) = match tally.as_ref().map(|t| t.most_behind.clone()) {
+        Some(Some((name, n))) => (n.to_string(), name),
+        Some(None) => ("0".to_string(), "every workload keeps up".to_string()),
+        None => ("–".to_string(), "not known".to_string()),
+    };
+    let most_unit = if tally.is_some() { "records" } else { "" }.to_string();
+    let requests = feed.requests.read();
+    let (waiting, refused) = match requests.value() {
+        Some(all) => {
+            let count = |o: Outcome| all.iter().filter(|e| e.outcome == o).count();
+            (
+                count(Outcome::Waiting).to_string(),
+                format!("{} refused", count(Outcome::Refused)),
+            )
+        }
+        None => ("–".to_string(), "not known".to_string()),
+    };
+    drop(requests);
+    let none = tally.as_ref().is_some_and(|t| t.all == 0);
     let parts = tally.map(|tally| {
         vec![
             Part {
@@ -177,10 +264,12 @@ pub(crate) fn Overview() -> Element {
     rsx! {
         PageHead {
             title: "Mission control",
-            lede: "Where the cluster stands and what needs you. Each section below sums up one page; open it for the detail.",
+            lede: if whole { "Where the cluster stands and what needs you. Each section below sums up one page; open it for the detail.".to_string() } else { "Where the cluster stands and what needs you.".to_string() },
         }
 
-        ReadNotice { notice }
+        for n in feed.notices() {
+            ReadNotice { key: "{n.title}", notice: Some(n) }
+        }
 
         div { class: "kpis",
             Kpi {
@@ -190,34 +279,61 @@ pub(crate) fn Overview() -> Element {
                 hero: "primary",
                 {need}
             }
-            Kpi {
-                label: "Effect time p95",
-                value: "1.4",
-                small: "s".to_string(),
-                hero: "secondary",
-                "down from 1.7 s yesterday"
-            }
-            Kpi {
-                label: "Machines reporting",
-                value: "8",
-                small: "of 9".to_string(),
-                spark: vec![9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 8.0, 8.0, 8.0],
-                span { class: "bad", "worker-2 stopped at 13:52" }
-            }
-            Kpi {
-                label: "CPU in use",
-                value: "39",
-                small: "%".to_string(),
-                spark: vec![30.0, 32.0, 34.0, 33.0, 37.0, 40.0, 43.0, 39.0, 36.0, 35.0, 37.0, 38.0],
-                "of 144 cores, 88 free"
+            if whole {
+                Kpi {
+                    label: "Effect time p95",
+                    value: "1.4",
+                    small: "s".to_string(),
+                    hero: "secondary",
+                    "down from 1.7 s yesterday"
+                }
+                Kpi {
+                    label: "Machines reporting",
+                    value: up,
+                    small: of_hosts,
+                    spark: vec![9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 8.0, 8.0, 8.0],
+                    span { class: "bad", "worker-2 stopped at 13:52" }
+                }
+                Kpi {
+                    label: "CPU in use",
+                    value: "39",
+                    small: "%".to_string(),
+                    spark: vec![30.0, 32.0, 34.0, 33.0, 37.0, 40.0, 43.0, 39.0, 36.0, 35.0, 37.0, 38.0],
+                    "of 144 cores, 88 free"
+                }
+            } else {
+                Kpi {
+                    label: "Machines reporting",
+                    value: up,
+                    small: of_hosts,
+                    hero: "secondary",
+                    {lost}
+                }
+                Kpi {
+                    label: "Most behind",
+                    value: most,
+                    small: most_unit,
+                    {most_by}
+                }
+                Kpi {
+                    label: "Requests waiting",
+                    value: waiting,
+                    {refused}
+                }
             }
         }
 
         div { class: "cols",
             Panel {
                 title: "Needs you",
-                meta: format!("{} items · newest first", needs.len()),
+                meta: if whole { format!("{} items · newest first", needs.len()) } else if sure || !needs.is_empty() { format!("{} items", needs.len()) } else { "not known".to_string() },
                 style: "margin-bottom:0".to_string(),
+                if !sure {
+                    p { class: "note", "Workloads or machines are not read or not current, so this list may be wrong." }
+                } else if needs.is_empty() {
+                    p { class: "note", "Nothing needs you." }
+                }
+                if !needs.is_empty() {
                 Scroll { label: "Needs you",
                     table { class: "table", style: "min-width:560px",
                         thead {
@@ -243,12 +359,21 @@ pub(crate) fn Overview() -> Element {
                         }
                     }
                 }
+                }
             }
             Panel {
                 title: "Workloads by state",
                 meta: "Open Workloads".to_string(),
                 meta_link: Route::Workloads {},
-                if let Some(parts) = parts {
+                if none {
+                    p { class: "note",
+                        if old {
+                            "There were none when last read."
+                        } else {
+                            "There are no workloads."
+                        }
+                    }
+                } else if let Some(parts) = parts {
                     Donut { parts, noun: "workloads" }
                 } else {
                     p { class: "note", "Not known: the workloads have not been read." }
@@ -256,6 +381,7 @@ pub(crate) fn Overview() -> Element {
             }
         }
 
+        if whole {
         div { class: "cols",
             Panel { title: "Effect time, p95", meta: "last 24 h · seconds".to_string(),
                 AreaChart {
@@ -344,6 +470,51 @@ pub(crate) fn Overview() -> Element {
             p { class: "note",
                 "Sample cluster and sample data throughout. Nothing here reads or writes a real cluster yet."
             }
+        }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data;
+    use crate::feed::Problem;
+
+    fn read<T>(value: T) -> Read<T> {
+        Read::Ready { value, at: 0 }
+    }
+
+    fn failed<T>(read: Read<T>) -> Read<T> {
+        let why = "closed".to_string();
+        read.then(Err(Problem::Failed { why }), 1)
+    }
+
+    #[test]
+    fn a_stuck_workload_and_a_lost_machine_need_you() {
+        let n = found_needs(&read(data::workloads()), &read(data::hosts()));
+        let what: Vec<_> = n.items.iter().map(|n| n.what.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "cam-dedupe needs an operator.",
+                "worker-2 stopped reporting."
+            ]
+        );
+        assert!(n.sure);
+    }
+
+    #[test]
+    fn nothing_needs_you_only_when_both_lists_are_current() {
+        assert!(found_needs(&read(vec![]), &read(vec![])).sure);
+        for n in [
+            found_needs(&Read::Loading, &read(vec![])),
+            found_needs(&read(vec![]), &Read::Loading),
+            found_needs(&failed(read(vec![])), &read(vec![])),
+            found_needs(&read(vec![]), &failed(read(vec![]))),
+        ] {
+            assert!(n.items.is_empty());
+            assert!(!n.sure);
         }
     }
 }

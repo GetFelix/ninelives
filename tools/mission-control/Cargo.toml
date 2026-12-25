@@ -32,6 +32,7 @@ web-sys = { version = "0.3.107", optional = true, features = [
   "HtmlElement",
   "HtmlInputElement",
   "KeyboardEvent",
+  "Location",
   "Url",
   "Window",
 ] }

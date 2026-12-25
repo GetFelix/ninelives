@@ -1,6 +1,6 @@
 # 0032: Volumes and networks are things of their own, and a VM's description says which it uses
 
-**Status:** Proposed. Extends [0021](0021-vm-disks-are-files.md), whose volumes come
+**Status:** Accepted, 2026-12-25. Extends [0021](0021-vm-disks-are-files.md), whose volumes come
 only with a VM, and changes one rule of the accepted
 [guest-network](../components/guest-network.md) design. The design is
 [volumes-and-networks.md](../components/volumes-and-networks.md).
@@ -36,9 +36,10 @@ Attaching is a change of that description. There is no request to attach.**
 - **One VM at a time** writes to a volume, and VM and volume have one owner.
 - **`vm-placement` decides volumes**, because where a volume is and where a VM runs
   is one question. The address controller decides networks and addresses.
-- **Two kinds of network.** A private one is a VLAN whose number the cluster picks. A
-  LAN one, at most one per cluster and only where the image's profile allows it, puts
-  VMs on the machines' own network.
+- **Two kinds of network.** A private one goes between machines through an encrypted
+  tunnel, or in a VLAN when the request names one. Until the tunnel is built the
+  cluster picks a VLAN. A LAN one, at most one per cluster and only where the image's
+  profile allows it, puts VMs on the machines' own network.
 - **On the LAN, a guest doesn't reach a cluster machine directly.** That rests on fixed
   rules loaded at boot, on every machine of the cluster. By way of the home's router
   it can reach the ports a laptop there can. The rule that no guest bridge
@@ -59,6 +60,15 @@ Attaching is a change of that description. There is no request to attach.**
   room on a machine without knowing what the other promised.
 - **Only VLANs, and no LAN.** Safer, since guests and machines share no wire. A home
   lab would need a router VM before a single VM could be reached from a laptop.
+- **VXLAN alone, as Proxmox has it.** Its documentation says that it isn't encrypted. In
+  a [probe](../experiments/private-tunnel/README.md) a laptop on the machines' network
+  wrote into a guest's private network by using a machine's address. WireGuard drops
+  what isn't from a machine's key.
+- **VLANs only.** They need every switch on the way to agree, and don't pass a router.
+  They stay for those who use them already.
+- **EVPN with a routing daemon on every host.** Built for data centres. It would run a large
+  program with rights over the network on every machine, to find out what the log
+  already says.
 - **A second network port for guests.** The clean way where there is one, and a later
   setting. Most small machines have one.
 - **The host as a router with NAT for private networks.** It would need rules that
@@ -85,6 +95,10 @@ Attaching is a change of that description. There is no request to attach.**
   it out. On a private network without a gateway it can't send them anything.
 - VMs on the LAN can't open pages that a cluster machine serves on its own address,
   Mission Control's included, until one way in is designed.
+- The compute kernel gets VXLAN and WireGuard, which kernel.md keeps off, and the machines
+  open one more port to each other. Core machines get neither.
+- Frames in a private network are 1390 bytes, and what a tunnel costs in speed is not
+  measured.
 - A private network has no way out until the router VM exists, except through a router
   the owner already has.
 - An imported VM on the LAN gets a new MAC address.

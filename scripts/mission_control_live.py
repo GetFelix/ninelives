@@ -46,8 +46,13 @@ WORKDIR /home/felixd
 ENTRYPOINT ["felixd"]
 """
 WASM = "/usr/local/share/felixd"
-# Where the name service's requests go here.
-NAMES_IN = "names.in"
+# From felixd 0.2.0-preview.4 the name service is a system workload: it reads its
+# own sys.names.in, and its spec takes no request. With the one before, its
+# requests come on a stream made here. What it writes is the same. The version
+# comes from the binary, so the check runs before and after the pin moves;
+# BEFORE_SYSTEM_NAMES goes once it has moved.
+NAMES_IN, NAMES_NAMESPACE = "sys.names.in", "default.sys"
+BEFORE_SYSTEM_NAMES = "0.2.0-preview.3"
 # The nodes in deploy/compose.yaml run with a lease of four seconds.
 LEASE_S = 4
 # Two looks, and felixd's clocks not all being the same.
@@ -143,13 +148,14 @@ def viewer(stack, path):
     new.replace(path)
 
 
-def ask(stack, *requests):
+def ask(stack, names, *requests):
     """Sends requests to the name service as the operator its module names."""
     lines = "\n".join(json.dumps(r, separators=(",", ":")) for r in requests)
     stack(
-        "--profile", "producer", "run", "--rm", "-T", "-e", "TOKEN", "-e", "LINES", "producer",
+        "--profile", "producer", "run", "--rm", "-T", "-e", "TOKEN", "-e", "LINES",
+        "-e", f"FELIX_NAMESPACE={names[0]}", "producer",
         'umask 077; printf %s "$TOKEN" > /tmp/token; '
-        f'printf "%s\\n" "$LINES" | FELIX_AUTH_TOKEN_FILE=/tmp/token felixctl pub {NAMES_IN}',
+        f'printf "%s\\n" "$LINES" | FELIX_AUTH_TOKEN_FILE=/tmp/token felixctl pub {names[1]}',
         env=os.environ | {"TOKEN": stack.token("p:operator", "felix-broker"), "LINES": lines},
     )
 
@@ -176,11 +182,11 @@ def main():
     (build / "Dockerfile").write_text(DOCKERFILE.format(base=base))
     run("docker", "build", "-q", "-t", IMAGE, build)
     # Does it start at all? Said here in a second, and by the nodes only in minutes.
-    run("docker", "run", "--rm", IMAGE, "--version")
+    version = run("docker", "run", "--rm", IMAGE, "--version").split()[-1]
 
     processes = []
     try:
-        check(a, stack, work, processes)
+        check(a, stack, work, processes, version != BEFORE_SYSTEM_NAMES)
         print("live-result: ok")
     finally:
         for process in processes:
@@ -190,24 +196,24 @@ def main():
         stack("--profile", "producer", "down", "-v", check=False)
 
 
-def check(a, stack, work, processes):
+def check(a, stack, work, processes, system_names):
+    names = (NAMES_NAMESPACE, NAMES_IN) if system_names else ("default", "names.in")
     stack("up", "-d", "--wait", "broker-1", "broker-2", "broker-3")
     stack("run", "--rm", "-T", "felix-fleet")
     stack("up", "-d", "--no-build", "felixd-1", "felixd-2", "felixd-3")
     print(stack.cli("init", "--grant-wide-publish", f"{WASM}/admission.wasm"), flush=True)
     admin = f"Authorization: Bearer {stack.token('p:admin', 'felix-controlplane')}"
-    # felixd does not let the name service read sys.names.in yet (felixd#465), so
-    # its requests come on a stream it may read. What it writes is the same.
-    stream = {
-        "stream": NAMES_IN, "kind": "Stream", "shards": 1, "replication_factor": 3,
-        "retention": {"max_age_seconds": None, "max_size_bytes": None},
-        "consistency": "Quorum", "delivery": "AtLeastOnce", "durable": True,
-    }
-    stack.post(8443, "/v1/tenants/dev/namespaces/default/streams", stream, admin)
+    if not system_names:
+        stream = {
+            "stream": names[1], "kind": "Stream", "shards": 1, "replication_factor": 3,
+            "retention": {"max_age_seconds": None, "max_size_bytes": None},
+            "consistency": "Quorum", "delivery": "AtLeastOnce", "durable": True,
+        }
+        stack.post(8443, "/v1/tenants/dev/namespaces/default/streams", stream, admin)
     for id, module, source, *more in (
         ("counter", "counter", "in"),
         ("windows", "window", "wl.counter.out"),
-        ("names", "names", NAMES_IN, "--render"),
+        ("names", "names", names[1], "--render"),
     ):
         every = "2" if id == "names" else "25"
         print(stack.cli(
@@ -219,7 +225,7 @@ def check(a, stack, work, processes):
     for thing, action in (("stream", "stream.subscribe"), ("cache", "cache.read")):
         rule = {"subject": "p:viewer", "object": f"{thing}:dev/*/*", "action": action}
         stack.post(8443, "/v1/tenants/dev/rbac/policies", rule, admin)
-    rule = {"subject": "p:operator", "object": f"stream:dev/default/{NAMES_IN}", "action": "stream.publish"}
+    rule = {"subject": "p:operator", "object": f"stream:dev/{names[0]}/{names[1]}", "action": "stream.publish"}
     stack.post(8443, "/v1/tenants/dev/rbac/policies", rule, admin)
     token = work / "viewer.jwt"
     viewer(stack, token)
@@ -241,9 +247,10 @@ def check(a, stack, work, processes):
     follow.wait("the workloads run on three nodes",
                 r"nodes=\[node-1,node-2,node-3\].*counter@node-\d:running.*windows@node-\d:running", 90)
     follow.wait("every request is accepted",
-                r"^requests names:Accepted:p:dev windows:Accepted:p:dev counter:Accepted:p:dev", 30)
+                ("^requests " if system_names else "^requests names:Accepted:p:dev ")
+                + "windows:Accepted:p:dev counter:Accepted:p:dev", 30)
     follow.wait("the name service runs and holds nothing", r"^names \[\]", 60)
-    ask(stack, bind("/svc/counts", workload="counter"), bind("/svc/raw", stream="in"),
+    ask(stack, names, bind("/svc/counts", workload="counter"), bind("/svc/raw", stream="in"),
         bind("/plant/windows", workload="windows"))
     follow.wait("three names are bound",
                 r"^names \[/plant/windows=workload:windows /svc/counts=workload:counter /svc/raw=stream:in\]", 60)
@@ -251,7 +258,7 @@ def check(a, stack, work, processes):
     shot = screens(a, env, processes)
     shot("1-overview")
     shot("1a-names", "/svc/", "/svc/")
-    ask(stack, {"format": 1, "op": "unbind", "view": "root", "path": "/svc/raw"},
+    ask(stack, names, {"format": 1, "op": "unbind", "view": "root", "path": "/svc/raw"},
         bind("/plant/numbers", cache="views", key="n"))
     follow.wait("one is unbound and another bound",
                 r"^names \[/plant/numbers=cache:views/n /plant/windows=workload:windows /svc/counts=workload:counter\]", 60)
@@ -259,9 +266,9 @@ def check(a, stack, work, processes):
     shot("1c-name", "/plant/windows", "/plant/windows")
     shot("2-workloads", "counter", "Workloads")
     # "Why its last output" on the workload's page, then "All in Run"
-    # above the three requests at the bottom.
+    # above the requests at the bottom, two or, with the name service's, three.
     shot("2a-why", (1317, 647), "Why")
-    shot("2b-run", (1398, 781), "Run")
+    shot("2b-run", (1398, 814 if system_names else 781), "Run")
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]
     victim = re.search(r"counter@(node-\d)", state)[1]

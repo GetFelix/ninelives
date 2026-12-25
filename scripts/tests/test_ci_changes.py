@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "vm_qemu", "security_relay", "vm_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "net_bridge", "vm_qemu", "security_relay", "vm_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -40,6 +40,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
+        self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge"})
         self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "guest_boot"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
@@ -55,6 +56,8 @@ class Outputs(unittest.TestCase):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))
         self.assertIn("init", ran("pull_request", "images/test/init.toml"))
         self.assertIn("fx", ran("pull_request", "images/components.toml"))
+        for f in ("scripts/mission_control_pages.py", ".github/workflows/mission-control.yml"):
+            self.assertEqual(ran("pull_request", f), {"mission_control"}, f)
 
     def test_the_workflow_and_the_unsafe_check_run_every_crate_job(self):
         for f in (".github/workflows/ci.yml", "scripts/check_unsafe.py"):
@@ -112,6 +115,12 @@ class Workflow(unittest.TestCase):
             job = self.job(crate.replace("_", "-"))
             self.assertIn("needs: kernel-changes", job, crate)
             self.assertIn(f"if: needs.kernel-changes.outputs.{crate} == 'true'", job, crate)
+
+    def test_mission_controls_pages_open_when_it_changes(self):
+        job = self.job("mission-control-pages")
+        self.assertIn("needs: kernel-changes", job)
+        self.assertIn("if: needs.kernel-changes.outputs.mission_control == 'true'", job)
+        self.assertIn("mission-control-pages", re.search(r"needs: \[(.*)\]", self.job("ci-ok")).group(1))
 
     def test_aarch64_and_the_second_build_wait_for_full(self):
         jobs = re.findall(r"^  ([a-z0-9-]+):\n", self.ci, re.M)

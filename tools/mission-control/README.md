@@ -78,6 +78,17 @@ dx bundle --platform web --release         # target/dx/mission-control/release/w
 dx build --platform desktop --release      # target/dx/mission-control/release/linux/app
 ```
 
+CI opens every page of the web build in Chrome at three widths and keeps the
+screenshots as the run's `mission-control-pages` artifact. To do the same on
+Linux, with Chrome, ChromeDriver and axe-core's `axe.min.js`:
+
+```sh
+python3 ../../scripts/mission_control_pages.py --site target/dx/mission-control/release/web/public \
+  --axe axe.min.js --out pages
+```
+
+A new route needs a line in that script's `PAGES`.
+
 The web build is static files; the router needs every unknown path to serve
 `index.html`. Mobile (`--platform android` or `ios`) needs the Android SDK or
 Xcode and has not been built yet.

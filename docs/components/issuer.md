@@ -953,19 +953,20 @@ Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
 `nl-test-ceremony`, a throwaway ceremony in `issuer/` (`src/ceremony.rs`,
 `src/bin/nl-test-ceremony.rs`):
 
-- `request` makes four root keys and one operator key on the spot, keeps
+- `request` makes five root keys and one operator key on the spot, keeps
   them in a state directory (0700, files 0600), and writes the 1 MiB
   provisioning request for the issuer's config partition. Its addresses
   are the ones every join config will carry.
 - `answer` reads the block exactly as the issuer wrote it
   (`$DATA/issuer/block`, or the console's copy), refusing anything whose
   fingerprint or line breaks are not the issuer's, and writes the 1 MiB
-  answer: the server leaf, the three intermediates and the four roots,
+  answer: the server leaf, the four intermediates and the five roots,
   valid from a day back for 365 days, and an operator list naming its one
   operator, `test`, for 300 days.
 - `make-token` is that operator's Make token over the issuer's port,
   through the join crate's own pinned TLS client with the operator's
-  self-signed certificate, as `fx issuer make-token` sends it. It writes
+  self-signed certificate, as `fx issuer make-token` sends it, with the
+  machine's fixed address for a core token. It writes
   the config padded to 1 MiB to a new file, mode 0600.
 
 The issuer cannot tell these roots from a ceremony's, so a test takes the

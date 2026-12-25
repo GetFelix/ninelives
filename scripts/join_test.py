@@ -17,7 +17,7 @@ config on another loop device as its fd 3, joins.
 It passes when the join exits 0 and its outputs are what join.md's "Files
 the join writes" says: `join/role` is the role, `join/env` names the node,
 no pending or failed state is left, each credential the role needs is
-there with its key, the four roots in `trust/` are the ones the config
+there with its key, the five roots in `trust/` are the ones the config
 pinned, the config partition reads all zeros, the issuer's output has one
 `Join(Issued)`, and the token's secret is in no output and no file under
 the machine's $DATA. The result is one `join-result:` line, and the exit
@@ -25,11 +25,11 @@ status is 0 only if every check held.
 
 What it does not show is the image: the init's sandbox, the config
 partition PID 1 opens, the time service and the network. The qemu test
-that boots the production image against this issuer waits on two things
-the production image lacks (join.md, "Test plan"): an address on a
-network, and a service whose `join_env` names FELIXD_NODE_ID and
-FELIX_BROKERS, without which its join refuses every answer a real issuer
-sends. `write_config` and `join_errors` are its pieces that need neither.
+that boots the production image against this issuer waits on what the
+production image lacks (join.md, "Test plan"): a service whose `join_env`
+names FELIXD_NODE_ID, FELIX_NODE_ID and FELIX_BROKERS, without which its
+join refuses every answer a real issuer sends. `write_config` and
+`join_errors` are its pieces that don't need it.
 
 Every key here is made for this run and is worth nothing outside it.
 """
@@ -54,18 +54,19 @@ ISSUER_NAME = "issuer.join-test.example"
 ISSUER_ADDR = ("127.0.0.1", 7443)
 ROLE, NODE = "storage", "storage-1"
 # The names a storage machine's answer carries (issuer/src/join.rs, env):
-# the node id, and the storage brokers with Felix's client port, this
+# the node id under its two names, and the storage brokers with Felix's client port, this
 # machine's own among them. The join refuses an answer with a name the
 # image's services do not list in join_env, so --join-env lists them as an
 # image with felixd's and the broker's services will.
-JOIN_ENV = ("FELIXD_NODE_ID", "FELIX_BROKERS")
+JOIN_ENV = ("FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_NODE_ID")
 BROKER_PORT = 7000
 # The partition, the join config's layout (join.md, "The config partition").
 PARTITION = 1 << 20
 MAGIC = b"NLJOIN01"
 # Record tags in a join config.
-TOKEN_SECRET, ISSUER_ROOT, CLUSTER_ROOT, INTERNAL_ROOT, RAFT_ROOT = 2, 5, 6, 7, 8
-ROOT_TAGS = {"issuer": ISSUER_ROOT, "cluster": CLUSTER_ROOT, "internal": INTERNAL_ROOT, "raft": RAFT_ROOT}
+TOKEN_SECRET, ISSUER_ROOT, CLUSTER_ROOT, INTERNAL_ROOT, RAFT_ROOT, STORAGE_ROOT = 2, 5, 6, 7, 8, 9
+ROOT_TAGS = {"issuer": ISSUER_ROOT, "cluster": CLUSTER_ROOT, "internal": INTERNAL_ROOT, "raft": RAFT_ROOT,
+             "storage": STORAGE_ROOT}
 # Each kind's files under credentials/ (join/src/install.rs, place), by role
 # (join/src/answer.rs, kinds_for).
 KIND_FILES = {
@@ -75,11 +76,12 @@ KIND_FILES = {
     "broker-cp-client": ("broker", "cp-client"),
     "control-plane-api": ("control-plane", "api"),
     "control-plane-raft": ("control-plane", "raft"),
+    "storage-peer": ("storage-replicated", "peer"),
 }
 ROLE_KINDS = {
-    "core": tuple(KIND_FILES),
+    "core": tuple(k for k in KIND_FILES if k != "storage-peer"),
     "storage": ("felixd-client", "broker-tls", "broker-internal", "broker-cp-client"),
-    "worker": ("felixd-client",),
+    "worker": ("felixd-client", "storage-peer"),
 }
 # nl-issuer provision's and nl-join's exits (issuer/src/main.rs, join.md).
 TEMPORARY, PERMANENT = 75, 78
@@ -113,7 +115,7 @@ def config_records(config: bytes) -> dict[int, list[bytes]]:
 
 
 def pins(config: bytes) -> dict[str, bytes]:
-    """The four roots' fingerprints a join config pins, by name."""
+    """The five roots' fingerprints a join config pins, by name."""
     recs = config_records(config)
     return {name: recs[tag][0] for name, tag in ROOT_TAGS.items()}
 

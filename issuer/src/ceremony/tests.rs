@@ -326,8 +326,15 @@ fn a_test_ceremony_provisions_an_issuer_and_its_operator_makes_a_token() {
 
     serve(&root, listener, now);
     let certificate = keys.operator_certificate(now, &rng).unwrap();
-    let (token, config) =
-        make_token(&keys, &request, &certificate, Role::Storage, "storage-1").unwrap();
+    let (token, config) = make_token(
+        &keys,
+        &request,
+        &certificate,
+        Role::Storage,
+        "storage-1",
+        None,
+    )
+    .unwrap();
     assert_eq!(config.len(), PARTITION_SIZE);
     let Ok(Partition::Config(c)) = parse(&config) else {
         panic!("the config does not read");
@@ -340,13 +347,22 @@ fn a_test_ceremony_provisions_an_issuer_and_its_operator_makes_a_token() {
     assert_eq!(pins.cluster, keys.cluster.fingerprint());
     assert_eq!(pins.internal, keys.internal.fingerprint());
     assert_eq!(pins.raft, keys.raft.fingerprint());
+    assert_eq!(pins.storage, keys.storage.fingerprint());
 
     // An operator the list does not name is refused before its command.
     let mut stranger = new_keys();
     stranger.issuer = Key::from_pkcs8(keys.issuer.pkcs8()).unwrap();
     let theirs = stranger.operator_certificate(now, &rng).unwrap();
     assert_eq!(
-        make_token(&stranger, &request, &theirs, Role::Storage, "storage-2").unwrap_err(),
+        make_token(
+            &stranger,
+            &request,
+            &theirs,
+            Role::Storage,
+            "storage-2",
+            None
+        )
+        .unwrap_err(),
         CeremonyError::Refused
     );
     // An issuer that is not the one the request pins is never sent the
@@ -354,7 +370,15 @@ fn a_test_ceremony_provisions_an_issuer_and_its_operator_makes_a_token() {
     let mut elsewhere = request.clone();
     elsewhere.roots.issuer = [7; 32];
     assert_eq!(
-        make_token(&keys, &elsewhere, &certificate, Role::Storage, "storage-3").unwrap_err(),
+        make_token(
+            &keys,
+            &elsewhere,
+            &certificate,
+            Role::Storage,
+            "storage-3",
+            None
+        )
+        .unwrap_err(),
         CeremonyError::Connect
     );
     let _ = std::fs::remove_dir_all(&root);

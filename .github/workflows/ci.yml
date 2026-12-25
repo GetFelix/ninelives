@@ -1297,7 +1297,7 @@ jobs:
       # built as the image builds it, with no features, provisioned by the
       # test ceremony; nl-join with the config on a loop device as its fd 3.
       # Root for the loop devices. No image: the qemu test waits on a
-      # network and a join_env in the production image (join.md).
+      # join_env in the production image (join.md).
       - name: A storage machine joins the issuer
         run: |
           cargo build --locked --bin nl-issuer

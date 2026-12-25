@@ -1407,31 +1407,29 @@ Its first run found that step 12 left `join/pending/issuer-root`, and with
 it `join/pending/`, behind; fixed.
 
 Decided, for the test issuer: it runs on the host, not in the issuer image,
-since neither image configures a network yet, and the issuer image's own
-provisioning boot is `boot-issuer`'s. The machine joins as `storage`,
+since neither image had a network when it was written, and the issuer
+image's own provisioning boot is `boot-issuer`'s. The machine joins as `storage`,
 since a worker's join waits until a storage machine has joined (check 10).
 
-The qemu rows wait on two things the production image lacks:
+The qemu rows wait on one thing the production image lacks. It has a
+network by now, from the network service ([network.md](network.md)).
 
-- **A network.** The production and issuer images bring up loopback only;
-  the network service is the DHCP client, an
-  [open question](init.md#open-questions) of the init design. The test
-  image's stand-in (`init probe net`) is in the test init only.
 - **`join_env` for the answer's names.** The issuer always sends
-  `FELIXD_NODE_ID` and, to storage and worker machines, `FELIX_BROKERS`,
-  and the join refuses an answer with a name no service lists in
-  `join_env` ([What the join checks in the
+  `FELIXD_NODE_ID`, to storage and worker machines `FELIX_BROKERS`, and to
+  a machine that runs a broker `FELIX_NODE_ID`, and the join refuses an
+  answer with a name no service lists in `join_env` ([What the join checks in the
   answer](#the-exchange-with-the-issuer)). The production image's join
   runs with no `--join-env`, since no service there lists one until Felix
   and felixd's services join it
   ([#6](https://github.com/GetFelix/ninelives/issues/6)), so today it
   would fail for good on any real issuer's answer, after the issuer has
   spent the token. The host test passes
-  `--join-env FELIXD_NODE_ID,FELIX_BROKERS`, as such an image will.
+  `--join-env FELIXD_NODE_ID,FELIX_BROKERS,FELIX_NODE_ID`, as such an image
+  will.
 
 `write_config` (the config onto a disk image's `ninelives-config`
 partition) and `join_errors` (the init's records of the join) in
-`join_test.py` are the qemu test's pieces that need neither.
+`join_test.py` are the qemu test's pieces that don't need it.
 
 | Test | Where | Proves |
 |---|---|---|

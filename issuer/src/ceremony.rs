@@ -1,5 +1,5 @@
 //! A throwaway ceremony, for tests and development only (issuer.md,
-//! "Provisioning an issuer", and "A test ceremony"): four roots made on the
+//! "Provisioning an issuer", and "A test ceremony"): five roots made on the
 //! spot, the provisioning request that pins them, the answer that signs the
 //! keys an issuer's block shows, a first operator list with one operator,
 //! and that operator's Make token over the issuer's port.
@@ -16,7 +16,7 @@
 //! key it made, can reach an image.
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use ninelives_join::config::{self as join_config, PARTITION_SIZE};
@@ -197,7 +197,7 @@ fn pair(pkcs8: &[u8]) -> Result<EcdsaKeyPair, CeremonyError> {
     .map_err(|_| CeremonyError::Key)
 }
 
-/// The four roots' keys and the operator's: everything the ceremony holds.
+/// The five roots' keys and the operator's: everything the ceremony holds.
 #[derive(Debug)]
 pub struct Keys {
     /// The issuer root.
@@ -208,12 +208,14 @@ pub struct Keys {
     pub internal: Key,
     /// The Raft CA's root.
     pub raft: Key,
+    /// The storage CA's root (0029).
+    pub storage: Key,
     /// The one operator's key.
     pub operator: Key,
 }
 
 impl Keys {
-    /// Five new keys.
+    /// Six new keys.
     ///
     /// # Errors
     ///
@@ -224,6 +226,7 @@ impl Keys {
             cluster: Key::generate(rng)?,
             internal: Key::generate(rng)?,
             raft: Key::generate(rng)?,
+            storage: Key::generate(rng)?,
             operator: Key::generate(rng)?,
         })
     }
@@ -236,6 +239,7 @@ impl Keys {
             cluster: self.cluster.fingerprint(),
             internal: self.internal.fingerprint(),
             raft: self.raft.fingerprint(),
+            storage: self.storage.fingerprint(),
         }
     }
 
@@ -326,7 +330,7 @@ pub fn read_block(text: &str) -> Result<Block, CeremonyError> {
     }
     let encoded: String = body.concat();
     let bytes = base64url_decode(&encoded).ok_or(CeremonyError::Block("not base64url"))?;
-    let recs = records::split(&bytes, 6, &[]).map_err(|_| CeremonyError::Block("records"))?;
+    let recs = records::split(&bytes, 7, &[]).map_err(|_| CeremonyError::Block("records"))?;
     let field = |tag: u16| -> Result<&[u8], CeremonyError> {
         recs.iter()
             .find(|r| r.tag == tag)
@@ -347,6 +351,7 @@ pub fn read_block(text: &str) -> Result<Block, CeremonyError> {
         internal: spki(4)?,
         raft: spki(5)?,
         assertion: spki(6)?,
+        storage: spki(7)?,
     };
     // One spelling: the block must be exactly what the issuer would print
     // for these records, fingerprint and line breaks included.
@@ -361,7 +366,7 @@ pub fn read_block(text: &str) -> Result<Block, CeremonyError> {
 }
 
 /// The answer for `block`, which an issuer showed for `request`: its
-/// server leaf, its three intermediates under `keys`' roots, the roots, and
+/// server leaf, its four intermediates under `keys`' roots, the roots, and
 /// an operator list naming `keys.operator` as [`OPERATOR`], all valid from
 /// a day before `now` (seconds).
 ///
@@ -449,6 +454,7 @@ pub fn answer(
         cluster: pair("cluster", &keys.cluster, &block.cluster)?,
         internal: pair("internal", &keys.internal, &block.internal)?,
         raft: pair("raft", &keys.raft, &block.raft)?,
+        storage: pair("storage", &keys.storage, &block.storage)?,
         operators,
     };
     answer.write()?;
@@ -457,7 +463,8 @@ pub fn answer(
 
 /// The operator's Make token at the issuer `request` describes, over its
 /// port: one connection to its addresses, pinned to its issuer root, with
-/// the operator's certificate. Returns the token's id and the join config,
+/// the operator's certificate. `address` is the machine's fixed address,
+/// which a core token needs (formation.md). Returns the token's id and the join config,
 /// padded with zeros to the config partition's size and checked to read
 /// as the join reads it. The config holds the token's secret.
 ///
@@ -471,6 +478,7 @@ pub fn make_token(
     certificate: &[u8],
     role: Role,
     node: &str,
+    address: Option<IpAddr>,
 ) -> Result<([u8; 16], Zeroizing<Vec<u8>>), CeremonyError> {
     let config = tls::client_config_as(
         &request.issuer,
@@ -488,6 +496,7 @@ pub fn make_token(
             lifetime: None,
             source: None,
             ek: None,
+            address,
         }))
         .map_err(|_| CeremonyError::Connect)?;
     let answer = match session.receive() {

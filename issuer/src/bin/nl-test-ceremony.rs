@@ -5,10 +5,10 @@
 //! ```text
 //! nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development]
 //! nl-test-ceremony answer --state DIR --block FILE
-//! nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID --out FILE
+//! nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
 //! ```
 //!
-//! `request` makes DIR (0700), four root keys and an operator key in it,
+//! `request` makes DIR (0700), five root keys and an operator key in it,
 //! and `DIR/request`: the 1 MiB provisioning request for an issuer's config
 //! partition. `answer` reads the block that issuer printed (its
 //! `$DATA/issuer/block`) and writes `DIR/answer`, the 1 MiB provisioning
@@ -19,7 +19,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -33,14 +33,15 @@ use zeroize::Zeroizing;
 
 const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development]
        nl-test-ceremony answer --state DIR --block FILE
-       nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID --out FILE";
+       nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE";
 
 /// The files in the state directory.
-const KEY_FILES: [&str; 5] = [
+const KEY_FILES: [&str; 6] = [
     "issuer-root.key",
     "cluster-root.key",
     "internal-root.key",
     "raft-root.key",
+    "storage-root.key",
     "operator.key",
 ];
 const OPERATOR_CERT: &str = "operator.der";
@@ -147,13 +148,23 @@ fn run(args: Vec<String>) -> Result<String, String> {
         }
         "make-token" => {
             let flags = Flags::parse(rest, &[])?;
-            flags.only(&["--state", "--role", "--node", "--out"])?;
+            flags.only(&["--state", "--role", "--node", "--address", "--out"])?;
             let role = flags.one("--role")?;
             let role = Role::from_name(role).ok_or(format!("bad --role {role}"))?;
+            // A core machine's fixed address (formation.md).
+            let address = match flags.all("--address").as_slice() {
+                [] => None,
+                [one] => Some(
+                    one.parse::<IpAddr>()
+                        .map_err(|_| format!("bad --address {one}"))?,
+                ),
+                _ => return Err("--address is given twice".to_owned()),
+            };
             make_token(
                 Path::new(flags.one("--state")?),
                 role,
                 flags.one("--node")?,
+                address,
                 &PathBuf::from(flags.one("--out")?),
             )
         }
@@ -201,12 +212,13 @@ fn load_keys(state: &Path) -> Result<Keys, String> {
     let key = |name: &str| -> Result<Key, String> {
         Key::from_pkcs8(&read(&state.join(name), 4096)?).map_err(|e| format!("{name}: {e}"))
     };
-    let [issuer, cluster, internal, raft, operator] = KEY_FILES;
+    let [issuer, cluster, internal, raft, storage, operator] = KEY_FILES;
     Ok(Keys {
         issuer: key(issuer)?,
         cluster: key(cluster)?,
         internal: key(internal)?,
         raft: key(raft)?,
+        storage: key(storage)?,
         operator: key(operator)?,
     })
 }
@@ -234,12 +246,13 @@ fn request(
         .mode(0o700)
         .create(state)
         .map_err(|e| format!("{}: {e}", state.display()))?;
-    let [issuer_key, cluster, internal, raft, operator] = KEY_FILES;
+    let [issuer_key, cluster, internal, raft, storage, operator] = KEY_FILES;
     for (name, key) in [
         (issuer_key, &keys.issuer),
         (cluster, &keys.cluster),
         (internal, &keys.internal),
         (raft, &keys.raft),
+        (storage, &keys.storage),
         (operator, &keys.operator),
     ] {
         write_new(&state.join(name), key.pkcs8())?;
@@ -271,14 +284,20 @@ fn answer(state: &Path, block: &Path) -> Result<String, String> {
     ))
 }
 
-fn make_token(state: &Path, role: Role, node: &str, out: &Path) -> Result<String, String> {
+fn make_token(
+    state: &Path,
+    role: Role,
+    node: &str,
+    address: Option<IpAddr>,
+    out: &Path,
+) -> Result<String, String> {
     let keys = load_keys(state)?;
     let request = load_request(state)?;
     let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
     // Made before anything is sent, so a path that is taken stops the
     // command with no token made.
     let mut file = create(out)?;
-    let made = ceremony::make_token(&keys, &request, &certificate, role, node);
+    let made = ceremony::make_token(&keys, &request, &certificate, role, node, address);
     let (token, config) = match made {
         Ok(made) => made,
         Err(e) => {

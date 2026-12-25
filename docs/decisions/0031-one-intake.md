@@ -42,7 +42,7 @@ the sender picked.
 
 ## Consequences
 
-- **One gate fewer.** With a stream of its own, Felix refused someone without a
+- **Admission is the only check on a request about a machine.** With a stream of its own, Felix refused someone without a
   grant on `sys.nodeops` before admission saw the request. Now anyone who may
   publish on the intake can write a request to reboot a machine, and admission is
   what refuses it, recorded with its reason. A mistake in admission's rule for

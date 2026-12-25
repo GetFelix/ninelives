@@ -1,6 +1,6 @@
 # Web gateway (`nl-web`, `nl-web-certs`)
 
-Status: design, for the plan's step after the app runner. It builds on
+Status: design, in review, for the plan's step after the app runner. It builds on
 [0025](../decisions/0025-apps-are-directories.md),
 [0026](../decisions/0026-a-program-sees-its-names.md) and
 [0027](../decisions/0027-questions-are-records-first.md), and on felixd's
@@ -95,13 +95,17 @@ For a request under a `calls` path the gateway publishes to the program's input
   `anyone`. The program believes it because its settings name the gateway's
   principal, and from no other publisher. What a browser sends can't set it.
 - **`id`** is new for each request. If the page sent `Idempotency-Key`, it is the
-  SHA-256 of the person, the host and that key instead, so a page that tries
+  SHA-256 of the person, the host and that key instead, each with its length in
+  front, so a page that tries
   again gets the first answer. For `anyone` the header is ignored, or a stranger
   could ask for another's answer.
 - **`by`** is 30 s from now, or less if the address says so.
 - **Headers** passed on: `accept`, `accept-language`, `content-type`,
   `if-none-match`, `if-match`, and those the address lists. Never `cookie`,
   `authorization` or the browser's address, since a call stays on the log.
+- **The path, the query and the body do stay on the log**, for as long as the
+  stream keeps them. The page that asks for the address says so. A program whose
+  pages take passwords or put secrets in a link shouldn't be opened this way.
 - **Bodies** are at most 1 MiB by default and 4 MiB at most. A larger file goes
   beside the log, which waits for the chunk store to take other writers
   (felixd #77).
@@ -148,7 +152,9 @@ more client of that provider, with the code flow and PKCE.
 
 1. A person without a session is sent to one host, `sign-in.<domain>`, and from
    there to the provider. So the provider knows one return address, whatever is
-   opened later.
+   opened later. The sign-in host sends people back only to a host that is open
+   now, over HTTPS and to its fixed return path, so it can't be used to send them
+   or their note anywhere else.
 2. The sign-in host checks the provider's token and sends the person back to the
    app's host with a sealed note: who, their groups, the host it is for, valid for
    60 s, and tied to a cookie the app's host set at the start.
@@ -177,6 +183,8 @@ gets certificates by ACME.
 - **Each edge machine makes its own keys**, for its account and for each host
   name, and no key leaves it. So nothing secret is on the log, and a machine that
   is replaced takes nothing with it.
+- **Port 80** answers nothing but an authority's question. Everything else there
+  is sent to the same address on HTTPS.
 - **HTTP-01.** The authority asks for a file on port 80, and may ask any of the
   edge machines. The answer to it isn't secret, so the machine writes it as an
   observed record and all of them serve it.
@@ -241,7 +249,9 @@ says so before it is sent.
   sessions.
 - **The key for sessions** is the one secret the edge machines share. Until the
   cluster has a source for secrets ([plugins.md](../plugins.md), open), one is
-  put in the join configuration of edge machines.
+  put in the join configuration of edge machines. The join wipes that
+  configuration once it has read it, so changing the key takes a new join of each
+  edge machine: slow for the day it is needed most ([below](#open-questions)).
 - **Requirements.** S7: two ports, on one interface of one profile. S8, S15, S18,
   S19.
 - **Threats.** The threat model has no attacker who comes from the web, since
@@ -294,6 +304,9 @@ says so before it is sent.
   every program would break W3. Pick: what acts on admission's decision writes
   them into one Felix role, and may change nothing but that role. Felix has to be
   able to limit it so.
+- **How the key for sessions changes.** After a break-in it has to, within
+  minutes and on every edge machine. It waits for the cluster's source for
+  secrets, and sign-in isn't offered before there is a way.
 - **A home with one machine.** `edge` and `compute` in one image would put the
   internet's port beside the VMs. Pick: not offered until someone has weighed it
   for that case, and a home starts with addresses inside its network.

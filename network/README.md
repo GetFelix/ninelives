@@ -1,6 +1,6 @@
 # network
 
-NineLives' network service, `nl-network` ([network.md](../docs/components/network.md), Proposed): a DHCPv4 client in two services. `nl-network parse` reads every frame from the network with no capability; `nl-network apply` holds `CAP_NET_ADMIN`, keeps its packet sockets, sends only frames it builds from typed fields, and applies only leases within fixed bounds.
+NineLives' network service, `nl-network` ([network.md](../docs/components/network.md), Accepted): a DHCPv4 client in two services. `nl-network parse` reads every frame from the network with no capability; `nl-network apply` holds `CAP_NET_ADMIN`, keeps its packet sockets, sends only frames it builds from typed fields, and applies only leases within fixed bounds.
 
 | Module | Does |
 |---|---|
@@ -15,7 +15,7 @@ NineLives' network service, `nl-network` ([network.md](../docs/components/networ
 | `resolv` | `/run/resolv/resolv.conf`, written whole by a rename |
 | `service` | The applier's loop and the parser's server |
 
-**Not yet:** the services in the images (network.md, "Changes elsewhere, once accepted").
+**Not yet:** the services in the images (network.md, "Changes elsewhere").
 
 ```
 cargo test                       # as a user: the namespace test is skipped

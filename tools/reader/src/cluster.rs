@@ -115,7 +115,8 @@ pub struct Standing {
     /// When the last record there was written, in microseconds since 1970.
     pub last_micros: Option<u64>,
     /// Input records it has not taken yet, over all its inputs. `None` when
-    /// nothing within the bounds of a look shows how far it is.
+    /// nothing within the bounds of a look shows how far it is, or a stream it
+    /// takes them from is gone.
     pub behind: Option<Behind>,
 }
 
@@ -236,6 +237,12 @@ async fn standing<L: Log + Caches>(
     })
     .await?;
     let (last_written, written) = written.unzip();
+    let behind = match behind(log, memory, id, &spec, lease, made, written).await {
+        // A stream it was seen to use, and Felix says there is none. An input
+        // can be deleted, and the rest of the row still holds.
+        Err(Unread::Read(ReadError::Unassigned)) => None,
+        behind => behind?,
+    };
     Ok(Standing {
         state: status::state(Found {
             spec: &spec,
@@ -246,7 +253,7 @@ async fn standing<L: Log + Caches>(
         outputs,
         last_written,
         last_micros: last.map(|r| r.timestamp_micros),
-        behind: behind(log, memory, id, &spec, made, written).await?,
+        behind,
         spec,
     })
 }
@@ -256,9 +263,15 @@ async fn behind<L: Log>(
     memory: &Memory,
     id: &str,
     spec: &WorkloadSpec,
+    lease: Option<&Lease>,
     made: Option<u64>,
     written: Option<OutputHeader>,
 ) -> Result<Option<Behind>, Unread> {
+    // A machine has it, so it may have written there, and a broker that just
+    // came up may know no such stream.
+    if lease.is_some() && made.is_none() {
+        return Ok(None);
+    }
     let outputs = made.unwrap_or(0);
     // A node claims a workload on its output stream before it takes a
     // snapshot, so with no such stream there is none. Asking for a stream that
@@ -306,8 +319,8 @@ async fn behind<L: Log>(
 }
 
 /// Where a stream ends of which a workload has taken every offset below
-/// `next`. If it took any, the stream is there, and an answer that it is not
-/// says nothing about how far behind the workload is.
+/// `next`. If it took any, the stream is or was there, and an answer that it is
+/// not says nothing about how far behind the workload is.
 fn used(tail: Option<u64>, next: u64) -> Result<u64, ReadError> {
     match tail {
         Some(tail) => Ok(tail),

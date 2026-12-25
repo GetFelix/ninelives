@@ -188,9 +188,11 @@ and client certificate:
 
 It looks every two seconds, and every read is bounded, so a look costs the
 same however long the streams are. What a bound leaves out is shown as "not
-known". Lease history and effects are not read yet. Machine figures
-(CPU, memory, disk, network) need the machines' reports, which are designed in
-[figures.md](figures.md) and not built.
+known", and so is how far behind a workload is when an input it has read from is
+gone, or when a machine has it and it has no output stream. Lease history and
+effects are not read yet. Machine figures (CPU, memory, disk, network) need the
+machines' reports, which are designed in [figures.md](figures.md) and not
+built.
 
 How far behind a workload is can be a range. A workload that writes nothing
 for an input, as a filter does, leaves no mark of having read it until its next

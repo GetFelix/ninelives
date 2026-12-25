@@ -236,13 +236,17 @@ fn a_workload_just_started_is_starting_and_not_unread() {
     let idle = standing_of(&log, "idle");
     assert_eq!((idle.state, idle.outputs), (State::Waiting, 0));
     assert_eq!(idle.behind, range(9, 9));
+    // A machine has it. That it has no output stream may be a broker that just
+    // came up, so what it has left to do is not known.
     held(&mut log, "idle", "node-a", 0);
-    assert_eq!(standing_of(&log, "idle").state, State::Claiming);
-    // Its input is new too.
-    log.cache
-        .insert("idle".into(), spec("idle", &["wl.idle.in"]));
     let idle = standing_of(&log, "idle");
-    assert_eq!((idle.state, idle.behind), (State::Claiming, range(0, 0)));
+    assert_eq!((idle.state, idle.behind), (State::Claiming, None));
+    log.streams.insert("wl.idle.out".into(), Vec::new());
+    assert_eq!(standing_of(&log, "idle").behind, range(9, 9));
+    // Its input is new too.
+    log.cache.insert("new".into(), spec("new", &["wl.new.in"]));
+    let new = standing_of(&log, "new");
+    assert_eq!((new.state, new.behind), (State::Waiting, range(0, 0)));
 }
 
 /// A broker that just came up can say there is no such stream.
@@ -263,10 +267,10 @@ fn a_stream_with_records_is_not_taken_for_a_new_one() {
     assert!(found("stats").found.is_ok());
 }
 
-/// It has read from the stream, so the stream is there, and how far behind it
-/// is is not known.
+/// It has read from a stream that Felix says is not there, as of one that was
+/// deleted. How far behind it is is not known, and the rest of its row is.
 #[test]
-fn an_input_it_has_read_from_is_not_one_that_does_not_exist() {
+fn an_input_that_is_gone_hides_only_how_far_behind_it_is() {
     let mut log = cluster();
     let both = spec("both", &["sensors.temp", "sensors.humidity"]);
     log.cache.insert("both".into(), both);
@@ -287,17 +291,37 @@ fn an_input_it_has_read_from_is_not_one_that_does_not_exist() {
         ("both", "sensors.humidity"),
         ("both", "wl.both.merge"),
     ] {
+        let whole = standing_of(&log, id);
+        assert!(whole.behind.is_some());
+        // In a process that saw the stream, and in a new one.
+        let memory = Memory::default();
+        run(look(&log, &memory)).unwrap();
         let hidden = log.streams.remove(stream).unwrap();
-        let unread = Err(Unread::Read(ReadError::Unassigned));
-        assert_eq!(row(&log, id).found, unread, "{id} without {stream}");
+        for memory in [memory, Memory::default()] {
+            let found = run(look(&log, &memory)).unwrap();
+            let row = found.workloads.into_iter().find(|w| w.id == id).unwrap();
+            let but_behind = Standing {
+                behind: None,
+                ..whole.clone()
+            };
+            assert_eq!(row.found, Ok(but_behind), "{id} without {stream}");
+        }
         log.streams.insert(stream.to_owned(), hidden);
     }
+    // It still says who is needed.
+    let failed = output::encode_failure(1, 5, ErrorClass::Poison, "bad step");
+    log.put("wl.stats.out", 2, failed);
+    log.versions
+        .insert(("workloads".to_owned(), "stats".to_owned()), 5);
     // A snapshot alone shows it too.
     log.streams.remove("sensors.temp");
     log.put("wl.idle.out", 0, claim(1, None, "node-a"));
     assert_eq!(standing_of(&log, "idle").behind, range(0, 0));
     log.put("wl.idle.snap", 0, snap(8));
-    assert!(row(&log, "idle").found.is_err());
+    assert_eq!(standing_of(&log, "idle").behind, None);
+    let stats = standing_of(&log, "stats");
+    assert!(matches!(stats.state, State::Failed(_)), "{:?}", stats.state);
+    assert_eq!(stats.behind, None);
 }
 
 /// Whatever a broker says of the caches, a look does not show an empty

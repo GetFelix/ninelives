@@ -45,6 +45,7 @@ fn each_entry_is_where_its_id_says() {
         [
             "getfelix/check-records",
             "getfelix/filter-and-route",
+            "getfelix/join-streams",
             "getfelix/latest-value",
             "getfelix/mask-fields",
             "getfelix/only-changes",
@@ -55,7 +56,10 @@ fn each_entry_is_where_its_id_says() {
     );
     for (id, entry) in &entries {
         assert_eq!(*id, entry.id.to_string());
-        assert_eq!(entry.programs[0].names[0].read, Source::Asked);
+        let names = &entry.programs[0].names;
+        assert!(names.iter().all(|name| name.read == Source::Asked));
+        // Only a module that goes by names can tell two streams apart.
+        assert_eq!(names.len() > 1, entry.programs[0].by_name);
     }
 }
 
@@ -72,6 +76,14 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             given(&[
                 ("field", "/level"),
                 ("routes", "error=errors,warn=warnings"),
+            ]),
+        ),
+        (
+            "getfelix/join-streams",
+            given(&[
+                ("key", "/sku"),
+                ("reference-key", "/id"),
+                ("into", "product"),
             ]),
         ),
         ("getfelix/latest-value", given(&[("key", "/id")])),

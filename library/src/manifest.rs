@@ -21,6 +21,8 @@ pub const MAX_BYTES: usize = 64 << 10;
 /// The most programs an entry has: all of them are in one of admission's
 /// decisions (0025).
 pub const MAX_PROGRAMS: usize = 32;
+/// The felixd record level of a spec that holds names.
+pub const NAMES_LEVEL: u32 = 14;
 /// The most streams one felixd workload reads.
 pub const MAX_READS: usize = 64;
 /// The most settings felixd gives one workload.
@@ -321,6 +323,12 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
     if programs.len() == count {
         between(&programs, r.problems);
     }
+    if level.is_some_and(|level| level < NAMES_LEVEL) && programs.iter().any(|p| p.by_name) {
+        r.problem(
+            "needs.level",
+            format!("is at least {NAMES_LEVEL} for a program on contract 0.6"),
+        );
+    }
     r.end();
     Some(Entry {
         id: id?,
@@ -421,6 +429,14 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         }
         hash.map(str::to_owned)
     });
+    let by_name = match r.maybe("contract").as_deref() {
+        None | Some("0.5") => false,
+        Some("0.6") => true,
+        Some(other) => {
+            r.problem("contract", format!("{other:?} is not 0.5 or 0.6"));
+            false
+        }
+    };
     let view = r.maybe_id("view", 64);
     let names = names(&mut r);
     let settings: Vec<Setting> = r
@@ -443,6 +459,7 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
     Some(Program {
         name: name?,
         module: module?,
+        by_name,
         view,
         names,
         settings,

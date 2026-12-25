@@ -69,6 +69,7 @@ fn program(program: &Program) -> Value {
         "name": program.name,
         "kind": "stream",
         "module": format!("sha256:{}", program.module),
+        "contract": if program.by_name { "0.6" } else { "0.5" },
         "view": program.view,
         "names": names,
         "settings": settings,

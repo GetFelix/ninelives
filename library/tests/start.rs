@@ -224,3 +224,35 @@ fn names_that_do_not_fit_are_refused() {
     let problems = body(&entry(ALERT), &short, "boiler", &one(boiler()), 0).unwrap_err();
     assert_eq!(problems.len(), 2);
 }
+
+/// A program that goes by names gets them in its spec, and nothing else of it
+/// changes: felixd's `Request` reads this one, and its admission accepts it.
+#[test]
+fn a_program_that_goes_by_names_has_them_in_its_spec() {
+    let join = include_str!("../entries/getfelix/join-streams.toml");
+    let named = |name: &str| Stream::Named(name.to_owned());
+    let given = Given {
+        settings: [("key".to_owned(), "/sku".to_owned())].into(),
+        streams: [
+            ("in".to_owned(), Stream::New),
+            ("reference".to_owned(), named("wl.shop-products.out")),
+        ]
+        .into(),
+        module_bytes: 90_112,
+    };
+    let given = [("join".to_owned(), given)].into();
+    let body = body(&entry(join), HASH, "sales", &given, 3).unwrap();
+    let spec = &body["items"][0]["workload"]["spec"];
+    assert_eq!(
+        spec["names"],
+        json!({
+            "in": {"read": "wl.sales-join.in"},
+            "reference": {"read": "wl.shop-products.out"},
+        })
+    );
+    assert_eq!(
+        spec["inputs"],
+        json!(["wl.sales-join.in", "wl.shop-products.out"])
+    );
+    assert_eq!(spec["reads"], 14);
+}

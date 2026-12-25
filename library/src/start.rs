@@ -210,6 +210,12 @@ fn spec(entry: &Entry, program: &Program, given: &Given, id: &str, inputs: &[Str
         [input] => set("input", json!(input)),
         inputs => set("inputs", json!(inputs)),
     };
+    if program.by_name {
+        // `inputs` is in the order of the names, so each has its stream.
+        let read = |(name, input): (&Name, &String)| (name.name.clone(), json!({"read": input}));
+        let names: Map<String, Value> = program.names.iter().zip(inputs).map(read).collect();
+        set("names", Value::Object(names));
+    }
     set("output", json!(output(id)));
     let settings: BTreeMap<&String, &String> = given
         .settings

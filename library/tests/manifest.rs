@@ -97,6 +97,16 @@ fn each_change_is_refused_where_it_is() {
         ),
         ("level = 12", "level = -1", "needs.level: "),
         (
+            "kind = \"stream\"",
+            "kind = \"stream\"\ncontract = \"0.4\"",
+            "program.alert.contract: ",
+        ),
+        (
+            "kind = \"stream\"",
+            "kind = \"stream\"\ncontract = \"0.6\"",
+            "needs.level: is at least 14",
+        ),
+        (
             "level = 12",
             "level = 12\ninterfaces = [\"vm\"]",
             "needs.interfaces: ",

@@ -97,6 +97,9 @@ pub struct Program {
     pub name: String,
     /// The module's sha256, 64 hex digits.
     pub module: String,
+    /// Whether the module goes by its own names, as one on workload contract
+    /// 0.6 does. Then the spec holds the names, each with what is behind it.
+    pub by_name: bool,
     /// The outputs felixd keeps for the run's page (a felixd view).
     pub view: Option<String>,
     /// All it can see, in the order of the names.

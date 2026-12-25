@@ -71,6 +71,9 @@ RESIDUE = [
     "/etc/profile", "/etc/environment", "/etc/motd", "/etc/update-motd.d", "/root/.bashrc", "/root/.profile",
     # timers and docs from removed packages, and links into /run that nothing writes
     "/etc/systemd", "/usr/share/info", "/usr/local", "/usr/lib/clock-epoch", "/var/spool/mail",
+    # chrony's postinst: the `_chrony` home it makes (the image's own users.toml
+    # names the user) and ucf's record of the config the image prunes
+    "/var/lib/chrony", "/var/lib/ucf",
 ]
 # Links into /run, the init's tmpfs, that base-files makes in its postinst.
 RUN_LINKS = {"/var/run": "/run", "/var/lock": "/run/lock"}

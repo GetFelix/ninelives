@@ -275,7 +275,7 @@ async fn records<L: Log>(
 }
 
 /// An output stream's record, decoded with felixd-core's decoder.
-fn decoded(payload: &[u8]) -> What {
+pub(crate) fn decoded(payload: &[u8]) -> What {
     let record = match output::decode(payload) {
         Ok(record) => record,
         Err(error) => return What::Undecoded(format!("{error:?}")),

@@ -37,6 +37,11 @@ fn main() -> ExitCode {
         Ok(command) => command,
         Err(error) => return fail(&error),
     };
+    run(command)
+}
+
+/// Does what `command` asks.
+fn run(command: Command) -> ExitCode {
     match command {
         Command::Help => out(config::USAGE, ExitCode::SUCCESS),
         Command::Version => out(
@@ -122,15 +127,30 @@ fn main() -> ExitCode {
             }
         }
         Command::Why { record, json, conn } => {
-            if let Some(asked) = record.split_once('@').and_then(|(p, _)| computed::parse(p)) {
-                let top = asked.map_or_else(|_| String::new(), |p| p.dir.top().to_owned());
+            let (bare, offset) = record
+                .split_once('@')
+                .map_or((record.as_str(), None), |(p, o)| (p, Some(o)));
+            if let Some(Ok(computed::Asked::App(app))) = computed::asked(bare)
+                && let Some(target) = app_program(&conn, &app, json)
+            {
+                return match target {
+                    Ok(target) => {
+                        let record =
+                            offset.map_or_else(|| target.clone(), |o| format!("{target}@{o}"));
+                        run(Command::Why { record, json, conn })
+                    }
+                    Err(code) => code,
+                };
+            }
+            if let Some(asked) = record.split_once('@').and_then(|(p, _)| computed::asked(p)) {
+                let top = asked.map_or_else(|_| String::new(), |p| p.top().to_owned());
                 return fail(&format!(
                     "fx why: a computed path names what is there now, so it takes no @<offset>; \
                      give fx why /{top}/<name>, or the record's own path, such as \
                      /proc/<id>@<offset>"
                 ));
             }
-            if let Some(asked) = computed::parse(&record) {
+            if let Some(asked) = computed::asked(&record) {
                 return computed_why(asked, json, &conn);
             }
             let start = match path::parse_at(&record) {
@@ -169,7 +189,15 @@ fn main() -> ExitCode {
             })
         }
         Command::Ls { path, json, conn } => {
-            if let Some(asked) = computed::parse(&path) {
+            if let Some(Ok(computed::Asked::App(app))) = computed::asked(&path)
+                && let Some(target) = app_program(&conn, &app, json)
+            {
+                return match target {
+                    Ok(path) => run(Command::Ls { path, json, conn }),
+                    Err(code) => code,
+                };
+            }
+            if let Some(asked) = computed::asked(&path) {
                 return computed_ls(asked, json, &conn);
             }
             let ask = match ls::parse(&path) {
@@ -212,7 +240,20 @@ fn main() -> ExitCode {
             json,
             conn,
         } => {
-            if let Some(asked) = computed::parse(&path) {
+            if let Some(Ok(computed::Asked::App(app))) = computed::asked(&path)
+                && let Some(target) = app_program(&conn, &app, json)
+            {
+                return match target {
+                    Ok(path) => run(Command::Cat {
+                        path,
+                        last,
+                        json,
+                        conn,
+                    }),
+                    Err(code) => code,
+                };
+            }
+            if let Some(asked) = computed::asked(&path) {
                 return computed_cat(asked, last, json, &conn);
             }
             // Checked before connecting, so a path that names no one thing
@@ -329,7 +370,22 @@ fn main() -> ExitCode {
                 Ok(target) => target,
                 Err(error) => return fail(&error.to_string()),
             };
-            if let Some(asked) = computed::parse(&path) {
+            if let Some(Ok(computed::Asked::App(app))) = computed::asked(&path)
+                && let Some(program) = app_program(&conn, &app, json)
+            {
+                return match program {
+                    Ok(path) => run(Command::At {
+                        position,
+                        path,
+                        from_start,
+                        max_inputs,
+                        json,
+                        conn,
+                    }),
+                    Err(code) => code,
+                };
+            }
+            if let Some(asked) = computed::asked(&path) {
                 return computed_at(asked, target, json, &conn);
             }
             let id = match at::parse_workload(&path) {
@@ -598,14 +654,57 @@ where
     })
 }
 
+/// A reader of the namespace a computed path's `desired` entries and their
+/// history are kept in (names.md, "Where a kind's records are"), over the
+/// same connection.
+fn control(felix: &felix::Felix, path: &computed::Asked) -> felix::Felix {
+    felix.beside(path.control().unwrap_or(felix.namespace()))
+}
+
+/// The path an app's program is, which fx reads in its place, with the line
+/// that says so on stderr. `None` for a path under `/app` that names no
+/// program; an exit code when it can't be found.
+fn app_program(
+    conn: &conn::Conn,
+    path: &computed::apps::Path,
+    json: bool,
+) -> Option<Result<String, ExitCode>> {
+    if !matches!(path.below, Some(computed::apps::Below::Program { .. })) {
+        return None;
+    }
+    let found = std::cell::RefCell::new(None);
+    let slot = &found;
+    let code = connected(conn, |felix| async move {
+        let target = computed::apps::followed(&felix, path).await;
+        slot.replace(target);
+        ExitCode::SUCCESS
+    });
+    let found = found.into_inner();
+    match found {
+        Some(Ok(target)) => {
+            let line = format!(
+                "{} is {}\n",
+                render::escape(path.text.as_bytes()),
+                render::escape(target.as_bytes())
+            );
+            let _ = std::io::stderr().write_all(line.as_bytes());
+            Some(Ok(target))
+        }
+        Some(Err(why)) => Some(Err(stopped("read", &why, json))),
+        // The connection failed, and said so.
+        None => Some(Err(code)),
+    }
+}
+
 /// `fx ls` on one of #505's computed paths.
-fn computed_ls(asked: Result<computed::Path, String>, json: bool, conn: &conn::Conn) -> ExitCode {
+fn computed_ls(asked: Result<computed::Asked, String>, json: bool, conn: &conn::Conn) -> ExitCode {
     let path = match asked {
         Ok(path) => path,
         Err(error) => return fail(&format!("fx ls: {error}")),
     };
     connected(conn, |felix| async move {
-        match computed::ls(&felix, &path).await {
+        let control = control(&felix, &path);
+        match computed::ls_any(&felix, &control, &path).await {
             Ok(listing) => {
                 let text = if json {
                     let mut j = computed::json(&listing);
@@ -623,14 +722,13 @@ fn computed_ls(asked: Result<computed::Path, String>, json: bool, conn: &conn::C
 
 /// `fx cat` on one of #505's computed paths.
 fn computed_cat(
-    asked: Result<computed::Path, String>,
+    asked: Result<computed::Asked, String>,
     last: u64,
     json: bool,
     conn: &conn::Conn,
 ) -> ExitCode {
     let path = match asked {
-        Ok(path) if path.file.is_some() => path,
-        Ok(path) => {
+        Ok(computed::Asked::Resource(path)) if path.file.is_none() => {
             let dir = path.name.as_deref().map_or_else(
                 || format!("/{}/", path.dir.top()),
                 |n| format!("/{}/{n}/", path.dir.top()),
@@ -641,10 +739,12 @@ fn computed_cat(
                 path.dir.top()
             ));
         }
+        Ok(path) => path,
         Err(error) => return fail(&format!("fx cat: {error}")),
     };
     connected(conn, |felix| async move {
-        match computed::cat(&felix, &path, last).await {
+        let control = control(&felix, &path);
+        match computed::cat_any(&felix, &control, &path, last).await {
             Ok(catted) => {
                 let text = if json {
                     let mut j = cat::json(&catted);
@@ -662,7 +762,7 @@ fn computed_cat(
 
 /// `fx at` on one of #505's computed paths.
 fn computed_at(
-    asked: Result<computed::Path, String>,
+    asked: Result<computed::Asked, String>,
     target: at::Target,
     json: bool,
     conn: &conn::Conn,
@@ -672,7 +772,8 @@ fn computed_at(
         Err(error) => return fail(&format!("fx at: {error}")),
     };
     connected(conn, |felix| async move {
-        match computed::at(&felix, &path, target).await {
+        let control = control(&felix, &path);
+        match computed::at_any(&felix, &control, &path, target).await {
             Ok(then) => {
                 let text = if json {
                     let mut j = computed::at_json(&then);
@@ -690,23 +791,26 @@ fn computed_at(
 
 /// `fx why` on one of #505's computed paths: the walk from the record that
 /// set it.
-fn computed_why(asked: Result<computed::Path, String>, json: bool, conn: &conn::Conn) -> ExitCode {
+fn computed_why(asked: Result<computed::Asked, String>, json: bool, conn: &conn::Conn) -> ExitCode {
     let path = match asked {
         Ok(path) => path,
         Err(error) => return fail(&format!("fx why: {error}")),
     };
     connected(conn, |felix| async move {
-        let (lead, start) = match computed::why_from(&felix, &path).await {
+        let control = control(&felix, &path);
+        let (lead, start) = match computed::why_any(&felix, &control, &path).await {
             Ok(found) => found,
             Err(why) => return stopped("why", &why, json),
         };
-        let walk = walk::why(&felix, start, walk::Limits::default()).await;
+        // The record is on the control namespace's stream, and so is all it
+        // came from.
+        let walk = walk::why(&control, start, walk::Limits::default()).await;
         let text = if json {
             let mut j = render::json(&walk);
             if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&j) {
                 map.insert(
                     "path".to_owned(),
-                    serde_json::json!(render::escape(path.text.as_bytes())),
+                    serde_json::json!(render::escape(path.text().as_bytes())),
                 );
                 map.insert(
                     "from".to_owned(),

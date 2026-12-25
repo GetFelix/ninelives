@@ -8,9 +8,21 @@
 //! read only to time the helper's own action.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::exchange::Channel;
 use crate::state::{CREDENTIALS, Data, MODE_CREDENTIAL};
+use crate::wire::{Kind, Message, Refusal};
+
+/// The control plane's API URL (`FELIX_CONTROLPLANE_URL`).
+pub const CONTROLPLANE_URL_ENV: &str = "FELIX_CONTROLPLANE_URL";
+/// The cluster tenant (`FELIX_AUTH_TENANT`).
+pub const TENANT_ENV: &str = "FELIX_AUTH_TENANT";
+
+/// How often the helper checks the chain (felix-tokens.md, "When it
+/// exchanges").
+pub const CHECK_EVERY: Duration = Duration::from_secs(60);
 
 /// How long past its `exp` a token must be, with its refresh file unchanged
 /// all that time, before the helper calls the chain dead (felix-tokens.md,
@@ -82,13 +94,23 @@ impl TokenService {
         }
     }
 
+    /// The certificate it presents to the issuer and the control plane:
+    /// the one its `felix:principal:` name is on.
+    #[must_use]
+    pub fn presents(self) -> Kind {
+        match self {
+            Self::Broker => Kind::BrokerControlPlaneClient,
+            Self::Felixd => Kind::FelixdClient,
+        }
+    }
+
     fn path(self, file: &str) -> String {
         format!("{CREDENTIALS}/{}/{file}", self.dir())
     }
 }
 
 /// Why a step was refused.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// A file could not be read or written (the path, the error's kind).
     Disk(String, std::io::ErrorKind),
@@ -343,6 +365,96 @@ pub fn save(data: &impl Data, service: TokenService, tokens: &Tokens) -> Result<
     Ok(())
 }
 
+/// The control plane as the helper reaches it: the address to connect
+/// to, the `host:port` for the request, and the name its certificate must
+/// carry. Formation gives core machines fixed addresses (formation.md), so
+/// the URL names an IP address: `https://<address>:<port>`, IPv6 in
+/// brackets. Nothing is looked up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlPlane {
+    /// Where to connect.
+    pub address: SocketAddr,
+    /// The `Host` header.
+    pub host: String,
+    /// The name the server certificate must carry: the address.
+    pub server_name: String,
+}
+
+/// Reads `FELIX_CONTROLPLANE_URL`.
+///
+/// # Errors
+///
+/// Anything but `https://`, an IP address, a port and nothing after.
+pub fn control_plane(url: &str) -> Result<ControlPlane, Error> {
+    let bad = Error::BadRequest("the control plane's URL is not https://<address>:<port>");
+    let rest = url.strip_prefix("https://").ok_or(bad.clone())?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let address: SocketAddr = rest.parse().map_err(|_| bad.clone())?;
+    if address.port() == 0 {
+        return Err(bad);
+    }
+    Ok(ControlPlane {
+        address,
+        host: rest.to_owned(),
+        server_name: address.ip().to_string(),
+    })
+}
+
+/// What the issuer answered to Assert.
+#[derive(PartialEq, Eq)]
+pub enum Asserted {
+    /// The assertion, a JWT.
+    Assertion(Vec<u8>),
+    /// Ask again after this long.
+    Retry(Duration),
+    /// Refused for good, for now: the reason, for the log.
+    Refused(&'static str),
+}
+
+impl fmt::Debug for Asserted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Assertion(_) => f.write_str("Assertion(..)"),
+            Self::Retry(d) => write!(f, "Retry({d:?})"),
+            Self::Refused(why) => write!(f, "Refused({why})"),
+        }
+    }
+}
+
+/// The most a `retry` from the issuer is honoured for.
+const RETRY_MAX: Duration = Duration::from_secs(3600);
+
+/// Sends Assert over a connection made with [`TokenService::presents`]'s
+/// certificate and reads the answer (issuer.md, "Assertions").
+pub fn assert(conn: &mut impl Channel) -> Asserted {
+    if conn.send(&Message::Assert).is_err() {
+        return Asserted::Retry(CHECK_EVERY);
+    }
+    match conn.receive() {
+        Ok(Message::Assertion { jwt, .. }) if is_jwt(jwt.as_bytes()) => {
+            Asserted::Assertion(jwt.into_bytes())
+        }
+        Ok(Message::Assertion { .. }) => Asserted::Refused("the assertion is not a JWT"),
+        Ok(Message::Refused(Refusal::Retry(delay))) => {
+            Asserted::Retry(delay.clamp(Duration::from_secs(1), RETRY_MAX))
+        }
+        Ok(Message::Refused(Refusal::TokenRefused)) => Asserted::Refused("token_refused"),
+        Ok(Message::Refused(Refusal::BadRequest)) => Asserted::Refused("bad_request"),
+        Ok(_) => Asserted::Refused("a message out of turn"),
+        Err(_) => Asserted::Retry(CHECK_EVERY),
+    }
+}
+
+/// The wait after a failed attempt: doubling from [`CHECK_EVERY`] up to an
+/// hour, as a failed renewal's (felix-tokens.md, "Failures").
+#[must_use]
+pub fn backoff(failures: u32) -> Duration {
+    CHECK_EVERY
+        .checked_mul(1u32.checked_shl(failures.min(6)).unwrap_or(64))
+        .unwrap_or(RETRY_MAX)
+        .min(RETRY_MAX)
+}
+
 fn check_host(host: &str) -> Result<(), Error> {
     let ok = !host.is_empty()
         && host.len() <= 255
@@ -427,6 +539,39 @@ fn base64url(text: &[u8]) -> Option<Vec<u8>> {
         out.extend_from_slice(bytes.get(1..chunk.len())?);
     }
     Some(out)
+}
+
+/// Whether `answer` holds a whole HTTP answer: its head and as many body
+/// bytes as its `Content-Length` says, so the reader can stop without
+/// waiting for the server to close. Anything that does not read counts as
+/// whole, so the reader stops and [`exchange_answer`] says why.
+#[must_use]
+pub fn answer_whole(answer: &[u8]) -> bool {
+    match http_answer(answer) {
+        Ok(_) => true,
+        Err(Error::BadAnswer("no end to the head")) => answer.len() >= HEAD_MAX,
+        Err(Error::BadAnswer("the body is not its length")) => {
+            // Shorter: wait for more. Longer: whole, and refused.
+            answer
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .is_some_and(|end| {
+                    let body = answer.len().saturating_sub(end.saturating_add(4));
+                    content_length(answer).is_some_and(|length| body > length)
+                })
+        }
+        Err(_) => true,
+    }
+}
+
+fn content_length(answer: &[u8]) -> Option<usize> {
+    let text =
+        std::str::from_utf8(answer.get(..answer.windows(4).position(|w| w == b"\r\n\r\n")?)?)
+            .ok()?;
+    text.split("\r\n")
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse().ok())
 }
 
 /// The status and the body of an HTTP/1.1 answer with a `Content-Length`.

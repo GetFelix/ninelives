@@ -456,3 +456,142 @@ fn the_services_and_their_files() {
     assert_eq!(TokenService::Broker.audience(), "felix-controlplane");
     assert_eq!(TokenService::Felixd.audience(), "felix-broker");
 }
+
+/// A connection that answers Assert with one message, or fails.
+struct Issuer {
+    answer: Option<Message>,
+    sent: Vec<bool>,
+}
+
+impl Channel for Issuer {
+    fn exporter(&self) -> Result<[u8; 32], crate::state::Stop> {
+        Ok([0; 32])
+    }
+    fn issuer_root(&self) -> Result<Vec<u8>, crate::state::Stop> {
+        Ok(Vec::new())
+    }
+    fn send(&mut self, message: &Message) -> Result<(), crate::state::Stop> {
+        self.sent.push(matches!(message, Message::Assert));
+        Ok(())
+    }
+    fn receive(&mut self) -> Result<Message, crate::state::Stop> {
+        self.answer.take().ok_or(crate::state::Stop::Retry)
+    }
+}
+
+fn asked(answer: Option<Message>) -> Asserted {
+    let mut issuer = Issuer {
+        answer,
+        sent: Vec::new(),
+    };
+    let got = assert(&mut issuer);
+    assert_eq!(issuer.sent, vec![true]);
+    got
+}
+
+#[test]
+fn assert_takes_the_issuers_answer() {
+    let token = String::from_utf8(jwt(r#"{"exp":1}"#)).unwrap();
+    assert_eq!(
+        asked(Some(Message::Assertion {
+            jwt: token.clone(),
+            time: at(NOW)
+        })),
+        Asserted::Assertion(token.into_bytes())
+    );
+    assert_eq!(
+        asked(Some(Message::Assertion {
+            jwt: "x.y".to_owned(),
+            time: at(NOW)
+        })),
+        Asserted::Refused("the assertion is not a JWT")
+    );
+    assert_eq!(
+        asked(Some(Message::Refused(Refusal::Retry(at(0))))),
+        Asserted::Retry(at(1))
+    );
+    assert_eq!(
+        asked(Some(Message::Refused(Refusal::Retry(at(30))))),
+        Asserted::Retry(at(30))
+    );
+    assert_eq!(
+        asked(Some(Message::Refused(Refusal::Retry(at(90_000))))),
+        Asserted::Retry(at(3600))
+    );
+    assert_eq!(
+        asked(Some(Message::Refused(Refusal::TokenRefused))),
+        Asserted::Refused("token_refused")
+    );
+    assert_eq!(
+        asked(Some(Message::Refused(Refusal::BadRequest))),
+        Asserted::Refused("bad_request")
+    );
+    assert_eq!(
+        asked(Some(Message::Assert)),
+        Asserted::Refused("a message out of turn")
+    );
+    assert_eq!(asked(None), Asserted::Retry(CHECK_EVERY));
+    let shown = format!("{:?}", Asserted::Assertion(b"secret".to_vec()));
+    assert_eq!(shown, "Assertion(..)");
+}
+
+#[test]
+fn the_control_plane_url_names_an_address() {
+    assert_eq!(
+        control_plane("https://10.0.0.11:8443").unwrap(),
+        ControlPlane {
+            address: "10.0.0.11:8443".parse().unwrap(),
+            host: "10.0.0.11:8443".to_owned(),
+            server_name: "10.0.0.11".to_owned(),
+        }
+    );
+    assert_eq!(
+        control_plane("https://[fd00::b]:8443/")
+            .unwrap()
+            .server_name,
+        "fd00::b"
+    );
+    for url in [
+        "http://10.0.0.11:8443",
+        "https://cp.example:8443",
+        "https://10.0.0.11",
+        "https://10.0.0.11:0",
+        "https://10.0.0.11:8443/v1",
+        "https://user@10.0.0.11:8443",
+        "",
+    ] {
+        assert!(control_plane(url).is_err(), "{url}");
+    }
+}
+
+#[test]
+fn backoff_doubles_to_an_hour() {
+    let waits: Vec<u64> = (0..9).map(|n| backoff(n).as_secs()).collect();
+    assert_eq!(waits, [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
+    assert_eq!(backoff(u32::MAX), at(3600));
+}
+
+#[test]
+fn each_service_presents_its_principals_certificate() {
+    assert_eq!(
+        TokenService::Broker.presents(),
+        Kind::BrokerControlPlaneClient
+    );
+    assert_eq!(TokenService::Felixd.presents(), Kind::FelixdClient);
+}
+
+#[test]
+fn an_answer_is_whole_once_its_length_has_come() {
+    let full = answer("200 OK", r#"{"keys":[]}"#);
+    for cut in 0..full.len() {
+        assert!(!answer_whole(&full[..cut]), "{cut}");
+    }
+    assert!(answer_whole(&full));
+    let mut longer = full.clone();
+    longer.push(b'x');
+    assert!(answer_whole(&longer));
+    assert!(answer_whole(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    ));
+    assert!(answer_whole(&vec![b'x'; 8 * 1024]));
+}

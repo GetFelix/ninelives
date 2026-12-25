@@ -109,6 +109,58 @@ pub fn client_config_as(
     )
 }
 
+/// A client config for the control plane's API (felix-tokens.md, "One
+/// exchange"): TLS 1.3, the server's chain checked against the cluster
+/// roots by webpki, and the service's certificate presented.
+///
+/// # Errors
+///
+/// [`ConfigError`] when a root or the certificate does not read.
+pub fn control_plane_config(
+    roots: &[Vec<u8>],
+    certificate: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+) -> Result<ClientConfig, ConfigError> {
+    control_plane_config_at(
+        roots,
+        certificate,
+        key,
+        Arc::new(rustls::time_provider::DefaultTimeProvider),
+    )
+}
+
+fn control_plane_config_at(
+    roots: &[Vec<u8>],
+    certificate: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+    time: Arc<dyn TimeProvider>,
+) -> Result<ClientConfig, ConfigError> {
+    // As client_config_at: ring, classical key exchange.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut store = rustls::RootCertStore::empty();
+    for root in roots {
+        store
+            .add(CertificateDer::from(root.clone()))
+            .map_err(|_| ConfigError)?;
+    }
+    let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(store),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|_| ConfigError)?;
+    let mut config = ClientConfig::builder_with_details(provider, time)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| ConfigError)?
+        .with_webpki_verifier(verifier)
+        .with_client_auth_cert(vec![certificate], key)
+        .map_err(|_| ConfigError)?;
+    config.resumption = rustls::client::Resumption::disabled();
+    config.enable_early_data = false;
+    Ok(config)
+}
+
 fn client_config_at(
     issuer_name: &str,
     issuer_root: [u8; 32],

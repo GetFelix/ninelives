@@ -1,4 +1,4 @@
-/* GetFelix design language, v1.1 (2026-12-16): the shared tokens for KBL and NineLives.
+/* GetFelix design language, v1.2 (2026-12-25): the shared tokens for KBL and NineLives.
    Spec: getfelix-design-language.md beside this file. Copy this file into a product as is; a product sets only
    its own block at the bottom. Components read these variables and nothing else.
    Dark (deep navy) is the default; light is :root[data-theme='light']. Every text pair meets WCAG 4.5:1 and
@@ -106,12 +106,16 @@
   --surface-pad: 20px;
   --surface-gap: var(--space-4);
 
-  /* Radii: controls sm or md, tiles lg, cards xl, chips and dots pill. */
+  /* Radii: small, and bigger only for a bigger surface. xs is where two parts of one control meet and a
+     pressed control; sm a tag in a row; md controls and rows; lg tiles and menus; xl cards. pill is for what is
+     round, a dot, a face or a meter, and never for a button, a field, a chip or a tab. */
+  --radius-xs: 2px;
   --radius-sm: 4px;
   --radius-md: 6px;
-  --radius-lg: 10px;
-  --radius-xl: 16px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
   --radius-pill: 999px;
+  --join: 2px;           /* the gap between parts of one control, as in a tab bar */
 
   /* Sizes. */
   --target-min: 24px;
@@ -125,8 +129,13 @@
   --gauge-size: 128px;
   --gauge-stroke: 12px;
 
-  /* Motion: reduced motion sets it to 0. */
-  --speed: 120ms;
+  /* Motion: Material 3's standard springs as easings. fade is for colour and opacity and never overshoots;
+     move is for shape and small moves; slide for a drawer or a sheet. Reduced motion sets each speed to 0. */
+  --speed: 140ms;
+  --speed-move: 155ms;
+  --speed-slide: 220ms;
+  --ease-fade: linear(0, 0.099, 0.285, 0.47, 0.623, 0.74, 0.824, 0.883, 0.923, 0.95, 0.968, 0.98, 0.987, 0.992, 0.995, 0.997, 1);
+  --ease-move: linear(0, 0.053, 0.171, 0.311, 0.45, 0.575, 0.681, 0.766, 0.833, 0.884, 0.921, 0.948, 0.967, 0.98, 0.989, 0.995, 1);
 }
 
 :root[data-theme='light'] {
@@ -181,7 +190,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root { --speed: 0ms; }
+  :root { --speed: 0ms; --speed-move: 0ms; --speed-slide: 0ms; }
 }
 
 /* Product block: the one place a product differs. Keep it to the mark and the name; the palette is shared.

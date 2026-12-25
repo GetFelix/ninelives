@@ -64,10 +64,10 @@ live, `Ctrl K` jumps to a workload, machine or path.
 ## Look
 
 `assets/tokens.css` is the GetFelix design language's `getfelix-tokens.css`
-v1.1, copied byte for byte, the same file KBL uses. `assets/app.css` sets
+v1.2. KBL uses the same tokens, and adds its own accent and heat colours. `assets/app.css` sets
 NineLives' brand mark and the components, with tokens only, following the
-design language's dark specimen: gradient hero cards, raised panels, pill
-chips and tabs, smooth area charts with a Max label, and the sidebar's
+design language's dark specimen: gradient hero cards, raised panels, small
+corners, tabs as one control in parts, smooth area charts with a Max label, and the sidebar's
 magenta group headings with a violet current page. Change a colour in the
 shared file, not here.
 

@@ -183,7 +183,8 @@ class Compare(unittest.TestCase):
         dirs = {n: tmp / n for n in ("ja", "jb")}
         for n, d in dirs.items():
             d.mkdir()
-            for name, data in (("nl-join", b"j"), ("nl-tpm", b"t"), ("nl-renew", renew_b if n == "jb" else b"r")):
+            for name, data in (("nl-join", b"j"), ("nl-tpm", b"t"), ("nl-renew", renew_b if n == "jb" else b"r"),
+                               ("nl-form", b"f")):
                 if not (n == "jb" and name == drop):
                     (d / name).write_bytes(data)
         return ["--join-a", str(dirs["ja"]), "--join-b", str(dirs["jb"])]

@@ -33,7 +33,7 @@ import re
 import sys
 
 # What goes into an image, and the scripts that build, boot and check it.
-# join/ is in every image since #5 (nl-join, nl-tpm, nl-renew).
+# join/ is in every image since #5 (nl-join, nl-tpm, nl-renew, nl-form).
 IMAGE = re.compile(
     r"^(kernel/|images/|rootfs/|init/|join/|boot/|tools/(image|boot)\.sh$|"
     r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"

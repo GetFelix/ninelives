@@ -15,7 +15,8 @@ install (docs/components/image.md, "Building the root", steps 2 to 5):
      the test variant adds images/test/'s services and users and the
      seccomp program they name, and the issuer variant images/issuer/'s and
      the nl-issuer binary; every variant gets the join's programs
-     (nl-join, nl-tpm, nl-renew), which no service runs yet
+     (nl-join, nl-tpm, nl-renew, nl-form), which the production variant's
+     services run
   4. normalise: owner 0:0 when run as root (an unprivileged build leaves it to
      mkfs.erofs --all-root), no write bits, no setuid or setgid, no extended
      attributes, timestamps at SOURCE_DATE_EPOCH
@@ -29,8 +30,8 @@ copyright file in its verified .deb, for the inventory and the SBOM.
       --source-date-epoch N --meta DIR [--variant production|test|development|issuer]
       --join DIR [--felixd FILE --felixd-commit SHA] [--issuer FILE]
 
---join DIR (every variant needs it) installs DIR/nl-join, DIR/nl-tpm and
-DIR/nl-renew, built from this commit (scripts/init-build.sh build --join),
+--join DIR (every variant needs it) installs DIR/nl-join, DIR/nl-tpm,
+DIR/nl-renew and DIR/nl-form, built from this commit (scripts/init-build.sh build --join),
 in /usr/lib/ninelives, as the init is installed.
 
 --issuer (the issuer variant, which needs it) installs FILE, nl-issuer built
@@ -254,7 +255,7 @@ def main() -> int:
     ap.add_argument("--felixd-commit", help="the felixd commit --felixd was built from")
     ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, which it needs")
     ap.add_argument("--join", type=pathlib.Path, required=True,
-                    help="the directory with nl-join, nl-tpm and nl-renew, which every variant installs")
+                    help="the directory with nl-join, nl-tpm, nl-renew and nl-form, which every variant installs")
     args = ap.parse_args()
     if args.felixd is not None and (args.variant != "test" or not args.felixd_commit):
         raise SystemExit("--felixd is for the test variant and needs --felixd-commit")

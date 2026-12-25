@@ -34,7 +34,7 @@
 # --issuer), installed at /usr/lib/ninelives/nl-issuer.
 #
 # --join DIR (every variant needs it, but --fetch-only): DIR holds nl-join,
-# nl-tpm and nl-renew, built from this commit with the init's pins
+# nl-tpm, nl-renew and nl-form, built from this commit with the init's pins
 # (scripts/init-build.sh build --join), installed in /usr/lib/ninelives.
 #
 # --felixd FILE (test variant only; #51): install FILE, a felixd built from

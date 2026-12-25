@@ -57,9 +57,10 @@ ISSUER_BIN = "/usr/lib/ninelives/nl-issuer"
 # The join's programs (join/Cargo.toml's bins), built from this commit with
 # the init's pins (scripts/init-build.sh build --join) and installed beside
 # the init in every variant: nl-join (the first-boot join, #5), nl-tpm (the
-# cluster key's signer, #268) and nl-renew (the renewal helper, #63).
-# images/executables.toml names the same paths.
-JOIN_BINS = ("nl-join", "nl-tpm", "nl-renew")
+# cluster key's signer, #268), nl-renew (the renewal helper, #63) and nl-form
+# (the cluster tenant's maker, #6). images/executables.toml names the same
+# paths.
+JOIN_BINS = ("nl-join", "nl-tpm", "nl-renew", "nl-form")
 JOIN_DIR = "/usr/lib/ninelives"
 # The issuer's seccomp program: allow-all until nl-issuer has a profile of
 # its own in images/seccomp/ (#272). Its user, Landlock and its empty

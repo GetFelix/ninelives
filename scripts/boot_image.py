@@ -1370,7 +1370,7 @@ def time_service(log: str) -> tuple[bool, list[str]]:
 JOIN = "join"
 JOIN_REFUSED = 78
 # Every other service of the production image's own, Felix's, felixd's,
-# their renewal helpers' and nl-tpm's: each needs the role or the values the
+# their renewal helpers', nl-tpm's and nl-form's: each needs the role or the values the
 # join writes, so on an unprovisioned machine none of them ever starts.
 AFTER_JOIN = frozenset(s["name"] for s in ic.load_toml(ic.IMAGES / "production" / "init.toml").get("service", [])
                        if not s.get("first_boot"))

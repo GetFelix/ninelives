@@ -285,7 +285,8 @@ class Variants(unittest.TestCase):
 
     # The production image's own services (#5, #6): the join, then Felix,
     # felixd, their renewal helpers and nl-tpm.
-    PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd", "control-plane", "broker", "felixd"]
+    PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd", "control-plane", "form", "broker",
+                  "felixd"]
 
     def test_production_adds_the_join_and_felix(self):
         config = ic.tomllib.loads(ic.variant_init_config("production").decode())
@@ -309,7 +310,7 @@ class Variants(unittest.TestCase):
         for s in config["service"]:
             owner = s.get("renews", s["name"])
             self.assertIn((owner, s["uid"], s["gid"]), users, s["name"])
-        programs = ["join", "tpm", "renew", "felix-controlplane", "felix-broker", "felixd"]
+        programs = ["join", "tpm", "renew", "felix-controlplane", "form", "felix-broker", "felixd"]
         self.assertEqual(ic.variant_files("production"),
                          {**self.EVERY, **{f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, ic.target_arch())
                                            for p in programs}})

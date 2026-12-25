@@ -230,7 +230,7 @@ Decided, for the issuer's side:
   an operator adds it; Form itself does not check it.
 - A founder's Issued answer also carries the control plane's bootstrap
   seed, tag 12, which the join installs as
-  `credentials/control-plane/seed.json`. The issuer writes it as
+  `credentials/form/seed.json` for `nl-form`. The issuer writes it as
   [formation](formation.md#the-cluster-tenant) gives it, from Start's
   names, the cluster id as `display_name`, the active then the standby
   assertion key as the inline JWKS, and the founding set; the same bytes

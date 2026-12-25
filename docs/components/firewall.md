@@ -35,6 +35,10 @@ metadata = true                     # the join, and only the join
 name = "felix-broker"
 listen = ["tcp/7000"]               # accepted from other machines
 connect = ["tcp/7000"]
+
+[[service]]
+name = "form"
+connect_local = ["tcp/9095"]        # this machine only: out on loopback
 ```
 
 The ports here are illustrative; the image's Felix ports come with the
@@ -44,8 +48,10 @@ Felix release it ships ([#6](https://github.com/GetFelix/ninelives/issues/6)).
 
 - a port that is not `tcp/N` or `udp/N` with N from 1 to 65535 written
   plainly (no sign, space or leading zero), or one listed twice;
-- `connect`, `listen`, `listen_local` or `metadata` on a phase 0 service,
-  which runs before any interface is configured;
+- `connect`, `connect_local`, `listen`, `listen_local` or `metadata` on a
+  phase 0 service, which runs before any interface is configured;
+- a UDP port in `connect_local`, and one port in both of a service's
+  `connect` and `connect_local`;
 - `listen` or `listen_local` on a `once` service, two services listening
   on one port, and one port in both of a service's lists;
 - `metadata = true` on anything but the `first_boot` service, or with no
@@ -94,6 +100,7 @@ table inet ninelives {
 		meta skuid 1102 tcp dport 8443 accept
 		meta skuid 1105 tcp dport 8443 accept
 		meta skuid 1105 udp dport 7000 accept
+		meta skuid 1105 oif "lo" tcp dport 9095 accept
 	}
 }
 ```
@@ -122,6 +129,11 @@ Why each rule is there:
   is not there, so only the drop rules are.
 - **`connect` ports** per uid. A renewal helper shares its service's uid, so
   they share rules; one rule is written for each (uid, port) pair.
+- **`connect_local` ports** per uid, last, with the output interface
+  `lo`: the uid reaches the port on this machine and on no other. Every
+  local address is routed through `lo`, so this covers the machine's own
+  addresses too, never another machine's. `nl-form` reaches the control
+  plane's bootstrap listener this way ([formation](formation.md#the-cluster-tenant)).
 
 Nothing else is accepted. A port a service listens on that is not in
 `listen` gets no packets; a connection to anything not in `connect` fails
@@ -130,7 +142,7 @@ loopback, which the input chain accepts.
 
 Behind the filter, each service's Landlock rules allow a TCP `bind` only
 on a port in its `listen` or `listen_local` and a TCP `connect` only to a
-port in its `connect` (and the metadata port for the join), and an
+port in its `connect` or `connect_local` (and the metadata port for the join), and an
 unlisted connection fails with `EACCES` before any packet
 ([init.md](init.md#service-profiles), #272). The bind right does not cover
 a `listen` on a socket that was never bound, which takes a free port of
@@ -215,7 +227,8 @@ Once it exits no process holds `CAP_NET_ADMIN` with access to
   each scope twice, checks that `nft list
   ruleset` shows exactly what `init firewall print` does (where `nft` is
   installed; it is not in the image), and connects as several uids over
-  loopback to check that only the listed ones get through. It also holds
+  loopback to check that only the listed ones get through, a
+  `connect_local` port among them. It also holds
   the encoder against `nft` itself
   ([#271](https://github.com/GetFelix/ninelives/issues/271)): for each
   scope, the expressions the kernel holds after the init's batch (`nft

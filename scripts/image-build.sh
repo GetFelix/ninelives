@@ -22,7 +22,7 @@
 # (init-build.sh build --test-image), the development and issuer variants the
 # production one, and the issuer variant also --issuer FILE, nl-issuer
 # (init-build.sh build --issuer). Every variant's build phase needs --join
-# DIR, the directory with nl-join, nl-tpm and nl-renew (init-build.sh build
+# DIR, the directory with nl-join, nl-tpm, nl-renew and nl-form (init-build.sh build
 # --join).
 # COMMIT and SOURCE_DATE_EPOCH come from the environment (the container has no git).
 # NL_FAKETIME_DAYS=N runs the build phase N days ahead of the real clock.
@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
     --felixd-commit) felixd_args+=(--felixd-commit "$2"); shift 2 ;;
     # nl-issuer, for the issuer variant (tools/image.sh).
     --issuer) issuer_args=(--issuer "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift 2 ;;
-    # nl-join, nl-tpm and nl-renew, for every variant (tools/image.sh).
+    # nl-join, nl-tpm, nl-renew and nl-form, for every variant (tools/image.sh).
     --join) join_args=(--join "$(cd "$2" && pwd)"); shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac

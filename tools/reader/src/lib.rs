@@ -45,5 +45,6 @@ pub mod status {
     pub use felixd_core::class::{ErrorClass, Failure};
     pub use felixd_core::lease::Lease;
     pub use felixd_core::node::NodeInfo;
+    pub use felixd_core::spec::WorkloadSpec;
     pub use felixd_core::status::{Degraded, Parked, State};
 }

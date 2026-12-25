@@ -88,12 +88,30 @@ impl<S: Read + Write> PeerSession<S> {
 
     /// Sends a write, zero or flush and waits for it to be applied.
     pub fn send(&mut self, frame: &Frame) -> Result<(), PeerError> {
-        if matches!(frame, Frame::Hello { .. } | Frame::Hash { .. }) {
+        if matches!(
+            frame,
+            Frame::Hello { .. } | Frame::Hash { .. } | Frame::Read { .. }
+        ) {
             return Err(PeerError::Bad(Bad::Body(0)));
         }
         self.stream.write_all(&frame.encode())?;
         self.stream.flush()?;
         self.done()
+    }
+
+    /// Bytes of the keeper's copy.
+    pub fn read(&mut self, offset: u64, data: &mut [u8]) -> Result<(), PeerError> {
+        let length = u32::try_from(data.len()).map_err(|_| PeerError::Bad(Bad::Body(0)))?;
+        self.stream
+            .write_all(&Frame::Read { offset, length }.encode())?;
+        self.stream.flush()?;
+        match self.answer()? {
+            Answer::Data(got) if got.len() == data.len() => {
+                data.copy_from_slice(&got);
+                Ok(())
+            }
+            _ => Err(PeerError::Bad(Bad::Body(0))),
+        }
     }
 
     /// The keeper's digests of `count` regions from `first`.

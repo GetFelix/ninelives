@@ -28,6 +28,9 @@ pub enum Outcome {
     Wait,
     /// Refused: the volume is over here. The VM driver stops this QEMU.
     Over,
+    /// This request failed, and the volume goes on: a read this disk could
+    /// not serve, with no current peer to serve it.
+    Failed,
 }
 
 /// What a step of catching up did.
@@ -61,6 +64,7 @@ pub struct Volume<S> {
     peer_ticket: Ticket,
     process: u64,
     connect: Option<Connect<S>>,
+    read_failures: u64,
 }
 
 impl<S: Read + Write> Volume<S> {
@@ -90,6 +94,7 @@ impl<S: Read + Write> Volume<S> {
             peer_ticket: ticket,
             process,
             connect: None,
+            read_failures: 0,
         }
     }
 
@@ -114,6 +119,7 @@ impl<S: Read + Write> Volume<S> {
             peer_ticket: ticket,
             process: 0,
             connect: None,
+            read_failures: 0,
         }
     }
 
@@ -258,17 +264,30 @@ impl<S: Read + Write> Volume<S> {
         if !self.state.reads() {
             return Outcome::Over;
         }
-        match self.copy.read(offset, data) {
-            Ok(()) => Outcome::Answered,
-            // A read that failed here could come from the peer while it is
-            // current; until that is built, the guest gets an I/O error and
-            // the copy is not trusted for writes either.
-            Err(_) => {
-                self.gate.fail();
-                self.event(Event::DiskFailed);
-                Outcome::Over
-            }
+        if self.copy.read(offset, data).is_ok() {
+            return Outcome::Answered;
         }
+        // The read failed on this disk. While both copies count, the peer
+        // answers instead, and the failure is reported. Otherwise the guest
+        // gets an I/O error for this read; writes go on as before.
+        self.read_failures = self.read_failures.saturating_add(1);
+        let step = crate::frame::MAX_WRITE as usize;
+        if self.state == State::Both
+            && let Some(peer) = self.peer.as_mut()
+            && data.chunks_mut(step).enumerate().all(|(i, chunk)| {
+                let at = offset.saturating_add((i as u64).saturating_mul(step as u64));
+                peer.read(at, chunk).is_ok()
+            })
+        {
+            return Outcome::Answered;
+        }
+        Outcome::Failed
+    }
+
+    /// Reads that failed on this disk since the volume was opened, for the
+    /// service to report.
+    pub fn read_failures(&self) -> u64 {
+        self.read_failures
     }
 
     /// The volume's length.

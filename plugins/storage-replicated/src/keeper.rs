@@ -141,6 +141,10 @@ fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<En
             Frame::Zero { offset, length } => copy.zero(*offset, *length).map(|()| Answer::Done),
             Frame::Flush => copy.flush().map(|()| Answer::Done),
             Frame::Hash { first, count } => copy.digests(*first, *count).map(Answer::Digests),
+            Frame::Read { offset, length } => {
+                let mut data = vec![0u8; usize::try_from(*length).unwrap_or(0)];
+                copy.read(*offset, &mut data).map(|()| Answer::Data(data))
+            }
             Frame::Hello { .. } => return Err(Ended::Bad(Bad::Body(1))),
         };
         match done {
@@ -150,7 +154,7 @@ fn session<S: Read + Write>(stream: &mut S, volumes: &impl Volumes) -> Result<En
                 answer(stream, &a)?;
                 drop(pass);
             }
-            Err(_) if matches!(frame, Frame::Hash { .. }) => {
+            Err(_) if matches!(frame, Frame::Hash { .. } | Frame::Read { .. }) => {
                 // A read that failed changes nothing on the disk.
                 drop(pass);
                 return Err(refused(stream, Refused::Failed));

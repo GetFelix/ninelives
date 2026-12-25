@@ -26,8 +26,12 @@ const HEADER: usize = 5;
 const HELLO_MAX: u32 = 17 + MAX_VOLUME_ID as u32;
 const WRITE_MAX: u32 = 8 + MAX_WRITE;
 const DIGESTS_MAX: u32 = MAX_HASH_REGIONS * DIGEST as u32;
-/// The longest answer body, the digests'.
-pub const MAX_ANSWER: u32 = DIGESTS_MAX;
+/// The longest answer body: the digests', or a read's data.
+pub const MAX_ANSWER: u32 = if DIGESTS_MAX > MAX_WRITE {
+    DIGESTS_MAX
+} else {
+    MAX_WRITE
+};
 
 /// A frame from the holder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +56,12 @@ pub enum Frame {
         first: u64,
         count: u32,
     },
+    /// Bytes of the keeper's copy, for a read that failed on the holder's
+    /// own disk while the keeper's copy is current.
+    Read {
+        offset: u64,
+        length: u32,
+    },
 }
 
 /// The keeper's answer to one frame, in order.
@@ -75,6 +85,8 @@ pub enum Answer {
     Welcome {
         process: u64,
     },
+    /// The bytes a read asked for.
+    Data(Vec<u8>),
 }
 
 /// Why bytes are not a frame. Every one ends the session.
@@ -99,12 +111,14 @@ const WRITE: u8 = 2;
 const ZERO: u8 = 3;
 const FLUSH: u8 = 4;
 const HASH: u8 = 5;
+const READ: u8 = 6;
 
 const A_DONE: u8 = 1;
 const A_FAILED: u8 = 2;
 const A_FENCED: u8 = 3;
 const A_DIGESTS: u8 = 4;
 const A_WELCOME: u8 = 5;
+const A_DATA: u8 = 6;
 
 fn limit(kind: u8) -> Option<u32> {
     match kind {
@@ -113,6 +127,7 @@ fn limit(kind: u8) -> Option<u32> {
         ZERO => Some(16),
         FLUSH => Some(0),
         HASH => Some(12),
+        READ => Some(12),
         _ => None,
     }
 }
@@ -156,6 +171,11 @@ impl Frame {
                 let mut body = first.to_be_bytes().to_vec();
                 body.extend_from_slice(&count.to_be_bytes());
                 put(&mut out, HASH, &body);
+            }
+            Frame::Read { offset, length } => {
+                let mut body = offset.to_be_bytes().to_vec();
+                body.extend_from_slice(&length.to_be_bytes());
+                put(&mut out, READ, &body);
             }
         }
         out
@@ -213,6 +233,15 @@ impl Frame {
                 within(start, 1, length)?;
                 Frame::Hash { first, count }
             }
+            READ => {
+                let offset = u64_at(body, 0).ok_or(Bad::Body(kind))?;
+                let n = u32_at(body, 8).ok_or(Bad::Body(kind))?;
+                if body.len() != 12 || n == 0 || n > MAX_WRITE {
+                    return Err(Bad::Body(kind));
+                }
+                within(offset, u64::from(n), length)?;
+                Frame::Read { offset, length: n }
+            }
             other => return Err(Bad::Kind(other)),
         };
         // Every frame but the hello needs the session's volume first.
@@ -235,6 +264,7 @@ impl Answer {
                 put(&mut out, A_FENCED, &body);
             }
             Answer::Welcome { process } => put(&mut out, A_WELCOME, &process.to_be_bytes()),
+            Answer::Data(data) => put(&mut out, A_DATA, data),
             Answer::Digests(digests) => {
                 let body: Vec<u8> = digests.iter().flatten().copied().collect();
                 put(&mut out, A_DIGESTS, &body);
@@ -249,6 +279,7 @@ impl Answer {
             A_DONE | A_FAILED => Some(0),
             A_FENCED => Some(16),
             A_WELCOME => Some(8),
+            A_DATA => Some(MAX_WRITE),
             A_DIGESTS => Some(DIGESTS_MAX),
             _ => None,
         })?;
@@ -259,6 +290,7 @@ impl Answer {
                 epoch: u64_at(body, 0).ok_or(Bad::Body(kind))?,
                 session: u64_at(body, 8).ok_or(Bad::Body(kind))?,
             },
+            A_DATA => Answer::Data(body.to_vec()),
             A_WELCOME => {
                 if body.len() != 8 {
                     return Err(Bad::Body(kind));

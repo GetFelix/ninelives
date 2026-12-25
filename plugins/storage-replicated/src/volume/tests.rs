@@ -274,3 +274,35 @@ fn a_restarted_keeper_counts_as_failed() {
     assert_eq!(v.write(write(0, 1)), Outcome::AskDrop);
     assert_eq!(v.state(), State::Hold);
 }
+
+#[test]
+fn a_read_this_disk_fails_comes_from_a_current_peer() {
+    let p = Pair::new("read");
+    let (mut v, _cut) = p.both();
+    assert_eq!(v.write(write(REGION, 4)), Outcome::Answered);
+    // This copy's file loses its bytes under it: reads fail here.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(p.dir.join("ours.raw"))
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    let mut back = [0u8; 100];
+    assert_eq!(v.read(REGION, &mut back), Outcome::Answered);
+    assert_eq!(back, [4; 100]);
+    assert_eq!(v.read_failures(), 1);
+    assert_eq!(v.state(), State::Both);
+
+    // With only this copy counting, the read fails and the volume goes on.
+    let p = Pair::new("read-one");
+    let ours = p.ours();
+    let mut v: Volume<UnixStream> = Volume::one(gate(), T, ours);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(p.dir.join("ours.raw"))
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    assert_eq!(v.read(0, &mut back), Outcome::Failed);
+    assert_eq!(v.state(), State::One);
+}

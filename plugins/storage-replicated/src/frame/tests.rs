@@ -160,6 +160,27 @@ fn nothing_reaches_past_the_volume() {
     );
     assert_eq!(past(Frame::Hash { first: 0, count: 0 }), Err(Bad::Body(5)));
     assert_eq!(
+        past(Frame::Read {
+            offset: LEN - 1,
+            length: 2
+        }),
+        Err(Bad::PastEnd)
+    );
+    assert_eq!(
+        past(Frame::Read {
+            offset: 0,
+            length: MAX_WRITE + 1
+        }),
+        Err(Bad::Body(6))
+    );
+    assert_eq!(
+        past(Frame::Read {
+            offset: 0,
+            length: 0
+        }),
+        Err(Bad::Body(6))
+    );
+    assert_eq!(
         past(Frame::Hash {
             first: 0,
             count: MAX_HASH_REGIONS + 1
@@ -212,7 +233,7 @@ fn garbage_never_panics_and_never_reads_past_its_limit() {
     for seed in 0..20_000u64 {
         let mut bytes = noise(seed, (seed % 64) as usize + 1);
         // Half the cases start with a real kind, so bodies get parsed too.
-        bytes[0] = (seed % 7) as u8;
+        bytes[0] = (seed % 8) as u8;
         if let Ok((frame, used)) = Frame::decode(&bytes, Some(LEN)) {
             assert!(used <= bytes.len());
             assert_eq!(Frame::decode(&frame.encode(), Some(LEN)).unwrap().0, frame);

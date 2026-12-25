@@ -43,6 +43,7 @@ impl<S: Read + Write, R: Record<S>> VolumeDisk<S, R> {
             match attempt(&mut self.volume) {
                 Outcome::Answered => return Ok(()),
                 Outcome::Over => return Err(nbd::ESHUTDOWN),
+                Outcome::Failed => return Err(nbd::EIO),
                 Outcome::AskDrop => match self.record.drop_peer() {
                     Answer::Dropped => self.volume.dropped(),
                     Answer::Replaced => self.volume.replaced(),

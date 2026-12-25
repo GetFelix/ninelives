@@ -12,6 +12,9 @@ use crate::tree::{Entry, MAX_ENTRY, MAX_NAMES, MAX_VIEW, ROOT_VIEW, Tree, entry_
 /// without being parsed.
 pub const MAX_REQUEST: usize = 4_096;
 
+/// The stream requests are published on, in the system namespace.
+pub const REQUESTS: &str = "sys.names.in";
+
 /// The output every request gets.
 pub const DECISION: &str = "decision";
 /// The output an accepted request gets too.
@@ -37,16 +40,18 @@ struct Request {
     target: Option<Value>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+/// What a request asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Op {
+pub enum Op {
     Bind,
     Unbind,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+/// Which view a request changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum View {
+pub enum View {
     /// The requester's own view.
     Own,
     /// The root view, which every principal sees.
@@ -104,6 +109,106 @@ pub enum Reason {
     OverLimit,
 }
 
+impl Reason {
+    /// The reason as a decision names it, such as `built_in`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Reason::Unreadable => "unreadable",
+            Reason::NoRequester => "no_requester",
+            Reason::BadPath => "bad_path",
+            Reason::BadTarget => "bad_target",
+            Reason::BuiltIn => "built_in",
+            Reason::NotYours => "not_yours",
+            Reason::NotOperator => "not_operator",
+            Reason::NotBound => "not_bound",
+            Reason::OverLimit => "over_limit",
+        }
+    }
+}
+
+/// A request as a client writes it, before it is published (names.md,
+/// "Requests"). The requester is not in it: the broker records who
+/// publishes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub op: Op,
+    pub view: View,
+    pub path: String,
+    /// A bind's target; an unbind has none.
+    pub target: Option<Target>,
+}
+
+/// A request's bytes, in names.md's field order.
+#[derive(Serialize)]
+struct Wire<'a> {
+    format: u32,
+    op: Op,
+    view: View,
+    path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<&'a Target>,
+}
+
+impl Ask {
+    /// A request to bind `path` to `target` in `view`.
+    pub fn bind(view: View, path: &str, target: Target) -> Ask {
+        Ask {
+            op: Op::Bind,
+            view,
+            path: path.to_owned(),
+            target: Some(target),
+        }
+    }
+
+    /// A request to unbind `path` in `view`.
+    pub fn unbind(view: View, path: &str) -> Ask {
+        Ask {
+            op: Op::Unbind,
+            view,
+            path: path.to_owned(),
+            target: None,
+        }
+    }
+
+    /// The checks of the program's that need neither the requester nor the
+    /// tree, in its order: `bad_path`, `built_in`, `not_yours` for `/u/` in
+    /// the root view, and `bad_target`. A request this refuses is rejected
+    /// by the program whoever publishes it, so a client refuses it before
+    /// publishing. The program may name an earlier reason that depends on
+    /// the requester (`no_requester`; `bad_path` for an own view from a
+    /// principal with no segment; another's `/u/`; `not_operator`), and
+    /// decides the rest (`not_bound`, `over_limit`) from the tree.
+    pub fn check(&self) -> Result<(), (Reason, String)> {
+        let path = Path::parse(&self.path).map_err(|e| (Reason::BadPath, e))?;
+        let top = path.top();
+        let owner = if top == USERS {
+            Some(users_owner(&path)?)
+        } else {
+            None
+        };
+        built_in(top)?;
+        if let Some(owner) = owner
+            && matches!(self.view, View::Root)
+        {
+            return Err(root_users(owner));
+        }
+        target_for(self.op, self.target.as_ref()).map(|_| ())
+    }
+
+    /// The request's bytes, as `sys.names.in` takes them: names.md's JSON,
+    /// with no space, in its field order.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(&Wire {
+            format: REQUEST_FORMAT,
+            op: self.op,
+            view: self.view,
+            path: &self.path,
+            target: self.target.as_ref(),
+        })
+        .map_err(|e| format!("the request does not encode: {e}"))
+    }
+}
+
 /// One output of a step: its name, key and payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Emitted {
@@ -125,6 +230,9 @@ enum Change {
 }
 
 type Rejection = (Reason, String);
+
+const NO_TARGET: &str = "an unbind names no target";
+const A_TARGET: &str = "a bind names a target";
 
 /// Decides the request at `offset` on `sys.names.in`, published by
 /// `publisher` with `payload`, and applies it to `tree` if accepted. Returns
@@ -237,12 +345,7 @@ fn judge(
     } else {
         None
     };
-    if BUILT_IN.contains(&top) {
-        return Err((
-            Reason::BuiltIn,
-            format!("/{top} is computed, and no name is bound under it"),
-        ));
-    }
+    built_in(top)?;
     if let Some(owner) = owner {
         check_owner(owner, request.view, requester)?;
     } else if matches!(request.view, View::Root) && !policy.is_operator(requester) {
@@ -255,7 +358,7 @@ fn judge(
     match request.op {
         Op::Unbind => {
             if request.target.is_some() {
-                return Err((Reason::BadTarget, "an unbind names no target".to_owned()));
+                return Err((Reason::BadTarget, NO_TARGET.to_owned()));
             }
             if tree.get(&key).is_none() {
                 return Err((
@@ -267,7 +370,7 @@ fn judge(
         }
         Op::Bind => {
             let Some(value) = &request.target else {
-                return Err((Reason::BadTarget, "a bind names a target".to_owned()));
+                return Err((Reason::BadTarget, A_TARGET.to_owned()));
             };
             let target = Target::from_request(value).map_err(|e| (Reason::BadTarget, e))?;
             let entry = Entry {
@@ -342,6 +445,38 @@ fn users_owner<'a>(path: &Path<'a>) -> Result<&'a str, Rejection> {
     Ok(owner)
 }
 
+/// A path under a built-in top-level segment is never bound (N1).
+fn built_in(top: &str) -> Result<(), Rejection> {
+    if BUILT_IN.contains(&top) {
+        return Err((
+            Reason::BuiltIn,
+            format!("/{top} is computed, and no name is bound under it"),
+        ));
+    }
+    Ok(())
+}
+
+/// A bind names exactly one target, checked for its form; an unbind names
+/// none.
+fn target_for(op: Op, target: Option<&Target>) -> Result<Option<&Target>, Rejection> {
+    match (op, target) {
+        (Op::Unbind, Some(_)) => Err((Reason::BadTarget, NO_TARGET.to_owned())),
+        (Op::Unbind, None) => Ok(None),
+        (Op::Bind, None) => Err((Reason::BadTarget, A_TARGET.to_owned())),
+        (Op::Bind, Some(target)) => {
+            target.check().map_err(|e| (Reason::BadTarget, e))?;
+            Ok(Some(target))
+        }
+    }
+}
+
+fn root_users(owner: &str) -> Rejection {
+    (
+        Reason::NotYours,
+        format!("/u/{owner}/ is bound only in its principal's own view"),
+    )
+}
+
 /// `/u/<p>/...` is bound only by `p`, in its own view (N3).
 fn check_owner(owner: &str, view: View, requester: &str) -> Result<(), Rejection> {
     if segment_of(requester).as_deref() != Some(owner) {
@@ -351,10 +486,7 @@ fn check_owner(owner: &str, view: View, requester: &str) -> Result<(), Rejection
         ));
     }
     if matches!(view, View::Root) {
-        return Err((
-            Reason::NotYours,
-            format!("/u/{owner}/ is bound only in its principal's own view"),
-        ));
+        return Err(root_users(owner));
     }
     Ok(())
 }

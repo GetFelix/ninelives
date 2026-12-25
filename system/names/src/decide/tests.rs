@@ -592,3 +592,228 @@ fn a_request_wrong_in_several_ways_gets_the_first_reason() {
         Reason::BadTarget,
     );
 }
+
+fn stream(name: &str) -> Target {
+    Target::Stream {
+        stream: name.to_owned(),
+    }
+}
+
+#[test]
+fn a_clients_request_is_the_json_names_md_gives() {
+    let bind = Ask::bind(View::Own, "/svc/orders", stream("orders"));
+    assert_eq!(
+        String::from_utf8(bind.encode().unwrap()).unwrap(),
+        r#"{"format":1,"op":"bind","view":"own","path":"/svc/orders","target":{"stream":"orders"}}"#
+    );
+    let unbind = Ask::unbind(View::Root, "/svc/orders");
+    assert_eq!(
+        String::from_utf8(unbind.encode().unwrap()).unwrap(),
+        r#"{"format":1,"op":"unbind","view":"root","path":"/svc/orders"}"#
+    );
+    let cache = Ask::bind(
+        View::Root,
+        "/svc/eur",
+        Target::Cache {
+            cache: "prices".to_owned(),
+            key: "eur".to_owned(),
+        },
+    );
+    assert_eq!(
+        String::from_utf8(cache.encode().unwrap()).unwrap(),
+        r#"{"format":1,"op":"bind","view":"root","path":"/svc/eur","target":{"cache":"prices","key":"eur"}}"#
+    );
+    let workload = Ask::bind(
+        View::Own,
+        "/u/p_3aalice/stats",
+        Target::Workload {
+            workload: "stats".to_owned(),
+        },
+    );
+    assert_eq!(
+        String::from_utf8(workload.encode().unwrap()).unwrap(),
+        r#"{"format":1,"op":"bind","view":"own","path":"/u/p_3aalice/stats","target":{"workload":"stats"}}"#
+    );
+    // The program reads each and accepts it from the principal it fits.
+    let mut run = Run::default();
+    for (who, ask) in [
+        ("p:alice", &bind),
+        (OPERATOR, &cache),
+        ("p:alice", &workload),
+        (OPERATOR, &Ask::bind(View::Root, "/svc/orders", stream("o"))),
+        (OPERATOR, &unbind),
+    ] {
+        let out = run.raw(Some(who), &ask.encode().unwrap());
+        assert!(accepted(&out), "{:?}", decision(&out));
+    }
+}
+
+#[test]
+fn a_reason_word_is_the_decisions() {
+    for reason in [
+        Reason::Unreadable,
+        Reason::NoRequester,
+        Reason::BadPath,
+        Reason::BadTarget,
+        Reason::BuiltIn,
+        Reason::NotYours,
+        Reason::NotOperator,
+        Reason::NotBound,
+        Reason::OverLimit,
+    ] {
+        assert_eq!(
+            serde_json::to_value(reason).unwrap(),
+            json!(reason.word()),
+            "{reason:?}"
+        );
+    }
+}
+
+/// Requests a client can check, and what the check says.
+fn asks() -> Vec<(Ask, Option<Reason>)> {
+    let cache = |cache: &str, key: &str| Target::Cache {
+        cache: cache.to_owned(),
+        key: key.to_owned(),
+    };
+    let workload = |id: &str| Target::Workload {
+        workload: id.to_owned(),
+    };
+    let mut no_target = Ask::bind(View::Own, "/svc/x", stream("x"));
+    no_target.target = None;
+    let mut unbind_target = Ask::unbind(View::Own, "/svc/x");
+    unbind_target.target = Some(stream("x"));
+    vec![
+        (Ask::bind(View::Own, "/svc/x", stream("x")), None),
+        (
+            Ask::bind(View::Root, "/svc/x", cache("prices", "eur/1")),
+            None,
+        ),
+        (
+            Ask::bind(View::Own, "/u/p_3aalice/x", workload("stats")),
+            None,
+        ),
+        (Ask::unbind(View::Own, "/svc/x"), None),
+        (Ask::unbind(View::Root, "/a/b/c"), None),
+        (
+            Ask::bind(View::Own, "svc/x", stream("x")),
+            Some(Reason::BadPath),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/", stream("x")),
+            Some(Reason::BadPath),
+        ),
+        (
+            Ask::bind(View::Own, "/", stream("x")),
+            Some(Reason::BadPath),
+        ),
+        (
+            Ask::bind(View::Own, "/Svc/x", stream("x")),
+            Some(Reason::BadPath),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/../x", stream("x")),
+            Some(Reason::BadPath),
+        ),
+        (
+            Ask::unbind(View::Own, "/u/p_3aalice"),
+            Some(Reason::BadPath),
+        ),
+        (Ask::unbind(View::Own, "/u/_61/x"), Some(Reason::BadPath)),
+        (
+            Ask::bind(View::Own, "/proc/x", stream("x")),
+            Some(Reason::BuiltIn),
+        ),
+        (Ask::unbind(View::Root, "/sys/specs"), Some(Reason::BuiltIn)),
+        (
+            Ask::bind(View::Own, "/stream/a", stream("sys.x")),
+            Some(Reason::BuiltIn),
+        ),
+        (Ask::unbind(View::Own, "/lib/x"), Some(Reason::BuiltIn)),
+        (
+            Ask::bind(View::Own, "/vm/a/b", stream("x")),
+            Some(Reason::BuiltIn),
+        ),
+        (
+            Ask::unbind(View::Root, "/u/p_3aalice/x"),
+            Some(Reason::NotYours),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/x", stream("sys.specs")),
+            Some(Reason::BadTarget),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/x", stream("")),
+            Some(Reason::BadTarget),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/x", stream("a b")),
+            Some(Reason::BadTarget),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/x", workload("Stats")),
+            Some(Reason::BadTarget),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/x", cache("prices", "")),
+            Some(Reason::BadTarget),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/x", cache("prices", &"k".repeat(256))),
+            Some(Reason::BadTarget),
+        ),
+        (
+            Ask::bind(View::Own, "/svc/x", cache("a/b", "k")),
+            Some(Reason::BadTarget),
+        ),
+        (no_target, Some(Reason::BadTarget)),
+        (unbind_target, Some(Reason::BadTarget)),
+    ]
+}
+
+#[test]
+fn a_clients_check_is_the_programs() {
+    for (ask, want) in asks() {
+        let checked = ask.check().err();
+        assert_eq!(checked.as_ref().map(|(r, _)| *r), want, "{ask:?}");
+        // What the client refuses, the program rejects for the same reason
+        // and in the same words, from a principal with a view of its own:
+        // an operator for the root view, alice for her own /u/.
+        let who = match ask.view {
+            View::Root if !ask.path.starts_with("/u/") => OPERATOR,
+            _ => "p:alice",
+        };
+        let mut run = Run::default();
+        let out = run.raw(Some(who), &ask.encode().unwrap());
+        match (&checked, decision(&out).outcome) {
+            (
+                Some((reason, detail)),
+                Outcome::Rejected {
+                    reason: r,
+                    detail: d,
+                },
+            ) => {
+                assert_eq!((*reason, detail), (r, &d), "{ask:?}");
+            }
+            // An unbind of a name not bound is the tree's to decide.
+            (None, Outcome::Rejected { reason, .. }) => {
+                assert_eq!(reason, Reason::NotBound, "{ask:?}");
+            }
+            (None, Outcome::Accepted) => {}
+            (Some(_), Outcome::Accepted) => panic!("{ask:?} accepted"),
+        }
+    }
+}
+
+#[test]
+fn what_the_client_refuses_the_program_rejects_from_anyone() {
+    for (ask, want) in asks() {
+        if want.is_none() {
+            continue;
+        }
+        for who in [None, Some("bob"), Some(OPERATOR), Some("p:alice")] {
+            let mut run = Run::default();
+            let out = run.raw(who, &ask.encode().unwrap());
+            assert!(!accepted(&out), "{ask:?} from {who:?}");
+        }
+    }
+}

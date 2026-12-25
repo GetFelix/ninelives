@@ -63,7 +63,7 @@ impl Target {
         Ok(target)
     }
 
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         match self {
             Target::Stream { stream } => {
                 if stream.starts_with("sys.") {

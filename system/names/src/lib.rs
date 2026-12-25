@@ -21,7 +21,10 @@ mod path;
 mod target;
 mod tree;
 
-pub use decide::{DECISION, Decision, ENTRY, Emitted, MAX_REQUEST, Outcome, Reason, decide};
+pub use decide::{
+    Ask, DECISION, Decision, ENTRY, Emitted, MAX_REQUEST, Op, Outcome, REQUESTS, Reason, View,
+    decide,
+};
 pub use path::{BUILT_IN, check_dir, check_name, principal_of, segment_of};
 pub use target::Target;
 pub use tree::{

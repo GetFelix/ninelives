@@ -7,6 +7,7 @@ The name service's program ([names.md](../../docs/components/names.md), [#11](ht
 | `decide(policy, tree, offset, publisher, payload)` | The whole program: the request's outputs, and the tree changed if it was accepted. Reads nothing else, so a replay decides the same (N4) |
 | `segment_of`, `principal_of` | A principal written as a path segment and back: `a-z`, `0-9`, `-` and `.` as themselves, any other byte as `_` and two lowercase hex digits. An escape of a byte written as itself does not decode, so the encoding is one-to-one (N3) |
 | `Target` | `{"stream": ...}` (felixd's and fx's stream name rule, not `sys.`), `{"workload": ...}` (felixd's id rule) or `{"cache": ..., "key": ...}` (the stream name rule, and a key of 1 to 255 bytes). Checked for form only (N7) |
+| `Ask`, `Ask::check`, `Ask::encode`, `REQUESTS` | A request as a client writes it on `sys.names.in`: names.md's JSON with no space, in its field order, and the program's own checks that need neither the requester nor the tree (`bad_path`, `built_in`, `not_yours` for `/u/` in the root view, `bad_target`), in its order and with its words. What `check` refuses the program rejects from anyone, so `fx bind` and `fx unbind` refuse it before publishing |
 | `check_name`, `check_dir` | A name's path (`/` and 1 to 16 segments, no trailing `/`), and a directory (`/`, or a name's path and `/`) |
 | `ROOT_VIEW`, `own_view`, `entry_key`, `split_key` | Keys of the tree, `<view>:<path>`, where the view is `root` or `u:<segment>`, built and split back |
 | `Tree::apply`, `Tree::entries` | Folds one `entry` output into a tree, an empty payload deleting its key, as felixd's views fold them; and the names in key order. fx links this crate natively and resolves names with them ([fx ls](../../docs/components/fx.md#fx-ls)), so a client reads the tree by the rules the program writes it by |
@@ -39,4 +40,4 @@ cargo test
 
 The unit tests run the logic natively. `tests/replay.rs` builds the module with the `test-operators` feature (one operator, `p:operator`), wraps it as a component and runs it in felixd's runtime at the commit of felixd's tag v0.2.0-preview.3, as fx pins it: it decides as the native logic does, the same on every run, the same after a restore, and its rendering is its `entry` outputs folded by key.
 
-**Not yet:** its spec beside admission in the test image's smoke cluster (with `render`), and the clients: `fx` resolving a path and `fx ls` (slice 2), `fx bind` and `fx unbind` (slice 3).
+**Not yet:** its spec beside admission in the test image's smoke cluster (with `render`). Its clients, `fx ls` and `fx cat` (slices 2 and 3) and `fx bind` and `fx unbind` (slice 3), are built on branch `names/fx`.

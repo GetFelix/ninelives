@@ -114,7 +114,7 @@ and CA file are required.
 ## What it promises
 
 - `fx why`, `fx at` and `fx what-if` never write to Felix (I1):
-  `src/felix.rs` calls only `read`, `cache_get` and `offset_for_time`, and a
+  `src/felix.rs` in [`tools/reader`](../reader/) calls only `read`, `cache_get` and `offset_for_time`, and a
   test fails if it names anything else. A stream's tail is read by asking for
   a record past its end.
 - `fx run` writes only the module's hash-named values in `modules` and one
@@ -127,9 +127,9 @@ and CA file are required.
   `workloads` cache, labelled as the current spec (I4).
 - It refuses token and key files others can read, and starts only with a CA
   file (I7).
-- It decodes the records of felixd 0.1.0, 0.1.1, 0.2.0-preview.1 and
-  0.2.0-preview.2, tested
-  against bytes felixd-core wrote ([tests/fixtures](tests/fixtures/)), and a
+- It reads the records of felixd 0.1.0, 0.1.1 and 0.2.0-preview.1 to
+  preview.3 with felixd's own decoders, tested against bytes each release
+  wrote ([tools/reader](../reader/)), and a
   test fails if `images/components.toml` pins a felixd it does not list (I9).
   `fx version` names them.
 

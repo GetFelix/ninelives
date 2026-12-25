@@ -1,8 +1,9 @@
 # 0012: Mission control is a Dioxus client in tools/mission-control
 
-**Status:** Proposed. The first build of mission control
+**Status:** Accepted, 2026-12-24. The first build of mission control
 ([tools/mission-control](../../tools/mission-control/)), on sample data,
-depends on it, in its own pull request after this one.
+was built on it. [0020](0020-browser-read-path.md) settles which builds may
+read a cluster: the desktop and mobile apps, and not a browser tab.
 [0014](0014-mission-control-manages-machines.md) widens its writes to
 machine operations.
 
@@ -96,7 +97,6 @@ by the cluster would run with the server's authority, the confused deputy
 
 - Dioxus 0.8 changes the component model enough that porting costs more than
   the shared web, desktop and mobile build saves.
-- The read path is designed: it needs a person's own Felix credentials in a
-  browser, which raises questions (where the client certificate lives, how a
-  token reaches the page) that fx does not have, and gets its own record.
+- A browser gets a read path to a cluster, which
+  [0020](0020-browser-read-path.md) turned down for now.
 - KBL leaves the shared design language, so the two products no longer share one look.

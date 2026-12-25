@@ -147,6 +147,29 @@ the volumes made for it; the rest are detached.
    `deleted` once storage-local reports each of those gone after its delete
    was asked for, and the name may be used again.
 
+## Putting a VM back
+
+`undo` takes the controller as it was at a moment and as it is now, both from a replay of
+its inputs, and gives the one request that puts a VM's description back: a `reconfigure`,
+or a `create` for a VM that was deleted.
+
+- **Every disk is named by its volume.** The description that a person once sent may say
+  `size_gib: 20`. Sent again it would make an empty disk.
+- **A volume is the same only if its id is.** One that was deleted and made again under
+  the same name isn't put back.
+- **What isn't put back is listed:** volumes that are gone, in use, on another machine or
+  larger than they were, networks that are gone or changed, new MAC addresses, and the
+  firmware's boot entries of a VM that was deleted. Without its boot disk there is no
+  request.
+- **The request is tried** on a copy of the controller, so a refusal is known before a
+  person sends it.
+
+A test makes 600 histories of requests, undoes each from a random moment, and compares:
+what differs is what was listed, and no volume is made, lost or taken from another VM.
+
+`fx undo` around it, the same for networks, and the guard against a change in between
+(`if`) come next.
+
 ## Not yet
 
 - **Snapshots, roll backs and copies** of a volume (`volume/snapshot@1`,

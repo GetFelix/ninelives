@@ -54,8 +54,10 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/attach/wire.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver"})
         self.assertEqual(ran("pull_request", "issuer/src/lib.rs"), {"issuer", "security_relay"})
-        # The issuer and the fuzz targets build from the join.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs"), {"join", "fuzz", "issuer", "fx", "security_relay"})
+        # The issuer and the fuzz targets build from the join, and every
+        # image holds its programs (#5), so the x86_64 image jobs run too.
+        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "issuer", "fx", "security_relay"})
+        self.assertIn("run", ran("pull_request", "join/src/lib.rs"))
 
     def test_files_a_crates_tests_read_run_it(self):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))
@@ -70,7 +72,7 @@ class Outputs(unittest.TestCase):
 
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
-                  "tools/boot.sh", "rootfs/x"):
+                  "tools/boot.sh", "rootfs/x", "join/src/renewd.rs"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -88,7 +90,8 @@ class Outputs(unittest.TestCase):
 
     def test_the_image_paths_are_the_ones_the_workflow_had(self):
         # The regex the kernel-changes job ran inline before #276, kept whole.
-        before = (r"^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
+        # join/ was added with #5, when the images started holding its programs.
+        before = (r"^(kernel/|images/|rootfs/|init/|join/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
                   r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")

@@ -43,6 +43,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -185,9 +186,15 @@ pub fn raise_floor(path: &std::path::Path, version: u64) -> Result<()> {
         return Ok(());
     }
     let temp = path.with_extension("tmp");
-    std::fs::write(&temp, format!("{version}\n"))
-        .and_then(|()| std::fs::rename(&temp, path))
-        .with_context(|| format!("{}", path.display()))
+    let write = || {
+        let mut file = std::fs::File::create(&temp)?;
+        writeln!(file, "{version}")?;
+        // On disk before it takes the name: an empty file after a power
+        // loss would read as no version, and the driver would not start.
+        file.sync_all()?;
+        std::fs::rename(&temp, path)
+    };
+    write().with_context(|| format!("{}", path.display()))
 }
 
 /// Which VMs off the host's list may be stopped. One is stopped only once a
@@ -410,13 +417,13 @@ impl Roster {
         start
     }
 
-    /// The VMs that run here: each not listed and with no task gets one,
-    /// not placed, so it is stopped.
     /// The keys the last list named.
     pub fn listed(&self) -> &BTreeSet<String> {
         &self.listed
     }
 
+    /// What has something here: each not listed and with no task gets one,
+    /// not placed, so the plugin acts on it.
     pub fn running(&self, here: impl IntoIterator<Item = String>) -> Vec<(String, bool)> {
         here.into_iter()
             .filter(|k| !self.listed.contains(k) && !self.tasks.contains_key(k))

@@ -409,6 +409,13 @@ async fn a_slot_whose_reset_finds_its_launcher_gone_is_not_used() {
         reset.await.unwrap(),
         Err(PoolError::Refused(Reason::Lost, 0))
     );
+    // A VM that kept it is told so, and not that every slot is taken.
+    assert_eq!(
+        pool.start_picked(vec![], vec![], Box::new(|_| Ok(())), Pick::Slot(0))
+            .await
+            .unwrap_err(),
+        PoolError::Refused(Reason::Lost, 0)
+    );
     let p = pool.clone();
     let _start = tokio::spawn(async move { p.start(vec!["a".into()], vec![]).await });
     let (message, _) = launcher.heard_start().await;

@@ -4,15 +4,11 @@
 //! and a token file are required, and the token and key files must be the
 //! user's own and private (I7).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-/// A broker to dial: an address, or a `host:port` name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Broker {
-    Addr(std::net::SocketAddr),
-    Name(String),
-}
+use ninelives_reader::conn::{Conn, broker};
+use ninelives_reader::settings::{self, Fault, Setting};
 
 /// What `fx` was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,19 +76,6 @@ pub(crate) const WAIT_SECS: u64 = 60;
 
 /// Inputs `fx at` and `fx what-if` run at most unless `--max-inputs` says otherwise (I11).
 pub(crate) const MAX_INPUTS: u64 = 1_000_000;
-
-/// How to reach Felix, and as whom.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Conn {
-    pub(crate) brokers: Vec<Broker>,
-    pub(crate) server_name: String,
-    pub(crate) tenant: String,
-    pub(crate) namespace: String,
-    pub(crate) token_file: PathBuf,
-    pub(crate) ca_file: PathBuf,
-    pub(crate) identity: Option<(PathBuf, PathBuf)>,
-    pub(crate) timeout: Duration,
-}
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
@@ -204,18 +187,6 @@ usage, settings or connection error, a module refused before anything was
 written, a write Felix refused, or an issuer answer that breaks the protocol.
 ";
 
-const SETTINGS: [(&str, &str); 9] = [
-    ("--brokers", "FX_BROKERS"),
-    ("--server-name", "FX_SERVER_NAME"),
-    ("--tenant", "FX_TENANT"),
-    ("--namespace", "FX_NAMESPACE"),
-    ("--token-file", "FX_TOKEN_FILE"),
-    ("--ca-file", "FX_CA_FILE"),
-    ("--cert-file", "FX_CERT_FILE"),
-    ("--key-file", "FX_KEY_FILE"),
-    ("--timeout-secs", "FX_TIMEOUT_SECS"),
-];
-
 /// Parses the command line, taking unset settings from `env`.
 pub(crate) fn parse(
     args: &[String],
@@ -301,9 +272,9 @@ pub(crate) fn parse(
             );
         } else if arg == "-h" || arg == "--help" {
             return Ok(Command::Help);
-        } else if let Some((flag, _)) = SETTINGS.iter().find(|(f, _)| f == arg) {
+        } else if let Some(flag) = Setting::ALL.iter().map(|s| s.flag()).find(|f| f == arg) {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
-            if given.iter().any(|(f, _)| f == flag) {
+            if given.iter().any(|(f, _)| *f == flag) {
                 return Err(format!("{flag} given twice"));
             }
             given.push((flag, value.clone()));
@@ -351,59 +322,15 @@ pub(crate) fn parse(
             );
         }
     };
-    let get = |flag: &str| -> Option<String> {
+    let conn = settings::conn(&|s: Setting| {
         given
             .iter()
-            .find(|(f, _)| *f == flag)
+            .find(|(f, _)| *f == s.flag())
             .map(|(_, v)| v.clone())
-            .or_else(|| {
-                SETTINGS
-                    .iter()
-                    .find(|(f, _)| *f == flag)
-                    .and_then(|(_, var)| env(var))
-            })
-            .filter(|v| !v.is_empty())
-    };
-    let need = |flag: &str| -> Result<String, String> {
-        get(flag).ok_or_else(|| {
-            let var = SETTINGS
-                .iter()
-                .find(|(f, _)| *f == flag)
-                .map_or("", |(_, v)| *v);
-            format!("{flag} or {var} is required")
-        })
-    };
-    let brokers = need("--brokers")?
-        .split(',')
-        .map(|b| broker(b.trim()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let namespace = get("--namespace").unwrap_or_else(|| "default".to_owned());
-    if namespace.ends_with(".sys") || !crate::path::valid_stream(&namespace) {
-        return Err("the namespace is a workload namespace, not one ending in .sys".to_owned());
-    }
-    let identity = match (get("--cert-file"), get("--key-file")) {
-        (Some(cert), Some(key)) => Some((PathBuf::from(cert), PathBuf::from(key))),
-        (None, None) => None,
-        _ => return Err("--cert-file and --key-file go together".to_owned()),
-    };
-    let timeout = match get("--timeout-secs") {
-        None => 30,
-        Some(t) => t
-            .parse::<u64>()
-            .ok()
-            .filter(|t| (1..=3600).contains(t))
-            .ok_or("--timeout-secs is 1 to 3600")?,
-    };
-    let conn = Box::new(Conn {
-        brokers,
-        server_name: need("--server-name")?,
-        tenant: need("--tenant")?,
-        namespace,
-        token_file: need("--token-file")?.into(),
-        ca_file: need("--ca-file")?.into(),
-        identity,
-        timeout: Duration::from_secs(timeout),
-    });
+            .or_else(|| env(s.var()))
+    })
+    .map_err(|faults| faults.first().map(say).unwrap_or_default())?;
+    let conn = Box::new(conn);
     Ok(match shape {
         Shape::Why(record) => Command::Why { record, json, conn },
         Shape::At(position, path) => Command::At {
@@ -432,6 +359,18 @@ pub(crate) fn parse(
             conn,
         },
     })
+}
+
+/// What is wrong with a setting, by the flag and variable fx takes it from.
+fn say((setting, fault): &(Setting, Fault)) -> String {
+    match fault {
+        Fault::Missing => format!("{} or {} is required", setting.flag(), setting.var()),
+        Fault::Apart => "--cert-file and --key-file go together".to_owned(),
+        Fault::Bad(_) if *setting == Setting::TimeoutSecs => {
+            "--timeout-secs is 1 to 3600".to_owned()
+        }
+        Fault::Bad(why) => why.clone(),
+    }
 }
 
 pub(crate) const ISSUER_SETTINGS: [(&str, &str); 5] = [
@@ -710,68 +649,9 @@ enum Shape {
     Run(String, String),
 }
 
-fn broker(text: &str) -> Result<Broker, String> {
-    if let Ok(addr) = text.parse() {
-        return Ok(Broker::Addr(addr));
-    }
-    match text.rsplit_once(':') {
-        Some((host, port)) if !host.is_empty() && port.parse::<u16>().is_ok() => {
-            Ok(Broker::Name(text.to_owned()))
-        }
-        _ => Err(format!(
-            "broker {:?} is not host:port",
-            crate::render::escape(text.as_bytes())
-        )),
-    }
-}
-
-/// Refuses a secret file that is not a regular file, not the user's own, or
-/// readable by anyone else (I7).
-pub(crate) fn check_private(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let shown = path.display();
-    let meta = std::fs::metadata(path).map_err(|e| format!("{shown}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{shown} is not a regular file"));
-    }
-    if meta.uid() != rustix::process::geteuid().as_raw() {
-        return Err(format!("{shown} belongs to another user"));
-    }
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!(
-            "{shown} can be read or written by others; chmod 600 it"
-        ));
-    }
-    Ok(())
-}
-
-/// Checks the files a connection needs before anything is dialled (I7).
-pub(crate) fn check_files(conn: &Conn) -> Result<(), String> {
-    check_private(&conn.token_file)?;
-    if let Some((_, key)) = &conn.identity {
-        check_private(key)?;
-    }
-    if !conn.ca_file.is_file() {
-        return Err(format!("{} is not a file", conn.ca_file.display()));
-    }
-    Ok(())
-}
-
-/// Reads the token, checking the file again each time.
-pub(crate) fn read_token(path: &Path) -> Result<String, String> {
-    check_private(path)?;
-    let token = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let token = token.trim();
-    if token.is_empty() || token.contains(char::is_whitespace) {
-        return Err(format!("{} does not hold one token", path.display()));
-    }
-    Ok(token.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use ninelives_reader::conn::Broker;
 
     use super::*;
 
@@ -1189,51 +1069,6 @@ mod tests {
         assert!(parse(&a, &none).is_err());
         assert!(parse(&args(&["fetch"]), &none).is_err());
         assert_eq!(parse(&args(&[]), &none), Ok(Command::Help));
-    }
-
-    fn scratch(name: &str, mode: u32) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("fx-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
-        fs::write(&path, "tok3n\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-        path
-    }
-
-    #[test]
-    fn i7_refuses_token_and_key_files_others_can_read() {
-        let private = scratch("private", 0o600);
-        assert_eq!(read_token(&private).unwrap(), "tok3n");
-        for mode in [0o640, 0o604, 0o660, 0o644] {
-            let loose = scratch(&format!("loose-{mode:o}"), mode);
-            assert!(check_private(&loose).is_err(), "{mode:o}");
-            assert!(read_token(&loose).is_err(), "{mode:o}");
-        }
-        assert!(check_private(&std::env::temp_dir()).is_err());
-        assert!(check_private(Path::new("/nonexistent/fx-token")).is_err());
-    }
-
-    #[test]
-    fn i7_checks_the_key_before_connecting() {
-        let Command::Why { mut conn, .. } = parse(&full(), &none).unwrap() else {
-            panic!()
-        };
-        conn.token_file = scratch("token", 0o600);
-        conn.ca_file = scratch("ca", 0o644);
-        assert_eq!(check_files(&conn), Ok(()));
-        conn.identity = Some((scratch("cert", 0o644), scratch("key", 0o644)));
-        assert!(check_files(&conn).unwrap_err().contains("key"));
-        conn.identity = Some((scratch("cert", 0o644), scratch("key2", 0o600)));
-        assert_eq!(check_files(&conn), Ok(()));
-    }
-
-    #[test]
-    fn a_token_file_must_hold_one_token() {
-        let path = scratch("two", 0o600);
-        fs::write(&path, "a b").unwrap();
-        assert!(read_token(&path).is_err());
-        fs::write(&path, "\n").unwrap();
-        assert!(read_token(&path).is_err());
     }
 
     #[test]

@@ -1,0 +1,432 @@
+//! Where the pages' data comes from: the sample, or a cluster.
+//!
+//! A page never asks for data and gets a bare value. It gets a [`Read`],
+//! which says whether the value is there, how old it is, or why it is not,
+//! so a page cannot show an old or missing answer as a current one.
+
+// The sample only ever gives values. A cluster's reads use the other states.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use dioxus::prelude::*;
+
+use crate::audit::{Entry, Source};
+use crate::data::{self, Workload};
+use crate::teams::{self, NOW_MS};
+
+/// What the pages read, one signal each. Whoever feeds it writes the signals,
+/// and every page that read one follows.
+#[derive(Clone, Copy)]
+pub(crate) struct Feed {
+    /// Every part of every page has something to show. A cluster fills only
+    /// what is below; [`crate::pages::waits`] says what the rest waits for.
+    pub(crate) whole: bool,
+    pub(crate) machines: Signal<Read<Vec<Host>>>,
+    pub(crate) workloads: Signal<Read<Vec<Workload>>>,
+    /// Requests and what admission answered, newest first.
+    pub(crate) requests: Signal<Read<Vec<Entry>>>,
+}
+
+impl Feed {
+    /// The sample cluster, as it stands at 14:05:00. With a `state`, only the
+    /// parts a cluster can fill, each read in that state, so the page check
+    /// can look at them all without a cluster.
+    pub(crate) fn sample(state: Option<State>) -> Feed {
+        let (_, mut requests) = teams::audit();
+        requests.retain(|e| matches!(e.source, Source::Intake | Source::NodeOps));
+        requests.reverse();
+        let s = state.unwrap_or(State::Ready);
+        Feed {
+            whole: state.is_none(),
+            machines: Signal::new(s.of(data::hosts(), "cache.read on nodes")),
+            workloads: Signal::new(s.of(data::workloads(), "cache.read on workloads")),
+            requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
+        }
+    }
+}
+
+impl Feed {
+    /// Whether every read is current.
+    pub(crate) fn current(&self) -> bool {
+        self.machines.read().current()
+            && self.workloads.read().current()
+            && self.requests.read().current()
+    }
+
+    /// What to tell the person about the reads that are not current. Reads in
+    /// the same state share one line, so a lost connection is said once.
+    pub(crate) fn notices(&self) -> Vec<Notice> {
+        let (w, m, r) = (
+            self.workloads.read(),
+            self.machines.read(),
+            self.requests.read(),
+        );
+        together(&[
+            ("workloads", &|what| w.notice(what)),
+            ("machines", &|what| m.notice(what)),
+            ("requests", &|what| r.notice(what)),
+        ])
+    }
+}
+
+/// One machine, as its last report left it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Host {
+    pub(crate) id: String,
+    /// The heading it is listed under.
+    pub(crate) group: String,
+    /// It stopped reporting.
+    pub(crate) lost: bool,
+    /// A word on how it is, such as how busy.
+    pub(crate) word: String,
+}
+
+/// The state to show the sample in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum State {
+    Ready,
+    Empty,
+    Loading,
+    Stale,
+    Refused,
+    Failed,
+}
+
+impl State {
+    pub(crate) fn named(name: &str) -> Option<State> {
+        Some(match name {
+            "ready" => State::Ready,
+            "empty" => State::Empty,
+            "loading" => State::Loading,
+            "stale" => State::Stale,
+            "refused" => State::Refused,
+            "failed" => State::Failed,
+            _ => return None,
+        })
+    }
+
+    fn of<T: Default>(self, value: T, grant: &str) -> Read<T> {
+        let why = "The connection to the cluster closed.".to_string();
+        match self {
+            State::Ready => Read::Ready { value, at: NOW_MS },
+            State::Empty => Read::Ready {
+                value: T::default(),
+                at: NOW_MS,
+            },
+            State::Loading => Read::Loading,
+            State::Stale => Read::Stale {
+                value,
+                at: NOW_MS.saturating_sub(95_000),
+                why,
+            },
+            State::Refused => Read::Refused {
+                grant: grant.to_string(),
+            },
+            State::Failed => Read::Failed { why },
+        }
+    }
+}
+
+/// Milliseconds since 1970, UTC.
+pub(crate) type Millis = u64;
+
+/// What is known of one thing a page reads.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Read<T> {
+    /// Asked for, nothing back yet.
+    Loading,
+    /// Read at `at`, and followed since.
+    Ready { value: T, at: Millis },
+    /// The last value read, at `at`; reading it again fails with `why`.
+    Stale { value: T, at: Millis, why: String },
+    /// The token does not hold `grant`.
+    Refused { grant: String },
+    /// Never read: `why`.
+    Failed { why: String },
+}
+
+/// Why a read gave no value.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Problem {
+    Refused { grant: String },
+    Failed { why: String },
+}
+
+/// A value that can hold nothing, so an empty answer reads as empty.
+pub(crate) trait Hollow {
+    fn hollow(&self) -> bool;
+}
+
+impl<T> Hollow for Vec<T> {
+    fn hollow(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl<T> Read<T> {
+    /// Whether the value is there and not an old one.
+    pub(crate) fn current(&self) -> bool {
+        matches!(self, Read::Ready { .. })
+    }
+
+    /// What is known after reading again at `at`. A failure keeps the last
+    /// value and says how old it is. A refusal drops it: a person who may no
+    /// longer read something is not shown it.
+    pub(crate) fn then(self, again: Result<T, Problem>, at: Millis) -> Read<T> {
+        match (again, self) {
+            (Ok(value), _) => Read::Ready { value, at },
+            (Err(Problem::Refused { grant }), _) => Read::Refused { grant },
+            (
+                Err(Problem::Failed { why }),
+                Read::Ready { value, at } | Read::Stale { value, at, .. },
+            ) => Read::Stale { value, at, why },
+            (Err(Problem::Failed { why }), _) => Read::Failed { why },
+        }
+    }
+}
+
+impl<T: Hollow> Read<T> {
+    /// The value to show, current or not. `None` is not known, which is not
+    /// the same as an empty value.
+    pub(crate) fn value(&self) -> Option<&T> {
+        match self {
+            Read::Ready { value, .. } | Read::Stale { value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Whether the value is an old one.
+    pub(crate) fn stale(&self) -> bool {
+        matches!(self, Read::Stale { .. })
+    }
+
+    /// What to tell the person about `what` (such as "workloads"), unless it
+    /// is current.
+    pub(crate) fn notice(&self, what: &str) -> Option<Notice> {
+        let (title, detail, bad) = match self {
+            Read::Ready { value, .. } if value.hollow() => {
+                (format!("No {what} yet."), String::new(), false)
+            }
+            Read::Ready { .. } => return None,
+            Read::Loading => (format!("Reading {what}…"), String::new(), false),
+            Read::Stale { value, at, why } => (
+                if value.hollow() {
+                    format!("Out of date: there were no {what} at {}.", utc(*at))
+                } else {
+                    format!("Out of date: these {what} were read at {}.", utc(*at))
+                },
+                why.clone(),
+                true,
+            ),
+            Read::Refused { grant } => (
+                format!("Your token may not read {what}."),
+                format!("It needs the grant {grant}."),
+                true,
+            ),
+            Read::Failed { why } => (format!("Could not read {what}."), why.clone(), true),
+        };
+        Some(Notice { title, detail, bad })
+    }
+}
+
+/// One line on a read that is not current, and why.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Notice {
+    pub(crate) title: String,
+    pub(crate) detail: String,
+    /// Something is wrong, rather than not there yet.
+    pub(crate) bad: bool,
+}
+
+/// A thing that is read, and its notice under a given name.
+type Named<'a> = (&'a str, &'a dyn Fn(&str) -> Option<Notice>);
+
+fn together(reads: &[Named]) -> Vec<Notice> {
+    let mut groups: Vec<(Notice, Vec<&str>, Named)> = Vec::new();
+    for read in reads {
+        let Some(state) = read.1("") else { continue };
+        match groups.iter_mut().find(|g| g.0 == state) {
+            Some(g) => g.1.push(read.0),
+            None => groups.push((state, vec![read.0], *read)),
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(_, names, (_, notice))| notice(&list(&names)))
+        .collect()
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn list(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// `HH:MM:SS UTC`.
+pub(crate) fn utc(at: Millis) -> String {
+    let s = at / 1000;
+    format!(
+        "{:02}:{:02}:{:02} UTC",
+        (s / 3600) % 24,
+        (s / 60) % 60,
+        s % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT: Millis = 1_797_689_100_000;
+
+    fn ready(value: Vec<u8>) -> Read<Vec<u8>> {
+        Read::Ready { value, at: AT }
+    }
+
+    fn failed() -> Problem {
+        Problem::Failed {
+            why: "the connection closed".to_string(),
+        }
+    }
+
+    fn refused() -> Problem {
+        Problem::Refused {
+            grant: "cache.read on workloads".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_first_read_is_ready_empty_refused_or_failed() {
+        let first = |r| Read::Loading.then(r, AT);
+        assert_eq!(
+            first(Ok(vec![1])),
+            Read::Ready {
+                value: vec![1],
+                at: AT
+            }
+        );
+        assert_eq!(first(Ok(vec![])).value(), Some(&vec![]));
+        assert!(matches!(first(Err(refused())), Read::Refused { .. }));
+        assert!(matches!(first(Err(failed())), Read::Failed { .. }));
+    }
+
+    #[test]
+    fn a_failure_keeps_the_last_value_and_the_time_it_was_read() {
+        let once = ready(vec![1]).then(Err(failed()), AT + 5_000);
+        let twice = once.clone().then(Err(failed()), AT + 9_000);
+        for read in [once, twice] {
+            assert_eq!(read.value(), Some(&vec![1]));
+            let said = read.notice("workloads").unwrap();
+            assert!(said.bad);
+            assert!(said.title.contains(&utc(AT)), "{}", said.title);
+            assert_eq!(said.detail, "the connection closed");
+        }
+    }
+
+    #[test]
+    fn a_failure_after_an_empty_answer_still_says_there_was_nothing() {
+        let read = ready(vec![]).then(Err(failed()), AT + 5_000);
+        assert!(read.stale());
+        assert_eq!(read.value(), Some(&vec![]));
+        let said = read.notice("workloads").unwrap();
+        assert!(said.bad);
+        assert!(
+            said.title.contains("there were no workloads at"),
+            "{}",
+            said.title
+        );
+    }
+
+    #[test]
+    fn a_refusal_takes_the_value_away() {
+        let stale = ready(vec![1]).then(Err(failed()), AT);
+        for before in [ready(vec![1]), stale] {
+            let read = before.then(Err(refused()), AT);
+            assert_eq!(read.value(), None);
+            let said = read.notice("workloads").unwrap();
+            assert!(said.detail.contains("cache.read on workloads"));
+        }
+    }
+
+    #[test]
+    fn a_good_read_ends_every_other_state() {
+        let states = [
+            Read::Loading,
+            ready(vec![]),
+            ready(vec![1]).then(Err(failed()), AT),
+            Read::Refused {
+                grant: String::new(),
+            },
+            Read::Failed { why: String::new() },
+        ];
+        for before in states {
+            let read = before.then(Ok(vec![2]), AT + 1);
+            assert_eq!(read.value(), Some(&vec![2]));
+            assert!(read.current());
+            assert_eq!(read.notice("workloads"), None);
+        }
+    }
+
+    #[test]
+    fn nothing_there_is_not_a_fault() {
+        let said = ready(vec![]).notice("workloads");
+        assert_eq!(said.map(|n| n.bad), Some(false));
+        let said = Read::<Vec<u8>>::Loading.notice("workloads");
+        assert_eq!(said.map(|n| n.bad), Some(false));
+    }
+
+    #[test]
+    fn a_state_shows_the_sample_only_where_there_is_a_value() {
+        for (name, shows) in [
+            ("ready", true),
+            ("empty", true),
+            ("stale", true),
+            ("loading", false),
+            ("refused", false),
+            ("failed", false),
+        ] {
+            let read = State::named(name).map(|s| s.of(vec![1], "a grant"));
+            assert_eq!(read.map(|r| r.value().is_some()), Some(shows), "{name}");
+        }
+        assert_eq!(State::named("live"), None);
+    }
+
+    #[test]
+    fn reads_in_the_same_state_share_a_line() {
+        let stale = ready(vec![1]).then(Err(failed()), AT);
+        let late = Read::Ready {
+            value: vec![1],
+            at: AT + 1_000,
+        }
+        .then(Err(failed()), AT);
+        let titles = |a: &Read<Vec<u8>>, b: &Read<Vec<u8>>, c: &Read<Vec<u8>>| -> Vec<String> {
+            together(&[
+                ("a", &|n| a.notice(n)),
+                ("b", &|n| b.notice(n)),
+                ("c", &|n| c.notice(n)),
+            ])
+            .into_iter()
+            .map(|n| n.title)
+            .collect()
+        };
+        assert_eq!(titles(&stale, &stale, &stale).len(), 1);
+        assert!(
+            titles(&stale, &stale, &stale)
+                .concat()
+                .contains("a, b and c")
+        );
+        assert_eq!(titles(&stale, &late, &stale).len(), 2);
+        assert_eq!(
+            titles(&Read::Loading, &ready(vec![1]), &Read::Loading),
+            ["Reading a and c…"]
+        );
+        assert!(titles(&ready(vec![1]), &ready(vec![1]), &ready(vec![1])).is_empty());
+    }
+
+    #[test]
+    fn times_are_utc() {
+        assert_eq!(utc(0), "00:00:00 UTC");
+        assert_eq!(utc(86_399_999), "23:59:59 UTC");
+    }
+}

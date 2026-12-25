@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Open every mission control page in a browser and say what is wrong with it.
 
-  mission_control_pages.py --site DIR --axe axe.min.js --out DIR
+  mission_control_pages.py --site DIR --csp csp.txt --axe axe.min.js --out DIR
 
 DIR is the web build (`dx bundle --platform web --release`). It is served on
 127.0.0.1 with every unknown path answered by index.html, as the router needs,
-and each page in PAGES is opened at each width in SIZES with headless Chrome.
+under the content security policy a host has to send (decision 0020). Chrome
+logs what the policy refuses as an error, so that fails the page. Each page in PAGES is opened at each width in SIZES with headless Chrome.
+
+Then the parts that reach outside Dioxus are used as a person would: the keys,
+a press on Cluster's timeline, and an export saved from Audit.
 
 Written to --out: a screenshot of what a person sees first, a second one of
 the whole page when it scrolls, report.json, and report.md, which also goes to
@@ -16,7 +20,10 @@ A page fails when it:
 - has no heading, so it did not render;
 - does not say "Sample data" (I1 in docs/components/mission-control.md);
 - logs an error, which is also where a Rust panic shows;
-- is wider than the screen, unless KNOWN_WIDE lists it.
+- is wider than the screen, unless KNOWN_WIDE lists it;
+- has a box that cuts off what does not fit, with no way to scroll to it;
+- is shown in one state of its reads (`?state=`) and still has text only the
+  whole sample may show, or says it is live when that state is not.
 
 axe-core's WCAG 2.2 A and AA rules run on every page too. A rule that breaks
 fails the run unless KNOWN_RULES lists it. Both lists name the issue that will
@@ -66,19 +73,28 @@ PAGES = [
     ("/r/:noun/:name", "/r/vm/no-such-vm", "vm-unknown"),
     ("/access", "/access", "access"),
     ("/audit", "/audit", "audit"),
+    # What a cluster can fill, in each state a read can be in (src/feed.rs).
+    ("/", "/?state=ready", "overview-ready"),
+    ("/", "/?state=loading", "overview-loading"),
+    ("/", "/?state=stale", "overview-stale"),
+    ("/", "/?state=refused", "overview-refused"),
+    ("/workloads", "/workloads?state=ready", "workloads-ready"),
+    ("/workloads", "/workloads?state=empty", "workloads-empty"),
+    ("/workloads", "/workloads?state=stale", "workloads-stale"),
+    ("/workloads", "/workloads?state=failed", "workloads-failed"),
+    ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
+    # The desktop app's first screen, with two settings at fault.
+    ("/", "/?state=connect", "connect"),
 ]
 
 # A laptop, a small window beside something else, and a phone.
 SIZES = [(1440, 900), (1024, 768), (390, 844)]
 
-# What is wrong today, each with the issue that will fix it: axe rules by page,
-# and pages wider than the screen by width. "*" is every page, for a fault in
-# what surrounds them.
-KNOWN_RULES = dict.fromkeys([
-    ("aria-required-children", "*"), ("html-has-lang", "*"), ("link-in-text-block", "*"), ("listitem", "*"),
-    ("scrollable-region-focusable", "capacity"), ("scrollable-region-focusable", "stats"),
-    ("scrollable-region-focusable", "workloads"), ("target-size", "cluster")], "#485")
-KNOWN_WIDE = dict.fromkeys([("access", 1024), ("access", 390), ("audit", 390), ("stats", 390), ("vm", 390)], "#485")
+# What is wrong and has to wait, each with the issue that will fix it: axe rules
+# by (rule, page), and pages wider than the screen by (page, width). The page
+# "*" is every page, for a fault in what surrounds them.
+KNOWN_RULES: dict[tuple[str, str], str] = {}
+KNOWN_WIDE: dict[tuple[str, int], str] = {}
 
 AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 
@@ -98,8 +114,10 @@ const screen = arguments[0];
 // The closed drawer is drawn beside the screen, so having a size is not enough.
 const shown = (e) => {
   const r = e.getBoundingClientRect();
-  return r.width > 0 && r.height > 0 && r.right > 0 && r.left < screen;
+  return r.width > 0 && r.height > 0 && r.right > 0 && r.left < screen
+    && e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 };
+const name = (e) => e.tagName.toLowerCase() + (e.classList.length ? '.' + [...e.classList].join('.') : '');
 const doc = document.scrollingElement;
 const page = document.querySelector('.page');
 // Above phone size the page scrolls in its own box, which hides a page that is
@@ -110,16 +128,45 @@ const wide = [];
 if (over > 0) {
   for (const e of document.querySelectorAll('body *')) {
     if (e.getBoundingClientRect().right > edge + 1 && wide.length < 5) {
-      wide.push(e.tagName.toLowerCase() + (e.classList.length ? '.' + [...e.classList].join('.') : ''));
+      wide.push(name(e));
     }
   }
 }
+// A box that hides what does not fit cuts it off where nobody can scroll to
+// it. Text that ends in an ellipsis, and text only a screen reader gets, are
+// meant to be cut, and a field scrolls with its cursor. What CSS draws around
+// the content, such as a glow, is not content.
+// scrollWidth counts what CSS draws too, so the content is measured as well:
+// every box and text inside, down to the next box that clips or scrolls.
+const cutBy = (e) => {
+  const line = document.createRange();
+  let right = -Infinity;
+  const measure = (box) => {
+    for (const n of box.childNodes) {
+      if (n.nodeType === Node.TEXT_NODE && n.data.trim()) {
+        line.selectNodeContents(n);
+        right = Math.max(right, line.getBoundingClientRect().right);
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        right = Math.max(right, n.getBoundingClientRect().right);
+        if (getComputedStyle(n).overflowX === 'visible') measure(n);
+      }
+    }
+  };
+  measure(e);
+  return Math.min(right - e.getBoundingClientRect().right, e.scrollWidth - e.clientWidth);
+};
+const cut = [...document.querySelectorAll('body *')].filter((e) => {
+  if (!(e instanceof HTMLElement) || e.closest('.sr') || e.matches('input, textarea, select')) return false;
+  const s = getComputedStyle(e);
+  return ['hidden', 'clip'].includes(s.overflowX) && s.textOverflow !== 'ellipsis' && cutBy(e) > 1;
+}).slice(0, 5).map((e) => `${name(e)} by ${Math.round(cutBy(e))} px`);
 const inner = page ? page.scrollHeight - page.clientHeight : 0;
 return {
   heading: (document.querySelector('h1')?.textContent || '').trim(),
   sample: [...document.querySelectorAll('.chip')].some((c) => c.textContent.trim() === 'Sample data' && shown(c)),
   over,
   wide,
+  cut,
   height: Math.max(doc.scrollHeight, window.innerHeight + inner),
 };
 """
@@ -135,7 +182,16 @@ axe.run(document, { runOnly: { type: 'tag', values: arguments[0] }, resultTypes:
 
 
 class Site(http.server.SimpleHTTPRequestHandler):
-    """The web build's files, and index.html for every address that is not one."""
+    """The web build's files, and index.html for every address that is not one,
+    under the policy `csp`."""
+
+    def __init__(self, *args, csp: str, **kwargs):
+        self.csp = csp
+        super().__init__(*args, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Content-Security-Policy", self.csp)
+        super().end_headers()
 
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm",
                       ".js": "text/javascript", ".woff2": "font/woff2"}
@@ -153,9 +209,9 @@ class Site(http.server.SimpleHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def serve(root: pathlib.Path):
+def serve(root: pathlib.Path, csp: str):
     """The site's address while the block runs."""
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Site, directory=str(root)))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Site, directory=str(root), csp=csp))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -202,6 +258,25 @@ class Browser:
     def shot(self, path: pathlib.Path):
         path.write_bytes(base64.b64decode(self.cdp("Page.captureScreenshot", format="png")["data"]))
 
+    def press(self, key: str, code: str, ctrl: bool = False):
+        """Presses and releases a key, as the keyboard does."""
+        text = {} if ctrl else {"text": key}
+        self.cdp("Input.dispatchKeyEvent", type="keyDown", key=key, code=code, modifiers=2 if ctrl else 0, **text)
+        self.cdp("Input.dispatchKeyEvent", type="keyUp", key=key, code=code, modifiers=2 if ctrl else 0)
+
+    def click(self, x: float, y: float):
+        for kind in ("mousePressed", "mouseReleased"):
+            self.cdp("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+
+    def until(self, script: str, *args, seconds: float = 20) -> bool:
+        """Whether `script` returns true within `seconds`."""
+        deadline = time.monotonic() + seconds
+        while not self.run(script, *args):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+        return True
+
     def errors(self) -> list[str]:
         """What the page logged as an error since the last call."""
         return [e["message"] for e in self.call("POST", "/se/log", {"type": "browser"}) if e["level"] == "SEVERE"]
@@ -244,7 +319,32 @@ def problems(look: dict, errors: list[str]) -> list[str]:
         out.append("no heading: the page did not render")
     if not look["sample"]:
         out.append('no visible "Sample data" chip (I1)')
+    out += [f"cut off with no way to scroll to it: {c}" for c in look["cut"]]
     return out + [f"console: {e[:400]}" for e in errors]
+
+
+# Text only the whole sample may show, and workloads that a list which was
+# empty, refused or never read cannot name.
+SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp-alerts @"]
+SAMPLE_WORKLOADS = ["temp-alerts", "cam-dedupe", "ingest-sensors", "line-4-vision"]
+
+
+def state_problems(address: str, text: str, moment: str) -> list[str]:
+    """What a page shown in one state of its reads (`?state=`) gives away of
+    the sample, or claims to be current when it is not. `text` is all there is
+    on the page, `moment` what a person sees on the top bar's button."""
+    _, asked, state = address.partition("?state=")
+    # The first screen is not a view of a cluster.
+    if not asked or state == "connect":
+        return []
+    wrong = [t for t in SAMPLE_ONLY if t in text]
+    if state not in ("ready", "stale"):
+        wrong += [t for t in SAMPLE_WORKLOADS if t in text]
+    out = [f'shows "{t}", which only the sample has' for t in wrong]
+    due = "LIVE" if state in ("ready", "empty") else "NOT LIVE"
+    if moment.strip() != due:
+        out.append(f'the top bar says "{moment.strip()}", not "{due}"')
+    return out
 
 
 def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: pathlib.Path) -> dict:
@@ -269,6 +369,8 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
     browser.run(axe + "\n;window.axe = axe;")
     found = browser.run(AXE, AXE_TAGS, wait=True)
     bad = problems(look, browser.errors())
+    bad += state_problems(address, browser.run("return document.querySelector('.console')?.textContent ?? '';"),
+                          browser.run("return document.querySelector('.pos')?.innerText ?? '';"))
     if not ready:
         bad.append("not ready after 20 s: the heading, a font or an image is missing")
     if "error" in found:
@@ -276,6 +378,66 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
     return {"page": name, "address": address, "width": width, "heading": look["heading"], "problems": bad,
             "wide": f"{look['over']} px too wide: {', '.join(look['wide'])}" if look["over"] > 0 else "",
             "axe": found.get("violations", [])}
+
+
+# The moment every page shows, from the button in the top bar.
+SHOWS = "return document.querySelector('.pos').textContent.includes(arguments[0]);"
+MIDDLE = """
+const s = document.querySelector('.strip');
+s.scrollIntoView({ block: 'center' });
+const r = s.getBoundingClientRect();
+return [r.left + r.width / 2, r.top + r.height / 2];
+"""
+PRESS = """
+const b = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0]);
+if (b) b.click();
+return !!b;
+"""
+
+
+def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
+    """Uses the parts of the app that reach outside Dioxus, which a policy or
+    a renderer change breaks without breaking a page."""
+    width, height = SIZES[0]
+    bad = []
+
+    def expect(what: str, held: bool):
+        if not held:
+            bad.append(f"does not work: {what}")
+
+    browser.size(width, height)
+    browser.errors()
+    browser.call("POST", "/url", {"url": base + "/cluster"})
+    expect("Cluster opens", browser.until(READY))
+    browser.press("[", "BracketLeft")
+    expect("[ steps back 30 seconds", browser.until(SHOWS, "14:04:30", seconds=5))
+    browser.press("l", "KeyL")
+    expect("L returns to live", browser.until(SHOWS, "LIVE", seconds=5))
+    # The timeline runs from 13:40:00 to 14:05:00; its middle is 13:52:30.
+    browser.click(*browser.run(MIDDLE))
+    expect("a press on the timeline moves there", browser.until(SHOWS, "13:52:", seconds=5))
+    browser.press("k", "KeyK", ctrl=True)
+    expect("Ctrl K goes to the search box", browser.until("return document.activeElement.id === 'jump';", seconds=5))
+    browser.press("l", "KeyL")
+    time.sleep(0.5)
+    expect("a key typed in the search box is only typed", browser.run(SHOWS, "13:52:")
+           and browser.run("return document.getElementById('jump').value === 'l';"))
+
+    saved = out / "saved"
+    shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's
+    saved.mkdir(parents=True, exist_ok=True)
+    browser.cdp("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(saved.resolve()))
+    browser.call("POST", "/url", {"url": base + "/audit"})
+    expect("Audit opens", browser.until(READY))
+    expect("Export CSV is on Audit", browser.until(PRESS, "Export CSV", seconds=5))
+    expect("Download is offered", browser.until(PRESS, "Download", seconds=5))
+    deadline = time.monotonic() + 10
+    while not list(saved.glob("*.csv")) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    expect("the export is saved as a file", any(f.stat().st_size for f in saved.glob("*.csv")))
+    bad += [f"console: {e[:400]}" for e in browser.errors()]
+    return {"page": "keys, timeline and export", "address": "/cluster", "width": width, "heading": "",
+            "problems": bad, "wide": "", "axe": []}
 
 
 def by_rule(results: list[dict]) -> dict[str, dict]:
@@ -327,6 +489,7 @@ def report(results: list[dict], known_rules: dict, known_wide: dict) -> tuple[st
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--site", required=True, type=pathlib.Path)
+    ap.add_argument("--csp", required=True, type=pathlib.Path)
     ap.add_argument("--axe", required=True, type=pathlib.Path)
     ap.add_argument("--out", required=True, type=pathlib.Path)
     args = ap.parse_args()
@@ -335,12 +498,16 @@ def main() -> int:
     axe = args.axe.read_text(encoding="utf-8")
     args.out.mkdir(parents=True, exist_ok=True)
     results = []
-    with serve(args.site) as base, chrome() as browser:
+    csp = args.csp.read_text(encoding="utf-8").strip()
+    with serve(args.site, csp) as base, chrome() as browser:
         for size in SIZES:
             for page in PAGES:
                 result = visit(browser, base, axe, page, size, args.out)
                 results.append(result)
                 print(f"{size[0]:>5} {result['address']:<28} {'; '.join(filter(None, [*result['problems'], result['wide']])) or 'ok'}", flush=True)
+        used = use(browser, base, args.out)
+        results.append(used)
+        print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
     text, ok = report(results, KNOWN_RULES, KNOWN_WIDE)
     (args.out / "report.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     (args.out / "report.md").write_text(text, encoding="utf-8")

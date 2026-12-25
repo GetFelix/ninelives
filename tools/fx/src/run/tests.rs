@@ -14,8 +14,8 @@ use felixd_core::output::{Addressed, OutputHeader};
 
 use super::*;
 use crate::at::tests::{COUNTER, FAULTY};
-use crate::walk::tests::{MemLog, run as on_paused_clock};
-use crate::walk::{Page, ReadError};
+use ninelives_reader::testing::{MemLog, run as on_paused_clock};
+use ninelives_reader::walk::{Page, ReadError};
 
 const ID: &str = "stats";
 const ME: &str = "alice";
@@ -236,7 +236,7 @@ fn submit(cluster: &Cluster, ask: &Ask, module: &Module) -> Result<Submitted, St
 fn runs_a_module_through_admission_as_the_user() {
     let cluster = Cluster::new(Admission::Decides);
     let module = counter();
-    let submitted = submit(&cluster, &ask(&["orders", "wl.prices.out"]), &module).unwrap();
+    let submitted = submit(&cluster, &ask(&["orders", "prices"]), &module).unwrap();
     // fx's request is the third on intake; its decision and record are
     // after the two already there.
     assert_eq!(
@@ -260,11 +260,7 @@ fn runs_a_module_through_admission_as_the_user() {
         request,
         &Request::new(
             ID,
-            spec_of(
-                ID,
-                &module.hash,
-                vec!["orders".into(), "wl.prices.out".into()]
-            ),
+            spec_of(ID, &module.hash, vec!["orders".into(), "prices".into()]),
             COUNTER.len() as u64,
             REPLICATION_FACTOR
         )
@@ -282,6 +278,17 @@ fn runs_a_module_through_admission_as_the_user() {
     ));
     // The tail came from a refused write, then one write at it.
     assert_eq!(*cluster.publishes.borrow(), [u64::MAX, 2]);
+}
+
+#[test]
+fn another_owners_output_is_not_this_users_to_read() {
+    let cluster = Cluster::new(Admission::Decides);
+    let submitted = submit(&cluster, &ask(&["wl.prices.out"]), &counter()).unwrap();
+    let Settled::Rejected { reason, detail, .. } = submitted.settled else {
+        panic!("{:?}", submitted.settled)
+    };
+    assert_eq!(reason, "not_reader");
+    assert!(detail.contains("wl.prices.out"), "{detail}");
 }
 
 #[test]

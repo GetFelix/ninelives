@@ -49,6 +49,9 @@ skip = [
     { crate = "digest@0.10.7", reason = "sha2 0.10 under felixd-core" },
     { crate = "block-buffer@0.10.4", reason = "sha2 0.10 under felixd-core" },
     { crate = "crypto-common@0.1.7", reason = "sha2 0.10 under felixd-core" },
+    # Run when building, not linked: a derive macro under landlock, which
+    # felixd's worker sandbox uses.
+    { crate = "syn@2.0.119", reason = "enumflags2_derive 0.7 under felixd-runtime's landlock" },
     # The join takes getrandom 0.2 directly, the version ring 0.17 uses, so
     # its keys come only from getrandom(2); felix-client's ahash and quinn's
     # rand use 0.4.

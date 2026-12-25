@@ -260,7 +260,7 @@ def check(a, stack, work, processes):
     shot("2-workloads", "counter", "Workloads")
     # "Why its last output" on the workload's page, then "All in Run"
     # above the three requests at the bottom.
-    shot("2a-why", (1317, 610), "Why")
+    shot("2a-why", (1317, 647), "Why")
     shot("2b-run", (1398, 781), "Run")
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]

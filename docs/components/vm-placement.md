@@ -1,0 +1,130 @@
+# VM placement (`vm-placement`)
+
+Status: design, in review ([#506](https://github.com/GetFelix/ninelives/issues/506), split from [#264](https://github.com/GetFelix/ninelives/issues/264)). The controller's step is built in [`plugins/vm-placement/`](../../plugins/vm-placement/); the workload around it, which reads its streams and writes `desired`, is not.
+
+## What it does
+
+`vm-placement` turns the VM requests admission accepted into desired state
+for the drivers on each machine: a volume for storage-local, a VM for
+vm-qemu, and each machine's list of VMs. It picks the machine a new VM runs
+on, says why it passed the others over, and answers each request.
+
+It is a deterministic felixd workload, one for every VM, in the `system`
+namespace ([0019](../decisions/0019-system-programs-namespace.md)). A
+workload per VM would use up the thousand felixd plans for. Its decisions
+are a function of its inputs in log order, so `fx why` walks from a running
+VM to the request that made it, and `fx what-if` replays the same inputs
+under another rule.
+
+## What it does not do
+
+- **Move a VM because its machine went quiet.** A machine that stops
+  reporting keeps its VMs. Restarting a VM elsewhere needs proof that the
+  machine is off ([#333](https://github.com/GetFelix/ninelives/issues/333),
+  `vm-ha`).
+- **Retry.** No room is an answer with a reason. The person asks again.
+- **Check grants or quotas.** Admission does, before the decision exists.
+- **Pick addresses.** It hands each VM's NICs to the IPAM controller
+  ([guest-leases](https://github.com/GetFelix/ninelives/issues/331)), which
+  leases the addresses; the guest gets them by DHCP.
+- **Read what a machine says it uses now.** What it promised is its own
+  record, so a replay promises the same.
+
+## Inputs
+
+All read in the workload's merge order.
+
+| Input | Read as |
+|---|---|
+| Admission's decisions (`wl.admission.out`) | Accepted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`) and the body. Other types are passed over. A body that does not read is refused with its reason |
+| Machine facts | Per compute machine: vCPUs and MiB VMs may have, storage-local's pool in bytes, labels, and the plugins it runs. A machine that leaves sends a removal |
+| Networks (`network/<name>`) | The VLAN of each NineLives network. A VM keeps the VLAN its NICs were given until it is reconfigured |
+| storage-local's observed volumes | A volume on a machine at a length (`present`), or gone (`absent`, `deleted`) |
+| vm-qemu's observed VMs | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes) |
+
+Observed events are felixd-driver's, on `obs.<host>.<plugin>`. One counts only from the stream of the machine it speaks for, and only for a VM or volume placed on that machine, so a machine that is broken into says nothing of what runs on the others. Per machine and resource only the event with the highest claim epoch counts, and the latest of those, since a driver that has just lost a resource can still publish one.
+
+The request bodies are in the table in
+[plan-request-shapes](https://github.com/GetFelix/ninelives/issues/504)
+with vm-qemu's limits: 1 to 64 vCPUs; 128 to 1048576 MiB, even; 1 to 8
+disks counting the cloud-init seed, exactly one boot disk, each 1 to 65536
+GiB; at most 4 NICs, each naming a network; labels the machine must carry.
+What the controller picks, a machine, MACs, volume ids, VLANs and the
+guest's addresses, is never in a body.
+
+## Outputs
+
+| Output | Key | Value |
+|---|---|---|
+| `desired` | `storage-local.volume.<id>` | `{"format": 1, "host", "owner", "length", "image"?}`, or deleted |
+| `desired` | `vm-qemu.vm.<name>` | The entry vm-driver reads (`wire::vm_desired`): power and spec, checked with `VmSpec::check` first. Deleted with the VM |
+| `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...]}`: the VMs whose entry is written, by name |
+| `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
+| `nics` | VM name | Each NIC's index, MAC and network, for IPAM; empty when the VM is deleted |
+| `answers` | the decision's offset | The VM, what came of it (`placed` on a machine, `changed`, `deleting`, `deleted`, or `refused` with the reason), and each machine passed over with why |
+
+Volumes are named from the create decision's offset, `v<hex>-d<i>` and
+`v<hex>-vars` (the firmware's variable store, 540672 bytes as storage-local.md says), so they never collide
+with a deleted VM's kept volumes and stay inside the 64-byte id rule
+whatever the VM is called. A NIC's MAC is `02:4e:` and a 32-bit number the
+controller counts up: locally administered, unicast, and never given twice.
+
+## The rule
+
+A machine fits a VM when it runs both `vm-qemu` and `storage-local`,
+carries every label asked for, and has room for the VM beside everything
+promised on it: vCPUs one for one, memory, and the pool's bytes. Promised
+is every VM placed there that is not yet deleted, and every volume kept
+there. Of the machines that fit, the VM goes to the one with the most memory
+left after it; then the one with fewer VMs; then the first by name. Each
+machine that does not fit is listed with its first reason: a missing
+plugin, a missing label, memory, vCPUs or pool, in that order.
+
+## A VM's life
+
+1. **Create.** Placed, or refused (`exists`, `no_network`, `no_room` with
+   every machine's reason, or the body's reason). Placed writes its
+   volumes' entries and its NICs at once, and answers `placed`.
+2. **Its entry.** Written once storage-local reports every volume on that
+   machine at its length or longer, and the machine's list with it. Order
+   matters only through what was observed.
+3. **Start and stop.** The VM entry's power. A stop's `how` and `within_s`
+   are kept for the driver that reads them; the first driver powers down
+   and kills after its own limit. Neither waits for the disks of a
+   reconfigure under way: the power is written on the spec the VM has.
+4. **Reconfigure.** The whole body again. Disks may grow, and new ones may
+   be added at the end; a shrink, a removal or another image for a disk
+   it has is refused. It stays on its
+   machine: if that has no room, it is refused with the machine's reason,
+   never moved. Grown and new volumes are asked for at once, and the VM's
+   entry is written again once they are there.
+5. **Delete.** The VM's entry is deleted and the VM taken off its machine's
+   list at once (`deleting`). Its volumes are deleted only once vm-qemu
+   reports, after the delete, that nothing of it is left there; with
+   `volumes: keep` they stay, still taking their room. It is `deleted` once
+   storage-local reports each volume gone after its delete was asked for,
+   and the name may be used again.
+
+## Not yet
+
+- **The workload.** The step is a pure Rust crate. Running it needs
+  felixd's Rust SDK ([felixd#458](https://github.com/GetFelix/felixd/issues/458)),
+  the readers of each input's records, and its snapshot.
+- **Writing `desired`.** A Wasm workload writes records to its output
+  stream; nothing copies a controller's `desired` records into the
+  `desired` cache yet. That is felixd's to add, as admission's projector
+  writes `workloads`: the latest record per key, put in log order, fenced
+  by the holder's epoch. Until then a driver can be tested on entries put by
+  hand.
+- **Facts.** Where machine facts come from: storage-local's pool is in its
+  node facts (`facts.plg.storage-local.pool`), but a workload may not read
+  `sys.facts`, so each machine's drivers report them as an observed event
+  of the machine's host claim, and the controller folds those.
+- **Inputs per machine.** Observed events are on `obs.<host>.<plugin>`, a
+  stream per machine. The controller's spec then lists every compute
+  machine's streams, and a machine that joins changes the spec. felixd may
+  rather give drivers one stream per plugin.
+- **storage-local's driver.** The service that reads
+  `storage-local.volume.<id>` and creates, grows and deletes volumes, and
+  reports each one, including a delete of a volume it never made.
+- **`fx why` and `fx what-if`** over its answers.

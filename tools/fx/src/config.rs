@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ninelives_reader::conn::{Conn, broker};
+use ninelives_reader::settings::{self, Fault, Setting};
 
 /// What `fx` was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,18 +187,6 @@ usage, settings or connection error, a module refused before anything was
 written, a write Felix refused, or an issuer answer that breaks the protocol.
 ";
 
-const SETTINGS: [(&str, &str); 9] = [
-    ("--brokers", "FX_BROKERS"),
-    ("--server-name", "FX_SERVER_NAME"),
-    ("--tenant", "FX_TENANT"),
-    ("--namespace", "FX_NAMESPACE"),
-    ("--token-file", "FX_TOKEN_FILE"),
-    ("--ca-file", "FX_CA_FILE"),
-    ("--cert-file", "FX_CERT_FILE"),
-    ("--key-file", "FX_KEY_FILE"),
-    ("--timeout-secs", "FX_TIMEOUT_SECS"),
-];
-
 /// Parses the command line, taking unset settings from `env`.
 pub(crate) fn parse(
     args: &[String],
@@ -283,7 +272,7 @@ pub(crate) fn parse(
             );
         } else if arg == "-h" || arg == "--help" {
             return Ok(Command::Help);
-        } else if let Some((flag, _)) = SETTINGS.iter().find(|(f, _)| f == arg) {
+        } else if let Some(flag) = Setting::ALL.iter().map(|s| s.flag()).find(|f| f == arg) {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
             if given.iter().any(|(f, _)| f == flag) {
                 return Err(format!("{flag} given twice"));
@@ -333,59 +322,15 @@ pub(crate) fn parse(
             );
         }
     };
-    let get = |flag: &str| -> Option<String> {
+    let conn = settings::conn(&|s: Setting| {
         given
             .iter()
-            .find(|(f, _)| *f == flag)
+            .find(|(f, _)| *f == s.flag())
             .map(|(_, v)| v.clone())
-            .or_else(|| {
-                SETTINGS
-                    .iter()
-                    .find(|(f, _)| *f == flag)
-                    .and_then(|(_, var)| env(var))
-            })
-            .filter(|v| !v.is_empty())
-    };
-    let need = |flag: &str| -> Result<String, String> {
-        get(flag).ok_or_else(|| {
-            let var = SETTINGS
-                .iter()
-                .find(|(f, _)| *f == flag)
-                .map_or("", |(_, v)| *v);
-            format!("{flag} or {var} is required")
-        })
-    };
-    let brokers = need("--brokers")?
-        .split(',')
-        .map(|b| broker(b.trim()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let namespace = get("--namespace").unwrap_or_else(|| "default".to_owned());
-    if namespace.ends_with(".sys") || !ninelives_reader::path::valid_stream(&namespace) {
-        return Err("the namespace is a workload namespace, not one ending in .sys".to_owned());
-    }
-    let identity = match (get("--cert-file"), get("--key-file")) {
-        (Some(cert), Some(key)) => Some((PathBuf::from(cert), PathBuf::from(key))),
-        (None, None) => None,
-        _ => return Err("--cert-file and --key-file go together".to_owned()),
-    };
-    let timeout = match get("--timeout-secs") {
-        None => 30,
-        Some(t) => t
-            .parse::<u64>()
-            .ok()
-            .filter(|t| (1..=3600).contains(t))
-            .ok_or("--timeout-secs is 1 to 3600")?,
-    };
-    let conn = Box::new(Conn {
-        brokers,
-        server_name: need("--server-name")?,
-        tenant: need("--tenant")?,
-        namespace,
-        token_file: need("--token-file")?.into(),
-        ca_file: need("--ca-file")?.into(),
-        identity,
-        timeout: Duration::from_secs(timeout),
-    });
+            .or_else(|| env(s.var()))
+    })
+    .map_err(|faults| faults.first().map(say).unwrap_or_default())?;
+    let conn = Box::new(conn);
     Ok(match shape {
         Shape::Why(record) => Command::Why { record, json, conn },
         Shape::At(position, path) => Command::At {
@@ -414,6 +359,18 @@ pub(crate) fn parse(
             conn,
         },
     })
+}
+
+/// What is wrong with a setting, by the flag and variable fx takes it from.
+fn say((setting, fault): &(Setting, Fault)) -> String {
+    match fault {
+        Fault::Missing => format!("{} or {} is required", setting.flag(), setting.var()),
+        Fault::Apart => "--cert-file and --key-file go together".to_owned(),
+        Fault::Bad(_) if *setting == Setting::TimeoutSecs => {
+            "--timeout-secs is 1 to 3600".to_owned()
+        }
+        Fault::Bad(why) => why.clone(),
+    }
 }
 
 pub(crate) const ISSUER_SETTINGS: [(&str, &str); 5] = [

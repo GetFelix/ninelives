@@ -22,6 +22,7 @@ pub mod conn;
 pub mod felix;
 pub mod formats;
 pub mod path;
+pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod walk;

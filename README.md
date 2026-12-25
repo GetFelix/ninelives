@@ -147,7 +147,7 @@ look at one machine as a failure domain in
 | `system/` | Programs that run on the log: scheduler and name service (M5) |
 | `tools/` | Image build and qemu boot wrappers (`image.sh`, `boot.sh`), the `fx` client in `tools/fx/` ([0011](docs/decisions/0011-fx-is-a-client.md)) and the crate it reads the log through in `tools/reader/`, and later flashing |
 | `images/` | Build targets (qemu x86_64 and aarch64, later clouds and Raspberry Pi) and `components.toml`, the pinned Felix and felixd releases |
-| `docs/` | The design, [decision records](docs/decisions/), [security and networking requirements](docs/requirements.md), [component designs](docs/components/) and the [felixd contract](docs/felixd-contract.md) |
+| `docs/` | The design, [decision records](docs/decisions/), [security and networking requirements](docs/requirements.md), [component designs](docs/components/), the [workload library](docs/workload-library.md) and the [felixd contract](docs/felixd-contract.md) |
 
 Images are built with [mkosi](https://github.com/systemd/mkosi), in CI.
 

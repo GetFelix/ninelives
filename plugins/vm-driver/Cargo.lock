@@ -635,6 +635,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-vm-console"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "nl-vm-driver"
 version = "0.1.0"
 dependencies = [
@@ -643,6 +650,7 @@ dependencies = [
  "felixd-core",
  "felixd-driver",
  "nl-storage-local",
+ "nl-vm-console",
  "nl-vm-qemu",
  "rustix",
  "serde",

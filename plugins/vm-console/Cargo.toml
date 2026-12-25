@@ -1,0 +1,43 @@
+[package]
+name = "nl-vm-console"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "NineLives' VM console proxy: sessions over Felix, consoles from the VM driver (#332)"
+publish = false
+
+[dependencies]
+# The driver's console socket: SOCK_SEQPACKET, SCM_RIGHTS and SO_PEERCRED,
+# without unsafe.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

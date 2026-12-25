@@ -1,6 +1,6 @@
 # VM console (`nl-vm-console`)
 
-Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). Nothing here is built. The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
+Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). The proxy's sessions, its messages and the driver's console socket, with the serial console, are built in [`plugins/vm-console/`](../../plugins/vm-console/) and the VM driver; the screen, the service on the Felix streams and `fx vm console` are not. The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
 
 ## What it does
 
@@ -56,9 +56,9 @@ One datagram each way, as the attach and taps sockets:
 | `refused` (3) | driver | reason (`u8`): not running here, the console's layout, failed |
 
 For **serial**, the driver connects to the VM's console socket and passes
-that connection. QEMU's socket chardev takes one client at a time, so a
-second serial session waits until the first ends and is refused `failed`
-meanwhile; the proxy says so. For **screen**, the driver makes a
+that connection. QEMU's socket chardev takes one client at a time, and a
+second connection would wait unanswered, so the proxy, the only one that
+asks on its machine, refuses a second serial session on a VM `busy`. For **screen**, the driver makes a
 `socketpair`, gives one end to QEMU (`getfd`, then `add_client`) and
 passes the other; QEMU's VNC server takes several clients.
 
@@ -90,21 +90,21 @@ at random:
 | `close` | session |
 
 and on `out`: `opened`, `data` and `closed` (with a reason: `closed`,
-`idle`, `busy`, `moved`, `restart`, `failed`), each with its session.
+`idle`, `busy`, `moved`, `restart`, `failed`, `gone`), each with its session.
 
 `nl-vm-console` subscribes to the `in` streams of the VMs running on its
 machine, asking Felix to stamp each event with its publisher. On `open` it
-writes the open record to `sessions` (session, VM, console, principal,
-time) and waits for Felix's acknowledgement, then asks the driver for the
+writes the open record to `sessions` (session, its machine, VM, console,
+principal, time) and waits for Felix's acknowledgement, then asks the driver for the
 console, and only then answers `opened`. From then on it accepts `data`,
 `alive` and `close` for that session only from the same principal, and
 drops any other principal's. A session ends on `close`, after 90 s without
 `alive` or `data` (`idle`), when the VM stops or leaves the machine
-(`moved`), or when the console's descriptor closes; each end writes the
+(`moved`), or when the console's descriptor closes (`gone`); each end writes the
 close record before `closed` goes out.
 
-On start, the proxy reads `sessions` for sessions it opened with no close
-record and writes one for each (`restart`): their descriptors went with
+On start, the proxy reads `sessions` for sessions its machine opened with
+no close record and writes one for each (`restart`): their descriptors went with
 the old process.
 
 ### fx
@@ -138,7 +138,7 @@ computer (screen). `Ctrl-]` closes a serial session.
 | Felix cannot take the open record | The session is not opened (`failed`) | C3 comes before the console |
 | The VM moves or stops | Its sessions end `moved` | The new host's proxy serves a new session |
 | A flood of input | Each session's `data` goes into one socket; a full socket stops the proxy reading that VM's stream, and Felix holds the rest for minutes | One person's paste cannot starve other VMs' sessions |
-| A second serial session while one is open | Refused `busy` | QEMU's socket chardev takes one client |
+| A second serial session while one is open | Refused `busy` by the proxy | QEMU's socket chardev takes one client, and a second connection would wait unanswered |
 
 ## Security
 

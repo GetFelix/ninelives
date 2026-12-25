@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `vm_qemu`, `security_relay`, `vm_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `vm_console`, `vm_qemu`, `security_relay`, `vm_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
@@ -58,9 +58,10 @@ CRATES = {
     "storage_local": re.compile(r"^plugins/storage-local/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/vm-backup/"),
+    "vm_console": re.compile(r"^plugins/vm-console/"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
-    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local)/"),
+    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local|vm-console)/"),
     "join": re.compile(r"^join/"),
     "fuzz": re.compile(r"^join/"),
     "issuer": re.compile(r"^(issuer/|join/)"),

@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
+use nl_vm_console::wire::{Reason as ConsoleReason, Request as ConsoleRequest, Which};
 use nl_vm_qemu::qmp::{self, Command, RunState, Session};
 use nl_vm_qemu::{Fd, Qemu, VmId, VmSpec};
 use tokio::sync::oneshot;
@@ -319,6 +320,31 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
 
     fn lock<'a, K, X>(m: &'a Mutex<BTreeMap<K, X>>) -> std::sync::MutexGuard<'a, BTreeMap<K, X>> {
         m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A VM's console for `nl-vm-console` (vm-console.md, "The console
+    /// socket"): only for a VM that runs here now, under a claim not
+    /// fenced, and not being stopped (C5). The serial console is a new
+    /// connection to the socket QEMU listens on. The screen is not built
+    /// yet and is refused as failed.
+    pub fn console(&self, request: &ConsoleRequest) -> std::result::Result<OwnedFd, ConsoleReason> {
+        let runs = Self::lock(&self.vms)
+            .get(&request.vm)
+            .is_some_and(|vm| vm.stopping.is_none() && matches!(vm.exit, ExitState::Waiting(_)));
+        let fenced = Self::lock(&self.fenced)
+            .get(&request.vm)
+            .copied()
+            .unwrap_or(false);
+        if !runs || fenced {
+            return Err(ConsoleReason::NotRunning);
+        }
+        match request.which {
+            // The id was checked when the request was read: no `/` or `..`.
+            Which::Serial => UnixStream::connect(self.run.join(&request.vm).join("console.sock"))
+                .map(OwnedFd::from)
+                .map_err(|_| ConsoleReason::Failed),
+            Which::Screen => Err(ConsoleReason::Failed),
+        }
     }
 
     /// Finds the VMs an earlier driver started: each record under the run

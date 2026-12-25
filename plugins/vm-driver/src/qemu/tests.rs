@@ -29,6 +29,8 @@ struct Qemus {
     slot: Mutex<Option<u16>>,
     /// Kills that leave QEMU running.
     unkillable: Mutex<bool>,
+    /// Each start's console socket, as QEMU would hold it.
+    consoles: Mutex<Vec<OwnedFd>>,
 }
 
 #[derive(Clone, Default)]
@@ -106,6 +108,7 @@ impl Launcher for FakeLauncher {
         self.0.exits.lock().unwrap().insert(slot, tx);
         self.0.busy.lock().unwrap().push(slot);
         serve_qmp(fds.remove(0), self.0.clone(), slot, self.clone());
+        self.0.consoles.lock().unwrap().push(fds.remove(0));
         Ok((slot, rx))
     }
     async fn busy(&self) -> Result<Vec<u16>, PoolError> {
@@ -572,4 +575,48 @@ fn the_seed_is_sealed_and_read_only() {
     std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
     let s = spec();
     assert_eq!(bytes, s.cloud_init.as_ref().unwrap().image(&s.id, &s.nics));
+}
+
+#[tokio::test]
+async fn the_console_is_only_a_running_vms() {
+    use nl_vm_console::wire::{Reason, Request, Which};
+    use std::io::{Read as _, Write as _};
+
+    let (h, launcher) = host("console");
+    let ask = |which| Request {
+        vm: "web-1".into(),
+        which,
+    };
+    assert_eq!(
+        h.console(&ask(Which::Serial)).unwrap_err(),
+        Reason::NotRunning
+    );
+    h.open_disks(&spec(), 3, 5, &key("open-disks"))
+        .await
+        .unwrap();
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    // The serial console is a connection to the socket QEMU holds.
+    let mut console = UnixStream::from(h.console(&ask(Which::Serial)).unwrap());
+    let qemu = UnixListener::from(launcher.0.consoles.lock().unwrap().remove(0));
+    let (mut guest, _) = qemu.accept().unwrap();
+    guest.write_all(b"login: ").unwrap();
+    let mut buf = [0u8; 7];
+    console.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"login: ");
+    assert_eq!(h.console(&ask(Which::Screen)).unwrap_err(), Reason::Failed);
+    assert_eq!(
+        h.console(&Request {
+            vm: "web-2".into(),
+            which: Which::Serial
+        })
+        .unwrap_err(),
+        Reason::NotRunning
+    );
+    // Not once it is asked to stop.
+    h.power_down(&spec().id, &key("power-down")).await.unwrap();
+    assert_eq!(
+        h.console(&ask(Which::Serial)).unwrap_err(),
+        Reason::NotRunning
+    );
 }

@@ -30,7 +30,7 @@ otherwise, and how. There are two ways, and the first is the default.
   is for the person who reads it.
 - **Compare VMs.** What happens in a guest isn't on the log. Calls to a VM are
   answered with what it said then. An update of a VM is tried on a copy of its app
-  ([copies-and-undo.md](copies-and-undo.md), proposed).
+  ([copies-and-undo.md](copies-and-undo.md)).
 - **Switch.** That is the app's update ([library.md](library.md#requests)), after
   this.
 - **Run the old version again to compare.** Its answers are on the log already.

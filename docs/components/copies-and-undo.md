@@ -1,7 +1,7 @@
 # Trying an app on a copy, and putting things back
 
-Status: **Proposed** ([0035](../decisions/0035-a-copy-is-promised-no-room.md) for the
-room). Not built. It builds on [0025](../decisions/0025-apps-are-directories.md),
+Status: **Design accepted, 2026-12-25**
+([0035](../decisions/0035-a-copy-is-promised-no-room.md) for the room). Not built. It builds on [0025](../decisions/0025-apps-are-directories.md),
 [0032](../decisions/0032-volumes-and-networks-stand-alone.md) and
 [0033](../decisions/0033-vm-volumes-on-xfs.md). It is the first two of the four in
 [volumes-and-networks.md](volumes-and-networks.md#what-the-log-adds).

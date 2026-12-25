@@ -1,9 +1,10 @@
 # 0034: Credentials are sealed to the core machines, which give each one only where it is used
 
-**Status:** Proposed, 2026-12-25. It answers the open question on the cluster's secret
-source in [plugins.md](../plugins.md), [vm-backup.md](../components/vm-backup.md) and
-[vm-images.md](../components/vm-images.md). It would add an eighth certificate kind to
-[0008](0008-ca-keys-and-machine-certificates.md) and one word to S8. The design is
+**Status:** Accepted, 2026-12-25. Not built. It answers the open question on the
+cluster's secret source in [plugins.md](../plugins.md),
+[vm-backup.md](../components/vm-backup.md) and
+[vm-images.md](../components/vm-images.md). It adds an eighth certificate kind to
+[0008](0008-ca-keys-and-machine-certificates.md) and changes S8. The design is
 [credentials.md](../components/credentials.md).
 
 ## Context
@@ -76,8 +77,8 @@ question. The service keeps it in memory.**
   where this design departs from "state is on the log", because the log is what it
   guards against. Losing one costs nothing while the others are there.
 - Setting needs more than half of the core machines, as the control plane does.
-- S8 says that credentials are never written to Felix streams. It would say "never in
-  the clear".
+- S8 said that credentials are never written to Felix streams. It now says "never in the
+  clear".
 - Sealed values outlive their deletion on old disk blocks and in copies of a broker's
   disk. Only a core machine's key opens them. So when a core machine is taken over,
   every credential changes, which `fx node replace` lists.

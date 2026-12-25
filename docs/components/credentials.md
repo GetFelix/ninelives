@@ -1,6 +1,6 @@
 # Credentials: how a password reaches the service that uses it (`nl-credentials`)
 
-Status: **Proposed**
+Status: **Design accepted, 2026-12-25**
 ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)). Not built.
 Its first user is storage on another box
 ([#586](https://github.com/GetFelix/ninelives/issues/586)). The probe behind it is
@@ -103,9 +103,8 @@ that a new core machine adds an entry and changes no hash.
 `nl-credentials` refuses a value whose hash, name, version or targets differ from its
 book. What no book names is deleted after a day.
 
-**The log holds** who set which name, when, for which targets, and the hash. S8 today
-forbids credentials on Felix streams without exception. 0034 would change that to "in
-the clear".
+**The log holds** who set which name, when, for which targets, and the hash. S8 forbids
+them there in the clear.
 
 ### Whose value it is: the signature and the book
 

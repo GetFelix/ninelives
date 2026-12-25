@@ -17,6 +17,11 @@ certificate is a second leaf under the issuer root, for
 `people.<issuer name>`, so the issuer root signs two leaves at a ceremony
 and still has no online intermediate.
 
+**Amended 2026-12-25 (0034):** core machines get one more certificate, of the kind
+**credentials**, which vouches for the key that stored passwords are sealed to
+([credentials.md](../components/credentials.md#the-core-machines-keys)). Whether it has a
+root of its own or the Raft root is settled when it is built.
+
 **Amended:** the join design refines step 4 of Joining: re-delivery after a
 lost answer, rate limits without a per-token limit or lockout, and, in
 production, operator approval of a core join's key fingerprint as a gate

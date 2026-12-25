@@ -1,6 +1,6 @@
 # 0035: A copy made for a try is promised no room, and is the first to go
 
-**Status:** Proposed, 2026-12-25. It answers the open question in
+**Status:** Accepted, 2026-12-25. Not built. It answers the open question in
 [0033](0033-vm-volumes-on-xfs.md) and changes one rule there and in
 [0021](0021-vm-disks-are-files.md): that whatever has a file is promised that file's
 whole size. The design is [copies-and-undo.md](../components/copies-and-undo.md).

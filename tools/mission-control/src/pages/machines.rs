@@ -11,7 +11,7 @@ use crate::access::Act;
 use crate::data::{self, Machine};
 use crate::plan::{self, Op, Verdict};
 use crate::teams::Session;
-use crate::ui::Panel;
+use crate::ui::{Panel, Scroll};
 use crate::view::{Col, Group, View};
 
 fn state(m: &Machine) -> (&'static str, &'static str) {
@@ -263,28 +263,30 @@ pub(crate) fn Machines(view: View) -> Element {
                         "{why}. Nothing in it would be sent, though each machine is fine on its own."
                     }
                 }
-                table { class: "table dense",
-                    thead {
-                        tr {
-                            th { "Machine" }
-                            th { "Request" }
-                            th { "Verdict" }
+                Scroll { label: "Preview",
+                    table { class: "table dense",
+                        thead {
+                            tr {
+                                th { "Machine" }
+                                th { "Request" }
+                                th { "Verdict" }
+                            }
                         }
-                    }
-                    tbody {
-                        for (id , verdict) in p.rows.iter().cloned() {
-                            tr { key: "{id}",
-                                td { class: "mono", "{id}" }
-                                td { class: "mono xs", "{p.op.request()} · set {p.set_id}" }
-                                td {
-                                    match verdict {
-                                        Verdict::Ok => rsx! {
-                                            span { class: "chip ok", "would be admitted" }
-                                        },
-                                        Verdict::Refused(why) => rsx! {
-                                            span { class: "chip danger", "refused" }
-                                            span { class: "xs muted", " {why}" }
-                                        },
+                        tbody {
+                            for (id , verdict) in p.rows.iter().cloned() {
+                                tr { key: "{id}",
+                                    td { class: "mono", "{id}" }
+                                    td { class: "mono xs", "{p.op.request()} · set {p.set_id}" }
+                                    td {
+                                        match verdict {
+                                            Verdict::Ok => rsx! {
+                                                span { class: "chip ok", "would be admitted" }
+                                            },
+                                            Verdict::Refused(why) => rsx! {
+                                                span { class: "chip danger", "refused" }
+                                                span { class: "xs muted", " {why}" }
+                                            },
+                                        }
                                     }
                                 }
                             }
@@ -306,7 +308,7 @@ pub(crate) fn Machines(view: View) -> Element {
             }
         }
         section { class: "panel flush",
-            div { class: "scroll",
+            Scroll { label: "Machines",
                 table { class: "table dense sticky",
                     thead {
                         tr {

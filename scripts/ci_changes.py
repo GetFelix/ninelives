@@ -54,7 +54,8 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
     "fx": re.compile(r"^(tools/(fx|reader)/|join/|images/components\.toml$)"),
-    "mission_control": re.compile(r"^tools/mission-control/"),
+    "mission_control": re.compile(
+        r"^(tools/mission-control/|scripts/mission_control_pages\.py$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/storage-local/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/vm-backup/"),

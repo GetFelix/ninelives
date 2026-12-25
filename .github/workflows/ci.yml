@@ -279,7 +279,7 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         # Default features build the web client, which needs no system
-        # libraries. The desktop feature needs WebKitGTK and is checked locally (0012).
+        # libraries. mission-control.yml compiles the desktop feature.
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
@@ -296,6 +296,15 @@ jobs:
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: cargo deny
         run: cargo deny --locked check
+
+  # Every page opened in a browser, with screenshots, and the desktop app
+  # compiled (#481).
+  mission-control-pages:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.mission_control == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mission-control.yml
 
   storage-local:
     needs: kernel-changes
@@ -3095,7 +3104,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, storage-local, ops, vm-backup, net-bridge, vm-qemu, guest-boot, security-relay, vm-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, net-bridge, vm-qemu, guest-boot, security-relay, vm-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

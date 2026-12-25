@@ -452,6 +452,7 @@ fn make_token_writes_the_padded_config_to_a_new_private_file() {
             lifetime: Some(30),
             source: Some(Source::V4([10, 0, 4, 0], 24)),
             ek: None,
+            address: None,
         }]
     );
     let bytes = std::fs::read(&out).unwrap();

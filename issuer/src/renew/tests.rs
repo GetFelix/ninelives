@@ -18,6 +18,7 @@ use crate::cert::tests::{NOW as NOW_S, World};
 use crate::entry::TokenMade;
 use crate::join::{self, Answer, Joins, Policy};
 use crate::log;
+use crate::testutil::{core_address, form_alone};
 
 pub(crate) const NOW: u64 = NOW_S * 1000;
 pub(crate) const HOUR_MS: u64 = 3_600_000;
@@ -148,8 +149,10 @@ impl Lab {
                 operator: "ana".into(),
                 time: now,
                 ek: None,
+                address: Some(core_address(node)),
             }))
             .unwrap();
+        form_alone(&mut self.reg, Role::Core, node);
         let policy = Policy::new(false, 7000, Vec::new()).unwrap();
         let req = join::Request {
             now,

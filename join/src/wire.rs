@@ -476,6 +476,10 @@ pub enum MessageError {
     BadOperator,
     /// A List table, or a row in a List's answer, that does not read.
     BadRow,
+    /// A Form whose founding set is not 1, 3 or 5 distinct node ids.
+    BadFounders,
+    /// A core address that is not 4 or 16 bytes.
+    BadAddress,
 }
 
 impl fmt::Display for MessageError {
@@ -521,6 +525,10 @@ impl fmt::Display for MessageError {
                 f.write_str("an operator name that is not 1 to 64 visible ASCII bytes")
             }
             Self::BadRow => f.write_str("a list table or row that does not read"),
+            Self::BadFounders => {
+                f.write_str("a founding set that is not 1, 3 or 5 distinct node ids")
+            }
+            Self::BadAddress => f.write_str("an address that is not 4 or 16 bytes"),
         }
     }
 }
@@ -809,7 +817,7 @@ impl Message {
             TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
             TYPE_ASSERT => &[],
             TYPE_FETCH | TYPE_FETCHED => &[2],
-            TYPE_ADMIN => &[2, 3, 4, 5, 6, 7],
+            TYPE_ADMIN => &[2, 3, 4, 5, 6, 7, 8],
             TYPE_ADMIN_ANSWER => &[2, 3, 4, 5, 6, 7],
             _ => return Err(MessageError::UnknownType(ty)),
         };

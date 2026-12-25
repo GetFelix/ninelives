@@ -15,6 +15,7 @@ use super::*;
 use crate::cert::tests::{NOW as NOW_S, World, serial_of};
 use crate::entry::TokenMade;
 use crate::log;
+use crate::testutil::{core_address, form_alone};
 
 const NOW: u64 = NOW_S * 1000;
 const MINUTE: u64 = 60_000;
@@ -111,12 +112,33 @@ impl Lab {
                 operator: "ana".into(),
                 time,
                 ek: None,
+                address: (role == Role::Core).then(|| core_address(node)),
             }))
             .unwrap();
+        form_alone(&mut self.reg, role, node);
     }
 
     fn token(&mut self, n: u8, role: Role, node: &str) {
         self.token_at(n, role, node, None, NOW);
+    }
+
+    /// A core token for `node` and nothing else: the registry stays
+    /// unformed unless it was formed already.
+    fn core_token_unformed(&mut self, n: u8, node: &str) {
+        self.reg
+            .commit(&Entry::TokenMade(TokenMade {
+                token: token_id(n),
+                secret_hash: Sha256::digest(secret(n)).into(),
+                role: Role::Core,
+                node: node.into(),
+                expiry: NOW + 15 * MINUTE,
+                source: None,
+                operator: "ana".into(),
+                time: NOW,
+                ek: None,
+                address: Some(core_address(node)),
+            }))
+            .unwrap();
     }
 
     fn req(&self, now: u64) -> Request {
@@ -651,4 +673,64 @@ fn the_policy_keeps_the_names_the_issuer_sets_itself() {
         );
     }
     assert!(Policy::new(true, PORT, env(&[("A", "tab\there")])).is_err());
+}
+
+#[test]
+fn a_core_join_waits_for_form_as_for_approval() {
+    let mut lab = Lab::new(true);
+    lab.core_token_unformed(1, "core-1");
+    lab.core_token_unformed(2, "core-2");
+    lab.token(3, Role::Storage, "store-1");
+    let k = keys(Role::Core);
+    // Held, so the operator can approve it before or after Form.
+    assert_eq!(lab.redeem(1, &k).1, Note::Awaiting);
+    assert!(lab.reg.state().token(&token_id(1)).unwrap().held.is_some());
+    lab.reg
+        .commit(&Entry::Approved {
+            token: token_id(1),
+            fingerprint: crate::state::shown_fingerprint(&k.fingerprint()),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    // Approved, and still waiting for Form.
+    let (message, note) = lab.redeem(1, &k);
+    assert_eq!(note, Note::Awaiting);
+    assert!(
+        matches!(message, Message::AwaitingApproval { fingerprint } if fingerprint == k.fingerprint())
+    );
+    assert!(!lab.reg.state().token(&token_id(1)).unwrap().joined);
+    // A storage join does not wait for it.
+    let s = keys(Role::Storage);
+    let i = issued(lab.redeem(3, &s));
+    lab.check(&i, &s);
+    lab.reg
+        .commit(&crate::testutil::formed(&["core-1"]))
+        .unwrap();
+    let i = issued(lab.redeem(1, &k));
+    lab.check(&i, &k);
+    assert_eq!(lab.reg.state().member("core-1"), Some(1));
+}
+
+#[test]
+fn a_development_issuer_has_a_core_join_retry_until_form() {
+    let mut lab = Lab::new(false);
+    lab.core_token_unformed(1, "core-1");
+    let k = keys(Role::Core);
+    assert_eq!(
+        refusal(lab.redeem(1, &k)),
+        (Refusal::Retry(RETRY), Why::NotFormed)
+    );
+    let token = lab.reg.state().token(&token_id(1)).unwrap();
+    assert!(token.held.is_none() && !token.joined);
+    lab.reg
+        .commit(&crate::testutil::formed(&["core-1"]))
+        .unwrap();
+    let i = issued(lab.redeem(1, &k));
+    lab.check(&i, &k);
+    // A core node joined after Form gets the next number.
+    lab.core_token_unformed(2, "core-2");
+    let k2 = keys(Role::Core);
+    issued(lab.redeem(2, &k2));
+    assert_eq!(lab.reg.state().member("core-2"), Some(2));
 }

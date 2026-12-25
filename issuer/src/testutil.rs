@@ -62,7 +62,50 @@ pub(crate) fn token_made(token: u32, role: Role, node: &str) -> Entry {
         operator: "ana".into(),
         time: NOW,
         ek: None,
+        address: (role == Role::Core).then(|| core_address(node)),
     })
+}
+
+/// The address the test helpers give `node`'s core tokens, the same for
+/// every token of one node: 10.x.y.z from its name's SHA-256.
+pub(crate) fn core_address(node: &str) -> std::net::IpAddr {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(node.as_bytes());
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, h[0], h[1], h[2].max(1)))
+}
+
+/// A Formed naming `nodes`, members 1 to N in order, at their
+/// [`core_address`].
+pub(crate) fn formed(nodes: &[&str]) -> Entry {
+    Entry::Formed {
+        members: (1u64..)
+            .zip(nodes)
+            .map(|(member, node)| crate::entry::Founder {
+                node: (*node).to_owned(),
+                member,
+                address: core_address(node),
+            })
+            .collect(),
+        operator: "ana".into(),
+        time: NOW,
+    }
+}
+
+/// For tests about something else: when `node` is a core node and the
+/// registry is not formed yet, forms it with `node` alone, so its join is
+/// not held for Form. A later core node joins after Form.
+pub(crate) fn form_alone<D: crate::registry::Disk>(
+    registry: &mut crate::registry::Registry<D>,
+    role: Role,
+    node: &str,
+) {
+    let state = registry.state();
+    if role == Role::Core
+        && state.formed().is_none()
+        && !state.nodes().any(|(_, n)| n.role == Role::Core)
+    {
+        registry.commit(&formed(&[node])).expect("formed");
+    }
 }
 
 pub(crate) fn held(token: u32, role: Role, key_base: u32) -> Entry {

@@ -17,6 +17,7 @@ use super::*;
 use crate::cert::tests::{NOW as NOW_S, World};
 use crate::entry::{Entry, Id, TokenMade};
 use crate::join::Why;
+use crate::testutil::{core_address, form_alone};
 
 pub(crate) const NOW: u64 = NOW_S * 1000;
 const MINUTE: u64 = 60_000;
@@ -157,8 +158,10 @@ impl Lab {
                 operator: "ana".into(),
                 time: NOW,
                 ek: None,
+                address: (role == Role::Core).then(|| core_address(node)),
             }))
             .unwrap();
+        form_alone(&mut self.shared.registry().unwrap(), role, node);
     }
 
     fn handle(&self, link: &mut Script) -> Done {

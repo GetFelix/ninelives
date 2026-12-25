@@ -197,6 +197,13 @@ Decided, for the issuer's side:
   redeemed with other keys does. An unknown, expired or revoked token, a
   revoked node and a node with an active incarnation are refused with no
   alert; the issuer's output names which.
+- A core join waits for Form (following the proposed
+  [cluster formation](formation.md#the-founding-set)). With approval, it is
+  held as before and answered AwaitingApproval until it is both approved
+  and formed, in either order. A development issuer has nothing to approve,
+  so a core join before Form is a `retry`. A core node that joins after Form
+  is given the next Raft member number, once per node id; numbers are never
+  reused.
 
 ### Renewal
 
@@ -446,7 +453,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | Entry | Type | Fields |
 |---|---|---|
 | Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the five roots' fingerprints, the storage root's last ([0029](../decisions/0029-storage-peer-certificates.md)); the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
-| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)) |
+| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)); for a core token, the machine's address, tag 11, 4 or 16 bytes, absent in tokens made before it ([formation](formation.md)) |
 | TokenRevoked | 3 | Token id; operator; time |
 | Held | 4 | Token id; the proven kinds and public keys; time; for an attested join, the cluster key |
 | Blocked | 5 | Token id; time |
@@ -464,6 +471,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | ImageAllowed | 17 | The UKI's Authenticode hash; its PCR 11; its name; operator; time; the kernel's hash, if the firmware measures it |
 | ImageRemoved | 18 | The UKI's hash; operator; time |
 | AttestationFailed | 19 | Token id; the number of the check that failed; time. It closes the token |
+| Formed | 20 | The founding set, one record (tag 2, repeated) per member in order: its 8-byte member number (1 to N), its address's length (4 or 16) and address, then its node id; operator; time. Written once ([formation](formation.md), proposed) |
 
 Every public key the registry has ever seen is in a Held, Joined or Renewed
 entry, so join check 6 and the renew check need no separate list.
@@ -496,7 +504,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 
 | Command | Code | Arguments | Result |
 |---|---|---|---|
-| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)) | The join config blob, ready for the config partition |
+| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)); the core machine's address, required on a core token and refused on any other ([formation](formation.md), proposed) | The join config blob, ready for the config partition; refused for a core token without a usable address (not unspecified, multicast or broadcast), or for a founder at another address than Form recorded |
 | Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
 | Approve | 3 | Token id; the fingerprint the operator read on the console: the first 16 bytes of the held keys' SHA-256, all the console shows | done; not found; refused if no Held matches, if the token is Blocked, or if the 16 bytes differ from the first 16 of the Held keys' fingerprint |
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
@@ -513,6 +521,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Log | 15 | The index of the last entry read, optional; the most entries wanted, `1..=100` | The entries after it as signed mirror records, oldest first, at most 100 and 48 KiB, and the signed head ([security-log.md](security-log.md#records)); not found past the last entry; refused when Start names no log key |
 | Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
 | Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
+| Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md), proposed) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, or for a node without an unrevoked core token or whose tokens disagree on its address |
 
 Decided, for the Admin wire:
 
@@ -521,6 +530,9 @@ Decided, for the Admin wire:
   lifetime, 1 byte, and tag 6, the source range
   as the registry's TokenMade keeps it (the family, `4` or `6`, the address,
   then the prefix length). Without tag 5 the issuer's default applies.
+- Make token's address is tag 8, 4 bytes for IPv4 or 16 for IPv6. Form's
+  node ids are tag 3, as records from tag 1, one node id each, in member
+  order.
 - A node id is checked as the join checks one, and an operator name on the
   wire is 1 to 64 bytes of visible ASCII; which names a list may hold is
   the issuer's to check.

@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::testutil::{core_address, form_alone};
 use ninelives_join::wire::Refusal;
 use ninelives_join::wire::admin::{Command as AdminCommand, Outcome as AdminOutcome};
 
@@ -468,8 +469,10 @@ fn an_attested_core_join_over_tls_on_swtpm() {
                 operator: "ana".into(),
                 time: NOW_S * 1000,
                 ek: Some(ek.public.pin()),
+                address: Some(core_address("core-1")),
             }))
             .unwrap();
+        form_alone(&mut registry, Role::Core, "core-1");
         registry
             .commit(&Entry::ImageAllowed {
                 uki: Sha256::digest(b"the UKI image").into(),

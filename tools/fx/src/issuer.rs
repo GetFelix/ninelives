@@ -103,6 +103,7 @@ impl Ask {
                 source: *source,
                 // The EK pin for an attested core join is not taken yet.
                 ek: None,
+                address: None,
             },
             _ => return None,
         })

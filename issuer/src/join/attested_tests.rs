@@ -18,6 +18,7 @@ use super::*;
 use crate::cert::tests::{NOW as NOW_S, World};
 use crate::entry::TokenMade;
 use crate::log;
+use crate::testutil::{core_address, form_alone};
 
 const EVIDENCE: &[u8] = include_bytes!("../vectors/attested-evidence.bin");
 const NOW: u64 = NOW_S * 1000;
@@ -164,8 +165,10 @@ impl Lab {
                 operator: "ana".into(),
                 time: NOW,
                 ek: Some(pin.unwrap_or_else(|| Sha256::digest(evidence().ek).into())),
+                address: Some(core_address(node)),
             }))
             .unwrap();
+        form_alone(&mut self.reg, Role::Core, node);
     }
 
     fn req(&self, now: u64) -> Request {
@@ -447,8 +450,10 @@ fn evidence_comes_exactly_when_it_was_asked_for() {
             operator: "ana".into(),
             time: NOW,
             ek: None,
+            address: Some(core_address("core-9")),
         }))
         .unwrap();
+    form_alone(&mut lab.reg, Role::Core, "core-9");
     let req = lab.req(NOW);
     let secret = [9; 32];
     let answer = lab

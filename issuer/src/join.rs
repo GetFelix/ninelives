@@ -231,6 +231,9 @@ pub enum Why {
     /// An attested join failed this check (0 the AK, 1 to 6 step 6's);
     /// the token is spent and alerted.
     Attestation(u8),
+    /// A core join before Form, on an issuer that needs no approval
+    /// (formation.md): `retry`, since it clears once Form is sent.
+    NotFormed,
 }
 
 /// The issuer must stop with exit 78: a signed certificate failed its
@@ -282,7 +285,9 @@ pub struct Joins<'a, D: Disk> {
 #[must_use]
 pub fn refusal(why: Why) -> Refusal {
     match why {
-        Why::Late | Why::NoBrokers | Why::Intermediate | Why::Disk => Refusal::Retry(RETRY),
+        Why::Late | Why::NoBrokers | Why::Intermediate | Why::Disk | Why::NotFormed => {
+            Refusal::Retry(RETRY)
+        }
         Why::Kinds | Why::EkUnsupported => Refusal::BadRequest,
         _ => Refusal::TokenRefused,
     }
@@ -676,16 +681,23 @@ impl<D: Disk> Joins<'_, D> {
             }
         }
         let cluster_key = attested.as_ref().map(|a| a.cluster_key.as_slice());
-        if token.role == Role::Core
-            && self.policy.approval
-            && !self.approved(ch, &token, entries, cluster_key, req)?
-        {
-            return Ok((
-                Message::AwaitingApproval {
-                    fingerprint: held_fingerprint_attested(&held_keys(entries), cluster_key),
-                },
-                Note::Awaiting,
-            ));
+        // A core join waits for Form as it waits for approval
+        // (formation.md, "The founding set"): with approval, it is held and
+        // answered AwaitingApproval until both are in, in either order;
+        // without, there is nothing to approve, so it is told to retry.
+        let formed = state.formed().is_some();
+        if token.role == Role::Core && self.policy.approval {
+            let approved = self.approved(ch, &token, entries, cluster_key, req)?;
+            if !approved || !formed {
+                return Ok((
+                    Message::AwaitingApproval {
+                        fingerprint: held_fingerprint_attested(&held_keys(entries), cluster_key),
+                    },
+                    Note::Awaiting,
+                ));
+            }
+        } else if token.role == Role::Core && !formed {
+            return Err(Why::NotFormed.into());
         }
         let env = self.env(&token.node, token.role, req.now)?;
         let now = req.now / 1000;

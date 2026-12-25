@@ -160,6 +160,15 @@ Machine figures (CPU, memory, disk, network) need the collector's machine
 reports, whose read path is not designed. The sample in `src/data.rs` has the
 shape the pages need and is the only source in this build.
 
+The pages read a `Feed` (`src/feed.rs`): the machines, the workloads and the
+requests, each with how much is known of it: being read, current, out of date,
+refused or failed. A cluster will fill Overview, Workloads, the resource tree
+and the request strip first. Every other page then says "not available yet"
+and what it waits for (`waits` in `src/pages.rs`). To see this without a
+cluster, add `?state=` and one of `ready`, `empty`, `loading`, `stale`,
+`refused` or `failed` to a page's address in the web build. It is still the
+sample, and still says so.
+
 **Writes (planned, not built).** Submit on Run writes one request to
 `sys.intake`, the same request `fx run` writes; Stop writes a stop request for
 one workload. Each shows the exact request before it is sent, and admission
@@ -284,7 +293,8 @@ focuses the search box.
 
 ## Failure modes
 
-- **The read path fails or is slow** (planned). A page shows what it last
+- **The read path fails or is slow** (the states are built, the reads are
+  not). A page shows what it last
   read with its time, and says it is stale; it never shows a sample in place
   of real data.
 - **A record version it does not know** (planned). Shown as raw bytes in hex

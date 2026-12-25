@@ -9,24 +9,95 @@
 
 use dioxus::prelude::*;
 
+use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
-use crate::teams::NOW_MS;
+use crate::teams::{self, NOW_MS};
 
 /// What the pages read, one signal each. Whoever feeds it writes the signals,
 /// and every page that read one follows.
 #[derive(Clone, Copy)]
 pub(crate) struct Feed {
+    /// Every part of every page has something to show. A cluster fills only
+    /// what is below; [`crate::pages::waits`] says what the rest waits for.
+    pub(crate) whole: bool,
+    pub(crate) machines: Signal<Read<Vec<Host>>>,
     pub(crate) workloads: Signal<Read<Vec<Workload>>>,
+    /// Requests and what admission answered, newest first.
+    pub(crate) requests: Signal<Read<Vec<Entry>>>,
 }
 
 impl Feed {
-    /// The sample cluster, as it stands at 14:05:00.
-    pub(crate) fn sample() -> Feed {
+    /// The sample cluster, as it stands at 14:05:00. With a `state`, only the
+    /// parts a cluster can fill, each read in that state, so the page check
+    /// can look at them all without a cluster.
+    pub(crate) fn sample(state: Option<State>) -> Feed {
+        let (_, mut requests) = teams::audit();
+        requests.retain(|e| matches!(e.source, Source::Intake | Source::NodeOps));
+        requests.reverse();
+        let s = state.unwrap_or(State::Ready);
         Feed {
-            workloads: Signal::new(Read::Ready {
-                value: data::workloads(),
+            whole: state.is_none(),
+            machines: Signal::new(s.of(data::hosts(), "cache.read on nodes")),
+            workloads: Signal::new(s.of(data::workloads(), "cache.read on workloads")),
+            requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
+        }
+    }
+}
+
+/// One machine, as its last report left it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Host {
+    pub(crate) id: String,
+    /// The heading it is listed under.
+    pub(crate) group: String,
+    /// It stopped reporting.
+    pub(crate) lost: bool,
+    /// A word on how it is, such as how busy.
+    pub(crate) word: String,
+}
+
+/// The state to show the sample in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum State {
+    Ready,
+    Empty,
+    Loading,
+    Stale,
+    Refused,
+    Failed,
+}
+
+impl State {
+    pub(crate) fn named(name: &str) -> Option<State> {
+        Some(match name {
+            "ready" => State::Ready,
+            "empty" => State::Empty,
+            "loading" => State::Loading,
+            "stale" => State::Stale,
+            "refused" => State::Refused,
+            "failed" => State::Failed,
+            _ => return None,
+        })
+    }
+
+    fn of<T: Default>(self, value: T, grant: &str) -> Read<T> {
+        let why = "The connection to the cluster closed.".to_string();
+        match self {
+            State::Ready => Read::Ready { value, at: NOW_MS },
+            State::Empty => Read::Ready {
+                value: T::default(),
                 at: NOW_MS,
-            }),
+            },
+            State::Loading => Read::Loading,
+            State::Stale => Read::Stale {
+                value,
+                at: NOW_MS.saturating_sub(95_000),
+                why,
+            },
+            State::Refused => Read::Refused {
+                grant: grant.to_string(),
+            },
+            State::Failed => Read::Failed { why },
         }
     }
 }
@@ -247,6 +318,22 @@ mod tests {
         assert_eq!(said.map(|n| n.bad), Some(false));
         let said = Read::<Vec<u8>>::Loading.notice("workloads");
         assert_eq!(said.map(|n| n.bad), Some(false));
+    }
+
+    #[test]
+    fn a_state_shows_the_sample_only_where_there_is_a_value() {
+        for (name, shows) in [
+            ("ready", true),
+            ("empty", true),
+            ("stale", true),
+            ("loading", false),
+            ("refused", false),
+            ("failed", false),
+        ] {
+            let read = State::named(name).map(|s| s.of(vec![1], "a grant"));
+            assert_eq!(read.map(|r| r.value().is_some()), Some(shows), "{name}");
+        }
+        assert_eq!(State::named("live"), None);
     }
 
     #[test]

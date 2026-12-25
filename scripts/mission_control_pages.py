@@ -71,6 +71,16 @@ PAGES = [
     ("/r/:noun/:name", "/r/vm/no-such-vm", "vm-unknown"),
     ("/access", "/access", "access"),
     ("/audit", "/audit", "audit"),
+    # What a cluster can fill, in each state a read can be in (src/feed.rs).
+    ("/", "/?state=ready", "overview-ready"),
+    ("/", "/?state=loading", "overview-loading"),
+    ("/", "/?state=stale", "overview-stale"),
+    ("/", "/?state=refused", "overview-refused"),
+    ("/workloads", "/workloads?state=ready", "workloads-ready"),
+    ("/workloads", "/workloads?state=empty", "workloads-empty"),
+    ("/workloads", "/workloads?state=stale", "workloads-stale"),
+    ("/workloads", "/workloads?state=failed", "workloads-failed"),
+    ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
 ]
 
 # A laptop, a small window beside something else, and a phone.

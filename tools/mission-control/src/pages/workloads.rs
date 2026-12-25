@@ -70,9 +70,11 @@ pub(crate) fn Workloads() -> Element {
             ReadNotice { notice }
         };
     };
-    let is_ta = w.name == "temp-alerts";
-    let is_cam = w.name == "cam-dedupe";
-    let state = if w.name == "temp-stats" {
+    // The sample knows more of a workload than the list says.
+    let whole = feed.whole;
+    let is_ta = whole && w.name == "temp-alerts";
+    let is_cam = whole && w.name == "cam-dedupe";
+    let state = if whole && w.name == "temp-stats" {
         "running · moved from worker-2 at 13:52:19".to_string()
     } else if w.system {
         format!("{} · system", w.state)
@@ -135,21 +137,27 @@ pub(crate) fn Workloads() -> Element {
             Kpi {
                 label: "Need an operator",
                 value: "{tally.need_operator}",
-                spark: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                span { class: "bad", "cam-dedupe since 13:58" }
+                spark: if whole { vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0] } else { vec![] },
+                if whole {
+                    span { class: "bad", "cam-dedupe since 13:58" }
+                } else {
+                    "of {tally.all}"
+                }
             }
             Kpi {
                 label: "Most behind",
                 value: most_by,
                 small: "records".to_string(),
-                spark: vec![0.0, 1.7, 5.0, 8.3, 10.8, 14.9, 17.4, 19.0, 21.5, 23.2, 24.0, 24.0],
+                spark: if whole { vec![0.0, 1.7, 5.0, 8.3, 10.8, 14.9, 17.4, 19.0, 21.5, 23.2, 24.0, 24.0] } else { vec![] },
                 {most}
             }
-            Kpi {
-                label: "Effects in flight",
-                value: "2",
-                spark: vec![0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0],
-                "p95 1.4 s"
+            if whole {
+                Kpi {
+                    label: "Effects in flight",
+                    value: "2",
+                    spark: vec![0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0],
+                    "p95 1.4 s"
+                }
             }
         }
 
@@ -199,10 +207,12 @@ pub(crate) fn Workloads() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
-                div { class: "actions",
-                    Link { class: "btn", to: Route::Why {}, "Why" }
-                    Link { class: "btn", to: Route::Run {}, "Change spec" }
-                    button { class: "btn", onclick: move |_| stop_open.set(true), "Stop" }
+                if whole {
+                    div { class: "actions",
+                        Link { class: "btn", to: Route::Why {}, "Why" }
+                        Link { class: "btn", to: Route::Run {}, "Change spec" }
+                        button { class: "btn", onclick: move |_| stop_open.set(true), "Stop" }
+                    }
                 }
             }
             dl { class: "kv",
@@ -210,14 +220,21 @@ pub(crate) fn Workloads() -> Element {
                 dd { {state} }
                 dt { "Holder" }
                 dd { "{w.holder} · epoch {w.epoch}" }
-                dt { "Lease" }
-                dd { {lease} }
+                if whole {
+                    dt { "Lease" }
+                    dd { {lease} }
+                }
                 dt { "Input lag" }
                 dd { "{w.lag}" }
-                dt { "Submitted by" }
-                dd { {submitted} }
-                dt { "Spec" }
-                dd { {spec} }
+                if whole {
+                    dt { "Submitted by" }
+                    dd { {submitted} }
+                    dt { "Spec" }
+                    dd { {spec} }
+                } else {
+                    dt { "Last output" }
+                    dd { "{w.last}" }
+                }
             }
             if stop_open() {
                 div { class: "callout", style: "margin-top:var(--space-4)",
@@ -244,7 +261,12 @@ pub(crate) fn Workloads() -> Element {
                     "."
                 }
             }
-            if !is_ta && !is_cam {
+            if !whole {
+                p { class: "note",
+                    "Its records, lease history, effects, spec and state are not available here yet."
+                }
+            }
+            if whole && !is_ta && !is_cam {
                 p { class: "note",
                     "The sample has records for temp-alerts only. Open temp-alerts to see the records, lease history, effects, spec and state views."
                 }

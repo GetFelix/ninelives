@@ -24,12 +24,9 @@ the machine's $DATA. The result is one `join-result:` line, and the exit
 status is 0 only if every check held.
 
 What it does not show is the image: the init's sandbox, the config
-partition PID 1 opens, the time service and the network. The qemu test
-that boots the production image against this issuer waits on what the
-production image lacks (join.md, "Test plan"): a service whose `join_env`
-names FELIXD_NODE_ID, FELIX_NODE_ID and FELIX_BROKERS, without which its
-join refuses every answer a real issuer sends. `write_config` and
-`join_errors` are its pieces that don't need it.
+partition PID 1 opens, the time service and the network. That is the qemu
+test's, which boots the production image against this issuer (join.md, "Test
+plan") and isn't built yet. `write_config` and `join_errors` are its pieces.
 
 Every key here is made for this run and is worth nothing outside it.
 """
@@ -56,8 +53,8 @@ ROLE, NODE = "storage", "storage-1"
 # The names a storage machine's answer carries (issuer/src/join.rs, env):
 # the node id under its two names, and the storage brokers with Felix's client port, this
 # machine's own among them. The join refuses an answer with a name the
-# image's services do not list in join_env, so --join-env lists them as an
-# image with felixd's and the broker's services will.
+# image's services do not list in join_env, so --join-env lists them as the
+# production image's felixd and broker services do.
 JOIN_ENV = ("FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_NODE_ID")
 BROKER_PORT = 7000
 # The partition, the join config's layout (join.md, "The config partition").

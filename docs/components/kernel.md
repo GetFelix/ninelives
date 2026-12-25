@@ -150,7 +150,9 @@ kernel/
     qemu-x86_64.config        the full resolved .config, committed
     qemu-aarch64.config
     qemu-compute-<arch>.config  the compute profile's, committed
+    qemu-guest-<arch>.config  the guest profile's, committed
   profiles/compute.toml       what the compute profile changes in policy.toml
+  profiles/guest.toml         what the guest profile changes in policy.toml
   policy.toml                 options that must be set or unset, expected
                               sysctls, required command line words and the
                               image parameters allowed beside them; a common
@@ -262,6 +264,20 @@ The profile's file can only do what review can see:
 
 A hardening-checker exception may name the profiles it holds for
 (`profiles`); one the profile fixes is limited to `base`.
+
+**The guest profile** ([app-runner.md](app-runner.md), [#508](https://github.com/GetFelix/ninelives/issues/508))
+is not a machine's kernel: it is the app runner's VM kernel, which runs one
+program's containers under `nl-runner`, so what it adds is surface inside a
+guest whose root is nobody on the host. It keeps every other line of the
+policy, no modules, no user or network namespaces among them.
+
+| On | Why |
+|---|---|
+| `BLK_DEV_INITRD`, no `RD_*` decompressor | `nl-runner` is the initial file system, uncompressed in the UKI |
+| `VIRTIO_CONSOLE` | The channel to `nl-guest` is one virtio serial port |
+| `OVERLAY_FS`, `TMPFS_XATTR` | A container runs on its read-only image with an overlay in memory |
+| `IPC_NS`, `UTS_NS` | Each container's own IPC and host name |
+| `SYSVIPC`, `POSIX_MQUEUE`, `BINFMT_SCRIPT` | What programs packaged as images expect: PostgreSQL's interlock segment, Docker's `/dev/mqueue`, entry points that are scripts |
 
 **The compute profile** ([#347](https://github.com/GetFelix/ninelives/issues/347))
 is for machines that run VMs ([#264](https://github.com/GetFelix/ninelives/issues/264),

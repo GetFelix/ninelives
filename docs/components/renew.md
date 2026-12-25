@@ -4,8 +4,9 @@ Status: design, in review. Part of S19, one machine with its own credentials
 ([#63](https://github.com/GetFelix/ninelives/issues/63)). Slices 2 to 4 are
 built in [`join/`](../../join/): the join's three `NINELIVES_*` lines
 (`exchange::issuer_lines`), the library (`renewal.rs`) and the `nl-renew`
-binary (`renewd.rs`). No image lists the names in `join_env` or runs a
-helper yet; that is slice 5.
+binary (`renewd.rs`). The production image runs `renew-controlplane`,
+`renew-broker` and `renew-felixd` and lists the names in `join_env`
+(`images/production/init.toml`); slice 5's qemu renewal test is not built.
 
 `nl-renew` keeps one service's certificates alive after the join. The
 issuer's side of every message is fixed in the [issuer design](issuer.md#renewal)

@@ -51,14 +51,17 @@ pub enum Controller {
     Scsi,
     Virtio,
     Sata,
+    /// Only VMware and VirtualBox have it.
+    Nvme,
 }
 
 impl Controller {
-    const ALL: [(&'static str, Controller, u8); 4] = [
+    const ALL: [(&'static str, Controller, u8); 5] = [
         ("ide", Controller::Ide, 3),
         ("scsi", Controller::Scsi, 30),
         ("virtio", Controller::Virtio, 15),
         ("sata", Controller::Sata, 5),
+        ("nvme", Controller::Nvme, 15),
     ];
 }
 
@@ -150,9 +153,19 @@ pub struct Nic {
     pub address6: bool,
 }
 
+/// What the VM was written down by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A Proxmox backup.
+    Proxmox,
+    /// An OVF, from ESXi, vCenter, Workstation or VirtualBox.
+    Ovf,
+}
+
 /// The configuration, without what an import has no use for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conf {
+    pub source: Source,
     pub name: Option<String>,
     /// What the VM starts with: `vcpus`, or `cores` times `sockets`.
     pub vcpus: u32,
@@ -193,6 +206,10 @@ pub struct Conf {
 pub struct Notes(String);
 
 impl Notes {
+    pub(crate) fn new(text: &str) -> Notes {
+        Notes(text.to_owned())
+    }
+
     pub fn text(&self) -> &str {
         &self.0
     }
@@ -266,8 +283,15 @@ impl Conf {
             .map_or_else(|| format!("drive-{drive}"), |(_, device)| device.clone())
     }
 
-    fn nothing() -> Conf {
+    /// Says that `device` holds this drive.
+    pub(crate) fn map_device(&mut self, drive: &str, device: &str) {
+        self.devices.push((drive.to_owned(), device.to_owned()));
+    }
+
+    /// A VM that says nothing of itself, as Proxmox takes it.
+    pub(crate) fn nothing() -> Conf {
         Conf {
+            source: Source::Proxmox,
             name: None,
             vcpus: 1,
             memory_mib: 512,

@@ -9,24 +9,119 @@
 
 use dioxus::prelude::*;
 
+use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
-use crate::teams::NOW_MS;
+use crate::teams::{self, NOW_MS};
 
 /// What the pages read, one signal each. Whoever feeds it writes the signals,
 /// and every page that read one follows.
 #[derive(Clone, Copy)]
 pub(crate) struct Feed {
+    /// Every part of every page has something to show. A cluster fills only
+    /// what is below; [`crate::pages::waits`] says what the rest waits for.
+    pub(crate) whole: bool,
+    pub(crate) machines: Signal<Read<Vec<Host>>>,
     pub(crate) workloads: Signal<Read<Vec<Workload>>>,
+    /// Requests and what admission answered, newest first.
+    pub(crate) requests: Signal<Read<Vec<Entry>>>,
 }
 
 impl Feed {
-    /// The sample cluster, as it stands at 14:05:00.
-    pub(crate) fn sample() -> Feed {
+    /// The sample cluster, as it stands at 14:05:00. With a `state`, only the
+    /// parts a cluster can fill, each read in that state, so the page check
+    /// can look at them all without a cluster.
+    pub(crate) fn sample(state: Option<State>) -> Feed {
+        let (_, mut requests) = teams::audit();
+        requests.retain(|e| matches!(e.source, Source::Intake | Source::NodeOps));
+        requests.reverse();
+        let s = state.unwrap_or(State::Ready);
         Feed {
-            workloads: Signal::new(Read::Ready {
-                value: data::workloads(),
+            whole: state.is_none(),
+            machines: Signal::new(s.of(data::hosts(), "cache.read on nodes")),
+            workloads: Signal::new(s.of(data::workloads(), "cache.read on workloads")),
+            requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
+        }
+    }
+}
+
+impl Feed {
+    /// Whether every read is current.
+    pub(crate) fn current(&self) -> bool {
+        self.machines.read().current()
+            && self.workloads.read().current()
+            && self.requests.read().current()
+    }
+
+    /// What to tell the person about the reads that are not current. Reads in
+    /// the same state share one line, so a lost connection is said once.
+    pub(crate) fn notices(&self) -> Vec<Notice> {
+        let (w, m, r) = (
+            self.workloads.read(),
+            self.machines.read(),
+            self.requests.read(),
+        );
+        together(&[
+            ("workloads", &|what| w.notice(what)),
+            ("machines", &|what| m.notice(what)),
+            ("requests", &|what| r.notice(what)),
+        ])
+    }
+}
+
+/// One machine, as its last report left it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Host {
+    pub(crate) id: String,
+    /// The heading it is listed under.
+    pub(crate) group: String,
+    /// It stopped reporting.
+    pub(crate) lost: bool,
+    /// A word on how it is, such as how busy.
+    pub(crate) word: String,
+}
+
+/// The state to show the sample in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum State {
+    Ready,
+    Empty,
+    Loading,
+    Stale,
+    Refused,
+    Failed,
+}
+
+impl State {
+    pub(crate) fn named(name: &str) -> Option<State> {
+        Some(match name {
+            "ready" => State::Ready,
+            "empty" => State::Empty,
+            "loading" => State::Loading,
+            "stale" => State::Stale,
+            "refused" => State::Refused,
+            "failed" => State::Failed,
+            _ => return None,
+        })
+    }
+
+    fn of<T: Default>(self, value: T, grant: &str) -> Read<T> {
+        let why = "The connection to the cluster closed.".to_string();
+        match self {
+            State::Ready => Read::Ready { value, at: NOW_MS },
+            State::Empty => Read::Ready {
+                value: T::default(),
                 at: NOW_MS,
-            }),
+            },
+            State::Loading => Read::Loading,
+            State::Stale => Read::Stale {
+                value,
+                at: NOW_MS.saturating_sub(95_000),
+                why,
+            },
+            State::Refused => Read::Refused {
+                grant: grant.to_string(),
+            },
+            State::Failed => Read::Failed { why },
         }
     }
 }
@@ -68,6 +163,11 @@ impl<T> Hollow for Vec<T> {
 }
 
 impl<T> Read<T> {
+    /// Whether the value is there and not an old one.
+    pub(crate) fn current(&self) -> bool {
+        matches!(self, Read::Ready { .. })
+    }
+
     /// What is known after reading again at `at`. A failure keeps the last
     /// value and says how old it is. A refusal drops it: a person who may no
     /// longer read something is not shown it.
@@ -135,6 +235,32 @@ pub(crate) struct Notice {
     pub(crate) detail: String,
     /// Something is wrong, rather than not there yet.
     pub(crate) bad: bool,
+}
+
+/// A thing that is read, and its notice under a given name.
+type Named<'a> = (&'a str, &'a dyn Fn(&str) -> Option<Notice>);
+
+fn together(reads: &[Named]) -> Vec<Notice> {
+    let mut groups: Vec<(Notice, Vec<&str>, Named)> = Vec::new();
+    for read in reads {
+        let Some(state) = read.1("") else { continue };
+        match groups.iter_mut().find(|g| g.0 == state) {
+            Some(g) => g.1.push(read.0),
+            None => groups.push((state, vec![read.0], *read)),
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(_, names, (_, notice))| notice(&list(&names)))
+        .collect()
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn list(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
 }
 
 /// `HH:MM:SS UTC`.
@@ -237,6 +363,7 @@ mod tests {
         for before in states {
             let read = before.then(Ok(vec![2]), AT + 1);
             assert_eq!(read.value(), Some(&vec![2]));
+            assert!(read.current());
             assert_eq!(read.notice("workloads"), None);
         }
     }
@@ -247,6 +374,54 @@ mod tests {
         assert_eq!(said.map(|n| n.bad), Some(false));
         let said = Read::<Vec<u8>>::Loading.notice("workloads");
         assert_eq!(said.map(|n| n.bad), Some(false));
+    }
+
+    #[test]
+    fn a_state_shows_the_sample_only_where_there_is_a_value() {
+        for (name, shows) in [
+            ("ready", true),
+            ("empty", true),
+            ("stale", true),
+            ("loading", false),
+            ("refused", false),
+            ("failed", false),
+        ] {
+            let read = State::named(name).map(|s| s.of(vec![1], "a grant"));
+            assert_eq!(read.map(|r| r.value().is_some()), Some(shows), "{name}");
+        }
+        assert_eq!(State::named("live"), None);
+    }
+
+    #[test]
+    fn reads_in_the_same_state_share_a_line() {
+        let stale = ready(vec![1]).then(Err(failed()), AT);
+        let late = Read::Ready {
+            value: vec![1],
+            at: AT + 1_000,
+        }
+        .then(Err(failed()), AT);
+        let titles = |a: &Read<Vec<u8>>, b: &Read<Vec<u8>>, c: &Read<Vec<u8>>| -> Vec<String> {
+            together(&[
+                ("a", &|n| a.notice(n)),
+                ("b", &|n| b.notice(n)),
+                ("c", &|n| c.notice(n)),
+            ])
+            .into_iter()
+            .map(|n| n.title)
+            .collect()
+        };
+        assert_eq!(titles(&stale, &stale, &stale).len(), 1);
+        assert!(
+            titles(&stale, &stale, &stale)
+                .concat()
+                .contains("a, b and c")
+        );
+        assert_eq!(titles(&stale, &late, &stale).len(), 2);
+        assert_eq!(
+            titles(&Read::Loading, &ready(vec![1]), &Read::Loading),
+            ["Reading a and c…"]
+        );
+        assert!(titles(&ready(vec![1]), &ready(vec![1]), &ready(vec![1])).is_empty());
     }
 
     #[test]

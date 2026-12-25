@@ -7,6 +7,8 @@
 //! every page. A reader for real state replaces this module behind the same
 //! types.
 
+use crate::feed::Host;
+
 /// Seconds of history the timeline covers, from 13:40:00.
 pub(crate) const SPAN_S: u32 = 1500;
 /// worker-2's last report; its lease on temp-stats runs out 5 s later.
@@ -483,7 +485,7 @@ fn w(name: &str, holder: &str, epoch: u32, state: &str, lag: &str, last: &str) -
 }
 
 /// More records behind than this, and a workload counts as behind.
-const KEEPS_UP: u64 = 10;
+pub(crate) const KEEPS_UP: u64 = 10;
 
 /// How a cluster's workloads stand, counted.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -528,6 +530,21 @@ impl Tally {
     pub(crate) fn keeping_up(&self) -> u32 {
         self.running().saturating_sub(self.behind)
     }
+}
+
+/// The machines as a list shows them.
+pub(crate) fn hosts() -> Vec<Host> {
+    machines()
+        .into_iter()
+        .map(|m| Host {
+            id: m.id.to_string(),
+            group: m.role.group().to_string(),
+            lost: m.lost(),
+            word: m
+                .cpu_pct
+                .map_or_else(|| "lost".to_string(), |p| format!("{p}%")),
+        })
+        .collect()
 }
 
 /// Needs-you first, then as the mockup orders them.

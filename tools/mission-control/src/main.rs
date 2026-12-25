@@ -124,7 +124,9 @@ fn App() -> Element {
     let at = use_signal(|| data::SPAN_S);
     let workload = use_signal(|| Some("temp-alerts".to_string()));
     use_context_provider(|| Moment { at, workload });
-    use_context_provider(feed::Feed::sample);
+    use_context_provider(|| {
+        feed::Feed::sample(page::asked_state().and_then(|s| feed::State::named(&s)))
+    });
     let session = use_signal(teams::Session::new);
     use_context_provider(|| session);
     let font = format!(

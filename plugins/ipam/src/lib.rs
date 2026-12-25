@@ -15,9 +15,24 @@ pub mod alloc;
 
 use std::net::Ipv4Addr;
 
+/// What a network is (volumes-and-networks.md, "Two kinds").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// VMs on it reach each other and nobody else: a VLAN for now, a
+    /// tunnel later.
+    Private,
+    /// The network the machines themselves are on; at most one a cluster.
+    Lan,
+}
+
+/// The number a network has inside: `0` for the LAN, 1 to 4094 for a
+/// VLAN, 4096 and up for a tunnel (not built yet). 4095 is never used.
+pub const LAN_VLAN: u16 = 0;
+
 /// A network (guest-leases.md, "A network"), as its desired entry has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Network {
+    pub kind: Kind,
     pub vlan: u16,
     pub subnet: Ipv4Addr,
     pub prefix: u8,
@@ -63,9 +78,20 @@ impl Network {
         Some(a) == self.gateway || a == self.responder
     }
 
+    /// Whether two networks' subnets share an address.
+    pub fn overlaps(&self, other: &Network) -> bool {
+        let shorter = self.prefix.min(other.prefix);
+        let mask = u32::MAX << (32u8.saturating_sub(shorter));
+        u32::from(self.subnet) & mask == u32::from(other.subnet) & mask
+    }
+
     /// Checks the entry whole.
     pub fn check(&self) -> Result<(), NetworkError> {
-        if !(1..=4094).contains(&self.vlan) {
+        let vlan_ok = match self.kind {
+            Kind::Lan => self.vlan == LAN_VLAN,
+            Kind::Private => (1..=4094).contains(&self.vlan),
+        };
+        if !vlan_ok {
             return Err(NetworkError::Vlan);
         }
         if !(8..=30).contains(&self.prefix) || u32::from(self.subnet) & !self.mask() != 0 {

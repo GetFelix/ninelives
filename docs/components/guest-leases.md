@@ -29,10 +29,17 @@ image gets it in its cloud-init seed as well.
 A network is a desired entry, `network/<name>`:
 
 ```json
-{"vlan": 120, "subnet": "10.20.0.0/24", "gateway": "10.20.0.1",
- "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.250"],
- "responder": "10.20.0.3"}
+{"kind": "private", "vlan": 3000, "subnet": "10.20.0.0/24", "gateway": "10.20.0.1",
+ "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.249"],
+ "responder": "10.20.0.250"}
 ```
+
+The controller writes it from a `network/create@1` or `network/change@1`
+([volumes-and-networks.md](volumes-and-networks.md)): `vlan` is `0` for the
+LAN, the one named, the one the network had, or the lowest free one of the
+cluster's range (3000 to 3999 unless its settings say otherwise), and the
+responder takes the last address of the pool asked for, so on a LAN it is in
+the range set aside for NineLives too.
 
 `pool` is the range the controller hands out, inside `subnet`, holding
 neither the gateway nor the responder's address nor the subnet's own or

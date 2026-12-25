@@ -82,6 +82,10 @@ jobs:
           fetch-depth: 2
       - name: Scripts compile
         run: python3 -m compileall -q scripts site/scripts
+      - name: Architecture page
+        # Every decision has a place on it, and every path it names exists. A pull
+        # request that touches something it shows gets a reminder, never a failure.
+        run: python3 site/scripts/check_architecture.py ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '' }}
       - name: Pinned cosign
         # The Sigstore bundle tests run the same binary the fetch phase does,
         # checked against the hash in images/tools.toml.

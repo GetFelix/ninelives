@@ -94,6 +94,15 @@ fn a_node_whose_entry_is_gone_is_not_there() {
 }
 
 #[test]
+fn machines_are_the_nodes_a_look_lists() {
+    let mut log = cluster();
+    cached(&mut log, "drains", "node-a", b"{}".to_vec());
+    let look = run(look(&log, &Memory::default())).unwrap().nodes.unwrap();
+    assert_eq!(run(machines(&log)).unwrap(), look);
+    assert_eq!(look["node-a"].leases, 1);
+}
+
+#[test]
 fn a_drained_node_says_so() {
     let mut log = cluster();
     cached(&mut log, "drains", "node-a", b"{}".to_vec());

@@ -2,6 +2,8 @@
 /mkosi.cache/
 /mkosi.builddir/
 target/
+# A module named target, not a build directory.
+!/system/names/src/target/
 *.raw
 *.qcow2
 __pycache__/

@@ -710,7 +710,7 @@ booting through UEFI.
 | Disk | `VIRTIO_BLK`, `EFI_PARTITION` (GPT, with partition names in uevents for the init) | same |
 | Network | `VIRTIO_NET`, with UDP GSO and GRO (N2) from the core | same |
 | Entropy | `HW_RANDOM_VIRTIO`, which also seeds the boot | same; aarch64 KASLR also needs the firmware's RNG |
-| Clock | `RTC_DRV_CMOS`; `PTP_1588_CLOCK_KVM`, so chrony can use the hypervisor's clock (S15) | `RTC_DRV_PL031`; `PTP_1588_CLOCK_KVM` |
+| Clock | `RTC_DRV_CMOS`; `PTP_1588_CLOCK_KVM`, so chrony can use the hypervisor's clock (S15) | `RTC_DRV_EFI`, since `virt`'s PL031 is the firmware's and not in its ACPI tables; `PTP_1588_CLOCK_KVM` |
 | Power button, watchdog | as in the table above | as above; `i6300esb` is a PCI device and works on `virt` too |
 | TPM, for the attested join | `TCG_TPM`, `TCG_TIS` (qemu's `tpm-tis`), `TCG_CRB`; `HW_RANDOM_TPM`, the RNG where there is no virtio-rng; `TCG_TPM2_HMAC=n` | `TCG_TPM`, `TCG_TIS` (qemu's `tpm-tis-device`), `TCG_CRB`; same |
 

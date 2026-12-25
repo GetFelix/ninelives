@@ -173,7 +173,7 @@ fn read_bios_log() -> Result<Read, Errno> {
 }
 
 /// Reads at most `max` bytes of a kernel file.
-fn read_small(path: &str, max: usize) -> Result<Vec<u8>, Errno> {
+pub(crate) fn read_small(path: &str, max: usize) -> Result<Vec<u8>, Errno> {
     let fd = open(
         path,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,

@@ -32,6 +32,17 @@ Nothing built this way is signed or published. The `boot` job boots the image
 in qemu; `tools/boot.sh --image <the .raw> --out <dir>` does the same on a
 Linux host.
 
+[`production/`](production/) holds what only the production image runs:
+the first-boot join, `nl-join` (phase 2, `first_boot`, at its own uid
+`join`, with the config partition on fd 3, the TPM and one connection to
+the issuer's port; [join design](../docs/components/join.md), #5). The
+issuer image is provisioned rather than joined, and the test and
+development images join nothing, so none of them has it. The `boot` job's
+image has an all-zero config partition, which a non-cloud join refuses
+for good with exit 78; the boot check takes the machine's `degraded`
+state after that exit, and only after it, as an unprovisioned machine's
+(`boot_image.py`, `unprovisioned`).
+
 `image-issuer` builds the `issuer` variant (`NL_VARIANT=issuer`), an issuer
 machine's image: the production init, `nl-issuer` (`scripts/init-build.sh
 build --work <dir> --issuer`, passed as `tools/image.sh --issuer <file>`)

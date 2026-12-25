@@ -21,7 +21,7 @@ reason = "libgcc-s1 depends on it (S1)"
 
 [[package]]
 name = "chrony"
-reason = "chronyd, the time service (S15, #59): the hypervisor's clock through PTP_1588_CLOCK_KVM in qemu, NTS elsewhere; run as `_chrony` with CAP_SYS_TIME only"
+reason = "chronyd, the time service (S15, #59): the hypervisor's clock through PTP_1588_CLOCK_KVM in qemu, NTS elsewhere; run as `time` with CAP_SYS_TIME only"
 
 [[package]]
 name = "libgnutls30t64"

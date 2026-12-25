@@ -1,0 +1,15 @@
+# The production image's users and groups, after images/users.toml's.
+
+# The first-boot join, nl-join (join.md, "Privileges, sandbox and egress";
+# #5). Its uid runs once, so nothing later shares it (T71).
+[[user]]
+name = "join"
+uid = 920
+gid = 920
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S20, T71: the join runs once under a uid of its own"
+
+[[group]]
+name = "join"
+gid = 920

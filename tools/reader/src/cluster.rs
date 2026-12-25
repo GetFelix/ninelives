@@ -126,10 +126,7 @@ pub struct Memory {
 pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, ReadError> {
     let specs = log.entries(names::WORKLOADS).await?;
     let leases = log.entries(names::LEASES).await?;
-    let leases: BTreeMap<&str, Result<Lease, String>> = leases
-        .iter()
-        .map(|(id, v)| (id.as_str(), Lease::decode(v).map_err(|e| e.to_string())))
-        .collect();
+    let leases = decoded(&leases);
     let rows = specs.iter().map(|(id, spec)| {
         let lease = leases.get(id.as_str());
         async move {
@@ -160,6 +157,23 @@ pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, Rea
         workloads: stream::iter(rows).buffered(AT_ONCE).collect().await,
         nodes,
     })
+}
+
+/// The machines alone, as [`look`] lists them: the `nodes` cache, each with
+/// its mark in `drains` and the live leases that name it. fx's `/node` paths
+/// read them here, so `fx ls /node` and mission control's machines are the
+/// same records (#505).
+pub async fn machines<L: Caches>(log: &L) -> Result<BTreeMap<String, Node>, ReadError> {
+    let leases = log.entries(names::LEASES).await?;
+    nodes(log, &decoded(&leases)).await
+}
+
+/// The `leases` cache's values, decoded, by workload id.
+fn decoded(leases: &BTreeMap<String, Vec<u8>>) -> BTreeMap<&str, Result<Lease, String>> {
+    leases
+        .iter()
+        .map(|(id, v)| (id.as_str(), Lease::decode(v).map_err(|e| e.to_string())))
+        .collect()
 }
 
 async fn nodes<L: Caches>(

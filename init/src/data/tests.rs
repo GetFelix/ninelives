@@ -380,7 +380,8 @@ fn the_image_config_gets_only_the_fixed_directories() {
             "join",
             "credentials",
             "trust",
-            "tpm"
+            "tpm",
+            "credentials/time"
         ]
     );
 }

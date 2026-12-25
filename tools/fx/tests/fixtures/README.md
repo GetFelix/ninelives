@@ -52,3 +52,14 @@ the sums:
 ```sh
 cd $fixtures/components && sha256sum *.wasm > SHA256SUMS
 ```
+
+## Backups
+
+`vm-import/` holds one Proxmox backup, compressed with zstd and with gzip by
+those tools and not by the libraries that read it. No Proxmox made it: a test
+in `plugins/vm-import` writes it.
+
+```sh
+cd plugins/vm-import
+VM_IMPORT_FIXTURE=/tmp/shop.vma cargo test fixture -- --ignored
+```

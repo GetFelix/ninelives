@@ -61,7 +61,7 @@ pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
         let renewed = || conn::changed(conn) != files;
         match Felix::check(conn).await {
             Ok(felix) => {
-                let token = conn::read_token(&conn.token_file).ok();
+                let token = conn::token(conn).ok();
                 let own = token
                     .and_then(|token| names::principal(&token))
                     .and_then(|principal| names::own_view(&principal));

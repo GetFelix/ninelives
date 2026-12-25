@@ -13,14 +13,17 @@
 //!    token, the salt and a request signed with the key. The ID token is
 //!    dropped after it.
 //!
-//! The certificate is kept as `person.pem` in the tenant's token directory
-//! (0700, 0600), the leaf then the People intermediate, and its key in the
-//! kernel's user keyring until the certificate ends, never in a file (I2).
-//! A run while the certificate has more than [`MARGIN`] left and its key is
-//! still in the keyring signs in again only if asked to; otherwise it says
-//! so and is done. Where there is no keyring, there is no sign-in.
+//! 4. **Exchange.** The ID token, at the control plane, over TLS with the
+//!    new certificate and its key, for the person's Felix session
+//!    ([`crate::session`]). The ID token is dropped after it.
 //!
-//! The Felix exchange (step 4) is not here yet.
+//! The certificate is kept as `person.pem` in the tenant's token directory
+//! (0700, 0600), the leaf then the People intermediate, and its key and the
+//! session's tokens in the kernel's user keyring until the certificate
+//! ends, never in a file (I2, I6). A run while the certificate has more
+//! than [`MARGIN`] left, its key is still in the keyring and its session
+//! holds a refresh token signs in again only if asked to; otherwise it says
+//! so and is done. Where there is no keyring, there is no sign-in.
 
 use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -40,7 +43,8 @@ use crate::idp::discover;
 use crate::issuer::{base64url, hex};
 use crate::people::{Chain, PersonCa};
 use crate::render::escape;
-use crate::tokens::{MARGIN, Store};
+use crate::session::{Exchanged, Identity};
+use crate::tokens::{Felix, MARGIN, Store};
 use crate::web::{Web, form_encode, percent_decode};
 
 /// The file fx keeps a person's certificate in, in the tenant's token
@@ -51,9 +55,10 @@ pub(crate) const FILE: &str = "person.pem";
 pub(crate) const MAX_AGE: u64 = 43_200;
 /// How long fx waits for the browser to come back.
 pub(crate) const WAIT: Duration = Duration::from_secs(300);
-/// The longest key read back from the keyring: a P-256 PKCS#8 document is
-/// 138 bytes.
-const MAX_KEY: usize = 512;
+/// The longest secret read back from the keyring: the kernel's limit for
+/// its `user` keys. A P-256 PKCS#8 document is 138 bytes; a Felix token is
+/// longer, with every permission it carries.
+const MAX_SECRET: usize = 32_767;
 
 /// `fx login`'s settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +69,10 @@ pub(crate) struct Login {
     pub(crate) tenant: String,
     /// The cluster issuer's name, whose `people.` name `nl-people` has.
     pub(crate) issuer_name: String,
+    /// The control plane's `host:port`, where the ID token is exchanged.
+    pub(crate) control_plane: String,
+    /// The cluster CA, which the control plane's certificate chains to.
+    pub(crate) ca_file: PathBuf,
     /// The issuer root's pin.
     pub(crate) issuer_root: [u8; 32],
     /// `nl-people`'s addresses.
@@ -75,10 +84,12 @@ pub(crate) struct Login {
 }
 
 /// `fx login`'s own settings, each a flag or the variable beside it.
-pub(crate) const SETTINGS: [(&str, &str); 8] = [
+pub(crate) const SETTINGS: [(&str, &str); 10] = [
     ("--idp", "FX_IDP"),
     ("--client-id", "FX_IDP_CLIENT_ID"),
     ("--tenant", "FX_TENANT"),
+    ("--control-plane", "FX_CONTROL_PLANE"),
+    ("--ca-file", "FX_CA_FILE"),
     ("--issuer", "FX_ISSUER"),
     ("--issuer-name", "FX_ISSUER_NAME"),
     ("--issuer-root", "FX_ISSUER_ROOT"),
@@ -145,6 +156,9 @@ pub(crate) fn parse(
     let issuer_name = need("--issuer-name")?;
     let issuer_root = crate::config::hex32(&need("--issuer-root")?)
         .ok_or("--issuer-root is the 64 hex digits of the root's SHA-256")?;
+    let control_plane = need("--control-plane")?;
+    crate::controlplane::address(&control_plane)?;
+    let ca_file = PathBuf::from(need("--ca-file")?);
     let people: Vec<String> = match get("--people") {
         Some(list) => list.split(',').map(|a| a.trim().to_owned()).collect(),
         None => {
@@ -176,6 +190,8 @@ pub(crate) fn parse(
         client_id,
         tenant,
         issuer_name,
+        control_plane,
+        ca_file,
         issuer_root,
         people,
         token_dir,
@@ -190,6 +206,8 @@ pub(crate) trait KeyStore {
     fn put(&mut self, name: &str, key: &[u8], ttl: u32) -> Result<(), String>;
     /// The key kept as `name`, if it is still there.
     fn get(&mut self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
+    /// Removes the key kept as `name`, if there is one.
+    fn remove(&mut self, name: &str) -> Result<(), String>;
 }
 
 /// The kernel's user keyring.
@@ -226,7 +244,11 @@ impl KeyStore for Kernel {
     }
 
     fn get(&mut self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-        crate::sys::get(name, MAX_KEY).map_err(|e| format!("the kernel keyring: {e}"))
+        crate::sys::get(name, MAX_SECRET).map_err(|e| format!("the kernel keyring: {e}"))
+    }
+
+    fn remove(&mut self, name: &str) -> Result<(), String> {
+        crate::sys::remove(name).map_err(|e| format!("the kernel keyring: {e}"))
     }
 }
 
@@ -242,6 +264,10 @@ impl KeyStore for Kernel {
 
     fn get(&mut self, _name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         Ok(None)
+    }
+
+    fn remove(&mut self, _name: &str) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -417,6 +443,8 @@ pub(crate) struct Signed {
     pub(crate) held: bool,
     /// The keyring's name for the key.
     pub(crate) key: String,
+    /// The Felix session: a new sign-in's exchange, or one held.
+    pub(crate) felix: Exchanged,
 }
 
 /// The keyring's name for the key of `store`'s certificate: one per token
@@ -458,7 +486,7 @@ fn fresh(rng: &dyn SecureRandom) -> Result<Fresh, String> {
 }
 
 /// A PKCS#8 P-256 key's SubjectPublicKeyInfo.
-fn spki_of(pkcs8: &[u8]) -> Option<[u8; SPKI_LEN]> {
+pub(crate) fn spki_of(pkcs8: &[u8]) -> Option<[u8; SPKI_LEN]> {
     let pair =
         EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &SystemRandom::new())
             .ok()?;
@@ -580,38 +608,29 @@ pub(crate) fn principal(leaf: &[u8]) -> Option<String> {
 }
 
 /// The certificate on disk and its key in the keyring, if both are there,
-/// belong together and are good for [`MARGIN`] more at `now`.
+/// belong together and are good for [`MARGIN`] more at `now`, and its
+/// Felix session holds a refresh token.
 fn held(store: &Store, keys: &mut dyn KeyStore, now: u64) -> Result<Option<Signed>, String> {
-    let path = store.file_path(FILE);
-    let Some(text) = store.read_file(&path)? else {
+    let Ok(who) = crate::session::load(store, keys, now)? else {
         return Ok(None);
     };
-    let Some(chain) = pem::decode_all(pem::CERTIFICATE, &text) else {
-        return Ok(None);
-    };
-    let [leaf, _] = chain.as_slice() else {
-        return Ok(None);
-    };
-    let Ok(cert) = ninelives_join::der::parse(leaf) else {
-        return Ok(None);
-    };
-    if cert.not_before > now || cert.not_after < now.saturating_add(MARGIN) {
+    if !crate::session::has_chain(keys, &who)? {
         return Ok(None);
     }
-    let name = key_name(store);
-    let Some(pkcs8) = keys.get(&name)? else {
-        return Ok(None);
-    };
-    if spki_of(&pkcs8).map(|s| s.to_vec()) != Some(cert.spki.to_vec()) {
-        return Ok(None);
-    }
-    Ok(principal(leaf).map(|principal| Signed {
-        path,
-        principal,
-        not_after: cert.not_after,
+    Ok(Some(Signed {
+        path: store.file_path(FILE),
+        principal: who.principal.clone(),
+        not_after: who.not_after,
         held: true,
-        key: name,
+        key: who.key.clone(),
+        felix: Exchanged::Session,
     }))
+}
+
+/// The control plane, reached over TLS with a person's new certificate.
+/// Tests use a fake.
+pub(crate) trait Mint {
+    fn connect(&mut self, who: &Identity) -> Result<Box<dyn Felix>, String>;
 }
 
 /// Everything one sign-in talks to.
@@ -620,6 +639,7 @@ pub(crate) struct Parts<'a> {
     pub(crate) redirect: &'a mut dyn Redirect,
     pub(crate) people: &'a mut dyn PersonCa,
     pub(crate) keys: &'a mut dyn KeyStore,
+    pub(crate) felix: &'a mut dyn Mint,
     pub(crate) rng: &'a dyn SecureRandom,
     /// Shows the person the address to open.
     pub(crate) show: &'a mut dyn FnMut(&str),
@@ -670,7 +690,6 @@ pub(crate) fn login(
         salt: fresh.salt,
         csr: request,
     })?;
-    drop(token);
     let cert = ninelives_join::der::parse(&leaf)
         .map_err(|_| "nl-people's certificate does not read".to_owned())?;
     if cert.spki != fresh.spki.as_slice() {
@@ -685,7 +704,10 @@ pub(crate) fn login(
     }
     let principal = principal(&leaf).ok_or("nl-people's certificate names no Felix principal")?;
     let ttl = u32::try_from(cert.not_after.saturating_sub(now)).unwrap_or(u32::MAX);
+    let not_after = cert.not_after;
     let name = key_name(store);
+    // The last sign-in's tokens go with it.
+    crate::session::forget(parts.keys, &name)?;
     // The key first: a certificate on disk without its key is only a
     // sign-in to do again, never a key in a file.
     parts.keys.put(&name, &fresh.pkcs8, ttl)?;
@@ -694,17 +716,39 @@ pub(crate) fn login(
     pem::push(&mut text, pem::CERTIFICATE, &intermediate);
     let path = store.file_path(FILE);
     store.write_file(&path, &text)?;
+    let who = Identity {
+        chain: vec![leaf, intermediate],
+        pkcs8: fresh.pkcs8,
+        principal,
+        not_after,
+        key: name,
+    };
+    let mut felix = parts.felix.connect(&who)?;
+    let exchanged = crate::session::exchange(
+        store,
+        parts.keys,
+        &who,
+        felix.as_mut(),
+        token.as_bytes(),
+        now,
+    );
+    drop(token);
     Ok(Signed {
         path,
-        principal,
-        not_after: cert.not_after,
+        principal: who.principal,
+        not_after,
         held: false,
-        key: name,
+        key: who.key,
+        felix: exchanged?,
     })
 }
 
 /// What `fx login` prints.
-pub(crate) fn text(signed: &Signed, json: bool) -> String {
+pub(crate) fn text(signed: &Signed, tenant: &str, json: bool) -> String {
+    let felix = match signed.felix {
+        Exchanged::Session => "session",
+        Exchanged::NoGrants => "no-grants",
+    };
     if json {
         let mut j = json!({
             "cert_file": signed.path.to_string_lossy(),
@@ -712,13 +756,26 @@ pub(crate) fn text(signed: &Signed, json: bool) -> String {
             "not_after": crate::issuer::millis(signed.not_after.saturating_mul(1000)),
             "got": if signed.held { "held" } else { "signed-in" },
             "key": format!("kernel keyring: {}", signed.key),
+            "felix": felix,
         })
         .to_string();
         j.push('\n');
         return j;
     }
+    let session = match signed.felix {
+        Exchanged::Session => format!(
+            "Felix: a session at the brokers in tenant {tenant}, its tokens in the kernel keyring \
+             beside the key; fx commands use it when no --token-file is given\n"
+        ),
+        Exchanged::NoGrants => format!(
+            "Felix gives this principal and your groups no permission at the brokers in tenant \
+             {tenant} yet: an operator grants it to principal {}, or maps one of your groups to \
+             a role. Then run fx login --idp again\n",
+            signed.principal
+        ),
+    };
     format!(
-        "{}principal {} until {}\ncertificate {}\nits key: the kernel keyring's {}\n",
+        "{}principal {} until {}\ncertificate {}\nits key: the kernel keyring's {}\n{session}",
         if signed.held {
             "Still signed in (--again for a new sign-in): "
         } else {
@@ -732,4 +789,4 @@ pub(crate) fn text(signed: &Signed, json: bool) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

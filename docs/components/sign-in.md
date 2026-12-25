@@ -6,10 +6,11 @@ Partly built: `nl-people`'s provisioning, roster, Certify, certificate
 profile, port and program, Person on the wire and the registry with its
 Admin commands, and the issuer image's `nl-people` on its own provisioning
 partition, `ninelives-people`, with 7444 open on the issuer
-([issuer design](issuer.md#nl-people-beside-the-issuer)); `fx idp` and
-`fx login --idp` to the People certificate (steps 1 to 3 of the flow;
-[fx](fx.md#fx-idp-and-fx-login)). Not built: the person's Felix exchange
-and session (steps 4 and 5) and mission control's side. Answers
+([issuer design](issuer.md#nl-people-beside-the-issuer)); `fx idp`, and
+`fx login --idp` through the People certificate and the person's Felix
+exchange and session for the brokers, which fx's other commands present
+(steps 1 to 5 of the flow; [fx](fx.md#fx-idp-and-fx-login)). Not built:
+mission control's side. Answers
 [#338](https://github.com/GetFelix/ninelives/issues/338) and the "Sign-in" and
 "Access" paragraphs of [mission control](mission-control.md#interfaces), under
 [0016](../decisions/0016-mission-control-for-teams.md) and

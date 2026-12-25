@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::conn::Conn;
 use ninelives_reader::path::{Space, parse_path};
-use ninelives_reader::settings::Setting as Connection;
 use ninelives_reader::walk::Log;
 use ninelives_start::writes::Intake;
 use ninelives_start::{Module, Reason, Settled, Start, Started};
@@ -111,8 +110,7 @@ pub(crate) fn parse(
                 }
             }
             flag if flag.starts_with('-') => {
-                let known = Connection::ALL.iter().map(|s| s.flag());
-                let Some(flag) = known.into_iter().find(|f| *f == flag) else {
+                let Some(flag) = crate::config::connection_flags().find(|f| *f == flag) else {
                     return Err(format!("unknown flag {:?}", escape(arg.as_bytes())));
                 };
                 if given.iter().any(|(f, _)| *f == flag) {

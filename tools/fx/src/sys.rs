@@ -6,7 +6,9 @@
 //!
 //! Three calls: `add_key(2)` into the user keyring, then `keyctl(2)` to set
 //! its permissions and timeout; `keyctl(KEYCTL_SEARCH)` and
-//! `keyctl(KEYCTL_READ)` to read it back.
+//! `keyctl(KEYCTL_READ)` to read it back, or `keyctl(KEYCTL_INVALIDATE)` to
+//! remove it. A person's Felix tokens are kept the same way (sign-in.md,
+//! I6).
 
 use std::ffi::CString;
 use std::io;
@@ -19,6 +21,7 @@ const KEYCTL_SETPERM: libc::c_long = 5;
 const KEYCTL_SEARCH: libc::c_long = 10;
 const KEYCTL_READ: libc::c_long = 11;
 const KEYCTL_SET_TIMEOUT: libc::c_long = 15;
+const KEYCTL_INVALIDATE: libc::c_long = 21;
 /// Every right for the possessor and for the user, none for the group or
 /// others: `KEY_POS_ALL | KEY_USR_ALL`.
 const PERMISSIONS: libc::c_long = 0x3f3f_0000;
@@ -63,9 +66,9 @@ pub(crate) fn put(description: &str, payload: &[u8], timeout: u32) -> io::Result
     Ok(())
 }
 
-/// The payload of the key `description` in the user keyring, or `None`
-/// when there is none (or it has expired). At most `limit` bytes are read.
-pub(crate) fn get(description: &str, limit: usize) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+/// The serial of the key `description` in the user keyring, or `None` when
+/// there is none (or it has expired).
+fn search(description: &str) -> io::Result<Option<libc::c_long>> {
     let kind = text(KEY_TYPE)?;
     let desc = text(description)?;
     // Search only, link it nowhere.
@@ -88,6 +91,31 @@ pub(crate) fn get(description: &str, limit: usize) -> io::Result<Option<Zeroizin
             _ => Err(e),
         };
     }
+    Ok(Some(serial))
+}
+
+/// Removes the key `description` from the user keyring, if it is there.
+pub(crate) fn remove(description: &str) -> io::Result<()> {
+    let Some(serial) = search(description)? else {
+        return Ok(());
+    };
+    // SAFETY: keyctl with integer arguments only.
+    if unsafe { libc::syscall(libc::SYS_keyctl, KEYCTL_INVALIDATE, serial) } < 0 {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOKEY | libc::EKEYEXPIRED | libc::EKEYREVOKED) => Ok(()),
+            _ => Err(e),
+        };
+    }
+    Ok(())
+}
+
+/// The payload of the key `description` in the user keyring, or `None`
+/// when there is none (or it has expired). At most `limit` bytes are read.
+pub(crate) fn get(description: &str, limit: usize) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let Some(serial) = search(description)? else {
+        return Ok(None);
+    };
     let mut buf = Zeroizing::new(vec![0u8; limit]);
     // SAFETY: the buffer is live, writable and `buf.len()` bytes long; the
     // kernel writes at most that many.

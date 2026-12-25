@@ -27,6 +27,7 @@ mod people;
 mod render;
 mod replace;
 mod run;
+mod session;
 #[allow(unsafe_code)]
 #[cfg(target_os = "linux")]
 mod sys;
@@ -183,7 +184,7 @@ fn run(command: Command) -> ExitCode {
                 Ok(at) => at,
                 Err(error) => return fail(&error.to_string()),
             };
-            if let Err(error) = conn::check_files(&conn) {
+            if let Err(error) = ready(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -235,14 +236,12 @@ fn run(command: Command) -> ExitCode {
             if let Some(answer) = ls::unread(&ask) {
                 return listed(answer, json);
             }
-            if let Err(error) = conn::check_files(&conn) {
+            if let Err(error) = ready(&conn) {
                 return fail(&error);
             }
-            let principal = match std::fs::read_to_string(&conn.token_file) {
+            let principal = match conn::token(&conn) {
                 Ok(token) => names::principal(&token),
-                Err(error) => {
-                    return fail(&format!("{}: {error}", conn.token_file.display()));
-                }
+                Err(error) => return fail(&error),
             };
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -287,14 +286,12 @@ fn run(command: Command) -> ExitCode {
             if let Err(error) = cat::check(&path) {
                 return fail(&format!("fx cat: {error}"));
             }
-            if let Err(error) = conn::check_files(&conn) {
+            if let Err(error) = ready(&conn) {
                 return fail(&error);
             }
-            let principal = match std::fs::read_to_string(&conn.token_file) {
+            let principal = match conn::token(&conn) {
                 Ok(token) => names::principal(&token),
-                Err(error) => {
-                    return fail(&format!("{}: {error}", conn.token_file.display()));
-                }
+                Err(error) => return fail(&error),
             };
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -338,7 +335,7 @@ fn run(command: Command) -> ExitCode {
                 Ok(request) => request,
                 Err(error) => return fail(&format!("fx {command}: {error}")),
             };
-            if let Err(error) = conn::check_files(&conn) {
+            if let Err(error) = ready(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -418,7 +415,7 @@ fn run(command: Command) -> ExitCode {
                 Ok(id) => id,
                 Err(error) => return fail(&error.to_string()),
             };
-            if let Err(error) = conn::check_files(&conn) {
+            if let Err(error) = ready(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -488,7 +485,7 @@ fn run(command: Command) -> ExitCode {
                     Err(error) => return fail(&format!("{error:#}")),
                 }
             };
-            if let Err(error) = conn::check_files(&conn) {
+            if let Err(error) = ready(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -629,7 +626,7 @@ fn run(command: Command) -> ExitCode {
                 Ok(file) => file,
                 Err(error) => return fail(&format!("{error:#}")),
             };
-            if let Err(error) = conn::check_files(&conn) {
+            if let Err(error) = ready(&conn) {
                 return fail(&error);
             }
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -689,7 +686,7 @@ where
     F: FnOnce(felix::Felix) -> Fut,
     Fut: std::future::Future<Output = ExitCode>,
 {
-    if let Err(error) = conn::check_files(conn) {
+    if let Err(error) = ready(conn) {
         return fail(&error);
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -909,7 +906,7 @@ fn library_start(ask: &library::StartAsk) -> ExitCode {
         Ok(prepared) => prepared,
         Err(wrong) => return refused(&wrong, ExitCode::from(2)),
     };
-    if let Err(error) = conn::check_files(&ask.conn) {
+    if let Err(error) = ready(&ask.conn) {
         return fail(&error);
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -1333,6 +1330,13 @@ fn login_command(l: &login::Login) -> ExitCode {
         let mut web = web::Https::new()?;
         let mut redirect = login::Loopback::bind(login::WAIT)?;
         let mut people = people::PersonTls::new(&l.issuer_name, l.issuer_root, &l.people)?;
+        let mut felix = ToControlPlane(session::control_plane(&session::Settings {
+            tenant: l.tenant.clone(),
+            token_dir: l.token_dir.clone(),
+            control_plane: l.control_plane.clone(),
+            ca_file: l.ca_file.clone(),
+            timeout: std::time::Duration::from_secs(30),
+        }));
         let rng = ring::rand::SystemRandom::new();
         let mut show = |url: &str| {
             let _ = writeln!(
@@ -1351,6 +1355,7 @@ fn login_command(l: &login::Login) -> ExitCode {
                 redirect: &mut redirect,
                 people: &mut people,
                 keys: &mut login::Kernel,
+                felix: &mut felix,
                 rng: &rng,
                 show: &mut show,
             },
@@ -1358,8 +1363,39 @@ fn login_command(l: &login::Login) -> ExitCode {
         )
     });
     match signed {
-        Ok(signed) => out(&login::text(&signed, l.json), ExitCode::SUCCESS),
+        Ok(signed) => {
+            let code = match signed.felix {
+                session::Exchanged::Session => ExitCode::SUCCESS,
+                session::Exchanged::NoGrants => ExitCode::from(1),
+            };
+            out(&login::text(&signed, &l.tenant, l.json), code)
+        }
         Err(error) => fail(&error),
+    }
+}
+
+/// The control plane, over TLS with a person's new certificate, for the
+/// exchange of their ID token.
+struct ToControlPlane(controlplane::CpConn);
+
+impl login::Mint for ToControlPlane {
+    fn connect(&mut self, who: &session::Identity) -> Result<Box<dyn tokens::Felix>, String> {
+        let (chain, key) = who.tls();
+        Ok(Box::new(controlplane::Https::with_identity(
+            &self.0, chain, key,
+        )?))
+    }
+}
+
+/// Checks the files a connection reads, then readies what it presents:
+/// a signed-in person's session takes its token from the keyring, or
+/// refreshes it at the control plane. Called before every connection to
+/// the brokers.
+fn ready(conn: &conn::Conn) -> Result<(), String> {
+    conn::check_files(conn)?;
+    match &conn.credentials {
+        conn::Credentials::Held(held) => held.0.prepare(),
+        conn::Credentials::Files { .. } => Ok(()),
     }
 }
 

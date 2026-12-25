@@ -124,17 +124,7 @@ fn read_settings(
     let Some(address) = get("--control-plane") else {
         return Ok(None);
     };
-    match address.rsplit_once(':') {
-        Some((host, port))
-            if !host.is_empty()
-                && host.parse::<std::net::IpAddr>().is_err()
-                && port.parse::<u16>().is_ok() => {}
-        _ => {
-            return Err(
-                "--control-plane is host:port, the host the name on its certificate".to_owned(),
-            );
-        }
-    }
+    self::address(&address)?;
     let need =
         |flag: &str| get(flag).ok_or_else(|| format!("{flag} is required with --control-plane"));
     // It goes into the request's path as it is.
@@ -165,6 +155,21 @@ fn read_settings(
     }))
 }
 
+/// Refuses a control plane address that is not `host:port` with a DNS
+/// name, the name on its certificate.
+pub(crate) fn address(address: &str) -> Result<(), String> {
+    match address.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty()
+                && host.parse::<std::net::IpAddr>().is_err()
+                && port.parse::<u16>().is_ok() =>
+        {
+            Ok(())
+        }
+        _ => Err("--control-plane is host:port, the host the name on its certificate".to_owned()),
+    }
+}
+
 /// How a revocation went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Revoked {
@@ -192,6 +197,38 @@ pub(crate) struct Https {
 
 impl Https {
     pub(crate) fn new(conn: &CpConn) -> Result<Https, String> {
+        let identity = match &conn.identity {
+            None => None,
+            Some((cert, key)) => {
+                ninelives_reader::conn::check_private(key)?;
+                let chain = CertificateDer::pem_file_iter(cert)
+                    .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                    .map_err(|e| format!("{}: {e}", cert.display()))?;
+                let key = PrivateKeyDer::from_pem_file(key)
+                    .map_err(|e| format!("{}: {e}", key.display()))?;
+                Some((chain, key))
+            }
+        };
+        Https::build(conn, identity)
+    }
+
+    /// The control plane with a certificate and key held in memory, a
+    /// signed-in person's ([`crate::session`]), in place of `conn`'s files.
+    pub(crate) fn with_identity(
+        conn: &CpConn,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> Result<Https, String> {
+        if conn.identity.is_some() {
+            return Err("a held certificate goes with no certificate file".to_owned());
+        }
+        Https::build(conn, Some((chain, key)))
+    }
+
+    fn build(
+        conn: &CpConn,
+        identity: Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>,
+    ) -> Result<Https, String> {
         let host = conn
             .address
             .rsplit_once(':')
@@ -208,19 +245,11 @@ impl Https {
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|e| e.to_string())?
             .with_root_certificates(roots);
-        let config = match &conn.identity {
+        let config = match identity {
             None => builder.with_no_client_auth(),
-            Some((cert, key)) => {
-                ninelives_reader::conn::check_private(key)?;
-                let chain = CertificateDer::pem_file_iter(cert)
-                    .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-                    .map_err(|e| format!("{}: {e}", cert.display()))?;
-                let key = PrivateKeyDer::from_pem_file(key)
-                    .map_err(|e| format!("{}: {e}", key.display()))?;
-                builder
-                    .with_client_auth_cert(chain, key)
-                    .map_err(|e| e.to_string())?
-            }
+            Some((chain, key)) => builder
+                .with_client_auth_cert(chain, key)
+                .map_err(|e| e.to_string())?,
         };
         Ok(Https {
             conn: conn.clone(),

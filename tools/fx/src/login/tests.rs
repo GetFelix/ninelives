@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 
 use super::*;
+use crate::session::tests::Fake;
 use crate::tokens::tests::scratch;
 
 const NOW: u64 = 1_900_000_000;
@@ -22,6 +23,8 @@ fn login_settings(dir: &std::path::Path) -> Login {
         client_id: CLIENT.to_owned(),
         tenant: "cluster".to_owned(),
         issuer_name: "issuer.lab.example".to_owned(),
+        control_plane: "cp.lab.example:8443".to_owned(),
+        ca_file: "/ca.pem".into(),
         issuer_root: [1; 32],
         people: vec!["10.0.0.1:7444".to_owned()],
         token_dir: dir.to_owned(),
@@ -39,6 +42,8 @@ fn the_words_and_settings_read_as_given() {
         "FX_ISSUER" => Some("10.0.0.1:7443,issuer.lab.example:7443".to_owned()),
         "FX_ISSUER_NAME" => Some("issuer.lab.example".to_owned()),
         "FX_ISSUER_ROOT" => Some("ab".repeat(32)),
+        "FX_CONTROL_PLANE" => Some("cp.lab.example:8443".to_owned()),
+        "FX_CA_FILE" => Some("/ca.pem".to_owned()),
         "XDG_STATE_HOME" => Some("/state".to_owned()),
         _ => None,
     };
@@ -47,6 +52,8 @@ fn the_words_and_settings_read_as_given() {
     assert_eq!(l.issuer_root, [0xab; 32]);
     assert_eq!(l.people, ["10.0.0.1:7444", "issuer.lab.example:7444"]);
     assert_eq!(l.token_dir, PathBuf::from("/state/ninelives-fx"));
+    assert_eq!(l.control_plane, "cp.lab.example:8443");
+    assert_eq!(l.ca_file, PathBuf::from("/ca.pem"));
     assert!(l.again);
     let l = parse(&["--people".to_owned(), "people.lab:9".to_owned()], &env).unwrap();
     assert_eq!(l.people, ["people.lab:9"]);
@@ -59,6 +66,10 @@ fn the_words_and_settings_read_as_given() {
         (vec!["--issuer-root", "zz"], "--issuer-root"),
         (vec!["--people", "nohost"], "--people"),
         (vec!["--token-dir", "relative"], "absolute"),
+        (
+            vec!["--control-plane", "10.0.0.1:8443"],
+            "--control-plane is host:port",
+        ),
         (vec!["--operator-cert", "/x"], "unknown word"),
         (vec!["--idp", ISS, "--idp", ISS], "given twice"),
     ] {
@@ -200,7 +211,7 @@ fn the_request_is_a_self_signed_p256_pkcs10_with_no_subject() {
 /// A People certificate as nl-people's would read: for `spki`, valid from
 /// `from` to `until`, naming `principal`. Its signature is no one's, which
 /// fx does not check: the brokers and the control plane do.
-fn people_cert(spki: &[u8], from: u64, until: u64, principal: &str) -> Vec<u8> {
+pub(crate) fn people_cert(spki: &[u8], from: u64, until: u64, principal: &str) -> Vec<u8> {
     fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
         super::tlv(tag, content).unwrap()
     }
@@ -363,9 +374,9 @@ fn certifying(now: u64) -> People {
 }
 
 #[derive(Default)]
-struct Keys {
-    kept: HashMap<String, (Vec<u8>, u32)>,
-    broken: bool,
+pub(crate) struct Keys {
+    pub(crate) kept: HashMap<String, (Vec<u8>, u32)>,
+    pub(crate) broken: bool,
 }
 
 impl KeyStore for Keys {
@@ -380,6 +391,14 @@ impl KeyStore for Keys {
     fn get(&mut self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         Ok(self.kept.get(name).map(|(k, _)| Zeroizing::new(k.clone())))
     }
+
+    fn remove(&mut self, name: &str) -> Result<(), String> {
+        if self.broken {
+            return Err("no key store here".to_owned());
+        }
+        self.kept.remove(name);
+        Ok(())
+    }
 }
 
 fn run(
@@ -388,6 +407,18 @@ fn run(
     web: &mut Provider,
     people: &mut People,
     keys: &mut Keys,
+    now: u64,
+) -> (Result<Signed, String>, Vec<String>, Vec<String>) {
+    run_with(l, store, web, people, keys, &mut Fake::default(), now)
+}
+
+fn run_with(
+    l: &Login,
+    store: &Store,
+    web: &mut Provider,
+    people: &mut People,
+    keys: &mut Keys,
+    felix: &mut Fake,
     now: u64,
 ) -> (Result<Signed, String>, Vec<String>, Vec<String>) {
     let mut back = Back { states: Vec::new() };
@@ -401,6 +432,7 @@ fn run(
             redirect: &mut back,
             people,
             keys,
+            felix,
             rng: &SystemRandom::new(),
             show: &mut show,
         },
@@ -574,6 +606,147 @@ fn a_refusal_or_a_certificate_for_another_key_keeps_nothing() {
 }
 
 #[test]
+fn a_sign_in_exchanges_its_id_token_over_the_new_certificate_for_a_felix_session() {
+    let dir = scratch("login-exchange");
+    let l = login_settings(&dir);
+    let store = Store::open(&dir, "cluster").unwrap();
+    let mut keys = Keys::default();
+    let mut felix = Fake::default();
+    let (got, _, _) = run_with(
+        &l,
+        &store,
+        &mut provider(),
+        &mut certifying(NOW),
+        &mut keys,
+        &mut felix,
+        NOW,
+    );
+    let signed = got.unwrap();
+    assert_eq!(signed.felix, Exchanged::Session);
+    {
+        let calls = felix.0.borrow();
+        // The ID token nl-people took, for the brokers, once.
+        assert_eq!(
+            calls.exchanges,
+            [(b"head.claims.sig".to_vec(), crate::tokens::Audience::Broker)]
+        );
+        // Over the certificate person.pem holds, with the keyring's key.
+        let text = std::fs::read(&signed.path).unwrap();
+        let chain = pem::decode_all(pem::CERTIFICATE, &text).unwrap();
+        let [(presented, key)] = calls.presented.as_slice() else {
+            panic!()
+        };
+        assert_eq!(presented, &chain);
+        assert_eq!(key, &keys.kept[&signed.key].0);
+    }
+    // The session's tokens are beside the key, and in no file.
+    let refresh = crate::session::token_name(&signed.key, crate::session::AUDIENCE, true);
+    let access = crate::session::token_name(&signed.key, crate::session::AUDIENCE, false);
+    assert!(keys.kept.contains_key(&refresh) && keys.kept.contains_key(&access));
+    for entry in std::fs::read_dir(dir.join("cluster")).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap_or_default();
+        for (secret, _) in [&keys.kept[&refresh], &keys.kept[&access]] {
+            assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_slice()));
+        }
+    }
+    let text = text(&signed, "cluster", false);
+    assert!(
+        text.contains("a session at the brokers in tenant cluster"),
+        "{text}"
+    );
+    // Held as it is: nothing exchanged again.
+    let (got, shown, _) = run_with(
+        &l,
+        &store,
+        &mut provider(),
+        &mut certifying(NOW),
+        &mut keys,
+        &mut felix,
+        NOW + 60,
+    );
+    assert!(got.unwrap().held);
+    assert!(shown.is_empty());
+    assert_eq!(felix.0.borrow().exchanges.len(), 1);
+}
+
+#[test]
+fn a_sign_in_felix_grants_nothing_keeps_no_session_and_says_whom_to_grant() {
+    let dir = scratch("login-nogrants");
+    let l = login_settings(&dir);
+    let store = Store::open(&dir, "cluster").unwrap();
+    let mut keys = Keys::default();
+    let mut felix = Fake::default().then(Ok(crate::tokens::tests::answer(
+        403,
+        r#"{"code":"forbidden","message":"no permissions","request_id":null}"#,
+    )));
+    let (got, _, _) = run_with(
+        &l,
+        &store,
+        &mut provider(),
+        &mut certifying(NOW),
+        &mut keys,
+        &mut felix,
+        NOW,
+    );
+    let signed = got.unwrap();
+    assert_eq!(signed.felix, Exchanged::NoGrants);
+    let said = text(&signed, "cluster", false);
+    assert!(
+        said.contains(&format!("grants it to principal {}", "ab".repeat(32))),
+        "{said}"
+    );
+    let json: Value = serde_json::from_str(&text(&signed, "cluster", true)).unwrap();
+    assert_eq!(json["felix"], "no-grants");
+    // Only the key is in the keyring; the next login signs in again.
+    assert_eq!(keys.kept.len(), 1);
+    let (got, shown, _) = run_with(
+        &l,
+        &store,
+        &mut provider(),
+        &mut certifying(NOW),
+        &mut keys,
+        &mut Fake::default(),
+        NOW + 60,
+    );
+    assert!(!got.unwrap().held);
+    assert_eq!(shown.len(), 1);
+}
+
+#[test]
+fn a_failed_exchange_keeps_no_token_and_the_next_login_signs_in_again() {
+    let dir = scratch("login-exchange-failed");
+    let l = login_settings(&dir);
+    let store = Store::open(&dir, "cluster").unwrap();
+    let mut keys = Keys::default();
+    let mut felix = Fake::default().then(Ok(crate::tokens::tests::answer(
+        403,
+        r#"{"code":"forbidden","message":"issuer not allowed"}"#,
+    )));
+    let (got, _, _) = run_with(
+        &l,
+        &store,
+        &mut provider(),
+        &mut certifying(NOW),
+        &mut keys,
+        &mut felix,
+        NOW,
+    );
+    let e = got.unwrap_err();
+    assert!(e.contains("did not take your ID token"), "{e}");
+    assert_eq!(keys.kept.len(), 1, "the key alone");
+    let (got, shown, _) = run(
+        &l,
+        &store,
+        &mut provider(),
+        &mut certifying(NOW),
+        &mut keys,
+        NOW + 60,
+    );
+    assert!(!got.unwrap().held);
+    assert_eq!(shown.len(), 1);
+}
+
+#[test]
 fn the_redirect_answers_the_browser_and_takes_only_its_own_request() {
     let mut back = Loopback::bind(Duration::from_secs(10)).unwrap();
     let uri = back.uri();
@@ -616,6 +789,13 @@ fn the_kernel_keyring_keeps_a_key_for_this_user() {
             kernel.put(&name, b"another", 5).unwrap();
             assert_eq!(kernel.get(&name).unwrap().unwrap().as_slice(), b"another");
             assert!(kernel.get("ninelives-fx:test:none").unwrap().is_none());
+            // A Felix token with many permissions is longer than a key.
+            let token = vec![b't'; 8 * 1024];
+            kernel.put(&name, &token, 5).unwrap();
+            assert_eq!(kernel.get(&name).unwrap().unwrap().as_slice(), token);
+            kernel.remove(&name).unwrap();
+            assert!(kernel.get(&name).unwrap().is_none());
+            kernel.remove(&name).unwrap();
         }
         // A sandbox that offers no keyring (seccomp in some containers):
         // there is then no sign-in, which put's error says.

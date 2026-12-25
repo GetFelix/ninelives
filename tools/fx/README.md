@@ -190,6 +190,24 @@ Felix. They take the issuer settings and the control plane settings, with
 nothing issues an operator one yet.
 
 ```sh
+fx login --idp https://idp.example --client-id ninelives --tenant cluster \
+  --issuer 10.0.0.2:7443 --issuer-name issuer.lab.example --issuer-root <hex> \
+  --control-plane cp.lab.example:8443 --ca-file cluster.pem
+fx ls /svc --brokers 10.0.0.21:5000 --server-name broker.issuer.example \
+  --tenant cluster --ca-file cluster.pem --control-plane cp.lab.example:8443
+```
+
+sign a person in through their identity provider
+([sign-in](../../docs/components/sign-in.md)): `fx login` prints an address
+to open in the browser, gets a People certificate for a key it keeps in the
+kernel keyring, and exchanges the ID token at the control plane for a Felix
+session at the brokers, whose tokens it keeps in the keyring too, never in a
+file. Any command that reaches the brokers without `--token-file` then
+presents that certificate and token, refreshing the token at
+`--control-plane` when it has less than 10 minutes left. Linux only, for
+now.
+
+```sh
 fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
 ```
 
@@ -201,7 +219,8 @@ yet.
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
 defaults that reach a network: the brokers, server name, tenant, token file
-and CA file are required.
+(or a signed-in person's session and the control plane) and CA file are
+required.
 
 ## What it promises
 

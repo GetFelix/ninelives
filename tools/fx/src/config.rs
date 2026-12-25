@@ -2,12 +2,14 @@
 //!
 //! No setting has a default that reaches a network. A CA file, a server name
 //! and a token file are required, and the token and key files must be the
-//! user's own and private (I7).
+//! user's own and private (I7); or, in place of the token file, the control
+//! plane where a person signed in with `fx login --idp` has their session's
+//! token refreshed ([`crate::session`]).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ninelives_reader::conn::{Conn, broker};
+use ninelives_reader::conn::{Conn, Held, broker};
 use ninelives_reader::settings::{self, Fault, Setting};
 
 /// What `fx` was asked to do.
@@ -172,6 +174,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx idp list [--json] issuer settings
        fx login --idp <issuer url> --client-id <id> --tenant <id>
              --issuer-name <name> --issuer-root <hex> [--people <list>]
+             --control-plane <host:port> --ca-file <path>
              [--again] [--json] [--token-dir <dir>]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
@@ -312,6 +315,15 @@ Settings, each a flag or the environment variable beside it:
   --key-file <path>          FX_KEY_FILE      its key, private to you
   --timeout-secs <n>         FX_TIMEOUT_SECS  default 30
 
+Without --token-file, fx presents the session of the person signed in with
+fx login --idp for --tenant: their People certificate, whose key is in the
+kernel keyring, and their Felix token, kept there beside it and refreshed
+over that certificate when it has less than 10 minutes left. It then needs
+--control-plane <host:port> (FX_CONTROL_PLANE), where the token is
+refreshed, takes --token-dir (FX_TOKEN_DIR) as fx login does, and takes no
+--cert-file or --key-file. When the session ends (12 hours after sign-in,
+or ended by an operator), run fx login --idp again.
+
 Issuer settings, for fx issuer and fx node replace --yes, each required:
   --issuer <host:port,...>   FX_ISSUER        the issuer's addresses
   --issuer-name <name>       FX_ISSUER_NAME   the name on its certificate
@@ -355,11 +367,15 @@ fx login signs you in through your identity provider: it prints an address
 to open in your browser, takes the browser's return on 127.0.0.1, and asks
 nl-people for a People certificate for a key made for this sign-in. The
 certificate goes to person.pem in --token-dir's tenant directory and the key
-to your kernel keyring, until the certificate ends 12 hours later; a run
-while it has more than 10 minutes left says so and asks nothing, unless
---again. --idp (FX_IDP) and --client-id (FX_IDP_CLIENT_ID) are what fx idp
-list shows; --people (FX_PEOPLE) defaults to each --issuer address's host at
-7444.
+to your kernel keyring, until the certificate ends 12 hours later. Then it
+exchanges your ID token at --control-plane (FX_CONTROL_PLANE, checked
+against --ca-file) for your Felix session at the brokers, whose tokens go to
+the keyring beside the key, never to a file; it exits 1 when Felix gives you
+no permission there yet, naming the principal an operator grants to. A run
+while the certificate has more than 10 minutes left and its session is held
+says so and asks nothing, unless --again. --idp (FX_IDP) and --client-id
+(FX_IDP_CLIENT_ID) are what fx idp list shows; --people (FX_PEOPLE)
+defaults to each --issuer address's host at 7444.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
 comparison ran, whatever it found, the workload was accepted and recorded,
@@ -370,7 +386,7 @@ cat's stream or cache entry is not there, or the request was rejected, not
 settled in time or may have been published with its answer lost, or
 admission or the name service does not run, or the cluster is not ready for
 the entry library start was given, or the issuer answered refused or not
-found; 2 for a usage, settings or connection error, a module, an entry or a
+found, or fx login's sign-in has no permission at the brokers; 2 for a usage, settings or connection error, a module, an entry or a
 name request refused before anything was written, a write Felix refused, or
 an issuer answer that breaks the protocol.
 ";
@@ -509,7 +525,7 @@ pub(crate) fn parse(
             );
         } else if arg == "-h" || arg == "--help" {
             return Ok(Command::Help);
-        } else if let Some(flag) = Setting::ALL.iter().map(|s| s.flag()).find(|f| f == arg) {
+        } else if let Some(flag) = connection_flags().find(|f| f == arg) {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
             if given.iter().any(|(f, _)| *f == flag) {
                 return Err(format!("{flag} given twice"));
@@ -623,20 +639,100 @@ pub(crate) fn parse(
     })
 }
 
-/// How to reach Felix, from flags given or the environment.
+/// A signed-in person's session's own settings, beside Felix's: where its
+/// token is refreshed, and the directory its certificate is in
+/// ([`crate::session`]).
+pub(crate) const SESSION_SETTINGS: [(&str, &str); 2] = [
+    ("--control-plane", "FX_CONTROL_PLANE"),
+    ("--token-dir", "FX_TOKEN_DIR"),
+];
+
+/// Every flag a command that reaches Felix takes for its connection.
+pub(crate) fn connection_flags() -> impl Iterator<Item = &'static str> {
+    Setting::ALL
+        .iter()
+        .map(|s| s.flag())
+        .chain(SESSION_SETTINGS.iter().map(|(flag, _)| *flag))
+}
+
+/// How to reach Felix, from flags given or the environment. With a token
+/// file, as that file and the certificate and key files say; without one,
+/// as the person signed in with `fx login --idp` for the tenant, whose
+/// certificate and token fx presents itself.
 pub(crate) fn conn(
     given: &[(&str, String)],
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Box<Conn>, String> {
-    settings::conn(&|s: Setting| {
+    let get = |flag: &str, var: &str| -> Option<String> {
         given
             .iter()
-            .find(|(f, _)| *f == s.flag())
+            .find(|(f, _)| *f == flag)
             .map(|(_, v)| v.clone())
-            .or_else(|| env(s.var()))
-    })
-    .map(Box::new)
-    .map_err(|faults| faults.first().map(say).unwrap_or_default())
+            .or_else(|| env(var))
+            .filter(|v| !v.is_empty())
+    };
+    let setting = |s: Setting| get(s.flag(), s.var());
+    let session_flag = given
+        .iter()
+        .find(|(f, _)| SESSION_SETTINGS.iter().any(|(flag, _)| flag == f));
+    if setting(Setting::TokenFile).is_some() {
+        if let Some((flag, _)) = session_flag {
+            return Err(format!(
+                "{flag} is for a signed-in person's session, which fx uses only when no \
+                 --token-file is given"
+            ));
+        }
+        return settings::conn(&setting)
+            .map(Box::new)
+            .map_err(|faults| faults.first().map(say).unwrap_or_default());
+    }
+    // A signed-in person's session: its own certificate, never one from
+    // the settings (sign-in.md, I2).
+    if let Some((flag, _)) = given
+        .iter()
+        .find(|(f, _)| *f == "--cert-file" || *f == "--key-file")
+    {
+        return Err(format!(
+            "{flag} goes with --token-file: without one, fx presents the certificate of the \
+             person signed in with fx login --idp"
+        ));
+    }
+    let control_plane = get("--control-plane", "FX_CONTROL_PLANE").ok_or(
+        "--token-file or FX_TOKEN_FILE is required; or, signed in with fx login --idp, \
+         --control-plane or FX_CONTROL_PLANE, where fx refreshes your token",
+    )?;
+    crate::controlplane::address(&control_plane)?;
+    // It names the session's directory.
+    let tenant = setting(Setting::Tenant).unwrap_or_default();
+    if !tenant.is_empty() && !ninelives_join::wire::valid_tenant(&tenant) {
+        return Err("--tenant may hold only letters, digits, '-', '_' and '.'".to_owned());
+    }
+    let token_dir = match get("--token-dir", "FX_TOKEN_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => crate::tokens::default_dir(env)
+            .ok_or("--token-dir is required: neither XDG_STATE_HOME nor HOME is set")?,
+    };
+    if !token_dir.is_absolute() {
+        return Err("--token-dir is an absolute path".to_owned());
+    }
+    let timeout = setting(Setting::TimeoutSecs)
+        .and_then(|t| t.parse::<u64>().ok())
+        .filter(|t| (1..=3600).contains(t))
+        .unwrap_or(settings::TIMEOUT_SECS);
+    let session = crate::session::Session::new(crate::session::Settings {
+        tenant,
+        token_dir,
+        control_plane,
+        ca_file: setting(Setting::CaFile).unwrap_or_default().into(),
+        timeout: Duration::from_secs(timeout),
+    });
+    let ignore_files = |s: Setting| match s {
+        Setting::CertFile | Setting::KeyFile => None,
+        _ => setting(s),
+    };
+    settings::conn_held(&ignore_files, Held(session))
+        .map(Box::new)
+        .map_err(|faults| faults.first().map(say).unwrap_or_default())
 }
 
 /// What is wrong with a setting, by the flag and variable fx takes it from.
@@ -1596,7 +1692,140 @@ mod tests {
         assert_eq!(conn.timeout, Duration::from_secs(30));
         assert_eq!(conn.brokers.len(), 2);
         assert_eq!(conn.brokers[1], Broker::Name("broker.example:7000".into()));
-        assert!(conn.identity.is_none());
+        assert_eq!(
+            conn.credentials,
+            ninelives_reader::conn::Credentials::token_file("/tmp/token")
+        );
+    }
+
+    /// `full()` less its token file: a signed-in person's session.
+    fn signed_in() -> Vec<String> {
+        let mut a = full();
+        let i = a.iter().position(|x| x == "--token-file").unwrap();
+        a.drain(i..i.saturating_add(2));
+        a
+    }
+
+    #[test]
+    fn without_a_token_file_the_signed_in_person_s_session_is_presented() {
+        use ninelives_reader::conn::Credentials;
+        let env = |var: &str| match var {
+            "FX_CONTROL_PLANE" => Some("cp.lab.example:8443".to_owned()),
+            "HOME" => Some("/home/p".to_owned()),
+            // Never read for a session: its own certificate is presented.
+            "FX_CERT_FILE" => Some("/tmp/other.pem".to_owned()),
+            "FX_KEY_FILE" => Some("/tmp/other-key.pem".to_owned()),
+            _ => None,
+        };
+        for command in [signed_in(), {
+            let mut a = args(&["ls", "/svc/orders"]);
+            a.extend(signed_in().into_iter().skip(2));
+            a
+        }] {
+            let conn = match parse(&command, &env).unwrap() {
+                Command::Why { conn, .. } | Command::Ls { conn, .. } => conn,
+                other => panic!("{other:?}"),
+            };
+            let Credentials::Held(held) = &conn.credentials else {
+                panic!("{:?}", conn.credentials)
+            };
+            assert_eq!(conn.tenant, "t1");
+            assert!(held.0.token().is_err(), "nothing before it is readied");
+        }
+        // The library's start reads the same settings.
+        let mut a = args(&["library", "start", "felix/stream-copy", "--as", "copy"]);
+        a.extend(signed_in().into_iter().skip(2));
+        if let Ok(Command::Library(crate::library::Ask::Start(start))) = parse(&a, &env) {
+            assert!(matches!(start.conn.credentials, Credentials::Held(_)));
+        }
+        // The session's settings: the control plane, the token directory.
+        let mut a = signed_in();
+        a.extend(args(&[
+            "--control-plane",
+            "cp.lab.example:8443",
+            "--token-dir",
+            "/state/fx",
+        ]));
+        assert!(matches!(
+            parse(&a, &none).unwrap(),
+            Command::Why { conn, .. } if matches!(conn.credentials, Credentials::Held(_))
+        ));
+        let session_of = |a: &[String], env: &dyn Fn(&str) -> Option<String>| {
+            let Command::Why { conn, .. } = parse(a, env).unwrap() else {
+                panic!()
+            };
+            conn
+        };
+        assert!(matches!(
+            session_of(&a, &none).credentials,
+            Credentials::Held(_)
+        ));
+    }
+
+    #[test]
+    fn a_session_needs_its_control_plane_and_takes_no_certificate_file() {
+        let e = parse(&signed_in(), &none).unwrap_err();
+        assert!(
+            e.contains("--token-file or FX_TOKEN_FILE is required"),
+            "{e}"
+        );
+        assert!(e.contains("--control-plane"), "{e}");
+        for (extra, says) in [
+            (
+                &["--cert-file", "/tmp/c.pem"][..],
+                "--cert-file goes with --token-file",
+            ),
+            (
+                &["--key-file", "/tmp/k.pem"][..],
+                "--key-file goes with --token-file",
+            ),
+            (&["--control-plane", "10.0.0.1:8443"][..], "host:port"),
+            (
+                &["--control-plane", "cp.example:8443", "--token-dir", "rel"][..],
+                "absolute",
+            ),
+            (
+                &["--control-plane", "cp.example:8443", "--tenant", "../x"][..],
+                "given twice",
+            ),
+        ] {
+            let mut a = signed_in();
+            a.extend(args(extra));
+            let e = parse(&a, &none).unwrap_err();
+            assert!(e.contains(says), "{extra:?}: {e}");
+        }
+        // A tenant that would leave the token directory.
+        let mut a = signed_in();
+        let i = a.iter().position(|x| x == "--tenant").unwrap();
+        a[i + 1] = "../x".into();
+        a.extend(args(&["--control-plane", "cp.example:8443"]));
+        let e = parse(&a, &none).unwrap_err();
+        assert!(e.contains("--tenant"), "{e}");
+        // The session's flags with a token file would do nothing: refused.
+        for flag in ["--control-plane", "--token-dir"] {
+            let mut a = full();
+            a.extend(args(&[flag, "/x"]));
+            let e = parse(&a, &none).unwrap_err();
+            assert!(e.contains("signed-in person's session"), "{flag}: {e}");
+        }
+        // In the environment beside a token file they are not read.
+        let env = |var: &str| match var {
+            "FX_CONTROL_PLANE" => Some("cp.example:8443".to_owned()),
+            _ => None,
+        };
+        assert!(parse(&full(), &env).is_ok());
+        // Missing Felix settings are said as ever.
+        let mut a = signed_in();
+        let i = a.iter().position(|x| x == "--ca-file").unwrap();
+        a.drain(i..i + 2);
+        a.extend(args(&[
+            "--control-plane",
+            "cp.example:8443",
+            "--token-dir",
+            "/s",
+        ]));
+        let e = parse(&a, &none).unwrap_err();
+        assert!(e.contains("--ca-file"), "{e}");
     }
 
     #[test]

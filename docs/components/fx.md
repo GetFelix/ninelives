@@ -986,8 +986,9 @@ writes to Felix with the operator's own control-plane token and client
 certificate, which it keeps as `fx cluster token` does; `list` takes the
 issuer settings alone. `fx login` takes `--idp` (`FX_IDP`), `--client-id`
 (`FX_IDP_CLIENT_ID`), `--tenant`, `--issuer-name`, `--issuer-root`,
-`--people` (by default each `--issuer` address's host at 7444) and
-`--token-dir`, and no operator certificate.
+`--people` (by default each `--issuer` address's host at 7444),
+`--control-plane` and `--ca-file`, for the exchange, and `--token-dir`, and
+no operator certificate.
 
 Decided:
 
@@ -1024,10 +1025,49 @@ Decided:
   before it opens the browser, saying sign-in isn't supported there yet.
   The macOS Keychain, under the same rule, is the next store. The certificate is `person.pem` in the
   tenant's token directory, 0600, the leaf then the People intermediate;
-  a run while it has more than 10 minutes left and its key is still in
-  the keyring signs in again only with `--again`.
-- **Not yet.** The person's Felix exchange and refresh (sign-in.md, steps 4
-  and 5), and the other fx commands presenting the person's certificate.
+  a run while it has more than 10 minutes left, its key is still in
+  the keyring and its session holds a refresh token signs in again only
+  with `--again`.
+- **The exchange (step 4).** Once `nl-people` has certified the key, `fx
+  login` presents the ID token at the control plane's
+  `token/exchange` over TLS with the new certificate and its key, then drops
+  it. One audience: `felix-broker`. No fx command calls the control plane's
+  API as a person, so fx asks for no control-plane token; the first command
+  that does adds that exchange. The request carries no `permissions`: fx is
+  not a set of pages with a fixed list of pairs, its commands use any broker
+  grant a person may hold, and Felix matches a pair's action exactly, so a
+  list would drop grants such as `stream.manage` that brokers read more
+  widely. The token holds what RBAC gives the principal and its groups at
+  the brokers (I4), less what Felix keeps off every broker token. A 403 "no
+  permissions" is a sign-in with no session: fx keeps no token, prints the
+  principal for an operator to grant to (choice 5) and exits 1.
+- **The session (step 5).** The access token and the refresh token are kept
+  in the kernel's user keyring beside the key, as
+  `<key name>:broker.jwt` and `<key name>:broker.refresh`, never in a file
+  (I6); the kernel removes each when it ends, and no later than the
+  certificate. The tenant directory holds `person.pem` and the lock alone.
+  An access token from the exchange lives no longer than the ID token, so
+  one with less than 10 minutes left is refreshed at once.
+- **The other commands.** A command that reaches the brokers (`why`, `at`,
+  `what-if`, `ls`, `cat`, `bind`, `unbind`, `run`, `library start`) with no
+  `--token-file` or `FX_TOKEN_FILE` presents the session of the person
+  signed in for `--tenant`: the certificate from `person.pem` and its key
+  from the keyring, and the token from the keyring, refreshed first, under
+  the tenant's lock, when it has less than 10 minutes left. It then needs
+  `--control-plane` (`FX_CONTROL_PLANE`), where the refresh goes, over the
+  same certificate (felix#2827), and takes `--token-dir`; `--cert-file` and
+  `--key-file` are refused and `FX_CERT_FILE` and `FX_KEY_FILE` are not
+  read, so a certificate from the settings is never presented with a
+  person's token. With a token file, nothing changes, and the session's
+  flags are refused. The certificate goes to the control plane and the
+  brokers alone, the two that trust the People root (sign-in.md, I7).
+- **When it ends.** A refresh Felix refuses (401 or 403: 12 hours passed, End
+  sessions, or no grants left) ends the session: its tokens leave the
+  keyring and fx says to run `fx login --idp` again, since fx holds no ID
+  token to exchange. A refresh whose answer is lost is set aside, as for an
+  operator's. A certificate with less than 10 minutes left, or a key gone
+  from the keyring, is a sign-in to do again; `fx login` signs in again too
+  when the certificate is held but its session is not.
 
 ### Output
 
@@ -1049,9 +1089,11 @@ reaches a network.
 | `--server-name` | `FX_SERVER_NAME` | yes | The name on the brokers' certificate. No default: felixd's `localhost` default would accept Felix's self-signed development certificate (T2). |
 | `--tenant` | `FX_TENANT` | yes | |
 | `--namespace` | `FX_NAMESPACE` | no, `default` | The workload namespace; system streams are in `<namespace>.sys` |
-| `--token-file` | `FX_TOKEN_FILE` | yes | The user's Felix token. Read again each time a stream opens, so a refreshed file is used. |
+| `--token-file` | `FX_TOKEN_FILE` | yes, or a session | The user's Felix token. Read again each time a stream opens, so a refreshed file is used. Without one, fx presents the session of the person signed in with `fx login --idp` ([above](#fx-idp-and-fx-login)) |
 | `--ca-file` | `FX_CA_FILE` | yes | The cluster CA. fx never falls back to the platform's trust store. |
-| `--cert-file`, `--key-file` | `FX_CERT_FILE`, `FX_KEY_FILE` | both or neither | The user's client certificate, issued to the token's subject (S10) |
+| `--cert-file`, `--key-file` | `FX_CERT_FILE`, `FX_KEY_FILE` | both or neither, with `--token-file` | The user's client certificate, issued to the token's subject (S10) |
+| `--control-plane` | `FX_CONTROL_PLANE` | with a session | Where a signed-in person's token is refreshed |
+| `--token-dir` | `FX_TOKEN_DIR` | no, with a session | As `fx login` takes it |
 | `--timeout-secs` | `FX_TIMEOUT_SECS` | no, 30 | For connecting and for each read |
 
 A token is never taken on the command line or as an environment variable's
@@ -1143,8 +1185,10 @@ without the fields this fx does not know.
 - **I6.** A record of a version or kind fx does not know ends the walk with
   that reason; it is never decoded as something else.
 - **I7.** fx refuses to start without a CA file, a server name and a token
-  file, and when the token or key file can be read by its group or by
-  others, or belongs to another user. It checks this before it connects.
+  file or a signed-in person's session, and when the token or key file can
+  be read by its group or by others, or belongs to another user. It checks
+  this before it connects. A session's key and tokens are in the kernel
+  keyring, never in a file.
 - **I8.** A path maps to exactly one stream, and `/proc/<id>` maps to the same
   output stream name felixd builds for `<id>`.
 - **I9.** fx reads the bytes felixd-core wrote at each release it
@@ -1265,7 +1309,10 @@ says published them; it does not vouch that an output is correct, which is
 
 **Secrets:** the token stays in memory, is never printed, logged or written,
 and is never accepted on the command line (S8). Token and key files that other
-users can read are refused (I7).
+users can read are refused (I7). A signed-in person's key, access token and
+refresh token are in the kernel's user keyring, readable by that user alone
+and gone at their end or a restart; the ID token is in memory until the
+exchange (sign-in.md, I2, I6).
 
 ### Grants
 
@@ -1332,6 +1379,7 @@ answered by I2.
 | `fx bind`, `fx unbind` | Against an in-memory log whose name service is the program's own `decide`: the request bytes exact for each target and view; accepted, rejected (`not_operator`, `not_bound`) and not decided before the wait; a built-in path and the program's other caller-free rejections refused before publishing, with its reason; no name service; a refused write retried at the new tail; a lost answer not retried; target parsing; text and JSON, escaped. In the program's crate: every request the client check refuses, the program rejects with the same reason and words, from any requester | unit |
 | `fx library` | The entries fx carries are those in `library/entries/`; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
 | I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
+| A person's session | Against a fake control plane and a fake keyring: the exchange presents the ID token for the brokers over the person's certificate and key, keeps both tokens in the keyring (the refresh token until the certificate ends) and nothing in a file; a token ending with the ID token is refreshed at once; 403 "no permissions" keeps nothing and says whom to grant; a refused exchange, or a token for another principal, keeps nothing; a held token is used as it is and one near its end refreshed over the same certificate; a refused refresh ends the session; a lost answer is set aside and never sent again, one never sent is kept; a certificate ending, or its key gone, is a sign-in to do again; the person's certificate reaches only the control plane and the brokers; every connection is readied first; the settings with and without a token file | unit |
 | I13 | The two writing adapters' sources have only the three writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the writes, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 

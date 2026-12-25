@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::conn::{Conn, check_private, read_token};
+use crate::conn::{Conn, Credentials, check_private, read_token};
 use crate::settings::Setting;
 use crate::walk::ReadError;
 
@@ -33,9 +33,16 @@ pub fn files(conn: &Conn) -> Vec<(Setting, String)> {
             faults.push((at, why));
         }
     };
-    look(Setting::TokenFile, &conn.token_file, &token);
+    // Held credentials are in no file.
+    let files = match &conn.credentials {
+        Credentials::Files { token, identity } => Some((token, identity)),
+        Credentials::Held(_) => None,
+    };
+    if let Some((token_file, _)) = files {
+        look(Setting::TokenFile, token_file, &token);
+    }
     look(Setting::CaFile, &conn.ca_file, &opens);
-    if let Some((cert, key)) = &conn.identity {
+    if let Some((_, Some((cert, key)))) = files {
         look(Setting::CertFile, cert, &opens);
         look(Setting::KeyFile, key, &check_private);
     }
@@ -117,9 +124,8 @@ mod tests {
             server_name: "brokers".into(),
             tenant: "acme".into(),
             namespace: "default".into(),
-            token_file: token.into(),
+            credentials: Credentials::token_file(token),
             ca_file: ca.into(),
-            identity: None,
             timeout: Duration::from_secs(1),
         }
     }
@@ -137,7 +143,10 @@ mod tests {
     #[test]
     fn every_bad_file_is_named_at_once() {
         let mut c = conn("/nonexistent/token", "/nonexistent/ca");
-        c.identity = Some(("/nonexistent/cert".into(), "/nonexistent/key".into()));
+        c.credentials = Credentials::Files {
+            token: "/nonexistent/token".into(),
+            identity: Some(("/nonexistent/cert".into(), "/nonexistent/key".into())),
+        };
         let at: Vec<Setting> = files(&c).into_iter().map(|(s, _)| s).collect();
         assert_eq!(
             at,
@@ -185,7 +194,10 @@ mod tests {
     fn a_token_pasted_as_a_path_is_not_repeated() {
         let pasted = "eyJhbGciOiJFZERTQSJ9".repeat(40);
         let mut c = conn(&pasted, &pasted);
-        c.identity = Some((pasted.clone().into(), pasted.into()));
+        c.credentials = Credentials::Files {
+            token: pasted.clone().into(),
+            identity: Some((pasted.clone().into(), pasted.into())),
+        };
         let faults = files(&c);
         assert_eq!(faults.len(), 4);
         assert!(

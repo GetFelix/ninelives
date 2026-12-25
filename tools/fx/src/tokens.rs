@@ -172,7 +172,7 @@ impl Store {
 
     /// One fx at a time: a second would present a refresh token the first
     /// just spent, and Felix ends the whole chain on that.
-    fn lock(&self) -> Result<File, String> {
+    pub(crate) fn lock(&self) -> Result<File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         let path = self.dir.join("lock");
         let file = std::fs::OpenOptions::new()

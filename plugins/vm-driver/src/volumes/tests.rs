@@ -16,7 +16,7 @@ use std::time::Duration;
 use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::attach::{Service, listen};
 use nl_storage_local::{Action, Key, Step, Store, VolumeId};
-use nl_vm_qemu::{Disk, VmId, VmSpec};
+use nl_vm_qemu::{Disk, Source, VmId, VmSpec};
 use rustix::fs::{OFlags, fcntl_getfl, fstat};
 
 use super::StorageLocal;
@@ -123,13 +123,13 @@ fn spec() -> VmSpec {
         memory_mib: 256,
         disks: vec![
             Disk {
-                volume: "web-1-root".into(),
+                source: Source::Volume("web-1-root".into()),
                 serial: "root".into(),
                 read_only: false,
                 boot: true,
             },
             Disk {
-                volume: "web-1-iso".into(),
+                source: Source::Volume("web-1-iso".into()),
                 serial: "iso".into(),
                 read_only: true,
                 boot: false,
@@ -138,6 +138,7 @@ fn spec() -> VmSpec {
         nics: vec![],
         vars: "web-1-vars".into(),
         cloud_init: None,
+        app: None,
     }
 }
 
@@ -328,7 +329,7 @@ async fn volumes_open_for_two_versions_count_for_the_older() {
     // The vars store opens for version 2, then a disk that isn't there.
     let mut missing = spec();
     missing.disks.push(Disk {
-        volume: "web-1-gone".into(),
+        source: Source::Volume("web-1-gone".into()),
         serial: "gone".into(),
         read_only: false,
         boot: false,

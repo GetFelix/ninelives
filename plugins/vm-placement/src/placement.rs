@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nl_vm_qemu::{Addressing, CloudInit, Disk, Mac, Nic, VmId, VmSpec};
+use nl_vm_qemu::{Addressing, CloudInit, Disk, Mac, Nic, Source, VmId, VmSpec};
 use serde_json::json;
 
 use crate::body::{self, BodyError, Need, StopAsk, VmAsk, Volumes};
@@ -867,7 +867,7 @@ fn spec(name: &str, vm: &Vm) -> Result<VmSpec, String> {
             .zip(&vm.ask.disks)
             .enumerate()
             .map(|(i, (v, d))| Disk {
-                volume: v.id.clone(),
+                source: Source::Volume(v.id.clone()),
                 serial: format!("d{i}"),
                 read_only: d.read_only,
                 boot: d.boot,
@@ -881,6 +881,9 @@ fn spec(name: &str, vm: &Vm) -> Result<VmSpec, String> {
             host_name: c.host_name.clone().unwrap_or_else(|| name.to_owned()),
             networks: vm.nics.iter().map(|_| Addressing::Dhcp).collect(),
         }),
+        // The create body's `app` (app-runner.md) comes with admission's
+        // checks of it (#504).
+        app: None,
     };
     spec.check().map_err(|e| e.to_string())?;
     Ok(spec)
@@ -892,7 +895,14 @@ fn vm_entry(name: &str, vm: &Vm) -> Result<Vec<u8>, String> {
     let disks: Vec<_> = s
         .disks
         .iter()
-        .map(|d| json!({"volume": d.volume, "serial": d.serial, "read_only": d.read_only, "boot": d.boot}))
+        .map(|d| match &d.source {
+            Source::Volume(v) => {
+                json!({"volume": v, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
+            }
+            Source::Image(i) => {
+                json!({"image": i, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
+            }
+        })
         .collect();
     let nics: Vec<_> = s
         .nics

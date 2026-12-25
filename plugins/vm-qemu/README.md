@@ -5,7 +5,9 @@
 | Call | Does |
 |---|---|
 | `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, a storage-local volume id for each disk and for the firmware's vars store, no two the same, up to 4 NICs with unique unicast MACs, each on a VLAN from 1 to 4094 |
-| `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, each disk, each tap. The pool puts them on fd 0, then 3 upward |
+| `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, the app's channel socket (a VM with an app), each disk, the seed or the app's description, each tap. The pool puts them on fd 0, then 3 upward |
+| `App` | The app runner's description ([app-runner.md](../../docs/components/app-runner.md), #508), in place of cloud-init: 1 byte to 64 KiB, no NUL; `App::image` is the description disk (serial `app`), the description then zeros to whole sectors, for the driver to pass as a sealed, read-only memfd. A VM with an app also gets a virtio serial bus with one port, `ninelives.app.0`, whose host end is a listening socket like the console's |
+| `Source` | What holds a disk: a storage-local volume the VM owns, or an image of kind `disk` (64 lower-case hex, its SHA-256), always read-only and shared, never copied |
 | `args(spec)` | QEMU's arguments, naming each fd by the number the child sees |
 | `CloudInit::image` | A cloud image's NoCloud seed (#329): `meta-data`, `user-data` and `network-config` on ISO 9660 labelled `cidata`, for the driver to pass as a sealed, read-only memfd |
 | `qmp::Session` | QMP on the control socket: the handshake, `query-status`, `system_powerdown`, `quit`, and events, all bounded and parsed as untrusted; `add_screen_client`, which sends a descriptor with `getfd` and makes it a client of the VNC server with `add_client` ([vm-console.md](../../docs/components/vm-console.md)) |

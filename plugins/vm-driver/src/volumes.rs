@@ -16,7 +16,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::VolumeId;
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
-use nl_vm_qemu::{VmId, VmSpec};
+use nl_vm_qemu::{Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
 use rustix::io::{Errno, pread, pwrite};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
@@ -77,7 +77,15 @@ impl StorageLocal {
     /// retry or a newer holder wants anyway.
     async fn open_all(&self, spec: &VmSpec, version: u64, epoch: u64) -> Result<Vec<OwnedFd>> {
         let mut fds = Vec::with_capacity(spec.disks.len().saturating_add(1));
-        for (volume, read_only, direct) in plan(spec) {
+        for part in plan(spec) {
+            let (volume, read_only, direct) = match part {
+                Part::Volume(v, read_only, direct) => (v, read_only, direct),
+                // storage-local's cache and its `open-image` (vm-images.md,
+                // "Fetching onto a machine") come with the image fetch.
+                Part::Image(id) => {
+                    bail!("image {id}: storage-local does not open images on this machine yet")
+                }
+            };
             let request = Request::Open(Open {
                 vm: as_volume(spec.id.as_str())?,
                 volume: as_volume(volume)?,
@@ -124,16 +132,23 @@ impl StorageLocal {
     }
 }
 
+/// One file a start opens, in the order the command line takes them.
+enum Part<'a> {
+    /// A volume, whether it is read-only, and whether `O_DIRECT`.
+    Volume(&'a str, bool, bool),
+    /// An image, read-only and shared.
+    Image(&'a str),
+}
+
 /// The vars store (read-write, through the page cache, as QEMU opens it),
-/// then each disk as the command line opens it: `O_DIRECT`, read-only
-/// where the disk is.
-fn plan(spec: &VmSpec) -> Vec<(&str, bool, bool)> {
-    std::iter::once((spec.vars.as_str(), false, false))
-        .chain(
-            spec.disks
-                .iter()
-                .map(|d| (d.volume.as_str(), d.read_only, true)),
-        )
+/// then each disk as the command line opens it: a volume `O_DIRECT`,
+/// read-only where the disk is; an image read-only.
+fn plan(spec: &VmSpec) -> Vec<Part<'_>> {
+    std::iter::once(Part::Volume(spec.vars.as_str(), false, false))
+        .chain(spec.disks.iter().map(|d| match &d.source {
+            Source::Volume(v) => Part::Volume(v.as_str(), d.read_only, true),
+            Source::Image(id) => Part::Image(id.as_str()),
+        }))
         .collect()
 }
 
@@ -162,7 +177,13 @@ impl Volumes for StorageLocal {
         // stay attached at its old version, so the VM would never count as
         // open for this one. The socket closes a VM's volumes together, so
         // all go, and those still named are opened again below.
-        let named: Vec<&str> = plan(spec).into_iter().map(|(v, _, _)| v).collect();
+        let named: Vec<&str> = plan(spec)
+            .into_iter()
+            .filter_map(|p| match p {
+                Part::Volume(v, _, _) => Some(v),
+                Part::Image(_) => None,
+            })
+            .collect();
         let id = spec.id.as_str();
         if self
             .attached()

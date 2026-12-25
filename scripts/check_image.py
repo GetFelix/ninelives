@@ -335,8 +335,11 @@ CHRONY_CONF = "/etc/chrony/chrony.conf"
 # "Bounding the clock and the network helpers"): rtcsync, without which
 # chrony never clears STA_UNSYNC on Linux and the join waits for ever; the
 # step and slew limits that keep an honest client inside PID 1's clock
-# policy; no port and no command socket (S7).
+# policy; no port and no command socket (S7). `user` names the service's own
+# account: chronyd stops at start if /etc/passwd lacks the one it was built
+# with, Debian's `_chrony`.
 CHRONY_REQUIRED = {
+    "user": "time",
     "rtcsync": "",
     "makestep": "1 3",
     "maxchange": "1000 1 2",

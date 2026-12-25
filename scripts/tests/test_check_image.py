@@ -3,6 +3,7 @@ import pathlib
 import struct
 import sys
 import tempfile
+import tomllib
 import unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
@@ -61,6 +62,15 @@ class Chrony(unittest.TestCase):
 
     def test_a_missing_config_fails(self):
         self.assertIn("not a file", ci.check_chrony([])[0])
+
+    def test_chronyd_finds_its_account(self):
+        # It looks `user` up before it does anything else, and stops without it.
+        name = ci.CHRONY_REQUIRED["user"]
+        config = tomllib.loads((ic.IMAGES / "init.toml").read_text())
+        service = next(s for s in config["service"] if s["name"] == "time")
+        self.assertIn(ci.PASSWD, service["landlock"]["read"])
+        users = tomllib.loads((ic.IMAGES / "users.toml").read_text())["user"]
+        self.assertEqual([u["uid"] for u in users if u["name"] == name], [service["uid"]])
 
     def test_each_required_directive_is_needed_once_with_its_value(self):
         base = (ic.IMAGES / "chrony.conf").read_text()

@@ -1343,6 +1343,21 @@ def ntp_errors(log: str, samples: list[tuple[int, int, int]], requests: list[dic
     return errors
 
 
+def time_service(log: str) -> tuple[bool, list[str]]:
+    """Whether the init gave the time service the hypervisor's clock, and
+    where it did, why the boot does not show chronyd staying up on it: it
+    never ran, or it ended before the shutdown. Without that clock chronyd
+    stops at once by design, which looks like any other failure of its."""
+    recs = init_records(log)
+    if not any(r.get("step") == "ptp device" and r.get("result") == "given" for r in recs):
+        return False, []
+    states = service_records(recs, "time")
+    if not any(r["state"] == "running" for r in states):
+        return True, ["time: chronyd never ran, though the init gave it the hypervisor's clock"]
+    return True, [f"time: chronyd ended while the machine was up: {r}" for r in states
+                  if r["state"] in ("exited", "backoff", "failed") and r.get("machine") != "stopping"][:1]
+
+
 def verdict(log: str, expect: str, arch: str | None = None, other: str | None = None) -> list[str]:
     """Why the boot did not meet the expectation; empty if it did.
 
@@ -1865,8 +1880,12 @@ def main() -> int:
         except (OSError, ValueError) as e:
             print(f"capture of the guest's NIC: {e}")
         errors += ntp_errors(text, clock.samples, rogue.snapshot(), capture)
+        given, stopped = time_service(text)
+        errors += stopped
+        print("time service: " + ("on the hypervisor's clock" if given
+                                  else "no hypervisor clock on this host, so chronyd was not checked"))
         offsets = [wall - host for host, _, wall in clock.samples]
-        ntp = {"requests": len(rogue.snapshot()), "pushed": rogue.pushed, "clock_samples": len(offsets),
+        ntp = {"hypervisor_clock": given, "requests": len(rogue.snapshot()), "pushed": rogue.pushed, "clock_samples": len(offsets),
                "worst_offset_ms": max(offsets, key=abs) if offsets else None,
                "guest_seen": capture.get("guest_seen") if capture else None,
                "to_guest": capture.get("to_guest") if capture else None}

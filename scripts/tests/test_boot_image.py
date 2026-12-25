@@ -1835,6 +1835,18 @@ class NtpVerdicts(unittest.TestCase):
         self.assertEqual(bi.ntp_errors("", steady(), [], sent),
                          ["the guest sent an NTP packet: 10.77.0.10:40000 -> 10.77.0.1:123"])
 
+    def test_chronyd_must_stay_up_on_the_hypervisor_s_clock(self):
+        given = rec("booting", step="ptp device", result="given")
+        up = svc("time", "running", 3000)
+        down = svc("time", "exited", 9000, "stopping", signal=15)
+        self.assertEqual(bi.time_service("\n".join([given, up, down])), (True, []))
+        ended = svc("time", "exited", 3010, code=1)
+        self.assertIn("ended while the machine was up", bi.time_service("\n".join([given, up, ended]))[1][0])
+        self.assertIn("never ran", bi.time_service(given)[1][0])
+        # Under TCG there is no such clock, and chronyd stops for want of it.
+        absent = rec("booting", step="ptp device", result="absent")
+        self.assertEqual(bi.time_service("\n".join([absent, up, ended])), (False, []))
+
     def test_a_clock_breach_record_fails(self):
         breach = rec("up", step="clock", result="step", clock_ms=HOUR_MS)
         errors = bi.ntp_errors("\n".join([READY, breach]), steady(), [], GOOD_CAPTURE)

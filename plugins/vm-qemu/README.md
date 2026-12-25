@@ -4,7 +4,7 @@
 
 | Call | Does |
 |---|---|
-| `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, up to 4 NICs with unique unicast MACs |
+| `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, a storage-local volume id for each disk and for the firmware's vars store, no two the same, up to 4 NICs with unique unicast MACs, each on a VLAN from 1 to 4094 |
 | `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, each disk, each tap. The pool puts them on fd 0, then 3 upward |
 | `args(spec)` | QEMU's arguments, naming each fd by the number the child sees |
 | `CloudInit::image` | A cloud image's NoCloud seed (#329): `meta-data`, `user-data` and `network-config` on ISO 9660 labelled `cidata`, for the driver to pass as a sealed, read-only memfd |

@@ -20,7 +20,7 @@ const VM: &str = "vm-qemu.vm.vm-1";
 
 fn spec_json(power: &str, vcpus: u16) -> Vec<u8> {
     format!(
-        r#"{{"format":1,"power":"{power}","spec":{{"vcpus":{vcpus},"memory_mib":256,"disks":[{{"serial":"boot","boot":true}}]}}}}"#
+        r#"{{"format":1,"power":"{power}","spec":{{"vcpus":{vcpus},"memory_mib":256,"vars":"web-1-vars","disks":[{{"volume":"web-1-boot","serial":"boot","boot":true}}]}}}}"#
     )
     .into_bytes()
 }
@@ -197,11 +197,11 @@ impl Hypervisor for FakeHost {
     async fn running(&self) -> Result<Vec<VmId>> {
         Ok(Vec::new())
     }
-    async fn open_disks(&self, _: &VmId, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {
+    async fn open_disks(&self, spec: &VmSpec, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("open v{v} e{e} {k}"));
+            .push(format!("open {} v{v} e{e} {k}", spec.disks[0].volume));
         Ok(Verdict::Done)
     }
     async fn start(&self, spec: &VmSpec, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {
@@ -417,7 +417,7 @@ async fn in_doubt_nothing_is_taken() {
 }
 
 #[tokio::test]
-async fn a_start_needs_the_entry_at_its_version() {
+async fn a_start_or_an_open_needs_the_entry_at_its_version() {
     let plugin = VmPlugin::new(FakeHost::default());
     let key = Intent {
         resource: VM.to_owned(),
@@ -437,8 +437,33 @@ async fn a_start_needs_the_entry_at_its_version() {
             .await
             .is_err()
     );
+    // Opening the disks needs the entry too, for the volumes it names.
+    assert!(
+        plugin
+            .act(VM, "open-disks", None, 9, 1, &key)
+            .await
+            .is_err()
+    );
+    assert!(
+        plugin
+            .act(VM, "open-disks", Some(&at8), 9, 1, &key)
+            .await
+            .is_err()
+    );
     assert!(plugin.act(VM, "reboot", None, 9, 1, &key).await.is_err());
     assert!(plugin.host.calls.lock().unwrap().is_empty());
+    let at9 = desired::Desired::Set {
+        version: 9,
+        value: spec_json("on", 1),
+    };
+    plugin
+        .act(VM, "open-disks", Some(&at9), 9, 1, &key)
+        .await
+        .unwrap();
+    assert_eq!(
+        plugin.host.calls.lock().unwrap()[0],
+        format!("open web-1-boot v9 e1 {key}")
+    );
     assert!(plugin.destructive("power-down") && plugin.destructive("kill"));
     assert!(!plugin.destructive("start") && !plugin.destructive("drain"));
 }

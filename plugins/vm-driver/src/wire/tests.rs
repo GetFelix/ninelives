@@ -12,8 +12,12 @@ const VM: &str = r#"{
   "spec": {
     "vcpus": 2,
     "memory_mib": 2048,
-    "disks": [{"serial": "boot", "boot": true}, {"serial": "data", "read_only": true}],
-    "nics": [{"mac": "52:54:00:12:34:56"}, {"mac": "52:54:00:12:34:57"}],
+    "vars": "vm-7f3c-vars",
+    "disks": [
+      {"volume": "vm-7f3c-boot", "serial": "boot", "boot": true},
+      {"volume": "vm-7f3c-data", "serial": "data", "read_only": true}
+    ],
+    "nics": [{"mac": "52:54:00:12:34:56", "vlan": 120}, {"mac": "52:54:00:12:34:57", "vlan": 4094}],
     "cloud_init": {
       "user": "ops",
       "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIATbLI7LRLJ+3eCDhfuJaopp ops"],
@@ -33,7 +37,12 @@ fn a_vm_entry() {
     assert_eq!(d.spec.id, id());
     assert_eq!(d.spec.disks.len(), 2);
     assert!(d.spec.disks[1].read_only && !d.spec.disks[1].boot);
+    assert_eq!(
+        (d.spec.vars.as_str(), d.spec.disks[1].volume.as_str()),
+        ("vm-7f3c-vars", "vm-7f3c-data")
+    );
     assert_eq!(d.spec.nics[1].mac.to_string(), "52:54:00:12:34:57");
+    assert_eq!((d.spec.nics[0].vlan, d.spec.nics[1].vlan), (120, 4094));
     let c = d.spec.cloud_init.unwrap();
     assert_eq!(
         c.networks,
@@ -47,7 +56,7 @@ fn a_vm_entry() {
             Addressing::Dhcp
         ]
     );
-    let off = r#"{"format":1,"power":"off","spec":{"vcpus":1,"memory_mib":128,"disks":[{"serial":"b","boot":true}]}}"#;
+    let off = r#"{"format":1,"power":"off","spec":{"vcpus":1,"memory_mib":128,"vars":"v","disks":[{"volume":"b","serial":"b","boot":true}]}}"#;
     let d = vm_desired(&id(), 1, off.as_bytes()).unwrap();
     assert_eq!(d.power, Power::Off);
     assert!(d.spec.nics.is_empty() && d.spec.cloud_init.is_none());
@@ -68,7 +77,40 @@ fn refused_vm_entries() {
     assert!(with(&|v| v["spec"]["vcpus"] = 0.into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "01:00:5e:00:00:01".into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "52:54:00:12:34".into()).is_err());
+    // Every NIC names its VLAN, from 1 to 4094.
+    assert!(with(&|v| v["spec"]["nics"][0]["vlan"] = 0.into()).is_err());
+    assert!(with(&|v| v["spec"]["nics"][1]["vlan"] = 4095.into()).is_err());
+    assert!(
+        with(&|v| v["spec"]["nics"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("vlan")
+            .map(|_| ())
+            .unwrap())
+        .is_err()
+    );
     assert!(with(&|v| v["spec"]["disks"][0]["boot"] = false.into()).is_err());
+    // Every disk and the vars store name a volume, each its own.
+    assert!(
+        with(&|v| v["spec"]["disks"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("volume")
+            .map(|_| ())
+            .unwrap())
+        .is_err()
+    );
+    assert!(
+        with(&|v| v["spec"]
+            .as_object_mut()
+            .unwrap()
+            .remove("vars")
+            .map(|_| ())
+            .unwrap())
+        .is_err()
+    );
+    assert!(with(&|v| v["spec"]["vars"] = "vm-7f3c-boot".into()).is_err());
+    assert!(with(&|v| v["spec"]["disks"][1]["volume"] = "Data".into()).is_err());
     assert!(with(&|v| v["spec"]["cloud_init"]["user"] = "root".into()).is_err());
     assert!(
         with(&|v| v["spec"]["cloud_init"]["networks"][0]["address"] = "10.0.0.5".into()).is_err()

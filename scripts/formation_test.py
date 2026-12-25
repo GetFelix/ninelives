@@ -364,10 +364,11 @@ def env_errors(m: Machine, ms: list[Machine], text: str | None) -> list[str]:
     # FELIX_BROKERS lists the storage brokers active when the machine was
     # issued, and only those (join.md, J17): a core machine issued before any
     # storage machine joined has none, and a storage machine has itself. The
-    # issuer names each by its node id (issuer/src/join.rs, env); its
-    # address is taken too.
+    # issuer lists each at the fixed address its token gave it
+    # (issuer/src/join.rs, env, #580): nothing resolves a node id before
+    # Felix runs, so one listed by node id is an error.
     def named(s: Machine) -> set[str]:
-        return {f"{s.name}:{CLIENT_PORT}", f"{s.address}:{CLIENT_PORT}"}
+        return {f"{s.address}:{CLIENT_PORT}"}
 
     storage = set().union(*(named(s) for s in ms if s.role == "storage"))
     brokers = [b for b in env.get("FELIX_BROKERS", "").split(",") if b]
@@ -419,6 +420,16 @@ def exchange_errors(m: Machine, outputs: dict[str, str]) -> list[str]:
         last = (output.splitlines() or ["nothing"])[-1]
         errors.append(f"{m.name}: {helper} never exchanged an assertion for Felix tokens; it last said: {last}")
     return errors
+
+
+# What the log never shows of a service's output, though every key here is
+# the run's own and the job's log is public: a JWT, or 64 hex digits (the
+# bootstrap token's form).
+SECRETS = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*|\b[0-9a-f]{64}\b")
+
+
+def scrubbed(text: str) -> str:
+    return SECRETS.sub("(redacted)", ANSI.sub("", text))
 
 
 def redacted_env(text: str) -> str:
@@ -797,7 +808,7 @@ class Run:
 
     def report(self, bad: bool) -> None:
         def tail(path: pathlib.Path, keep: int) -> None:
-            text = path.read_text(errors="replace").splitlines() if path.is_file() else ["(missing)"]
+            text = scrubbed(path.read_text(errors="replace")).splitlines() if path.is_file() else ["(missing)"]
             print(f"--- {path.name}, last {keep} lines", flush=True)
             print("\n".join(text[-keep:]), flush=True)
 

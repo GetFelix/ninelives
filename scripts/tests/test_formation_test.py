@@ -40,7 +40,7 @@ def good_env(m: ft.Machine, ms: list[ft.Machine]) -> str:
     env = {
         "FELIXD_NODE_ID": m.name, "FELIX_NODE_ID": m.name,
         "FELIX_NODE_ADVERTISE_ADDR": f"{m.address}:5001",
-        "FELIX_BROKERS": ",".join(f"{s.name}:5000" for s in ms if s.role == "storage"),
+        "FELIX_BROKERS": ",".join(f"{s.address}:5000" for s in ms if s.role == "storage"),
         "NINELIVES_ISSUERS": "10.77.0.2:7443", "NINELIVES_ISSUER_NAME": ft.ISSUER_NAME, "NINELIVES_ATTESTED": "0",
         **ft.cluster_env(ms),
     }
@@ -248,15 +248,16 @@ class Checks(unittest.TestCase):
         ms = ft.machines(1, 2)
         core, storage = ms[0], ms[1]
         # A core machine issued before any storage machine joined has none.
-        early = good_env(core, ms).replace("FELIX_BROKERS=storage-1:5000,storage-2:5000", "FELIX_BROKERS=")
+        early = good_env(core, ms).replace("FELIX_BROKERS=10.77.0.21:5000,10.77.0.22:5000", "FELIX_BROKERS=")
         self.assertEqual(ft.env_errors(core, ms, early), [])
-        by_address = good_env(core, ms).replace("storage-1:5000", "10.77.0.21:5000")
-        self.assertEqual(ft.env_errors(core, ms, by_address), [])
+        # By node id, which nothing resolves before Felix runs (#580).
+        by_id = good_env(core, ms).replace("10.77.0.21:5000", "storage-1:5000")
+        self.assertTrue(ft.env_errors(core, ms, by_id))
         for core_broker in ("core-1:5000", "10.77.0.11:5000"):
             with_core = good_env(core, ms).replace("FELIX_BROKERS=", f"FELIX_BROKERS={core_broker},")
             self.assertTrue(ft.env_errors(core, ms, with_core), core_broker)
-        not_own = good_env(storage, ms).replace("FELIX_BROKERS=storage-1:5000,storage-2:5000",
-                                                "FELIX_BROKERS=storage-2:5000")
+        not_own = good_env(storage, ms).replace("FELIX_BROKERS=10.77.0.21:5000,10.77.0.22:5000",
+                                                "FELIX_BROKERS=10.77.0.22:5000")
         self.assertEqual(ft.env_errors(storage, ms, not_own),
                          ["storage-1: join/env's FELIX_BROKERS does not list its own broker"])
 
@@ -300,6 +301,11 @@ class Checks(unittest.TestCase):
                       'the control plane answered 403: {"code":"forbidden","message":"issuer not allowed"}'):
             with self.subTest(other):
                 self.assertEqual(len(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": other})), 1)
+
+    def test_tokens_in_a_services_output_never_reach_the_log(self):
+        jwt = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln"
+        said = f"\x1b[31mgot {jwt} with {'ab' * 32}; fingerprint {'cd' * 16}\x1b[0m\n"
+        self.assertEqual(ft.scrubbed(said), f"got (redacted) with (redacted); fingerprint {'cd' * 16}\n")
 
     def test_the_bootstrap_token_never_reaches_the_logs(self):
         text = "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=" + "ab" * 32 + "\n"

@@ -38,6 +38,7 @@ the system does. These files say why it is built the way it is.
 | [0030](0030-web-software-in-a-vm.md) | Web software in a VM is passed through after sign-in: the log has the address, the sessions and counts, not the requests | Accepted | Until such a program can say on its channel what it did |
 | [0031](0031-one-intake.md) | Requests about machines go on `sys.intake` with every other request; there is no `sys.nodeops` | Accepted | Until felixd can give a running workload another input |
 | [0032](0032-volumes-and-networks-stand-alone.md) | Volumes and networks are made by name and outlive VMs; a VM's description says which it uses, so there is no request to attach; VMs may share the machines' LAN where the profile allows it | Proposed | Until volumes with two copies are offered |
+| [0033](0033-vm-volumes-on-xfs.md) | VM volumes are on an XFS partition of their own, so snapshots and copies are instant and still need no capability | Proposed | Until real guests wait more than a second for a snapshot |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

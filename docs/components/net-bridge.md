@@ -1,0 +1,171 @@
+# Guest bridges and taps (`net-bridge`)
+
+Status: design, in review ([#330](https://github.com/GetFelix/ninelives/issues/330)). It builds the devices that [guest-network.md](guest-network.md) (accepted) describes, and decides how the VM driver and the guest DHCP responder get their taps. The helper's capability is [#349](https://github.com/GetFelix/ninelives/issues/349)'s to decide; this page assumes the narrowest that works, `CAP_NET_ADMIN`. The device steps and the taps socket are built in [`plugins/net-bridge/`](../../plugins/net-bridge/); the service in the image, its configuration file and the VM driver's side are not.
+
+## What it does
+
+`nl-net-bridge` runs on each compute machine. When the VM driver starts a
+VM, it asks `nl-net-bridge`, on a local socket, for one tap per NIC of the
+VM, each naming its VLAN and MAC. The helper makes the VLAN's bridge and
+uplink the first time a VLAN is asked for, makes the tap as a port of that
+bridge, pins the MAC on it, and sends the tap's descriptor back. The pool
+hands it to QEMU. The tap is not persistent: it goes when QEMU's descriptor
+closes, however QEMU ends, and its forwarding entry goes with it. The guest
+DHCP responder asks for its own tap on each VLAN the same way.
+
+## What it does not do
+
+- Write the packet filter. The guest rules are loaded at boot with the
+  host's ([guest-network.md](guest-network.md), G1), and nothing here can
+  open `NETLINK_NETFILTER`.
+- Give any device an address or a route. No request carries one, and the
+  helper builds no message that adds one.
+- Keep a tap open. It holds no descriptor after a reply is sent, so a tap
+  lives exactly as long as its QEMU's.
+- Decide which VLANs a VM may use. The VM's entry names them, and placement
+  and the tenant's quota are the control plane's (#264, #331).
+
+## Interfaces
+
+### A NIC names its VLAN
+
+A NIC in the VM's desired entry gains `vlan`, 1 to 4094:
+
+```json
+"nics": [{"mac": "52:54:00:12:34:56", "vlan": 120}]
+```
+
+Two NICs of one VM may share a VLAN; two NICs, of one VM or two, never
+share a MAC on one VLAN on one machine, which the helper refuses.
+
+### The helper's configuration
+
+The image's compute profile names the uplink NIC, by its kernel name or its
+MAC, in `/etc/ninelives/net-bridge.toml`, with the limit on learned entries
+per bridge (`fdb_max_learned`, 4096 by default). A machine with no uplink
+configured refuses every tap with `no uplink`.
+
+### Devices
+
+As [guest-network.md](guest-network.md) names them: `nlb<vlan>` the bridge,
+`nlu<vlan>` the uplink, `nld<vlan>` the responder's tap, `nlt<12 hex>` a
+guest port, named by `CLOCK_BOOTTIME` in microseconds when it is made. The
+helper makes them in this order, each step over rtnetlink unless it says
+otherwise, and brings nothing up before everything about it is set:
+
+1. **Bridge**, once per VLAN: `RTM_NEWLINK` kind `bridge`, IPv6 address
+   generation off (`IFLA_INET6_ADDR_GEN_MODE` none, so no link-local
+   address appears), VLAN filtering off, `fdb_max_learned` set, then up.
+2. **Uplink**, once per VLAN: `RTM_NEWLINK` kind `vlan` on the uplink NIC
+   with the VLAN's id, address generation off, master the bridge, then up.
+   The uplink NIC itself is brought up if it is not.
+3. **Tap**, per request: `/dev/net/tun` opened and `TUNSETIFF` with
+   `IFF_TAP | IFF_NO_PI | IFF_VNET_HDR` and the port's name, the one ioctl
+   the helper makes. Then address generation off and master the bridge;
+   the bridge port flags `locked` on, `learning` off, `flood` and
+   `mcast_flood` off; a static, sticky forwarding entry for the MAC
+   (`RTM_NEWNEIGH`, `NTF_MASTER | NTF_STICKY`, `NUD_NOARP`), refused with
+   `EEXIST` if the bridge already has an entry for that MAC from another
+   port; then up. A failure at any step deletes the tap (closing the
+   descriptor does it) and refuses the request.
+
+A responder tap is the same with no MAC pin and `locked` off: the
+responder sends from its own MAC on each VLAN, and guest-network.md's rules
+fence what it sends.
+
+### The taps socket
+
+`nl-net-bridge` listens on a `SOCK_SEQPACKET` socket at
+`/run/ninelives/net-bridge/taps`, in a directory whose group only the VM
+driver's and the responder's users are in. It reads the peer's uid with
+`SO_PEERCRED` on every connection and drops any but those two. Messages are
+one datagram each, fixed fields, little-endian, as storage-local's attach
+socket:
+
+| Type | From | Body |
+|---|---|---|
+| `tap` (1) | driver | VM id (`u8` length and bytes), NIC index (`u8`), VLAN (`u16`), MAC (6 bytes), epoch (`u64`) |
+| `close` (2) | driver | VM id, epoch (`u64`) |
+| `opened` (3) | helper | the port's name (`u8` length and bytes); the tap as `SCM_RIGHTS` |
+| `refused` (4) | helper | reason (`u8`): fenced, the MAC is in use on the VLAN, VLAN out of range, a MAC that is multicast or zero, no uplink, the request's layout, failed (an rtnetlink or tun error; tried again) |
+| `closed` (5) | helper | (empty) |
+| `responder` (6) | responder | VLAN (`u16`) |
+
+- **tap** is fenced per VM: the helper keeps the highest epoch a `tap` or
+  `close` carried for each VM in `/run/ninelives/net-bridge/epochs/<vm>`,
+  written before the tap is made, so a newer holder fences an older one
+  across a restart of the helper, within a boot. A lower epoch is refused
+  `fenced`. Only the VM driver's uid may send it.
+- **close** raises the VM's epoch, so an older claim can make no more taps
+  for it. It removes nothing: the taps go with QEMU's descriptors. It is
+  refused `fenced` below the highest epoch.
+- **responder** is taken only from the responder's uid, and gives it the
+  VLAN's `nld<vlan>`, made with the bridge if it is not there yet. Asked
+  again, after the responder restarts, the old tap is deleted and a new one
+  made under the same name, since only one responder runs.
+
+The VM driver's `Taps` (`plugins/vm-driver/src/qemu.rs`) maps onto this:
+`open(spec, epoch)` sends one `tap` per NIC in order and returns the
+descriptors in that order; a `fenced` refusal is its `Fenced`; `close` is
+`close`. The VM driver drops any tap it was given if a later NIC is
+refused, so nothing is left half made.
+
+## Invariants
+
+- **N1.** No message the helper sends over rtnetlink adds an address or a
+  route, or sets a link's addresses' generation to anything but none.
+- **N2.** A guest port is up only after its MAC is pinned on it and it is
+  locked, with learning and flooding off.
+- **N3.** On one bridge, a MAC is pinned to one port at most.
+- **N4.** A tap's descriptor goes only to the VM driver's uid, and a
+  responder tap only to the responder's.
+- **N5.** A `tap` with an epoch below the highest its VM has seen in this
+  boot makes nothing.
+- **N6.** The helper holds no tap's descriptor once its reply is sent.
+
+## Failure modes
+
+| Failure | What happens | Why that is acceptable |
+|---|---|---|
+| The helper is down | The driver's `open` fails; the start fails and is tried again | Nothing starts without its network |
+| The helper restarts | The epochs survive in `/run`; taps in use are QEMU's and stay | Taps are descriptors, not helper state |
+| QEMU dies | Its taps and their forwarding entries go with its descriptors | No cleanup step to forget (G5) |
+| The machine reboots | Every tap and bridge is gone; epochs start again with the boot | A VM's claim is re-won after a reboot at a new epoch anyway |
+| Two VMs ask for one MAC on one VLAN | The second is refused `in use` | N3; the control plane gives each NIC its own MAC |
+
+## Security
+
+The helper runs as its own user with `CAP_NET_ADMIN` as its only
+capability, ambient, for rtnetlink and `/dev/net/tun`, and a seccomp filter
+that refuses `socket(AF_NETLINK, …, NETLINK_NETFILTER)` (guest-network.md,
+G1). Landlock gives it `/dev/net/tun` read and write, its socket's and its
+epochs' directories, and nothing else. A compromised helper can make and
+remove bridges and taps and add host addresses (T70); it cannot change the
+packet filter, so a guest it mis-ports reaches only what the host's own
+rules give any machine on the network (T90). `SO_PEERCRED` is checked
+against uids from the machine's `users.toml`.
+
+## Test plan
+
+| Check | Where |
+|---|---|
+| The messages' layouts, and every refusal | Unit, both sides |
+| The rtnetlink messages each step sends, byte for byte | Unit |
+| N1 to N3 and N5 on devices made in a network namespace of the test's own | Unit, where the test may make one; the CI job runs these with the capability |
+| N4: a peer with another uid is dropped | Integration, two users in the test image |
+| Two VMs on one VLAN on two machines reach each other, and one on another VLAN does not | The test image, with QEMU in the pool (#330's done line) |
+
+## Open questions
+
+- [plugins.md](../plugins.md) lists `ninelives:net/port@1` as a driver kind
+  whose `create` makes a tap owned by the VM's user. This page makes the tap
+  at each start instead and hands it over as a descriptor, so no tap exists
+  without a QEMU and none needs deleting. A `port` resource can still carry
+  what outlives a start, the NIC's VLAN, MAC and lease (#331); its `create`
+  then makes no device. The interface's description changes with this page
+  if it is accepted.
+
+- Whether the helper's capability is `CAP_NET_ADMIN` ambient for its whole
+  life or held only by a smaller child that makes devices: #349 decides.
+- Whether bridges for VLANs no VM uses any more are removed. Not yet: an
+  empty bridge costs nothing, and removing one races a VM asking for it.

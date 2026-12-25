@@ -627,11 +627,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+ "felixd-core",
  "felixd-driver",
  "nl-vm-qemu",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

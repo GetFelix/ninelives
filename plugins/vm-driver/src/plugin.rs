@@ -40,6 +40,9 @@ pub struct Seen {
 /// and answers whether it happened.
 pub trait Hypervisor: Send + Sync {
     fn see(&self, vm: &VmId) -> impl Future<Output = Result<Seen>> + Send;
+    /// Every VM that has anything on this host: a QEMU, fenced or not, or
+    /// open volumes. The host loop stops those no longer listed here.
+    fn running(&self) -> impl Future<Output = Result<Vec<VmId>>> + Send;
     fn open_disks(
         &self,
         vm: &VmId,

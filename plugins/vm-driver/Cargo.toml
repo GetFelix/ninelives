@@ -14,16 +14,19 @@ anyhow = "1.0.104"
 # The commit on felixd's main that added the reconcile loop (felixd #440).
 # Moves to a tag once a release has it.
 felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912" }
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912" }
+# The client felixd-driver links, for the host loop's connection.
+felix-client = "0.8.0-preview.4"
 nl-vm-qemu = { path = "../vm-qemu" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1.44"
 
 [dev-dependencies]
-# ConditionalWrite, for an action log in memory; the version felixd-driver
-# links.
-felix-client = "0.8.0-preview.4"
+# Paused time, for the host loop's waits.
+tokio = { version = "1.54.1", features = ["test-util"] }
 felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "6ae3c2cd42c548a75efc596455da9a458698f912", features = ["test-util"] }
-tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
 
 [lints]
 workspace = true

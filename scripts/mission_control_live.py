@@ -154,9 +154,10 @@ def ask(stack, *requests):
 
 
 def publish(stack, principal, stream, lines):
+    namespace = "default.sys" if stream.startswith("sys.") else "default"
     stack(
         "--profile", "producer", "run", "--rm", "-T", "-e", "TOKEN", "-e", "LINES",
-        "-e", "FELIX_NAMESPACE=default.sys", "producer",
+        "-e", f"FELIX_NAMESPACE={namespace}", "producer",
         'umask 077; printf %s "$TOKEN" > /tmp/token; '
         f'printf "%s\\n" "$LINES" | FELIX_AUTH_TOKEN_FILE=/tmp/token felixctl pub {stream}',
         env=os.environ | {"TOKEN": stack.token(principal, "felix-broker"), "LINES": lines},

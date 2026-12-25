@@ -1,6 +1,7 @@
 # Sign-in through an identity provider
 
-Status: **Proposed.** Not accepted, not built. Answers
+Status: **Accepted**, 2026-12-25, with the picks under [Choices](#choices)
+(choice 5: by person). Not built yet. Answers
 [#338](https://github.com/GetFelix/ninelives/issues/338) and the "Sign-in" and
 "Access" paragraphs of [mission control](mission-control.md#interfaces), under
 [0016](../decisions/0016-mission-control-for-teams.md) and
@@ -134,11 +135,12 @@ permissions". With Entra ID, use the `roles` claim: `groups` turns into an
 overage reference past 200 groups and carries none, failing closed. An IdP
 with no groups claim (Google) grants only by principal.
 
-Admission's own grants (`node.reboot`, `vm.create`, plugin grants) are a gap:
-admission sees the publisher's principal, not their groups, and every request
-is a typed request on `sys.intake`
-([0031](../decisions/0031-one-intake.md)), so Felix can't
-tell one kind of request from another by stream. Choice 5.
+Admission's own grants (`node.reboot`, `vm.create`, plugin grants) go by
+person: admission sees the publisher's principal, not their groups, and every
+request is a typed request on `sys.intake`
+([0031](../decisions/0031-one-intake.md)), so an operator assigns those
+grants to a person's principal after their first sign-in. Groups reach
+Felix's and felixd's roles, not admission's. Choice 5.
 
 ### When someone leaves, or the IdP is down
 
@@ -228,7 +230,7 @@ shows names as the person's own claim. The Viewer template gains
 | A groups claim that grants too much | IdP group owners decide membership: the page marks wide mappings, and Choice 4 keeps groups off cluster scope |
 | Confused deputy between tenants | A certificate binds a principal, not a tenant; each exchange needs the tenant to trust the issuer, and a second tenant can trust an issuer only with cluster scope. Revocation is per tenant, which the page says |
 | Malicious IdP registered by a tenant admin | Felix lets `tenant.manage:tenant:T` add a new issuer, but its tokens never get a certificate, because only operators register issuers at `nl-people`; and its principals and groups are scoped by its `iss`, so it could reach only what that admin can grant anyway. A `jwks_url` it names is unreachable (S18) |
-| `nl-people` compromised | Removes the device binding: it can certify any principal's key, a machine's too, on the two listeners that trust the People CA, but tokens still need an ID token or an assertion Felix verifies. With choice 5's pick it also holds one Felix credential, publish on `sys.intake`, and admission accepts `ninelives:people/groups@1` from it, so it could give a person any group admission's policy maps to a grant; admission never maps a group to a cluster-scope grant (as choice 4), and each such record is on the log, shown by `fx why`. It holds no machine CA |
+| `nl-people` compromised | Removes the device binding only: it can certify any principal's key, a machine's too, on the two listeners that trust the People CA, but tokens still need an ID token or an assertion Felix verifies. It holds no Felix credential and no machine CA |
 | Code interception | PKCE, loopback or claimed `https` redirects, `state` |
 
 Meets S10 for people. Adds an S7 row (7444 on the issuer role).
@@ -272,6 +274,8 @@ Meets S10 for people. Adds an S7 row (7444 on the issuer role).
 
 ## Choices
 
+Accepted on 2026-12-25 with the pick in each, and choice 5 decided by person.
+
 1. **Where device-bound person certificates come from.** Pick: `nl-people`
    on the issuer machine, a People root, ID tokens checked there with the
    nonce bound to the key. Why: S10's binding holds for people with no Felix
@@ -288,26 +292,16 @@ Meets S10 for people. Adds an S7 row (7444 on the issuer role).
    map a group to a role with any `cluster:*` grant; such roles go to named
    principals only. Why: an IdP group owner would otherwise choose the
    cluster's operators. Other: allow it, marked wide.
-5. **Groups and admission's grants.** Every request is a typed request on
-   `sys.intake` (0031), and felixd can't give running admission another
-   input, so the grant has to be decided from what admission already reads.
-   Pick: `nl-people`, when it certifies a person's device, publishes a typed
-   request `ninelives:people/groups@1` on `sys.intake`, keyed by the person's
-   principal, with the groups from the ID token and the certificate's end;
-   admission accepts that type only from `nl-people`'s own principal, folds
-   the newest per person, passes over one past its end, and maps groups to
-   its grants in its policy. `nl-people` answers with the certificate only
-   once the record is on the log, so a group taken away at the IdP can't
-   outlive the next sign-in. **End sessions** publishes the same type with no
-   groups, the one form admission also takes from a principal its policy lets
-   end sessions: it can only take away. Why: no Felix change and no second input;
-   admission decides from data on its one stream, and `fx why` shows which
-   record gave someone a grant. Cost: a person's groups in admission are as
-   old as their last sign-in (12 hours at most, as Felix's own are for an
-   IdP-side removal), and admission trusts one principal, `nl-people`'s, for
-   that one type, so a compromised `nl-people` can hand out any grant a
-   group maps to (see Security). Others: a Felix change that stamps the publisher's roles
-   on each record (exact at each refresh, but a Felix change and bigger
-   records); or admission grants by principal only, assigned by an operator
-   after a first sign-in (nothing new to trust, but groups don't reach
-   admission at all).
+5. **Groups and admission's grants.** Decided: **by person.** Admission's
+   grants are assigned to a person's principal by an operator after their
+   first sign-in; groups map to Felix's and felixd's roles only. Why:
+   nothing new to trust, and `nl-people` holds no Felix credential. Cost: a
+   group doesn't give admission grants, so an operator assigns them one
+   person at a time, and removes them when someone leaves. Not chosen: a
+   Felix change that stamps the publisher's roles on each record; and
+   `nl-people` publishing a person's groups as a typed request on
+   `sys.intake` for admission to fold, which would give `nl-people` a Felix
+   credential.
+
+   **Later, possibly:** groups reaching admission's grants, by either of
+   those two ways, if assigning by person becomes a burden.

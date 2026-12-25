@@ -351,6 +351,7 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
            and browser.run("return document.getElementById('jump').value === 'l';"))
 
     saved = out / "saved"
+    shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's
     saved.mkdir(parents=True, exist_ok=True)
     browser.cdp("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(saved.resolve()))
     browser.call("POST", "/url", {"url": base + "/audit"})

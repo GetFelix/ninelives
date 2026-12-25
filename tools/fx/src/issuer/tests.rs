@@ -316,6 +316,7 @@ fn make(out: PathBuf) -> Ask {
         node: "node-7".to_owned(),
         lifetime: Some(30),
         source: Some(Source::V4([10, 0, 4, 0], 24)),
+        address: None,
         out,
     }
 }
@@ -426,9 +427,84 @@ fn a_write_is_previewed_with_where_and_as_whom() {
         node: "core-1".to_owned(),
         lifetime: None,
         source: None,
+        address: Some("10.0.0.11".parse().unwrap()),
         out: PathBuf::from("c.cfg"),
     };
-    assert!(preview(&core, &conn).contains("good for 60 minutes, and write"));
+    assert!(
+        preview(&core, &conn)
+            .contains("good for 60 minutes, for the machine at 10.0.0.11, and write")
+    );
+    let form = Ask::Form(vec![
+        "core-b".to_owned(),
+        "core-a".to_owned(),
+        "core-c".to_owned(),
+    ]);
+    assert_eq!(
+        preview(&form, &conn),
+        "would ask the issuer issuer.example (10.0.0.9:7443) to form the cluster's Raft group \
+         from 3 core nodes, once and for good: member 1 core-b, member 2 core-a, member 3 \
+         core-c. Their joins then finish once approved, as the operator in /home/ana/op.pem.\n\
+         Nothing was sent. Run it again with --yes to send it.\n"
+    );
+}
+
+#[test]
+fn a_core_token_sends_its_address() {
+    let dir = scratch("core");
+    let out = dir.join("core-1.cfg");
+    let mut s = Script::new(vec![Ok(Answer {
+        outcome: Outcome::Done,
+        config: Some(token_config([0x3d; 16])),
+        page: None,
+        log: None,
+    })]);
+    let address: IpAddr = "fd00::11".parse().unwrap();
+    let ask = Ask::MakeToken {
+        role: Role::Core,
+        node: "core-1".to_owned(),
+        lifetime: None,
+        source: None,
+        address: Some(address),
+        out: out.clone(),
+    };
+    run(&mut s, &ask).unwrap();
+    assert_eq!(
+        s.asked,
+        [Command::MakeToken {
+            role: Role::Core,
+            node: "core-1".to_owned(),
+            lifetime: None,
+            source: None,
+            ek: None,
+            address: Some(address),
+        }]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn form_sends_its_nodes_in_order_once_and_says_what_it_did() {
+    let nodes = vec![
+        "core-2".to_owned(),
+        "core-1".to_owned(),
+        "core-3".to_owned(),
+    ];
+    let ask = Ask::Form(nodes.clone());
+    assert!(ask.writes());
+    let mut s = Script::new(vec![done()]);
+    let got = run(&mut s, &ask).unwrap();
+    assert_eq!(s.asked, [Command::Form { nodes }]);
+    assert_eq!(
+        text(&ask, &got),
+        "formed the cluster: member 1 core-2, member 2 core-1, member 3 core-3\n"
+    );
+    let mut s = Script::new(vec![Ok(Answer::bare(Outcome::Refused))]);
+    assert_eq!(run(&mut s, &ask), Err(Fail::Answered(Outcome::Refused)));
+    assert!(answered(&ask, Outcome::Refused).contains("formed already"));
+    // A failed link is not retried: the issuer may have formed it.
+    let mut s = Script::new(vec![Err("gone".to_owned())]);
+    assert!(matches!(run(&mut s, &ask), Err(Fail::Error(_))));
+    assert_eq!(s.asked.len(), 1);
 }
 
 #[test]
@@ -452,6 +528,7 @@ fn make_token_writes_the_padded_config_to_a_new_private_file() {
             lifetime: Some(30),
             source: Some(Source::V4([10, 0, 4, 0], 24)),
             ek: None,
+            address: None,
         }]
     );
     let bytes = std::fs::read(&out).unwrap();

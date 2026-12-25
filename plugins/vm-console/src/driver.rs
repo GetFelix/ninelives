@@ -24,6 +24,9 @@ use crate::wire::{Ask, MAX_MESSAGE, MAX_RUNNING, Reason, Reply, Request, Which};
 
 /// Where the image puts the driver's console socket.
 pub const SOCKET: &str = "/run/ninelives/vm-driver/console";
+/// Where the image puts the driver's app socket, which answers only
+/// [`Which::App`], and only to `nl-guest`'s uid (app-runner.md).
+pub const APP_SOCKET: &str = "/run/ninelives/vm-driver/app";
 
 /// How long either side waits on the other.
 pub const WITHIN: Duration = Duration::from_secs(10);

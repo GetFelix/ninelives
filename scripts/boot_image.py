@@ -169,8 +169,9 @@ REBOOT_WAIT = 40  # panic=10 reboots after 10 s; the rest is slack for TCG
 # The init's sync bound is 30 s (init/src/machine.rs); the rest is slack for TCG.
 POWERDOWN_WAIT = 90
 QMP_TIMEOUT = 10  # seconds for each QMP exchange
-# The MAC prefix of the NICs the test image's network service configures
-# (init/src/probe/net.rs, MAC_PREFIX).
+# The MAC prefix of the test hosts' NICs: the last byte is the machine's
+# address on the test network, which the host's DHCP server leases it
+# (smoke_cluster.py, dhcp_server.py) or qemu's does (--rogue-ntp, dhcpstart).
 NIC_MAC_PREFIX = "52:54:00:4e:4c:"
 
 
@@ -610,9 +611,10 @@ DUMP_BITS = [(8, "it was not dumpable, so its crash showed nothing"),
              (16, "its crash left a file beside its note"),
              (32, "it could not read its boot id, dumpable flag or working directory"),
              (64, "it could not write its note")]
-# The network service's stand-in (images/test/init.toml): long-running, with
-# no NIC under its MAC prefix in a single-machine boot it changes nothing.
-NETWORK = "network"
+# The network service's two halves, every image's (images/init.toml,
+# network.md): long-running; with no NIC, as in a single-machine boot
+# without --rogue-ntp, the applier holds no lease and changes nothing.
+NETWORK, NETWORK_PARSE = "network", "network-parse"
 # The smoke test's Felix services (images/test/init.toml; #265): with
 # nothing planted they wait idle, as any long-running service.
 SMOKE_CP, SMOKE_BROKER, SMOKE_FELIXD = "smoke-controlplane", "smoke-broker", "smoke-felixd"
@@ -753,7 +755,8 @@ LAUNCHER_ALLOWED = {REFUSED: ("prlimit64 pid 1",)}
 # which must show the service's ids and nothing more: no groups, every
 # capability set empty, the launcher's securebits (NOROOT and NO_SETUID_FIXUP,
 # each locked; init/src/launcher.rs), no_new_privs, not dumpable (S24). The
-# ids are images/test/init.toml's; a unit test keeps the two the same.
+# ids are images/test/init.toml's, and the network service's from
+# images/init.toml; a unit test keeps them the same.
 LAUNCHER_DROP = "launcher drop"
 # Each test service's launcher also counts the fds it holds as it serves its
 # starts (init/src/fault.rs): none but its socket, its run/ directory, its
@@ -769,14 +772,15 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
             DAEMON: (1914, 1914), DUMP: (1915, 1915), NOSYS: (1916, 1916),
             TRACE: (1917, 1917), FILL: (1918, 1918), FLOOD: (1919, 1919),
             WRITER: (1920, 1920), REFUSED: (1950, 1950),
-            NETWORK: (1930, 1930), SMOKE_CP: (1931, 1931), SMOKE_BROKER: (1932, 1932),
+            NETWORK: (911, 911), NETWORK_PARSE: (912, 912), SMOKE_CP: (1931, 1931), SMOKE_BROKER: (1932, 1932),
             SMOKE_FELIXD: (1933, 1933), POOL: (1940, 1940),
             VM: (1942, 1942)}
 # Capabilities a test service holds, as images/test/init.toml's `ambient`:
 # its launcher keeps them permitted, inheritable and bounding, never
 # effective or ambient (init/src/launcher.rs).
 CAP_NET_ADMIN = 1 << 12
-TEST_CAPS = {SYSCTL: CAP_NET_ADMIN, NETWORK: CAP_NET_ADMIN}
+CAP_NET_RAW = 1 << 13
+TEST_CAPS = {SYSCTL: CAP_NET_ADMIN, NETWORK: CAP_NET_ADMIN | CAP_NET_RAW}
 
 
 def launcher_drop_expected(uid: int, gid: int, caps: int = 0) -> dict:
@@ -1242,8 +1246,8 @@ def usage_errors(recs: list[dict]) -> list[str]:
 # says it is an hour later must not move the guest's clock, and must never
 # be asked. The guest's NIC is on qemu's user network, whose host and
 # gateway, 10.77.0.1, is this host's loopback, where boot_ntp.py serves on
-# udp/123; the test image's network service gives the NIC 10.77.0.<NTP_GUEST>
-# from its MAC (init/src/probe/net.rs), as in the smoke cluster.
+# udp/123; the network service leases the NIC 10.77.0.<NTP_GUEST> from qemu's
+# DHCP server (dhcpstart), and the capture must show that lease.
 NTP_NETWORK = "10.77.0"
 NTP_GUEST = 10
 NTP_LISTEN = ("127.0.0.1", boot_ntp.PORT)
@@ -1327,8 +1331,9 @@ def ntp_errors(log: str, samples: list[tuple[int, int, int]], requests: list[dic
     the guest's clock: the guest's clock left the host's (clock_errors),
     the init recorded a clock breach, the server got any packet at all, or
     the capture shows the guest sent an NTP packet anywhere. The capture
-    must also show the guest on the link with its address, and the server's
-    pushed packets reaching it, or the rest proves nothing. Empty if it held."""
+    must also show the guest on the link with its address, which it leased
+    by DHCP, and the server's pushed packets reaching it, or the rest proves
+    nothing. Empty if it held."""
     errors = clock_errors(samples)
     errors += [f"the init recorded a clock breach: {r}" for r in init_records(log) if r.get("step") == "clock"]
     for r in requests:
@@ -1341,6 +1346,12 @@ def ntp_errors(log: str, samples: list[tuple[int, int, int]], requests: list[dic
         errors.append(f"the capture never shows the guest on the test network as {guest_ip}: the NTP check proves nothing")
     if not capture.get("to_guest"):
         errors.append("none of the rogue NTP server's pushed packets reached the guest's NIC")
+    # The network service (network.md) leases the address from qemu's DHCP
+    # server, which hands out the guest's address first (dhcpstart).
+    if not capture.get("dhcp_asked"):
+        errors.append("the capture shows no DHCP request from the guest: the network service never asked for a lease")
+    elif not capture.get("dhcp_answered"):
+        errors.append("the guest asked for a lease by DHCP and the capture shows no answer")
     errors += [f"the guest sent an NTP packet: {p}" for p in capture.get("from_guest", [])]
     return errors
 
@@ -1369,12 +1380,18 @@ def time_service(log: str) -> tuple[bool, list[str]]:
 # a token (#6).
 JOIN = "join"
 JOIN_REFUSED = 78
+# Every other service of the production image's own, Felix's, felixd's,
+# their renewal helpers', nl-tpm's and nl-form's: each needs the role or the values the
+# join writes, so on an unprovisioned machine none of them ever starts.
+AFTER_JOIN = frozenset(s["name"] for s in ic.load_toml(ic.IMAGES / "production" / "init.toml").get("service", [])
+                       if not s.get("first_boot"))
 
 
 def unprovisioned(log: str) -> bool:
     """True when the machine is degraded because the join exited 78, and
     for nothing else: the join's records show that exit before the first
-    `degraded` machine state, and no other service failed."""
+    `degraded` machine state, no other service failed, and no service that
+    needs the join has a record at all, since none may start."""
     recs = init_records(log)
     degraded = next((i for i, r in enumerate(recs) if r.get("machine") == "degraded"), None)
     if degraded is None:
@@ -1382,7 +1399,8 @@ def unprovisioned(log: str) -> bool:
     refused = next((i for i, r in enumerate(recs) if r.get("service") == JOIN and r.get("state") == "exited"
                     and r.get("code") == JOIN_REFUSED), None)
     failed = {r.get("service") for r in recs if r.get("state") == "failed" or r.get("step") == "launcher lost"}
-    return refused is not None and refused < degraded and failed <= {JOIN}
+    started = {r.get("service") for r in recs} & AFTER_JOIN
+    return refused is not None and refused < degraded and failed <= {JOIN} and not started
 
 
 def verdict(log: str, expect: str, arch: str | None = None, other: str | None = None) -> list[str]:
@@ -1481,12 +1499,14 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
     switch = (["-drive", f"file={fault_switch},if=none,id=fault0,format=raw,readonly=on",
                "-device", f"virtio-blk-pci,drive=fault0,serial={SWITCH_SERIAL}"] if fault_switch else [])
     # A NIC on a host tap (smoke_cluster.py, #265): its MAC ends in the
-    # machine's host byte, which the test image's network service turns into
-    # its address on the test network (init/src/probe/net.rs).
+    # machine's host byte, the address on the test network that the host's
+    # DHCP server leases it (dhcp_server.py).
     net = (["-netdev", f"tap,id=net0,ifname={nic[0]},script=no,downscript=no",
             "-device", f"virtio-net-pci,netdev=net0,mac={NIC_MAC_PREFIX}{nic[1]:02x}"] if nic else [])
     # A NIC on qemu's user network instead (--rogue-ntp): (the machine's host
     # byte, a host UDP port forwarded to its udp/123, where the capture goes).
+    # qemu's DHCP server leases the first guest the host byte's address
+    # (dhcpstart), which the network service applies (network.md).
     # The network is the test network, whose .1 is this host's loopback; no
     # IPv6, so the link carries only what the check reads. filter-dump
     # writes every frame both ways to a pcap. romfile= leaves out the network
@@ -1495,8 +1515,8 @@ def qemu_command(qemu: str, accel: str, image: pathlib.Path, code: pathlib.Path,
         raise ValueError("one NIC: a tap or the user network, not both")
     if user_net:
         byte, push, pcap = user_net
-        net = ["-netdev", f"user,id=net0,net={NTP_NETWORK}.0/24,host={NTP_NETWORK}.1,ipv6=off,"
-                          f"hostfwd=udp:127.0.0.1:{push}-{NTP_NETWORK}.{byte}:{boot_ntp.PORT}",
+        net = ["-netdev", f"user,id=net0,net={NTP_NETWORK}.0/24,host={NTP_NETWORK}.1,dhcpstart={NTP_NETWORK}.{byte},"
+                          f"ipv6=off,hostfwd=udp:127.0.0.1:{push}-{NTP_NETWORK}.{byte}:{boot_ntp.PORT}",
                "-device", f"virtio-net-pci,netdev=net0,mac={NIC_MAC_PREFIX}{byte:02x},romfile=",
                "-object", f"filter-dump,id=dump0,netdev=net0,file={pcap}"]
     console = (["-chardev", f"socket,id=ser0,path={serial},server=on,wait=off,logfile={log}", "-serial", "chardev:ser0"]

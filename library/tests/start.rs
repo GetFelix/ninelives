@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use nl_library::start::{Given, Stream, body, id, new_stream};
+use nl_library::start::{Given, SETTINGS_LEVEL, Stream, body, id, level, new_stream};
 use nl_library::{Entry, read, request};
 use serde_json::{Value, json};
 
@@ -175,6 +175,34 @@ fn programs_of_one_entry_read_each_other() {
             "program.again.names.in: is not a stream this program asks for",
         ]
     );
+}
+
+/// An entry may ask for less than what a person fills in takes: an older felixd
+/// would drop the settings and make no stream.
+#[test]
+fn settings_and_a_new_stream_raise_the_level_a_start_needs() {
+    let text = ALERT
+        .replace("level = 12", "level = 7")
+        .replace("one-of = [[\"above\", \"below\"]]\n", "");
+    let low = entry(&text);
+    let filled = |above: &str, stream: Stream| Given {
+        settings: [("above".to_owned(), above.to_owned())].into(),
+        streams: [("in".to_owned(), stream)].into(),
+        module_bytes: 9,
+    };
+    let old = || Stream::Named("readings".to_owned());
+    for (given, needs) in [
+        (filled("", old()), 7),
+        (filled("80", old()), SETTINGS_LEVEL),
+        (filled("", Stream::New), SETTINGS_LEVEL),
+    ] {
+        assert_eq!(level(&low, &given), needs, "{given:?}");
+        let body = body(&low, HASH, "boiler", &one(given), 3).unwrap();
+        assert_eq!(body["items"][0]["workload"]["spec"]["reads"], needs);
+    }
+    // One that asks for more keeps its own.
+    let high = entry(&ALERT.replace("level = 12", "level = 13"));
+    assert_eq!(level(&high, &boiler()), 13);
 }
 
 /// Several streams go in the order of the program's names, and none twice.

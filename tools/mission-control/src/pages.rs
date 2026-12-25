@@ -5,6 +5,7 @@ mod audit;
 mod capacity;
 mod cluster;
 mod create;
+mod library;
 mod machines;
 mod names;
 mod node;
@@ -12,6 +13,7 @@ mod overview;
 mod records;
 mod resource;
 mod run;
+mod start;
 mod stats;
 mod usage;
 mod why;
@@ -22,12 +24,14 @@ pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
 pub(crate) use create::Create;
+pub(crate) use library::{Entry, Library};
 pub(crate) use machines::Machines;
 pub(crate) use names::Names;
 pub(crate) use node::Node;
 pub(crate) use overview::{Overview, needs};
 pub(crate) use resource::{Resource, Resources};
 pub(crate) use run::Run;
+pub(crate) use start::Start;
 pub(crate) use stats::Stats;
 pub(crate) use why::Why;
 pub(crate) use workloads::Workloads;
@@ -47,6 +51,9 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Workloads {}
         | Route::Why { .. }
         | Route::Run {}
+        | Route::Library { .. }
+        | Route::Entry { .. }
+        | Route::Start { .. }
         | Route::Names { .. } => {
             return None;
         }

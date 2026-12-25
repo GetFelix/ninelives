@@ -55,6 +55,7 @@ fn each_entry_is_where_its_id_says() {
     );
     for (id, entry) in &entries {
         assert_eq!(*id, entry.id.to_string());
+        assert!(entry.category.is_some(), "{id} is in no category");
         assert_eq!(entry.programs[0].names[0].read, Source::Asked);
     }
 }
@@ -138,7 +139,7 @@ fn what_the_module_would_refuse_is_found_first() {
         ),
         [
             "abvoe: is not a setting of this program",
-            "key: says where a field is, such as /sensor/id",
+            "key: is not a field such as /sensor/id",
             "above: is not a number",
             "for: is a length of time such as 90s, 5m, 2h or 1d",
             "max-keys: is at least 1",

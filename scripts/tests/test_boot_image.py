@@ -572,7 +572,7 @@ LAUNCHER_DROPS = [
                                    ("probe-refused", (1950, 1950), 0),
                                    ("probe-trace", (1917, 1917), 0), ("probe-fill", (1918, 1918), 0),
                                    ("probe-flood", (1919, 1919), 0), ("probe-writer", (1920, 1920), 0),
-                                   ("network", (1930, 1930), 1 << 12),
+                                   ("network", (911, 911), 1 << 12 | 1 << 13), ("network-parse", (912, 912), 0),
                                    ("smoke-controlplane", (1931, 1931), 0), ("smoke-broker", (1932, 1932), 0),
                                    ("smoke-felixd", (1933, 1933), 0), ("probe-pool", (1940, 1940), 0),
                                    ("probe-vm", (1942, 1942), 0))
@@ -583,7 +583,7 @@ LAUNCHER_FDS = [
     for name in ("probe-crash", "probe-deaf", "probe-fs", "probe-creds", "nl-inspect", "probe-orphans",
                  "probe-sysctl", "probe-env", "probe-cgroup", "probe-limits", "probe-escalate",
                  "probe-links", "probe-secret", "probe-daemon", "probe-dump", "probe-nosys",
-                 "probe-refused", "probe-trace", "probe-fill", "probe-flood", "probe-writer", "network", "smoke-controlplane",
+                 "probe-refused", "probe-trace", "probe-fill", "probe-flood", "probe-writer", "network", "network-parse", "smoke-controlplane",
                  "smoke-broker", "smoke-felixd", "probe-pool", "probe-vm")
     for action, extra in (("extra fds", {"code": 0}), ("stdin", {}), ("stdout and stderr", {}))
 ]
@@ -991,12 +991,18 @@ class ServicesVerdicts(unittest.TestCase):
 
     def test_the_launcher_ids_are_the_test_images(self):
         import tomllib
-        config = tomllib.loads((pathlib.Path(__file__).resolve().parents[2] / "images/test/init.toml").read_text())
-        ids = {s["name"]: (s["uid"], s["gid"]) for s in config["service"]}
+        images = pathlib.Path(__file__).resolve().parents[2] / "images"
+        # The test image's services, and the base config's network service,
+        # whose launchers the boot checks too.
+        config = tomllib.loads((images / "test/init.toml").read_text())
+        base = [s for s in tomllib.loads((images / "init.toml").read_text())["service"]
+                if s["name"] in ("network", "network-parse")]
+        services = config["service"] + base
+        ids = {s["name"]: (s["uid"], s["gid"]) for s in services}
         self.assertEqual(ids, bi.TEST_IDS)
-        caps = {s["name"]: s["ambient"] for s in config["service"] if s.get("ambient")}
-        self.assertEqual(caps, {"probe-sysctl": ["CAP_NET_ADMIN"], "network": ["CAP_NET_ADMIN"]})
-        self.assertEqual(bi.TEST_CAPS, {"probe-sysctl": bi.CAP_NET_ADMIN, "network": bi.CAP_NET_ADMIN})
+        caps = {s["name"]: s["ambient"] for s in services if s.get("ambient")}
+        self.assertEqual(caps, {"probe-sysctl": ["CAP_NET_ADMIN"], "network": ["CAP_NET_ADMIN", "CAP_NET_RAW"]})
+        self.assertEqual(bi.TEST_CAPS, {"probe-sysctl": bi.CAP_NET_ADMIN, "network": bi.CAP_NET_ADMIN | bi.CAP_NET_RAW})
 
     def test_a_bad_start_the_launcher_took_fails(self):
         allowed = rec("booting", service="probe-crash", step="fault hook: bad start", action="LD_PRELOAD", result="allowed")
@@ -1143,6 +1149,22 @@ class Unprovisioned(unittest.TestCase):
             log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, other])
             self.assertFalse(bi.unprovisioned(log), other)
             self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")), other)
+
+    def test_the_join_refusal_with_its_env_and_role_records_passes(self):
+        # What PID 1 records once the join has failed: no role and no join
+        # env, so nothing that needs them is started.
+        log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", step="role", result="no role"),
+                          rec("degraded", step="join env", result="join wrote no env")])
+        self.assertTrue(bi.unprovisioned(log))
+        self.assertEqual(bi.verdict(log, "ready"), [])
+
+    def test_a_service_that_needs_the_join_starting_still_fails(self):
+        self.assertEqual(bi.AFTER_JOIN, {"nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
+                                         "control-plane", "form", "broker", "broker-storage", "felixd"})
+        for name in sorted(bi.AFTER_JOIN):
+            log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", service=name, state="starting")])
+            self.assertFalse(bi.unprovisioned(log), name)
+            self.assertTrue(any("init state" in e for e in bi.verdict(log, "ready")), name)
 
     def test_a_degradation_before_the_joins_exit_still_fails(self):
         log = "\n".join([HEALTHY, DROP, READY, rec("degraded"), JOIN_REFUSED])
@@ -1821,7 +1843,7 @@ def steady(seconds: int = 60, offset_ms: int = 0, every: int = 5) -> list[tuple[
     return [(T0 + s * 1000, 3000 + s * 1000, T0 + s * 1000 + offset_ms) for s in range(0, seconds + 1, every)]
 
 
-GOOD_CAPTURE = {"frames": 4, "guest_seen": 1, "to_guest": 2, "from_guest": []}
+GOOD_CAPTURE = {"frames": 6, "guest_seen": 1, "to_guest": 2, "from_guest": [], "dhcp_asked": 1, "dhcp_answered": 1}
 
 
 class ClockWatchFeed(unittest.TestCase):
@@ -1922,6 +1944,12 @@ class NtpVerdicts(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("the init recorded a clock breach", errors[0])
 
+    def test_a_guest_without_a_lease_fails(self):
+        for missing, text in (("dhcp_asked", "no DHCP request from the guest"), ("dhcp_answered", "no answer")):
+            errors = bi.ntp_errors("", steady(), [], {**GOOD_CAPTURE, missing: 0})
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn(text, errors[0])
+
     def test_the_capture_s_summary_feeds_the_verdict(self):
         capture = bi.boot_ntp.summary(tn.pcap(tn.GOOD), f"{bi.NIC_MAC_PREFIX}{bi.NTP_GUEST:02x}", f"{bi.NTP_NETWORK}.{bi.NTP_GUEST}")
         self.assertEqual(bi.ntp_errors("", steady(), [], capture), [])
@@ -1934,7 +1962,8 @@ class NtpQemu(unittest.TestCase):
         self.assertNotIn("-netdev", bi.qemu_command(*self.ARGS))
         cmd = bi.qemu_command(*self.ARGS, user_net=(10, 41234, pathlib.Path("/w/s.pcap")))
         self.assertEqual(cmd[cmd.index("-netdev") + 1],
-                         "user,id=net0,net=10.77.0.0/24,host=10.77.0.1,ipv6=off,hostfwd=udp:127.0.0.1:41234-10.77.0.10:123")
+                         "user,id=net0,net=10.77.0.0/24,host=10.77.0.1,dhcpstart=10.77.0.10,ipv6=off,"
+                         "hostfwd=udp:127.0.0.1:41234-10.77.0.10:123")
         self.assertEqual(cmd[cmd.index("-device", cmd.index("-netdev")) + 1], "virtio-net-pci,netdev=net0,mac=52:54:00:4e:4c:0a,romfile=")
         self.assertEqual(cmd[cmd.index("-object") + 1], "filter-dump,id=dump0,netdev=net0,file=/w/s.pcap")
         # The MAC is one the test image's network service gives an address.

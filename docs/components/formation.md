@@ -1,6 +1,9 @@
 # Cluster formation
 
-Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Not built yet. Part of
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slices 2 and 3
+are built (the issuer, the join's checks, `fx issuer form` and `nl-form`), and slice 4's
+services are in the production image, `nl-form` and a broker for each role among them; only
+a qemu formation (slice 5) shows them working together. Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
@@ -26,6 +29,7 @@ peer lists, no secret copied between machines.
 |---|---|
 | Which core machines form the first Raft group | The founding set the operator names at the issuer with **Form**, 1, 3 or 5 core nodes |
 | Their Raft member numbers and addresses | The issuer assigns numbers; the operator gives each core machine's address when making its token |
+| A broker's own address | The same fixed address, given with a core or storage machine's token, which the issuer turns into the broker's advertised addresses ([below](#a-brokers-own-address)) |
 | How Raft peers authenticate | Mutual TLS with the Raft certificate, which now carries Felix's member name (felix#2802, in Felix 0.8.0). No peer token, so Fetch goes away |
 | Who creates the cluster tenant and registers the issuer | `nl-form`, a once service on every core machine, through its own control plane's bootstrap listener on loopback |
 | What the tenant starts with | The issuer as identity provider (inline keys, single-use `jti`, 60 s), and grants to the issuer's groups |
@@ -48,7 +52,7 @@ and the issuer, which already decides every name a machine gets, decides
 it.
 
 1. The operator makes the core tokens as today, and gives each the
-   machine's address (`fx issuer token --core --address 10.0.0.11`). The
+   machine's address (`fx issuer make-token core core-1 --address 10.0.0.11`). The
    issuer records the address with the node. A core token without one is
    refused once this design is in.
 2. The operator sends **Form** with the founding node ids in order: 1, 3
@@ -74,7 +78,9 @@ machine can claim another's number.
 Why addresses from the operator: the join's source address at the issuer
 can be a NAT's, and a core machine's address must be stable, since every
 member and every broker names it. Core machines therefore have fixed
-addresses; storage and worker machines do not need one.
+addresses, and storage machines too, since their brokers are named the same
+way ([A broker's own address](#a-brokers-own-address)); workers run no
+broker and need none.
 
 ## What a core machine is given
 
@@ -132,18 +138,55 @@ so the first wins and the others get 409. The init passes it only to the
 services that list it in `join_env`: the control plane and `nl-form`.
 
 **`nl-form`.** A `once` service on the core role, phase 4, after the
-control plane, at the control plane's uid. It waits until its control
-plane answers on loopback, then sends the seed below with the token:
+control plane, at a uid of its own, `form` (below). It waits until its
+control plane answers on `127.0.0.1:9095`, then sends the seed below with
+the token in `X-Felix-Bootstrap-Token`, as the whole body of one
+bootstrap call. That one call is every step: Felix 0.8.1 creates the
+tenant and its signing keys, registers the issuer with its inline keys,
+writes the seed's rules and groupings, the cluster-scope ones included,
+and makes `group:<issuer>#operators` tenant admin in one atomic store
+operation (felix-controlplane-service, `api/bootstrap.rs`), so there is no
+half-formed tenant to finish and nothing a second call could add.
 
-- 200 or 409: the tenant exists. It writes
-  `credentials/control-plane/formed` and exits 0; on every later boot it
-  sees the file and exits 0 at once.
-- Anything else: it exits 75 and the init starts it again after the usual
+- 200, or 409 with Felix's code `already_initialized`: the tenant exists.
+  It writes `form/formed` in its state directory and exits 0; on every
+  later boot it sees the file and exits 0 without a connection. A call
+  whose answer was lost, after a timeout or Felix's 503 "may still have
+  committed", settles as 409 on the next one. If the file cannot be
+  written it exits 75, and the next run gets 409 and writes it.
+- 400, 401, 404, 405, 415 or 422: a wrong token, seed or listener, which
+  no retry changes. It exits 78 and writes nothing.
+- Anything else, a refused connection or a 409 with another code included:
+  it tries again every 5 seconds for as long as another call (at most 35
+  seconds) still ends within 270 seconds, then exits 75 under its
+  `run_timeout_s` of 300, and the init starts it again after the usual
   backoff. Before the founding set has all started, the control plane has
   no leader and answers 503, which is this case.
 
+A core machine joined after formation has `existing` and no seed: it says
+so and exits 0. A seed beside any state but `new`, `new` without a seed,
+or a seed and no token, means the join's files disagree, and it exits 78.
+It checks the tenant, the token (64 lowercase hex digits) and the seed
+(printable ASCII from `{` to `}`, at most Issued's 16 KiB) before
+anything is sent, and never prints the token.
+
+Why a uid of its own. `nl-form` needs the token and the seed, and the
+design first put it at the control plane's uid for them, which `init check`
+allows only a renewal helper. It needs neither of the control plane's
+files: the init gives it the token from `join/env` in its environment
+(`join_env`), as it gives the control plane, and the join installs the
+seed in `credentials/form`, which only `form`'s group reads, since the
+control plane never reads the seed itself. So it runs as `form`, with
+Landlock reading only that directory and writing only its state
+directory, and `connect_local = ["tcp/9095"]`: the packet filter lets its
+uid out on loopback to that port and nowhere else
+([firewall](firewall.md#the-ruleset)), and Landlock lets it connect to
+that port alone. The address is fixed in the program. At the control
+plane's uid it would also have held the control plane's keys and Raft
+store, and the control plane could have rewritten its record.
+
 **The seed.** Built by the issuer and delivered in a founding member's
-Issued answer as `credentials/control-plane/seed.json`, so it is the same
+Issued answer as `credentials/form/seed.json`, so it is the same
 on every member and no machine composes it:
 
 | Field | Value |
@@ -171,6 +214,61 @@ prevent.
 The bootstrap listener stays on after formation, on loopback, because the
 init cannot change a running service's environment and a restart to drop
 it would buy little: see the threat model.
+
+## A broker's own address
+
+Felix starts a broker with `FELIX_NODE_ID` only beside
+`FELIX_NODE_ADVERTISE_ADDR`, the address and internal port its peers reach
+it on, as an IP address and port; a storage broker, which serves clients,
+also needs `FELIX_CLIENT_ADVERTISE_ADDR`, the address and port clients reach
+it on (felix-broker-service, `config/membership.rs`, Felix 0.8.1). Decided
+on 2026-12-25 ([Decided](#decided), pick 2): a storage machine gets a fixed
+address with its token, as a core machine does.
+
+- **The token.** `fx issuer make-token storage store-1 --address 10.0.0.21`.
+  The issuer requires a usable address (not unspecified, multicast or
+  broadcast) on a core or storage token and refuses one on a worker's. It
+  also refuses an address that another machine has: a joined node that isn't
+  revoked, a founder, or an open token's. A joined machine's address can't be
+  changed later, so a copied command line would cost a new node id. A revoked
+  node's address is free for its replacement, and loopback for a one-machine
+  cluster under test. A
+  storage token without one is refused at Make token; one made before this
+  change is refused at the join (`token_refused`), and a new token is
+  needed.
+- **The Issued answer.** Beside `FELIX_NODE_ID`, the issuer adds:
+
+  | `join/env` name | Value | Role |
+  |---|---|---|
+  | `FELIX_NODE_ADVERTISE_ADDR` | `<address>:5001`, the broker's internal port, which the image binds (`FELIX_INTERNAL_BIND`) | core and storage; on core, the member address the peer list gives it |
+  | `FELIX_CLIENT_ADVERTISE_ADDR` | `<address>:<port>`, the client port of the issuer's config, the one `FELIX_BROKERS` names | storage only |
+
+  An IPv6 address is in brackets. Like the Raft values, the cluster's
+  `config` env may not carry either. The join checks that each is an
+  address a connection can go to, at those ports, spelled as the issuer
+  writes it, only on the roles above, the client address only beside the
+  peer address and at the same IP address, and on a core machine at its
+  member address ([join design](join.md#the-exchange-with-the-issuer), "What the join checks in the answer").
+- **Certificates.** The broker's internal certificate carries the address as
+  an IP name on both roles, and a storage broker's client listener
+  certificate carries it too, so whichever address a peer or a client dials
+  is named in the certificate it is shown. Felix checks a peer by its node
+  id and a client checks the cluster's broker name, so the IP name is the
+  certificate saying where the broker is, as the control plane's do, not a
+  name Felix 0.8.1 requires.
+- **Two services.** A core broker and a storage broker differ
+  (`FELIX_NODE_ROLE=internal` and no client port on core, [join
+  design](join.md#core-machines-are-internal-only)), and one init service
+  has one env and one port list on every role. So the image runs the
+  broker as two: `broker` on core and `broker-storage` on storage, the init's
+  role variants ([init design](init.md#role-variants)). They run one
+  program at one account and share the credential directory the join writes,
+  `credentials/broker`, and its renewal helper, but each has its own env,
+  ports and state directory, and no machine runs both.
+
+The broker therefore no longer exits at start for want of its address once a
+real Issued answer is in place. An unprovisioned machine still starts
+neither, since both need the role and the join's values.
 
 ## Operators' Felix access
 
@@ -218,7 +316,7 @@ sequenceDiagram
     Note over C: renew-broker: exchange, broker starts
     O->>I: Assert (operators)
     O->>C: fx cluster init (felixd init)
-    S->>I: join (storage token)
+    S->>I: join (storage token, with its address)
     Note over S: renew-broker, renew-felixd: exchange; broker, felixd start
 ```
 
@@ -231,9 +329,9 @@ New assets and where they sit:
 
 | Asset | Where | Who can use it |
 |---|---|---|
-| Bootstrap token | `join/env` on each core machine, passed to the control plane and `nl-form` | Root, init and the control plane's uid on that machine |
+| Bootstrap token | `join/env` on each core machine, passed to the control plane and `nl-form` | Root, init, the control plane's uid and `form`'s on that machine |
 | Founding set, member numbers, addresses | Issuer registry | Operators, through Form and token commands |
-| Seed | `credentials/control-plane/` on founding members | The control plane's uid |
+| Seed | `credentials/form/` on founding members | `form`'s group; the join writes it, and `nl-form`'s Landlock rules only read it |
 | Operator assertions | The issuer, per Admin connection | Listed operators |
 
 | Threat | What stops it |
@@ -241,8 +339,11 @@ New assets and where they sit:
 | A rogue machine joins the founding set | Form names node ids, each needs a core token and an approved fingerprint ([join design](join.md#the-exchange-with-the-issuer)); a joined node cannot be added to Form |
 | A member speaks for another in Raft | The member name in its Raft certificate, which only the issuer signs, checked on every message by Felix |
 | A forged peer list or address | The list comes in the Issued answer over the pinned issuer connection; a man in the middle cannot change it, and a wrong address only fails the handshake, since the certificate names the address |
+| A broker advertised at another machine's address | The advertised addresses come from the operator's token in the Issued answer, over the same pinned connection, and the join refuses one on a role without a broker, at another port, or on a core machine away from its member address. Peers check a broker by the node id in its certificate and clients by the cluster's broker name, so an address that is wrong only fails the connection: the machine there cannot show that node's certificate |
 | Two groups formed (split brain) | Felix's first-boot rule: every member must answer empty; the forming mark is on disk before a vote |
-| A second bootstrap with another identity provider | Felix's bootstrap is once per tenant: 409. A new tenant could be created with the token, so the token never leaves the machine and is readable only by the control plane's uid, init and root. Code running as that uid already holds the store, so the token adds no power there |
+| A second bootstrap with another identity provider | Felix's bootstrap is once per tenant: 409. A new tenant could be created with the token, so the token never leaves the machine and is readable only by the control plane's uid, `form`'s, init and root. Code running as the control plane's uid already holds the store, so the token adds no power there. `form`'s uid runs only `nl-form`, once a boot, which sends the issuer's seed and nothing else |
+| `nl-form` sends the token somewhere else | The address is fixed in the program, `127.0.0.1:9095`; its uid's only packet filter line is out on loopback to tcp/9095, its Landlock rules connect to that port alone, and its seccomp profile allows IPv4 TCP sockets only |
+| A tampered seed | The issuer builds it and the join installs it from the pinned connection, in `credentials/form`, which `nl-form`'s Landlock rules only read; `nl-form` sends it verbatim and composes nothing |
 | Bootstrap reached from the network | It listens on 127.0.0.1 only |
 | The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
 | An operator key is stolen | Removing the operator at the issuer stops new assertions; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default |
@@ -255,8 +356,13 @@ New assets and where they sit:
    values, the Raft and API certificates' new SANs, the seed, retiring
    Fetch; the join writes `FELIX_BOOTSTRAP_TOKEN` on core machines.
 3. `nl-form`, in `join/` beside `nl-renew`, and its seccomp profile.
+   *Built.*
 4. The image: control plane, broker and felixd services in
-   `images/production/init.toml` with these settings, `nl-form`.
+   `images/production/init.toml` with these settings, `nl-form`. *Built,*
+   with the init's `connect_local` for `nl-form`, and the broker as a core
+   and a storage service at their machines' fixed addresses ([A broker's own
+   address](#a-brokers-own-address)); the storage node grant waits on the
+   open point above.
 5. A qemu test: one founding core machine and a test issuer, formed,
    bootstrapped, a token exchanged; then three.
 6. Operator assertions at the issuer and `fx cluster init`.
@@ -278,6 +384,14 @@ Accepted on 2026-12-25 with the pick in each row; the other options are kept for
    IP address. Why: Felix checks the peer's name against its address, and
    NineLives has no DNS for machines before Felix runs. The other way is
    the address the issuer saw at the join, which breaks behind NAT.
+   Extended on 2026-12-25: **a storage machine gets a fixed address given
+   with its token, the same as core machines already do**, and the issuer
+   gives a core or storage broker its advertised addresses from it ([A
+   broker's own address](#a-brokers-own-address)). Why: Felix starts a
+   broker only with an address it can advertise, an IP address and port,
+   and the same reasons hold: no DNS before Felix runs, and the join's
+   source address can be a NAT's. A worker runs no broker and still gets
+   none.
 3. **How the tenant is created.** Pick: `nl-form` on every core machine
    calls its own control plane's bootstrap on loopback, with a token made by
    the join, and the bootstrap listener stays on loopback afterwards. Why:

@@ -25,6 +25,7 @@ use crate::join::{self, Answer, Endorsed, Joins, Note, Policy, RETRY, Request, S
 use crate::registry::{Disk, Registry};
 use crate::renew::{self, Renewals};
 use crate::rotation::Keys;
+use crate::seed::SeedKey;
 
 pub mod tls;
 
@@ -241,8 +242,6 @@ impl Done {
             }
             // Running out of assertions is a wait, not a failure.
             Done::Assert(assertion::Note::Refused(why)) => *why != assertion::Why::Limit,
-            // Nothing stored yet is a wait too.
-            Done::Fetch(fetch::Note::Refused(why)) => *why != fetch::Why::NotYet,
             // A disk that failed is a wait, not the operator's failure.
             Done::Admin(admin::Note::Refused(why)) => *why != admin::Why::Disk,
             Done::Turned(Turned::Unreadable | Turned::OutOfTurn) => true,
@@ -343,10 +342,26 @@ impl<D: Disk> Shared<D> {
     ) -> Result<T, Stop> {
         let mut registry = self.registry()?;
         let cas = self.cas()?;
+        // The assertion keys a founding member's seed carries, read now,
+        // since an operator's Activate key can swap them. The locks are
+        // taken in the usual order: registry, CAs, then the keys.
+        let keys: Vec<SeedKey> = {
+            let assertions = self.assertions.lock().map_err(|_| Stop::Registry)?;
+            std::iter::once(assertions.active())
+                .chain(assertions.standby())
+                .filter_map(|k| {
+                    Some(SeedKey {
+                        kid: k.kid(),
+                        spki: k.spki()?,
+                    })
+                })
+                .collect()
+        };
         let mut joins = Joins {
             registry: &mut registry,
             cas: &cas,
             policy: &self.policy,
+            keys: &keys,
             rng: &*self.rng,
         };
         step(&mut joins)
@@ -362,6 +377,7 @@ impl<D: Disk> Shared<D> {
         let mut renewals = Renewals {
             registry: &mut registry,
             cas: &cas,
+            cluster: self.policy.cluster_id(),
             rng: &*self.rng,
         };
         step(&mut renewals)
@@ -445,12 +461,9 @@ fn certified<D: Disk>(
                 Err(e) => Done::Dropped(e.kind()),
             }
         }
-        (Some(now), Got::Message(Message::Fetch(what))) => {
-            let (message, note) = {
-                let mut registry = shared.registry()?;
-                let cas = shared.cas()?;
-                fetch::fetch(&mut registry, &cas, client, what, now)?
-            };
+        // Retired: an old client asking for a peer token is not failing.
+        (Some(_), Got::Message(Message::Fetch(_))) => {
+            let (message, note) = fetch::fetch();
             match link.send(&message) {
                 Ok(()) => Done::Fetch(note),
                 Err(e) => Done::Dropped(e.kind()),

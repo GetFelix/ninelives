@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::ls::{self, Viewer};
 use crate::render::{TEXT_BYTES, appended, bytes_json, escape, escaped, preview, time};
-use crate::run::read;
+use ninelives_reader::error::said;
 use ninelives_reader::names::{self as tree, Bound, Names};
 use ninelives_reader::path::{Space, StreamRef};
 use ninelives_reader::walk::{self, Bytes, Log, Meta, ReadError};
@@ -200,7 +200,7 @@ pub(crate) async fn cat<L: Log>(
                     "read key {} of cache {}: {:#}",
                     escape(key.as_bytes()),
                     escape(cache.as_bytes()),
-                    read(error)
+                    said(error)
                 ));
             }
         },
@@ -232,7 +232,7 @@ async fn records<L: Log>(
             return Err(format!(
                 "read where {} ends: {:#}",
                 escape(stream.name.as_bytes()),
-                read(error)
+                said(error)
             ));
         }
     };
@@ -248,7 +248,7 @@ async fn records<L: Log>(
         format!(
             "read {} from offset {from}: {:#}",
             escape(stream.name.as_bytes()),
-            read(error)
+            said(error)
         )
     })?;
     let records = got
@@ -275,7 +275,7 @@ async fn records<L: Log>(
 }
 
 /// An output stream's record, decoded with felixd-core's decoder.
-fn decoded(payload: &[u8]) -> What {
+pub(crate) fn decoded(payload: &[u8]) -> What {
     let record = match output::decode(payload) {
         Ok(record) => record,
         Err(error) => return What::Undecoded(format!("{error:?}")),

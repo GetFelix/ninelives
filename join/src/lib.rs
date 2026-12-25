@@ -22,6 +22,8 @@ pub mod clock;
 pub mod config;
 pub mod der;
 pub mod exchange;
+pub mod felixtoken;
+pub mod formation;
 pub mod install;
 pub mod keys;
 pub mod partition;

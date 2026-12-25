@@ -8,7 +8,9 @@ an entry is for, and what people see, is in
 
 **Status:** design. The first pieces need nothing else and are in `library/`:
 reading and checking a manifest and the requests, making the request that starts
-an entry, and the library's state, folded from the log (`state.rs`). The program
+an entry, and the library's state, folded from the log (`state.rs`). `fx library
+list`, `show` and `start` use them on the entries fx is built with
+([fx.md](fx.md#fx-library)); `sync` is not built. The program
 around it that runs on the log needs felixd's settings (GetFelix/felixd#459) and
 typed requests ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
@@ -50,6 +52,10 @@ It refuses:
   what is around them;
 - an expression that is not one of the comparisons in [Rules](#rules);
 - a program kind that nothing can start yet. For now only `stream` is read.
+
+`category` is optional and up to 32 of `a-z`, `0-9` and `-`. It says what kind
+of work the entry does, such as `alerts` or `routing`, and clients group by it.
+No list of them is fixed here, so a new one needs no new reader.
 
 A program's names are kept in the order of the names, not the order they are
 written in, since TOML gives a table no order. That order is the order of the
@@ -119,7 +125,9 @@ admission already accepted.
 
 The client makes the start's body from the entry and the filled-in form
 (`start.rs`), so `fx` and Mission control start the same thing, and admission
-needs no copy of the library to decide. A stream the entry asks for is one the
+needs no copy of the library to decide. Until admission reads these types,
+`ninelives-start` (`tools/start/`) sends the felixd request of an entry's one
+program by itself. A stream the entry asks for is one the
 person names, or a new one, `wl.<id>.in`, made with the program. Each spec has
 the entry, its version and the program as labels. What is wrong with a form is
 said all at once, each by its place in the entry.

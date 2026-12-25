@@ -324,8 +324,8 @@ fn a_service_is_told_from_a_launcher_by_its_cgroup_leaf() {
 fn sysctl_takes_no_argument() {
     assert_eq!(parse(&args(&["sysctl"])), Some(Probe::Sysctl));
     assert_eq!(parse(&args(&["sysctl", "net"])), None);
-    assert_eq!(parse(&args(&["net"])), Some(Probe::Net));
-    assert_eq!(parse(&args(&["net", "eth0"])), None);
+    // The network stand-in is gone: the test image runs the real service.
+    assert_eq!(parse(&args(&["net"])), None);
 }
 
 #[test]

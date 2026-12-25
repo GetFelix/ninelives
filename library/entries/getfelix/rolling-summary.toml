@@ -5,6 +5,7 @@ version = "1.0.0"
 name = "Rolling summary"
 summary = "The count, mean, least and most of a number, for each thing and stretch of time."
 licence = "MIT"
+category = "summaries"
 for = ["home", "company"]
 needs-client = 1
 

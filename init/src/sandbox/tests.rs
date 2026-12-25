@@ -294,7 +294,11 @@ fn tcp_ports_become_bind_and_connect_rules_and_udp_none() {
         ports(&service("felix-broker")),
         [(7000, BIND_TCP), (8443, CONNECT_TCP)]
     );
-    assert_eq!(ports(&service("felixd")), [(8443, CONNECT_TCP)]);
+    // felixd's unit config also connects to tcp/9095 on loopback alone.
+    assert_eq!(
+        ports(&service("felixd")),
+        [(8443, CONNECT_TCP), (9095, CONNECT_TCP)]
+    );
 }
 
 #[test]
@@ -312,6 +316,16 @@ fn a_local_listen_binds_and_one_port_gets_both_rights() {
         ports(&s),
         [(8080, BIND_TCP), (8443, BIND_TCP | CONNECT_TCP)]
     );
+}
+
+#[test]
+fn a_local_connect_connects_and_binds_nothing() {
+    let mut s = service("time");
+    s.connect_local = vec![crate::config::Port {
+        proto: crate::config::Proto::Tcp,
+        number: 9095,
+    }];
+    assert_eq!(ports(&s), [(9095, CONNECT_TCP)]);
 }
 
 #[test]

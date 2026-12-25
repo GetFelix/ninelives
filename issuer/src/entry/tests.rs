@@ -144,6 +144,21 @@ fn every_entry() -> Vec<Entry> {
             }),
             _ => panic!(),
         },
+        // formation.md: a core token's address, IPv4 and IPv6, and the
+        // founding set.
+        testutil::token_made(5, Role::Core, "c5"),
+        match testutil::token_made(6, Role::Core, "c6") {
+            Entry::TokenMade(t) => Entry::TokenMade(TokenMade {
+                address: Some(IpAddr::V6(std::net::Ipv6Addr::new(
+                    0x2001, 0xdb8, 0, 0, 0, 0, 0, 6,
+                ))),
+                ..t
+            }),
+            _ => panic!(),
+        },
+        testutil::formed(&["c1"]),
+        testutil::formed(&["c5", "c1", "c6"]),
+        testutil::formed(&["a", "b", "c", "d", "e"]),
     ]
 }
 
@@ -180,6 +195,7 @@ fn only_a_core_token_holds_an_ek_pin_and_an_image_s_name_is_visible_ascii() {
     t.ek = Some([1; 32]);
     let mut body = Entry::TokenMade(TokenMade {
         ek: None,
+        address: None,
         ..t.clone()
     })
     .encode()
@@ -295,7 +311,7 @@ fn fields_are_held_to_their_types_rules() {
 
 #[test]
 fn types_this_version_does_not_read_are_refused() {
-    for ty in [0u8, 20, 255] {
+    for ty in [0u8, 21, 255] {
         assert_eq!(
             Entry::decode(&body(&[(1, &[ty])])),
             Err(EntryError::Type),
@@ -563,4 +579,160 @@ fn an_intermediate_entry_names_a_ca_a_certificate_and_a_stage() {
     );
     assert_eq!(read(&[1], &[0x30], &[0]), Err(EntryError::Field(4)));
     assert_eq!(read(&[1], &[0x30], &[4]), Err(EntryError::Field(4)));
+}
+
+#[test]
+fn a_token_made_before_addresses_still_reads() {
+    // The layout TokenMade had before tag 11: a core token without one.
+    let Entry::TokenMade(t) = testutil::token_made(7, Role::Core, "c7") else {
+        panic!()
+    };
+    let old = Entry::TokenMade(TokenMade {
+        address: None,
+        ..t.clone()
+    });
+    let bytes = old.encode().unwrap();
+    assert!(!bytes.windows(4).any(|w| w == [0, 11, 0, 4]));
+    assert_eq!(Entry::decode(&bytes).unwrap(), old);
+    // With one, tag 11 is its bytes, last.
+    let bytes = Entry::TokenMade(t.clone()).encode().unwrap();
+    let address = testutil::machine_address("c7");
+    let IpAddr::V4(v4) = address else { panic!() };
+    assert_eq!(bytes[bytes.len() - 8..bytes.len() - 4], [0, 11, 0, 4]);
+    assert_eq!(bytes[bytes.len() - 4..], v4.octets());
+}
+
+#[test]
+fn a_worker_s_token_holds_no_address_and_others_four_or_sixteen_bytes() {
+    let Entry::TokenMade(t) = testutil::token_made(8, Role::Worker, "w8") else {
+        panic!()
+    };
+    let mut body = Entry::TokenMade(t.clone()).encode().unwrap();
+    ninelives_join::records::push(&mut body, 11, &[10, 0, 0, 8]).unwrap();
+    assert_eq!(Entry::decode(&body), Err(EntryError::Field(11)));
+    let worker = Entry::TokenMade(TokenMade {
+        address: Some(testutil::machine_address("w8")),
+        ..t
+    });
+    assert_eq!(worker.encode(), Err(EntryError::Field(11)));
+    let Entry::TokenMade(core) = testutil::token_made(8, Role::Core, "c8") else {
+        panic!()
+    };
+    let plain = Entry::TokenMade(TokenMade {
+        address: None,
+        ..core
+    })
+    .encode()
+    .unwrap();
+    for len in [0usize, 3, 5, 15, 17] {
+        let mut b = plain.clone();
+        ninelives_join::records::push(&mut b, 11, &vec![1; len]).unwrap();
+        assert_eq!(Entry::decode(&b), Err(EntryError::Field(11)), "{len}");
+    }
+    // A storage token reads with its address, and without one, as one made
+    // before storage machines had addresses.
+    let Entry::TokenMade(storage) = testutil::token_made(9, Role::Storage, "s9") else {
+        panic!()
+    };
+    assert!(storage.address.is_some());
+    for t in [
+        storage.clone(),
+        TokenMade {
+            address: None,
+            ..storage
+        },
+    ] {
+        let entry = Entry::TokenMade(t);
+        assert_eq!(Entry::decode(&entry.encode().unwrap()).unwrap(), entry);
+    }
+}
+
+fn founder_record(member: u64, address: &[u8], node: &[u8]) -> Vec<u8> {
+    let mut out = member.to_be_bytes().to_vec();
+    out.push(address.len() as u8);
+    out.extend_from_slice(address);
+    out.extend_from_slice(node);
+    out
+}
+
+fn formed_body(members: &[Vec<u8>]) -> Vec<u8> {
+    let mut all: Vec<(u16, &[u8])> = vec![(1, &[20])];
+    for m in members {
+        all.push((2, m));
+    }
+    let time = NOW.to_be_bytes();
+    all.push((3, b"ana"));
+    all.push((4, &time));
+    body(&all)
+}
+
+#[test]
+fn formed_matches_the_hand_written_layout() {
+    let entry = Entry::Formed {
+        members: vec![Founder {
+            node: "c1".into(),
+            member: 1,
+            address: IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 11)),
+        }],
+        operator: "ana".into(),
+        time: NOW,
+    };
+    assert_eq!(
+        entry.encode().unwrap(),
+        formed_body(&[founder_record(1, &[10, 0, 0, 11], b"c1")])
+    );
+}
+
+#[test]
+fn a_founding_set_is_one_three_or_five_numbered_in_order() {
+    let m = |n: u64, node: &[u8]| founder_record(n, &[10, 0, 0, n as u8], node);
+    assert!(Entry::decode(&formed_body(&[m(1, b"a")])).is_ok());
+    assert!(Entry::decode(&formed_body(&[m(1, b"a"), m(2, b"b"), m(3, b"c")])).is_ok());
+    let bad: Vec<Vec<Vec<u8>>> = vec![
+        vec![],
+        vec![m(1, b"a"), m(2, b"b")],
+        vec![m(1, b"a"), m(2, b"b"), m(3, b"c"), m(4, b"d")],
+        vec![m(2, b"a")],
+        vec![m(1, b"a"), m(3, b"b"), m(2, b"c")],
+        vec![m(0, b"a")],
+        vec![m(1, b"a"), m(2, b"b"), m(3, b"a")],
+        vec![m(1, b"Up")],
+        vec![m(1, b"")],
+        vec![founder_record(1, &[1, 2, 3], b"a")],
+        vec![founder_record(1, &[], b"a")],
+        vec![vec![0, 0, 0, 0, 0, 0, 0, 1]],
+        vec![vec![0, 0, 1]],
+    ];
+    for members in bad {
+        assert_eq!(
+            Entry::decode(&formed_body(&members)),
+            Err(EntryError::Field(2)),
+            "{members:?}"
+        );
+    }
+    // A Formed written with a wrong set is refused on write too.
+    let wrong = Entry::Formed {
+        members: vec![Founder {
+            node: "a".into(),
+            member: 2,
+            address: testutil::machine_address("a"),
+        }],
+        operator: "ana".into(),
+        time: NOW,
+    };
+    assert_eq!(wrong.encode(), Err(EntryError::Field(2)));
+    // The operator and the time are required.
+    let one = m(1, b"a");
+    assert_eq!(
+        Entry::decode(&body(&[(1, &[20]), (2, &one), (4, &NOW.to_be_bytes())])),
+        Err(EntryError::Field(3))
+    );
+    assert_eq!(
+        Entry::decode(&body(&[(1, &[20]), (2, &one), (3, b"ana")])),
+        Err(EntryError::Field(4))
+    );
+    assert_eq!(
+        Entry::decode(&body(&[(1, &[20]), (2, &one), (3, b"ana"), (3, b"bo")])),
+        Err(EntryError::Field(3))
+    );
 }

@@ -28,6 +28,11 @@ path = "src/tpmd.rs"
 name = "nl-renew"
 path = "src/renewd.rs"
 
+# The cluster tenant's maker on a founding core member: nl-form --data PATH (formation.md).
+[[bin]]
+name = "nl-form"
+path = "src/formd.rs"
+
 [dependencies]
 # The config's digest (join.md, "The config partition"). RustCrypto, no std needed.
 sha2 = { version = "0.11.3", default-features = false }

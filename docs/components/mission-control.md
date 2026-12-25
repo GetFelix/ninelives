@@ -119,7 +119,8 @@ plugin never changes a role by itself.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Workloads, Names, the resource tree and the request strip;
+  cluster on Overview, Workloads, Names, Why, Run, the resource tree and the
+  request strip, and starts entries from the Library;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
@@ -134,7 +135,7 @@ plugin never changes a role by itself.
   page.
 - It does not write anything fx cannot: `fx run`'s spec through intake, a
   stop request for one workload, and the machine operations in 0014. In this
-  build none is wired up.
+  build only the start of a library entry is wired up.
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
 - It has no users, groups, roles, passwords, second factors or sessions of
@@ -150,11 +151,29 @@ plugin never changes a role by itself.
 
 ## Interfaces
 
-**Styles.** `assets/tokens.css` is `getfelix-tokens.css` v1.1 copied byte for
-byte; a pull request that changes it changes the shared file first.
+**Styles.** `assets/tokens.css` is the GetFelix design language's tokens, v1.2,
+which KBL uses too; a change to a shared token goes to both repositories.
 `assets/app.css` sets NineLives' `--brand-mark` and the components, using
 tokens only. Inter is bundled (`assets/inter-latin.woff2`); JetBrains Mono is
 not, and monospace text falls back to `ui-monospace`.
+
+**Shape and motion.** v1.2 takes from Material 3 Expressive what helps in a
+dense console, and leaves its very round shapes and bouncy springs.
+
+- Corners are small, and larger only on a larger surface: 2 px where two parts
+  of one control meet, 4 px for a tag in a row, 6 px for controls and rows,
+  8 px for tiles and menus, 10 px for cards.
+- Only what is round is round: a dot, a face, a meter. A button, a field, a
+  chip or a tab is never a pill.
+- Shape says what a control is doing. Tabs and choices sit together as one
+  control in parts; the chosen part takes its full corners and the accent; a
+  pressed control tightens at its corners.
+- A selected row is filled and bold, with no stripe. Where the system
+  forces its own colours and drops fills, what is chosen has an outline.
+- A shape that says nothing goes: the circle in a hero card's corner is gone.
+- Changes of colour and shape follow Material 3's standard springs, written as
+  CSS `linear()` easings, in 140 to 220 ms without a bounce. With reduced
+  motion they are instant. A web view without `linear()` gets plain easings.
 
 **Data.** The desktop build reads what `felixd ps` reads, through the same
 crate as `fx` ([fx.md](fx.md#interfaces)) and with the person's own Felix token
@@ -194,6 +213,33 @@ broker recorded for the record and for the claim it was written under. For a
 record of felixd's own, such as a claim, there is no such check, so the page
 says what the record says of itself and who published it. A
 payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
+
+**Library.** What can be started, in sections by what it does, with a search
+over names, summaries and settings and a tab for each category. The search and
+the category are the page's address, as a table's view is. An entry names its
+category in its manifest; one this build has no words for is shown by its id.
+Each entry has a page: who publishes it, what it may see, its settings, and
+what the page of a run will show. The entries are read by `nl-library`, the
+crate that checks them ([library.md](library.md)). They are the ones in
+`library/entries/` and come with the app, on the sample and on a cluster alike:
+nothing keeps a list in a cluster yet.
+
+**Starting an entry.** Start on an entry's page opens a form
+(`/library/<publisher>/<name>/start`): a name, where its records come from (a
+stream made with it, or one there is), its settings, and how many machines keep
+its streams. What is wrong with a field is said under it. Beside the form the
+page says what the cluster still lacks, such as the entry's module, a machine
+that can run it, or a free name, and looks again when the form changes and
+every ten seconds. Under that is the `fx library start` command that sends the
+same. Start sends one request, as the person, and waits up to 30 seconds for
+admission's answer. The answer comes even if the person goes to another page
+meanwhile. When the answer to the request itself is lost, the page says that it may have
+arrived and where to look, and never that nothing was sent.
+
+The checks and the request are `ninelives-start`'s, which `fx library start`
+uses too, so both start the same thing or refuse it for the same reason. The app
+never uploads a module: when a cluster lacks one, `fx library start --module`
+puts it there.
 
 **A workload's spec on a cluster.** The page lists what the spec says a person
 would ask: what it reads, its module and upgrades, its owner, labels, limits and
@@ -299,7 +345,9 @@ public client, against an issuer the tenant trusts; the IdP's token is
 exchanged at the control plane's `/token/exchange` for a Felix token narrowed
 with `permissions` to what the pages use. Tokens live in memory in the web
 build, and the refresh token in the platform key store on desktop and mobile.
-Switching tenants exchanges again (0016).
+Switching tenants exchanges again (0016). The flow, the device-bound person
+certificate it needs for S10 and the Access page's data are designed in
+[sign-in.md](sign-in.md).
 
 **Access (planned, not built).** The tenant's roles and assignments from
 Felix's RBAC API (`rbac.view`), and changes to them through the same API
@@ -349,13 +397,15 @@ until the reader can check who may read a file there.
 - I1. Every page shows that the data is a sample while it is one: the top bar
   carries a "Sample data" chip on every route.
 - I2. The web build sends nothing, and links no network client. The desktop
-  build connects to the brokers its settings name and reads; it writes
-  nothing, and Submit and Send stop request are disabled in both.
+  build connects to the brokers its settings name. It reads, and it writes one
+  thing: the request on `sys.intake` that starts an entry of the library, when
+  the person presses Start. Submit and Send stop request are disabled in both,
+  and nothing is sent while the sample is open.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
   the moment every other page shows, and the top-bar button returns all of
   them to live.
-- I4. Styles use tokens only. `assets/tokens.css` is identical to the shared
-  file, and `assets/app.css` defines no token but `--brand-mark`.
+- I4. Styles use tokens only. The shared tokens in `assets/tokens.css` are the
+  same as in KBL's copy, and `assets/app.css` defines no token but `--brand-mark`.
 - I5. The sample tells one consistent story: worker-2 stops reporting at
   13:52:02, temp-stats moves to worker-3, exactly one machine holds each
   lease at any moment, and the workload that needs an operator is listed
@@ -409,8 +459,15 @@ until the reader can check who may read a file there.
   request is refused by Felix, which is the check that counts.
 - **Audit records were trimmed before they were read.** The export's manifest
   names the missing range; the export is never presented as complete.
-- **It panics.** The app stops and has to be reopened. Nothing is written,
-  so nothing is left half done, and the lints that deny `unwrap`, `expect`,
+- **The answer to a start is lost, or does not come in 30 seconds.** The page
+  says that the request may have arrived, or that it stands and may still be
+  accepted, and to look on Run before trying again. It is never sent again by
+  itself. The answer is kept while the app is open, also when the person goes to
+  another page or back to the connection settings, and the next start form
+  shows it.
+- **It panics, or is closed, while a start waits.** The request is one record,
+  so it is there or it is not, and nothing is left half done. Run shows it, and
+  admission's answer, when the app is open again. The lints that deny `unwrap`, `expect`,
   indexing and unchecked integer arithmetic keep the known causes out.
 
 ## Security
@@ -462,8 +519,10 @@ not cover yet:
   listed in the script with its issue.
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
-  them. The desktop build uses the reader without its `write` feature, and the
-  reader's own tests hold it to calls that read.
+  them. In the desktop build a unit test reads the app's source: only
+  `src/starting.rs` may name `ninelives-start`, and it may not name an upload or
+  a publish of its own. That crate's tests hold it to a request on `sys.intake`
+  and a module. The reader's own tests hold it to calls that read.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.
 - I4: a CI check compares `assets/tokens.css` with the shared file's hash
   when the shared file has a home in a repository.

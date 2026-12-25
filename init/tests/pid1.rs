@@ -41,7 +41,26 @@ const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// The config every image ships (init.md, "The config").
-const IMAGE_TOML: &str = include_str!("../../images/init.toml");
+const IMAGE_TOML_WHOLE: &str = include_str!("../../images/init.toml");
+
+/// The image's config without its own `[[service]]` tables: they run
+/// programs only the image has (the time service is Debian's chronyd), so
+/// each test adds the stand-in services it needs, as `TIME_SERVICE` does.
+/// The machine settings and mounts are the image's.
+fn image_toml() -> String {
+    let mut out = String::new();
+    let mut in_service = false;
+    for line in IMAGE_TOML_WHOLE.lines() {
+        if line.starts_with('[') {
+            in_service = line == "[[service]]";
+        }
+        if !in_service {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
 /// The machine's state once booted here. The test's root is not on a disk
 /// with a `ninelives-data` partition, so step 4 finds none and every boot
 /// is `degraded`; the qemu boot job is the one that sees `up`.
@@ -55,8 +74,9 @@ const PROGRAM: &str = r"\006\000\000\000\000\000\377\177";
 
 fn image_config() -> String {
     let wait = "data_wait_s = 60";
-    assert!(IMAGE_TOML.contains(wait), "the image's data_wait_s changed");
-    IMAGE_TOML.replace(wait, "data_wait_s = 1")
+    let image = image_toml();
+    assert!(image.contains(wait), "the image's data_wait_s changed");
+    image.replace(wait, "data_wait_s = 1")
 }
 
 /// The filters the image build compiles from the image's config
@@ -70,7 +90,7 @@ fn filters() -> &'static str {
         let dir = base.join("filters");
         std::fs::create_dir_all(&dir).unwrap();
         let config = base.join("init.toml");
-        std::fs::write(&config, IMAGE_TOML).unwrap();
+        std::fs::write(&config, image_toml()).unwrap();
         let out = Command::new(INIT)
             .arg("filters")
             .args([&config, &dir])

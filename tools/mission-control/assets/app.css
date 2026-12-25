@@ -63,8 +63,7 @@ button,input{font:inherit;color:inherit}
 .t-dot{flex:none;width:8px;height:8px;border-radius:var(--radius-pill);background:var(--subtle);display:inline-block}
 .t-dot.ok{background:var(--ok)}.t-dot.warn{background:var(--warn)}.t-dot.bad{background:var(--danger)}.t-dot.dim{background:var(--line-strong)}
 .t-note{padding:var(--space-1) var(--space-2) var(--space-2) var(--space-4);font-size:var(--text-xs);color:var(--muted)}
-.nav-h{display:flex;align-items:center;gap:var(--space-2);margin:var(--space-4) 0 var(--space-1);padding:var(--space-3) var(--space-2) 0;border-top:1px solid var(--line);color:var(--magenta);font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);text-transform:uppercase;letter-spacing:var(--tracking-label)}
-.nav{display:flex;flex-direction:column}.nav.first{margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--line)}
+.nav{display:flex;flex-direction:column;margin-top:var(--space-2);padding-top:var(--space-2);border-top:1px solid var(--line)}
 .nav a{position:relative;display:flex;align-items:center;gap:var(--space-3);min-height:32px;padding:0 var(--space-3);border-radius:var(--radius-md);color:var(--text);font:var(--weight-medium) var(--text-sm)/1 var(--font-sans)}
 .nav a svg{width:16px;height:16px;flex:none;color:var(--muted)}
 .nav a:hover{color:var(--text);background:var(--hover);text-decoration:none}

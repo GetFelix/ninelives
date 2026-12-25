@@ -81,10 +81,10 @@ tokens, at every width from a phone to a wall screen.
   names, as `fx ls` lists it, and can be grouped, like Proxmox's, by machine,
   by tenant, by tag and by state (needs you, degraded, healthy). Each row shows
   the object's state as a dot and a word, never colour alone.
-- **Pages**, below the tree in the same column: Overview first, then a few
-  under each heading.
+- **Pages**, below the tree in the same column: Overview first, then four
+  groups with a line between them. Each group has a name for a screen reader.
 
-  | Heading | Entries |
+  | Group | Entries |
   |---|---|
   | Programs | Programs, Library, Run |
   | Machines | Machines, then each resource type an enabled plugin declares (virtual machines, volumes, networks) |

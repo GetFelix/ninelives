@@ -21,16 +21,14 @@ pub(crate) enum Item {
     Access,
 }
 
-/// The sidebar: a heading, if there is one, and the entries under it.
-pub(crate) const GROUPS: [(Option<&str>, &[Item]); 5] = [
-    (None, &[Item::Overview]),
-    (
-        Some("Programs"),
-        &[Item::Programs, Item::Library, Item::Run],
-    ),
-    (Some("Machines"), &[Item::Machines]),
-    (Some("Activity"), &[Item::Activity, Item::Stats]),
-    (Some("Access"), &[Item::Access]),
+/// The sidebar's groups: a name, for a screen reader, and the entries. A line
+/// parts them on screen, where the name would only repeat the first entry.
+pub(crate) const GROUPS: [(&str, &[Item]); 5] = [
+    ("Overview", &[Item::Overview]),
+    ("Programs", &[Item::Programs, Item::Library, Item::Run]),
+    ("Machines", &[Item::Machines]),
+    ("Activity", &[Item::Activity, Item::Stats]),
+    ("Access", &[Item::Access]),
 ];
 
 impl Item {

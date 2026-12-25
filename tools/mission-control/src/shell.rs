@@ -922,13 +922,8 @@ pub(crate) fn Shell() -> Element {
                         },
                     }
                 }
-                for (heading , items) in nav::GROUPS {
-                    nav {
-                        class: if heading.is_none() { "nav first" } else { "nav" },
-                        "aria-label": heading.unwrap_or("Overview"),
-                        if let Some(heading) = heading {
-                            div { class: "nav-h", {heading} }
-                        }
+                for (group , items) in nav::GROUPS {
+                    nav { class: "nav", "aria-label": group,
                         for item in items.iter().copied() {
                             Link {
                                 key: "{item.name()}",

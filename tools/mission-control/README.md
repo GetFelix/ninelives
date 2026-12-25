@@ -72,8 +72,8 @@ live, `Ctrl K` jumps to a program, machine, page or path.
 v1.2. KBL uses the same tokens, and adds its own accent and heat colours. `assets/app.css` sets
 NineLives' brand mark and the components, with tokens only, following the
 design language's dark specimen: gradient hero cards, raised panels, small
-corners, tabs as one control in parts, smooth area charts with a Max label, and the sidebar's
-magenta group headings with a violet current page. Change a colour in the
+corners, tabs as one control in parts, smooth area charts with a Max label, and a violet
+current page in the sidebar. Change a colour in the
 shared file, not here.
 
 The top bar shows the brand's horizontal lockup, the 9 mark and the

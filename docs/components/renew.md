@@ -73,6 +73,12 @@ this machine joined with attestation
 refuses an Issued whose env names any of them, since the image's `join_env`
 now lists names the issuer has no business setting.
 
+Following the proposed [formation](formation.md#the-cluster-tenant), a
+core machine's join writes a fourth, `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes
+in lowercase hex, for the control plane and `nl-form` only. It is the
+join's own in the same way: the issuer's `config` may not set it, and an
+Issued that does is refused. No renewal helper reads it.
+
 The init refuses `join/env` whole when a service of the role lists a name
 the file does not give, and then starts no service with a `join_env` list.
 So a machine that joined under an image from before slice 2 cannot take one

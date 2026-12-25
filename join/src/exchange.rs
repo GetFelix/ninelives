@@ -12,7 +12,11 @@
 //! Refused(`retry`) end the run for a retry; the other refusals, and every
 //! message out of turn, end it for good.
 
+use std::fmt::Write as _;
 use std::time::Duration;
+
+use ring::rand::{SecureRandom, SystemRandom};
+use zeroize::Zeroizing;
 
 use crate::answer::{self, Expected, kinds_for};
 use crate::attest::{self, Attester, Evidence};
@@ -122,9 +126,15 @@ impl std::fmt::Debug for Local<'_> {
 /// services list in `join_env` and no others, since the init refuses a
 /// `join/env` naming one no service takes: the config's issuer addresses,
 /// in its order, the issuer's name, and whether this join attested
-/// (renew.md).
+/// (renew.md); on a core machine, the control plane's bootstrap token
+/// (formation.md, proposed), which only the join ever holds.
 #[must_use]
-pub fn issuer_lines(config: &JoinConfig, join_env: &[&str], attested: bool) -> Vec<u8> {
+pub fn issuer_lines(
+    config: &JoinConfig,
+    join_env: &[&str],
+    attested: bool,
+    bootstrap: Option<&[u8; 32]>,
+) -> Vec<u8> {
     let addresses: Vec<String> = config
         .issuer_addresses()
         .iter()
@@ -149,7 +159,28 @@ pub fn issuer_lines(config: &JoinConfig, join_env: &[&str], attested: bool) -> V
             out.push('\n');
         }
     }
+    let name = crate::answer::BOOTSTRAP_TOKEN_ENV;
+    if let Some(token) = bootstrap
+        && join_env.contains(&name)
+    {
+        out.push_str(name);
+        out.push('=');
+        for b in token {
+            // Writing to a String cannot fail.
+            let _ = write!(out, "{b:02x}");
+        }
+        out.push('\n');
+    }
     out.into_bytes()
+}
+
+/// A fresh bootstrap token: 32 bytes from the kernel's `getrandom`.
+fn bootstrap_token() -> Result<Zeroizing<[u8; 32]>, Stop> {
+    let mut token = Zeroizing::new([0u8; 32]);
+    SystemRandom::new()
+        .fill(token.as_mut_slice())
+        .map_err(|_| Stop::Retry)?;
+    Ok(token)
 }
 
 /// Runs steps 6 (after the handshake) to 8.
@@ -260,7 +291,18 @@ pub fn exchange(
     match channel.receive()? {
         Message::Issued(issued) => {
             let roots = config.roots();
-            let own_lines = issuer_lines(config, local.join_env, did_attest);
+            // Only a core machine runs a control plane to bootstrap.
+            let bootstrap = if kinds == kinds_for(Role::Core) {
+                Some(bootstrap_token()?)
+            } else {
+                None
+            };
+            let own_lines = Zeroizing::new(issuer_lines(
+                config,
+                local.join_env,
+                did_attest,
+                bootstrap.as_deref(),
+            ));
             answer::check(
                 &issued,
                 &Expected {

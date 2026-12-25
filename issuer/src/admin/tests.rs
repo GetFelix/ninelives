@@ -477,7 +477,7 @@ fn revoke_node_and_refuse_serial_hold_and_repeat_as_done() {
 }
 
 #[test]
-fn a_raft_token_is_stored_for_an_active_core_node_only() {
+fn store_raft_token_is_retired_and_writes_nothing() {
     let mut lab = Lab::new();
     lab.commit(&token_made(1, Role::Core, "core-1"));
     let held_entry = held(1, Role::Core, 10);
@@ -489,26 +489,20 @@ fn a_raft_token_is_stored_for_an_active_core_node_only() {
         time: NOW,
     });
     lab.commit(&joined(1, Role::Core, "core-1", 100, 10));
-    lab.commit(&token_made(2, Role::Worker, "node-2"));
-    lab.commit(&joined(2, Role::Worker, "node-2", 200, 200));
     let store = |node: &str| Command::StoreRaftToken {
         node: node.into(),
         ciphertext: vec![7; 48],
     };
-    assert_eq!(
-        lab.send("ana", &store("core-1"), NOW).0,
-        answered(Outcome::Done)
-    );
+    let entries = lab.registry.entries().unwrap().len();
+    for node in ["core-1", "core-9"] {
+        assert_eq!(
+            lab.send("ana", &store(node), NOW).0,
+            answered(Outcome::Refused)
+        );
+    }
     let core = lab.registry.state().node("core-1").unwrap();
-    assert_eq!(core.raft_token.as_deref(), Some(&[7u8; 48][..]));
-    assert_eq!(
-        lab.send("ana", &store("node-2"), NOW).0,
-        answered(Outcome::Refused)
-    );
-    assert_eq!(
-        lab.send("ana", &store("core-9"), NOW).0,
-        answered(Outcome::NotFound)
-    );
+    assert_eq!(core.raft_token, None);
+    assert_eq!(lab.registry.entries().unwrap().len(), entries);
 }
 
 fn make(

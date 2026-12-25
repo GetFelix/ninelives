@@ -18,7 +18,8 @@ use super::*;
 use crate::cert::tests::{NOW as NOW_S, World};
 use crate::entry::TokenMade;
 use crate::log;
-use crate::testutil::{core_address, form_alone};
+use crate::seed::SeedKey;
+use crate::testutil::{cluster_env, core_address, form_alone, seed_key};
 
 const EVIDENCE: &[u8] = include_bytes!("../vectors/attested-evidence.bin");
 const NOW: u64 = NOW_S * 1000;
@@ -110,6 +111,7 @@ struct Lab {
     disk: MemDisk,
     reg: Registry<MemDisk>,
     policy: Policy,
+    keys: Vec<SeedKey>,
     rng: SystemRandom,
 }
 
@@ -118,12 +120,13 @@ impl Lab {
         let w = World::new();
         let disk = MemDisk::default();
         let reg = Registry::create(disk.clone(), w.start.clone()).unwrap();
-        let policy = Policy::new(approval, 7000, Vec::new()).unwrap();
+        let policy = Policy::new(approval, 7000, cluster_env()).unwrap();
         let mut lab = Self {
             w,
             disk,
             reg,
             policy,
+            keys: vec![seed_key(1)],
             rng: SystemRandom::new(),
         };
         lab.allow(uki(), evidence().pcrs[1]);
@@ -135,6 +138,7 @@ impl Lab {
             registry: &mut self.reg,
             cas: &self.w.cas,
             policy: &self.policy,
+            keys: &self.keys,
             rng: &self.rng,
         }
     }

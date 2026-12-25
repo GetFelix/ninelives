@@ -4,9 +4,10 @@
 //! It serves every command: Make token, List, Alerts, Export keys, Activate
 //! key, Intermediate ([`crate::rotation`]), Break glass, the commands that
 //! keep the list itself (Operators, Remove operator), and the ones that act
-//! on the registry alone: Revoke token, Approve, Revoke node, Refuse serial
-//! and Store Raft token. Form, and the core address Make token takes,
-//! follow the proposed cluster formation design (formation.md).
+//! on the registry alone: Revoke token, Approve, Revoke node and Refuse
+//! serial. Form, and the core address Make token takes, follow the
+//! proposed cluster formation design (formation.md), which also retires
+//! Store Raft token: it is refused and writes nothing.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Mutex, RwLock};
@@ -340,18 +341,9 @@ fn run<D: Disk>(
                 time: now,
             }
         }
-        Command::StoreRaftToken { node, ciphertext } => match state.node(node) {
-            None => return bare(Outcome::NotFound),
-            // Sealed to the node's current incarnation: the registry
-            // refuses it unless that is an active core node's.
-            Some(n) => Entry::RaftToken {
-                node: node.clone(),
-                incarnation: n.incarnation,
-                ciphertext: ciphertext.clone(),
-                operator: operator.to_owned(),
-                time: now,
-            },
-        },
+        // Retired with Fetch: Raft peers authenticate by certificate, so
+        // there is no peer token to keep. Old RaftToken entries still read.
+        Command::StoreRaftToken { .. } => return bare(Outcome::Refused),
         Command::MakeToken {
             role,
             node,

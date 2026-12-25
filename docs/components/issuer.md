@@ -22,8 +22,9 @@ it:
 - **Renew.** It renews a service's certificates while they are still current.
 - **Assert.** It signs a 60-second assertion that a service exchanges at the
   Felix control plane for its tokens.
-- **Fetch.** It hands a new core member the Raft peer token, encrypted to that
-  member.
+- **Fetch.** Retired: it handed a new core member the Raft peer token. With
+  Raft peer mTLS ([formation](formation.md), proposed) every Fetch is
+  refused.
 - **Admin.** It takes operator commands: tokens, approvals, revocations, the
   alert feed.
 
@@ -146,7 +147,7 @@ unsynchronized, every request gets Refused(`retry`).
 | Renewed | 9 | Tag 2, repeated once per kind as in Issued's tag 9. Tag 3, the issuer's time, 8 bytes |
 | Assert | 10 | No fields |
 | Assertion | 11 | Tag 2, the JWT, 1 to 2048 ASCII bytes. Tag 3, the issuer's time, 8 bytes |
-| Fetch | 12 | Tag 2, what to fetch, 1 byte: `1` Raft peer token |
+| Fetch | 12 | Tag 2, what to fetch, 1 byte: `1` Raft peer token. Retired: always refused with `bad_request` |
 | Fetched | 13 | Tag 2, the ciphertext, 1 to 4096 bytes |
 | Admin | 14 | Tag 2, the command, 1 byte. Tags 3 and up, its arguments, in [Admin commands](#admin-commands) |
 | AdminAnswer | 15 | Tag 2, the outcome, 1 byte: `1` done, `2` refused, `3` not found. Tags 3 and up, its results |
@@ -185,8 +186,12 @@ Decided, for the issuer's side:
   node is active while it is not revoked and holds a certificate that has
   not run out. The list is a seed list, so when it would pass the 1023 bytes
   an env value may hold, it stops at the last broker that fits. A core join
-  gets it only when it is not empty. `FELIXD_NODE_ID` is the node id. Every
-  other value comes from `config` and may not use those two names.
+  gets it only when it is not empty. `FELIXD_NODE_ID` is the node id, and so
+  is `FELIX_NODE_ID` on every role that runs a broker (core and storage).
+  Every other value comes from `config`, which may not use those names, the
+  Raft values below, or the join's own (`NINELIVES_*`,
+  `FELIX_BOOTSTRAP_TOKEN`). The image must list `FELIX_NODE_ID` in a
+  service's `join_env` before storage machines join an issuer that sends it.
 - A re-delivery signs each certificate again with the same serial, key,
   incarnation and validity: `notBefore` and `notAfter` are worked out from
   the Joined entry's time, so the to-be-signed bytes are those of the first
@@ -204,6 +209,32 @@ Decided, for the issuer's side:
   so a core join before Form is a `retry`. A core node that joins after Form
   is given the next Raft member number, once per node id; numbers are never
   reused.
+- Following the proposed [formation](formation.md#what-a-core-machine-is-given),
+  a core join after Form also gets `FELIX_RAFT_NODE_ID` (its member
+  number), `FELIX_RAFT_PEERS` and `FELIX_RAFT_INITIAL_CLUSTER_STATE`. A
+  founder gets exactly the founding set at the addresses Form recorded, so
+  every founder's list is the same, and `new`. Any later core node gets
+  `existing` and every numbered member that is not revoked, at the address
+  Form recorded for a founder and its token's for the rest, with itself.
+  Each peer is `<number>=<address>:9444`, an IPv6 address in brackets, in
+  number order. A list past 1023 bytes, or one naming an address twice, is
+  refused (`token_refused`, logged as a peer list). A later core node whose
+  token has no address, one made before formation, is refused for a new
+  token.
+- Those values and the certificates below name the Raft group by
+  `FELIX_RAFT_CLUSTER_ID`, which comes from `config` with the other shared
+  values: 1 to 63 letters, digits, `-`, `.` or `_`, checked at startup. A
+  core join after Form on an issuer without it is a `retry`, logged, until
+  an operator adds it; Form itself does not check it.
+- A founder's Issued answer also carries the control plane's bootstrap
+  seed, tag 11, which the join installs as
+  `credentials/control-plane/seed.json`. The issuer writes it as
+  [formation](formation.md#the-cluster-tenant) gives it, from Start's
+  names, the cluster id as `display_name`, the active then the standby
+  assertion key as the inline JWKS, and the founding set; the same bytes
+  for every founder. The two role names it grants that are not settled
+  elsewhere are named constants (`role:felixd.ninelives.node`,
+  `role:ninelives.broker`) until they are.
 
 ### Renewal
 
@@ -372,6 +403,15 @@ Decided, for assertions:
 
 ### Fetch: the Raft peer token
 
+Retired, following the proposed [formation](formation.md#what-a-core-machine-is-given):
+Felix 0.8.0 has Raft peer mTLS
+([felix#2802](https://github.com/GetFelix/felix/issues/2802)), whose
+certificates name each member, so there is no peer token. Every Fetch is
+answered `bad_request` and is not counted as a failed request; Store Raft
+token is answered `refused` and writes nothing. The wire still reads both,
+and the registry still reads RaftToken entries written before, so an old
+registry opens. What follows is the design as it was.
+
 Until [felix#2802](https://github.com/GetFelix/felix/issues/2802), the
 operator encrypts the Raft peer token to a new core member during core
 approval, and the issuer relays only the ciphertext
@@ -415,7 +455,17 @@ Decided, for Fetch:
 | Validity | `notBefore` the issuer's time minus 5 minutes. `notAfter` the earlier of the issuer's time plus 24 hours, and the intermediate's `notAfter` |
 | Subject | `CN=<node id>, serialNumber=<incarnation as 32 lowercase hex>` |
 | Public key | The proven P-256 key |
-| Extensions | `basicConstraints` critical, `cA` false. `keyUsage` critical, `digitalSignature` only. `extendedKeyUsage` as the [kind's row](join.md#certificates-per-role), in that order. `subjectAltName` as the kind's row: the URI or the DNS names, never both. `authorityKeyIdentifier` the intermediate's key id |
+| Extensions | `basicConstraints` critical, `cA` false. `keyUsage` critical, `digitalSignature` only. `extendedKeyUsage` as the [kind's row](join.md#certificates-per-role), in that order. `subjectAltName` as the kind's row: a principal's one URI and nothing else, or the DNS names, and for a Raft member the names below. `authorityKeyIdentifier` the intermediate's key id |
+
+Following the proposed [formation](formation.md#what-a-core-machine-is-given),
+a core node that is a Raft member (it has a member number and an address)
+gets more names, at its join and every renewal: the Raft certificate
+`DNS = node id`, then the URI
+`felix:principal:raft-member:<cluster id>:<member number>`, then an IP
+address with the node's address; the API certificate its two DNS names,
+then the same IP address. Without `FELIX_RAFT_CLUSTER_ID` such a renewal is
+a `retry` and writes nothing. A core node that joined before formation keeps
+the names it had.
 
 Decided: the node id and incarnation go in the subject, not in a second
 subject alternative name. Felix binds a client certificate to its token by
@@ -509,7 +559,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Approve | 3 | Token id; the fingerprint the operator read on the console: the first 16 bytes of the held keys' SHA-256, all the console shows | done; not found; refused if no Held matches, if the token is Blocked, or if the 16 bytes differ from the first 16 of the Held keys' fingerprint |
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
 | Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
-| Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
+| Store Raft token | 6 | Node id; the ciphertext | Retired with [Fetch](#fetch-the-raft-peer-token): refused, nothing written |
 | List | 7 | What: tokens, nodes, intermediates or allowed images; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
 | Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
 | Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
@@ -731,9 +781,9 @@ Decided, for operators:
 - A revocation or refusal that already holds answers `done` and writes
   nothing, so the operator tool can repeat a step it is unsure of. A token
   that was used or blocked is not open, so revoking it is refused.
-- Store Raft token seals to the node's current incarnation, the one its
-  Raft certificate carries, so a ciphertext stored before a rejoin is
-  never relayed to the new incarnation.
+- Store Raft token sealed to the node's current incarnation, the one its
+  Raft certificate carries, so a ciphertext stored before a rejoin was
+  never relayed to the new incarnation. It is retired and refused now.
 - The handshake does not read the operator list. It lets any lone
   self-signed P-256 certificate through to the request, and the request
   refuses one that is not a listed operator's, counting it against its

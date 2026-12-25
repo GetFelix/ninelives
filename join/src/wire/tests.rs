@@ -132,6 +132,7 @@ fn issued() -> Issued {
             ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
             ("FELIX_BROKERS".to_owned(), "a=b, c".to_owned()),
         ],
+        seed: None,
     }
 }
 
@@ -769,6 +770,50 @@ fn issued_needs_every_single_field_once() {
             "{tag}"
         );
     }
+}
+
+#[test]
+fn issued_carries_a_seed_as_tag_11_of_printable_ascii() {
+    let mut i = issued();
+    i.seed = Some(br#"{"display_name":"lab"}"#.to_vec());
+    let b = issued_body(&i);
+    let recs = records::split(&b, 11, &[9, 10]).unwrap();
+    let last = recs.last().unwrap();
+    assert_eq!(
+        (last.tag, last.content),
+        (11, &br#"{"display_name":"lab"}"#[..])
+    );
+    assert_eq!(decode_issued_ok(&b), i);
+    // The longest, then one past it, empty, and a byte that is not
+    // printable, on both sides.
+    i.seed = Some(vec![b'x'; MAX_SEED]);
+    assert_eq!(decode_issued_ok(&issued_body(&i)), i);
+    for bad in [
+        vec![b'x'; MAX_SEED + 1],
+        Vec::new(),
+        b"a\nb".to_vec(),
+        vec![b'{', 0x80],
+    ] {
+        let mut i = issued();
+        i.seed = Some(bad.clone());
+        assert_eq!(
+            Message::Issued(Box::new(i)).encode().unwrap_err(),
+            MessageError::BadSeed
+        );
+        let mut body = issued_body(&issued());
+        if !bad.is_empty() && bad.len() <= usize::from(u16::MAX) {
+            records::push(&mut body, 11, &bad).unwrap();
+            assert_eq!(err(&body), MessageError::BadSeed);
+        }
+    }
+    let mut body = issued_body(&issued());
+    records::push(&mut body, 11, &[]).unwrap();
+    assert_eq!(err(&body), MessageError::BadSeed);
+    // Tag 11 is no other message's.
+    assert!(matches!(
+        err(&records(&[(1, &[6]), (2, &[1; 32]), (11, b"x")])),
+        MessageError::UnexpectedTag { tag: 11, .. }
+    ));
 }
 
 fn renew_entry(kind: Kind, fill: u8) -> RenewEntry {

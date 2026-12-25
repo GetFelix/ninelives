@@ -30,6 +30,8 @@ pub(crate) const KEY_ID: u8 = 0x80;
 pub(crate) const DNS_NAME: u8 = 0x82;
 /// `[6]` primitive: a GeneralName's uniformResourceIdentifier.
 pub(crate) const URI: u8 = 0x86;
+/// `[7]` primitive: a GeneralName's iPAddress.
+pub(crate) const IP_ADDRESS: u8 = 0x87;
 
 /// Not DER this module reads, or a value too large for it to write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

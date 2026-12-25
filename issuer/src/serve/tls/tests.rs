@@ -148,7 +148,7 @@ fn join(
     let mut session = join_tls::connect(&[addr], client, NAME)?;
     let now = || Duration::from_secs(NOW_S);
     let local = Local {
-        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS"],
+        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_NODE_ID"],
         now: &now,
     };
     exchange(&mut session, data, config, &local, None)
@@ -501,7 +501,7 @@ fn an_attested_core_join_over_tls_on_swtpm() {
     let mut session = join_tls::connect(&[addr], client, NAME).unwrap();
     let now = || Duration::from_secs(NOW_S);
     let local = Local {
-        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS"],
+        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_NODE_ID"],
         now: &now,
     };
     let config = join_config(&lab, 1, secret(1), pin);

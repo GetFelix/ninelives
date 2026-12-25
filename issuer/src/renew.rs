@@ -11,12 +11,13 @@
 use std::time::Duration;
 
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX, renew_message};
+use ninelives_join::state::Role;
 use ninelives_join::tpm::{self, Public};
 use ninelives_join::wire::{IssuedCert, Kind, Message, Refusal, RenewEntry};
 use ring::rand::SecureRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
-use crate::cert::{self, Cas, Leaf, Presented, SignError};
+use crate::cert::{self, Cas, Leaf, Member, Presented, SignError};
 use crate::entry::{AlertKind, Entry, Id, Renewed, RenewedCert};
 use crate::join::{RETRY, Stop};
 use crate::registry::{CommitError, Disk, Registry};
@@ -87,6 +88,9 @@ pub enum Why {
     Registry(state::Refusal),
     /// A recorded certificate that cannot be signed the same way again.
     Changed,
+    /// A Raft member's certificates name the Raft group, and the config
+    /// has no `FELIX_RAFT_CLUSTER_ID`: `retry`, once an operator fixes it.
+    NoClusterId,
 }
 
 /// The refusal the wire carries for `why`: `retry` for what clears by
@@ -94,7 +98,7 @@ pub enum Why {
 #[must_use]
 pub fn refusal(why: Why) -> Refusal {
     match why {
-        Why::Intermediate | Why::Disk => Refusal::Retry(RETRY),
+        Why::Intermediate | Why::Disk | Why::NoClusterId => Refusal::Retry(RETRY),
         Why::NotAttested => Refusal::BadRequest,
         _ => Refusal::TokenRefused,
     }
@@ -107,6 +111,9 @@ pub struct Renewals<'a, D: Disk> {
     pub registry: &'a mut Registry<D>,
     /// The three CAs' intermediates and keys.
     pub cas: &'a Cas,
+    /// `FELIX_RAFT_CLUSTER_ID` from the config, which a Raft member's
+    /// certificates name (formation.md, proposed).
+    pub cluster: Option<&'a str>,
     /// Randomness for serials and signatures.
     pub rng: &'a dyn SecureRandom,
 }
@@ -293,6 +300,9 @@ impl<D: Disk> Renewals<'_, D> {
         {
             return Err(Why::KeySeen.into());
         }
+        // Before anything is written: the new certificates must be ones
+        // that can be signed.
+        self.member(&who.node, node)?;
         let now = req.now / 1000;
         let mut certs = Vec::with_capacity(entries.len());
         let mut signing = Vec::with_capacity(entries.len());
@@ -459,6 +469,7 @@ impl<D: Disk> Renewals<'_, D> {
             .state()
             .start()
             .ok_or(Why::Registry(state::Refusal::Start))?;
+        let member = self.member(id, node)?;
         let mut certs = Vec::with_capacity(signing.len());
         for s in signing {
             let leaf = cert::sign(
@@ -470,6 +481,7 @@ impl<D: Disk> Renewals<'_, D> {
                     serial: s.serial,
                     spki: s.spki,
                     now,
+                    member,
                 },
                 start,
                 self.cas,
@@ -483,6 +495,22 @@ impl<D: Disk> Renewals<'_, D> {
             });
         }
         Ok(certs)
+    }
+
+    /// A Raft member's number and address, which its certificates keep
+    /// naming as its join's did (formation.md, proposed); `None` for any
+    /// other node, and for a core node that joined before formation.
+    fn member(&self, id: &str, node: &Node) -> Result<Option<Member<'_>>, Why> {
+        let state = self.registry.state();
+        let address = state.founder(id).map(|f| f.address).or(node.address);
+        match (state.member(id), address) {
+            (Some(number), Some(address)) if node.role == Role::Core => Ok(Some(Member {
+                cluster: self.cluster.ok_or(Why::NoClusterId)?,
+                number,
+                address,
+            })),
+            _ => Ok(None),
+        }
     }
 
     fn commit(&mut self, entry: &Entry) -> Result<(), Fail> {

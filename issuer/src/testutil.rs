@@ -183,3 +183,20 @@ pub(crate) fn alert_subject() -> Hash {
 pub(crate) fn kinds(role: Role) -> Vec<Kind> {
     kinds_for(role).to_vec()
 }
+
+/// The Raft group's name the test policies carry.
+pub(crate) const CLUSTER: &str = "lab";
+
+/// A policy env holding only [`CLUSTER`], for core joins after Form.
+pub(crate) fn cluster_env() -> Vec<(String, String)> {
+    vec![("FELIX_RAFT_CLUSTER_ID".into(), CLUSTER.into())]
+}
+
+/// An assertion key for a seed: id `[n; 16]`, the point `04` then
+/// `[n; 64]`.
+pub(crate) fn seed_key(n: u8) -> crate::seed::SeedKey {
+    let mut spki = [n; SPKI_LEN];
+    spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
+    spki[SPKI_PREFIX.len()] = 4;
+    crate::seed::SeedKey { kid: [n; 16], spki }
+}

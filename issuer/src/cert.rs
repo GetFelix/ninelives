@@ -6,8 +6,9 @@
 //! own record, never from a request (join.md, "Certificates per role").
 
 use std::fmt;
+use std::net::IpAddr;
 
-use ninelives_join::answer::{Ca, MAX_LEAF_LIFETIME, ca_for, ekus_for};
+use ninelives_join::answer::{Ca, MAX_LEAF_LIFETIME, ca_for, ekus_for, raft_member_uri};
 use ninelives_join::der::{self as join_der, Cert, ECDSA_WITH_SHA256};
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::state::Role;
@@ -23,8 +24,8 @@ use sha2::{Digest, Sha256};
 use webpki::{EndEntityCert, KeyUsage, VerifiedPath};
 
 use crate::der::{
-    self, BIT_STRING, BOOLEAN, DNS_NAME, DerError, EXTENSIONS, INTEGER, KEY_ID, OCTET_STRING, OID,
-    PRINTABLE_STRING, SEQUENCE, SET, URI, UTF8_STRING, VERSION,
+    self, BIT_STRING, BOOLEAN, DNS_NAME, DerError, EXTENSIONS, INTEGER, IP_ADDRESS, KEY_ID,
+    OCTET_STRING, OID, PRINTABLE_STRING, SEQUENCE, SET, URI, UTF8_STRING, VERSION,
 };
 use crate::entry::{Hash, Id, Start};
 use crate::service::Service;
@@ -87,12 +88,37 @@ pub enum Name {
     Dns(String),
     /// A uniformResourceIdentifier.
     Uri(String),
+    /// An iPAddress.
+    Ip(IpAddr),
+}
+
+/// What a Raft member's certificates name besides the node id
+/// (formation.md, proposed): its member number in the group the cluster id
+/// names, and its fixed address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member<'a> {
+    /// `FELIX_RAFT_CLUSTER_ID`, from the cluster's `config` env.
+    pub cluster: &'a str,
+    /// Its Raft member number.
+    pub number: u64,
+    /// The address its peers dial.
+    pub address: IpAddr,
 }
 
 /// The names on a kind's certificate, in order (join.md, "Certificates per
-/// role"). All URIs or all DNS names, never both.
+/// role"). A principal's certificate carries its one URI and nothing else.
+/// A core node that is a Raft member (`member`) also has its address on
+/// the Raft and API certificates, and its member name on the Raft one,
+/// which Felix's peer mTLS checks (felix#2802).
 #[must_use]
-pub fn names(kind: Kind, role: Role, node: &str, incarnation: &Id, start: &Start) -> Vec<Name> {
+pub fn names(
+    kind: Kind,
+    role: Role,
+    node: &str,
+    incarnation: &Id,
+    start: &Start,
+    member: Option<&Member<'_>>,
+) -> Vec<Name> {
     let principal = |service| {
         let sub = subject(node, incarnation, service);
         Name::Uri(format!(
@@ -107,10 +133,27 @@ pub fn names(kind: Kind, role: Role, node: &str, incarnation: &Id, start: &Start
         // A core broker is internal-only and never carries the cluster's
         // broker name.
         Kind::BrokerTls if role == Role::Storage => vec![dns(node), dns(&start.broker)],
-        Kind::BrokerTls | Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
-            vec![dns(node)]
-        }
-        Kind::ControlPlaneApi => vec![dns(&start.control_plane), dns(node)],
+        Kind::BrokerTls | Kind::BrokerInternal | Kind::StoragePeer => vec![dns(node)],
+        Kind::ControlPlaneRaft => match member {
+            Some(m) => vec![
+                dns(node),
+                Name::Uri(raft_member_uri(m.cluster, m.number)),
+                Name::Ip(m.address),
+            ],
+            None => vec![dns(node)],
+        },
+        Kind::ControlPlaneApi => match member {
+            Some(m) => vec![dns(&start.control_plane), dns(node), Name::Ip(m.address)],
+            None => vec![dns(&start.control_plane), dns(node)],
+        },
+    }
+}
+
+/// An address as an iPAddress holds it: 4 or 16 bytes.
+fn ip_bytes(address: IpAddr) -> Vec<u8> {
+    match address {
+        IpAddr::V4(a) => a.octets().to_vec(),
+        IpAddr::V6(a) => a.octets().to_vec(),
     }
 }
 
@@ -499,6 +542,9 @@ pub struct Leaf<'a> {
     pub spki: [u8; SPKI_LEN],
     /// The issuer's time, seconds since the epoch.
     pub now: u64,
+    /// A core node's Raft membership, once the cluster is formed; `None`
+    /// for every other node, and for a core node that joined before.
+    pub member: Option<Member<'a>>,
 }
 
 /// Why a certificate was not signed.
@@ -587,7 +633,14 @@ fn plan(leaf: &Leaf<'_>, start: &Start, ca: &CaKey) -> Result<Plan, SignError> {
         spki: leaf.spki,
         not_before,
         not_after,
-        names: names(leaf.kind, leaf.role, leaf.node, &leaf.incarnation, start),
+        names: names(
+            leaf.kind,
+            leaf.role,
+            leaf.node,
+            &leaf.incarnation,
+            start,
+            leaf.member.as_ref(),
+        ),
     })
 }
 
@@ -625,6 +678,7 @@ fn tbs(plan: &Plan, ca: &CaKey) -> Result<Vec<u8>, DerError> {
         .map(|n| match n {
             Name::Dns(d) => der::tlv(DNS_NAME, d.as_bytes()),
             Name::Uri(u) => der::tlv(URI, u.as_bytes()),
+            Name::Ip(a) => der::tlv(IP_ADDRESS, &ip_bytes(*a)),
         })
         .collect::<Result<Vec<_>, _>>()?;
     let names: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
@@ -822,6 +876,17 @@ fn check_extensions(extensions: &[Extension<'_>], plan: &Plan, ca: &CaKey) -> Re
     let read: Vec<Name> = der::all(der::only(san.value, SEQUENCE)?)?
         .into_iter()
         .map(|t| {
+            if t.tag == IP_ADDRESS {
+                return match t.content.len() {
+                    4 => <[u8; 4]>::try_from(t.content)
+                        .map(|a| Name::Ip(IpAddr::from(a)))
+                        .map_err(|_| DerError),
+                    16 => <[u8; 16]>::try_from(t.content)
+                        .map(|a| Name::Ip(IpAddr::from(a)))
+                        .map_err(|_| DerError),
+                    _ => Err(DerError),
+                };
+            }
             let text = std::str::from_utf8(t.content).map_err(|_| DerError)?;
             if !text.is_ascii() {
                 return Err(DerError);
@@ -833,8 +898,14 @@ fn check_extensions(extensions: &[Extension<'_>], plan: &Plan, ca: &CaKey) -> Re
             }
         })
         .collect::<Result<_, _>>()?;
-    let uris = read.iter().filter(|n| matches!(n, Name::Uri(_))).count();
-    if read.is_empty() || read != plan.names || (uris != 0 && uris != read.len()) {
+    // A principal's certificate is its URI alone: Felix reads the
+    // principal from the one URI SAN.
+    let principal = matches!(
+        plan.kind,
+        Kind::FelixdClient | Kind::BrokerControlPlaneClient
+    );
+    let only_uri = matches!(read.as_slice(), [Name::Uri(_)]);
+    if read.is_empty() || read != plan.names || principal != only_uri {
         return Err(DerError);
     }
     if aki.oid != OID_AKI || aki.critical {
@@ -908,11 +979,13 @@ fn check(cert: &[u8], plan: &Plan, ca: &CaKey) -> Result<(), ()> {
         .map_err(|_| ())?;
     }
     for name in &plan.names {
-        if let Name::Dns(d) = name {
-            let server = ServerName::try_from(d.as_str()).map_err(|_| ())?;
-            ee.verify_is_valid_for_subject_name(&server)
-                .map_err(|_| ())?;
-        }
+        let server = match name {
+            Name::Dns(d) => ServerName::try_from(d.as_str()).map_err(|_| ())?,
+            Name::Ip(a) => ServerName::IpAddress((*a).into()),
+            Name::Uri(_) => continue,
+        };
+        ee.verify_is_valid_for_subject_name(&server)
+            .map_err(|_| ())?;
     }
     Ok(())
 }

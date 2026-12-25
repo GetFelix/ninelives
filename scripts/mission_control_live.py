@@ -212,8 +212,8 @@ def check(a, stack, work, processes):
     shot = screens(a, env, processes)
     shot("1-overview")
     shot("2-workloads", "counter")
-    # Its first records are its claim and then outputs, one for an input.
-    shot("2a-why", "/proc/windows@9")
+    # "Why its last output" on the workload's page, then Run in the menu.
+    shot("2a-why", (1317, 610))
     shot("2b-run", (75, 577))
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]

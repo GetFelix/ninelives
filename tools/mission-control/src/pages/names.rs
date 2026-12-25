@@ -7,7 +7,7 @@ use super::PageHead;
 use crate::access::Act;
 use crate::feed::{Feed, Place, Read};
 use crate::names::{self, Bound, Known, Line, Name, Nothing, Shown, To};
-use crate::shell::{things_of_machines, things_of_workloads};
+use crate::shell::{lost_machines, things_of_machines, things_of_workloads};
 use crate::teams::Session;
 use crate::ui::{Panel, ReadNotice, Scroll};
 use crate::{Moment, Route};
@@ -26,15 +26,13 @@ pub(crate) fn Names(path: Vec<String>) -> Element {
         .value()
         .filter(|_| datacenter)
         .map(|m| things_of_machines(m, machines.stale()));
-    let lost = machines
-        .value()
-        .map_or(0, |m| m.iter().filter(|h| h.lost).count());
+    let lost = machines.value().map_or(Vec::new(), |m| lost_machines(m));
     let programs = workloads
         .value()
         .map(|w| things_of_workloads(w, workloads.stale()));
     let known = Known {
         machines: hosts.as_deref(),
-        lost,
+        lost: &lost,
         vms: vms.value().map(Vec::as_slice),
         workloads: programs.as_deref(),
         bound: bound.value(),
@@ -50,7 +48,8 @@ pub(crate) fn Names(path: Vec<String>) -> Element {
     let found = names::show(&parts, &known);
     let title = match &found {
         Ok(shown) => shown.path.clone(),
-        Err(_) => format!("/{}", parts.join("/")),
+        Err(Nothing::Absent(_)) => format!("Nothing at /{}", parts.join("/")),
+        Err(Nothing::Unread(_)) => format!("/{}, not read", parts.join("/")),
     };
     rsx! {
         PageHead {

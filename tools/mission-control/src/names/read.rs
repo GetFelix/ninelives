@@ -38,7 +38,16 @@ fn target(of: &names::Target) -> Target {
 
 /// The virtual machines, each with what is wanted and what was last seen.
 pub(crate) fn vms(found: &Listed) -> Vec<Thing> {
-    found.resources.iter().map(|(id, r)| vm(id, r)).collect()
+    let named = found.resources.iter().map(|(id, r)| vm(id, r));
+    // One with no name for a path is only counted, as `fx ls /vm` does.
+    let unnamed = Thing {
+        id: String::new(),
+        says: String::new(),
+        dot: "",
+    };
+    named
+        .chain(std::iter::repeat_n(unnamed, found.unnamed))
+        .collect()
 }
 
 fn vm(id: &str, found: &Resource) -> Thing {

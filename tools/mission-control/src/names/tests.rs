@@ -13,7 +13,7 @@ fn at(path: &str) -> Result<Shown, Nothing> {
     let bound = sample();
     let known = Known {
         machines: Some(&[thing("worker-1", "34%"), thing("Rack 9", "2%")]),
-        lost: 0,
+        lost: &[],
         vms: Some(&[thing("build-runner", "running on worker-1")]),
         workloads: Some(&[thing("temp-alerts", "running")]),
         bound: Some(&bound),
@@ -27,7 +27,7 @@ fn names(shown: &Shown) -> Vec<&str> {
 
 const NONE: Known = Known {
     machines: None,
-    lost: 0,
+    lost: &[],
     vms: None,
     workloads: None,
     bound: None,
@@ -180,7 +180,7 @@ fn the_tree_opens_what_is_small_and_what_a_person_opened() {
     let workloads: Vec<Thing> = (0..13).map(|n| thing(&format!("w{n}"), "")).collect();
     let known = Known {
         machines: Some(&[thing("worker-1", "34%")]),
-        lost: 0,
+        lost: &[],
         vms: None,
         workloads: Some(&workloads),
         bound: Some(&bound),
@@ -220,14 +220,21 @@ fn the_tree_opens_what_is_small_and_what_a_person_opened() {
 
 #[test]
 fn a_machine_that_stopped_reporting_has_no_path_and_is_not_forgotten() {
+    let lost = ["worker-2".to_string()];
     let known = Known {
         machines: Some(&[thing("worker-1", "34%")]),
-        lost: 1,
+        lost: &lost,
         ..NONE
     };
     assert_eq!(drawn(&known, &[]), ["node/ 1, 1 lost", " worker-1 34%"]);
     let page = show(&parts("/node").unwrap(), &known).unwrap();
     assert!(page.note.unwrap().starts_with("1 machine stopped"));
+    let gone = |path: &str| match show(&parts(path).unwrap(), &known) {
+        Err(Nothing::Absent(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(gone("/node/worker-2/log").starts_with("worker-2 stopped reporting."));
+    assert!(gone("/node/worker-3").starts_with("None of the machines"));
 }
 
 #[test]
@@ -248,7 +255,7 @@ fn every_row_of_the_tree_leads_to_a_page_that_shows_something() {
     let things = [thing("one", "")];
     let known = Known {
         machines: Some(&things),
-        lost: 0,
+        lost: &[],
         vms: Some(&things),
         workloads: Some(&things),
         bound: Some(&bound),

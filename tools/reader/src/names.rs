@@ -81,6 +81,8 @@ pub enum Unrendered {
 pub enum Unread {
     /// Felix would not give a record: which stream or entry, and why.
     Read { what: String, error: ReadError },
+    /// Outputs the tree needs, from `from` on, are trimmed up to `oldest`.
+    Trimmed { oldest: u64, from: u64 },
     /// What Felix gave is not what the program writes.
     Records(String),
 }
@@ -89,14 +91,20 @@ impl fmt::Display for Unread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, error) = match self {
             Unread::Records(why) => return f.write_str(why),
+            Unread::Trimmed { oldest, from } => {
+                return write!(
+                    f,
+                    "{} no longer holds records below offset {oldest}, and the tree needs them \
+                     from {from}: no snapshot of {WORKLOAD} has a rendering after them",
+                    names::output_stream(WORKLOAD)
+                );
+            }
             Unread::Read { what, error } => (what, error),
         };
         match error {
-            ReadError::Trimmed { oldest } => write!(
-                f,
-                "{what} no longer holds records below offset {oldest}, and no snapshot of \
-                 {WORKLOAD} has a rendering after them"
-            ),
+            ReadError::Trimmed { oldest } => {
+                write!(f, "{what} no longer holds records below offset {oldest}")
+            }
             ReadError::NotWritten => write!(f, "{what} has no record there yet"),
             ReadError::NoStream => write!(f, "Felix knows no stream {what}"),
             ReadError::NotReady(why) | ReadError::Refused(why) | ReadError::Failed(why) => {
@@ -150,10 +158,7 @@ pub async fn again<L: Log>(log: &L, before: Read) -> Result<Names, Unread> {
             read.through = through;
             return Ok(Names::Read(read));
         }
-        Err(Unread::Read {
-            error: ReadError::Trimmed { .. },
-            ..
-        }) => {}
+        Err(Unread::Trimmed { .. }) => {}
         Err(error) => return Err(error),
     }
     first(log).await.map(Names::Read)
@@ -291,7 +296,10 @@ async fn fold<L: Log>(
         let to = end.min(from.saturating_add(FOLD_PAGE));
         let page = walk::read(log, &stream, from, to)
             .await
-            .map_err(|error| unread(&stream, error))?;
+            .map_err(|error| match error {
+                ReadError::Trimmed { oldest } => Unread::Trimmed { oldest, from },
+                error => unread(&stream, error),
+            })?;
         for record in page {
             let at = || format!("{}:{}", stream.name, record.offset);
             let decoded = output::decode(&record.payload).map_err(|e| {

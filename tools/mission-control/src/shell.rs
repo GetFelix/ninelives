@@ -171,6 +171,12 @@ pub(crate) fn things_of_machines(hosts: &[Host], stale: bool) -> Vec<Thing> {
         .collect()
 }
 
+/// The machines that stopped reporting.
+pub(crate) fn lost_machines(hosts: &[Host]) -> Vec<String> {
+    let lost = hosts.iter().filter(|h| h.lost);
+    lost.map(|h| h.id.clone()).collect()
+}
+
 /// The workloads, as the tree of names lists them: by id.
 pub(crate) fn things_of_workloads(all: &[data::Workload], stale: bool) -> Vec<Thing> {
     let mut all: Vec<Thing> = all
@@ -347,7 +353,7 @@ pub(crate) fn Shell() -> Element {
     let known = workloads.clone();
     let reporting = things_of_machines(&machines, machines_stale);
     let programs = things_of_workloads(&workloads, workloads_stale);
-    let lost = machines.iter().filter(|m| m.lost).count();
+    let lost = lost_machines(&machines);
 
     let (reporting_now, programs_now) = (reporting.clone(), programs.clone());
     let jump = use_callback(move |()| {
@@ -369,7 +375,7 @@ pub(crate) fn Shell() -> Element {
             let bound = feed.names.peek();
             let all = Known {
                 machines: machines_known.then_some(reporting_now.as_slice()),
-                lost: 0,
+                lost: &[],
                 vms: vms.value().map(Vec::as_slice),
                 workloads: workloads_known.then_some(programs_now.as_slice()),
                 bound: bound.value(),
@@ -474,7 +480,7 @@ pub(crate) fn Shell() -> Element {
         let (vms, bound) = (feed.vms.read(), feed.names.read());
         let known = Known {
             machines: (machines_known && datacenter).then_some(reporting.as_slice()),
-            lost,
+            lost: &lost,
             vms: vms.value().map(Vec::as_slice),
             workloads: workloads_known.then_some(programs.as_slice()),
             bound: bound.value(),

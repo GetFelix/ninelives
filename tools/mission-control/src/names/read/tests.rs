@@ -52,7 +52,7 @@ fn every_directory_is_as_fx_ls_lists_it() {
         let bound = bound(own, &found);
         let known = Known {
             machines: None,
-            lost: 0,
+            lost: &[],
             vms: None,
             workloads: None,
             bound: Some(&bound),
@@ -130,4 +130,22 @@ fn a_vm_says_what_is_wanted_until_its_driver_has_seen_it() {
         why.starts_with("not readable: not format 1") && dot == "bad",
         "{why}"
     );
+}
+
+#[test]
+fn a_vm_whose_name_cannot_be_in_a_path_is_counted() {
+    let all = vms(&Listed {
+        resources: BTreeMap::new(),
+        unnamed: 2,
+    });
+    let known = Known {
+        machines: None,
+        lost: &[],
+        vms: Some(&all),
+        workloads: None,
+        bound: None,
+    };
+    let page = show(&parts("/vm").unwrap(), &known).unwrap();
+    assert!(page.lines.is_empty());
+    assert!(page.note.unwrap().starts_with("2 more have a name"));
 }

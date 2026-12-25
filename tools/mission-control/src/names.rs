@@ -70,7 +70,7 @@ pub(crate) struct Known<'a> {
     pub(crate) machines: Option<&'a [Thing]>,
     /// Machines that stopped reporting. felixd has no entry for one, so it has
     /// no path.
-    pub(crate) lost: usize,
+    pub(crate) lost: &'a [String],
     pub(crate) vms: Option<&'a [Thing]>,
     pub(crate) workloads: Option<&'a [Thing]>,
     pub(crate) bound: Option<&'a Bound>,
@@ -174,10 +174,10 @@ pub(crate) fn show(parts: &[String], known: &Known) -> Result<Shown, Nothing> {
         ))),
         Some(_) => match (top.as_str(), below) {
             ("node", []) => things(&whole, known.machines, "machines").map(|mut s| {
-                if known.lost > 0 {
+                if !known.lost.is_empty() {
                     s.note = Some(format!(
                         "{} stopped reporting. A machine has no path until it reports again.",
-                        machines(known.lost)
+                        machines(known.lost.len())
                     ));
                 }
                 s
@@ -188,6 +188,9 @@ pub(crate) fn show(parts: &[String], known: &Known) -> Result<Shown, Nothing> {
                 fx: None,
                 ..s
             }),
+            ("node", [id, ..]) if known.lost.contains(id) => Err(Nothing::Absent(format!(
+                "{id} stopped reporting. A machine has no path until it reports again."
+            ))),
             ("node", [id, file @ ..]) => {
                 let found = one(top, id, known.machines, "machines", &node(id))?;
                 part(found, file)
@@ -460,7 +463,7 @@ pub(crate) fn rows(known: &Known, turned: &BTreeMap<String, bool>) -> Vec<Row> {
         let path = format!("/{name}");
         let some: Vec<&Thing> = things.iter().filter(|t| segment(&t.id)).collect();
         let open = turned.get(&path).copied().unwrap_or(some.len() <= FEW);
-        let lost = if name == "node" { known.lost } else { 0 };
+        let lost = if name == "node" { known.lost.len() } else { 0 };
         out.push(Row {
             depth: 0,
             name: at.name.clone(),

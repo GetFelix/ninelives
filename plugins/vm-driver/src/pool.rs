@@ -84,11 +84,27 @@ pub struct Child {
 /// Told the slot a start goes to, before it is sent.
 pub type Note = Box<dyn FnOnce(u16) -> io::Result<()> + Send>;
 
+/// Which slot a start may take (decision 0017: a VM keeps its slot, and
+/// so its uid, while its disks exist; a slot is emptied before it passes
+/// to another VM).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// The first free slot not in `except`, emptied before the start: the
+    /// launcher gets `reset` then `start` on the slot's socket, which keeps
+    /// their order, so the child starts with none of the last one's files.
+    /// A reset that fails leaves the slot lost and the start refused.
+    Any { except: BTreeSet<u16> },
+    /// This slot, as it is, if it is free. Refused [`Reason::Lost`] when it
+    /// is out of use until the next boot, [`PoolError::Full`] otherwise.
+    Slot(u16),
+}
+
 enum Request {
     Start {
         args: Vec<String>,
         fds: Vec<OwnedFd>,
         note: Note,
+        pick: Pick,
         reply: oneshot::Sender<Result<Child, PoolError>>,
     },
     Reset {
@@ -155,6 +171,20 @@ impl Pool {
         fds: Vec<OwnedFd>,
         note: Note,
     ) -> Result<Child, PoolError> {
+        let pick = Pick::Any {
+            except: BTreeSet::new(),
+        };
+        self.start_picked(args, fds, note, pick).await
+    }
+
+    /// [`Pool::start_noted`] in a slot `pick` allows.
+    pub async fn start_picked(
+        &self,
+        args: Vec<String>,
+        fds: Vec<OwnedFd>,
+        note: Note,
+        pick: Pick,
+    ) -> Result<Child, PoolError> {
         if fds.len() > MAX_FDS {
             return Err(PoolError::Request("more than 16 fds"));
         }
@@ -162,6 +192,7 @@ impl Pool {
             args,
             fds,
             note,
+            pick,
             reply,
         })
         .await
@@ -214,14 +245,19 @@ struct State {
 }
 
 impl State {
-    fn free_slot(&self) -> Option<u16> {
-        let in_flight: BTreeSet<u16> = self.starting.values().map(|(s, _)| *s).collect();
-        (0..self.slots).find(|s| {
-            !self.running.contains(s)
-                && !self.lost.contains(s)
-                && !in_flight.contains(s)
-                && !self.resetting.contains_key(s)
-        })
+    fn free(&self, s: u16) -> bool {
+        s < self.slots
+            && !self.running.contains(&s)
+            && !self.lost.contains(&s)
+            && !self.starting.values().any(|(slot, _)| *slot == s)
+            && !self.resetting.contains_key(&s)
+    }
+
+    fn free_slot(&self, pick: &Pick) -> Option<u16> {
+        match pick {
+            Pick::Slot(s) => self.free(*s).then_some(*s),
+            Pick::Any { except } => (0..self.slots).find(|s| !except.contains(s) && self.free(*s)),
+        }
     }
 }
 
@@ -308,10 +344,16 @@ async fn handle(fd: &UnixDatagram, state: &mut State, request: Request) -> io::R
             args,
             fds,
             note,
+            pick,
             reply,
         } => {
-            let Some(slot) = state.free_slot() else {
-                let _ = reply.send(Err(PoolError::Full));
+            let Some(slot) = state.free_slot(&pick) else {
+                let lost = matches!(&pick, Pick::Slot(s) if state.lost.contains(s));
+                let _ = reply.send(Err(if lost {
+                    PoolError::Refused(Reason::Lost, 0)
+                } else {
+                    PoolError::Full
+                }));
                 return Ok(());
             };
             let id = state.next_id;
@@ -327,6 +369,11 @@ async fn handle(fd: &UnixDatagram, state: &mut State, request: Request) -> io::R
                 let _ = reply.send(Err(PoolError::Note(e.to_string())));
                 return Ok(());
             }
+            if matches!(pick, Pick::Any { .. }) {
+                // Its answer has no waiter: a refusal marks the slot lost
+                // when it comes, and the start's own refusal answers.
+                send(fd, &wire::encode_reset(slot), &[]).await?;
+            }
             let borrowed: Vec<BorrowedFd<'_>> = fds.iter().map(AsFd::as_fd).collect();
             send(fd, &message, &borrowed).await?;
             // The fds went with the message; the launcher holds its copies.
@@ -334,7 +381,12 @@ async fn handle(fd: &UnixDatagram, state: &mut State, request: Request) -> io::R
             state.starting.insert(id, (slot, reply));
         }
         Request::Reset { slot, reply } => {
-            if slot >= state.slots || state.running.contains(&slot) {
+            // Not under a child, nor one whose start is in flight: the
+            // launcher answers those `busy` too, but only after the start.
+            if slot >= state.slots
+                || state.running.contains(&slot)
+                || state.starting.values().any(|(s, _)| *s == slot)
+            {
                 let _ = reply.send(Err(PoolError::Refused(Reason::Busy, 0)));
                 return Ok(());
             }

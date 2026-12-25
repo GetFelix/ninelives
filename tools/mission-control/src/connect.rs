@@ -5,6 +5,7 @@
 //! kept or logged. The web build shows this screen only to the page check, at
 //! `?state=connect`, and its check does nothing: it has no network client (I2).
 
+use dioxus::core::Task;
 use dioxus::prelude::*;
 
 use crate::{LOGO_DARK, LOGO_LIGHT};

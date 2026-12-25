@@ -301,7 +301,8 @@ pub(crate) fn Workloads() -> Element {
                     for (name , value) in w.spec.iter() {
                         dt { "{name}" }
                         dd { class: "mono",
-                            if let Some(from) = trail::place(value) {
+                            // Only felixd's own value, never a record's words.
+                            if let Some(from) = trail::place(value).filter(|_| *name == "Record") {
                                 Link { to: Route::Why { from }, "{value}" }
                             } else {
                                 "{value}"

@@ -545,16 +545,21 @@ fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -
         written: last
             .strip_prefix('@')
             .map(|at| format!("/proc/{name}@{}", at.replace(',', ""))),
-        spec: vec![
-            ("Reads", "/stream/sensors.temp".to_string()),
-            ("Module", crate::trail::MODULE.to_string()),
-            ("Owner", "jo@acme.example".to_string()),
-            ("May ask for", "nothing outside the log".to_string()),
-            (
-                "Limits",
-                "64 MiB of memory, 50,000,000 fuel a call".to_string(),
-            ),
-        ],
+        // The one whose records the sample has.
+        spec: if name == "temp-alerts" {
+            vec![
+                ("Reads", "/proc/temp-stats".to_string()),
+                ("Module", crate::trail::MODULE.to_string()),
+                ("Owner", "jo@acme.example".to_string()),
+                ("May ask for", "ninelives:inference/run@0.1.0".to_string()),
+                (
+                    "Limits",
+                    "64 MiB of memory, 50,000,000 fuel a call".to_string(),
+                ),
+            ]
+        } else {
+            Vec::new()
+        },
         system: false,
     }
 }

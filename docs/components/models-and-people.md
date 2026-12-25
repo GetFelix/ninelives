@@ -1,6 +1,6 @@
 # Asking a model, and asking a person (`models`, `approvals`)
 
-Status: design, in review. It builds on
+Status: design, in review ([#552](https://github.com/GetFelix/ninelives/issues/552)). It builds on
 [0025](../decisions/0025-apps-are-directories.md),
 [0026](../decisions/0026-a-program-sees-its-names.md) and
 [0027](../decisions/0027-questions-are-records-first.md), and on felixd's designs

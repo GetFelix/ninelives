@@ -1,6 +1,6 @@
 # Trying an update on past calls
 
-Status: design, in review. It builds on [`fx what-if`](fx.md#fx-what-if) and
+Status: design, in review ([#553](https://github.com/GetFelix/ninelives/issues/553)). It builds on [`fx what-if`](fx.md#fx-what-if) and
 felixd's
 [what-if](https://github.com/GetFelix/felixd/blob/main/docs/design.md#what-if-every-decision-a-module-would-change),
 which are built, on

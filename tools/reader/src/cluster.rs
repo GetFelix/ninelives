@@ -282,7 +282,7 @@ async fn behind<L: Log>(
     };
     let sources = spec.sources();
     if let ([only], false) = (sources.as_slice(), spec.merged()) {
-        let tail = seen(log, memory, only).await?.unwrap_or(0);
+        let tail = used(seen(log, memory, only).await?, next)?;
         return Ok(Some(range(tail.saturating_sub(next))));
     }
     // Its steps are entries of its merge log, which says what was taken from
@@ -290,7 +290,7 @@ async fn behind<L: Log>(
     let merged = names::merge_stream(id);
     let tails = try_join_all(sources.iter().map(|input| seen(log, memory, input)));
     let (steps, tails) = try_join(seen(log, memory, &merged), tails).await?;
-    let steps = steps.unwrap_or(0);
+    let steps = used(steps, next)?;
     let recent = held(log, &merged, steps.saturating_sub(1), steps).await?;
     let unread = |e: String| Unread::Records(format!("its merge log: {e}"));
     let last = recent.last().map(|r| merge::decode(&r.payload));
@@ -298,11 +298,22 @@ async fn behind<L: Log>(
     let cursor = merge::cursor(last.as_ref(), sources.len()).map_err(|e| unread(e.to_string()))?;
     let mut left = range(steps.saturating_sub(next));
     for (tail, next) in tails.into_iter().zip(cursor) {
-        let unmerged = tail.unwrap_or(0).saturating_sub(next);
+        let unmerged = used(tail, next)?.saturating_sub(next);
         left.at_least = left.at_least.saturating_add(unmerged);
         left.at_most = left.at_most.saturating_add(unmerged);
     }
     Ok(Some(left))
+}
+
+/// Where a stream ends of which a workload has taken every offset below
+/// `next`. If it took any, the stream is there, and an answer that it is not
+/// says nothing about how far behind the workload is.
+fn used(tail: Option<u64>, next: u64) -> Result<u64, ReadError> {
+    match tail {
+        Some(tail) => Ok(tail),
+        None if next > 0 => Err(ReadError::Unassigned),
+        None => Ok(0),
+    }
 }
 
 /// The snapshot stream's next offset and its latest snapshot.

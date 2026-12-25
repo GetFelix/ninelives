@@ -138,7 +138,9 @@ where
 
 /// Where `stream` ends, or `None` when there is no such stream. Felix also
 /// says that for a moment of one just made, or whose leader moves, so it is
-/// asked once more.
+/// asked once more. Two are enough: felix-client tries for about two seconds
+/// each time before it says so. A caller that has seen the stream used knows
+/// better than either answer, and must not take `None` for empty.
 pub async fn known_tail<L: Log>(log: &L, stream: &StreamRef) -> Result<Option<u64>, ReadError> {
     let mut tail = log.tail(stream).await;
     if matches!(tail, Err(ReadError::NoStream | ReadError::Unassigned)) {

@@ -170,19 +170,18 @@ fn one_unreadable_workload_does_not_hide_the_others() {
     assert!(matches!(stats.found, Err(Unread::Records(why)) if why.contains("lease")));
 }
 
+/// A snapshot of the state after input `input`.
+fn snap(input: u64) -> Vec<u8> {
+    let header = SnapshotHeader {
+        input_offset: input,
+        ..Default::default()
+    };
+    snapshot::encode(header, 1, b"state")
+}
+
 #[test]
 fn a_snapshot_is_read_once_until_the_stream_moves() {
     let mut log = cluster();
-    let snap = |input| {
-        snapshot::encode(
-            SnapshotHeader {
-                input_offset: input,
-                ..Default::default()
-            },
-            1,
-            b"state",
-        )
-    };
     log.put("wl.stats.snap", 0, snap(7));
     let memory = Memory::default();
     let behind = |log: &MemLog| {
@@ -262,6 +261,43 @@ fn a_stream_with_records_is_not_taken_for_a_new_one() {
     let unread = Err(Unread::Read(ReadError::Unassigned));
     assert_eq!(found("stats").found, unread);
     assert!(found("stats").found.is_ok());
+}
+
+/// It has read from the stream, so the stream is there, and how far behind it
+/// is is not known.
+#[test]
+fn an_input_it_has_read_from_is_not_one_that_does_not_exist() {
+    let mut log = cluster();
+    let both = spec("both", &["sensors.temp", "sensors.humidity"]);
+    log.cache.insert("both".into(), both);
+    log.put("sensors.humidity", 4, b"40".to_vec());
+    let mut next = [0, 4];
+    let entry = Entry {
+        input: 0,
+        offset: 7,
+        timestamp_micros: 0,
+    };
+    let merged = merge::encode_entry(1, entry, &mut next);
+    log.put("wl.both.merge", 3, merged);
+    log.put("wl.both.out", 0, output(1, 3, b"x"));
+    assert!(row(&log, "both").found.is_ok());
+    for (id, stream) in [
+        ("stats", "sensors.temp"),
+        ("both", "sensors.temp"),
+        ("both", "sensors.humidity"),
+        ("both", "wl.both.merge"),
+    ] {
+        let hidden = log.streams.remove(stream).unwrap();
+        let unread = Err(Unread::Read(ReadError::Unassigned));
+        assert_eq!(row(&log, id).found, unread, "{id} without {stream}");
+        log.streams.insert(stream.to_owned(), hidden);
+    }
+    // A snapshot alone shows it too.
+    log.streams.remove("sensors.temp");
+    log.put("wl.idle.out", 0, claim(1, None, "node-a"));
+    assert_eq!(standing_of(&log, "idle").behind, range(0, 0));
+    log.put("wl.idle.snap", 0, snap(8));
+    assert!(row(&log, "idle").found.is_err());
 }
 
 /// Whatever a broker says of the caches, a look does not show an empty

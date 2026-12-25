@@ -283,10 +283,25 @@ class Variants(unittest.TestCase):
     # (chronyd loads its own filter) and chronyd's config (#59).
     EVERY = {ic.TIME_SECCOMP: ic.ALLOW_ALL, ic.CHRONY_CONF: (ic.IMAGES / "chrony.conf").read_bytes()}
 
-    def test_production_is_the_images_own_files(self):
-        self.assertEqual(ic.variant_init_config("production"), (ic.IMAGES / "init.toml").read_bytes())
-        self.assertEqual(ic.variant_users("production"), ic.load_toml(ic.IMAGES / "users.toml"))
-        self.assertEqual(ic.variant_files("production"), self.EVERY)
+    def test_production_adds_the_join(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production").decode())
+        base = ic.load_toml(ic.IMAGES / "init.toml")
+        self.assertEqual(config["machine"], base["machine"])
+        self.assertEqual([s["name"] for s in config["service"]], [s["name"] for s in base["service"]] + ["join"])
+        join = config["service"][-1]
+        self.assertTrue(join["first_boot"])
+        self.assertEqual((join["kind"], join["phase"]), ("once", 2))
+        self.assertEqual(join["exec"][:3], ["/usr/lib/ninelives/nl-join", "--data", base["machine"]["data_mount"]])
+        self.assertEqual(join["seccomp"], "/usr/lib/ninelives/seccomp/join.bpf")
+        users = ic.variant_users("production")
+        self.assertIn(("join", join["uid"], join["gid"]), {(u["name"], u["uid"], u["gid"]) for u in users["user"]})
+        self.assertEqual(ic.variant_files("production"),
+                         {**self.EVERY, "/usr/lib/ninelives/seccomp/join.bpf": ic.image_seccomp.compile_profile("join", ic.target_arch())})
+
+    def test_only_the_production_image_joins(self):
+        for variant in ("test", "development", "issuer"):
+            services = ic.tomllib.loads(ic.variant_init_config(variant).decode())["service"]
+            self.assertFalse([s["name"] for s in services if s.get("first_boot")], variant)
 
     def test_the_test_variant_adds_its_services_users_and_program(self):
         config = ic.tomllib.loads(ic.variant_init_config("test").decode())
@@ -461,9 +476,11 @@ class Variants(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
             (d / "test").mkdir()
+            (d / "production").mkdir()
+            (d / "production" / "init.toml").write_text("")
             (d / "init.toml").write_text('version = 1\n')
             (d / "test" / "init.toml").write_text('[[service]]\nname = "sh"\nconsole = true\n')
-            self.assertEqual(ic.variant_init_config("production", d), b"version = 1\n")
+            self.assertEqual(ic.variant_init_config("production", d), b"version = 1\n\n")
             with self.assertRaisesRegex(ValueError, "no `console` service"):
                 ic.variant_init_config("test", d)
             (d / "init.toml").write_text('version = 1\n[[service]]\nname = "sh"\nconsole = true\n')

@@ -147,7 +147,7 @@ fn accounts(variant: Option<&str>) -> (String, String) {
         Some("test") => files.push(include_str!("../../images/test/users.toml")),
         Some("development") => files.push(include_str!("../../images/development/users.toml")),
         Some("issuer") => files.push(include_str!("../../images/issuer/users.toml")),
-        _ => {}
+        _ => files.push(include_str!("../../images/production/users.toml")),
     }
     for text in files {
         let table: toml::Table = text.parse().unwrap();
@@ -197,7 +197,7 @@ fn variant_config(variant: Option<&str>) -> String {
         Some("test") => include_str!("../../images/test/init.toml"),
         Some("development") => include_str!("../../images/development/init.toml"),
         Some("issuer") => include_str!("../../images/issuer/init.toml"),
-        _ => return base.to_string(),
+        _ => include_str!("../../images/production/init.toml"),
     };
     let base = if variant == Some("issuer") {
         assert_eq!(base.matches("\n[machine]\n").count(), 1);

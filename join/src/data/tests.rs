@@ -266,3 +266,34 @@ fn data_itself_must_be_a_directory_and_not_a_link() {
     assert!(DataDir::open(&t.at("link")).is_err());
     assert!(DataDir::open(&t.at("trust/none")).is_err());
 }
+
+/// What Landlock leaves a service of the image: `$DATA` itself cannot be
+/// opened to read, only the service's own directories beneath it. Here file
+/// modes say so, which is the same refusal (`EACCES`) for anyone but root.
+#[test]
+fn a_service_that_may_not_read_data_itself_reads_writes_and_syncs_beneath_it() {
+    let tree = Tree::new();
+    fs::write(tree.at("trust/issuer.pem"), b"root").unwrap();
+    let mode = |m| fs::set_permissions(&tree.0, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o111);
+    let data = tree.data();
+    assert!(!data.exists("credentials/broker/tls.pem").unwrap());
+    data.write("credentials/broker/tls.pem", b"cert", 0o600)
+        .unwrap();
+    data.sync().unwrap();
+    assert_eq!(&data.read("trust/issuer.pem", 16).unwrap()[..], b"root");
+    data.remove("credentials/broker/tls.pem").unwrap();
+    data.sync().unwrap();
+    mode(0o700);
+}
+
+#[test]
+fn a_sync_after_the_last_directory_went_still_works() {
+    let tree = Tree::new();
+    let data = tree.data();
+    data.sync().unwrap();
+    data.make_dir("join/pending", 0o700).unwrap();
+    assert!(data.list("join/pending").unwrap().is_empty());
+    fs::remove_dir(tree.at("join/pending")).unwrap();
+    data.sync().unwrap();
+}

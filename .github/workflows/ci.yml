@@ -2575,6 +2575,77 @@ jobs:
           path: ${{ runner.temp }}/smoke/out/
           if-no-files-found: warn
 
+  # Machines form a cluster and join it by themselves (#6; formation.md,
+  # slice 5; join.md, "Test plan"): the issuer image provisioned by the test
+  # ceremony through its config partition, tokens with fixed addresses and
+  # Form over its port, then production-image machines on one bridge with
+  # DHCP that join, are approved from their consoles, form the Raft group,
+  # make the cluster tenant, exchange assertions for Felix tokens and
+  # register their brokers (scripts/formation_test.py). The ceremony is
+  # built here with its feature, which no image build turns on. One founder
+  # and one storage machine, the smallest cluster formation.md allows, and
+  # three founders.
+  formation:
+    permissions:
+      contents: read
+    needs: [kernel-changes, image, image-issuer]
+    if: needs.kernel-changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    # The ceremony's build, the container's setup, two issuer boots and the
+    # machines' joins and formation, under KVM.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        founders: [1, 3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-qemu-x86_64
+          path: ${{ runner.temp }}/formation/image
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-issuer-qemu-x86_64
+          path: ${{ runner.temp }}/formation/issuer-image
+      - name: The test ceremony
+        working-directory: issuer
+        run: |
+          rustup toolchain install
+          cargo build --locked --features test-ceremony --bin nl-test-ceremony
+      - name: The machines form a cluster
+        env:
+          FOUNDERS: ${{ matrix.founders }}
+        run: |
+          set -o pipefail
+          if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, slow"; fi
+          sudo python3 -I scripts/formation_test.py run \
+            --image "$(ls "$RUNNER_TEMP"/formation/image/*-production-x86_64.raw)" \
+            --issuer-image "$(ls "$RUNNER_TEMP"/formation/issuer-image/*-issuer-x86_64.raw)" \
+            --ceremony-bin issuer/target/debug/nl-test-ceremony --founders "$FOUNDERS" --storage 1 \
+            --work "$RUNNER_TEMP/formation/work" --out "$RUNNER_TEMP/formation/out" 2>&1 | tee "$RUNNER_TEMP/formation/formation.txt"
+      - name: Summary
+        if: always()
+        env:
+          FOUNDERS: ${{ matrix.founders }}
+        run: |
+          {
+            echo "### Formation: $FOUNDERS founding core machine(s) and one storage machine"
+            echo '```'
+            grep -h -E '^\[|^formation-result' "$RUNNER_TEMP/formation/formation.txt" || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo rm -rf "$RUNNER_TEMP/formation/work"
+          cp "$RUNNER_TEMP/formation/formation.txt" "$RUNNER_TEMP/formation/out/" 2>/dev/null || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: formation-test-logs-${{ matrix.founders }}
+          path: ${{ runner.temp }}/formation/out/
+          if-no-files-found: warn
+
   # felixd's main branch in the test image (#51; decision 0004): the daily
   # run, or a manual one with felixd_main, builds felixd from its main
   # branch, puts it in the test image in place of the pinned release and runs
@@ -3932,7 +4003,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

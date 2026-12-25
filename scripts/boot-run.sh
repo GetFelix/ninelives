@@ -15,6 +15,7 @@
 #   boot-run.sh faults --work DIR --image FILE.raw --out DIR
 #   boot-run.sh console --work DIR --image FILE.raw --out DIR
 #   boot-run.sh cluster --work DIR --disks DIR --out DIR
+#   boot-run.sh formation --work DIR --disks DIR --out DIR
 #
 # prepare needs the network. run writes serial-<case>.log and boot-<case>.txt
 # into --out and exits non-zero
@@ -41,6 +42,9 @@
 # #265): prepare, then boot the three test-image copies disk-1.raw to
 # disk-3.raw in --disks, each on its tap, until the host asks for them to
 # stop; the container needs the host's network, /dev/net/tun and NET_ADMIN.
+# formation is the formation test's (scripts/formation_test.py run, #6):
+# prepare, then boot, power off and stop the issuer and production disks in
+# --disks as the host asks in its ctl/ directory, with the same needs.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -65,7 +69,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|issuer|faults|console|cluster --work DIR ..." >&2; exit 2; }
+[[ -n $work ]] || { echo "usage: boot-run.sh prepare|run|all|services|shell|issuer|faults|console|cluster|formation --work DIR ..." >&2; exit 2; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 store=$work/store
@@ -232,5 +236,14 @@ case $cmd in
       --arch "$NL_ARCH" --qemu "$(boot_pin qemu)" \
       --ovmf-code "$(boot_pin firmware_code)" --ovmf-vars "$(boot_pin firmware_vars)"
     ;;
-  *) echo "usage: boot-run.sh prepare|run|all|services|shell|issuer|faults|console|cluster --work DIR ..." >&2; exit 2 ;;
+  formation)
+    [[ -d $disks && -n $out ]] || { echo "formation needs --disks and --out" >&2; exit 2; }
+    prepare
+    mkdir -p "$out"
+    trap 'chmod -R a+rX "$out"' EXIT
+    python3 -I "$repo/scripts/formation_test.py" vms --work "$disks" --out "$out" \
+      --arch "$NL_ARCH" --qemu "$(boot_pin qemu)" \
+      --ovmf-code "$(boot_pin firmware_code)" --ovmf-vars "$(boot_pin firmware_vars)"
+    ;;
+  *) echo "usage: boot-run.sh prepare|run|all|services|shell|issuer|faults|console|cluster|formation --work DIR ..." >&2; exit 2 ;;
 esac

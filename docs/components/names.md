@@ -406,10 +406,9 @@ as a system workload of the namespace, like admission, until then.
 1. The program (`system/names/`), its decisions and `entry` outputs, with
    replay tests; deployed beside admission in the test image's smoke cluster,
    with `render`. The program and its tests are built;
-   the deployment is not. It waits for the images to move to felixd
-   0.2.0-preview.4: from there `names` is one of felixd's system workloads,
-   which may read its own `sys.names.in`
-   ([felixd 465](https://github.com/GetFelix/felixd/issues/465)).
+   the deployment is not. In the felixd the image ships, `names` is one of the
+   system workloads, which may read its own `sys.names.in`. Mission control's
+   live check runs it that way.
 2. fx resolves any path, read only, from the rendering and the outputs after
    it, and `fx ls <dir>` lists a directory. fx's paths keep working with no
    name service running. Built as `fx ls <path>`

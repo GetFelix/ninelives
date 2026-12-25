@@ -19,7 +19,7 @@ use felixd_core::replay::{self, Initial, Start};
 use felixd_core::response::{self, Response};
 use felixd_core::snapshot::{self, Manifest, Record as SnapRecord, Taken};
 use felixd_core::spec::{Limits, SpecRecord, WorkloadSpec};
-use felixd_core::{merge, names};
+use felixd_core::{merge, names, node};
 use felixd_runtime::{Input, Runtime, Workload};
 
 use ninelives_reader::error::{Trimmed, failed, said};
@@ -142,13 +142,19 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         Target::Offset(_) => None,
         Target::Time(micros) => Some(micros),
     };
-    let mut modules = vec![(first, module)];
+    let taken = start.snapshot().map_or(0, |h| h.input_offset);
+    let settings = spec.settings_at(taken).clone();
+    let mut under = vec![Under {
+        from: first,
+        module,
+        settings,
+    }];
     let ran = run_inputs(
         log,
         &mut feed,
         &mut workload,
         &mut upgrades,
-        &mut modules,
+        &mut under,
         first..end,
         before,
     )
@@ -162,23 +168,29 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         last_time: ran.last_time,
         start,
         steps: ran.steps,
-        modules,
-        settings: settings_between(&spec, first, end),
+        settings: settings_of(&under),
+        modules: under.into_iter().map(|u| (u.from, u.module)).collect(),
         provisional: upgrades.provisional,
         other_abis,
         state,
     })
 }
 
-/// The settings of `spec` in force over the inputs `first..end`, each from
-/// where it began there. With no input to run, those of the restored state.
-fn settings_between(spec: &WorkloadSpec, first: u64, end: u64) -> Vec<(u64, GuestSettings)> {
-    let start = spec.settings_at(first.min(end.saturating_sub(1)));
-    let mut found = vec![(first, start.clone())];
-    for upgrade in spec.upgrades.iter().filter(|u| first < u.at && u.at < end) {
-        let now = spec.settings_at(upgrade.at);
-        if found.last().is_some_and(|(_, before)| before != now) {
-            found.push((upgrade.at, now.clone()));
+/// A module and settings that inputs ran under.
+#[derive(Clone, Debug)]
+struct Under {
+    /// The step they took over at.
+    from: u64,
+    module: String,
+    settings: GuestSettings,
+}
+
+/// The settings of `ran`, each from the first of the stretches that had them.
+fn settings_of(ran: &[Under]) -> Vec<(u64, GuestSettings)> {
+    let mut found: Vec<(u64, GuestSettings)> = Vec::new();
+    for under in ran {
+        if found.last().is_none_or(|(_, last)| *last != under.settings) {
+            found.push((under.from, under.settings.clone()));
         }
     }
     found
@@ -245,7 +257,7 @@ async fn read_held<L: Log>(
 
 /// The workload's spec as felixd's replay takes it: the module and inputs of
 /// the spec its output stream was written under, the upgrades and skipped
-/// inputs of the cached spec.
+/// inputs of the cached spec. Either is refused above the level fx reads.
 pub(crate) async fn open<L: Log>(log: &L, id: &str) -> Result<WorkloadSpec> {
     let value = log
         .cache_get(names::WORKLOADS, id)
@@ -254,6 +266,7 @@ pub(crate) async fn open<L: Log>(log: &L, id: &str) -> Result<WorkloadSpec> {
         .with_context(|| format!("no workload {id} in the workloads cache"))?;
     let cached = WorkloadSpec::decode(&value)
         .map_err(|e| anyhow!("the workloads entry of {id} does not decode: {e}"))?;
+    known(&cached, &format!("the workloads entry of {id}"))?;
     let upgrades = cached.upgrades.clone();
     let skips = cached.skips.clone();
     let mut spec = match written_record(log, id).await? {
@@ -327,7 +340,8 @@ async fn first_held<L: Log>(
     Ok((None, cut))
 }
 
-/// The spec in the `sys.specs` record at `offset`, which must be `id`'s.
+/// The spec in the `sys.specs` record at `offset`, which must be `id`'s and
+/// of a level fx reads.
 pub(crate) async fn read_spec<L: Log>(log: &L, id: &str, offset: u64) -> Result<WorkloadSpec> {
     let stream = StreamRef::named(names::SPECS);
     let at = format!("{}:{offset}", names::SPECS);
@@ -344,7 +358,23 @@ pub(crate) async fn read_spec<L: Log>(log: &L, id: &str, offset: u64) -> Result<
     if record.skipped {
         bail!("the record at {at} is a skip record, not a spec");
     }
+    known(&record.spec, &format!("the spec record at {at}"))?;
     Ok(record.spec)
+}
+
+/// Refuses a spec above the record level the linked felixd-core reads. It
+/// decodes, less the fields felixd added since, and one of those may change
+/// how an input runs: the state would be wrong and look right.
+fn known(spec: &WorkloadSpec, at: &str) -> Result<()> {
+    if !spec.read_by(node::READS) {
+        bail!(
+            "{at} is at felixd's record level {}, and this fx reads up to level {}, so it can't \
+             tell how that spec runs an input; use a newer fx",
+            spec.reads,
+            node::READS
+        );
+    }
+    Ok(())
 }
 
 /// The step a replay to `to` stops below on `stream`, whose tail is
@@ -438,7 +468,7 @@ async fn last_below<L: Log>(
     Ok(None)
 }
 
-/// A snapshot found on the snapshot stream.
+/// A snapshot found on the snapshot stream or the archive.
 #[derive(Clone, Debug)]
 pub(crate) enum Snapshot {
     Whole(Taken, Vec<u8>),
@@ -475,6 +505,36 @@ pub(crate) fn restorable(stream: &StreamRef, records: &[Rec]) -> Result<Vec<Snap
             | SnapRecord::Stamp { .. } => {}
         }
     }
+    Ok(found)
+}
+
+/// Every snapshot of workload `id` that can be restored, by input, each with
+/// the stream it is on: the snapshot stream, or the archive (felixd #76),
+/// which keeps some after the snapshot stream dropped them.
+pub(crate) async fn snapshots<L: Log>(
+    log: &L,
+    id: &str,
+    spec: &WorkloadSpec,
+) -> Result<Vec<(StreamRef, Snapshot)>> {
+    let snaps = StreamRef::named(&names::snapshot_stream(id));
+    let archive = StreamRef::named(&names::archive_stream(id));
+    let snaps_tail = tail(log, &snaps).await?;
+    // A workload that never archived has no such stream. One whose spec
+    // archives has it, so it is waited for.
+    let archive_tail = match log.tail(&archive).await {
+        Err(ReadError::NoStream) if spec.archive_every.is_none() => 0,
+        Ok(tail) => tail,
+        Err(_) => tail(log, &archive).await?,
+    };
+    let mut found = Vec::new();
+    // The archive first: the sort keeps equals in order and the nearest
+    // snapshot is the last of them, so the one a node would resume from wins.
+    for (stream, tail) in [(archive, archive_tail), (snaps, snaps_tail)] {
+        let (records, _) = read_held(log, &stream, 0, tail).await?;
+        let held = restorable(&stream, &records)?;
+        found.extend(held.into_iter().map(|s| (stream.clone(), s)));
+    }
+    found.sort_by_key(|(_, s)| s.taken().header.input_offset);
     Ok(found)
 }
 
@@ -634,16 +694,11 @@ async fn start<L: Log>(
     if from_start {
         return initial(Initial::Requested, Vec::new()).await;
     }
-    let stream = StreamRef::named(&names::snapshot_stream(id));
-    let tail = tail(log, &stream).await?;
-    let (records, _) = read_held(log, &stream, 0, tail).await?;
-    let found = restorable(&stream, &records)?;
-    let kept: Vec<u64> = found
-        .iter()
-        .map(|s| s.taken().header.input_offset)
-        .collect();
-    let Some(chosen) = replay::nearest_snapshot(found.iter().map(|s| s.taken().header), before)
-        .and_then(|index| found.get(index))
+    let found = snapshots(log, id, spec).await?;
+    let headers = found.iter().map(|(_, s)| s.taken().header);
+    let kept: Vec<u64> = headers.clone().map(|h| h.input_offset).collect();
+    let Some((stream, chosen)) =
+        replay::nearest_snapshot(headers, before).and_then(|index| found.get(index))
     else {
         return initial(Initial::NoSnapshot, kept).await;
     };
@@ -651,7 +706,7 @@ async fn start<L: Log>(
     let taken = header.input_offset;
     let module = spec.module_at(taken).to_owned();
     let mut workload = load(log, runtime, spec, taken).await?;
-    let state = chunks(log, &stream, chosen).await?;
+    let state = chunks(log, stream, chosen).await?;
     let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
     workload
         .restore(&state)
@@ -735,7 +790,7 @@ impl Upgrades {
         log: &L,
         workload: &mut Workload,
         at: u64,
-        modules: &mut Vec<(u64, String)>,
+        ran: &mut Vec<Under>,
     ) -> Result<()> {
         let mut switched = false;
         while self.pending.last().is_some_and(|p| p.at <= at) {
@@ -772,11 +827,15 @@ impl Upgrades {
                 self.provisional = Some(from);
             }
             // A module replaced before it ran a step is not one that ran.
-            if switched || modules.last().is_some_and(|(at, _)| *at == from) {
-                modules.pop();
+            if switched || ran.last().is_some_and(|u| u.from == from) {
+                ran.pop();
             }
             switched = true;
-            modules.push((from, upgrade.hash));
+            ran.push(Under {
+                from,
+                module: upgrade.hash,
+                settings: upgrade.settings,
+            });
         }
         Ok(())
     }
@@ -1045,7 +1104,7 @@ async fn run_inputs<L: Log>(
     feed: &mut Feed,
     workload: &mut Workload,
     upgrades: &mut Upgrades,
-    modules: &mut Vec<(u64, String)>,
+    under: &mut Vec<Under>,
     steps: Range<u64>,
     before: Option<u64>,
 ) -> Result<Ran> {
@@ -1071,7 +1130,7 @@ async fn run_inputs<L: Log>(
             if matches!(fed, Fed::NoStep) {
                 continue;
             }
-            upgrades.reach(log, workload, at, modules).await?;
+            upgrades.reach(log, workload, at, under).await?;
             let Fed::Input(input) = fed else {
                 continue;
             };

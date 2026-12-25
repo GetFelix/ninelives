@@ -13,6 +13,7 @@ use std::time::Duration;
 use anyhow::{Error, Result, anyhow, bail};
 use felixd_core::module::KEYED_READS;
 use felixd_core::names;
+use felixd_core::spec::WorkloadSpec;
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::walk::Log;
 use nl_library::entry::Source;
@@ -21,7 +22,7 @@ use nl_library::{Entry, Problem};
 use serde_json::Value;
 
 use crate::ask::{Accepted, Module, Settled, Stopped, ask};
-use crate::ready::{Reason, never, ready};
+use crate::ready::{Chunks, Reason, look, never};
 use crate::writes::Intake;
 
 /// What to start, as a person filled it in.
@@ -46,9 +47,20 @@ impl Start<'_> {
     }
 
     /// What keeps the entry from starting on any cluster, such as a module
-    /// that is not published. [`ready()`] says these too.
+    /// that is not published. [`ready()`](crate::ready()) says these too.
     pub fn never(&self, module: Option<&Module>) -> Vec<Reason> {
         never(self.entry, module)
+    }
+
+    /// The spec it asks for, for a caller that can run the module on its
+    /// settings and limits before asking.
+    pub fn spec(&self) -> Result<WorkloadSpec, Vec<Problem>> {
+        let spec = self.request(1, false)?.get("spec").cloned();
+        serde_json::from_value(spec.unwrap_or_default()).map_err(|why| {
+            let at = "program".to_owned();
+            let what = format!("makes a spec felixd does not read: {why}");
+            vec![Problem { at, what }]
+        })
     }
 
     /// The request, for a module of `module_bytes` bytes, whose chunks are
@@ -118,10 +130,11 @@ pub enum NotStarted {
 
 /// Starts `start.entry` as `start.app`, and waits up to `wait` for admission's
 /// decision and the spec record. `module` is uploaded first when the cluster
-/// does not have it; the caller has made sure that it compiles.
+/// does not have all of it; the caller has made sure that it compiles and
+/// takes the settings of [`Start::spec`].
 ///
-/// It checks the form and [`ready()`] itself, and writes nothing when either
-/// says no.
+/// It checks the form and all that [`ready()`](crate::ready()) does itself, and
+/// every chunk of the module, and writes nothing when either says no.
 pub async fn start<L: Log + Caches, I: Intake>(
     log: &L,
     intake: &I,
@@ -138,7 +151,9 @@ pub async fn start<L: Log + Caches, I: Intake>(
     if !problems.is_empty() {
         return Err(NotStarted::Form(problems));
     }
-    let found = ready(log, start, module).await.map_err(unasked)?;
+    let found = look(log, start, module, Chunks::All)
+        .await
+        .map_err(unasked)?;
     if !found.reasons.is_empty() {
         return Err(NotStarted::NotReady(found.reasons));
     }

@@ -31,7 +31,10 @@ the machines when the person may not list them; a start goes ahead with those.
   felixd drops settings it does not know, and the start says so.
 - A module the cluster keeps in the `chunks` cache is started only by a felixd
   that reads it from there (record level 13). `ready` looks for its last
-  chunk, and a person who may not read that cache is told which grant it takes.
+  chunk and `start` at all of them. A person who may not read that cache is
+  told which grant it takes. A caller that has the module puts it again.
+- It cannot run the module on its settings. `Start::spec` gives a caller with a
+  Wasm engine what to run it with, as `fx library start --module` does.
 
 Not here: compiling a module. That takes a Wasm engine, which a desktop app
 should not carry, so a caller that uploads one compiles it first. Changing or

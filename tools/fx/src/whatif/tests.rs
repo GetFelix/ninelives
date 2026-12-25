@@ -3,18 +3,20 @@
 //! from what felixd-runtime stepped, with real components (tests/fixtures).
 
 use felixd_core::module;
+use felixd_core::names;
 use felixd_core::output::{OutputHeader, Rejected, Requested};
-use felixd_core::spec::{Limits, WorkloadSpec};
+use felixd_core::spec::{Limits, SpecRecord, WorkloadSpec};
 use felixd_core::whatif::ChangeKind;
 use felixd_runtime::{Input, Runtime, Workload};
 
 use super::*;
 use crate::at::tests::{
     BASE, COUNTER, COUNTER_CHANGED, FAULTY, ID, THRESHOLD, WINDOW, effects_log, input_of, log_with,
-    padded, put_chunked, put_inputs, put_whole, raised_at, readings, set, spec, stepped,
+    padded, put_archived, put_chunked, put_inputs, put_whole, raised_at, readings, set, spec,
+    stepped,
 };
 use crate::render;
-use ninelives_reader::testing::{MemLog, run};
+use ninelives_reader::testing::{MemLog, claim, run};
 
 /// The record the output stream holds for `decision` at `header`.
 fn record(header: OutputHeader, decision: &Produced) -> Vec<u8> {
@@ -277,7 +279,9 @@ fn a_what_if_that_compares_nothing_fails() {
 /// snapshot of input 3, on either side of which 85 is judged differently.
 fn threshold_log() -> MemLog {
     let spec = raised_at(3);
-    let inputs = readings(&[70, 85, 70, 85, 70, 85, 95]);
+    // Input 2 leaves it past its limit, so the state handed over at 3 decides
+    // that 3 is the end of an alert.
+    let inputs = readings(&[70, 85, 85, 85, 70, 85, 95]);
     let mut log = log_with(&spec, &[THRESHOLD]);
     put_inputs(&mut log, "in", &inputs);
     let runtime = Runtime::new().unwrap();
@@ -323,6 +327,37 @@ fn i12_another_module_is_compared_under_the_recorded_settings() {
         assert!(c.report.changed.is_empty(), "{:?}", c.report.changed);
         assert_eq!(c.report.end, 7);
     }
+}
+
+#[test]
+fn it_starts_from_an_archived_snapshot_when_that_is_the_nearest() {
+    let mut log = counter_log(15);
+    let inputs = vec![Vec::new(); 15];
+    put_archived(&mut log, 8, &mut stepped(COUNTER, "in", &inputs, 9));
+    let mut late = options();
+    late.from = Target::Offset(9);
+    let c = compare(&log, COUNTER_CHANGED, late).unwrap();
+    assert_eq!(c.start.snapshot().map(|h| h.input_offset), Some(8));
+    assert_eq!(changed_inputs(&c), vec![10, 11, 12, 13, 14]);
+}
+
+/// Every spec a claim names is judged by, not only the first.
+#[test]
+fn a_spec_above_the_level_fx_reads_is_not_compared() {
+    let mut log = counter_log(15);
+    assert!(compare(&log, COUNTER_CHANGED, options()).is_ok());
+    let mut above = spec(COUNTER, &["in"]);
+    above.reads = felixd_core::node::READS + 1;
+    let out = names::output_stream(ID);
+    let next = log.streams[&out].len() as u64;
+    log.put(names::SPECS, 0, SpecRecord::new(ID, above.clone()).encode());
+    log.put(&out, next, claim(2, Some(0), "node-1"));
+    let error = compare(&log, COUNTER_CHANGED, options()).unwrap_err();
+    assert!(error.to_string().ends_with("use a newer fx"), "{error}");
+    let mut log = counter_log(15);
+    log.cache.insert(ID.to_owned(), above.encode());
+    let error = compare(&log, COUNTER_CHANGED, options()).unwrap_err();
+    assert!(error.to_string().ends_with("use a newer fx"), "{error}");
 }
 
 #[test]

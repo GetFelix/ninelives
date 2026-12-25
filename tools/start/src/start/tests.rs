@@ -685,6 +685,70 @@ fn i13_a_module_with_keyed_chunks_is_asked_of_a_felixd_that_reads_them() {
     assert!(cluster.puts.borrow().is_empty());
 }
 
+/// The machine that runs admission checks every chunk after the decision and
+/// passes over the request for good, so a start looks at them all first.
+#[test]
+fn i13_a_start_looks_at_every_chunk_and_uploads_a_module_that_lacks_one() {
+    type Harm = fn(&mut MemLog, &(String, String));
+    let harms: [Harm; 2] = [
+        |log, first| drop(log.caches.remove(first).unwrap()),
+        |log, first| drop(log.caches.insert(first.clone(), vec![0; 9])),
+    ];
+    for harm in harms {
+        let (module, entry, cluster) = keyed();
+        let mut log = cluster.log.borrow_mut();
+        for name in ["node-a", "node-b"] {
+            put(&mut log, "nodes", name, node(13));
+        }
+        let keys = put_keyed(&mut log, &module);
+        harm(&mut log, &(names::CHUNKS.to_owned(), keys[0].clone()));
+        drop(log);
+        // A page that asks often looks at the last chunk only.
+        let new = given(Stream::New);
+        let asked = asked(&entry, &new);
+        assert_eq!(run(ready(&cluster, &asked, None)).unwrap().reasons, []);
+        match try_start(&cluster, &entry, &new, None) {
+            Err(NotStarted::NotReady(reasons)) => {
+                let [Reason::BadModule { why }] = reasons.as_slice() else {
+                    panic!("{reasons:?}")
+                };
+                assert!(why.contains("chunk 0"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(cluster.nothing_written());
+        // With the module in hand it is stored whole again.
+        let started = try_start(&cluster, &entry, &new, Some(&module)).unwrap();
+        assert!(matches!(started.settled, Settled::Accepted { .. }));
+        assert_eq!(cluster.puts.borrow().last(), Some(&module.hash));
+        try_start_again(&cluster, &entry);
+    }
+}
+
+/// The module the cluster has now is whole.
+fn try_start_again(cluster: &Cluster, entry: &Entry) {
+    let new = given(Stream::New);
+    let again = Start {
+        app: "second",
+        ..asked(entry, &new)
+    };
+    let wait = Duration::from_secs(60);
+    let started = run(start(cluster, cluster, &again, None, wait)).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+}
+
+/// The person may not see the chunks, so with the module in hand they are
+/// written again.
+#[test]
+fn chunks_a_person_may_not_read_are_uploaded_with_the_module() {
+    let (module, entry, cluster) = keyed();
+    cluster.log.borrow_mut().refused = vec![names::CHUNKS.to_owned()];
+    let new = given(Stream::New);
+    let started = try_start(&cluster, &entry, &new, Some(&module)).unwrap();
+    assert!(started.unchecked[0].contains("so it is uploaded"));
+    assert_eq!(cluster.puts.borrow().last(), Some(&module.hash));
+}
+
 /// felixd's submitter role writes the `modules` cache and cannot read it.
 #[test]
 fn a_submitter_starts_with_the_module_and_without_it_is_told_the_grant() {

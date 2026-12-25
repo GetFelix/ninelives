@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use felixd_core::class::ErrorClass;
 use felixd_core::keyed::Secret;
+use felixd_core::node;
 use felixd_core::output::{self, Addressed, EffectId, OutputHeader};
 use felixd_core::response::{self, Outcome, Response};
 use felixd_core::snapshot::{ChunkRef, SnapshotHeader};
@@ -19,7 +20,7 @@ use felixd_core::trim::Trim;
 
 use super::*;
 use crate::render;
-use ninelives_reader::testing::{MemLog, run};
+use ninelives_reader::testing::{MemLog, claim, run};
 
 pub(crate) const COUNTER: &[u8] = include_bytes!("../../tests/fixtures/components/counter.wasm");
 pub(crate) const COUNTER_CHANGED: &[u8] =
@@ -207,7 +208,24 @@ pub(crate) fn put_chunked(
     input: u64,
     workload: &mut Workload,
 ) -> u64 {
-    let stream = names::snapshot_stream(ID);
+    put_chunked_on(log, names::snapshot_stream(ID), offset, input, workload)
+}
+
+/// As felixd archives a snapshot: whole again on the archive, and stamped.
+pub(crate) fn put_archived(log: &mut MemLog, input: u64, workload: &mut Workload) {
+    let stream = names::archive_stream(ID);
+    let next = put_chunked_on(log, stream.clone(), 0, input, workload);
+    let stamp = snapshot::encode_stamp(1, input, BASE + input);
+    log.put(&stream, next, stamp);
+}
+
+fn put_chunked_on(
+    log: &mut MemLog,
+    stream: String,
+    offset: u64,
+    input: u64,
+    workload: &mut Workload,
+) -> u64 {
     let mut refs = Vec::new();
     let mut next = offset;
     for chunk in workload.snapshot().unwrap() {
@@ -548,6 +566,90 @@ fn a_cache_nobody_let_the_person_read_is_not_a_missing_module() {
     }
 }
 
+/// A field felixd adds later is dropped by the decoder, and may change how an
+/// input runs.
+#[test]
+fn a_spec_above_the_level_fx_reads_is_refused() {
+    let newer = node::READS + 1;
+    let spec = spec(COUNTER, &["in"]);
+    let mut above = spec.clone();
+    above.reads = newer;
+    // The spec the output was written under, and the one in force now, whose
+    // upgrades and skips apply.
+    for (written, cached) in [(&above, &spec), (&spec, &above)] {
+        let mut log = log_with(cached, &[COUNTER]);
+        put_inputs(&mut log, "in", &vec![Vec::new(); 3]);
+        let record = SpecRecord::new(ID, written.clone());
+        log.put(names::SPECS, 7, record.encode());
+        log.put(&names::output_stream(ID), 0, claim(1, Some(7), "node-1"));
+        let error = at_offset(&log, 2).unwrap_err().to_string();
+        let says = format!(
+            "record level {newer}, and this fx reads up to level {}",
+            node::READS
+        );
+        assert!(
+            error.contains(&says) && error.ends_with("use a newer fx"),
+            "{error}"
+        );
+    }
+    let mut log = log_with(&spec, &[COUNTER]);
+    put_inputs(&mut log, "in", &vec![Vec::new(); 3]);
+    assert!(at_offset(&log, 2).is_ok());
+}
+
+/// `keep_snapshots` drops what the archive keeps.
+#[test]
+fn an_archived_snapshot_is_where_the_snapshot_stream_no_longer_reaches() {
+    let mut spec = spec(COUNTER, &["in"]);
+    let inputs = vec![Vec::new(); 12];
+    for archives in [Some(1), None] {
+        spec.archive_every = archives;
+        let mut log = log_with(&spec, &[COUNTER]);
+        put_inputs(&mut log, "in", &inputs);
+        put_archived(&mut log, 3, &mut stepped(COUNTER, "in", &inputs, 4));
+        put_whole(&mut log, 0, 9, &mut stepped(COUNTER, "in", &inputs, 10));
+        // The inputs before the archived one are gone too.
+        log.floors.insert("in".to_owned(), 4);
+        log.streams.get_mut("in").unwrap().retain(|r| r.offset >= 4);
+        let replayed = at_offset(&log, 6).unwrap();
+        assert_eq!(replayed.start.snapshot().map(|h| h.input_offset), Some(3));
+        assert_eq!(
+            (replayed.steps, replayed.state.as_str()),
+            (3, r#"{"count":7}"#)
+        );
+        let late = at_offset(&log, 10).unwrap();
+        assert_eq!(late.start.snapshot().map(|h| h.input_offset), Some(9));
+    }
+}
+
+#[test]
+fn a_snapshot_on_both_streams_is_read_from_the_snapshot_stream() {
+    // As a node resumes. The archived copy here holds another state.
+    let spec = spec(COUNTER, &["in"]);
+    let mut log = log_with(&spec, &[COUNTER]);
+    let inputs = vec![Vec::new(); 6];
+    put_inputs(&mut log, "in", &inputs);
+    put_archived(&mut log, 3, &mut stepped(COUNTER, "in", &inputs, 1));
+    put_whole(&mut log, 0, 3, &mut stepped(COUNTER, "in", &inputs, 4));
+    assert_eq!(at_offset(&log, 4).unwrap().state, r#"{"count":5}"#);
+}
+
+#[test]
+fn an_archive_the_spec_keeps_is_waited_for_and_not_taken_for_none() {
+    let mut spec = spec(COUNTER, &["in"]);
+    spec.archive_every = Some(1);
+    let mut log = log_with(&spec, &[COUNTER]);
+    let inputs = vec![Vec::new(); 6];
+    put_inputs(&mut log, "in", &inputs);
+    let archive = names::archive_stream(ID);
+    let error = at_offset(&log, 4).unwrap_err().to_string();
+    assert!(error.contains(&archive), "{error}");
+    put_archived(&mut log, 3, &mut stepped(COUNTER, "in", &inputs, 4));
+    log.unserved.borrow_mut().insert(archive, 3);
+    let replayed = at_offset(&log, 4).unwrap();
+    assert_eq!(replayed.start.snapshot().map(|h| h.input_offset), Some(3));
+}
+
 #[test]
 fn a_stamp_is_no_snapshot() {
     // felixd writes them after archived snapshots, one a record.
@@ -848,6 +950,22 @@ fn i10_a_snapshot_is_restored_under_the_settings_of_its_input() {
     // With nothing to run, the settings are still those of the snapshot.
     let held = at_offset(&log, 3).unwrap();
     assert_eq!((held.steps, held.settings), (0, replayed.settings));
+}
+
+#[test]
+fn settings_no_input_ran_under_are_not_said() {
+    // The input they start at is skipped, and nothing after it ran.
+    let mut spec = raised_at(3);
+    spec.skips = BTreeSet::from([3]);
+    let mut log = log_with(&spec, &[THRESHOLD]);
+    put_inputs(&mut log, "in", &readings(&[85, 70, 85, 85, 85]));
+    let (first, then) = (set(&[("above", "80")]), set(&[("above", "90")]));
+    let replayed = at_offset(&log, 3).unwrap();
+    assert_eq!(replayed.state, alerts(1, 2));
+    assert_eq!(replayed.settings, [(0, first.clone())]);
+    assert_eq!(replayed.modules.len(), 1);
+    let replayed = at_offset(&log, 4).unwrap();
+    assert_eq!(replayed.settings, [(0, first), (3, then)]);
 }
 
 #[test]

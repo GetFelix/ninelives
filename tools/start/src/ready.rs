@@ -227,10 +227,34 @@ pub(crate) fn never(entry: &Entry, module: Option<&Module>) -> Vec<Reason> {
 /// [`Start::problems`], which needs no cluster.
 ///
 /// An error means a read failed, so nothing is known.
+///
+/// Of a module in chunks this looks at one, as a page asks often and they may
+/// be 64 MiB. [`start()`](crate::start()) looks at all of them.
 pub async fn ready<L: Log + Caches>(
     log: &L,
     start: &Start<'_>,
     module: Option<&Module>,
+) -> Result<Ready> {
+    look(log, start, module, Chunks::Last).await
+}
+
+/// The chunks of a stored module a look reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chunks {
+    /// The last, which is the shortest.
+    Last,
+    /// Every one, against its hash. The machine that runs admission does the
+    /// same after the decision, and passes over the request for good when one
+    /// is missing or wrong.
+    All,
+}
+
+/// As [`ready`], reading `chunks` of the module.
+pub(crate) async fn look<L: Log + Caches>(
+    log: &L,
+    start: &Start<'_>,
+    module: Option<&Module>,
+    chunks: Chunks,
 ) -> Result<Ready> {
     let mut found = Ready {
         reasons: never(start.entry, module),
@@ -242,7 +266,7 @@ pub async fn ready<L: Log + Caches>(
     if !found.reasons.is_empty() {
         return Ok(found);
     }
-    let held = held(log, &program.module, module.is_some()).await?;
+    let held = held(log, &program.module, module.is_some(), chunks).await?;
     let mut needs = level(start.entry, start.given);
     if held.keyed {
         needs = needs.max(module::KEYED_READS);
@@ -367,21 +391,15 @@ struct Held {
 }
 
 /// Looks for module `hash`. When it was `given` too, what the cluster lacks is
-/// uploaded and is no reason against the start.
-async fn held<L: Log>(log: &L, hash: &str, given: bool) -> Result<Held> {
+/// uploaded, chunks and all, and is no reason against the start.
+async fn held<L: Log>(log: &L, hash: &str, given: bool, chunks: Chunks) -> Result<Held> {
     let missing = |reason: Reason| Held {
         reason: (!given).then_some(reason),
         ..Held::default()
     };
     let value = match log.cache_get(names::MODULES, hash).await {
         // felixd's submitter role may write this cache and not read it.
-        Err(ReadError::Refused(why)) if given => {
-            let why = format!("whether the cluster has the module, so it is uploaded: {why}");
-            return Ok(Held {
-                unchecked: Some(why),
-                ..Held::default()
-            });
-        }
+        Err(ReadError::Refused(why)) if given => return Ok(uploaded(&why)),
         Err(ReadError::Refused(_)) => return Ok(missing(Reason::ModulesUnread)),
         value => value
             .map_err(said)
@@ -403,29 +421,49 @@ async fn held<L: Log>(log: &L, hash: &str, given: bool) -> Result<Held> {
         return Ok(held);
     };
     held.keyed = manifest.keyed();
-    // The last chunk, which is the shortest, stands for them all: a page asks
-    // often, and the machine that runs the module checks every one.
     let last = manifest.len().saturating_sub(1);
-    let (cache, key) = manifest.chunk_at(hash, last);
-    match log.cache_get(cache, &key).await {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            let why = format!("its chunk {last} is not in the {cache} cache");
+    let first = match chunks {
+        Chunks::Last => last,
+        Chunks::All => 0,
+    };
+    for n in first..=last {
+        let (cache, key) = manifest.chunk_at(hash, n);
+        let chunk = match log.cache_get(cache, &key).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => {
+                let why = format!("its chunk {n} is not in the {cache} cache");
+                return Ok(missing(Reason::BadModule { why }));
+            }
+            Err(ReadError::Refused(why)) if given => return Ok(uploaded(&why)),
+            // The machine reads them with its own grant, so the start goes
+            // ahead.
+            Err(ReadError::Refused(why)) => {
+                held.unchecked = Some(format!(
+                    "whether the cluster has all of the module: you may not read the {cache} \
+                     cache, where its chunks are, which takes the grant cache.read on it: {why}"
+                ));
+                return Ok(held);
+            }
+            Err(why) => {
+                let read = || format!("read chunk {n} of the entry's module in the {cache} cache");
+                return Err(said(why)).with_context(read);
+            }
+        };
+        if let Err(why) = manifest.check_chunk(hash, n, &chunk) {
+            let why = why.to_string();
             return Ok(missing(Reason::BadModule { why }));
-        }
-        // The machine reads them with its own grant, so the start goes ahead.
-        Err(ReadError::Refused(why)) => {
-            held.unchecked = Some(format!(
-                "whether the cluster has all of the module: you may not read the {cache} cache, \
-                 where its chunks are, which takes the grant cache.read on it: {why}"
-            ));
-        }
-        Err(why) => {
-            let read = || format!("read chunk {last} of the entry's module in the {cache} cache");
-            return Err(said(why)).with_context(read);
         }
     }
     Ok(held)
+}
+
+/// What is found of a module the caller has, and may not look for.
+fn uploaded(why: &str) -> Held {
+    let why = format!("whether the cluster has the module, so it is uploaded: {why}");
+    Held {
+        unchecked: Some(why),
+        ..Held::default()
+    }
 }
 
 /// The length of module `hash` whose key in the `modules` cache holds

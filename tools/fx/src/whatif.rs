@@ -4,7 +4,8 @@
 //!
 //! The steps are felixd-agent's `what_if`, ported to read through [`Log`] as
 //! `fx at` ports its replay: the spec the output stream was written under and
-//! the limits each input ran under, the nearest snapshot the module can read,
+//! the limits each input ran under, the nearest snapshot on the snapshot stream
+//! or the archive when the module can read it,
 //! then every input from there with responses admitted only where the module
 //! asked the same request. The comparison, the record-only answering of
 //! effect requests and the report are felixd-core's ([`felixd_core::whatif`]),
@@ -16,7 +17,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::check::{self, Produced};
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::module::{self, ModuleInfo};
-use felixd_core::names;
 use felixd_core::output;
 use felixd_core::replay::{self, Initial, Start};
 use felixd_core::spec::{RunsUnder, WorkloadSpec};
@@ -269,12 +269,10 @@ async fn start<L: Log>(
         workload.set_effects(spec.effects.clone());
         Ok(workload)
     };
-    let stream = StreamRef::named(&names::snapshot_stream(id));
-    let tail = at::tail(log, &stream).await?;
-    let records = held(log, &stream, tail).await?.records;
-    let found = at::restorable(&stream, &records)?;
-    let Some(chosen) = replay::nearest_snapshot(found.iter().map(|s| s.taken().header), before)
-        .and_then(|index| found.get(index))
+    let found = at::snapshots(log, id, spec).await?;
+    let headers = found.iter().map(|(_, s)| s.taken().header);
+    let Some((stream, chosen)) =
+        replay::nearest_snapshot(headers, before).and_then(|index| found.get(index))
     else {
         return Ok((load(0)?, Start::Initial(Initial::NoSnapshot)));
     };
@@ -287,7 +285,7 @@ async fn start<L: Log>(
         return Ok((load(0)?, Start::Initial(Initial::Unreadable(why))));
     }
     let mut workload = load(taken)?;
-    let state = at::chunks(log, &stream, chosen).await?;
+    let state = at::chunks(log, stream, chosen).await?;
     let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
     workload.restore(&state).map_err(|e| {
         anyhow!("snapshot not readable by the new module: restoring the snapshot of input {taken} failed: {e}")

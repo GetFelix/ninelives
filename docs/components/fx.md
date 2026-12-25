@@ -388,8 +388,9 @@ fx links, by the same steps:
    place: the last input before it must still be on Felix and have been
    appended before it. Without that input, a time before the oldest record
    Felix holds would look like the time just before that record.
-3. Find the nearest snapshot of an input below that point on `wl.<id>.snap`
-   that Felix still holds whole, and restore it into a fresh instance of the
+3. Find the nearest snapshot of an input below that point on `wl.<id>.snap`,
+   or on the archive `wl.<id>.arch` of a workload that has one, that Felix
+   still holds whole, and restore it into a fresh instance of the
    module that took it. With none, or with `--from-start`, start from the
    initial state. A snapshot is written by whichever node held the lease, so
    `--from-start` is for a person who does not want to trust one; it needs
@@ -509,7 +510,8 @@ steps:
    workload may not have reached later ones. A `--to` past that input is
    shortened to it, and the output says so. A range with no input that has
    a recorded decision is an error, not an empty comparison.
-3. Restore the nearest snapshot of an input below the first one into a fresh
+3. Restore the nearest snapshot of an input below the first one, found as
+   `fx at` finds it, into a fresh
    instance of `<module>`, with its outstanding effect requests, when the
    module declares it can read the recorded module's snapshot layout
    (`module::can_restore`). Otherwise start from the initial state and say
@@ -663,7 +665,11 @@ the second counts as a change to the first.
 
 **Checks before anything is written.** First what needs no cluster, before
 connecting: the entry's module is published, the entry has one program and
-needs no plugin, and the form is right. Then on the cluster:
+needs no plugin, and the form is right. A module given with `--module` is also
+run on the settings, as every machine will run it, so one that takes no
+settings, or refuses these together, stops the start here. Without `--module`,
+and in mission control, nobody checks that: the workload is accepted and then
+fails on each machine. Then on the cluster:
 
 - admission runs, and its module knows the record level this start needs: the
   entry's, or 12 when it is lower and a setting is given or a stream is new,
@@ -672,9 +678,13 @@ needs no plugin, and the form is right. Then on the cluster:
   writes a lower level than was asked into the spec. A module the cluster
   keeps in the `chunks` cache needs level 13, and the start asks for that;
 - the cluster has the module, or it was given with `--module`. Of one in
-  chunks, fx looks for the last chunk; the machine that runs it checks them
-  all. Without `cache.read` on `chunks` the start goes ahead, and fx prints
-  the chunks as `not checked`;
+  chunks, fx reads every chunk against its hash, since the machine that runs
+  admission does so after the decision and passes over the request for good
+  when one is missing or wrong. With `--module`, a module that lacks a chunk
+  is uploaded again, which repairs it. Without `cache.read` on the chunks,
+  `--module` uploads it, and a start without it goes ahead and prints them as
+  `not checked`. Mission control's page asks often and looks at the last chunk
+  only, until the start itself;
 - a machine that is up, and not full, drained or kept for other work, knows
   that level, and so does the machine admission runs on, which records what
   admission accepted;
@@ -699,13 +709,8 @@ started one by one, it could stop halfway.
 settings and drops them, and the workload would run on its defaults. The
 level check refuses that before asking. In case it could not tell, fx also
 compares the accepted spec and the spec record with what it sent, field by
-field, and says which settings are missing. The felixd-core fx links is from
-before settings, so the request is sent and compared as JSON and never passes
-through its types.
-
-`--module` cannot help with the library's own entries until fx links a felixd
-that compiles their contract, `felixd:workload@0.5.0`. fx refuses such a
-module as one felixd would not run.
+field, and says which settings are missing. The request is sent and compared
+as JSON, so a field newer than the felixd-core fx links is not lost on the way.
 
 **Output.** Text: the workload, its module, the request's offset and the
 decision, then what it reads and writes. For a new stream it says that records
@@ -911,15 +916,20 @@ either way:
   (0.2.0-preview.2) runs the earlier steps again only to build state, so the
   outputs below its offset are still the old module's. A spec and an upgrade
   can hold settings (0.2.0-preview.4), and an upgrade can change them alone.
-  The names in a spec
-  are checked again before fx asks Felix for the streams they name.
+  The names in a spec are checked again before fx asks Felix for the streams they name.
 - Snapshot stream records (`wl.<id>.snap`), versions 1 to 3: whole snapshots,
-  manifests, chunks, upgrade marks and renderings. The time stamps felixd
-  0.2.0-preview.4 writes with archived snapshots are passed over. fx does not
-  read the archive itself (`wl.<id>.arch`) yet, so `fx at` starts from the
-  snapshots `wl.<id>.snap` still holds.
+  manifests, chunks, upgrade marks and renderings. The archive
+  (`wl.<id>.arch`, 0.2.0-preview.4) holds the same, and time stamps that fx
+  passes over.
 
-These are the records up to felixd's level 13. Anything else is refused, never guessed.
+An unknown version or kind is refused, never guessed. A spec can also be newer
+without looking it: it says the felixd record level it needs, and the decoder
+drops fields it does not know. fx reads up to level 13. `fx at` and
+`fx what-if` refuse a spec above that before they run anything, name both
+levels and ask for a newer fx, because a dropped field may change how an input
+runs. That goes for the spec in the `workloads` cache and for each spec record
+they use. Commands that only show a record, such as `fx why`, still show it,
+without the fields this fx does not know.
 
 ## Invariants
 
@@ -1077,8 +1087,8 @@ principal in tenant `t` and namespace `n`:
 
 A user with fewer gets a walk that ends at the first record they cannot read.
 `fx at` and `fx what-if` need the same read on `stream:t/n/*`, which covers
-the workload's inputs, merge log, response stream, output stream and
-`wl.<id>.snap`, and `cache.read` on `cache:t/n/modules`, and on
+the workload's inputs, merge log, response stream, output stream,
+`wl.<id>.snap` and `wl.<id>.arch`, and `cache.read` on `cache:t/n/modules`, and on
 `cache:t/n/chunks` for a module over 8 MiB that felixd 0.2.0-preview.4 or
 later stored. Unlike `felixd replay`, they need no publish grant.
 `fx run` needs felixd's submitter role: publish on `sys.intake`, read on
@@ -1120,8 +1130,8 @@ answered by I2.
 | I8 | The path grammar, its refusals, and `/proc/<id>` against felixd's name | unit |
 | `fx ls` | Against an in-memory log of snapshot, rendering and `entry` records felixd-core's encoders write: resolution order and shadowing; a rendering plus the outputs after it, with an unbind of a name the snapshot holds; no snapshot, a snapshot with no rendering, a rendering of another writer; trimmed snapshots and outputs; no `names` workload; built-ins with no read; `/` and nested directories; text and JSON, escaped | unit |
 | I9 | Decoding the records felixd-core wrote at v0.1.0 and v0.2.0-preview.1 to preview.4, the records they share being byte for byte the same; the pinned felixd against fx's list, which a version it does not list fails, and against the release fx links, which is the same one or the next | unit, CI |
-| I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, settings from the start, changed at an upgrade and at a snapshot after one, whole and chunked snapshots, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
-| I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; chunks under keyed addresses are read without the secret, and a cache the person may not read is named as that; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
+| I10 | Components built from felixd's example workloads by felixd's testkit (kept, with the program that builds them, in `tools/fx/tests/fixtures`) run against an in-memory log whose records felixd-core's own encoders write: one input, a merge, another workload's output, effects, upgrades alone and due together, settings from the start, changed at an upgrade and at a snapshot after one, whole, chunked and archived snapshots, trimmed input, snapshot and output streams, short and empty reads. At every target, fx's state must equal the state felixd-runtime reaches stepping every input from the initial state, which is the state any correct replay reaches. For a merge and for effects, a component whose state is everything each step was given must hold the timestamps, keys, publishers and answers a node gives | unit |
+| I11 | A module whose bytes, or one chunk's, do not match their hash is refused before compiling; chunks under keyed addresses are read without the secret, and a cache the person may not read is named as that. A spec above the record level fx reads is refused, in the cache and in a record; a replay over the input cap runs nothing. A module with imports is refused by felixd-runtime's own load check, which felixd tests | unit |
 | I12 | Recorded decisions written with felixd-core's encoders from what the recorded module stepped: the same module changes nothing, also where the settings changed on the way; another changes exactly the inputs it decides otherwise; `--from`, `--to` and times bound the comparison, which stops at the last recorded decision; a snapshot the module can read is restored with its outstanding requests, one it cannot is not; effects: the recorded module steps its answer, one that never asks has it withheld; escaped and cut output | unit |
 | `fx cat` | Against an in-memory log: a name for a stream, a workload and a cache entry, each showing what it holds; `--last`; the own view shadowing the root's; fx's own paths with no name service; a missing stream, cache key, name and service; directories and computed paths refused; trimmed records; text and JSON, escaped | unit |
 | Computed paths, `/lib` and `/app` | The library's view and output stream, and admission's decisions about apps, in memory: publishers and entries, a withdrawn entry, one too large for the cache read from its record, `at` and `why` from the view's record; apps started, updated and stopped, a program read as the path it links to, `at` before an update and before a start, a trimmed stream said | unit |

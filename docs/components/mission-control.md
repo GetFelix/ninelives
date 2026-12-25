@@ -286,7 +286,9 @@ public client, against an issuer the tenant trusts; the IdP's token is
 exchanged at the control plane's `/token/exchange` for a Felix token narrowed
 with `permissions` to what the pages use. Tokens live in memory in the web
 build, and the refresh token in the platform key store on desktop and mobile.
-Switching tenants exchanges again (0016).
+Switching tenants exchanges again (0016). The flow, the device-bound person
+certificate it needs for S10 and the Access page's data are designed in
+[sign-in.md](sign-in.md).
 
 **Access (planned, not built).** The tenant's roles and assignments from
 Felix's RBAC API (`rbac.view`), and changes to them through the same API

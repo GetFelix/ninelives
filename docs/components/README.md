@@ -31,3 +31,4 @@ code. The required sections are in
 | VM console (`nl-vm-console`) | [vm-console.md](vm-console.md) ([#332](https://github.com/GetFelix/ninelives/issues/332)) | Design in review, bytes over Felix decided; sessions and both consoles built in [`plugins/vm-console/`](../../plugins/vm-console/) |
 | VM image library | [vm-images.md](vm-images.md) ([#328](https://github.com/GetFelix/ninelives/issues/328)) | Design in review, bytes in S3-compatible storage decided; the shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/) |
 | Workload library | [library.md](library.md) ([0024](../decisions/0024-workload-library.md)) | Design in review; not built |
+| Sign-in through an identity provider (`nl-people`, Access page) | [sign-in.md](sign-in.md) ([#338](https://github.com/GetFelix/ninelives/issues/338)) | Proposed; not built |

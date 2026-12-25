@@ -32,6 +32,7 @@ use crate::output;
 use crate::phase0;
 use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
+use crate::ptp;
 use crate::record::{self, MachineState, Record};
 use crate::runtime;
 use crate::select::{self, JoinEnv, RoleFile};
@@ -323,6 +324,10 @@ impl BootOps for Linux {
 
     fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32> {
         tpm::linux::give_device(access).map_err(Errno::raw_os_error)
+    }
+
+    fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
+        ptp::linux::give_device(gid).map_err(Errno::raw_os_error)
     }
 
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {

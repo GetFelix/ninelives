@@ -8,6 +8,7 @@ use crate::data;
 use crate::iocost;
 use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
+use crate::ptp;
 use crate::record::{MachineState, Record};
 use crate::runtime;
 use crate::tpm;
@@ -41,6 +42,9 @@ pub(crate) trait BootOps {
     /// Step 5 after it, where the device was given: copies the firmware's
     /// event log to `$DATA/join/eventlog` (`tpm`).
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32>;
+    /// Step 5: gives `/dev/ptp0`, the hypervisor's clock, to the time
+    /// service's group (`ptp`).
+    fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32>;
     /// Step 5 on `/run`: makes or fixes one node beneath it.
     fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32>;
     /// One step of the cgroup tree, under `cgroups::MOUNT`.
@@ -234,6 +238,22 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 ..Record::new(MachineState::Booting)
             });
         }
+    }
+    // Step 5, with or without the data partition, since the time service
+    // runs without it too: the hypervisor's clock to the time service
+    // (`ptp`). It never stops boot or makes it `degraded`: with no clock
+    // the time service has no source and nothing that waits for a
+    // synchronized clock goes on.
+    if emergency.is_none()
+        && let Some(gid) = config.and_then(ptp::group)
+    {
+        let given = ops.ptp_device(gid);
+        ops.record(&Record {
+            step: Some(ptp::STEP),
+            result: given.ok().map(ptp::Device::result),
+            error: given.err(),
+            ..Record::new(MachineState::Booting)
+        });
     }
     // Step 5 on `/run`, with or without the data partition: the request
     // FIFO and the network service's `resolv.conf` are needed on a degraded

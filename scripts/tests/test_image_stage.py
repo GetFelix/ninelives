@@ -120,8 +120,9 @@ class Generated(unittest.TestCase):
     def test_passwd_and_group_come_from_users_toml(self):
         passwd, group = st.passwd_group(ic.load_toml(ic.IMAGES / "users.toml"))
         self.assertEqual(passwd, "root:x:0:0:root:/nonexistent:/usr/sbin/nologin\n"
-                                 "init:x:900:900:init:/nonexistent:/usr/sbin/nologin\n")
-        self.assertEqual(group, "root:x:0:\ninit:x:900:\nnl-stop:x:901:\nnl-inspect:x:902:\n")
+                                 "init:x:900:900:init:/nonexistent:/usr/sbin/nologin\n"
+                                 "time:x:910:910:time:/nonexistent:/usr/sbin/nologin\n")
+        self.assertEqual(group, "root:x:0:\ninit:x:900:\ntime:x:910:\nnl-stop:x:901:\nnl-inspect:x:902:\n")
 
     def test_the_inits_user_is_the_one_the_init_drops_to(self):
         import re

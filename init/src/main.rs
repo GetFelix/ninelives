@@ -41,6 +41,7 @@ mod privilege;
 #[cfg(feature = "test-image")]
 mod probe;
 mod provisioning;
+mod ptp;
 mod record;
 mod relay;
 mod request;

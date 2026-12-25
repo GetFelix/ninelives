@@ -94,7 +94,7 @@ design. Every one runs under its own non-zero uid from its first instruction
 | Service | Program | Roles | Phase | Why this program |
 |---|---|---|---|---|
 | firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, compiled from this config at image build, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
-| time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. |
+| time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. Its config, `images/chrony.conf`, has one source, the hypervisor's clock (`refclock PHC /dev/ptp0`), and no NTP or NTS server yet, so nothing on the network can move a qemu machine's clock ([#59](https://github.com/GetFelix/ninelives/issues/59)). On the issuer image it runs on the issuer role. |
 | network | a DHCP client split into a parser and an applier, [open](#open-questions) | all, except where the kernel command line configures the network | 1 | The parser handles packets from the network with no capability; the applier holds `CAP_NET_ADMIN` and can reach only routing netlink. No hook script, so no shell is needed (S1). qemu in M0 and M1 has no network but the test image's stand-in, `init probe net`, which gives a NIC whose MAC starts `52:54:00:4e:4c:` the static address 10.77.0.*n*/24, *n* being the MAC's last byte, for the multi-machine smoke test (#265). |
 | renew-felixd, renew-broker, renew-controlplane | `nl-renew` ([0008](https://github.com/GetFelix/ninelives/blob/docs/ca-decision/docs/decisions/0008-ca-keys-and-machine-certificates.md), proposed) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory. The init starts it like any other long-running service; renewal itself is `nl-renew`'s design. It starts after the join, so the first certificate is already there. |
 | join | the join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | all | 2, first boot only | The join's uid never runs again after it succeeds (T71). PID 1 starts it only when `$DATA/join/role` does not exist; the join writes that file last, after everything else it writes is synced. A machine with a broken join state is wiped and rejoins. |
@@ -528,6 +528,15 @@ and reads only the kernel, the read-only root and directory entries on
    each is recorded (`tpm device`, `event log`) and neither stops boot or
    makes it `degraded`
    ([attested-join.md](attested-join.md#how-the-join-reaches-the-tpm)).
+   With a `time` service in the config, and with or without the data
+   partition, `/dev/ptp0` goes to the time service's group, `root` owner,
+   0440, when sysfs names it the KVM clock (`KVM virtual PTP`) and its
+   device number is the one sysfs gives; another PTP clock stays
+   `root:root 0600`. It is recorded (`ptp device`: `given`, `absent` or
+   `not the KVM clock`) and never stops boot or makes it `degraded`: with
+   no clock, chronyd has no source, the clock is never marked synchronized,
+   and the join waits, fail closed (S15,
+   [#59](https://github.com/GetFelix/ninelives/issues/59)).
 6. The cgroup tree, every limit written, ownership set
    ([cgroups](#cgroups)), and the init moved into `ninelives/init`. Before
    the limits, the init enables the iocost controller on the root's disk
@@ -2444,7 +2453,7 @@ set as its service, in permitted and inheritable only.
 | Service | uid | Capabilities | Why |
 |---|---|---|---|
 | firewall | own | `CAP_NET_ADMIN`, ambient, during early boot only | Loading the packet filter needs it. It runs once, before the drop, and exits before any other service starts. |
-| time (chronyd) | `_chrony` | `CAP_SYS_TIME`, ambient | Setting the clock has no unprivileged path. chronyd's `-U` lets it start non-root. |
+| time (chronyd) | `time` | `CAP_SYS_TIME`, ambient | Setting the clock has no unprivileged path. chronyd's `-U` lets it start non-root. Its one source, the hypervisor's clock `/dev/ptp0`, is its group's, read-only, from boot step 5. |
 | network, DHCP parser | own | none | It handles packets from the network, so it holds nothing. |
 | network, DHCP applier | own | `CAP_NET_ADMIN`, ambient; `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE` only until it has opened the DHCP sockets and passed them to the parser | Configuring addresses and routes needs `CAP_NET_ADMIN`, sending before there is an address needs a raw socket, and the client port is 68. |
 | join | `nl-join` | none | |

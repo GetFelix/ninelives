@@ -65,6 +65,11 @@ ISSUER_ROLE = b'role = "issuer"\n'
 # Felix and felixd under their own profiles (images/seccomp/).
 ALLOW_ALL = bytes([0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x7F])
 TEST_SECCOMP = "/usr/lib/ninelives/seccomp/test-allow.bpf"
+# The time service's program: allow-all, since chronyd loads its own filter
+# (-F 1) and that one limits it, until a profile from #49's traces.
+TIME_SECCOMP = "/usr/lib/ninelives/seccomp/time.bpf"
+# chronyd's config, in every variant (images/chrony.conf, #59).
+CHRONY_CONF = "/etc/chrony/chrony.conf"
 # The reviewed kernel config, kernel/resolved/qemu-<arch>.config, where the
 # test image's inspector compares /proc/config.gz with it (kernel.md, K4);
 # init/src/probe/kernel.rs names the same path, and a unit test keeps them
@@ -93,6 +98,10 @@ def variant_dir(variant: str, images: pathlib.Path = IMAGES) -> pathlib.Path | N
     return None if variant == "production" else images / variant
 
 
+# The roles of a service that runs on every machine the join makes.
+EVERY_ROLE = b'roles = ["core", "storage", "worker"]'
+
+
 def fix_issuer_role(config: bytes) -> bytes:
     """config with `role = "issuer"` as the first key of its [machine]
     table, which must hold no role already: the issuer variant's fixed role
@@ -103,6 +112,15 @@ def fix_issuer_role(config: bytes) -> bytes:
         raise ValueError(f"images/init.toml has {len(heads)} [machine] tables, not one")
     if "role" in tomllib.loads(config.decode("utf-8"))["machine"]:
         raise ValueError("images/init.toml's [machine] already has a role")
+    # The base config's services run on every machine, so on the issuer's
+    # they run on its one role, which the init requires of every service
+    # there (init.md, "A fixed role").
+    for i, line in enumerate(lines):
+        if line.startswith(b"roles = ") and line.strip() != EVERY_ROLE:
+            raise ValueError(f"images/init.toml: a service with {line.strip().decode()} cannot run on the issuer; "
+                             f"the base config's services are for every role")
+        if line.strip() == EVERY_ROLE:
+            lines[i] = b'roles = ["issuer"]\n'
     lines.insert(heads[0] + 1, ISSUER_ROLE)
     return b"".join(lines)
 
@@ -219,6 +237,7 @@ def variant_files(variant: str, arch: str | None = None, resolved: pathlib.Path 
         files |= {TEST_SECCOMP: ALLOW_ALL, TEST_KERNEL_CONFIG: kernel_config.read_bytes(),
                   TEST_SYSCTLS: policy_sysctls(arch)}
     files |= {"development": {DEV_SECCOMP: ALLOW_ALL}, "issuer": {ISSUER_SECCOMP: ALLOW_ALL}}.get(variant, {})
+    files |= {TIME_SECCOMP: ALLOW_ALL, CHRONY_CONF: (images / "chrony.conf").read_bytes()}
     return files
 
 

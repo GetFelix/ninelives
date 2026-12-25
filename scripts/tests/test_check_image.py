@@ -47,6 +47,47 @@ def with_(entries, *extra, drop=()):
     return [e for e in entries if e.path not in drop] + list(extra)
 
 
+def chrony(text: bytes = None) -> list:
+    if text is None:
+        text = (ic.IMAGES / "chrony.conf").read_bytes()
+    return [ci.Entry(ci.CHRONY_CONF, "file", 0o444, content=text)]
+
+
+class Chrony(unittest.TestCase):
+    """chronyd's config holds what S15 and PID 1's clock policy need (#59)."""
+
+    def test_the_images_config_passes(self):
+        self.assertEqual(ci.check_chrony(chrony()), [])
+
+    def test_a_missing_config_fails(self):
+        self.assertIn("not a file", ci.check_chrony([])[0])
+
+    def test_each_required_directive_is_needed_once_with_its_value(self):
+        base = (ic.IMAGES / "chrony.conf").read_text()
+        for name in ci.CHRONY_REQUIRED:
+            dropped = "\n".join(l for l in base.splitlines() if not l.startswith(name + " ") and l != name)
+            self.assertTrue([x for x in ci.check_chrony(chrony(dropped.encode())) if f"`{name}" in x], name)
+            doubled = base + base.splitlines()[[l.split(" ")[0] for l in base.splitlines()].index(name)] + "\n"
+            self.assertTrue(ci.check_chrony(chrony(doubled.encode())), name)
+        loose = base.replace("maxslewrate 500", "maxslewrate 83333")
+        self.assertIn("maxslewrate", ci.check_chrony(chrony(loose.encode()))[0])
+
+    def test_a_plain_ntp_source_fails_and_an_nts_one_passes(self):
+        base = (ic.IMAGES / "chrony.conf").read_text()
+        for line in ("server 10.77.0.1 iburst", "pool pool.ntp.org", "peer 10.77.0.2"):
+            self.assertIn("unauthenticated", ci.check_chrony(chrony((base + line + "\n").encode()))[0], line)
+        self.assertEqual(ci.check_chrony(chrony((base + "server time.cloudflare.com iburst nts\n").encode())), [])
+
+    def test_an_include_fails(self):
+        base = (ic.IMAGES / "chrony.conf").read_text()
+        for line in ("include /etc/chrony/conf.d/*.conf", "confdir /etc/chrony/conf.d", "sourcedir /run/chrony-dhcp"):
+            self.assertIn("elsewhere", ci.check_chrony(chrony((base + line + "\n").encode()))[0], line)
+
+    def test_comments_do_not_count(self):
+        base = (ic.IMAGES / "chrony.conf").read_text()
+        self.assertEqual(ci.check_chrony(chrony((base + "# server 10.77.0.1\n! pool x\n").encode())), [])
+
+
 class Checks(unittest.TestCase):
     def test_clean_tree_passes_every_check(self):
         e = clean()

@@ -329,6 +329,56 @@ def check_modules(entries):
             if e.kind != "dir" and (MODULE_NAME.search(e.path) or e.path.startswith(MODULE_DIRS))]
 
 
+CHRONY_CONF = "/etc/chrony/chrony.conf"
+# Directives the config must hold exactly (join.md, "Time"; init.md,
+# "Bounding the clock and the network helpers"): rtcsync, without which
+# chrony never clears STA_UNSYNC on Linux and the join waits for ever; the
+# step and slew limits that keep an honest client inside PID 1's clock
+# policy; no port and no command socket (S7).
+CHRONY_REQUIRED = {
+    "rtcsync": "",
+    "makestep": "1 3",
+    "maxchange": "1000 1 2",
+    "maxslewrate": "500",
+    "port": "0",
+    "cmdport": "0",
+    "bindcmdaddress": "/",
+}
+# Sources that take time from the network. S15 allows only NTS among them.
+CHRONY_NETWORK_SOURCES = ("server", "pool", "peer")
+# Directives that read a file of sources or more config from elsewhere.
+CHRONY_INCLUDES = ("include", "confdir", "sourcedir")
+
+
+def check_chrony(entries) -> list[str]:
+    """chronyd's config (#59, S15): every directive in CHRONY_REQUIRED with
+    exactly its value, each once; a network source only with `nts`, so an
+    unauthenticated server can never move the clock; nothing included from
+    elsewhere, so this one file is the whole config."""
+    by_path = {e.path: e for e in entries}
+    e = by_path.get(CHRONY_CONF)
+    if e is None or e.kind != "file":
+        return [f"chrony: {CHRONY_CONF} is not a file in the sealed root"]
+    out, seen = [], {}
+    for n, raw in enumerate(e.content().decode("utf-8", "replace").splitlines(), 1):
+        line = raw.split("#", 1)[0].split("!", 1)[0].strip()
+        if not line:
+            continue
+        name, _, value = line.partition(" ")
+        name, value = name.lower(), " ".join(value.split())
+        seen.setdefault(name, []).append(value)
+        if name in CHRONY_NETWORK_SOURCES and "nts" not in value.split():
+            out.append(f"chrony: line {n}: `{name}` without `nts` is an unauthenticated source (S15)")
+        if name in CHRONY_INCLUDES:
+            out.append(f"chrony: line {n}: `{name}` reads config from elsewhere; the image's file is the whole config")
+    for name, want in CHRONY_REQUIRED.items():
+        got = seen.get(name, [])
+        if got != [want]:
+            shown = ", ".join(f"`{name} {v}`".replace(" `", "`") for v in got) or "nothing"
+            out.append(f"chrony: needs `{name}{' ' + want if want else ''}` once, has {shown}")
+    return out
+
+
 INIT = "/usr/lib/ninelives/init"
 INIT_CONFIG = "/usr/lib/ninelives/init.toml"
 PASSWD = "/etc/passwd"
@@ -746,7 +796,7 @@ def main() -> int:
         errors += check_special(entries, links) + check_users(entries, users)
         errors += check_executables(entries, execs, shell_paths) + check_elf(entries) + check_needed(entries, execs) + check_needed_resolve(entries)
         errors += check_packages(stage, keep, removals, lock, shell_packages) + check_origins(entries, origins) + check_faketime(entries) + check_secrets(entries)
-        errors += check_modules(entries)
+        errors += check_modules(entries) + check_chrony(entries)
         initdir = d / "init"
         initdir.mkdir()
         errors += check_init_config(entries, initdir, variant=args.variant)

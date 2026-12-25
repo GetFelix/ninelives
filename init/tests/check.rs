@@ -115,7 +115,7 @@ fn the_test_images_config_passes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 27 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 28 services"));
 }
 
 /// A production init refuses the test image's config, and only for the
@@ -201,7 +201,13 @@ fn variant_config(variant: Option<&str>) -> String {
     };
     let base = if variant == Some("issuer") {
         assert_eq!(base.matches("\n[machine]\n").count(), 1);
+        // As scripts/image_common.py's fix_issuer_role: the base config's
+        // services run on every machine, so on the issuer's on its role.
         base.replacen("\n[machine]\n", "\n[machine]\nrole = \"issuer\"\n", 1)
+            .replace(
+                "\nroles = [\"core\", \"storage\", \"worker\"]\n",
+                "\nroles = [\"issuer\"]\n",
+            )
     } else {
         base.to_string()
     };
@@ -222,7 +228,7 @@ fn the_issuer_images_config_passes_and_opens_only_the_issuer_port() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 2 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 3 services"));
     let out = Command::new(INIT)
         .args([
             "firewall".as_ref(),

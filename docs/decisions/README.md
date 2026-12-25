@@ -30,6 +30,7 @@ the system does. These files say why it is built the way it is.
 | [0021](0021-vm-disks-are-files.md) | A VM's disks are sparse raw files on the data partition, made with no capability and handed to QEMU as descriptors | Accepted | Until a measured need for block-device speed or live snapshots |
 | [0022](0022-vm-disks-on-two-machines.md) | A VM's disk can live on two machines: a service of our own writes both copies, and the log records which are current | Accepted; not offered until measured on real hardware | Until our kernel has DRBD 9, or volumes need more than two copies |
 | [0024](0024-workload-library.md) | The workload library is signed data that the cluster keeps: entries hold no code, are pinned by hash and add no ability | Accepted | Until felixd isolates containers well enough, or entries need logic |
+| [0028](0028-small-vms-before-the-native-tier.md) | Existing software runs in VMs, small ones of our own for container images; felixd's native tier waits for a measured need | Proposed | Until small VMs measurably cost more than what they run |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

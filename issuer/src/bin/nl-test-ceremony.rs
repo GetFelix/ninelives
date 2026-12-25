@@ -1,0 +1,299 @@
+//! `nl-test-ceremony`: a throwaway ceremony for tests and development
+//! (docs/components/issuer.md, "A test ceremony"). Built only with the
+//! `test-ceremony` feature, which no image build turns on.
+//!
+//! ```text
+//! nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development]
+//! nl-test-ceremony answer --state DIR --block FILE
+//! nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID --out FILE
+//! ```
+//!
+//! `request` makes DIR (0700), four root keys and an operator key in it,
+//! and `DIR/request`: the 1 MiB provisioning request for an issuer's config
+//! partition. `answer` reads the block that issuer printed (its
+//! `$DATA/issuer/block`) and writes `DIR/answer`, the 1 MiB provisioning
+//! answer. `make-token` asks the provisioned issuer, as the operator, for a
+//! token and writes its join config, padded to 1 MiB, to a new file only
+//! its owner can read. Exit status 0 on success, 1 otherwise.
+#![deny(unsafe_code)]
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::net::SocketAddr;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ninelives_issuer::ceremony::{self, Key, Keys};
+use ninelives_issuer::provision::Request;
+use ninelives_join::state::Role;
+use ring::rand::SystemRandom;
+use zeroize::Zeroizing;
+
+const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development]
+       nl-test-ceremony answer --state DIR --block FILE
+       nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID --out FILE";
+
+/// The files in the state directory.
+const KEY_FILES: [&str; 5] = [
+    "issuer-root.key",
+    "cluster-root.key",
+    "internal-root.key",
+    "raft-root.key",
+    "operator.key",
+];
+const OPERATOR_CERT: &str = "operator.der";
+const REQUEST: &str = "request";
+const ANSWER: &str = "answer";
+/// The most a block file may hold: the block is 755 bytes.
+const MAX_BLOCK: u64 = 4096;
+/// A partition's size.
+const PARTITION: u64 = 1 << 20;
+
+fn main() -> ExitCode {
+    match run(std::env::args().skip(1).collect()) {
+        Ok(said) => {
+            let _ = writeln!(io::stdout(), "{said}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let _ = writeln!(io::stderr(), "nl-test-ceremony: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The arguments after the command: `--flag value` pairs, and flags alone.
+struct Flags(Vec<(String, Option<String>)>);
+
+impl Flags {
+    fn parse(args: &[String], alone: &[&str]) -> Result<Flags, String> {
+        let mut out = Vec::new();
+        let mut it = args.iter();
+        while let Some(flag) = it.next() {
+            if !flag.starts_with("--") {
+                return Err(format!("unexpected {flag}\n{USAGE}"));
+            }
+            if alone.contains(&flag.as_str()) {
+                out.push((flag.clone(), None));
+            } else {
+                let value = it.next().ok_or(format!("{flag} needs a value"))?;
+                out.push((flag.clone(), Some(value.clone())));
+            }
+        }
+        Ok(Flags(out))
+    }
+
+    fn all(&self, flag: &str) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|(f, _)| f == flag)
+            .filter_map(|(_, v)| v.as_deref())
+            .collect()
+    }
+
+    fn one(&self, flag: &str) -> Result<&str, String> {
+        match self.all(flag).as_slice() {
+            [one] => Ok(one),
+            [] => Err(format!("{flag} is required\n{USAGE}")),
+            _ => Err(format!("{flag} is given twice")),
+        }
+    }
+
+    fn has(&self, flag: &str) -> bool {
+        self.0.iter().any(|(f, _)| f == flag)
+    }
+
+    /// Every flag is one the command takes.
+    fn only(&self, known: &[&str]) -> Result<(), String> {
+        match self.0.iter().find(|(f, _)| !known.contains(&f.as_str())) {
+            Some((f, _)) => Err(format!("unknown argument {f}\n{USAGE}")),
+            None => Ok(()),
+        }
+    }
+}
+
+fn run(args: Vec<String>) -> Result<String, String> {
+    let Some((command, rest)) = args.split_first() else {
+        return Err(USAGE.to_owned());
+    };
+    match command.as_str() {
+        "request" => {
+            let flags = Flags::parse(rest, &["--development"])?;
+            flags.only(&["--state", "--issuer-name", "--address", "--development"])?;
+            let addresses = flags
+                .all("--address")
+                .iter()
+                .map(|a| {
+                    a.parse::<SocketAddr>()
+                        .map_err(|_| format!("bad --address {a}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            request(
+                Path::new(flags.one("--state")?),
+                flags.one("--issuer-name")?,
+                addresses,
+                flags.has("--development"),
+            )
+        }
+        "answer" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--block"])?;
+            answer(
+                Path::new(flags.one("--state")?),
+                Path::new(flags.one("--block")?),
+            )
+        }
+        "make-token" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--role", "--node", "--out"])?;
+            let role = flags.one("--role")?;
+            let role = Role::from_name(role).ok_or(format!("bad --role {role}"))?;
+            make_token(
+                Path::new(flags.one("--state")?),
+                role,
+                flags.one("--node")?,
+                &PathBuf::from(flags.one("--out")?),
+            )
+        }
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+fn now() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| "the clock is before 1970".to_owned())
+}
+
+/// A new file that only its owner can read, which must not exist.
+fn create(path: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut f = create(path)?;
+    f.write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Reads at most `max` bytes of `path`.
+fn read(path: &Path, max: u64) -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut out = Zeroizing::new(Vec::new());
+    File::open(path)
+        .and_then(|f| f.take(max.saturating_add(1)).read_to_end(&mut out))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if u64::try_from(out.len()).unwrap_or(u64::MAX) > max {
+        return Err(format!("{}: longer than {max} bytes", path.display()));
+    }
+    Ok(out)
+}
+
+fn load_keys(state: &Path) -> Result<Keys, String> {
+    let key = |name: &str| -> Result<Key, String> {
+        Key::from_pkcs8(&read(&state.join(name), 4096)?).map_err(|e| format!("{name}: {e}"))
+    };
+    let [issuer, cluster, internal, raft, operator] = KEY_FILES;
+    Ok(Keys {
+        issuer: key(issuer)?,
+        cluster: key(cluster)?,
+        internal: key(internal)?,
+        raft: key(raft)?,
+        operator: key(operator)?,
+    })
+}
+
+fn load_request(state: &Path) -> Result<Request, String> {
+    Request::read(&read(&state.join(REQUEST), PARTITION)?)
+        .map_err(|e| format!("{}: {e}", state.join(REQUEST).display()))
+}
+
+fn request(
+    state: &Path,
+    issuer: &str,
+    addresses: Vec<SocketAddr>,
+    development: bool,
+) -> Result<String, String> {
+    let rng = SystemRandom::new();
+    let keys = Keys::generate(&rng).map_err(|e| e.to_string())?;
+    let request = ceremony::request(&keys, issuer, addresses, development, &rng)
+        .map_err(|e| e.to_string())?;
+    let partition = request.write().map_err(|e| e.to_string())?;
+    let certificate = keys
+        .operator_certificate(now()?, &rng)
+        .map_err(|e| e.to_string())?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(state)
+        .map_err(|e| format!("{}: {e}", state.display()))?;
+    let [issuer_key, cluster, internal, raft, operator] = KEY_FILES;
+    for (name, key) in [
+        (issuer_key, &keys.issuer),
+        (cluster, &keys.cluster),
+        (internal, &keys.internal),
+        (raft, &keys.raft),
+        (operator, &keys.operator),
+    ] {
+        write_new(&state.join(name), key.pkcs8())?;
+    }
+    write_new(&state.join(OPERATOR_CERT), &certificate)?;
+    write_new(&state.join(REQUEST), &partition)?;
+    Ok(format!(
+        "the provisioning request for {issuer} is in {}",
+        state.join(REQUEST).display()
+    ))
+}
+
+fn answer(state: &Path, block: &Path) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let text = read(block, MAX_BLOCK)?;
+    let text = std::str::from_utf8(&text).map_err(|_| format!("{}: not text", block.display()))?;
+    let block = ceremony::read_block(text).map_err(|e| e.to_string())?;
+    let rng = SystemRandom::new();
+    let answer =
+        ceremony::answer(&keys, &request, &block, now()?, &rng).map_err(|e| e.to_string())?;
+    let partition = answer.write().map_err(|e| e.to_string())?;
+    let out = state.join(ANSWER);
+    write_new(&out, &partition)?;
+    Ok(format!(
+        "block fingerprint {}: the provisioning answer is in {}",
+        block.fingerprint(),
+        out.display()
+    ))
+}
+
+fn make_token(state: &Path, role: Role, node: &str, out: &Path) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
+    // Made before anything is sent, so a path that is taken stops the
+    // command with no token made.
+    let mut file = create(out)?;
+    let made = ceremony::make_token(&keys, &request, &certificate, role, node);
+    let (token, config) = match made {
+        Ok(made) => made,
+        Err(e) => {
+            let _ = fs::remove_file(out);
+            return Err(e.to_string());
+        }
+    };
+    if let Err(e) = file.write_all(&config).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(out);
+        return Err(format!("{}: {e}", out.display()));
+    }
+    let hex: String = token.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "made {} token {hex} for node {node}; its join config is in {}",
+        role.name(),
+        out.display()
+    ))
+}

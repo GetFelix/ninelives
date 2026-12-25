@@ -15,11 +15,16 @@
 //! control plane's Fetch, and [`admin`] an operator's Admin, over the
 //! operator list ([`operators`]). [`serve`] is the port: TLS, checks 1 to 3,
 //! the rate and time limits, and one request per connection.
+//!
+//! With the `test-ceremony` feature only, `ceremony` is a throwaway
+//! ceremony for tests; no image build turns it on.
 #![deny(unsafe_code)]
 
 pub mod admin;
 pub mod assertion;
 pub mod break_glass;
+#[cfg(feature = "test-ceremony")]
+pub mod ceremony;
 pub mod cert;
 pub mod credential;
 mod der;

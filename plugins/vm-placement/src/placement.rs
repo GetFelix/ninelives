@@ -252,6 +252,8 @@ pub struct Placement {
     volume_lists: BTreeMap<String, Vec<u8>>,
     /// The next MAC's number.
     next_mac: u32,
+    /// The highest claim epoch an observed event carried, per resource.
+    epochs: BTreeMap<String, u64>,
 }
 
 /// The `desired` key of a volume, a VM and a machine's list.
@@ -283,6 +285,25 @@ fn mac(n: u32) -> [u8; 6] {
 impl Placement {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Steps one observed event from a driver (`crate::read`): passed over
+    /// if it does not read, says nothing the controller uses, or was
+    /// written under an older claim than an event already read for the
+    /// same resource.
+    pub fn observed(&mut self, bytes: &[u8]) -> Vec<Output> {
+        let Ok(event) = crate::read::event(bytes) else {
+            return Vec::new();
+        };
+        let seen = self.epochs.get(&event.resource).copied().unwrap_or(0);
+        if event.epoch < seen {
+            return Vec::new();
+        }
+        self.epochs.insert(event.resource.clone(), event.epoch);
+        match crate::read::input(&event) {
+            Some(input) => self.step(input),
+            None => Vec::new(),
+        }
     }
 
     /// Steps one input.
@@ -720,6 +741,16 @@ impl Placement {
                 });
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn epochs_of(&self, resource: &str) -> Option<u64> {
+        self.epochs.get(resource).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn volume_length(&self, host: &str, id: &str) -> Option<u64> {
+        self.volumes.get(&(host.to_owned(), id.to_owned())).copied()
     }
 
     /// The machine a VM is on, if the controller knows the VM.

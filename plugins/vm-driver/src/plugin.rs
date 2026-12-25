@@ -204,7 +204,7 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
     }
 
     fn status(&self, seen: &Seen) -> serde_json::Value {
-        wire::status(seen.qemu)
+        wire::status(seen.qemu, crate::host::runs_here(seen))
     }
 
     fn next(

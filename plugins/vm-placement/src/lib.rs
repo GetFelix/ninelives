@@ -10,6 +10,7 @@
 pub mod body;
 pub mod pick;
 pub mod placement;
+pub mod read;
 
 pub use body::{BodyError, VmAsk};
 pub use pick::{Machine, Reason};

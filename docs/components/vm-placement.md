@@ -39,8 +39,10 @@ All read in the workload's merge order.
 | Admission's decisions (`wl.admission.out`) | Accepted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`) and the body. Other types are passed over. A body that does not read is refused with its reason |
 | Machine facts | Per compute machine: vCPUs and MiB VMs may have, storage-local's pool in bytes, labels, and the plugins it runs. A machine that leaves sends a removal |
 | Networks (`network/<name>`) | The VLAN of each NineLives network. A VM keeps the VLAN its NICs were given |
-| storage-local's observed volumes | A volume on a machine at a length, or gone |
-| vm-qemu's observed VMs | Whether anything of a VM is left on a machine: a QEMU, a fence, open volumes |
+| storage-local's observed volumes | A volume on a machine at a length (`present`), or gone (`absent`, `deleted`) |
+| vm-qemu's observed VMs | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes) |
+
+Observed events are felixd-driver's, on `obs.<host>.<plugin>`. Per resource only the event with the highest claim epoch counts, and the latest of those, since events of two machines have no order between them and a driver that has just lost a resource can still publish one.
 
 The request bodies are in the table in
 [plan-request-shapes](https://github.com/GetFelix/ninelives/issues/504)

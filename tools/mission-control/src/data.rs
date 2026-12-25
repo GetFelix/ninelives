@@ -595,11 +595,8 @@ impl Tally {
                 .iter()
                 .filter(|w| w.stand != Stand::Stopped)
                 .filter_map(|w| Some((w.name.clone(), w.behind.filter(|n| n.at_most > 0)?)))
-                .max_by_key(|(_, n)| n.at_most),
-            unmeasured: count(&|w| match w.stand {
-                Stand::Runs => w.behind.is_none(),
-                stand => stand == Stand::Unknown,
-            }),
+                .max_by_key(|(_, n)| (n.at_most, n.at_least)),
+            unmeasured: count(&|w| w.stand != Stand::Stopped && w.behind.is_none()),
         }
     }
 
@@ -904,6 +901,9 @@ mod tests {
         let t = tally(&row);
         assert_eq!((t.keeping_up(), t.behind, t.unsure), (0, 0, 1));
         assert_eq!(t.most().2, "not known for 1");
+        row.stand = Stand::Waits;
+        assert_eq!(tally(&row).most().2, "not known for 1");
+        row.stand = Stand::Runs;
         row.behind = Some(Lag {
             at_least: 0,
             at_most: 1_500,

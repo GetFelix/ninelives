@@ -188,11 +188,12 @@ fn a_snapshot_is_read_once_until_the_stream_moves() {
 }
 
 #[test]
-fn a_quiet_workload_is_behind_only_past_a_snapshot() {
+fn a_quiet_workload_may_be_at_the_end_of_its_input() {
     let mut log = cluster();
     log.put("sensors.temp", 1_207, b"21.7".to_vec());
-    // It took input 7, and snapshots are 1,000 inputs apart.
-    assert_eq!(standing_of(&log, "stats").behind, range(200, 1_200));
+    // It took input 7. Snapshots are 1,000 inputs apart, but one that runs out
+    // of fuel is not written, so their absence proves nothing.
+    assert_eq!(standing_of(&log, "stats").behind, range(0, 1_200));
 }
 
 #[test]

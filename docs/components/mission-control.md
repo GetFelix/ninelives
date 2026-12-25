@@ -174,11 +174,13 @@ path is not designed.
 
 How far behind a workload is can be a range. A workload that writes nothing
 for an input, as a filter does, leaves no mark of having read it until its next
-snapshot. Until then its lag is shown as "up to 500". It counts as behind once
-it is more than 10 records behind whatever it has read since, and as keeping up
-when it is at most 10 behind. In between, Overview says "May be behind". An
-input is waiting until the workload has stepped through it, so for one with
-several inputs or effects this includes what is merged and not yet stepped.
+snapshot. Until then its lag is shown as "up to 500". It keeps up when it is at
+most 10 records behind. When it could be further behind and could also be at the
+end, Overview says "May be behind". It counts as behind when more than 10
+records are certainly waiting: nothing has run it yet, or its merge log has not
+taken them. An input is waiting until the workload has stepped through it, so
+for one with several inputs or effects this includes what is merged and not yet
+stepped.
 
 A machine is lost when its entry in `nodes` goes away, which felixd lets
 happen when the machine stops renewing it. It stays listed as lost for an

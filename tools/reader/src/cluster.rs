@@ -223,15 +223,11 @@ async fn behind<L: Log>(
         return Ok(None);
     }
     let next = status::next_step(written, taken);
-    // It may have read on since, by as much as one snapshot is from the next.
-    // Not when nothing ran it yet.
-    let since = if outputs == 0 && snaps == 0 {
-        0
-    } else {
-        spec.snapshot_every
-    };
+    // It may have read on since, to the very end: a snapshot that is due is
+    // not always written. Not when nothing ran it yet.
+    let ran = outputs > 0 || snaps > 0;
     let range = |left: u64| Behind {
-        at_least: left.saturating_sub(since),
+        at_least: if ran { 0 } else { left },
         at_most: left,
     };
     let sources = spec.sources();

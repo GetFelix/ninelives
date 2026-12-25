@@ -13,3 +13,55 @@ requirement = "S20, T71: the join runs once under a uid of its own"
 [[group]]
 name = "join"
 gid = 920
+
+# Felix and felixd (#6; init.md, "Programs it starts"). Each renewal helper
+# runs as its service's user (renew.md), so it has none of its own.
+[[user]]
+name = "control-plane"
+uid = 1101
+gid = 1101
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: the Felix control plane, and its renewal helper, under a uid of their own (#6)"
+
+[[group]]
+name = "control-plane"
+gid = 1101
+
+[[user]]
+name = "broker"
+uid = 1102
+gid = 1102
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: the Felix broker, and its renewal helper, under a uid of their own (#6)"
+
+[[group]]
+name = "broker"
+gid = 1102
+
+[[user]]
+name = "felixd"
+uid = 1105
+gid = 1105
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: felixd, and its renewal helper, under a uid of their own (#6)"
+
+[[group]]
+name = "felixd"
+gid = 1105
+
+# nl-tpm (attested-join.md, "Who opens the TPM"), the only process that
+# opens the TPM after the join.
+[[user]]
+name = "nl-tpm"
+uid = 1200
+gid = 1200
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "attested-join.md: nl-tpm signs renewals under a uid of its own (#268)"
+
+[[group]]
+name = "nl-tpm"
+gid = 1200

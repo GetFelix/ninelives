@@ -283,20 +283,36 @@ class Variants(unittest.TestCase):
     # (chronyd loads its own filter) and chronyd's config (#59).
     EVERY = {ic.TIME_SECCOMP: ic.ALLOW_ALL, ic.CHRONY_CONF: (ic.IMAGES / "chrony.conf").read_bytes()}
 
-    def test_production_adds_the_join(self):
+    # The production image's own services (#5, #6): the join, then Felix,
+    # felixd, their renewal helpers and nl-tpm.
+    PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd", "control-plane", "broker", "felixd"]
+
+    def test_production_adds_the_join_and_felix(self):
         config = ic.tomllib.loads(ic.variant_init_config("production").decode())
         base = ic.load_toml(ic.IMAGES / "init.toml")
         self.assertEqual(config["machine"], base["machine"])
-        self.assertEqual([s["name"] for s in config["service"]], [s["name"] for s in base["service"]] + ["join"])
-        join = config["service"][-1]
+        self.assertEqual([s["name"] for s in config["service"]], [s["name"] for s in base["service"]] + self.PRODUCTION)
+        services = {s["name"]: s for s in config["service"]}
+        join = services["join"]
         self.assertTrue(join["first_boot"])
         self.assertEqual((join["kind"], join["phase"]), ("once", 2))
         self.assertEqual(join["exec"][:3], ["/usr/lib/ninelives/nl-join", "--data", base["machine"]["data_mount"]])
         self.assertEqual(join["seccomp"], "/usr/lib/ninelives/seccomp/join.bpf")
-        users = ic.variant_users("production")
-        self.assertIn(("join", join["uid"], join["gid"]), {(u["name"], u["uid"], u["gid"]) for u in users["user"]})
+        # Every service after the join that takes a value from it starts
+        # after it, and every name the issuer may send is one a service takes.
+        names = sorted({n for s in config["service"] for n in s.get("join_env", [])})
+        self.assertEqual(join["exec"][3:], ["--join-env", ",".join(names)])
+        for s in config["service"]:
+            if s["name"] in self.PRODUCTION[1:]:
+                self.assertGreater(s["phase"], join["phase"], s["name"])
+        users = {(u["name"], u["uid"], u["gid"]) for u in ic.variant_users("production")["user"]}
+        for s in config["service"]:
+            owner = s.get("renews", s["name"])
+            self.assertIn((owner, s["uid"], s["gid"]), users, s["name"])
+        programs = ["join", "tpm", "renew", "felix-controlplane", "felix-broker", "felixd"]
         self.assertEqual(ic.variant_files("production"),
-                         {**self.EVERY, "/usr/lib/ninelives/seccomp/join.bpf": ic.image_seccomp.compile_profile("join", ic.target_arch())})
+                         {**self.EVERY, **{f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, ic.target_arch())
+                                           for p in programs}})
 
     def test_only_the_production_image_joins(self):
         for variant in ("test", "development", "issuer"):

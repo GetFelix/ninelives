@@ -56,10 +56,14 @@ questions this page left open: authenticated time (S15), encryption at rest
 - Core brokers: `FELIX_NODE_ROLE=internal`, so no shard is placed on them
   (T72).
 - Broker internal port: `FELIX_INTERNAL_TLS_CERT`, `_KEY` and `_CA`.
-- Control-plane Raft: `FELIX_RAFT_TLS_CERT`, `_KEY` and `_CA`, on top of
-  `FELIX_RAFT_PEER_TOKEN`.
-- Bootstrap listener: `FELIX_BOOTSTRAP_TLS_CERT`, `_KEY` and `_CLIENT_CA`, or
-  off.
+- Control-plane Raft: `FELIX_RAFT_TLS_CERT`, `_KEY` and `_CA`. The Raft
+  certificate names its member (felix#2802), which Felix checks on every
+  message, so there is no `FELIX_RAFT_PEER_TOKEN`
+  ([formation](components/formation.md#what-a-core-machine-is-given)).
+- Bootstrap listener: on loopback only (`127.0.0.1:9095`), with a token the
+  join makes on each core machine that never leaves it
+  ([formation](components/formation.md#the-cluster-tenant)); or
+  `FELIX_BOOTSTRAP_TLS_CERT`, `_KEY` and `_CLIENT_CA`; or off.
 - Control-plane API: `FELIX_CONTROLPLANE_TLS_CERT` and `_KEY`, then
   `FELIX_CONTROLPLANE_TLS_CLIENT_CA` and
   `FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT=true`. Its callers use an

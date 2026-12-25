@@ -31,6 +31,10 @@ calls = ["openat", "open", "close", "statx", "newfstatat", "fstat", "lseek", "pr
          "faccessat2"]
 
 [[allow]]
+why = "Saving refreshed tokens (FELIXD_REFRESH_TOKEN_FILE, 0.2.0-preview.3): each file through a temporary that an earlier crash may have left (removed first), written and synced, renamed into place, then the directory synced; from crates/agent/src/refresh.rs's persist, not in the run, which predates it"
+calls = ["unlink", "unlinkat", "fsync", "rename", "renameat", "renameat2"]
+
+[[allow]]
 why = "Sockets: QUIC on UDP, and the control plane over HTTP (admission's stream creation, token refresh; from the agent's source, not in the run)"
 calls = ["bind", "connect", "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "writev",
          "epoll_create1", "epoll_ctl", "eventfd2", "fcntl", "poll", "ppoll"]

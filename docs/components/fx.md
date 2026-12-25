@@ -622,7 +622,11 @@ the second counts as a change to the first.
 connecting: the entry's module is published, the entry has one program and
 needs no plugin, and the form is right. Then on the cluster:
 
-- admission runs, and its module knows the record level the entry needs;
+- admission runs, and its module knows the record level this start needs: the
+  entry's, or 12 when it is lower and a setting is given or a stream is new,
+  since a felixd before 12 drops the one and does not make the other. Level 12
+  is also asked of admission for any entry above 7, because an older one
+  writes a lower level than was asked into the spec;
 - the cluster has the module, or it was given with `--module`;
 - a machine that is up, and not full, drained or kept for other work, knows
   that level, and so does the machine admission runs on, which records what
@@ -631,7 +635,12 @@ needs no plugin, and the form is right. Then on the cluster:
 
 Everything that is missing is said at once. A check that the person may not
 make, such as listing the machines, does not stop the start; fx prints it as
-`not checked`.
+`not checked`. The same goes for an admission that no machine seems to run
+just now: another may take it over, or the answer may not come. One check
+cannot be left out: without `--module`, fx has to read the cluster's `modules`
+cache for the module's length, and a person who may not is told which grant is
+missing. felixd's submitter role has no read there, so with that role alone
+only a start with `--module` works, and it uploads every time.
 
 **One request.** The library's request type, `ninelives:app/start@1`, holds a
 felixd request for each program, all accepted or none. Admission does not read
@@ -949,6 +958,8 @@ Anything else is refused, never guessed.
 | The answer to `fx run`'s publish is lost | Exit 1, saying the request may have been published and naming the intake offset it was asked at | Retrying could ask twice; admission decides whatever is on the log |
 | Admission accepts another spec than was sent (module included) | Exit 1, saying admission's module is older and the workload runs without the missing settings | felixd says the same; the user decides |
 | The cluster is not ready for `fx library start`'s entry: no admission, one or a machine too old for the entry's settings, no module, no machine free, a name that is taken, a stream that is not there | Exit 1 before writing anything, naming all of it | Admission would accept some of these, and the workload would then wait, or run without its settings |
+| Nobody holds admission's lease, or its holder is not among the machines that are up | It goes on, and prints `not checked`: the answer may not come | Admission may be moving to another machine; if not, the wait ends as for `fx run` |
+| `fx library start` may not read `modules` and was given no module | Exit 1 before writing anything, naming the grant | The request has to say how long the module is |
 | `fx library start` may not list the machines | It goes on, and prints `not checked` with the reason | Someone may start things without the right to see the machines; admission still decides |
 | Admission or the machine it runs on drops settings after the check passed | Exit 1, naming the settings and the record that lacks them | It happens when admission changed since its last decision; the person has to know that the workload runs without them |
 | A broker's leader moves while fx waits | The read is waited out, as `fx at` does | A leader move is not an answer from admission |
@@ -1014,9 +1025,11 @@ the workload's inputs, merge log, response stream, output stream and
 `fx run` needs felixd's submitter role: publish on `sys.intake`, read on
 `sys.specs` and `wl.admission.out`, write on `cache:t/n/modules`, read on
 `workloads`. No control plane right: fx never creates a stream.
-`fx library start` needs the same, less the write on `modules` unless it
-uploads, and read on `modules` and on each stream it is given. It checks the
-machines only with `cache.read` on `nodes`, `drains` and `leases`. The new
+`fx library start` needs the same, and read on each stream it is given. With
+`cache.read` on `modules`, which the submitter role does not have, it uses the
+module the cluster has and needs no write there; without it, it needs
+`--module` and uploads. It checks the machines only with `cache.read` on
+`nodes`, `drains` and `leases`. The new
 stream it may ask for is made by the cluster, and publishing to it takes a
 grant that only an operator gives.
 `fx ls` and `fx cat` need what `fx at` reads for the `names` workload

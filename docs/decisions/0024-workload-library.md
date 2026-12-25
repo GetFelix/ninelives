@@ -34,8 +34,8 @@ the person's own credentials and decided by admission.**
 - **Pinned by hash.** A module, a disk image and a container image are named by
   digest, never by a tag. A manifest with an unknown field, a tag or markup is
   refused.
-- **It adds no ability.** An entry that needs anything new on a machine is a
-  plugin (0015), or needs one and names its interface.
+- **It adds no ability.** Anything new on a machine comes from a plugin (0015).
+  An entry names the interfaces it needs, and a plugin provides them.
 - **Nothing starts or updates by itself.** An update that asks for more than
   the version before waits for a person.
 - **On from the start.** Every cluster is offered GetFelix's entries, and an
@@ -51,7 +51,7 @@ the person's own credentials and decided by admission.**
 - **Helm charts.** Turned down: they are templates that make Kubernetes objects, and we would need Kubernetes as well.
 - **Install scripts**, as Proxmox users share. Turned down: code from the internet running as root on a host.
 - **Mission control fetches a list from the web.** Simplest. Turned down: people would see different libraries, an offline cluster would have none, and nothing would record what was offered.
-- **Wait for native containers in felixd (#75).** Less memory per app. Turned down for now: a container shares the host's kernel, NineLives has no namespaces or container runtime today, and VMs are nearly here.
+- **Wait for native containers in felixd ([felixd #75](https://github.com/GetFelix/felixd/issues/75)).** Less memory per app. Turned down for now: a container shares the host's kernel, NineLives has no namespaces or container runtime today, and VMs are nearly here.
 - **Entries in the ninelives repository.** Turned down: entries change every week and need other reviewers and CI than an operating system.
 
 ## Consequences

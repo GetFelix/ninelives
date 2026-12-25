@@ -419,8 +419,16 @@ or none. fx reads on until it has the whole range, and stops with an error
 after 20 seconds without progress. `fx why` reads the same way. When `fx at`
 looks up a stream's end or a time, and Felix does not know the stream or no
 broker serves it, fx asks again for as long, then stops with an error. It never
-takes such a stream for an empty one. Any other read that fails this way is an
-error at once.
+takes such a stream for an empty one, except the archive of a workload whose
+spec keeps none. Any other read that fails this way is an error at once.
+
+**A stream that does not exist.** Felix 0.8.1 answers a read of one with
+`shard_unavailable` and the reason `not_assigned`: no broker was ever given the
+stream. For a moment it says the same of a stream just made, and a broker that
+just came up may say it of one that has records. So where a missing stream has
+a meaning, as for a new workload's name or a mistyped input, fx asks twice, and
+felix-client itself tries for a second or more each time. A cache that is
+answered so is an error, and never an empty cache.
 
 **A time relies on append times.** Felix finds the place of a time by a search
 that expects append times to rise along the stream. They can fall where a
@@ -575,7 +583,13 @@ workload is ask for it again as it is, which restarts it, or give a workload
 that has never run another module or inputs.
 
 Each `--in` path names one stream (`/proc/<id>` names that workload's output
-stream). Several are merged through a merge log, as felixd does. The spec is
+stream), and it has to exist. Admission does not check that, and the workload
+would wait for a mistyped name without a word, so `fx run` looks for each before
+writing anything. The workload's own input stream, `wl.<id>.in`, is made with
+it and need not be there. A stream the user may not read is left to
+admission.
+
+Several inputs are merged through a merge log, as felixd does. The spec is
 felixd's defaults for everything else: snapshot cadence, limits, no effects,
 no group, no labels. Settings beyond the module and its inputs, upgrades,
 skips and stops stay with `felixd run`, an operator tool; a later slice can
@@ -591,7 +605,7 @@ separate writing adapter:
    it with `felixd run`, or as a library entry.
 2. Check that admission runs: `workloads` holds its entry. Without it a
    request would wait forever. If `workloads` holds an entry for `<id>`,
-   check the request against it as above.
+   check the request against it as above. Check that the inputs exist.
 3. Read where `wl.admission.out` and `sys.specs` end, past their tails, so
    the decision and the record are after them.
 4. felixd checks that admission's module reads the record level a spec
@@ -688,7 +702,9 @@ fails on each machine. Then on the cluster:
 - a machine that is up, and not full, drained or kept for other work, knows
   that level, and so does the machine admission runs on, which records what
   admission accepted;
-- the name is free, and each stream that was named exists.
+- the name is free, and each stream that was named exists. A name is free when
+  the cluster has no entry for its workload and Felix knows no output stream of
+  it, or an empty one.
 
 Everything that is missing is said at once. A check that the person may not
 make, such as listing the machines, does not stop the start; fx prints it as
@@ -1022,6 +1038,7 @@ without the fields this fx does not know.
 | `fx run`'s module imports something or is not a component | Exit 2 before connecting | Nothing was written, and felixd would refuse it on every node |
 | Admission does not run (`workloads` has no entry for it) | Exit 1 before writing anything | Nothing would decide the request |
 | The workload has output and the request changes its module or inputs, or its spec sets what `fx run` would send as the default | Exit 2 before writing anything, naming what differs | Admission would accept it and the node would park it, or the settings would be reset without a word |
+| An `--in` of `fx run` names a stream that does not exist | Exit 2 before writing anything, naming it | Admission would accept it, and the workload would wait for records nobody writes |
 | Admission does not decide within `--wait-secs` | Exit 1, naming the request's intake offset; the request may be decided later | Admission is a workload; fx reports what it saw and leaves the request on the log |
 | The answer to `fx run`'s publish is lost | Exit 1, saying the request may have been published and naming the intake offset it was asked at | Retrying could ask twice; admission decides whatever is on the log |
 | Admission accepts another spec than was sent (module included) | Exit 1, saying admission's module is older and the workload runs without the missing settings | felixd says the same; the user decides |

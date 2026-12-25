@@ -15,7 +15,7 @@ use felixd_core::{module, names};
 use felixd_runtime::Runtime;
 use ninelives_reader::error::said;
 use ninelives_reader::path::StreamRef;
-use ninelives_reader::walk::{Log, ReadError};
+use ninelives_reader::walk::{self, Log, ReadError};
 use ninelives_start::writes::Intake;
 use ninelives_start::{Accepted, Module};
 
@@ -177,6 +177,9 @@ pub(crate) async fn run<L: Log, I: Intake>(
     unchanged_otherwise(log, &ask.id, &spec)
         .await
         .map_err(Stopped::Unasked)?;
+    inputs_exist(log, &ask.id, &spec.inputs)
+        .await
+        .map_err(Stopped::Unasked)?;
     // felixd checks that admission's module reads the record level the spec
     // needs (felixd #65). fx run's spec sets nothing that needs a level, so
     // every admission module reads it whole; a test holds that.
@@ -260,17 +263,50 @@ async fn unchanged_otherwise<L: Log>(log: &L, id: &str, sent: &WorkloadSpec) -> 
 
 /// Whether workload `id` has written output or a snapshot.
 async fn has_run<L: Log>(log: &L, id: &str) -> Result<bool> {
-    for stream in [names::output_stream(id), names::snapshot_stream(id)] {
-        let stream = StreamRef::named(&stream);
-        match log.tail(&stream).await {
-            Ok(tail) if tail > 0 => return Ok(true),
-            Ok(_) | Err(ReadError::NoStream) => {}
-            Err(e) => {
-                return Err(said(e)).with_context(|| format!("read where {} ends", stream.name));
-            }
+    let streams = [names::output_stream(id), names::snapshot_stream(id)];
+    let streams = streams.map(|stream| StreamRef::named(&stream));
+    let tails = walk::known_tails(log, &streams).await;
+    for (stream, tail) in streams.iter().zip(tails) {
+        let tail = tail
+            .map_err(said)
+            .with_context(|| format!("read where {} ends", stream.name))?;
+        if tail.is_some_and(|tail| tail > 0) {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Refuses inputs that do not exist. Admission accepts them, and the workload
+/// would wait for a mistyped name without a word. One felixd makes with the
+/// workload, its own input stream, need not be there.
+async fn inputs_exist<L: Log>(log: &L, id: &str, inputs: &[String]) -> Result<()> {
+    let own = names::input_stream(id);
+    let streams: Vec<StreamRef> = inputs
+        .iter()
+        .filter(|input| **input != own)
+        .map(|input| StreamRef::named(input))
+        .collect();
+    let tails = walk::known_tails(log, &streams).await;
+    let mut missing = Vec::new();
+    for (stream, tail) in streams.iter().zip(tails) {
+        match tail {
+            // One no broker serves this moment is there, and whether the
+            // requester may read it is admission's to say.
+            Ok(Some(_)) | Err(ReadError::NotReady(_) | ReadError::Refused(_)) => {}
+            Ok(None) => missing.push(stream.name.as_str()),
+            Err(why) => {
+                return Err(said(why)).with_context(|| format!("look for stream {}", stream.name));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        bail!(
+            "there is no stream {}, so the workload would have nothing to read. Nothing was written",
+            missing.join(" and no stream ")
+        );
+    }
+    Ok(())
 }
 
 /// The fields of `current`, other than the module and inputs and what

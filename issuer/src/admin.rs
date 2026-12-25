@@ -504,12 +504,16 @@ struct Context<'a> {
 }
 
 /// Whether a core machine can be reached at `address`: not the
-/// unspecified address, not multicast and not IPv4's broadcast. Loopback
-/// is allowed, for a one-machine cluster under test.
+/// unspecified address, not multicast, not IPv4's broadcast, not an IPv6
+/// link-local one, which means nothing without the link's name, and not an
+/// IPv4 address spelled as IPv6, which would hide that two machines share
+/// it. Loopback is allowed, for a one-machine cluster under test.
 fn usable_address(address: IpAddr) -> bool {
-    !address.is_unspecified()
-        && !address.is_multicast()
-        && address != IpAddr::V4(std::net::Ipv4Addr::BROADCAST)
+    let family = match address {
+        IpAddr::V4(a) => !a.is_broadcast(),
+        IpAddr::V6(a) => !a.is_unicast_link_local() && a.to_ipv4_mapped().is_none(),
+    };
+    family && !address.is_unspecified() && !address.is_multicast()
 }
 
 /// Form's founding set, member 1 first, or `None` when Form is refused:

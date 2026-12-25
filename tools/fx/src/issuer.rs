@@ -849,7 +849,8 @@ pub(crate) fn answered(ask: &Ask, outcome: Outcome) -> String {
         }
         (Ask::Form(_), Outcome::Refused) => {
             "the issuer refused: the cluster is formed already, a core node has joined already, \
-             or a node has no open core token with an address (fx issuer list tokens shows them)"
+             two nodes share an address, or a node has no open core token with an address, or \
+             open tokens that disagree (fx issuer list tokens shows them)"
                 .to_owned()
         }
         (Ask::RevokeToken(_), Outcome::Refused) => {

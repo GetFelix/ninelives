@@ -1390,6 +1390,12 @@ fn a_core_token_needs_a_usable_address_and_no_other_takes_one() {
         Some(IpAddr::V6(std::net::Ipv6Addr::new(
             0xff02, 0, 0, 0, 0, 0, 0, 1,
         ))),
+        Some(IpAddr::V6(std::net::Ipv6Addr::new(
+            0xfe80, 0, 0, 0, 0, 0, 0, 1,
+        ))),
+        Some(IpAddr::V6(
+            std::net::Ipv4Addr::new(10, 0, 0, 11).to_ipv6_mapped(),
+        )),
     ] {
         assert_eq!(
             lab.send("ana", &core_token("core-4", bad), NOW).0,
@@ -1505,9 +1511,20 @@ fn form_names_only_unjoined_core_nodes_with_open_tokens() {
         .0,
         answered(Outcome::Done)
     );
+    // At core-1's address, and with a storage token open beside its own.
+    let shared = Some(crate::testutil::core_address("core-1"));
+    made(lab.run("ana", &core_token("core-6", shared), NOW).0);
+    made(
+        lab.run("ana", &make(Role::Storage, "core-7", None, None), NOW)
+            .0,
+    );
+    let own = Some(crate::testutil::core_address("core-7"));
+    made(lab.run("ana", &core_token("core-7", own), NOW).0);
     let before = lab.entries();
     for nodes in [
-        &["core-9"][..],
+        &["core-1", "core-2", "core-6"][..],
+        &["core-7"],
+        &["core-9"],
         &["store-1"],
         &["core-1", "core-2", "store-1"],
         &["core-4"],

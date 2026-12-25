@@ -325,7 +325,10 @@ mod tests {
             ["Give at least one of: Alert above, Alert below."]
         );
         assert_eq!(gives(&alert), ["Readings", "Alert above or Alert below"]);
-        assert_eq!(module(program), None, "zeros are no module");
+        assert_eq!(module(program).map(|m| m.len()), Some(64));
+        let off = entry("mask-fields");
+        let unpublished = off.programs.first().unwrap();
+        assert_eq!(module(unpublished), None, "zeros are no module");
         assert_eq!(audience(&alert), "homes and companies");
     }
 

@@ -15,12 +15,25 @@ use super::*;
 use crate::cert::tests::{NOW as NOW_S, World, serial_of};
 use crate::entry::TokenMade;
 use crate::log;
+use crate::seed::SeedKey;
+use crate::testutil::{CLUSTER, form_alone, machine_address, seed_key};
 
 const NOW: u64 = NOW_S * 1000;
 const MINUTE: u64 = 60_000;
 const EXPORTER: [u8; 32] = [5; 32];
 const PORT: u16 = 7000;
-const JOIN_ENV: &[&str] = &["FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_SERVER_NAME"];
+const JOIN_ENV: &[&str] = &[
+    "FELIXD_NODE_ID",
+    "FELIX_BROKERS",
+    "FELIX_CLIENT_ADVERTISE_ADDR",
+    "FELIX_NODE_ADVERTISE_ADDR",
+    "FELIX_NODE_ID",
+    "FELIX_RAFT_CLUSTER_ID",
+    "FELIX_RAFT_INITIAL_CLUSTER_STATE",
+    "FELIX_RAFT_NODE_ID",
+    "FELIX_RAFT_PEERS",
+    "FELIX_SERVER_NAME",
+];
 
 /// The registry's file in memory; appends fail while `fail` is set.
 #[derive(Clone, Default)]
@@ -57,6 +70,7 @@ struct Lab {
     disk: MemDisk,
     reg: Registry<MemDisk>,
     policy: Policy,
+    keys: Vec<SeedKey>,
     rng: SystemRandom,
     peer: IpAddr,
 }
@@ -77,7 +91,10 @@ impl Lab {
         let policy = Policy::new(
             approval,
             PORT,
-            vec![("FELIX_SERVER_NAME".into(), "broker.lab.example".into())],
+            vec![
+                ("FELIX_RAFT_CLUSTER_ID".into(), CLUSTER.into()),
+                ("FELIX_SERVER_NAME".into(), "broker.lab.example".into()),
+            ],
         )
         .unwrap();
         Self {
@@ -85,6 +102,7 @@ impl Lab {
             disk,
             reg,
             policy,
+            keys: vec![seed_key(1), seed_key(2)],
             rng: SystemRandom::new(),
             peer: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
         }
@@ -95,6 +113,7 @@ impl Lab {
             registry: &mut self.reg,
             cas: &self.w.cas,
             policy: &self.policy,
+            keys: &self.keys,
             rng: &self.rng,
         }
     }
@@ -111,12 +130,33 @@ impl Lab {
                 operator: "ana".into(),
                 time,
                 ek: None,
+                address: (role != Role::Worker).then(|| machine_address(node)),
             }))
             .unwrap();
+        form_alone(&mut self.reg, role, node);
     }
 
     fn token(&mut self, n: u8, role: Role, node: &str) {
         self.token_at(n, role, node, None, NOW);
+    }
+
+    /// A core token for `node` and nothing else: the registry stays
+    /// unformed unless it was formed already.
+    fn core_token_unformed(&mut self, n: u8, node: &str) {
+        self.reg
+            .commit(&Entry::TokenMade(TokenMade {
+                token: token_id(n),
+                secret_hash: Sha256::digest(secret(n)).into(),
+                role: Role::Core,
+                node: node.into(),
+                expiry: NOW + 15 * MINUTE,
+                source: None,
+                operator: "ana".into(),
+                time: NOW,
+                ek: None,
+                address: Some(machine_address(node)),
+            }))
+            .unwrap();
     }
 
     fn req(&self, now: u64) -> Request {
@@ -178,6 +218,7 @@ impl Lab {
             cluster: self.w.start.roots.cluster,
             internal: self.w.start.roots.internal,
             raft: self.w.start.roots.raft,
+            storage: self.w.start.roots.storage,
         };
         let expected = Expected {
             roots: &roots,
@@ -336,7 +377,7 @@ fn a_worker_waits_for_a_storage_broker_and_a_core_never_does() {
 
     lab.token(2, Role::Core, "core-1");
     let i = issued(lab.redeem(2, &keys(Role::Core)));
-    assert_eq!(env(&i, "FELIX_BROKERS"), None);
+    assert_eq!(env(&i, "FELIX_BROKERS"), Some(""));
 
     with_storage(&mut lab);
     issued(lab.redeem(3, &k));
@@ -565,11 +606,20 @@ fn proofs_that_do_not_hold_are_refused_and_write_nothing() {
     let seen = &storage.keys()[0];
     assert_eq!(seen.kind(), Kind::FelixdClient);
     let ch = lab.challenge(2, NOW);
-    let reused = [ProofEntry {
-        kind: Kind::FelixdClient,
-        spki: seen.spki(),
-        signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
-    }];
+    let peer = &k.keys()[1];
+    assert_eq!(peer.kind(), Kind::StoragePeer);
+    let reused = [
+        ProofEntry {
+            kind: Kind::FelixdClient,
+            spki: seen.spki(),
+            signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
+        },
+        ProofEntry {
+            kind: Kind::StoragePeer,
+            spki: peer.spki(),
+            signature: k.sign(peer, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
+        },
+    ];
     assert_eq!(refusal(lab.submit(&ch, &reused, NOW)).1, Why::KeySeen);
 
     assert_eq!(lab.reg.last(), last);
@@ -634,11 +684,388 @@ fn the_policy_keeps_the_names_the_issuer_sets_itself() {
         Policy::new(true, PORT, env(&[("B", "1"), ("A", "2")])),
         Err(PolicyError::Order)
     );
-    for bad in ["FELIXD_NODE_ID", "FELIX_BROKERS", "lower", "LD-X"] {
+    for bad in [
+        "FELIXD_NODE_ID",
+        "FELIX_BROKERS",
+        "FELIX_NODE_ID",
+        "FELIX_RAFT_NODE_ID",
+        "FELIX_RAFT_PEERS",
+        "FELIX_RAFT_INITIAL_CLUSTER_STATE",
+        "FELIX_BOOTSTRAP_TOKEN",
+        "NINELIVES_ISSUERS",
+        "NINELIVES_ISSUER_NAME",
+        "NINELIVES_ATTESTED",
+        "lower",
+        "LD-X",
+    ] {
         assert_eq!(
             Policy::new(true, PORT, env(&[(bad, "x")])),
             Err(PolicyError::Env(bad.into()))
         );
     }
     assert!(Policy::new(true, PORT, env(&[("A", "tab\there")])).is_err());
+    // The cluster id must fit the Raft certificate's URI.
+    let p = Policy::new(true, PORT, env(&[("FELIX_RAFT_CLUSTER_ID", "prod-1")])).unwrap();
+    assert_eq!(p.cluster_id(), Some("prod-1"));
+    assert_eq!(
+        Policy::new(true, PORT, Vec::new()).unwrap().cluster_id(),
+        None
+    );
+    for bad in ["", "a:b", "a b"] {
+        assert_eq!(
+            Policy::new(true, PORT, env(&[("FELIX_RAFT_CLUSTER_ID", bad)])),
+            Err(PolicyError::Env("FELIX_RAFT_CLUSTER_ID".into()))
+        );
+    }
+    // Room is left for the eight values the issuer adds.
+    let many: Vec<(String, String)> = (0..24).map(|n| (format!("A{n:02}"), "x".into())).collect();
+    assert!(Policy::new(true, PORT, many.clone()).is_ok());
+    let more: Vec<(String, String)> = (0..25).map(|n| (format!("A{n:02}"), "x".into())).collect();
+    assert_eq!(Policy::new(true, PORT, more), Err(PolicyError::Order));
+}
+
+/// The Raft certificate's and the API certificate's names.
+fn names_of(issued: &Issued, kind: Kind) -> Vec<join_der::San<'_>> {
+    let cert = issued.certs.iter().find(|c| c.kind == kind).unwrap();
+    join_der::sans(&join_der::parse(&cert.leaf).unwrap()).unwrap()
+}
+
+/// Forms the registry with three founders, each with a core token, and
+/// a storage broker so non-core machines can join.
+fn three_founders(lab: &mut Lab) {
+    with_storage(lab);
+    for (n, node) in [(11, "core-a"), (12, "core-b"), (13, "core-c")] {
+        lab.core_token_unformed(n, node);
+    }
+    lab.reg
+        .commit(&crate::testutil::formed(&["core-a", "core-b", "core-c"]))
+        .unwrap();
+}
+
+fn peer(member: u64, node: &str) -> String {
+    ninelives_join::answer::raft_peer(member, machine_address(node))
+}
+
+#[test]
+fn founders_get_the_same_peer_list_new_and_the_seed() {
+    let mut lab = Lab::new(false);
+    three_founders(&mut lab);
+    let peers = [peer(1, "core-a"), peer(2, "core-b"), peer(3, "core-c")].join(",");
+    let expected_seed = crate::seed::build(&crate::seed::Inputs {
+        display_name: CLUSTER,
+        issuer: "issuer.lab.example",
+        audience: "cp.lab.example",
+        keys: &lab.keys,
+        founders: lab.reg.state().formed().unwrap(),
+    })
+    .unwrap();
+    for (n, node, member) in [
+        (12, "core-b", "2"),
+        (11, "core-a", "1"),
+        (13, "core-c", "3"),
+    ] {
+        let k = keys(Role::Core);
+        let i = issued(lab.redeem(n, &k));
+        lab.check(&i, &k);
+        assert_eq!(env(&i, "FELIX_RAFT_NODE_ID"), Some(member));
+        assert_eq!(env(&i, "FELIX_RAFT_PEERS"), Some(peers.as_str()));
+        assert_eq!(env(&i, "FELIX_RAFT_INITIAL_CLUSTER_STATE"), Some("new"));
+        assert_eq!(env(&i, "FELIX_NODE_ID"), Some(node));
+        assert_eq!(env(&i, "FELIX_RAFT_CLUSTER_ID"), Some(CLUSTER));
+        assert_eq!(i.seed.as_deref(), Some(expected_seed.as_slice()));
+        let address = machine_address(node);
+        let uri = format!("felix:principal:raft-member:{CLUSTER}:{member}");
+        assert_eq!(
+            names_of(&i, Kind::ControlPlaneRaft),
+            [
+                join_der::San::Dns(node.as_bytes()),
+                join_der::San::Uri(uri.as_bytes()),
+                join_der::San::Ip(address),
+            ]
+        );
+        assert_eq!(
+            names_of(&i, Kind::ControlPlaneApi),
+            [
+                join_der::San::Dns(b"cp.lab.example"),
+                join_der::San::Dns(node.as_bytes()),
+                join_der::San::Ip(address),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_later_core_node_gets_the_next_number_existing_and_no_seed() {
+    let mut lab = Lab::new(false);
+    three_founders(&mut lab);
+    for n in [11, 12] {
+        issued(lab.redeem(n, &keys(Role::Core)));
+    }
+    // core-c's token is revoked before it joins: the node is still a
+    // founder and not revoked, so a later member's list keeps it.
+    lab.reg
+        .commit(&Entry::TokenRevoked {
+            token: token_id(13),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    lab.core_token_unformed(14, "core-d");
+    let k = keys(Role::Core);
+    let i = issued(lab.redeem(14, &k));
+    lab.check(&i, &k);
+    assert_eq!(env(&i, "FELIX_RAFT_NODE_ID"), Some("4"));
+    assert_eq!(
+        env(&i, "FELIX_RAFT_INITIAL_CLUSTER_STATE"),
+        Some("existing")
+    );
+    assert_eq!(i.seed, None);
+    let all = [
+        peer(1, "core-a"),
+        peer(2, "core-b"),
+        peer(3, "core-c"),
+        peer(4, "core-d"),
+    ];
+    assert_eq!(env(&i, "FELIX_RAFT_PEERS"), Some(all.join(",").as_str()));
+    assert_eq!(lab.reg.state().member("core-d"), Some(4));
+    // A revoked member drops out of a later member's list, and its number
+    // is not given again.
+    lab.reg
+        .commit(&Entry::NodeRevoked {
+            node: "core-b".into(),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    lab.core_token_unformed(15, "core-e");
+    let i = issued(lab.redeem(15, &keys(Role::Core)));
+    assert_eq!(env(&i, "FELIX_RAFT_NODE_ID"), Some("5"));
+    let without_b = [
+        peer(1, "core-a"),
+        peer(3, "core-c"),
+        peer(4, "core-d"),
+        peer(5, "core-e"),
+    ];
+    assert_eq!(
+        env(&i, "FELIX_RAFT_PEERS"),
+        Some(without_b.join(",").as_str())
+    );
+}
+
+#[test]
+fn only_a_broker_s_role_gets_its_node_id_and_only_core_raft_values() {
+    let mut lab = Lab::new(false);
+    three_founders(&mut lab);
+    lab.token(2, Role::Storage, "store-2");
+    let storage = issued(lab.redeem(2, &keys(Role::Storage)));
+    assert_eq!(env(&storage, "FELIX_NODE_ID"), Some("store-2"));
+    lab.token(3, Role::Worker, "work-1");
+    let worker = issued(lab.redeem(3, &keys(Role::Worker)));
+    assert_eq!(env(&worker, "FELIX_NODE_ID"), None);
+    for i in [&storage, &worker] {
+        for name in [
+            "FELIX_RAFT_NODE_ID",
+            "FELIX_RAFT_PEERS",
+            "FELIX_RAFT_INITIAL_CLUSTER_STATE",
+        ] {
+            assert_eq!(env(i, name), None);
+        }
+        assert_eq!(i.seed, None);
+    }
+}
+
+/// A broker's own address (formation.md): a storage machine's broker is
+/// advertised to peers and clients at its token's address, and its broker
+/// certificates name it; a core machine's to peers only, at its member
+/// address; a worker runs no broker.
+#[test]
+fn a_broker_is_advertised_at_its_machine_s_fixed_address() {
+    let mut lab = Lab::new(false);
+    three_founders(&mut lab);
+    lab.token(2, Role::Storage, "store-2");
+    let storage = issued(lab.redeem(2, &keys(Role::Storage)));
+    let at = machine_address("store-2");
+    let socket = |port| ninelives_join::answer::socket_address(at, port);
+    assert_eq!(
+        env(&storage, "FELIX_NODE_ADVERTISE_ADDR"),
+        Some(socket(5001).as_str())
+    );
+    assert_eq!(
+        env(&storage, "FELIX_CLIENT_ADVERTISE_ADDR"),
+        Some(socket(PORT).as_str())
+    );
+    let ip = join_der::San::Ip(at);
+    assert!(names_of(&storage, Kind::BrokerTls).contains(&ip));
+    assert!(names_of(&storage, Kind::BrokerInternal).contains(&ip));
+    assert!(!names_of(&storage, Kind::FelixdClient).contains(&ip));
+
+    let core = issued(lab.redeem(11, &keys(Role::Core)));
+    let member = machine_address("core-a");
+    assert_eq!(
+        env(&core, "FELIX_NODE_ADVERTISE_ADDR"),
+        Some(ninelives_join::answer::socket_address(member, 5001).as_str())
+    );
+    assert_eq!(env(&core, "FELIX_CLIENT_ADVERTISE_ADDR"), None);
+    let ip = join_der::San::Ip(member);
+    assert!(names_of(&core, Kind::BrokerInternal).contains(&ip));
+    assert!(!names_of(&core, Kind::BrokerTls).contains(&ip));
+
+    lab.token(3, Role::Worker, "work-1");
+    let worker = issued(lab.redeem(3, &keys(Role::Worker)));
+    for name in ["FELIX_NODE_ADVERTISE_ADDR", "FELIX_CLIENT_ADVERTISE_ADDR"] {
+        assert_eq!(env(&worker, name), None);
+    }
+
+    // A storage token made before storage machines had addresses: refused,
+    // as a core token without one is, and the token stays open.
+    lab.reg
+        .commit(&Entry::TokenMade(TokenMade {
+            token: token_id(30),
+            secret_hash: Sha256::digest(secret(30)).into(),
+            role: Role::Storage,
+            node: "store-old".into(),
+            expiry: NOW + 15 * MINUTE,
+            source: None,
+            operator: "ana".into(),
+            time: NOW,
+            ek: None,
+            address: None,
+        }))
+        .unwrap();
+    assert_eq!(
+        refusal(lab.redeem(30, &keys(Role::Storage))),
+        (Refusal::TokenRefused, Why::NoAddress)
+    );
+    assert!(lab.reg.state().node("store-old").is_none());
+}
+
+#[test]
+fn a_core_join_needs_the_cluster_id_and_an_address() {
+    // No cluster id in the config: retry until an operator adds it.
+    let mut lab = Lab::new(false);
+    lab.policy = Policy::new(false, PORT, Vec::new()).unwrap();
+    three_founders(&mut lab);
+    assert_eq!(
+        refusal(lab.redeem(11, &keys(Role::Core))),
+        (Refusal::Retry(RETRY), Why::NoClusterId)
+    );
+    assert!(!lab.reg.state().token(&token_id(11)).unwrap().joined);
+    // A token made before core addresses, for a node joining after Form.
+    let mut lab = Lab::new(false);
+    three_founders(&mut lab);
+    lab.reg
+        .commit(&Entry::TokenMade(TokenMade {
+            token: token_id(20),
+            secret_hash: Sha256::digest(secret(20)).into(),
+            role: Role::Core,
+            node: "core-old".into(),
+            expiry: NOW + 15 * MINUTE,
+            source: None,
+            operator: "ana".into(),
+            time: NOW,
+            ek: None,
+            address: None,
+        }))
+        .unwrap();
+    assert_eq!(
+        refusal(lab.redeem(20, &keys(Role::Core))),
+        (Refusal::TokenRefused, Why::NoAddress)
+    );
+    // A later node at a founder's address.
+    lab.reg
+        .commit(&Entry::TokenMade(TokenMade {
+            token: token_id(21),
+            secret_hash: Sha256::digest(secret(21)).into(),
+            role: Role::Core,
+            node: "core-dup".into(),
+            expiry: NOW + 15 * MINUTE,
+            source: None,
+            operator: "ana".into(),
+            time: NOW,
+            ek: None,
+            address: Some(machine_address("core-a")),
+        }))
+        .unwrap();
+    assert_eq!(
+        refusal(lab.redeem(21, &keys(Role::Core))),
+        (Refusal::TokenRefused, Why::PeerList)
+    );
+    assert_eq!(lab.reg.state().member("core-dup"), None);
+}
+
+#[test]
+fn a_redelivered_answer_carries_the_same_raft_values_and_seed() {
+    let mut lab = Lab::new(false);
+    three_founders(&mut lab);
+    let k = keys(Role::Core);
+    let first = issued(lab.redeem(11, &k));
+    let (message, note) = lab.redeem(11, &k);
+    assert_eq!(note, Note::Redelivered);
+    let again = issued((message, note));
+    assert_eq!(again.env, first.env);
+    assert_eq!(again.seed, first.seed);
+    assert_eq!(
+        names_of(&again, Kind::ControlPlaneRaft),
+        names_of(&first, Kind::ControlPlaneRaft)
+    );
+}
+
+#[test]
+fn a_core_join_waits_for_form_as_for_approval() {
+    let mut lab = Lab::new(true);
+    lab.core_token_unformed(1, "core-1");
+    lab.core_token_unformed(2, "core-2");
+    lab.token(3, Role::Storage, "store-1");
+    let k = keys(Role::Core);
+    // Held, so the operator can approve it before or after Form.
+    assert_eq!(lab.redeem(1, &k).1, Note::Awaiting);
+    assert!(lab.reg.state().token(&token_id(1)).unwrap().held.is_some());
+    lab.reg
+        .commit(&Entry::Approved {
+            token: token_id(1),
+            fingerprint: crate::state::shown_fingerprint(&k.fingerprint()),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    // Approved, and still waiting for Form.
+    let (message, note) = lab.redeem(1, &k);
+    assert_eq!(note, Note::Awaiting);
+    assert!(
+        matches!(message, Message::AwaitingApproval { fingerprint } if fingerprint == k.fingerprint())
+    );
+    assert!(!lab.reg.state().token(&token_id(1)).unwrap().joined);
+    // A storage join does not wait for it.
+    let s = keys(Role::Storage);
+    let i = issued(lab.redeem(3, &s));
+    lab.check(&i, &s);
+    lab.reg
+        .commit(&crate::testutil::formed(&["core-1"]))
+        .unwrap();
+    let i = issued(lab.redeem(1, &k));
+    lab.check(&i, &k);
+    assert_eq!(lab.reg.state().member("core-1"), Some(1));
+}
+
+#[test]
+fn a_development_issuer_has_a_core_join_retry_until_form() {
+    let mut lab = Lab::new(false);
+    lab.core_token_unformed(1, "core-1");
+    let k = keys(Role::Core);
+    assert_eq!(
+        refusal(lab.redeem(1, &k)),
+        (Refusal::Retry(RETRY), Why::NotFormed)
+    );
+    let token = lab.reg.state().token(&token_id(1)).unwrap();
+    assert!(token.held.is_none() && !token.joined);
+    lab.reg
+        .commit(&crate::testutil::formed(&["core-1"]))
+        .unwrap();
+    let i = issued(lab.redeem(1, &k));
+    lab.check(&i, &k);
+    // A core node joined after Form gets the next number.
+    lab.core_token_unformed(2, "core-2");
+    let k2 = keys(Role::Core);
+    issued(lab.redeem(2, &k2));
+    assert_eq!(lab.reg.state().member("core-2"), Some(2));
 }

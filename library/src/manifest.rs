@@ -1,0 +1,845 @@
+//! A manifest, read and checked.
+//!
+//! It is walked key by key. A key nobody took is a problem, so a field this
+//! build does not know is never passed over, and every problem is reported,
+//! not only the first.
+
+use std::collections::BTreeSet;
+
+use toml::{Table, Value};
+
+use crate::Problem;
+use crate::entry::{
+    Alert, Audience, CLIENT, Cell, Column, Entry, FORMAT, Figure, Id, Kind, Name, Program, Setting,
+    Show, Source, Table as Rows, Version, Watch,
+};
+use crate::rule::{Healthy, When, limit};
+use crate::text::{is_id, line_problem, seconds};
+
+/// The longest manifest, in bytes.
+pub const MAX_BYTES: usize = 64 << 10;
+/// The most programs an entry has: all of them are in one of admission's
+/// decisions (0025).
+pub const MAX_PROGRAMS: usize = 32;
+/// The most streams one felixd workload reads.
+pub const MAX_READS: usize = 64;
+/// The most settings felixd gives one workload.
+pub const MAX_SETTINGS: usize = 64;
+/// The most figures, columns and alerts a page shows of an entry's own.
+pub const MAX_FIGURES: usize = 6;
+pub const MAX_COLUMNS: usize = 8;
+pub const MAX_ALERTS: usize = 8;
+
+/// The entry in `bytes`, or everything wrong with it.
+pub fn read(bytes: &[u8]) -> Result<Entry, Vec<Problem>> {
+    let whole = |what: String| {
+        vec![Problem {
+            at: String::new(),
+            what,
+        }]
+    };
+    if bytes.len() > MAX_BYTES {
+        return Err(whole(format!(
+            "the manifest is {} bytes, over {MAX_BYTES}",
+            bytes.len()
+        )));
+    }
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| whole("the manifest is not UTF-8".to_owned()))?;
+    let table: Table = text
+        .parse()
+        .map_err(|e: toml::de::Error| whole(format!("not TOML: {}", e.message())))?;
+    // Another format may mean anything by the same words, so nothing else of
+    // it is read.
+    match table.get("format") {
+        Some(Value::Integer(FORMAT)) => {}
+        Some(Value::Integer(other)) => {
+            return Err(whole(format!(
+                "format {other} is not {FORMAT}, the one this build reads"
+            )));
+        }
+        _ => return Err(whole(format!("format = {FORMAT} is missing"))),
+    }
+    let mut problems = Vec::new();
+    let entry = entry(table, &mut problems);
+    match entry {
+        Some(entry) if problems.is_empty() => Ok(entry),
+        _ => Err(problems),
+    }
+}
+
+/// The 64 hex digits of `sha256:…`, if that is what `text` is.
+pub(crate) fn hash(text: &str) -> Option<&str> {
+    text.strip_prefix("sha256:").filter(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// A table being read: what is left of it, and where it is.
+struct Reader<'p> {
+    left: Table,
+    at: String,
+    problems: &'p mut Vec<Problem>,
+}
+
+impl<'p> Reader<'p> {
+    fn new(left: Table, at: &str, problems: &'p mut Vec<Problem>) -> Reader<'p> {
+        Reader {
+            left,
+            at: at.to_owned(),
+            problems,
+        }
+    }
+
+    fn path(&self, key: &str) -> String {
+        match (self.at.is_empty(), key.is_empty()) {
+            (true, _) => key.to_owned(),
+            (false, true) => self.at.clone(),
+            (false, false) => format!("{}.{key}", self.at),
+        }
+    }
+
+    fn problem(&mut self, key: &str, what: impl Into<String>) {
+        let at = self.path(key);
+        self.problems.push(Problem {
+            at,
+            what: what.into(),
+        });
+    }
+
+    /// The text at `key`, if it is there.
+    fn maybe(&mut self, key: &str) -> Option<String> {
+        match self.left.remove(key)? {
+            Value::String(text) => Some(text),
+            _ => {
+                self.problem(key, "is not text");
+                None
+            }
+        }
+    }
+
+    fn text(&mut self, key: &str) -> Option<String> {
+        if !self.left.contains_key(key) {
+            self.problem(key, "is missing");
+            return None;
+        }
+        self.maybe(key)
+    }
+
+    /// One line a person reads.
+    fn line(&mut self, key: &str, most: usize) -> Option<String> {
+        let text = self.text(key)?;
+        self.shown(key, text, most)
+    }
+
+    fn maybe_line(&mut self, key: &str, most: usize) -> Option<String> {
+        let text = self.maybe(key)?;
+        self.shown(key, text, most)
+    }
+
+    fn shown(&mut self, key: &str, text: String, most: usize) -> Option<String> {
+        if let Some(why) = line_problem(&text, most) {
+            self.problem(key, why);
+            return None;
+        }
+        Some(text)
+    }
+
+    /// An id of up to `most` characters.
+    fn id(&mut self, key: &str, most: usize) -> Option<String> {
+        let text = self.text(key)?;
+        self.as_id(key, text, most)
+    }
+
+    fn maybe_id(&mut self, key: &str, most: usize) -> Option<String> {
+        let text = self.maybe(key)?;
+        self.as_id(key, text, most)
+    }
+
+    fn as_id(&mut self, key: &str, text: String, most: usize) -> Option<String> {
+        if !is_id(&text, most) {
+            self.problem(
+                key,
+                format!("{text:?} is not 1 to {most} of a-z, 0-9 and -"),
+            );
+            return None;
+        }
+        Some(text)
+    }
+
+    fn whole(&mut self, key: &str, from: i64, to: i64) -> Option<i64> {
+        match self.left.remove(key) {
+            None => {
+                self.problem(key, "is missing");
+                None
+            }
+            Some(Value::Integer(n)) if (from..=to).contains(&n) => Some(n),
+            Some(_) => {
+                self.problem(key, format!("is not a whole number from {from} to {to}"));
+                None
+            }
+        }
+    }
+
+    fn maybe_number(&mut self, key: &str) -> Option<f64> {
+        let found = match self.left.remove(key)? {
+            // Digits, so what a form checks against is what is written here.
+            Value::Integer(n) => crate::rule::number(&n.to_string()),
+            Value::Float(n) if n.is_finite() => Some(n),
+            _ => None,
+        };
+        if found.is_none() {
+            self.problem(key, "is not a number");
+        }
+        found
+    }
+
+    fn yes(&mut self, key: &str) -> bool {
+        match self.left.remove(key) {
+            None => false,
+            Some(Value::Boolean(yes)) => yes,
+            Some(_) => {
+                self.problem(key, "is not true or false");
+                false
+            }
+        }
+    }
+
+    /// The list of text at `key`; an empty one if it is not there.
+    fn texts(&mut self, key: &str) -> Vec<String> {
+        let list = match self.left.remove(key) {
+            None => return Vec::new(),
+            Some(Value::Array(list)) => list,
+            Some(_) => {
+                self.problem(key, "is not a list");
+                return Vec::new();
+            }
+        };
+        let mut texts = Vec::new();
+        for item in list {
+            match item {
+                Value::String(text) if !texts.contains(&text) => texts.push(text),
+                Value::String(text) => self.problem(key, format!("lists {text:?} twice")),
+                _ => self.problem(key, "lists something that is not text"),
+            }
+        }
+        texts
+    }
+
+    fn table(&mut self, key: &str) -> Option<Table> {
+        match self.left.remove(key)? {
+            Value::Table(table) => Some(table),
+            _ => {
+                self.problem(key, "is not a table");
+                None
+            }
+        }
+    }
+
+    /// The tables of `[[key]]`, at most `most`; none if it is not there.
+    fn tables(&mut self, key: &str, most: usize) -> Vec<Table> {
+        let list = match self.left.remove(key) {
+            None => return Vec::new(),
+            Some(Value::Array(list)) => list,
+            Some(_) => {
+                self.problem(key, format!("is not written as [[{key}]]"));
+                return Vec::new();
+            }
+        };
+        if list.len() > most {
+            self.problem(key, format!("has {}, over {most}", list.len()));
+            return Vec::new();
+        }
+        let mut tables = Vec::new();
+        for item in list {
+            match item {
+                Value::Table(table) => tables.push(table),
+                _ => self.problem(key, "holds something that is not a table"),
+            }
+        }
+        tables
+    }
+
+    /// Reports what nobody took.
+    fn end(mut self) {
+        let left: Vec<String> = self.left.keys().cloned().collect();
+        for key in left {
+            self.problem(&key, "is not a field this build knows");
+        }
+    }
+}
+
+fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
+    let mut r = Reader::new(table, "", problems);
+    r.left.remove("format");
+    let id = id(&mut r);
+    let version = version(&mut r);
+    let name = r.line("name", 40);
+    let summary = r.line("summary", 160);
+    let licence = r.line("licence", 60);
+    let category = r.maybe_id("category", 32);
+    let audience = audience(&mut r);
+    let needs_client = r.whole("needs-client", 1, CLIENT);
+    let needs = r.table("needs").unwrap_or_default();
+    let (level, interfaces) = {
+        let mut n = Reader::new(needs, "needs", r.problems);
+        let level = n
+            .whole("level", 0, i64::from(u32::MAX))
+            .and_then(|level| u32::try_from(level).ok());
+        let interfaces = n.texts("interfaces");
+        for name in &interfaces {
+            if !is_interface(name) {
+                n.problem(
+                    "interfaces",
+                    format!("{name:?} is not an interface such as ninelives:vm/driver@1"),
+                );
+            }
+        }
+        n.end();
+        (level, interfaces)
+    };
+    let listed = r.tables("program", MAX_PROGRAMS);
+    if listed.is_empty() {
+        r.problem("program", "is missing: an entry has at least one");
+    }
+    let count = listed.len();
+    let programs: Vec<Program> = listed
+        .into_iter()
+        .enumerate()
+        .filter_map(|(n, table)| program(table, n, r.problems))
+        .collect();
+    let watch = match r.table("watch") {
+        Some(table) => watch(table, &programs, r.problems),
+        None => {
+            r.problem("watch", "is missing");
+            None
+        }
+    };
+    // Only of programs that read well, or each problem would be told twice.
+    if programs.len() == count {
+        between(&programs, r.problems);
+    }
+    r.end();
+    Some(Entry {
+        id: id?,
+        version: version?,
+        name: name?,
+        summary: summary?,
+        licence: licence?,
+        category,
+        audience,
+        needs_client: needs_client?,
+        level: level?,
+        interfaces,
+        programs,
+        watch: watch?,
+    })
+}
+
+fn id(r: &mut Reader<'_>) -> Option<Id> {
+    let text = r.text("id")?;
+    let id = text
+        .split_once('/')
+        .and_then(|(publisher, name)| Id::new(publisher, name));
+    if id.is_none() {
+        r.problem(
+            "id",
+            match text.split_once('/') {
+                Some(("index", _)) => "index is not a publisher's name".to_owned(),
+                _ => format!("{text:?} is not publisher/name, each 1 to 63 of a-z, 0-9 and -"),
+            },
+        );
+    }
+    id
+}
+
+fn version(r: &mut Reader<'_>) -> Option<Version> {
+    let text = r.text("version")?;
+    let read = Version::read(&text);
+    if read.is_none() {
+        r.problem(
+            "version",
+            format!("{text:?} is not a version such as 1.0.0"),
+        );
+    }
+    read
+}
+
+fn audience(r: &mut Reader<'_>) -> Vec<Audience> {
+    let texts = r.texts("for");
+    let mut audience = Vec::new();
+    for text in &texts {
+        match text.as_str() {
+            "home" => audience.push(Audience::Home),
+            "company" => audience.push(Audience::Company),
+            _ => r.problem("for", format!("{text:?} is not home or company")),
+        }
+    }
+    if texts.is_empty() {
+        r.problem("for", "names nobody: home, company or both");
+    }
+    audience
+}
+
+fn is_interface(text: &str) -> bool {
+    let read = || {
+        let (path, version) = text.split_once('@')?;
+        let (package, interface) = path.split_once('/')?;
+        let (publisher, plugin) = package.split_once(':')?;
+        let number: u32 = version.parse().ok()?;
+        let named = [publisher, plugin, interface].iter().all(|p| is_id(p, 63));
+        Some(named && number.to_string() == version)
+    };
+    read().unwrap_or(false)
+}
+
+fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Program> {
+    let at = match table.get("name").and_then(Value::as_str) {
+        Some(name) if is_id(name, 63) => format!("program.{name}"),
+        _ => format!("program[{n}]"),
+    };
+    let before = problems.len();
+    let mut r = Reader::new(table, &at, problems);
+    let name = r.id("name", 63);
+    if let Some(kind) = r.text("kind")
+        && kind != "stream"
+    {
+        let why = match kind.as_str() {
+            "system" | "container" => "cannot be started yet; only a stream can",
+            _ => "is not stream, system or container",
+        };
+        r.problem("kind", format!("{kind:?} {why}"));
+    }
+    let module = r.text("module").and_then(|text| {
+        let hash = hash(&text);
+        if hash.is_none() {
+            r.problem(
+                "module",
+                "is not sha256: and 64 hex digits; a name or a tag can come to mean something else",
+            );
+        }
+        hash.map(str::to_owned)
+    });
+    let view = r.maybe_id("view", 64);
+    let names = names(&mut r);
+    let settings: Vec<Setting> = r
+        .tables("setting", MAX_SETTINGS)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(n, table)| setting(table, n, &at, r.problems))
+        .collect();
+    let mut ids = BTreeSet::new();
+    for setting in &settings {
+        if !ids.insert(setting.id.as_str()) {
+            r.problem("setting", format!("{} is listed twice", setting.id));
+        }
+    }
+    let one_of = one_of(&mut r, &ids);
+    r.end();
+    if problems.len() > before {
+        return None;
+    }
+    Some(Program {
+        name: name?,
+        module: module?,
+        view,
+        names,
+        settings,
+        one_of,
+    })
+}
+
+fn names(r: &mut Reader<'_>) -> Vec<Name> {
+    let table = r.table("names").unwrap_or_default();
+    if table.is_empty() {
+        r.problem("names", "is empty: a stream program reads at least one");
+    }
+    if table.len() > MAX_READS {
+        r.problem("names", format!("has {}, over {MAX_READS}", table.len()));
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    for (name, value) in table {
+        let at = r.path(&format!("names.{name}"));
+        if !is_id(&name, 63) {
+            r.problem(
+                "names",
+                format!("{name:?} is not 1 to 63 of a-z, 0-9 and -"),
+            );
+            continue;
+        }
+        let Value::Table(value) = value else {
+            r.problem(&format!("names.{name}"), "is not { read = …, label = … }");
+            continue;
+        };
+        let mut n = Reader::new(value, &at, r.problems);
+        let label = n.line("label", 40);
+        let read = n.text("read").and_then(|text| {
+            let source = match text.strip_prefix("./") {
+                Some(program) if is_id(program, 63) => Some(Source::Program(program.to_owned())),
+                None if text == "?" => Some(Source::Asked),
+                _ => None,
+            };
+            if source.is_none() {
+                n.problem(
+                    "read",
+                    format!("{text:?} is not ? (asked at the start) or ./program"),
+                );
+            }
+            source
+        });
+        n.end();
+        if let (Some(label), Some(read)) = (label, read) {
+            names.push(Name { name, label, read });
+        }
+    }
+    names
+}
+
+fn setting(table: Table, n: usize, program: &str, problems: &mut Vec<Problem>) -> Option<Setting> {
+    let at = match table.get("id").and_then(Value::as_str) {
+        Some(id) if is_id(id, 64) => format!("{program}.setting.{id}"),
+        _ => format!("{program}.setting[{n}]"),
+    };
+    let mut r = Reader::new(table, &at, problems);
+    let id = r.id("id", 64);
+    let label = r.line("label", 40);
+    let help = r.maybe_line("help", 160);
+    let required = r.yes("required");
+    let default = r.maybe_line("default", 60);
+    if required && default.is_some() {
+        r.problem("default", "is of no use: the setting is required");
+    }
+    let kind = kind(&mut r);
+    r.end();
+    Some(Setting {
+        id: id?,
+        label: label?,
+        help,
+        kind: kind?,
+        required,
+        default,
+    })
+}
+
+fn kind(r: &mut Reader<'_>) -> Option<Kind> {
+    let kind = r.text("type")?;
+    match kind.as_str() {
+        "text" => Some(Kind::Text),
+        "field" => Some(Kind::Field),
+        "fields" => Some(Kind::Fields),
+        "pairs" => Some(Kind::Pairs),
+        "json" => Some(Kind::Json),
+        "number" => {
+            let (min, max) = (r.maybe_number("min"), r.maybe_number("max"));
+            if let (Some(min), Some(max)) = (min, max)
+                && min > max
+            {
+                r.problem("min", "is over max");
+            }
+            Some(Kind::Number {
+                min,
+                max,
+                whole: r.yes("whole"),
+            })
+        }
+        "duration" => {
+            let min = r.maybe("min");
+            if min.as_deref().is_some_and(|min| seconds(min).is_none()) {
+                r.problem("min", "is not a length of time such as 90s, 5m, 2h or 1d");
+            }
+            Some(Kind::Duration { min })
+        }
+        _ => {
+            r.problem(
+                "type",
+                format!("{kind:?} is not text, number, duration, field, fields, pairs or json"),
+            );
+            None
+        }
+    }
+}
+
+fn one_of(r: &mut Reader<'_>, ids: &BTreeSet<&str>) -> Vec<Vec<String>> {
+    let sets = match r.left.remove("one-of") {
+        None => return Vec::new(),
+        Some(Value::Array(sets)) => sets,
+        Some(_) => {
+            r.problem("one-of", "is not a list of lists of settings");
+            return Vec::new();
+        }
+    };
+    let mut read = Vec::new();
+    for set in sets {
+        let names: Option<Vec<String>> = set.as_array().and_then(|set| {
+            set.iter()
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        });
+        let Some(names) = names.filter(|names| names.len() > 1) else {
+            r.problem("one-of", "holds something that is not two or more settings");
+            continue;
+        };
+        for name in names.iter().filter(|name| !ids.contains(name.as_str())) {
+            r.problem(
+                "one-of",
+                format!("{name:?} is not a setting of this program"),
+            );
+        }
+        read.push(names);
+    }
+    read
+}
+
+/// What only the programs together show.
+fn between(programs: &[Program], problems: &mut Vec<Problem>) {
+    let mut seen = BTreeSet::new();
+    for program in programs {
+        let mut problem = |what: String| {
+            problems.push(Problem {
+                at: format!("program.{}", program.name),
+                what,
+            });
+        };
+        if !seen.insert(program.name.as_str()) {
+            problem("is listed twice".to_owned());
+        }
+        for name in &program.names {
+            let Source::Program(from) = &name.read else {
+                continue;
+            };
+            if *from == program.name {
+                problem(format!("{} reads the program itself", name.name));
+            } else if !programs.iter().any(|p| p.name == *from) {
+                problem(format!("{} reads ./{from}, which is not here", name.name));
+            }
+        }
+        let sources: Vec<&Source> = program
+            .names
+            .iter()
+            .map(|name| &name.read)
+            .filter(|read| **read != Source::Asked)
+            .collect();
+        let distinct = sources
+            .iter()
+            .enumerate()
+            .all(|(n, read)| !sources.iter().take(n).any(|earlier| earlier == read));
+        if !distinct {
+            problem("two names read the same program".to_owned());
+        }
+    }
+}
+
+fn watch(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> Option<Watch> {
+    let mut r = Reader::new(table, "watch", problems);
+    let healthy = r.text("healthy").and_then(|text| {
+        let healthy = Healthy::read(&text);
+        if healthy.is_none() {
+            r.problem(
+                "healthy",
+                format!("{text:?} is not a rule such as behind < 100 and last-input < 5m"),
+            );
+        }
+        healthy
+    });
+    let figures: Vec<Figure> = r
+        .tables("figure", MAX_FIGURES)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(n, table)| figure(table, n, programs, r.problems))
+        .collect();
+    let mut ids = BTreeSet::new();
+    for figure in &figures {
+        if !ids.insert(figure.id.as_str()) {
+            r.problem("figure", format!("{} is listed twice", figure.id));
+        }
+    }
+    let rows = r
+        .table("table")
+        .and_then(|table| rows(table, programs, r.problems));
+    let alerts = r
+        .tables("alert", MAX_ALERTS)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(n, table)| alert(table, n, &ids, r.problems))
+        .collect();
+    r.end();
+    Some(Watch {
+        healthy: healthy?,
+        figures,
+        table: rows,
+        alerts,
+    })
+}
+
+/// The program whose view something on the page reads: the one it names, or
+/// the only one.
+fn viewed(r: &mut Reader<'_>, programs: &[Program]) -> Option<String> {
+    let named = r.maybe_id("program", 63);
+    let program = match (&named, programs) {
+        (Some(name), _) => programs.iter().find(|p| p.name == *name),
+        (None, [only]) => Some(only),
+        (None, []) => return None,
+        (None, _) => {
+            r.problem("program", "is missing: the entry has several");
+            return None;
+        }
+    };
+    match program {
+        Some(program) if program.view.is_some() => Some(program.name.clone()),
+        Some(program) => {
+            r.problem("program", format!("{} keeps no view", program.name));
+            None
+        }
+        None => {
+            r.problem(
+                "program",
+                format!("{} is not here", named.unwrap_or_default()),
+            );
+            None
+        }
+    }
+}
+
+fn figure(
+    table: Table,
+    n: usize,
+    programs: &[Program],
+    problems: &mut Vec<Problem>,
+) -> Option<Figure> {
+    let at = match table.get("id").and_then(Value::as_str) {
+        Some(id) if is_id(id, 63) => format!("watch.figure.{id}"),
+        _ => format!("watch.figure[{n}]"),
+    };
+    let mut r = Reader::new(table, &at, problems);
+    let id = r.id("id", 63);
+    let label = r.line("label", 40);
+    let program = viewed(&mut r, programs);
+    let show = r.text("show").and_then(|text| {
+        let show = match text.as_str() {
+            "count" => Some(Show::Count),
+            "sum" => Some(Show::Sum),
+            "min" => Some(Show::Min),
+            "max" => Some(Show::Max),
+            _ => None,
+        };
+        if show.is_none() {
+            r.problem("show", format!("{text:?} is not count, sum, min or max"));
+        }
+        show
+    });
+    let of = r.maybe_line("of", 63);
+    let is = r.maybe_line("is", 63);
+    if of.is_none() && (is.is_some() || show.is_some_and(|show| show != Show::Count)) {
+        r.problem("of", "is missing: the field to read");
+    }
+    let bad = r.maybe("bad").and_then(|text| {
+        let bad = limit(&text);
+        if bad.is_none() {
+            r.problem("bad", format!("{text:?} is not a comparison such as > 0"));
+        }
+        bad
+    });
+    r.end();
+    Some(Figure {
+        id: id?,
+        label: label?,
+        program: program?,
+        show: show?,
+        of,
+        is,
+        bad,
+    })
+}
+
+fn rows(table: Table, programs: &[Program], problems: &mut Vec<Problem>) -> Option<Rows> {
+    let mut r = Reader::new(table, "watch.table", problems);
+    let program = viewed(&mut r, programs);
+    let mut columns = Vec::new();
+    for (n, table) in r.tables("column", MAX_COLUMNS).into_iter().enumerate() {
+        let mut c = Reader::new(table, &format!("watch.table.column[{n}]"), r.problems);
+        let field = c.line("field", 63);
+        let label = c.line("label", 40);
+        let show = c.text("type").and_then(|text| {
+            let show = match text.as_str() {
+                "text" => Some(Cell::Text),
+                "number" => Some(Cell::Number),
+                "time" => Some(Cell::Time),
+                "state" => Some(Cell::State),
+                _ => None,
+            };
+            if show.is_none() {
+                c.problem(
+                    "type",
+                    format!("{text:?} is not text, number, time or state"),
+                );
+            }
+            show
+        });
+        c.end();
+        if let (Some(field), Some(label), Some(show)) = (field, label, show) {
+            columns.push(Column { field, label, show });
+        }
+    }
+    if columns.is_empty() {
+        r.problem("column", "is missing: a table has at least one");
+    }
+    let first = r.table("first").and_then(|table| {
+        let mut f = Reader::new(table, "watch.table.first", r.problems);
+        let (field, is) = (f.line("field", 63), f.line("is", 63));
+        f.end();
+        Some((field?, is?))
+    });
+    r.end();
+    Some(Rows {
+        program: program?,
+        columns,
+        first,
+    })
+}
+
+fn alert(
+    table: Table,
+    n: usize,
+    figures: &BTreeSet<&str>,
+    problems: &mut Vec<Problem>,
+) -> Option<Alert> {
+    let mut r = Reader::new(table, &format!("watch.alert[{n}]"), problems);
+    let when = r.text("when").and_then(|text| {
+        let when = When::read(&text);
+        match &when {
+            None => r.problem(
+                "when",
+                format!("{text:?} is not a figure compared, such as over > 0"),
+            ),
+            Some(when) if !figures.contains(when.figure.as_str()) => {
+                r.problem(
+                    "when",
+                    format!("{} is not a figure of this page", when.figure),
+                );
+            }
+            Some(_) => {}
+        }
+        when
+    });
+    let lasts = r.maybe("for");
+    if lasts.as_deref().is_some_and(|text| seconds(text).is_none()) {
+        r.problem("for", "is not a length of time such as 90s, 5m, 2h or 1d");
+    }
+    let say = r.line("say", 120);
+    if let Some(say) = &say {
+        let rest = say.replace("{key}", "");
+        if rest.contains('{') || rest.contains('}') {
+            r.problem("say", "fills in {key} and nothing else");
+        }
+    }
+    r.end();
+    Some(Alert {
+        when: when?,
+        lasts,
+        say: say?,
+    })
+}

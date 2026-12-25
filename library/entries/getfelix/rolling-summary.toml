@@ -1,0 +1,99 @@
+# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+format = 1
+id = "getfelix/rolling-summary"
+version = "1.0.0"
+name = "Rolling summary"
+summary = "The count, mean, least and most of a number, for each thing and stretch of time."
+licence = "MIT"
+category = "summaries"
+for = ["home", "company"]
+needs-client = 1
+
+[needs]
+level = 12
+
+[[program]]
+name = "summary"
+kind = "stream"
+module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+view = "summary"
+
+[program.names]
+in = { read = "?", label = "Readings" }
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Number to read"
+help = "Where the number is in a record."
+default = "/value"
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Where a record says which thing it is about. Each one is judged on its own."
+default = "one thing, all"
+
+[[program.setting]]
+id = "every"
+type = "duration"
+label = "Every"
+help = "The length of a stretch."
+default = "1m"
+min = "1s"
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most things in one stretch"
+help = "One more is rejected until the next."
+default = "1000"
+min = 1
+max = 2500
+whole = true
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "things"
+label = "Things counted"
+show = "count"
+of = "key"
+
+[[watch.figure]]
+id = "records"
+label = "Records in the last stretch"
+show = "sum"
+of = "count"
+
+[[watch.table.column]]
+field = "key"
+label = "Thing"
+type = "text"
+
+[[watch.table.column]]
+field = "to"
+label = "Until"
+type = "time"
+
+[[watch.table.column]]
+field = "count"
+label = "Records"
+type = "number"
+
+[[watch.table.column]]
+field = "mean"
+label = "Mean"
+type = "number"
+
+[[watch.table.column]]
+field = "min"
+label = "Least"
+type = "number"
+
+[[watch.table.column]]
+field = "max"
+label = "Most"
+type = "number"

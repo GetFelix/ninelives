@@ -1,0 +1,56 @@
+# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+format = 1
+id = "getfelix/remove-duplicates"
+version = "1.0.0"
+name = "Remove duplicates"
+summary = "Passes a record on once and drops the ones like it for a while."
+licence = "MIT"
+category = "routing"
+for = ["home", "company"]
+needs-client = 1
+
+[needs]
+level = 12
+
+[[program]]
+name = "dedupe"
+kind = "stream"
+module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+[program.names]
+in = { read = "?", label = "Records" }
+
+[[program.setting]]
+id = "same"
+type = "field"
+label = "What makes two the same"
+help = "Records with the same value here are the same one."
+default = "the whole record"
+
+[[program.setting]]
+id = "within"
+type = "duration"
+label = "For"
+help = "How long after a record one like it is dropped."
+default = "1h"
+min = "1s"
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most records to remember"
+help = "When it is full it forgets the oldest, so a late duplicate of that one goes on."
+default = "10000"
+min = 1
+max = 20000
+whole = true
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Writes each record under this name."
+default = "no name"
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"

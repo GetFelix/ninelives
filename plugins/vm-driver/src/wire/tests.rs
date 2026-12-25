@@ -38,8 +38,8 @@ fn a_vm_entry() {
     assert_eq!(d.spec.disks.len(), 2);
     assert!(d.spec.disks[1].read_only && !d.spec.disks[1].boot);
     assert_eq!(
-        (d.spec.vars.as_str(), d.spec.disks[1].volume.as_str()),
-        ("vm-7f3c-vars", "vm-7f3c-data")
+        (d.spec.vars.as_str(), &d.spec.disks[1].source),
+        ("vm-7f3c-vars", &Source::Volume("vm-7f3c-data".into()))
     );
     assert_eq!(d.spec.nics[1].mac.to_string(), "52:54:00:12:34:57");
     assert_eq!((d.spec.nics[0].vlan, d.spec.nics[1].vlan), (120, 4094));
@@ -148,14 +148,80 @@ fn keys() {
 
 #[test]
 fn statuses() {
-    assert_eq!(status(Qemu::Running { version: 3 })["state"], "running");
-    assert_eq!(status(Qemu::Running { version: 3 })["version"], 3);
     assert_eq!(
-        status(Qemu::Exited {
-            at: 1,
-            asked: false
-        })["state"],
+        status(Qemu::Running { version: 3 }, true)["state"],
+        "running"
+    );
+    assert_eq!(status(Qemu::Running { version: 3 }, true)["version"], 3);
+    assert_eq!(
+        status(
+            Qemu::Exited {
+                at: 1,
+                asked: false
+            },
+            true
+        )["state"],
         "crashed"
     );
-    assert_eq!(status(Qemu::Fenced)["state"], "fenced");
+    assert_eq!(status(Qemu::Fenced, true)["state"], "fenced");
+    // Whether anything of it is here, for the placement controller.
+    assert_eq!(status(Qemu::Absent, false)["here"], false);
+    assert_eq!(status(Qemu::Running { version: 3 }, true)["here"], true);
+}
+
+const APP_VM: &str = r#"{
+  "format": 1,
+  "power": "on",
+  "spec": {
+    "vcpus": 2,
+    "memory_mib": 2048,
+    "vars": "vm-7f3c-vars",
+    "disks": [
+      {"image": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "namespace": "system", "serial": "runner", "read_only": true, "boot": true},
+      {"image": "abababababababababababababababababababababababababababababababab", "namespace": "acme", "serial": "c0", "read_only": true},
+      {"volume": "vm-7f3c-data", "serial": "v-data"}
+    ],
+    "app": {"volumes": ["data"], "format": 1, "containers": [{"name": "ocr", "disk": "c0"}]}
+  }
+}"#;
+
+#[test]
+fn an_app_vm_entry() {
+    let d = vm_desired(&id(), 2, APP_VM.as_bytes()).unwrap();
+    assert!(
+        matches!(&d.spec.disks[0].source, Source::Image { id, namespace } if id.starts_with("0f0f") && namespace == "system")
+    );
+    assert_eq!(
+        d.spec.disks[2].source,
+        Source::Volume("vm-7f3c-data".into())
+    );
+    // The description as the guest reads it: no spaces, keys in order.
+    assert_eq!(
+        d.spec.app.unwrap().description,
+        br#"{"containers":[{"disk":"c0","name":"ocr"}],"format":1,"volumes":["data"]}"#
+    );
+}
+
+#[test]
+fn an_app_entry_that_does_not_hold() {
+    // A disk names a volume and an image, or neither, or an image without
+    // its namespace, or a namespace for a volume.
+    for disk in [
+        r#"{"volume": "vm-7f3c-data", "image": "abababababababababababababababababababababababababababababababab", "serial": "c0", "read_only": true}"#,
+        r#"{"serial": "c0", "read_only": true}"#,
+        r#"{"image": "abababababababababababababababababababababababababababababababab", "serial": "c0", "read_only": true}"#,
+        r#"{"volume": "vm-7f3c-data", "namespace": "acme", "serial": "c0", "read_only": true}"#,
+    ] {
+        let entry = APP_VM.replace(r#"{"volume": "vm-7f3c-data", "serial": "v-data"}"#, disk);
+        assert!(vm_desired(&id(), 2, entry.as_bytes()).is_err(), "{disk}");
+    }
+    // An image disk that would be written.
+    let writable = APP_VM.replace(r#""serial": "c0", "read_only": true"#, r#""serial": "c0""#);
+    assert!(vm_desired(&id(), 2, writable.as_bytes()).is_err());
+    // An app beside cloud-init.
+    let both = APP_VM.replace(
+        r#""app":"#,
+        r#""cloud_init": {"user": "ops", "host_name": "web-1", "networks": []}, "app":"#,
+    );
+    assert!(vm_desired(&id(), 2, both.as_bytes()).is_err());
 }

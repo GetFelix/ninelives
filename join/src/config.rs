@@ -48,7 +48,8 @@ const TAG_ISSUER_ROOT: u16 = 5;
 const TAG_CLUSTER_ROOT: u16 = 6;
 const TAG_INTERNAL_ROOT: u16 = 7;
 const TAG_RAFT_ROOT: u16 = 8;
-const LAST_TAG: u16 = TAG_RAFT_ROOT;
+const TAG_STORAGE_ROOT: u16 = 9;
+const LAST_TAG: u16 = TAG_STORAGE_ROOT;
 
 /// The only tag that may repeat, in consecutive records, at most this often.
 const MAX_ISSUER_ADDRESSES: usize = 4;
@@ -76,6 +77,7 @@ pub struct JoinConfig {
     cluster_root: [u8; 32],
     internal_root: [u8; 32],
     raft_root: [u8; 32],
+    storage_root: [u8; 32],
 }
 
 impl JoinConfig {
@@ -128,6 +130,12 @@ impl JoinConfig {
     pub fn raft_root(&self) -> &[u8; 32] {
         &self.raft_root
     }
+
+    /// SHA-256 of the storage CA's SubjectPublicKeyInfo (0029).
+    #[must_use]
+    pub fn storage_root(&self) -> &[u8; 32] {
+        &self.storage_root
+    }
 }
 
 // By hand, so the secret never reaches a log.
@@ -142,6 +150,7 @@ impl fmt::Debug for JoinConfig {
             .field("cluster_root", &Hex(&self.cluster_root))
             .field("internal_root", &Hex(&self.internal_root))
             .field("raft_root", &Hex(&self.raft_root))
+            .field("storage_root", &Hex(&self.storage_root))
             .finish()
     }
 }
@@ -358,6 +367,7 @@ struct Fields {
     cluster_root: Option<[u8; 32]>,
     internal_root: Option<[u8; 32]>,
     raft_root: Option<[u8; 32]>,
+    storage_root: Option<[u8; 32]>,
 }
 
 fn parse_body(body: &[u8]) -> Result<Box<JoinConfig>, ConfigError> {
@@ -380,6 +390,7 @@ fn parse_body(body: &[u8]) -> Result<Box<JoinConfig>, ConfigError> {
         cluster_root: fields.cluster_root.ok_or(missing(TAG_CLUSTER_ROOT))?,
         internal_root: fields.internal_root.ok_or(missing(TAG_INTERNAL_ROOT))?,
         raft_root: fields.raft_root.ok_or(missing(TAG_RAFT_ROOT))?,
+        storage_root: fields.storage_root.ok_or(missing(TAG_STORAGE_ROOT))?,
     }))
 }
 
@@ -422,6 +433,7 @@ fn read_record(fields: &mut Fields, tag: u16, content: &[u8]) -> Result<(), Conf
         TAG_CLUSTER_ROOT => fields.cluster_root = Some(content.try_into().map_err(|_| wrong())?),
         TAG_INTERNAL_ROOT => fields.internal_root = Some(content.try_into().map_err(|_| wrong())?),
         TAG_RAFT_ROOT => fields.raft_root = Some(content.try_into().map_err(|_| wrong())?),
+        TAG_STORAGE_ROOT => fields.storage_root = Some(content.try_into().map_err(|_| wrong())?),
         _ => return Err(ConfigError::UnknownTag(tag)),
     }
     Ok(())
@@ -434,7 +446,7 @@ fn read_record(fields: &mut Fields, tag: u16, content: &[u8]) -> Result<(), Conf
 /// one a connection can go to: not port 0, not unspecified, multicast or
 /// broadcast. One spelling per address keeps the duplicate check and the logs
 /// honest.
-fn parse_address(content: &[u8]) -> Option<SocketAddr> {
+pub(crate) fn parse_address(content: &[u8]) -> Option<SocketAddr> {
     let text = std::str::from_utf8(content).ok().filter(|t| t.is_ascii())?;
     let address = if text.starts_with('[') {
         let v6: SocketAddrV6 = text.parse().ok()?;
@@ -497,6 +509,8 @@ pub struct Roots {
     pub internal: [u8; 32],
     /// The Raft CA.
     pub raft: [u8; 32],
+    /// The storage CA (0029).
+    pub storage: [u8; 32],
 }
 
 impl JoinConfig {
@@ -525,6 +539,7 @@ impl JoinConfig {
             cluster_root: roots.cluster,
             internal_root: roots.internal,
             raft_root: roots.raft,
+            storage_root: roots.storage,
         };
         // One set of rules: encode without checks, then read it back.
         let bytes = encode_unchecked(&candidate)?;
@@ -545,7 +560,7 @@ impl JoinConfig {
         }
     }
 
-    /// The four root fingerprints.
+    /// The five root fingerprints.
     #[must_use]
     pub fn roots(&self) -> Roots {
         Roots {
@@ -553,6 +568,7 @@ impl JoinConfig {
             cluster: self.cluster_root,
             internal: self.internal_root,
             raft: self.raft_root,
+            storage: self.storage_root,
         }
     }
 }
@@ -606,6 +622,7 @@ fn unpadded(config: &JoinConfig) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
     record(TAG_CLUSTER_ROOT, &config.cluster_root)?;
     record(TAG_INTERNAL_ROOT, &config.internal_root)?;
     record(TAG_RAFT_ROOT, &config.raft_root)?;
+    record(TAG_STORAGE_ROOT, &config.storage_root)?;
 
     let length = u32::try_from(body.len()).map_err(|_| ConfigError::BadBodyLength(u32::MAX))?;
     if body.len() > MAX_BODY {

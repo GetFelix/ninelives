@@ -119,11 +119,13 @@ impl World {
             cluster_root: ca("cluster"),
             internal_root: ca("internal"),
             raft_root: ca("raft"),
+            storage_root: ca("storage"),
             certs,
             env: vec![
                 ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
                 ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
             ],
+            seed: None,
         };
         Self {
             keys,
@@ -226,7 +228,7 @@ fn every_kind_goes_to_its_service_s_directory() {
             .map(str::to_owned),
     );
     want.extend(
-        ["issuer", "cluster", "internal", "raft"]
+        ["issuer", "cluster", "internal", "raft", "storage"]
             .into_iter()
             .map(|n| format!("trust/{n}.pem")),
     );
@@ -465,4 +467,45 @@ fn saved_issuer_lines_must_be_the_join_s_own() {
     w.save(&disk);
     disk.write(ISSUERS, b"", MODE_PENDING).unwrap();
     assert!(load(&disk).unwrap().issuers.is_empty());
+}
+
+/// A founding core member's seed goes to `nl-form`'s credential
+/// directory, at the certificates' mode; the bootstrap token from step 8 ends
+/// `join/env` with the join's other lines.
+#[test]
+fn a_founding_member_s_seed_and_bootstrap_token_are_installed() {
+    let mut w = World::new(Role::Core);
+    w.issued.seed = Some(br#"{"display_name":"lab"}"#.to_vec());
+    let disk = Disk::default();
+    w.save(&disk);
+    let token = format!("FELIX_BOOTSTRAP_TOKEN={}\n", "ab".repeat(32));
+    disk.write(ISSUERS, token.as_bytes(), MODE_PENDING).unwrap();
+    let saved = load(&disk).unwrap();
+    assert_eq!(install(&disk, &saved), Ok(Role::Core));
+    assert_eq!(
+        disk.file("credentials/form/seed.json").unwrap(),
+        br#"{"display_name":"lab"}"#
+    );
+    assert_eq!(disk.mode("credentials/form/seed.json"), Some(0o640));
+    let env = String::from_utf8(disk.file(ENV).unwrap()).unwrap();
+    assert!(env.ends_with(&token), "{env}");
+    // No seed, no file.
+    let w = World::new(Role::Core);
+    let disk = Disk::default();
+    let saved = w.saved(&disk);
+    assert_eq!(install(&disk, &saved), Ok(Role::Core));
+    assert_eq!(disk.file("credentials/form/seed.json"), None);
+}
+
+#[test]
+fn only_a_core_machine_installs_a_seed() {
+    let mut w = World::new(Role::Storage);
+    w.issued.seed = Some(b"{}".to_vec());
+    let disk = Disk::default();
+    let saved = w.saved(&disk);
+    assert_eq!(
+        install(&disk, &saved),
+        Err(Stop::Permanent(Reason::SavedAnswer))
+    );
+    assert!(disk.paths().iter().all(|p| p.starts_with("join/")));
 }

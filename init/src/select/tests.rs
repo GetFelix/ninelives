@@ -212,7 +212,7 @@ fn without_the_data_partition_only_time_and_network_run() {
 
 #[test]
 fn a_service_with_join_env_runs_and_waits_for_the_env() {
-    let (specs, role) = this_boot(valid(), Some(RoleFile::Read(Ok(Role::Core))));
+    let (specs, role) = this_boot(valid(), Some(RoleFile::Read(Ok(Role::Core))), true);
     assert_eq!(role, phases::Role::Settled);
     let felixd = specs
         .iter()
@@ -225,8 +225,31 @@ fn a_service_with_join_env_runs_and_waits_for_the_env() {
             .filter(|s| s.name != "felixd")
             .all(|s| !s.join_env)
     );
-    let (specs, role) = this_boot(valid(), None);
+    let (specs, role) = this_boot(valid(), None, true);
     assert_eq!((names(&specs), role), (vec!["time"], phases::Role::Settled));
+}
+
+/// A machine with no hypervisor clock, a physical one or qemu under TCG,
+/// runs every service but the one whose sandbox names it, with or without
+/// the data partition.
+#[test]
+fn without_the_hypervisors_clock_the_service_that_needs_it_does_not_run() {
+    let mut config = valid().clone();
+    let time = config.services.iter_mut().find(|s| s.name == "time");
+    time.expect("a time service").landlock.devices = vec![ptp::DEVICE.to_owned()];
+    let config: &'static Config = Box::leak(Box::new(config));
+    for data in [
+        None,
+        Some(RoleFile::Absent),
+        Some(RoleFile::Read(Ok(Role::Core))),
+    ] {
+        let (with, role) = this_boot(config, data, true);
+        let (without, same) = this_boot(config, data, false);
+        assert_eq!(role, same);
+        assert!(names(&with).contains(&"time"));
+        let rest: Vec<_> = names(&with).into_iter().filter(|n| *n != "time").collect();
+        assert_eq!(names(&without), rest);
+    }
 }
 
 // --------------------------------------------------------------- the env file

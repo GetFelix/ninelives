@@ -94,6 +94,19 @@ class Document(unittest.TestCase):
         self.assertEqual(self.by_id["SPDXRef-component-felixd"]["licenseDeclared"], "MIT")
         self.assertEqual(self.by_id["SPDXRef-Image"]["checksums"][0]["checksumValue"], "9" * 64)
 
+    def test_the_join_s_programs_are_listed_each_with_its_hash(self):
+        join = {"nl-join": {"sha256": "1" * 64}, "nl-tpm": {"sha256": "2" * 64}, "nl-renew": {"sha256": "3" * 64},
+                "nl-form": {"sha256": "4" * 64}}
+        doc = sb.sbom({**INV, "join": join}, "ninelives-dev-x", "9" * 64)
+        by_id = {p["SPDXID"]: p for p in doc["packages"]}
+        for name, item in join.items():
+            ref = sb.spdx_ref("join", name)
+            self.assertEqual(by_id[ref]["name"], name)
+            self.assertEqual(by_id[ref]["checksums"], [{"algorithm": "SHA256", "checksumValue": item["sha256"]}])
+            self.assertEqual(by_id[ref]["licenseDeclared"], "MIT")
+            self.assertIn({"spdxElementId": "SPDXRef-Image", "relationshipType": "CONTAINS", "relatedSpdxElement": ref},
+                          doc["relationships"])
+
     def test_the_issuer_images_nl_issuer_is_listed(self):
         self.assertNotIn("SPDXRef-issuer", self.by_id)
         doc = sb.sbom({**INV, "issuer": {"sha256": "5" * 64}}, "ninelives-dev-x", "9" * 64)

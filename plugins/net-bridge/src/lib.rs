@@ -23,3 +23,10 @@ pub mod rtnl;
 mod sys;
 #[cfg(target_os = "linux")]
 pub mod taps;
+
+/// Moves the calling thread into a network namespace of its own, for other
+/// crates' tests that run the taps socket.
+#[cfg(all(target_os = "linux", feature = "test-util"))]
+pub fn enter_new_netns() -> std::io::Result<()> {
+    sys::enter_new_netns()
+}

@@ -8,26 +8,10 @@
 # program allows every call; these services test the init and the mounts,
 # not a filter.
 
-# The network service's stand-in (init.md, "Programs it starts"; #265):
-# until the DHCP client exists, a multi-machine test in qemu gives each
-# machine's NIC a MAC under 52:54:00:4e:4c and this service gives the NIC
-# the address its last byte names, 10.77.0.<byte>/24, then waits like the
-# client it replaces. With no such NIC, as in every single-machine boot, it
-# changes nothing. It is the config check's `network` service, so it holds
-# CAP_NET_ADMIN in phase 1 as the DHCP applier will, and nothing more.
-[[service]]
-name = "network"
-roles = ["core", "storage", "worker"]
-phase = 1
-kind = "long-running"
-exec = ["/usr/lib/ninelives/init", "probe", "net"]
-uid = 1930
-gid = 1930
-ambient = ["CAP_NET_ADMIN"]
-seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
-landlock = { read = ["/usr", "/sys"], execute = ["/usr"] }
-stop_timeout_s = 5
-cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+# The network service is the base config's own (images/init.toml,
+# network.md): the smoke cluster's host serves each machine its address by
+# DHCP on its bridge (scripts/smoke_cluster.py), and the --rogue-ntp boot
+# gets its address from qemu's user network.
 
 # The three-machine smoke test's Felix (#265; scripts/smoke_cluster.py):
 # a control plane, a broker and felixd on every machine, as a NineLives
@@ -603,9 +587,10 @@ landlock = { read = ["/usr", "/var/lib/ninelives/probe-fill"], execute = ["/usr"
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
 
-# Writes 48 MiB to stdout as fast as its pipe takes them, then exits (#50;
-# init.md, I14 and the I15 size bound). PID 1 reads it a few chunks a wakeup
-# and drops what the worker cannot take, so the loop keeps going; what is
+# Writes 48 MiB to stdout, the first 16 as fast as its pipe takes them, then
+# exits (#50; init.md, I14 and the I15 size bound). PID 1 reads it a few
+# chunks a wakeup and drops what the worker cannot take, so the loop keeps
+# going; the other 32 are paced so that a disk keeps up with them. What is
 # written goes to $DATA/init/output/probe-flood, which must stay within two
 # files of 16 MiB. fault_image.py's flood fault reads that bound back on the
 # next boot. It needs no state directory: it writes only to its pipe.

@@ -1,11 +1,10 @@
 //! The sample cluster every page reads.
 //!
-//! Mission control has no read path to a real cluster yet (see
-//! docs/components/mission-control.md, "Data"), so this first slice ships one
-//! fixed sample: nine machines, ten workloads, 25 minutes of history from
+//! One fixed sample: nine machines, ten workloads, 25 minutes of history from
 //! 13:40:00 to 14:05:00. Everything here is made up, and the shell says so on
-//! every page. A reader for real state replaces this module behind the same
-//! types.
+//! every page. `follow.rs` fills the same types from a cluster.
+
+use crate::feed::Host;
 
 /// Seconds of history the timeline covers, from 13:40:00.
 pub(crate) const SPAN_S: u32 = 1500;
@@ -408,82 +407,254 @@ pub(crate) const EVENTS: [Event; 3] = [
 
 /// A record in the log tail: (second, where, kind, written by).
 pub(crate) const TAIL: [(u32, &str, &str, &str); 13] = [
-    (600, "wl.temp-alerts.out@9,398", "output", "worker-3"),
-    (690, "wl.temp-stats.out@20,488", "output", "worker-2"),
-    (722, "sys.facts@5,118", "node facts", "worker-2"),
-    (
-        739,
-        "wl.temp-stats.out@20,489",
-        "claim, epoch 5",
-        "worker-3",
-    ),
-    (760, "wl.temp-alerts.out@9,404", "output", "worker-3"),
-    (
-        1100,
-        "wl.temp-alerts.out@9,409",
-        "effect request",
-        "worker-3",
-    ),
+    (600, "/proc/temp-alerts@9398", "output", "worker-3"),
+    (690, "/proc/temp-stats@20488", "output", "worker-2"),
+    (722, "/sys/facts@5118", "node facts", "worker-2"),
+    (739, "/proc/temp-stats@20489", "claim, epoch 5", "worker-3"),
+    (760, "/proc/temp-alerts@9404", "output", "worker-3"),
+    (1100, "/proc/temp-alerts@9409", "effect request", "worker-3"),
     (
         1102,
-        "wl.temp-alerts.resp@77",
+        "/stream/wl.temp-alerts.resp@77",
         "effect response, ok",
         "gpu-1",
     ),
     (
         1285,
-        "sys.intake@1,043",
+        "/sys/intake@1043",
         "request line-4-vision",
         "gabriel@getfelix",
     ),
     (
         1290,
-        "wl.admission.out@412",
+        "/proc/admission@412",
         "accepted",
         "admission on core-1",
     ),
-    (1291, "sys.specs@318", "spec line-4-vision", "projector"),
-    (1296, "wl.line-4-vision.out@0", "claim, epoch 1", "worker-1"),
-    (
-        1420,
-        "wl.line-4-vision.out@57",
-        "effect request",
-        "worker-1",
-    ),
-    (1490, "wl.temp-alerts.out@9,412", "output", "worker-3"),
+    (1291, "/sys/specs@318", "spec line-4-vision", "projector"),
+    (1296, "/proc/line-4-vision@0", "claim, epoch 1", "worker-1"),
+    (1420, "/proc/line-4-vision@57", "effect request", "worker-1"),
+    (1490, "/proc/temp-alerts@9412", "output", "worker-3"),
 ];
+
+/// How many input records a workload has not read. A cluster gives a range: a
+/// workload that writes nothing for a record leaves no mark of having read it
+/// until its next snapshot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Lag {
+    pub(crate) at_least: u64,
+    pub(crate) at_most: u64,
+}
+
+impl Lag {
+    pub(crate) fn exact(n: u64) -> Lag {
+        Lag {
+            at_least: n,
+            at_most: n,
+        }
+    }
+
+    fn unit(self) -> &'static str {
+        match (self.at_least == self.at_most, self.at_most) {
+            (true, 1) => "record",
+            (true, _) => "records",
+            (false, 1) => "record at most",
+            (false, _) => "records at most",
+        }
+    }
+}
+
+impl std::fmt::Display for Lag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.at_least != self.at_most {
+            f.write_str("up to ")?;
+        }
+        f.write_str(&thousands(self.at_most))
+    }
+}
 
 /// One workload as the log stands at 14:05:00.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Workload {
-    pub(crate) name: &'static str,
-    pub(crate) holder: &'static str,
-    pub(crate) epoch: u32,
-    pub(crate) state: &'static str,
-    pub(crate) lag: &'static str,
-    pub(crate) last: &'static str,
-    pub(crate) needs_operator: bool,
+    pub(crate) name: String,
+    pub(crate) holder: String,
+    pub(crate) epoch: String,
+    pub(crate) stand: Stand,
+    /// `stand` in words, with the reason when there is one.
+    pub(crate) state: String,
+    pub(crate) lag: String,
+    /// The input records it has not read yet, once it has started.
+    pub(crate) behind: Option<Lag>,
+    pub(crate) last: String,
+    /// Its last output as a path, for Why. `last` can be a claim.
+    pub(crate) written: Option<String>,
+    /// What its spec says, named, in the order to show it.
+    pub(crate) spec: Vec<(&'static str, String)>,
     pub(crate) system: bool,
 }
 
-const fn w(
-    name: &'static str,
-    holder: &'static str,
-    epoch: u32,
-    state: &'static str,
-    lag: &'static str,
-    last: &'static str,
-) -> Workload {
+/// How a workload stands, for counting and colour.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Stand {
+    Runs,
+    /// It should run and no machine runs it yet.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Waits,
+    /// Someone stopped it.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Stopped,
+    /// Nothing runs it until a person acts.
+    NeedsYou,
+    /// Its records could not be read.
+    #[cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
+    Unknown,
+}
+
+impl Workload {
+    pub(crate) fn needs_operator(&self) -> bool {
+        self.stand == Stand::NeedsYou
+    }
+
+    /// It runs and does not keep up with its input.
+    pub(crate) fn falls_behind(&self) -> bool {
+        self.stand == Stand::Runs && self.behind.is_some_and(|n| n.at_least > KEEPS_UP)
+    }
+
+    /// It runs, and its records do not say whether it keeps up.
+    pub(crate) fn may_be_behind(&self) -> bool {
+        self.stand == Stand::Runs
+            && !self.falls_behind()
+            && self.behind.is_none_or(|n| n.at_most > KEEPS_UP)
+    }
+}
+
+fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -> Workload {
     Workload {
-        name,
-        holder,
-        epoch,
-        state,
-        lag,
-        last,
-        needs_operator: false,
+        name: name.to_string(),
+        holder: holder.to_string(),
+        epoch: epoch.to_string(),
+        stand: Stand::Runs,
+        state: state.to_string(),
+        lag: lag.to_string(),
+        behind: lag
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .map(Lag::exact),
+        last: last.to_string(),
+        written: last
+            .strip_prefix('@')
+            .map(|at| format!("/proc/{name}@{}", at.replace(',', ""))),
+        // The one whose records the sample has.
+        spec: if name == "temp-alerts" {
+            vec![
+                ("Reads", "/proc/temp-stats".to_string()),
+                ("Module", crate::trail::MODULE.to_string()),
+                ("Owner", "jo@acme.example".to_string()),
+                ("May ask for", "ninelives:inference/run@0.1.0".to_string()),
+                (
+                    "Limits",
+                    "64 MiB of memory, 50,000,000 fuel a call".to_string(),
+                ),
+            ]
+        } else {
+            Vec::new()
+        },
         system: false,
     }
+}
+
+/// More records behind than this, and a workload counts as behind.
+pub(crate) const KEEPS_UP: u64 = 10;
+
+/// How a cluster's workloads stand, counted.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Tally {
+    pub(crate) all: u32,
+    pub(crate) need_operator: u32,
+    pub(crate) running: u32,
+    /// Of those that run.
+    pub(crate) behind: u32,
+    /// Of those that run, where it is not known.
+    pub(crate) unsure: u32,
+    /// Stopped, or waiting for a machine.
+    pub(crate) idle: u32,
+    pub(crate) unknown: u32,
+    /// The one furthest behind, and by how many records.
+    pub(crate) most_behind: Option<(String, Lag)>,
+    /// Those whose lag is not known at all.
+    unmeasured: u32,
+}
+
+impl Tally {
+    pub(crate) fn of(workloads: &[Workload]) -> Tally {
+        let count = |f: &dyn Fn(&Workload) -> bool| {
+            u32::try_from(workloads.iter().filter(|w| f(w)).count()).unwrap_or(u32::MAX)
+        };
+        Tally {
+            all: count(&|_| true),
+            need_operator: count(&Workload::needs_operator),
+            running: count(&|w| w.stand == Stand::Runs),
+            behind: count(&Workload::falls_behind),
+            unsure: count(&Workload::may_be_behind),
+            idle: count(&|w| matches!(w.stand, Stand::Waits | Stand::Stopped)),
+            unknown: count(&|w| w.stand == Stand::Unknown),
+            most_behind: workloads
+                .iter()
+                .filter(|w| w.stand != Stand::Stopped)
+                .filter_map(|w| Some((w.name.clone(), w.behind.filter(|n| n.at_most > 0)?)))
+                .max_by_key(|(_, n)| (n.at_most, n.at_least)),
+            unmeasured: count(&|w| w.stand != Stand::Stopped && w.behind.is_none()),
+        }
+    }
+
+    /// How many need `whom`: "1 needs you", "2 need you".
+    pub(crate) fn needing(&self, whom: &str) -> String {
+        let verb = if self.need_operator == 1 {
+            "needs"
+        } else {
+            "need"
+        };
+        format!("{} {verb} {whom}", self.need_operator)
+    }
+
+    pub(crate) fn keeping_up(&self) -> u32 {
+        self.running
+            .saturating_sub(self.behind)
+            .saturating_sub(self.unsure)
+    }
+
+    /// The most records any workload is behind, their unit, and which it is.
+    pub(crate) fn most(&self) -> (String, &'static str, String) {
+        match &self.most_behind {
+            Some((name, lag)) => (thousands(lag.at_most), lag.unit(), name.clone()),
+            None if self.unmeasured > 0 => (
+                "–".to_string(),
+                "",
+                format!("not known for {}", self.unmeasured),
+            ),
+            None => (
+                "0".to_string(),
+                "records",
+                "every workload keeps up".to_string(),
+            ),
+        }
+    }
+}
+
+/// The machines as a list shows them.
+pub(crate) fn hosts() -> Vec<Host> {
+    machines()
+        .into_iter()
+        .map(|m| Host {
+            id: m.id.to_string(),
+            group: m.role.group().to_string(),
+            lost: m.lost(),
+            word: m
+                .cpu_pct
+                .map_or_else(|| "lost".to_string(), |p| format!("{p}%")),
+        })
+        .collect()
 }
 
 /// Needs-you first, then as the mockup orders them.
@@ -496,7 +667,7 @@ pub(crate) fn workloads() -> Vec<Workload> {
         "not started",
         "none",
     );
-    cam.needs_operator = true;
+    cam.stand = Stand::NeedsYou;
     let mut admission = w("admission", "core-1", 3, "running", "0", "@412");
     admission.system = true;
     let mut scheduler = w("scheduler", "core-2", 2, "running", "0", "@2,290");
@@ -554,7 +725,7 @@ pub(crate) const RECORDS: [Record; 10] = [
         sum: "alert line-4 zone-2: 74.1 °C over 70 for 3 min",
         body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"temp_c\": 74.1,\n  \"over_limit_s\": 184,\n  \"level\": \"warn\",\n  \"vision_check\": \"ok\"\n}",
         note: "",
-        meta: "written by worker-3 · epoch 2 · input wl.temp-stats.out@20,511",
+        meta: "written by worker-3 · epoch 2 · input /proc/temp-stats@20511",
     },
     Record {
         off: 9411,
@@ -563,7 +734,7 @@ pub(crate) const RECORDS: [Record; 10] = [
         sum: "inference ok in 340 ms",
         body: "{\n  \"request\": 9409,\n  \"status\": \"ok\",\n  \"ms\": 340,\n  \"label\": \"no-smoke\"\n}",
         note: "",
-        meta: "read from wl.temp-alerts.resp@77, written by gpu-1",
+        meta: "read from /stream/wl.temp-alerts.resp@77, written by gpu-1",
     },
     Record {
         off: 9410,
@@ -581,7 +752,7 @@ pub(crate) const RECORDS: [Record; 10] = [
         sum: "inference/run, camera line-4-cam-2",
         body: "{\n  \"effect\": \"ninelives:inference/run@0.1.0\",\n  \"model\": \"smoke-v3\",\n  \"input\": \"frame line-4-cam-2 #88213\"\n}",
         note: "",
-        meta: "written by worker-3 · epoch 2 · input wl.temp-stats.out@20,509",
+        meta: "written by worker-3 · epoch 2 · input /proc/temp-stats@20509",
     },
     Record {
         off: 9408,
@@ -635,7 +806,7 @@ pub(crate) const RECORDS: [Record; 10] = [
         sum: "timed out after 3 s",
         body: "{\n  \"request\": 9401,\n  \"status\": \"timeout\",\n  \"ms\": 3000\n}",
         note: "",
-        meta: "read from wl.temp-alerts.resp@76, written by gpu-1",
+        meta: "read from /stream/wl.temp-alerts.resp@76, written by gpu-1",
     },
 ];
 
@@ -715,6 +886,55 @@ mod tests {
     }
 
     #[test]
+    fn a_tally_counts_each_workload_once() {
+        let t = Tally::of(&workloads());
+        assert_eq!((t.all, t.running, t.need_operator), (10, 9, 1));
+        assert_eq!((t.keeping_up(), t.behind), (7, 2));
+        assert_eq!(
+            t.most(),
+            ("41".to_string(), "records", "line-4-vision".to_string())
+        );
+        assert_eq!(t.keeping_up() + t.behind + t.need_operator, t.all);
+        assert_eq!(Tally::of(&[]), Tally::default());
+        assert_eq!(t.needing("you"), "1 needs you");
+        assert_eq!(Tally::default().needing("you"), "0 need you");
+    }
+
+    #[test]
+    fn a_workloads_last_record_has_a_path() {
+        let row = |last| w("a", "node-1", 1, "running", "0", last);
+        assert_eq!(row("@1,234").written.as_deref(), Some("/proc/a@1234"));
+        assert_eq!(row("none").written, None);
+    }
+
+    #[test]
+    fn what_is_not_known_is_not_counted_as_keeping_up() {
+        let mut row = w("a", "node-1", 1, "running", "0", "@1");
+        let tally = |row: &Workload| Tally::of(std::slice::from_ref(row));
+        assert_eq!(tally(&row).keeping_up(), 1);
+        row.behind = None;
+        let t = tally(&row);
+        assert_eq!((t.keeping_up(), t.behind, t.unsure), (0, 0, 1));
+        assert_eq!(t.most().2, "not known for 1");
+        row.stand = Stand::Waits;
+        assert_eq!(tally(&row).most().2, "not known for 1");
+        row.stand = Stand::Runs;
+        row.behind = Some(Lag {
+            at_least: 0,
+            at_most: 1_500,
+        });
+        let t = tally(&row);
+        assert_eq!((t.keeping_up(), t.behind, t.unsure), (0, 0, 1));
+        assert_eq!(t.most(), ("1,500".into(), "records at most", "a".into()));
+        assert_eq!(row.behind.unwrap().to_string(), "up to 1,500");
+        row.behind = Some(Lag {
+            at_least: 11,
+            at_most: 1_011,
+        });
+        assert_eq!((tally(&row).behind, tally(&row).unsure), (1, 0));
+    }
+
+    #[test]
     fn on_timeline_reads_clock_times() {
         assert_eq!(on_timeline("13:40:00"), Some(0));
         assert_eq!(on_timeline("14:04:58"), Some(1498));
@@ -748,8 +968,8 @@ mod tests {
     #[test]
     fn needs_operator_comes_first() {
         let ws = workloads();
-        assert!(ws.first().is_some_and(|w| w.needs_operator));
-        assert_eq!(ws.iter().filter(|w| w.needs_operator).count(), 1);
+        assert!(ws.first().is_some_and(|w| w.needs_operator()));
+        assert_eq!(ws.iter().filter(|w| w.needs_operator()).count(), 1);
     }
 
     #[test]

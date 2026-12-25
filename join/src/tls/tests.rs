@@ -4,6 +4,7 @@
 
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -371,4 +372,213 @@ fn the_config_offers_only_a_fresh_tls_1_3_handshake() {
             .all(|s| s.version() == &rustls::version::TLS13)
     );
     assert!(client_config("Not A Name!", [0; 32]).is_err());
+}
+
+/// A subjectAltName iPAddress for an IPv4 address, as a whole GeneralName.
+fn ip_san(ip: [u8; 4]) -> Vec<u8> {
+    let mut name = vec![0x87, 4];
+    name.extend_from_slice(&ip);
+    name
+}
+
+/// A control plane at 127.0.0.1 whose API certificate chains to a cluster
+/// root (felix-tokens.md, "One exchange"), and the client the helper uses.
+fn control_plane(
+    edit: impl Fn(&mut Spec),
+) -> (
+    Vec<u8>,
+    Arc<ServerConfig>,
+    CertificateDer<'static>,
+    PrivateKeyDer<'static>,
+) {
+    let root = Signer::new("cluster root");
+    let root_der = testcert::sign(&Spec::ca(&root.name, root.spki()), &root);
+    let api = Signer::new("control plane");
+    let mut spec = Spec::leaf(&api.name, api.spki(), &[EKU_SERVER]);
+    spec.sans = vec![ip_san([127, 0, 0, 1])];
+    edit(&mut spec);
+    let api_der = testcert::sign(&spec, &root);
+    let client = Signer::new("felixd");
+    let client_der = testcert::sign(
+        &Spec::leaf(&client.name, client.spki(), &[EKU_CLIENT]),
+        &root,
+    );
+    (
+        root_der.clone(),
+        server_config(vec![api_der, root_der], api.pkcs8()),
+        CertificateDer::from(client_der),
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(client.pkcs8())),
+    )
+}
+
+fn reach_control_plane(
+    roots: &[Vec<u8>],
+    server: Arc<ServerConfig>,
+    client: (CertificateDer<'static>, PrivateKeyDer<'static>),
+) -> bool {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let served = serve(listener, server, Vec::new());
+    let config =
+        control_plane_config_at(roots, vec![client.0], client.1, Arc::new(FixedTime(NOW))).unwrap();
+    let ok = TcpStream::connect(address)
+        .ok()
+        .and_then(|tcp| handshake(tcp, Arc::new(config), "127.0.0.1").ok())
+        .is_some();
+    drop(served.join());
+    ok
+}
+
+#[test]
+fn the_control_plane_is_checked_against_the_cluster_roots_and_its_address() {
+    let (root, server, cert, key) = control_plane(|_| {});
+    assert!(reach_control_plane(
+        std::slice::from_ref(&root),
+        server,
+        (cert.clone(), key.clone_key())
+    ));
+    // Another cluster's root.
+    let (_, server, _, _) = control_plane(|_| {});
+    assert!(!reach_control_plane(
+        std::slice::from_ref(&root),
+        server,
+        (cert.clone(), key.clone_key())
+    ));
+    // A certificate for another address, or for a name only.
+    let (root, server, cert, key) = control_plane(|s| s.sans = vec![ip_san([10, 0, 0, 11])]);
+    assert!(!reach_control_plane(&[root], server, (cert, key)));
+    let (root, server, cert, key) = control_plane(|s| {
+        s.sans.clear();
+        s.dns = Some("127.0.0.1".to_owned());
+    });
+    assert!(!reach_control_plane(&[root], server, (cert, key)));
+    // Expired.
+    let (root, server, cert, key) = control_plane(|s| s.not_after = NOW - HOUR);
+    assert!(!reach_control_plane(&[root], server, (cert, key)));
+}
+
+#[test]
+fn a_root_that_does_not_read_is_refused() {
+    let (_, _, cert, key) = control_plane(|_| {});
+    assert!(control_plane_config(&[vec![0x30, 0x00]], vec![cert], key).is_err());
+}
+
+/// A cluster root, an intermediate under it and a client leaf under that,
+/// with the leaf's key: what a renewal presents.
+fn client_chain() -> (Vec<u8>, Vec<u8>, Vec<u8>, Signer) {
+    let root = Signer::new("cluster root");
+    let root_der = testcert::sign(&Spec::ca(&root.name, root.spki()), &root);
+    let intermediate = Signer::new("cluster intermediate");
+    let intermediate_der =
+        testcert::sign(&Spec::ca(&intermediate.name, intermediate.spki()), &root);
+    let leaf = Signer::new("felixd");
+    let leaf_der = testcert::sign(
+        &Spec::leaf(&leaf.name, leaf.spki(), &[EKU_CLIENT]),
+        &intermediate,
+    );
+    (root_der, intermediate_der, leaf_der, leaf)
+}
+
+/// Whether the issuer, trusting only `client_root` for client
+/// certificates as nl-issuer does, takes the chain the client presents.
+fn issuer_takes(client_root: &[u8], chain: Vec<Vec<u8>>, key: &Signer) -> bool {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let issuer = Issuer::new();
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(client_root.to_vec()))
+        .unwrap();
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .unwrap();
+    let server_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issuer.leaf.pkcs8()));
+    let server = ServerConfig::builder_with_details(provider, Arc::new(FixedTime(NOW)))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(
+            issuer
+                .chain()
+                .into_iter()
+                .map(CertificateDer::from)
+                .collect(),
+            server_key,
+        )
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let served = thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut conn = ServerConnection::new(Arc::new(server)).unwrap();
+        while conn.is_handshaking() {
+            if conn.complete_io(&mut tcp).is_err() {
+                return false;
+            }
+        }
+        // The client's last flight, which carries its certificate, may
+        // still be unread when the handshake looks done from here.
+        let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
+        let mut byte = [0u8; 1];
+        tls.read(&mut byte).is_ok()
+    });
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.pkcs8()));
+    let chain = chain.into_iter().map(CertificateDer::from).collect();
+    let config = client_config_at(
+        NAME,
+        issuer.pin(),
+        Arc::new(FixedTime(NOW)),
+        Some((chain, key)),
+    )
+    .unwrap();
+    if let Ok(mut session) = TcpStream::connect(address)
+        .map_err(|_| Stop::Retry)
+        .and_then(|tcp| handshake(tcp, Arc::new(config), NAME))
+    {
+        let _ = session.send(&Message::Assert);
+    }
+    served.join().unwrap()
+}
+
+#[test]
+fn a_renewal_presents_its_intermediate_since_the_issuer_trusts_only_roots() {
+    let (root, intermediate, leaf, key) = client_chain();
+    assert!(issuer_takes(&root, vec![leaf.clone(), intermediate], &key));
+    assert!(!issuer_takes(&root, vec![leaf], &key));
+}
+
+#[test]
+fn a_server_that_answers_a_byte_at_a_time_is_left() {
+    let (listener, address) = listen();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        while stream.write_all(b"x").is_ok() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let started = Instant::now();
+    let mut stream = Until::connect(&address, Duration::from_millis(400)).unwrap();
+    let mut buf = [0u8; 1];
+    let end = loop {
+        if let Err(e) = stream.read(&mut buf) {
+            break e;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20));
+    };
+    // The socket's own timeout, or the check before the read.
+    assert!(
+        matches!(
+            end.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ),
+        "{end}"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(400));
+    assert!(stream.write(b"x").is_err());
+    drop(stream);
+    server.join().unwrap();
 }

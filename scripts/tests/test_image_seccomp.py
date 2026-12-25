@@ -65,7 +65,7 @@ class Tables(unittest.TestCase):
 class Profiles(unittest.TestCase):
     def test_every_profile_compiles_for_both_architectures_and_checks(self):
         names = sp.profile_names()
-        self.assertEqual(names, ["felix-broker", "felix-controlplane", "felixd", "join", "vm-escape"])
+        self.assertEqual(names, ["felix-broker", "felix-controlplane", "felixd", "form", "join", "network", "network-parse", "renew", "tpm", "vm-escape"])
         for name in names:
             for arch in sp.ARCHES:
                 data = sp.compile_profile(name, arch)
@@ -118,6 +118,68 @@ class Profiles(unittest.TestCase):
                 self.assertEqual(run(data, t[call], (4,)), DENY)
             self.assertEqual(run(data, t["pread64"], (4,)), ALLOW)
             for call in ("clone3", "clone", "execveat", "bind", "listen", "accept4", "sendmsg"):
+                self.assertEqual(run(data, t[call]), DENY, call)
+
+    def test_the_join_reads_the_clock_state_on_the_realtime_clock_only(self):
+        # libc's adjtimex is glibc's clock_adjtime(CLOCK_REALTIME, ...).
+        for name in ("join", "renew"):
+            for arch in sp.ARCHES:
+                t = sp.load_tables()[arch]
+                data = sp.compile_profile(name, arch)
+                self.assertEqual(run(data, t["clock_adjtime"], (0,)), ALLOW, (name, arch))
+                self.assertEqual(run(data, t["clock_adjtime"], (1,)), DENY, (name, arch))
+                self.assertNotIn("adjtimex", {c for r in sp.load_profile(name)["allow"] for c in r["calls"]})
+
+    def test_the_renewal_helper(self):
+        for arch in sp.ARCHES:
+            t = sp.load_tables()[arch]
+            data = sp.compile_profile("renew", arch)
+            sock = t["socket"]
+            # The issuer over TCP, nl-tpm over a Unix stream socket; nothing else.
+            for family in (AF_INET, AF_INET6, AF_UNIX):
+                self.assertEqual(run(data, sock, (family, SOCK_STREAM | SOCK_CLOEXEC)), ALLOW, family)
+                self.assertEqual(run(data, sock, (family, SOCK_DGRAM)), DENY, family)
+            self.assertEqual(run(data, sock, (AF_NETLINK, SOCK_DGRAM)), DENY)
+            self.assertEqual(run(data, t["ioctl"], (0, FIONBIO)), ALLOW)
+            self.assertEqual(run(data, t["ioctl"], (0, TIOCGWINSZ)), DENY)
+            # Timeouts and TCP_NODELAY; SO_ERROR after a failed connect.
+            for level, opt in ((1, 20), (1, 21), (6, 1)):
+                self.assertEqual(run(data, t["setsockopt"], (3, level, opt)), ALLOW, (level, opt))
+            for level, opt in ((1, 1), (1, 25), (6, 20), (0, 1)):   # SO_DEBUG, SO_BINDTODEVICE, IP_TOS
+                self.assertEqual(run(data, t["setsockopt"], (3, level, opt)), DENY, (level, opt))
+            self.assertEqual(run(data, t["getsockopt"], (3, 1, 4)), ALLOW)
+            self.assertEqual(run(data, t["getsockopt"], (3, 1, 17)), DENY)
+            # It writes files beneath $DATA but never listens, starts nothing and has no threads.
+            for call in ("bind", "listen", "accept4", "clone", "clone3", "futex", "socketpair", "sendmsg",
+                         "pwrite64", "prctl", "sched_getaffinity"):
+                self.assertEqual(run(data, t[call]), DENY, call)
+
+    def test_nl_tpm(self):
+        for arch in sp.ARCHES:
+            t = sp.load_tables()[arch]
+            data = sp.compile_profile("tpm", arch)
+            sock = t["socket"]
+            self.assertEqual(run(data, sock, (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC)), ALLOW)
+            for family, kind in ((AF_INET, SOCK_STREAM), (AF_INET6, SOCK_STREAM), (AF_UNIX, SOCK_DGRAM),
+                                 (AF_NETLINK, SOCK_DGRAM)):
+                self.assertEqual(run(data, sock, (family, kind)), DENY, (family, kind))
+            for call in ("bind", "listen", "accept4"):
+                self.assertEqual(run(data, t[call]), ALLOW, call)
+            # Only the caller's credentials, and only the two timeouts.
+            self.assertEqual(run(data, t["getsockopt"], (3, 1, 17)), ALLOW)
+            self.assertEqual(run(data, t["getsockopt"], (3, 1, 4)), DENY)
+            self.assertEqual(run(data, t["setsockopt"], (3, 1, 20)), ALLOW)
+            self.assertEqual(run(data, t["setsockopt"], (3, 6, 1)), DENY)
+            # thread::park and nothing else.
+            self.assertEqual(run(data, t["futex"], (0, 137)), ALLOW)
+            for op in (128, 129, 9, 0):   # WAIT_PRIVATE, WAKE_PRIVATE, WAIT_BITSET shared, WAIT shared
+                self.assertEqual(run(data, t["futex"], (0, op)), DENY, op)
+            # No TCP, no file writes beyond the device, no threads, no clock waits.
+            for call in ("connect", "clone", "clone3", "renameat", "mkdirat", "fsync", "fchmod", "ioctl",
+                         "clock_adjtime", "clock_nanosleep", "prctl", "sched_getaffinity"):
+                if call == "ioctl":
+                    self.assertEqual(run(data, t[call], (0, TIOCGWINSZ)), DENY)
+                    continue
                 self.assertEqual(run(data, t[call]), DENY, call)
 
     def test_felixd_and_its_workers(self):
@@ -238,6 +300,23 @@ class Listeners(unittest.TestCase):
                 sp.programs_for(self.config(**ports), "x86_64", self.profiles)
         for ports in ({"listen": ["tcp/7000"]}, {"listen_local": ["tcp/9100"]}):
             self.assertIn(f"{sp.INSTALL_DIR}/server.bpf", sp.programs_for(self.config(**ports), "x86_64", self.profiles))
+
+    def test_a_profile_with_unix_sockets_only_may_listen_without_a_port(self):
+        # nl-tpm's case: its socket is a Unix one, which no TCP port covers.
+        (self.profiles / "unix.toml").write_text(
+            'program = "u"\n[[allow]]\nwhy = "u"\ncalls = ["socket"]\nargs = [{ arg = 0, in = [1] }]\n'
+            '[[allow]]\nwhy = "u"\ncalls = ["bind", "listen", "accept4"]\n')
+        config = {"service": [{"name": "svc", "seccomp": f"{sp.INSTALL_DIR}/unix.bpf"}]}
+        self.assertIn(f"{sp.INSTALL_DIR}/unix.bpf", sp.programs_for(config, "x86_64", self.profiles))
+        self.assertEqual(sp.listen_problems({"name": "tpm"}, sp.load_profile("tpm"), "tpm"), [])
+        # Any other family beside it, or a family under a mask, can listen on TCP.
+        for args in ("[{ arg = 0, in = [1, 2] }]", "[{ arg = 0, mask = 0xff, in = [1] }]",
+                     "[{ arg = 1, in = [1] }]"):
+            (self.profiles / "unix.toml").write_text(
+                f'program = "u"\n[[allow]]\nwhy = "u"\ncalls = ["socket"]\nargs = {args}\n'
+                '[[allow]]\nwhy = "u"\ncalls = ["bind", "listen", "accept4"]\n')
+            with self.assertRaisesRegex(ValueError, "allows listen, but the service lists no TCP port"):
+                sp.programs_for(config, "x86_64", self.profiles)
 
     def test_a_child_pool_never_listens(self):
         # Whatever its service lists: a pool's children have no port.

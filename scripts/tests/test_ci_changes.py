@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "net_bridge", "ipam", "vm_qemu", "security_relay", "vm_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "names", "figures", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -36,27 +36,58 @@ class Outputs(unittest.TestCase):
 
     def test_each_crate_runs_its_own_job_and_those_that_build_from_it(self):
         self.assertEqual(ran("pull_request", "tools/fx/src/run.rs"), {"fx"})
+        self.assertEqual(ran("pull_request", "tools/reader/src/walk.rs"), {"fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "tools/start/src/ready.rs"), {"fx", "mission_control"})
         self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
-        self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
+        # nl-backup fetches images with its record and checks; storage-local
+        # keeps them, and the VM driver and storage-local's driver link it.
+        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver"})
+        # fx reads backups with it.
+        self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
+        self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
-        self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge"})
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam"})
-        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "guest_boot"})
+        self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
+        self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "fx", "mission_control"})
+        # The network service is in every image: its own job and the image's.
+        self.assertEqual(ran("pull_request", "network/src/client.rs"), {"network", "run"})
+        # The responder links net-bridge's taps socket messages, and the VM
+        # driver asks that socket for its taps.
+        self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge", "guest_dhcp", "vm_driver"})
+        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "guest_boot"})
+        # The placement controller checks the spec it writes with vm-qemu's.
+        self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement"})
+        # The name service is a workload of its own, in no image yet; fx and
+        # mission control read names by the program's own crate.
+        self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures"})
+        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
+        self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
+        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
+        # The VM driver runs on the shared host loop.
+        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver"})
         # The driver links storage-local's attach socket messages.
-        self.assertEqual(ran("pull_request", "plugins/storage-local/src/attach/wire.rs"), {"storage_local", "vm_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-local/src/attach/wire.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         self.assertEqual(ran("pull_request", "issuer/src/lib.rs"), {"issuer", "security_relay"})
-        # The issuer and the fuzz targets build from the join.
-        self.assertEqual(ran("pull_request", "join/src/lib.rs"), {"join", "fuzz", "issuer", "fx", "security_relay"})
+        # The issuer and the fuzz targets build from the join, and every
+        # image holds its programs (#5), so the x86_64 image jobs run too.
+        self.assertEqual(ran("pull_request", "join/src/lib.rs") - {"run"}, {"join", "fuzz", "issuer", "fx", "security_relay"})
+        self.assertIn("run", ran("pull_request", "join/src/lib.rs"))
 
     def test_files_a_crates_tests_read_run_it(self):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))
         self.assertIn("init", ran("pull_request", "images/test/init.toml"))
         self.assertIn("fx", ran("pull_request", "images/components.toml"))
-        for f in ("scripts/mission_control_pages.py", ".github/workflows/mission-control.yml"):
+        for f in ("scripts/mission_control_pages.py", "scripts/mission_control_live.py", ".github/workflows/mission-control.yml"):
             self.assertEqual(ran("pull_request", f), {"mission_control"}, f)
+        # The issuer job joins a machine to it with these.
+        self.assertEqual(ran("pull_request", "scripts/join_test.py"), {"issuer"})
+        self.assertIn("issuer", ran("pull_request", "scripts/check_image.py"))
 
     def test_the_workflow_and_the_unsafe_check_run_every_crate_job(self):
         for f in (".github/workflows/ci.yml", "scripts/check_unsafe.py"):
@@ -64,7 +95,7 @@ class Outputs(unittest.TestCase):
 
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
-                  "tools/boot.sh", "rootfs/x"):
+                  "tools/boot.sh", "rootfs/x", "join/src/renewd.rs", "network/src/client.rs"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -82,7 +113,9 @@ class Outputs(unittest.TestCase):
 
     def test_the_image_paths_are_the_ones_the_workflow_had(self):
         # The regex the kernel-changes job ran inline before #276, kept whole.
-        before = (r"^(kernel/|images/|rootfs/|init/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
+        # join/ was added with #5, when the images started holding its programs,
+        # and network/ with the network service's.
+        before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
                   r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh))$|\.github/workflows/ci\.yml$)")

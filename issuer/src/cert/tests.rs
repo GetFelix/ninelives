@@ -221,6 +221,7 @@ pub(crate) struct World {
     pub(crate) cluster: TestCa,
     pub(crate) internal: TestCa,
     pub(crate) raft: TestCa,
+    pub(crate) storage: TestCa,
     pub(crate) start: Start,
     pub(crate) cas: Cas,
     /// The issuer root, which signs operator lists and break-glass
@@ -236,6 +237,7 @@ impl World {
     pub(crate) fn with(cluster: TestCa) -> Self {
         let internal = TestCa::new("internal");
         let raft = TestCa::new("raft");
+        let storage = TestCa::new("storage");
         let issuer_root = crate::operators::tests::Root::new();
         let start = Start {
             issuer: "issuer.lab.example".into(),
@@ -246,15 +248,22 @@ impl World {
                 cluster: cluster.root_key.fingerprint(),
                 internal: internal.root_key.fingerprint(),
                 raft: raft.root_key.fingerprint(),
+                storage: storage.root_key.fingerprint(),
             },
             time: NOW * 1000,
             log_key: None,
         };
-        let cas = Cas::new(cluster.ca_key(), internal.ca_key(), raft.ca_key());
+        let cas = Cas::new(
+            cluster.ca_key(),
+            internal.ca_key(),
+            raft.ca_key(),
+            storage.ca_key(),
+        );
         Self {
             cluster,
             internal,
             raft,
+            storage,
             start,
             cas,
             issuer_root,
@@ -273,6 +282,8 @@ fn leaf(kind: Kind, role: Role, spki: [u8; SPKI_LEN]) -> Leaf<'static> {
         serial: fresh_serial(&SystemRandom::new()).unwrap(),
         spki,
         now: NOW,
+        member: None,
+        address: None,
     }
 }
 
@@ -318,14 +329,17 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             cluster_root: w.cluster.root.clone(),
             internal_root: w.internal.root.clone(),
             raft_root: w.raft.root.clone(),
+            storage_root: w.storage.root.clone(),
             certs,
             env: vec![("FELIXD_NODE_ID".into(), "node-7".into())],
+            seed: None,
         };
         let roots = config::Roots {
             issuer: [1; 32],
             cluster: w.start.roots.cluster,
             internal: w.start.roots.internal,
             raft: w.start.roots.raft,
+            storage: w.start.roots.storage,
         };
         let expected = Expected {
             roots: &roots,
@@ -346,6 +360,12 @@ fn sans(cert: &[u8]) -> Vec<Name> {
         .unwrap()
         .into_iter()
         .map(|t| {
+            if t.tag == IP_ADDRESS {
+                return Name::Ip(match t.content.len() {
+                    4 => IpAddr::from(<[u8; 4]>::try_from(t.content).unwrap()),
+                    _ => IpAddr::from(<[u8; 16]>::try_from(t.content).unwrap()),
+                });
+            }
             let s = std::str::from_utf8(t.content).unwrap().to_owned();
             match t.tag {
                 DNS_NAME => Name::Dns(s),
@@ -354,6 +374,101 @@ fn sans(cert: &[u8]) -> Vec<Name> {
             }
         })
         .collect()
+}
+
+/// A Raft member's Raft certificate names its member number and address,
+/// its API certificate its address; IPv4 and IPv6 alike, and each reads
+/// back and checks as an IP name.
+#[test]
+fn a_raft_member_s_certificates_name_it_and_its_address() {
+    let w = World::new();
+    for address in ["10.0.0.11", "fd00::12"] {
+        let address: IpAddr = address.parse().unwrap();
+        let member = Member {
+            cluster: "lab",
+            number: 3,
+            address,
+        };
+        let sign_as = |kind| {
+            let mut l = leaf(kind, Role::Core, any_spki());
+            l.member = Some(member);
+            sign(&l, &w.start, &w.cas, &SystemRandom::new()).unwrap()
+        };
+        assert_eq!(
+            sans(&sign_as(Kind::ControlPlaneRaft)),
+            [
+                Name::Dns("node-7".into()),
+                Name::Uri("felix:principal:raft-member:lab:3".into()),
+                Name::Ip(address),
+            ]
+        );
+        assert_eq!(
+            sans(&sign_as(Kind::ControlPlaneApi)),
+            [
+                Name::Dns("cp.lab.example".into()),
+                Name::Dns("node-7".into()),
+                Name::Ip(address),
+            ]
+        );
+        // The other kinds are as for any core node.
+        for kind in [Kind::BrokerTls, Kind::BrokerControlPlaneClient] {
+            let mut l = leaf(kind, Role::Core, any_spki());
+            let plain = names(
+                kind,
+                Role::Core,
+                "node-7",
+                &INCARNATION,
+                &w.start,
+                None,
+                None,
+            );
+            l.member = Some(member);
+            let cert = sign(&l, &w.start, &w.cas, &SystemRandom::new()).unwrap();
+            assert_eq!(sans(&cert), plain);
+        }
+    }
+}
+
+/// A core or storage machine's fixed address is on its broker's internal
+/// certificate, which peers dial, and a storage machine's also on the
+/// client listener's, which clients dial; never on a core broker's client
+/// listener, a principal's certificate or a worker's storage peer one.
+#[test]
+fn a_broker_s_certificates_name_its_fixed_address() {
+    let w = World::new();
+    let dns = |s: &str| Name::Dns(s.into());
+    for address in ["10.0.0.21", "fd00::21"] {
+        let address: IpAddr = address.parse().unwrap();
+        let sign_as = |kind, role| {
+            let mut l = leaf(kind, role, any_spki());
+            l.address = Some(address);
+            sans(&sign(&l, &w.start, &w.cas, &SystemRandom::new()).unwrap())
+        };
+        assert_eq!(
+            sign_as(Kind::BrokerTls, Role::Storage),
+            [dns("node-7"), dns("broker.lab.example"), Name::Ip(address)]
+        );
+        for role in [Role::Core, Role::Storage] {
+            assert_eq!(
+                sign_as(Kind::BrokerInternal, role),
+                [dns("node-7"), Name::Ip(address)]
+            );
+        }
+        assert_eq!(sign_as(Kind::BrokerTls, Role::Core), [dns("node-7")]);
+        assert_eq!(sign_as(Kind::StoragePeer, Role::Worker), [dns("node-7")]);
+        for kind in [Kind::FelixdClient, Kind::BrokerControlPlaneClient] {
+            let plain = names(
+                kind,
+                Role::Storage,
+                "node-7",
+                &INCARNATION,
+                &w.start,
+                None,
+                None,
+            );
+            assert_eq!(sign_as(kind, Role::Storage), plain);
+        }
+    }
 }
 
 #[test]

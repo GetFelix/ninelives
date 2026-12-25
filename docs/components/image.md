@@ -99,7 +99,8 @@ that runs them.
   KVM (180 s) is used where the host has it, and has not been tested. The three
   boots, pass and fail rules and corruption cases are the x86_64 ones. The logs
   are `boot-serial-logs-aarch64`.
-- **Size budget.** `images/budget.toml` has an `[aarch64]` table. Its limits are the first build's sizes plus 20%. The kernel
+- **Size budget.** `images/budget.toml` has an `[aarch64]` table. Its limits are the first build's sizes plus 20%,
+  and the root's those of the first build with felixd 0.2.0-preview.3. The kernel
   image is not compressed, so the UKI is larger than x86_64's.
 
 ### Boot test
@@ -414,11 +415,11 @@ repository; changing one is a reviewed pull request
 | Input | Pin | Verified by | On failure |
 |---|---|---|---|
 | **Debian packages**, for the root and for the build's tools | `images/debian.lock`: the snapshot timestamp, the architecture, and every package's name, version and SHA-256, for the root and the tools tree separately | The snapshot's `InRelease` is checked with `gpgv` against the Debian archive keys in `images/keys/debian/`, by fingerprint, never against the runner's keyring. The `Packages` index is checked against the hashes in `InRelease`, and each `.deb` against both the index and the lock. Valid-Until is off (0006); the timestamp is what makes the set fixed. | Build fails |
-| **Debian source packages** (S12) | The same lock, by source package: one `[[root.source]]` entry per source of a root package, with its name, version, archive, pool directory and the SHA-256 of its `.dsc` | `.dsc` hashes from the signed `Sources` index. *Built so far:* `image_lock.py generate --sources` reads each suite's `Sources.xz` against the hash its verified InRelease lists and records the root's sources (a binNMU's by the source version in its `Source` field), and fails if one is missing; a regeneration keeps them once the lock holds them, and `check` requires one entry for every root package's source and no other. *Not built yet:* the locks do not hold them yet, and source packages are not fetched for a release ([#100](https://github.com/GetFelix/ninelives/issues/100)). | Release fails |
+| **Debian source packages** (S12) | The same lock, by source package: one `[[root.source]]` entry per source of a root package, with its name, version, archive, pool directory and the SHA-256 of its `.dsc` | `.dsc` hashes from the signed `Sources` index. *Built so far:* `image_lock.py generate --sources` reads each suite's `Sources.xz` against the hash its verified InRelease lists and records the root's sources (a binNMU's by the source version in its `Source` field), and fails if one is missing; a regeneration keeps them once the lock holds them, and `check` requires one entry for every root package's source and no other. Both locks hold them. *Not built yet:* source packages are not fetched for a release ([#100](https://github.com/GetFelix/ninelives/issues/100)). | Release fails |
 | **Kernel source** | `kernel/VERSION`: the version, the `.tar.xz` URL on cdn.kernel.org and its SHA-256 | The SHA-256 first, then the `.tar.sign` signature over the decompressed tarball with `gpgv` against `kernel/keys/`. The signing key's fingerprint must be in the pinned list (0007). Both checks, because a hash alone trusts the reviewer and a signature alone accepts any release the maintainers signed. The bump job also compares the tarball with `git archive` of the signed stable tag ([Tarballs against tags](#tarballs-against-tags)). The kernel job does this; the image job takes its artifact. | Build fails |
 | **Microcode** (x86_64) | Debian's `intel-microcode` and `amd64-microcode`, in the lock | As Debian packages. Built into the kernel with `CONFIG_EXTRA_FIRMWARE`, never installed in the root ([kernel design](kernel.md)). *Not built yet:* the qemu kernel is built without microcode; it arrives with the real-hardware targets. | Build fails |
 | **Felix and felixd** | `images/components.toml` | As 0004: SHA-256, and for felixd the Sigstore bundle on `SHA256SUMS` against the identity and issuer in the manifest, verified offline against a Sigstore trusted root pinned in `images/keys/sigstore/`. Felix 0.7.2 has no signature and is checked by hash only. On main, after v0.7.2, the server `SHA256SUMS` is signed with Sigstore ([felix#2845](https://github.com/GetFelix/felix/pull/2845)); once M1 pins a release that has the bundle, the manifest records it like felixd's and the fetch verifies it. A nightly is never pinned. The fetch downloads `SHA256SUMS` and its bundle, verifies the bundle offline with the pinned cosign, checks that the certificate carries exactly the manifest's identity and issuer, and then requires the artifact's hash to match the manifest and the signed line for its file name. *Not built yet:* Felix is checked by hash only until a pinned release carries a bundle ([#93](https://github.com/GetFelix/ninelives/issues/93)). | Build fails |
-| **NineLives' own programs** (init, join, the firewall loader) | This commit, `Cargo.lock`, and the Rust toolchain by exact version in `rust-toolchain.toml`. `images/tools.toml` pins the `rustc`, `cargo` and `rust-std` archives of that version by URL and SHA-256, for each architecture, and the `build` set of the lock pins gcc and the C library the linker needs | Cargo checks each crate's checksum against `Cargo.lock`. The toolchain archives are checked against the SHA-256s in `images/tools.toml`, because rustup does not enforce its signatures. The build runs in the bootstrap container, installs the archives offline and builds with `--locked --offline` ([Building the init](#building-the-init)). A bump checks the published signature once. *Not built yet:* join and the firewall loader do not exist yet; they build the same way. | Build fails |
+| **NineLives' own programs** (init, join, the firewall loader) | This commit, `Cargo.lock`, and the Rust toolchain by exact version in `rust-toolchain.toml`. `images/tools.toml` pins the `rustc`, `cargo` and `rust-std` archives of that version by URL and SHA-256, for each architecture, and the `build` set of the lock pins gcc and the C library the linker needs | Cargo checks each crate's checksum against `Cargo.lock`. The toolchain archives are checked against the SHA-256s in `images/tools.toml`, because rustup does not enforce its signatures. The build runs in the bootstrap container, installs the archives offline and builds with `--locked --offline` ([Building the init](#building-the-init)). A bump checks the published signature once. The join's programs (`nl-join`, `nl-tpm`, `nl-renew`, `nl-form`) build the same way, from `join/Cargo.lock`, and the network service's `nl-network` from `network/Cargo.lock` ([Building the init](#building-the-init)). The firewall loader is the init itself (`init firewall load`). | Build fails |
 | **mkosi** | `images/tools.toml`: an exact release, its source archive URL and SHA-256 | SHA-256. mkosi needs only Python's standard library, so it runs from the archive with nothing resolved from PyPI. The version is chosen in #1. | Build fails |
 | **Bootstrap container** | `images/tools.toml`: the official Debian 13 slim container image by digest, plus the `bootstrap` set of `images/debian.lock` (python3, `gpgv`, xz-utils, ca-certificates and their dependencies) | The container runtime checks the digest. `scripts/bootstrap.sh` checks each bootstrap `.deb` against the lock's SHA-256 with `sha256sum` before `dpkg` unpacks it, and the lock is then regenerated against the signed archive, which catches drift but not a tampered lock ([Bootstrap](#bootstrap)). | Build fails |
 | **Build tools** (`mkfs.erofs`, `veritysetup`, `ukify`, `sbsign`, Clang (the kernel's compiler, [kernel design](kernel.md)), the Sigstore verifier, diffoscope) | mkosi's tools tree, built from the same Debian snapshot and listed in the lock; the Sigstore verifier (cosign, a static binary not in Debian 13), by version and SHA-256 in `images/tools.toml` | As Debian packages *Built so far:* `mkfs.erofs`, `veritysetup`, `ukify`, `systemd-repart` and their dependencies from Debian, in the lock, and diffoscope as the lock's `compare` set. cosign is fetched and hash-checked before it runs. *Not built yet:* `sbsign` and Clang in the image job; the tools are installed straight from the verified store, not through mkosi's tools tree. | Build fails |
@@ -445,10 +446,24 @@ pinned version at the path it installed. `build --issuer` does the same in
 outside `issuer/`'s workspace, and cargo puts such a dependency's absolute path
 into its crate hash and so into every symbol after it, which made two
 checkout paths give two binaries.
-`build --join` builds `nl-join` in `join/` the same way, in place, since
-the join has no path dependency. No image installs it yet
-([#5](https://github.com/GetFelix/ninelives/issues/5)); both builds of each
-architecture make it, and the compare jobs hold the two to the same bytes.
+`build --join` builds `nl-join`, `nl-tpm`, `nl-renew` and `nl-form` in
+`join/` the same way, in place, since the join has no path dependency.
+Every variant installs the four in `/usr/lib/ninelives` (`tools/image.sh --join DIR`,
+which every build but `--fetch-only` needs), the inventory and SBOM list
+each with its hash, and `image-compare` holds the two builds' copies to the
+same bytes. Only the production variant's services run them
+(`images/production/init.toml`); a qemu boot with a test issuer, which
+shows them working together, comes with
+[#5](https://github.com/GetFelix/ninelives/issues/5). `build --network`
+builds `nl-network` in `network/` the same way, into the same directory,
+and every variant installs it beside them, with its own inventory and SBOM
+entry and the same `image-compare` check; the base `init.toml` runs it as
+the `network` and `network-parse` services ([network.md](network.md)),
+under their own seccomp profiles (`images/seccomp/network.toml`,
+`network-parse.toml`). `/etc/resolv.conf` is a link to
+`/run/resolv/resolv.conf`, where the applier writes its lease's DNS
+servers (`images/symlinks.toml`). A change under
+`join/` runs the x86_64 image jobs, as one under `init/` does.
 
 Builds are native, so each architecture pins its own host archives and builds
 for its own target. The two builds of the reproducibility check differ in
@@ -520,7 +535,14 @@ DIR --offline` ([kernel/README.md](../../kernel/README.md)). The pinned base
 container is kept too: `scripts/base_image.py` fetches the index the digest
 pins, takes its one linux entry for the architecture, checks that manifest,
 its config and its layers against the digests and sizes the index and
-manifest name, and writes them as an OCI layout. The production image jobs
+manifest name, and writes them as an OCI layout. A refusal the registry
+may lift on its own, Docker Hub's rate limit (429), a 408 or 5xx answer, or a
+connection dropped or timed out, is tried again after 2, 4, 8 s and so on,
+or after the answer's `Retry-After` when that is longer, each wait at most
+60 s and all of them
+at most 300 s ([#480](https://github.com/GetFelix/ninelives/issues/480));
+any other answer fails the job at once, and every blob is still checked
+against its digest. The production image jobs
 build from that layout (`tools/image.sh --base DIR`, which loads it into the
 engine, so the build never pulls the image from the registry), check it again
 offline in the store fixture, and keep it as `image-base-qemu-ARCH` on pushes
@@ -651,7 +673,22 @@ Variants: one config builds `production`, `development` (adds a serial console
 shell as an unprivileged service, S1) and `test` (adds the init design's
 inspector and fault hooks). Each has its own name in the file name and in
 `os-release` (`VARIANT_ID`), so S22's "production refuses a development
-image" has something to read. Only `production` is published. *Built so
+image" has something to read. Only `production` is published. The
+production image appends `images/production/` to `images/init.toml` the
+same way the others append theirs: the first-boot join (`nl-join`, phase
+2, `first_boot`, its own uid `join`; [join design](join.md), #5), which
+only a machine that joins a cluster runs, and after it the services the
+join's role and values start (#6): `nl-tpm`, the renewal helpers, the
+control plane and `nl-form` on core machines (`nl-form` once, at a uid of
+its own, `form`, reaching only the bootstrap listener on loopback;
+[formation](formation.md#the-cluster-tenant)), the broker on core and
+storage machines, as `broker` on core and its role variant `broker-storage`
+on storage, one program at one account with each role's own settings and
+ports ([formation](formation.md#a-brokers-own-address), [init
+design](init.md#role-variants)), and felixd on every role ([init design](init.md#programs-it-starts)). Booted as built, with an
+all-zero config partition, the join exits 78 and the machine is
+`degraded`; `boot_image.py` accepts that state only after that exit, and
+only when no service that needs the join has started. *Built so
 far:* `production`, `test` for both architectures (`NL_VARIANT=test`) and
 `development` for both (`NL_VARIANT=development`). The test
 image's init is the same source built with the `test-image` feature, which
@@ -955,11 +992,12 @@ Each check fails the build on any violation. Each allowlist lives in
 | Only allowed users and groups | `/etc/passwd` and `/etc/group` hold exactly the entries in `images/users.toml`, with fixed numbers that match every `uid` and `gid` in the init's config: `init check` compares the config with the sealed root's two files, and refuses a service without its user and an account no service runs as ([init design](init.md#the-config)). uid 0 has one entry, `root`, which exists only to name the owner of the files. `init` (900) is the user PID 1 drops to; the init's constants must match it, and a test checks that. The group `nl-stop` (901) owns the init's request FIFO and has no members but the development image's console shell; the init's `STOP_GID` must match it, and a test checks that too, and `init check` refuses gid 901 for any service but the `console` one. The group `nl-inspect` (902) is the one `/proc` lets see every process; it has no members in production, the init's `INSPECT_GID` must match it, and a test checks that as well. No entry has a password, a shell other than `/usr/sbin/nologin`, or a home directory that exists. `/etc/shadow` and `/etc/gshadow` hold only locked entries. A child pool's uids ([0017](../decisions/0017-jailed-child-pools.md)) have no lines in `/etc/passwd`: `users.toml` reserves them as a `[[uid_range]]` with the pool's numbers, its group `<service>-pool` and the requirement it serves, and the check refuses a range with no pool or a pool with no range, ranges that overlap, and a named user inside one. | S6, S24 |
 | No shells or interpreters | Every regular file with an execute bit, every ELF file and every shared library is in `images/executables.toml`, with its package or component. A file starting with `#!` is never allowed. The production list holds no shell or interpreter: no `sh`, `bash`, `dash`, `busybox`, `perl`, `python`, `awk`, `lua`, `tclsh` or the like, and a second check refuses those names whatever list they are added to. The development variant's list adds one shell, named, for the serial console. The dynamic loader is listed: it cannot load code from the `noexec` data partition, because the kernel refuses executable mappings of files there. | S1 |
 | No kernel modules | No file under `/lib/modules` or `/usr/lib/modules`, and no file named `*.ko`, `*.ko.xz`, `*.ko.zst` or `*.ko.gz`, anywhere. The kernel has no module support (0007) and every driver is built in, so a module is never needed, not even one of the pinned kernel's own. Checked by name because a compressed module is neither ELF nor executable, so the executables check would not see it. ([#49](https://github.com/GetFelix/ninelives/issues/49)) | S2, 0001 |
+| Time client config | `/etc/chrony/chrony.conf`, from `images/chrony.conf`, holds `user time` (chronyd stops at start if `/etc/passwd` lacks its account, which Debian builds in as `_chrony`), `rtcsync` (chrony clears the kernel's `STA_UNSYNC` only with it, and the join reads that flag), `makestep 1 3`, `maxchange 1000 1 2` and `maxslewrate 500` (PID 1's clock policy), `port 0`, `cmdport 0` and `bindcmdaddress /` (no listener), each once; no `server`, `pool` or `peer` without `nts`, and no `include`, `confdir` or `sourcedir`, so the file is the whole config and no unauthenticated source can move the clock (`check_chrony`, [#59](https://github.com/GetFelix/ninelives/issues/59)) | S15, S7 |
 | ELF hygiene | No ELF has an executable stack or a segment that is both writable and executable. | S2 |
 | Package allowlist | The installed set equals `images/packages.toml` exactly: a package pulled in by a dependency and not listed fails, and so does a listed one that is missing. Each version and hash equals the lock. No package manager, compiler or SSH server is installed, whatever the list says. | S1, S4 |
 | Every file has an origin | Every file in the root is accounted for: by a member of a verified `.deb` with the same SHA-256, by a component's archive, by `rootfs/` in this commit, or by a short list of files the build generates (`/etc/passwd`, `/etc/group`, `init.toml`, the seccomp filters, `ld.so.cache`, the CA bundle, the inventory). Anything else fails. | S4 |
 | Components match the manifest | Each Felix and felixd binary in the root has the hash of the member in the verified archive. | S4 |
-| No secrets | No file holds a private key, a token in a known format, or a test credential the S8 test plants. | S8 |
+| No secrets | No file holds a private key, a token in a known format, or a test credential the S8 test plants. The one exception is a key a Debian package publishes, such as GnuTLS's self-test keys: `images/public-keys.toml` lists the file, its package and how many it holds, and the file must be that package's own, unchanged. | S8 |
 | Data filesystem | The data partition holds the ext4 filesystem the build writes: exactly the [listed features](data.md#the-filesystem), clean and never mounted, `remount-ro` on errors, no default mount options, 256-byte inodes, a project quota inode, the derived label, UUID, hash seed and times, and exactly `data_mib` MiB. No filesystem tool (`mke2fs`, `e2fsck`, `resize2fs`, `tune2fs`, `debugfs` and the like) is in the root, whatever list names it. | S3, data design |
 | Boot splash | The UKI's `.splash` section is `boot/splash.bmp` byte for byte, that file has the SHA-256, size and format `boot/splash.toml` records, and it fits a 640 by 480 display ([The boot splash](#the-boot-splash)). | brand |
 | Kernel command line | The UKI's command line equals the expected string for its target, its root hash is the root partition's in this image, it holds every word the kernel's `policy.toml` requires, and none it forbids. | S13, S17 |
@@ -989,7 +1027,7 @@ that a pin change touches nothing else (I12) is `scripts/check_pins.py` in the
 python job ([#101](https://github.com/GetFelix/ninelives/issues/101)). The size budget in
 `images/budget.toml` was set from the first build plus 20%. The UKI and ESP
 limits were raised by the splash's 691,254 bytes plus 20% when the splash was
-added. The ESP check also
+added, and the aarch64 root's for felixd 0.2.0-preview.3. The ESP check also
 requires the UKI to hold exactly the sections the build writes and the kernel
 of the same run, and the partition check requires the design's sizes and an
 all-zero config partition, and the data filesystem check reads the built

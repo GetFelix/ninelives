@@ -18,8 +18,12 @@ anything aarch64 or a workflow; a push to main and the daily run run them all
 build on a Linux host with docker or podman:
 
 ```sh
-tools/image.sh --kernel <kernel-qemu-x86_64 artifact dir> --init <init binary> --out <dir>
+tools/image.sh --kernel <kernel-qemu-x86_64 artifact dir> --init <init binary> \
+  --join <dir with nl-join, nl-tpm, nl-renew and nl-form> --out <dir>
 ```
+
+`--join` takes the directory `scripts/init-build.sh build --work <dir> --join`
+leaves its three programs in (`<dir>/out`); every variant installs them.
 
 For aarch64 set `NL_ARCH=aarch64`, on an arm64 host: the build is native, so the
 host, the kernel and the init must all be aarch64.
@@ -27,6 +31,17 @@ host, the kernel and the init must all be aarch64.
 Nothing built this way is signed or published. The `boot` job boots the image
 in qemu; `tools/boot.sh --image <the .raw> --out <dir>` does the same on a
 Linux host.
+
+[`production/`](production/) holds what only the production image runs:
+the first-boot join, `nl-join` (phase 2, `first_boot`, at its own uid
+`join`, with the config partition on fd 3, the TPM and one connection to
+the issuer's port; [join design](../docs/components/join.md), #5). The
+issuer image is provisioned rather than joined, and the test and
+development images join nothing, so none of them has it. The `boot` job's
+image has an all-zero config partition, which a non-cloud join refuses
+for good with exit 78; the boot check takes the machine's `degraded`
+state after that exit, and only after it, as an unprovisioned machine's
+(`boot_image.py`, `unprovisioned`).
 
 `image-issuer` builds the `issuer` variant (`NL_VARIANT=issuer`), an issuer
 machine's image: the production init, `nl-issuer` (`scripts/init-build.sh
@@ -56,7 +71,8 @@ lock (`debian.lock`, `debian-aarch64.lock`).
 ## Seccomp profiles
 
 [`seccomp/`](seccomp/) holds one profile per program a service runs:
-`felix-controlplane`, `felix-broker`, `felixd` and `join` so far. Each lists
+`felix-controlplane`, `felix-broker`, `felixd`, `join`, `renew` (`nl-renew`),
+`tpm` (`nl-tpm`) and `form` (`nl-form`) so far. Each lists
 the calls the program may make by name, a few with conditions on their
 arguments, and says where each call comes from. `scripts/image_seccomp.py`
 compiles every profile a variant's services name into
@@ -87,6 +103,7 @@ reviewed pull request.
 | [`users.toml`](users.toml) | `/etc/passwd` and `/etc/group`, exactly |
 | [`executables.toml`](executables.toml) | every executable, ELF file and shared library; no shell or interpreter |
 | [`symlinks.toml`](symlinks.toml) | links whose target is outside the image |
+| [`public-keys.toml`](public-keys.toml) | private keys a Debian package publishes, such as a library's self-test keys |
 | [`budget.toml`](budget.toml) | size limits, from the first build plus 20% |
 
 `qemu-ARCH/target.toml` holds the target's console, disk names, UUID seeds,

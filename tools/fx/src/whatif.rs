@@ -22,9 +22,10 @@ use felixd_core::spec::{RunsUnder, WorkloadSpec};
 use felixd_core::whatif::{Decisions, Tracker, WhatIf};
 use felixd_runtime::{Emit, Runtime, Stepped, Workload};
 
-use crate::at::{self, Fed, Feed, Target, Trimmed};
-use crate::path::StreamRef;
-use crate::walk::{Log, Rec};
+use crate::at::{self, Fed, Feed, Target};
+use ninelives_reader::error::Trimmed;
+use ninelives_reader::path::StreamRef;
+use ninelives_reader::walk::{Log, Rec};
 
 /// The module a what-if runs: its hash and its bytes.
 pub(crate) struct Candidate {
@@ -368,6 +369,8 @@ fn produced(stepped: Stepped) -> Vec<Produced> {
                 Emit::Request(r) => Produced::Request {
                     kind: r.kind,
                     credential: r.credential,
+                    target: r.target,
+                    key: r.key,
                     body: r.body,
                     held: r.held,
                 },

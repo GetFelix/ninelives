@@ -20,7 +20,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
@@ -101,19 +101,89 @@ pub fn client_config_as(
     certificate: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
 ) -> Result<ClientConfig, ConfigError> {
+    client_config_with_chain(issuer_name, issuer_root, vec![certificate], key)
+}
+
+/// As [`client_config_as`], presenting a whole chain: a service's leaf and
+/// the intermediate it was issued under. The issuer trusts only the CA
+/// roots for client certificates (0008: the intermediates are online and
+/// replaced), so a machine's certificate is checked only with its
+/// intermediate beside it.
+///
+/// # Errors
+///
+/// As [`client_config_as`].
+pub fn client_config_with_chain(
+    issuer_name: &str,
+    issuer_root: [u8; 32],
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<ClientConfig, ConfigError> {
     client_config_at(
         issuer_name,
         issuer_root,
         Arc::new(rustls::time_provider::DefaultTimeProvider),
-        Some((certificate, key)),
+        Some((chain, key)),
     )
+}
+
+/// A client config for the control plane's API (felix-tokens.md, "One
+/// exchange"): TLS 1.3, the server's chain checked against the cluster
+/// roots by webpki, and the service's certificate presented.
+///
+/// # Errors
+///
+/// [`ConfigError`] when a root or the certificate does not read.
+pub fn control_plane_config(
+    roots: &[Vec<u8>],
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<ClientConfig, ConfigError> {
+    control_plane_config_at(
+        roots,
+        chain,
+        key,
+        Arc::new(rustls::time_provider::DefaultTimeProvider),
+    )
+}
+
+fn control_plane_config_at(
+    roots: &[Vec<u8>],
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    time: Arc<dyn TimeProvider>,
+) -> Result<ClientConfig, ConfigError> {
+    // As client_config_at: ring, classical key exchange.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut store = rustls::RootCertStore::empty();
+    for root in roots {
+        store
+            .add(CertificateDer::from(root.clone()))
+            .map_err(|_| ConfigError)?;
+    }
+    let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(store),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|_| ConfigError)?;
+    let mut config = ClientConfig::builder_with_details(provider, time)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| ConfigError)?
+        .with_webpki_verifier(verifier)
+        .with_client_auth_cert(chain, key)
+        .map_err(|_| ConfigError)?;
+    config.resumption = rustls::client::Resumption::disabled();
+    config.enable_early_data = false;
+    Ok(config)
 }
 
 fn client_config_at(
     issuer_name: &str,
     issuer_root: [u8; 32],
     time: Arc<dyn TimeProvider>,
-    identity: Option<(CertificateDer<'static>, PrivateKeyDer<'static>)>,
+    identity: Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>,
 ) -> Result<ClientConfig, ConfigError> {
     let name = DnsName::try_from(issuer_name.to_owned()).map_err(|_| ConfigError)?;
     // rustls marks ring's provider deprecated because ring has no
@@ -138,8 +208,8 @@ fn client_config_at(
         .with_custom_certificate_verifier(Arc::new(verifier));
     let mut config = match identity {
         None => builder.with_no_client_auth(),
-        Some((certificate, key)) => builder
-            .with_client_auth_cert(vec![certificate], key)
+        Some((chain, key)) => builder
+            .with_client_auth_cert(chain, key)
             .map_err(|_| ConfigError)?,
     };
     config.resumption = rustls::client::Resumption::disabled();
@@ -247,6 +317,58 @@ fn check_issuer(
     .map_err(|_| ())?;
     ee.verify_is_valid_for_subject_name(name).map_err(|_| ())?;
     Ok(())
+}
+
+/// A connection whose reads and writes all end by one moment, so a server
+/// that answers a byte at a time cannot hold its caller: a timeout on each
+/// read alone never comes with one.
+#[derive(Debug)]
+pub struct Until {
+    stream: TcpStream,
+    end: Instant,
+}
+
+impl Until {
+    /// Connects to `address` within [`CONNECT_TIMEOUT`]; everything on the
+    /// connection ends `within` from now.
+    ///
+    /// # Errors
+    ///
+    /// The connection was not made in time.
+    pub fn connect(address: &SocketAddr, within: Duration) -> std::io::Result<Self> {
+        let end = Instant::now()
+            .checked_add(within)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        let stream = TcpStream::connect_timeout(address, CONNECT_TIMEOUT.min(within))?;
+        Ok(Self { stream, end })
+    }
+
+    /// What is left, never zero, which a socket timeout refuses.
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Until {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 /// A finished handshake with an issuer that passed every check.

@@ -5,17 +5,31 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-This first build reads no cluster. It shows a fixed sample cluster
-(`src/data.rs`), marked "Sample data" in the top bar of every page, and
-nothing in it sends a request: Submit on Run and Stop on a workload show the
-request they would write and are switched off.
+The desktop app shows a real cluster on Overview, Workloads, Names, Why, Run,
+the resource tree and the request strip, and starts entries of the workload
+library there. The web build shows a fixed sample cluster (`src/data.rs`), marked
+"Sample data" in the top bar of every page, and sends nothing. Submit on Run and
+Stop on a workload show the request they would write and are switched off in
+both.
+
+## Connecting to a cluster
+
+The desktop app asks for the settings [`fx`](../fx/README.md) takes and checks
+that it can read the cluster as you. It fills them in from fx's `FX_*`
+variables, or from the last check that passed. When something is wrong it says
+so beside the setting. It keeps the settings but never
+your token or key. When the check passes, the app opens on the cluster and
+follows it. The same screen also opens the sample.
+
+The web build has no network client and shows the sample only
+([decision 0020](../../docs/decisions/0020-browser-read-path.md)).
 
 ## Layout
 
 An admin console in four parts (design: "Layout"): a top bar with the cluster,
 the tenant (switching signs in to that tenant), search, the replay position
-and the signed-in person; a resource tree on the left, grouped by machine,
-state or tenant; the page; and a strip of the tenant's latest requests and
+and the signed-in person; a resource tree on the left, by name as `fx ls`
+lists it, or grouped by machine, state or tenant; the page; and a strip of the tenant's latest requests and
 admission's answers at the bottom. On a phone the tree is a drawer.
 
 The sample signs in as gabriel@getfelix.dev. The role menu under the name
@@ -30,8 +44,11 @@ the token instead.
 | Cluster | Which machines are up and what each runs, at any past moment |
 | Capacity | How much room is left, and what happens if a machine is lost |
 | Workloads | Is each workload keeping up: records, lease history, effects, spec, state |
-| Why | What caused a record, step by step (the walk `fx why` does) |
-| Run | Start new work: plan it against admission, then submit |
+| Library (`/library`, `/library/<publisher>/<name>`) | What can be started without writing code, by category and with a search, and what each entry may see and be told |
+| Start (`/library/<publisher>/<name>/start`) | The form that starts an entry: its name, records and settings, what the cluster still lacks, the `fx library start` command that does the same, and admission's answer |
+| Names (`/names/<path>`) | What is at a path of the tree of names: a directory, or what a name is bound to, by whom and in whose view ([names.md](../../docs/components/names.md)) |
+| Why (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
+| Run | Start new work: plan it against admission, then submit. On a cluster, for now, the last 50 requests and their answers |
 | Stats | How the last hour, day or week went; each machine's CPU, memory, disk and network; alert rules, whether each is firing now, and where they notify |
 | Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set |
 | Node (`/machines/<id>`) | One machine: summary, workloads, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only |
@@ -45,15 +62,15 @@ so a view is a link.
 
 The moment is shared: move Cluster's timeline, or pick a step in Why, and
 every page shows that moment. `[` and `]` step 30 seconds, `L` returns to
-live, `Ctrl K` jumps to a workload, machine or record.
+live, `Ctrl K` jumps to a workload, machine or path.
 
 ## Look
 
 `assets/tokens.css` is the GetFelix design language's `getfelix-tokens.css`
-v1.1, copied byte for byte, the same file KBL uses. `assets/app.css` sets
+v1.2. KBL uses the same tokens, and adds its own accent and heat colours. `assets/app.css` sets
 NineLives' brand mark and the components, with tokens only, following the
-design language's dark specimen: gradient hero cards, raised panels, pill
-chips and tabs, smooth area charts with a Max label, and the sidebar's
+design language's dark specimen: gradient hero cards, raised panels, small
+corners, tabs as one control in parts, smooth area charts with a Max label, and the sidebar's
 magenta group headings with a violet current page. Change a colour in the
 shared file, not here.
 
@@ -104,6 +121,17 @@ Xcode and has not been built yet.
   file, for the browser and for the desktop's web view.
 - `src/chart.rs`: chart geometry as strings, tested without a renderer.
 - `src/data.rs`: the sample cluster.
+- `src/connect.rs`: the desktop app's first screen, a field for each setting.
+- `src/live.rs`: checking a connection and keeping its settings, in the desktop
+  build only.
+- `src/feed.rs`: what the pages read, and how much is known of it.
+- `src/follow.rs`: fills that from a cluster, in the desktop build only.
+- `src/names.rs`: the tree of names, and what each path shows.
+  `src/names/read.rs` takes it from a cluster, in the desktop build only.
+- `src/trail.rs`: what Why shows, and a workload's last records. `src/walk.rs` reads it from a cluster, in the
+  desktop build only.
+- `src/library.rs`: the workload library's entries in the pages' words. `nl-library` reads and checks them. `src/library/find.rs` groups and searches them. `src/library/form.rs` is what a person fills in to start one, `src/start.rs` what became of it, and `src/starting.rs` asks the cluster, in the desktop build only.
+- `src/spec.rs`: a workload's spec in the page's words, in the desktop build only.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,
   and the role templates.

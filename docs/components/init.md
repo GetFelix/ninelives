@@ -67,8 +67,9 @@ Each of these is left out on purpose. Adding one needs a change to 0002.
 - **No unmount at shutdown.** `syncfs` and the filesystem's journal give the
   same durability without `CAP_SYS_ADMIN` (see
   [Ordered shutdown](#ordered-shutdown)).
-- **No network configuration beyond loopback.** DHCP and time sync are
-  services, and a separate loader sets the packet filter before the drop.
+- **No network configuration beyond loopback.** DHCP ([network.md](network.md))
+  and time sync are services, and a separate loader sets the packet filter
+  before the drop. The init reads no kernel command line for the network.
 - **No login, getty, shell or user sessions, and no root shell anywhere**,
   including the emergency state and development images (S24). A development
   image that adds a serial shell runs it as an unprivileged service.
@@ -94,13 +95,37 @@ design. Every one runs under its own non-zero uid from its first instruction
 | Service | Program | Roles | Phase | Why this program |
 |---|---|---|---|---|
 | firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, compiled from this config at image build, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
-| time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. |
-| network | a DHCP client split into a parser and an applier, [open](#open-questions) | all, except where the kernel command line configures the network | 1 | The parser handles packets from the network with no capability; the applier holds `CAP_NET_ADMIN` and can reach only routing netlink. No hook script, so no shell is needed (S1). qemu in M0 and M1 has no network but the test image's stand-in, `init probe net`, which gives a NIC whose MAC starts `52:54:00:4e:4c:` the static address 10.77.0.*n*/24, *n* being the MAC's last byte, for the multi-machine smoke test (#265). |
-| renew-felixd, renew-broker, renew-controlplane | `nl-renew` ([0008](https://github.com/GetFelix/ninelives/blob/docs/ca-decision/docs/decisions/0008-ca-keys-and-machine-certificates.md), proposed) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory. The init starts it like any other long-running service; renewal itself is `nl-renew`'s design. It starts after the join, so the first certificate is already there. |
+| time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. Its config, `images/chrony.conf`, has one source, the hypervisor's clock (`refclock PHC /dev/ptp0`), and no NTP or NTS server yet, so nothing on the network can move a qemu machine's clock. A physical machine has no hypervisor clock: until NTS servers are added for it, its clock is never synchronized and it cannot join ([#59](https://github.com/GetFelix/ninelives/issues/59)). The test image's qemu boot checks this: an NTP server on its network, at the gateway's address and an hour ahead, is never asked, its pushed packets are ignored, and the machine's wall clock stays with the host's, under KVM and under TCG (`boot_image.py --services --rogue-ntp`, CI's `boot-test` jobs). Two layers hold there, chronyd's config and the packet filter, which lets no service send to or receive on udp/123; the check does not say which. On the issuer image it runs on the issuer role. |
+| network, network-parse | `nl-network`, a small DHCPv4 client of our own in two services ([network.md](network.md)) | all | 1 | `network-parse` reads every frame from the network with no capability, no file and no socket but its listener at `/run/ninelives/network/parse`; `network`, the applier, holds `CAP_NET_ADMIN`, keeps one packet socket per NIC and drops `CAP_NET_RAW` once they are open, reads only the parser's typed answers, and applies a lease within fixed bounds by routing netlink, writing `/run/resolv/resolv.conf`. No hook script, so no shell is needed (S1). Every image runs both; the smoke test's machines lease their addresses from a DHCP server on the host's bridge, and the `--rogue-ntp` boot from qemu's (#265, #59). |
+| renew-felixd, renew-broker, renew-controlplane | `nl-renew` ([renew.md](renew.md)) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory; the broker's and felixd's also replace their service's dead Felix token chain ([felix-tokens.md](felix-tokens.md)). The init starts it like any other long-running service. It starts after the join, so the first certificate is already there. |
 | join | the join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | all | 2, first boot only | The join's uid never runs again after it succeeds (T71). PID 1 starts it only when `$DATA/join/role` does not exist; the join writes that file last, after everything else it writes is synced. A machine with a broken join state is wiped and rejoins. |
-| felix-controlplane | Felix release | core | 3 | |
-| felix-broker | Felix release | core, storage | 4 | Needs the control plane. |
+| nl-tpm | `nl-tpm` ([attested-join.md](attested-join.md#renewal)) | core | 3 | Signs renewals with the cluster key for the renewal helpers' uids; the only process that opens the TPM after the join. |
+| control-plane | Felix release | core | 3 | Raft over mutual TLS with the member's certificate, the API over TLS with the cluster's client CA, the bootstrap listener on loopback ([formation.md](formation.md)). |
+| form | `nl-form` ([formation.md](formation.md#the-cluster-tenant)) | core | 4, once each boot | Makes the cluster tenant through its own control plane's bootstrap listener, once, and records that it has; every later boot it reads the record and exits 0 at once. Its own uid, `form`, not the control plane's (below). |
+| broker, broker-storage | Felix release | core; storage | 4 | Needs the control plane. One program as two services, `broker` on core (internal-only) and its [role variant](#role-variants) `broker-storage` on storage (shards and clients), at one account; each advertises its machine's fixed address, which the issuer sends ([formation.md](formation.md#a-brokers-own-address)). |
 | felixd | felixd release | all | 5 | Needs Felix ([felixd-contract.md](../felixd-contract.md#starting)). |
+
+The Felix services are named for the directories the join writes their
+certificates into, `credentials/control-plane`, `credentials/broker` and
+`credentials/felixd`, because the init makes `credentials/<service>` for
+each service in the config and nothing else; a role whose credential
+directory had no service would fail its join. A role variant has no
+directory of its own and uses its service's, so `broker-storage` reads
+`credentials/broker`, which the join writes on a storage machine too. The production image's entries are in
+`images/production/init.toml` (#6).
+
+`nl-form` needs two things that are the control plane's on paper: the
+bootstrap token and the seed. It runs at a uid of its own anyway, with no
+exception to the rules that let only a renewal helper and a `state_of`
+service share another service's uid ([The config](#the-config)). The token
+comes in its environment from `join/env`, as the control plane's does
+(`join_env`), so it needs no file of the control plane's; the join
+installs the seed in `credentials/form`, which only `form`'s group reads,
+because the control plane itself never reads it. Sharing the control
+plane's uid would have given the one process that sends the bootstrap call
+the control plane's keys and its Raft store as well, and let the control
+plane rewrite `nl-form`'s record. Its `connect_local` reaches the
+bootstrap port on loopback and nowhere else.
 
 Phase 0 is part of early boot ([Boot, as root](#boot-as-root) step 10): its
 services are `once`, run before the drop, and any result but exit 0 is
@@ -189,7 +214,9 @@ What each part is for:
   uid and gid, and `init check` allows it only with a Landlock write list of
   exactly that service's credential directory. The other exception is
   `state_of`, the one service that works in the `config_partition`
-  service's state ([Serving the provisioned state](#serving-the-provisioned-state)).
+  service's state ([Serving the provisioned state](#serving-the-provisioned-state)),
+  and a role variant, which is another service on other roles
+  ([Role variants](#role-variants)).
 - `env` names files, not secrets. felixd presents the client certificate that
   `FELIX_CLIENT_CERT_FILE` and `FELIX_CLIENT_KEY_FILE` name
   ([contract](../felixd-contract.md#running-it)).
@@ -278,7 +305,10 @@ What each part is for:
   its ruleset from them ([firewall.md](firewall.md)). `listen_local` lists
   ports a service binds for this machine alone, such as a metrics
   listener on `127.0.0.1`: the packet filter opens nothing for them, since
-  it accepts loopback already. The TCP ports among all four are also the
+  it accepts loopback already. `connect_local` lists TCP ports a service
+  connects to on this machine alone: its packet filter line names the
+  output interface `lo`, so no other machine is reached on them, as
+  `nl-form` reaches the control plane's bootstrap listener. The TCP ports among all four are also the
   service's Landlock network rules ([Service
   profiles](#service-profiles)).
 - `on_launcher_loss = "reboot"` marks the services whose lost launcher
@@ -301,8 +331,9 @@ What each part is for:
   image build refuses it in production and test images.
 - `quota` is an ext4 project quota on the state directory, so one service
   filling the disk cannot starve Felix or the init's records.
-- `kind = "once"` is for the firewall (phase 0) and the join: each must
-  exit 0 before the next phase starts. The join also has
+- `kind = "once"` is for the firewall (phase 0), the join and `nl-form`:
+  each must exit 0 before the next phase starts, and any other exit starts
+  it again after the usual backoff. The join also has
   `first_boot = true`, which makes PID 1 skip it once `$DATA/join/role`
   exists. The join's exit 78 means a permanent failure: PID 1 marks it
   `failed` and does not restart it.
@@ -322,6 +353,10 @@ What each part is for:
   `config_partition` service's `state_dir` at its uid and gid, in a later
   phase: an issuer's `nl-issuer serve`
   ([Serving the provisioned state](#serving-the-provisioned-state)).
+- `role_variant_of = "<service>"` makes a service that service on other
+  roles, with its own env, ports and `state_dir` but the service's account,
+  credential directory and renewal helper: the production image's
+  `broker-storage` ([Role variants](#role-variants)).
 
 CI runs `init check` (the same binary, not as PID 1) against every image's
 config, so a malformed config fails the build rather than a boot.
@@ -332,7 +367,8 @@ the config with them ([image.md](image.md#checks), "Only allowed users and
 groups"). `root` is 0:0 and `init` is `init_uid`:`init_gid`; the groups
 `root`, `init`, `nl-stop` (901) and `nl-inspect` (902) have those numbers.
 Each service runs as the user named for it, a renewal helper as its
-service's and a `state_of` service as its provisioning service's, with the config's uid and gid, and its gid is the group named for
+service's, a `state_of` service as its provisioning service's and a role
+variant as the service's it varies, with the config's uid and gid, and its gid is the group named for
 it or one of the two fixed groups. An account that no service runs as is
 refused, so the image names exactly the users its config needs. The files
 must be in the form the build writes: seven fields in `passwd`, four in
@@ -375,7 +411,7 @@ join's `exec` ends with exactly `--data <data_mount>` and, when any
 service lists `join_env`, `--join-env` with every such name once, in byte
 order, joined by commas, the names the join lets the issuer set
 ([join design](join.md#files-the-join-writes)); and
-ports, `listen`, `listen_local`, `metadata` and `machine.metadata` follow the rules in
+ports, `connect`, `connect_local`, `listen`, `listen_local`, `metadata` and `machine.metadata` follow the rules in
 [firewall.md](firewall.md#the-config); and the Felix settings S10 lists
 ([requirements](../requirements.md#s10-settings)) hold in every service's
 `env`: none of the never-set settings appears at any value, in `env` or
@@ -519,7 +555,8 @@ and reads only the kernel, the read-only root and directory entries on
    `/run/ninelives/init` (init, 0755) with the request FIFO in it (init,
    group `nl-stop`, 0620), `/run/resolv` (the network service, 0755), and,
    with an `nl-tpm` in the config, `/run/ninelives/tpm` (`nl-tpm`, 0755,
-   for its socket), are created the same way. The FIFO gets its group here because `fchown` to a
+   for its socket), and with a `network-parse`, `/run/ninelives/network`
+   (`network-parse`, 0755, for its socket), are created the same way. The FIFO gets its group here because `fchown` to a
    group PID 1 is not in needs `CAP_CHOWN`, which it gives up.
    Once `$DATA/join` is made, `/dev/tpmrm0` goes, 0660, on a first boot
    with a join to the join's gid with `nl-tpm`'s uid as owner (root's with
@@ -528,6 +565,17 @@ and reads only the kernel, the read-only root and directory entries on
    each is recorded (`tpm device`, `event log`) and neither stops boot or
    makes it `degraded`
    ([attested-join.md](attested-join.md#how-the-join-reaches-the-tpm)).
+   With a `time` service in the config, and with or without the data
+   partition, `/dev/ptp0` goes to the time service's group, `root` owner,
+   0440, when sysfs names it the KVM clock (`KVM virtual PTP`) and its
+   device number is the one sysfs gives; another PTP clock stays
+   `root:root 0600`. It is recorded (`ptp device`: `given`, `absent` or
+   `not the KVM clock`) and never stops boot or makes it `degraded`: where
+   the clock was not given, a service whose Landlock `devices` name it is
+   not started, since its sandbox could not be built and chronyd has no
+   other source. It gets no launcher (its record says why), the clock is
+   never marked synchronized, and the join waits, fail closed (S15,
+   [#59](https://github.com/GetFelix/ninelives/issues/59)).
 6. The cgroup tree, every limit written, ownership set
    ([cgroups](#cgroups)), and the init moved into `ninelives/init`. Before
    the limits, the init enables the iocost controller on the root's disk
@@ -663,7 +711,10 @@ network right; the packet filter bounds the network
 A path in several lists gets their union. A rule on a file keeps only the
 rights that apply to files. Each path is opened from `/` with `openat2`
 and `RESOLVE_NO_SYMLINKS`, so a symlink anywhere on it fails the launcher
-(`ELOOP`) instead of pointing a rule elsewhere. The seccomp program is read
+(`ELOOP`) instead of pointing a rule elsewhere. A path that is not there
+fails it too (`ENOENT`), except `/dev/tpmrm0` in `devices`: a machine with
+no TPM has none, so the launcher leaves that rule out and the service starts
+without it. The seccomp program is read
 the same way, non-blocking, and must be a regular file of whole
 instructions; the image build checks what it does. A failure is the
 launcher's `up_failed` with step `launcher: build sandbox` and the errno,
@@ -1900,6 +1951,47 @@ sharing is named in the config, as `renews` is, rather than allowed for
 any two services with the same `state_dir`, so a typo that gives two
 services one uid is still refused.
 
+#### Role variants
+
+One init service has one `env`, one port list and one set of Landlock rules
+on every role it runs on. When a program must run differently on two roles,
+as Felix's broker does (internal-only on core, serving clients on storage:
+[formation](formation.md#a-brokers-own-address)), the second form is a
+role variant: `role_variant_of = "<service>"`. `init check` allows it only
+like this:
+
+- it names a service that is not itself a role variant, a renewal helper, a
+  `state_of` service, the `first_boot` service or the `config_partition`
+  one;
+- it runs that service's `exec` under its `seccomp`, with its `kind` and
+  `phase`, at its uid and gid;
+- its roles meet neither the service's nor any other variant's of it, so no
+  machine runs two of them, and a uid, a port and a credential directory
+  are still one service's on any one machine;
+- it has no `first_boot`, `config_partition`, `renews`, `state_of`,
+  `console`, `children` or `ambient`.
+
+What it shares: the account (it runs as the user named for the service,
+and has none of its own), the credential directory, which the init makes
+only for the service and the join writes under the service's name, and the
+service's renewal helper, which renews the service, never a variant, and
+runs on every role any of them runs on. A variant and its service may list
+the same `listen` port, since only one of them is on a machine. What is its
+own: `env`, `join_env`, the port lists, Landlock rules, `state_dir`,
+`quota`, rlimits and cgroup limits. PID 1 needs nothing new for it: on a
+role it is the one service of that name and uid that runs, and the packet
+filter's ruleset for the role holds only its ports.
+
+Decided: a variant, not one service with settings per role. Per-role
+settings would put a choice into every field PID 1, the packet filter and
+the image checks read; a variant is a whole service like any other, checked
+by the same rules, and the only new thing is what it shares. Decided: the
+same program and filter, kind and phase, because what the variant shares
+is an account, and an account shared by two different programs would let
+either rewrite what the other keeps. Decided: named in the config, as
+`renews` and `state_of` are, so a typo that gives two services one uid is
+still refused.
+
 #### The provisioning block on the console
 
 While `nl-issuer provision` waits for the ceremony's answer it exits 75,
@@ -2444,9 +2536,9 @@ set as its service, in permitted and inheritable only.
 | Service | uid | Capabilities | Why |
 |---|---|---|---|
 | firewall | own | `CAP_NET_ADMIN`, ambient, during early boot only | Loading the packet filter needs it. It runs once, before the drop, and exits before any other service starts. |
-| time (chronyd) | `_chrony` | `CAP_SYS_TIME`, ambient | Setting the clock has no unprivileged path. chronyd's `-U` lets it start non-root. |
-| network, DHCP parser | own | none | It handles packets from the network, so it holds nothing. |
-| network, DHCP applier | own | `CAP_NET_ADMIN`, ambient; `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE` only until it has opened the DHCP sockets and passed them to the parser | Configuring addresses and routes needs `CAP_NET_ADMIN`, sending before there is an address needs a raw socket, and the client port is 68. |
+| time (chronyd) | `time` | `CAP_SYS_TIME`, ambient | Setting the clock has no unprivileged path. chronyd's `-U` lets it start non-root. Its one source, the hypervisor's clock `/dev/ptp0`, is its group's, read-only, from boot step 5. |
+| network-parse, the DHCP parser | `network-parse` (912) | none | It handles packets from the network, so it holds nothing. `init check` holds its `--caller`, the one uid it answers, to the applier's uid. |
+| network, the DHCP applier | `network` (911) | `CAP_NET_ADMIN`, ambient; `CAP_NET_RAW` only until it has opened one packet socket per NIC, then dropped by the applier itself | Configuring addresses and routes needs `CAP_NET_ADMIN`, and sending before there is an address needs a packet socket. It keeps its packet sockets rather than passing them to the parser (network.md), and binds no port, so it needs no `CAP_NET_BIND_SERVICE`. |
 | join | `nl-join` | none | |
 | renewal helpers | the service's own | none | They connect out with the service's current certificate and write its credential directory. |
 | felix-controlplane, felix-broker | own each | none | Their ports are above 1024. |
@@ -2456,10 +2548,15 @@ set as its service, in permitted and inheritable only.
 machine, and with it a process could rewrite the packet filter. What it and
 the time client's `CAP_SYS_TIME` can still do is bounded in
 [Bounding the clock and the network helpers](#bounding-the-clock-and-the-network-helpers). Its seccomp
-filter allows `socket` only for `AF_NETLINK` with `NETLINK_ROUTE`, so it
-cannot open `NETLINK_NETFILTER`, and it reads only the parser's fixed-format
-messages, never a packet. Whether a DHCP client can be split this way is an
-[open question](#open-questions). No service gets
+filter (`images/seccomp/network.toml`) allows `socket` only for
+`AF_NETLINK` with `NETLINK_ROUTE`, `AF_UNIX` for its connection to the
+parser, and `AF_PACKET`, which fails without `CAP_NET_RAW` once that is
+dropped; it allows only the `SOL_SOCKET` options it sets and
+`PACKET_AUXDATA`, so it cannot open `NETLINK_NETFILTER` or set an xtables
+option, and it reads only the parser's fixed-format messages, never a
+packet. The parser's (`images/seccomp/network-parse.toml`) allows one Unix
+socket and no other family. [network.md](network.md) answers how the
+client splits. No service gets
 `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE`, `CAP_SYS_MODULE`, `CAP_DAC_OVERRIDE`,
 `CAP_SETUID`, `CAP_SETGID` or `CAP_CHOWN`. Every service also gets
 `no_new_privs`, its seccomp filter, its Landlock ruleset with signal and
@@ -2473,7 +2570,7 @@ file and no file capabilities, and the image build fails if one appears
 
 Each program a service runs has its own seccomp profile in
 [`images/seccomp/`](../../images/seccomp/): `felix-controlplane`,
-`felix-broker`, `felixd` and `join` so far
+`felix-broker`, `felixd`, `join`, `renew`, `tpm` and `form` so far
 ([#272](https://github.com/GetFelix/ninelives/issues/272)). A profile lists
 the calls the program may make by name, a few with conditions on their
 arguments, and says for each group where the calls come from.
@@ -2523,12 +2620,41 @@ recorded as far as a run gets without an issuer, a TLS handshake the
 server's certificate fails, and the rest is from `join/src/data.rs` and
 `sys.rs`.
 
+`nl-renew` and `nl-tpm` were recorded whole, and the join again, as root
+and the helper's uid on Ubuntu 24.04's glibc 2.39 (x86_64), not in an
+image: the issuer crate's own serving code on loopback, a real `nl-join`
+run against it from a config partition on a loop device, then `nl-renew
+felixd` renewing for real (its install cut short at a rename by strace's
+fault injection and resumed at the next start, not yet due, no issuer, no
+`nl-tpm` socket, bad arguments), and `nl-tpm` loading a cluster key made
+on swtpm, with `/dev/tpmrm0` a pty whose commands went to that swtpm, and
+signing for an attested `nl-renew` while a stranger's uid was refused. To
+make the renewal due, that issuer back-dated its certificates by 13.5
+hours, and it trusted the cluster intermediate for clients as well as the
+root, since `nl-renew` then presented its leaf without the intermediate and
+the issuer's client roots are the three CA roots alone. That renewal bug is
+fixed since (#524: the helper presents the leaf and its intermediate), and
+the calls it makes are the same. Then each ran again under its
+compiled program, loaded by a small loader in front of `execve`: the join
+joined, the helper renewed, `nl-tpm` signed, and the only call refused was
+`sched_getaffinity` (below).
+
+`nl-form` was recorded the same way, against a fake bootstrap listener on
+loopback that checks the token and answers as Felix 0.8.1 does: two 503s
+then a 200, a start that finds its record, a 409, a 401, nothing listening
+(cut short in its wait), a member that is not founding, a missing `$DATA`
+and bad arguments. Each then ran again under the compiled program with the
+same results, and again the only call refused was `sched_getaffinity`.
+
 | Program | Calls, x86_64 / aarch64 | With conditions |
 |---|---|---|
 | felix-controlplane | 82 / 74 | `socket` IPv4 and IPv6 only; `socketpair` Unix only; `ioctl` `FIONBIO` only; `prctl` `PR_SET_NAME` and `PR_SET_VMA` |
 | felix-broker | 91 / 82 | as the control plane, and `PR_SET_THP_DISABLE` (mimalloc) |
 | felixd | 72 / 67 | as the control plane, and `PR_SET_DUMPABLE` for felixd#379 |
-| join | 62 / 58 | `socket` IPv4 or IPv6 and `SOCK_STREAM` only; `pwrite64` and `fdatasync` on fd 3 only; `ioctl` `FIONBIO` only; `prctl` `PR_GET_AUXV` only |
+| join | 62 / 58 | `socket` IPv4 or IPv6 and `SOCK_STREAM` only; `pwrite64` and `fdatasync` on fd 3 only; `ioctl` `FIONBIO` only; `prctl` `PR_GET_AUXV` only; `clock_adjtime` on `CLOCK_REALTIME` only |
+| renew | 57 / 53 | `socket` Unix, IPv4 or IPv6 and `SOCK_STREAM` only; `setsockopt` the two timeouts and `TCP_NODELAY` only; `getsockopt` `SO_ERROR` only; `ioctl` `FIONBIO` only; `clock_adjtime` on `CLOCK_REALTIME` only |
+| tpm | 53 / 47 | `socket` Unix and `SOCK_STREAM` only; `getsockopt` `SO_PEERCRED` only; `setsockopt` the two timeouts only; `ioctl` `FIONBIO` only; `futex` `FUTEX_WAIT_BITSET_PRIVATE` only (`thread::park`) |
+| form | 52 / 48 | `socket` IPv4 and `SOCK_STREAM` only; `setsockopt` the two timeouts only; `getsockopt` `SO_ERROR` only; `ioctl` `FIONBIO` only |
 
 Decided:
 
@@ -2559,6 +2685,17 @@ Decided:
   is loaded. `pwrite64` and `fdatasync` stay on fd 3. Its `ioctl` is
   `FIONBIO` only, which std's `connect_timeout` uses to connect with a
   deadline.
+- **The clock's state is `clock_adjtime`.** The join and the helper read
+  it with libc's `adjtimex`, which glibc makes as `clock_adjtime` on
+  `CLOCK_REALTIME`, so that call is allowed on that clock alone and
+  `adjtimex` not at all. The join's profile first listed `adjtimex`, and
+  under it the join waited for the clock for good.
+- **`sched_getaffinity` is refused.** glibc's `pthread_getattr_np`, which
+  std calls at start for the main thread's stack guard, reads
+  `/proc/self/maps` and then asks the affinity. The join, the helper and
+  `nl-tpm` have no `/proc` in Landlock, so glibc stops at the first, and
+  std goes on without the guard's bounds when either fails, as the runs
+  under the programs showed.
 
 The smoke services' Landlock rulesets are narrowed to match:
 
@@ -2582,7 +2719,7 @@ broker's run marks in `/dev/shm`, which the earlier rules already refused.
 Every service's ruleset handles `LANDLOCK_ACCESS_NET_BIND_TCP` and
 `LANDLOCK_ACCESS_NET_CONNECT_TCP` (ABI 4; the launcher needs 6), and allows
 a TCP `bind` only on a port in `listen` or `listen_local` and a `connect`
-only to a port in `connect`, or to the metadata port for the join. A
+only to a port in `connect` or `connect_local`, or to the metadata port for the join. A
 service with no TCP port can do neither. It is a second check behind the
 packet filter, which still decides the addresses: Landlock sees only the
 port. What it adds is that a compromised service cannot bind a listener
@@ -2593,12 +2730,13 @@ would let through, and that an unlisted connection fails at once with
 port itself, and Landlock allows it (tried on 6.18). So the image build
 refuses a service profile that allows `listen` for a service with no TCP
 port in `listen` or `listen_local` (`image_seccomp.py`,
-`listen_problems`); felixd's and the join's profiles leave it out, and
-only the Felix control plane and broker, which listen, have it. MPTCP
-sockets go round both rights and SMC carries TCP in a family of its own,
+`listen_problems`); felixd's, the join's and the helper's profiles leave
+it out, and only the Felix control plane and broker, which listen, have it,
+and `nl-tpm`, whose only socket family is Unix, so it can listen on no
+port at all. MPTCP sockets go round both rights and SMC carries TCP in a family of its own,
 so `kernel/policy.toml` requires both off. A child pool lists no port, so its
 children can do neither, whatever the service lists, and its profile may not
-allow `listen`. Landlock has no UDP rights, so
+allow `listen` unless its sockets are Unix only. Landlock has no UDP rights, so
 UDP rests on the packet filter alone. The test image's `probe-escalate`
 lists no port, and a TCP `bind` and `connect` on loopback from it must
 each fail with `EACCES`; it runs under the allow-all program, so its
@@ -2625,9 +2763,10 @@ Allowing the pool's calls costs nothing the agent does not already make.
 The worker's own filter is #379's and stacks on the pool's profile, which
 is 0017's; neither is in this directory yet.
 
-Not tested here: the join beyond the TLS handshake, since no issuer was
-run; Felix on aarch64; and the image's own environment (the real launcher,
-`/proc` with `hidepid`, the image's `/sys` and `/dev`), which only CI's
+Not tested here: Felix, the join, `nl-renew` and `nl-tpm` on aarch64;
+`nl-tpm` on the kernel's resource manager rather than a pty; the helpers of
+the broker and control plane, which make the same calls as felixd's; and
+the image's own environment (the real launcher, `/proc` with `hidepid`, the image's `/sys` and `/dev`), which only CI's
 `boot-test` and `smoke` jobs exercise. The production `init.toml` has no
 Felix, felixd or join service yet; when they are added they name these
 programs.
@@ -2918,6 +3057,7 @@ lands at a random point of the shutdown.
 | The config partition reaches the join as fd 3 on a first boot only, after its checks, and no other service or launcher holds it | Unit, built: `config_partition` picks the one `ninelives-config` on the root's disk and fails each check (none, two, a root on two disks, a refused open, another device behind the fd, the wrong size on the fd or in sysfs, before LBA 34, into the last 33 sectors, an overlap) with the fd closed; `boot_plan` opens it after the data partition and before the launchers only with a join and no `join/role`, and records a failure without degrading; `launcher::gaps` keeps a third fd; `phases` releases the join's launcher once, when the join is done after exit 0, and never another's. qemu waits for an image that runs the join: the test image has none, and adding one would need `nl-join` and a first-boot probe in it | I11, I20 |
 | On an issuer the config partition reaches the `config_partition` service as fd 3 while its file is absent, and nothing else holds it | Unit, built: `init check` refuses a second such service, one beside a join, a long-running one, one in phase 0, one that is the join, one with `ambient`, `join_env` or `console`, one without a `state_dir`, and a file that is absolute, has an empty, `.` or `..` component, or lies outside `<state_dir>/`; the config names the file as the gate and that service, alone, as the holder; `boot_plan` looks the file up after the data partition and opens the partition before the launchers only when it is absent, and opens nothing when it is there; the lookup on a real directory counts only "no such file" as absent, not a link, a path out of `$DATA`, a directory or a socket; `phases` releases that service's launcher once, when it is done after exit 0. The launcher's side is the join's (the fd rows above). qemu waits for an issuer image | I11, I20 |
 | `state_of`: the issuer's serving service runs at the provisioning service's uid and gid with no `state_dir` of its own; `init check` refuses it naming another service, no service, or itself, at another uid or gid, in the same or an earlier phase, `once`, with its own `state_dir`, with `ambient`, and a second service naming the same one; without it the shared uid is refused. *Built:* unit tests and `tests/check.rs` | unit | issuer.md, the files table |
+| `role_variant_of`: a service's role variant runs its `exec` under its `seccomp`, kind and phase, at its uid and gid, on roles none of its other forms runs on, as the service's user, with the service's credential directory and renewal helper, and may share its `listen` ports; `init check` refuses one naming no service, itself, another variant, a renewal helper or the join, at another uid, program, filter or phase, on a role the service runs on, or with `ambient`, and a helper that renews a variant or runs on fewer roles than all of them; without it the shared uid and ports are refused. *Built:* unit tests, and the production config in `tests/check.rs` | unit | formation.md, "A broker's own address" |
 | The `config_partition` service exits 75: `<state_dir>/block` is read and shown as `provisioning` records, a line each with its `line` and `block`; a block not in `nl-issuer`'s form, over 1 KiB, not a regular file or behind a link is recorded and not shown, no file records nothing, and its other exits and the join's 75 read nothing. *Built:* unit tests of the form check (the issuer's 755-byte layout, every short last line, each malformed variant), the read on a real directory, the record, the machine and the loop. qemu waits for an issuer image | issuer.md, provisioning |
 | `$DATA/join/env` planted with `LD_PRELOAD`, `GLIBC_TUNABLES`, a symlink, a FIFO, an oversized file and binary bytes; with the FIFO the main loop keeps running (watchdog petted, stop requests handled) | qemu | I12, I14, hostile inputs |
 | `init check` rejects overlapping `env` and `join_env`, `LD_*`, and uid 0 or a shared uid | unit | I12 |
@@ -2928,7 +3068,7 @@ lands at a random point of the shutdown.
 | Known test credentials planted; console, records, output and `/run` searched | qemu (test image). *Built so far:* the test init's fault hook writes a value made for the test into `$DATA/credentials/probe-secret/token` once boot step 5 has made that directory, root's with the service's group and mode 0640, as the join would; one record says it did, without the value. The test image's `probe-secret` (`init probe secret`, `boot-test`), uid 1913, finds the file there as planted and holding that value, finds it can neither open it for writing nor make a file beside it, and finds every other service's credential directory refused to it; it never prints the value. `boot_image.py --services` requires the planting's record to say `ok` and fails if the value is anywhere on the console, which carries every record. Decided: the init plants it, at step 5 and in the test build only, because the boot container cannot write the data disk and the test image has no join; this is the one place a test init opens a file under `$DATA/credentials/`, and production builds have no such code. The probe's Landlock read list is the whole credentials directory, wider than any real service's, so the owner and mode alone keep it out of the others' (T17), and Landlock's own refusal is left to the renewal test. Still to come: a search of the output files and `/run`, which only PID 1 can read, and the `join_env` values once the test image has a join | I13, S8 |
 | A service writes 1 GB to stdout while the console is throttled; `state.json` reports the longest iteration under 100 ms, and sinks returning `EAGAIN` never block the fake loop | qemu, unit | I14 |
 | A service fills its quota and keeps writing; the init's records and Felix's directory still accept writes | fault. *Built so far:* the test image's `probe-fill` (`init probe fill 8`, uid 1918, an 8 MiB quota) writes 64 KiB chunks into its state directory until one is refused, which must be `EDQUOT` within 1 MiB of the quota and never `ENOSPC`, then tries 50 more writes, to the full file and to a new one, each of which must be refused with `EDQUOT`; it leaves the file full. `boot_image.py --services` requires it to exit 0 (`boot-test`, both arches). `fault_image.py`'s `disk-full` (`fault-test`) presses the button once it has exited, so the rest of the boot and the ordered shutdown write the init's records beside the full quota: the first boot must show no failed records write, and the next must read `forced` with `boot_count` 2. Decided: the quota is filled, not the partition, because the quota is what the design says stops a service; the root reserve that keeps the init's own writes going when the partition itself is full is the "Data partition full despite quotas" row's. Still to come: Felix's directory, once the image has Felix | I15, disk full |
-| A service writes 1 GB of output and a fault hook makes the init emit records in a loop: `$DATA/init` never holds more than 8 MiB of records plus 32 MiB of output per service | qemu (test image). *Built so far:* the test image's `probe-flood` (`init probe flood 48`, uid 1919) writes 48 MiB of numbered 128-byte lines to its stdout and exits 0 only if every write went through. A test-build hook records at boot step 5 what `$DATA/init` holds, the bytes and files of the records and of each service's output (`fault hook: init usage`), and `boot_image.py --services` requires each to be at most two files within twice its file bound (`boot-test`, both arches). `fault_image.py`'s `flood` (`fault-test`) boots once with the fault switch, a read-only second disk whose first sector says `records-flood`: the init then writes 80,000 records to the records file alone while `probe-flood` runs. The button is pressed once both are done, and the next boot's usage records must show the records and `probe-flood`'s output each in exactly two files within the bound, so both rotated and rotation held them, and must read `forced` with `boot_count` 2: the flood rotates the first boot's own `previous shutdown` record out of both records files, and its shutdown's own steps carry the count on ("Where the count is"). *Found by the test:* the count was on `previous shutdown` alone, so a flood restarted it at 1 and a launcher-loss reboot from before the flood stopped counting ([#255](https://github.com/GetFelix/ninelives/issues/255)). Decided: 48 MiB, not 1 GB, since three times the output's 32 MiB bound proves the same rotation on a 128 MiB test partition in seconds; the switch is a disk because the test kernel has no `fw_cfg` in sysfs and no built-in command line, and the flood skips the console so the serial log stays readable; the usage is read at step 5, before this boot writes, so it is what the earlier boots left | I15 size bound |
+| A service writes 1 GB of output and a fault hook makes the init emit records in a loop: `$DATA/init` never holds more than 8 MiB of records plus 32 MiB of output per service | qemu (test image). *Built so far:* the test image's `probe-flood` (`init probe flood 48`, uid 1919) writes 48 MiB of numbered 128-byte lines to its stdout, the first 16 as fast as the pipe takes them and the rest at 16 MiB a second so that a disk keeps up, and exits 0 only if every write went through. A test-build hook records at boot step 5 what `$DATA/init` holds, the bytes and files of the records and of each service's output (`fault hook: init usage`), and `boot_image.py --services` requires each to be at most two files within twice its file bound (`boot-test`, both arches). `fault_image.py`'s `flood` (`fault-test`) boots once with the fault switch, a read-only second disk whose first sector says `records-flood`: the init then writes 80,000 records to the records file alone while `probe-flood` runs. The button is pressed once both are done, and the next boot's usage records must show the records and `probe-flood`'s output each in exactly two files within the bound, so both rotated and rotation held them, and must read `forced` with `boot_count` 2: the flood rotates the first boot's own `previous shutdown` record out of both records files, and its shutdown's own steps carry the count on ("Where the count is"). *Found by the test:* the count was on `previous shutdown` alone, so a flood restarted it at 1 and a launcher-loss reboot from before the flood stopped counting ([#255](https://github.com/GetFelix/ninelives/issues/255)). Decided: 48 MiB, not 1 GB, since three times the output's 32 MiB bound proves the same rotation on a 128 MiB test partition in seconds; the switch is a disk because the test kernel has no `fw_cfg` in sysfs and no built-in command line, and the flood skips the console so the serial log stays readable; the usage is read at step 5, before this boot writes, so it is what the earlier boots left | I15 size bound |
 | Every transition in the unit traces yields a record or a drop count per sink; console order matches | unit, qemu | I16 |
 | A console that takes nothing, then part, then fails: what has no room waits and goes out in order, a held record is not counted as dropped, only what passes 64 KiB is dropped, and a failed write counts the lines it held | unit | I14, I16 |
 | Image build scan for setuid, setgid and `security.capability` files, seeded with one to see it fail | CI | S24 |
@@ -2958,8 +3098,8 @@ lands at a random point of the shutdown.
 | Whether `felixctl` ships in the Felix release tarball, and whether anything inspects the control plane's store the same way | Check 0.7.2's artifact; file a Felix issue for what is missing | NineLives maintainers | M1 |
 | A readiness signal from Felix, so felixd's early exits are not counted as restarts | Live without it; revisit if boot time suffers | NineLives maintainers | M2 |
 | **Platform stop budgets.** How long each cloud waits after the power button before cutting power | Measure each target and fill the budget table; a target whose budget cannot cover Felix's deadlines is reported, not shipped silently | NineLives maintainers | Each cloud target's first M2 run |
-| **Which DHCP client, and whether it splits.** It must run non-root with no hook script, as a parser with no capability and an applier whose only capability after start is `CAP_NET_ADMIN` and whose seccomp filter allows only `AF_NETLINK` with `NETLINK_ROUTE`. dhcpcd's privilege separation expects to start as root, and whether its pieces map onto this split is unverified. | Try dhcpcd in qemu; if it cannot be split this way, a small DHCP client in Rust as two processes (not PID 1) | Network design | M1 |
-| DNS: something must write `/run/resolv/resolv.conf` without a shell hook | The DHCP client writes it directly. The join needs no DNS and records brokers and the control plane by address ([join design](join.md#the-config-partition)), so only the time client may still need names | Network design | M1 |
+| **Which DHCP client, and whether it splits.** It must run non-root with no hook script, as a parser with no capability and an applier whose only capability after start is `CAP_NET_ADMIN` and whose seccomp filter allows only `AF_NETLINK` with `NETLINK_ROUTE`. dhcpcd's privilege separation expects to start as root, and whether its pieces map onto this split is unverified. Decided in [network.md](network.md) (accepted 2026-12-25): a small client in Rust as two services, the applier keeping its packet sockets. | Try dhcpcd in qemu; if it cannot be split this way, a small DHCP client in Rust as two processes (not PID 1) | Network design | M1 |
+| DNS: something must write `/run/resolv/resolv.conf` without a shell hook. Decided in [network.md](network.md): the client writes it directly | The DHCP client writes it directly. The join needs no DNS and records brokers and the control plane by address ([join design](join.md#the-config-partition)), so only the time client may still need names | Network design | M1 |
 | How the seccomp and Landlock profiles are produced and reviewed | Recorded from qemu runs, minimised by hand, compiled at image build, reviewed on each component bump; the image build fails when a call in the recorded trace is outside its profile. *So far:* recorded with `strace` from the smoke workload on the host rather than in qemu, checked by running it again under the compiled programs, compiled at image build ([Service profiles](#service-profiles)); a Felix or felixd bump records again. The build's check against a qemu trace is not built | Image design | M1 |
 | **Authenticated time.** Clouds' metadata NTP servers do not offer NTS. Without it an on-path attacker can step the clock: certificates then fail (forward) or expired ones pass (back). chronyd is limited to stepping during its first three updates (`makestep 1 3`) and refuses offsets over 1000 s after that (`maxchange`). Whether Felix and felixd leases depend on wall time is not documented. | NTS where the servers support it; otherwise the limits above, and the threat model decides | Threat model (#56) | M1 |
 | Whether Felix waits for time sync, since certificate checks need a sane clock | No wait for Felix: the join already waits for a synchronized clock before any service that holds a certificate exists ([join design](join.md#time)); later boots have an RTC or the hypervisor clock | Threat model (#56) | M1 |

@@ -8,7 +8,7 @@
 use std::io::{BufRead as _, BufReader};
 use std::sync::Arc;
 
-use nl_vm_qemu::{Addressing, CloudInit, Disk, Mac, Nic};
+use nl_vm_qemu::{Addressing, CloudInit, Disk, Mac, Nic, Source};
 
 use super::*;
 
@@ -29,6 +29,20 @@ struct Qemus {
     slot: Mutex<Option<u16>>,
     /// Kills that leave QEMU running.
     unkillable: Mutex<bool>,
+    /// Each start's console socket, as QEMU would hold it.
+    consoles: Mutex<Vec<OwnedFd>>,
+    /// Each app VM's channel socket, the same way.
+    channels: Mutex<Vec<OwnedFd>>,
+    /// Every QMP command, by name, in order.
+    commands: Mutex<Vec<String>>,
+    /// Slots whose cgroup still holds a process with no launcher to say
+    /// so: left out of `busy` (#473).
+    orphans: Mutex<Vec<u16>>,
+    /// Slots emptied before a start, in order.
+    resets: Mutex<Vec<u16>>,
+    /// Slots out of use until the next boot, and whether a start in one
+    /// leaves a QEMU there all the same.
+    lost: Mutex<BTreeMap<u16, bool>>,
 }
 
 #[derive(Clone, Default)]
@@ -56,6 +70,11 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                 let Ok(line) = line else { break };
                 let v: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let id = v["id"].clone();
+                qemus
+                    .commands
+                    .lock()
+                    .unwrap()
+                    .push(v["execute"].as_str().unwrap().to_owned());
                 let reply = match v["execute"].as_str().unwrap() {
                     "query-status" => {
                         serde_json::json!({"return": {"status": "running", "running": true}, "id": id})
@@ -86,26 +105,50 @@ impl Launcher for FakeLauncher {
         args: Vec<String>,
         mut fds: Vec<OwnedFd>,
         note: Note,
+        pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
-        let slot = self
-            .0
-            .slot
-            .lock()
-            .unwrap()
-            .unwrap_or(self.0.starts.lock().unwrap().len() as u16);
+        let busy = self.0.busy.lock().unwrap().clone();
+        let slot = match &pick {
+            Pick::Slot(s) if busy.contains(s) => return Err(PoolError::Full),
+            Pick::Slot(s) => *s,
+            Pick::Any { except } => match *self.0.slot.lock().unwrap() {
+                Some(s) => s,
+                None => {
+                    let first = self.0.starts.lock().unwrap().len() as u16;
+                    (first..u16::MAX)
+                        .find(|s| !except.contains(s) && !busy.contains(s))
+                        .ok_or(PoolError::Full)?
+                }
+            },
+        };
         note(slot).map_err(|e| PoolError::Note(e.to_string()))?;
+        if matches!(pick, Pick::Any { .. }) {
+            self.0.resets.lock().unwrap().push(slot);
+        }
         if *self.0.ends.lock().unwrap() {
             self.0.busy.lock().unwrap().push(slot);
             return Err(PoolError::Closed);
         }
+        if let Some(started) = self.0.lost.lock().unwrap().get(&slot) {
+            if *started {
+                self.0.orphans.lock().unwrap().push(slot);
+            }
+            return Err(PoolError::Refused(Reason::Lost, 0));
+        }
         if *self.0.refuse.lock().unwrap() {
             return Err(PoolError::Refused(crate::pool::Reason::Setup, 13));
         }
+        let app = args.iter().any(|a| a.contains("name=ninelives.app.0"));
         self.0.starts.lock().unwrap().push((slot, args, fds.len()));
         let (tx, rx) = oneshot::channel();
         self.0.exits.lock().unwrap().insert(slot, tx);
         self.0.busy.lock().unwrap().push(slot);
         serve_qmp(fds.remove(0), self.0.clone(), slot, self.clone());
+        self.0.consoles.lock().unwrap().push(fds.remove(0));
+        // After the firmware's variables, for a VM with an app.
+        if app {
+            self.0.channels.lock().unwrap().push(fds.remove(1));
+        }
         Ok((slot, rx))
     }
     async fn busy(&self) -> Result<Vec<u16>, PoolError> {
@@ -121,8 +164,16 @@ impl Launcher for FakeLauncher {
         if *self.0.unkillable.lock().unwrap() {
             return Ok(());
         }
+        self.0.orphans.lock().unwrap().retain(|s| *s != slot);
         self.exit(slot, Exit::Signal(9));
         Ok(())
+    }
+    fn slots(&self) -> u16 {
+        16
+    }
+    fn populated(&self, slot: u16) -> Result<bool> {
+        Ok(self.0.busy.lock().unwrap().contains(&slot)
+            || self.0.orphans.lock().unwrap().contains(&slot))
     }
 }
 
@@ -202,7 +253,7 @@ fn spec() -> VmSpec {
         vcpus: 2,
         memory_mib: 1024,
         disks: vec![Disk {
-            volume: "web-1-root".into(),
+            source: Source::Volume("web-1-root".into()),
             serial: "root".into(),
             read_only: false,
             boot: true,
@@ -218,6 +269,7 @@ fn spec() -> VmSpec {
             host_name: "web-1".into(),
             networks: vec![Addressing::Dhcp],
         }),
+        app: None,
     }
 }
 
@@ -232,15 +284,15 @@ type Host = QemuHost<FakeLauncher, FakeVolumes, FakeTaps>;
 
 fn host(name: &str) -> (Host, FakeLauncher) {
     let launcher = FakeLauncher::default();
-    (
-        QemuHost::new(
-            launcher.clone(),
-            FakeVolumes::default(),
-            FakeTaps,
-            run_dir(name),
-        ),
-        launcher,
-    )
+    let h = QemuHost::new(
+        launcher.clone(),
+        FakeVolumes::default(),
+        FakeTaps,
+        run_dir(name),
+    );
+    // A fresh run directory and pool: nothing to adopt.
+    h.adopted.store(true, std::sync::atomic::Ordering::Release);
+    (h, launcher)
 }
 
 fn key(step: &str) -> ActionKey {
@@ -319,7 +371,7 @@ async fn an_exit_nobody_asked_for_is_a_crash() {
     assert_eq!(seen.crashes, 1);
     // Started again and crashed again: two in a row.
     h.start(&spec(), 3, 5, &key("start")).await.unwrap();
-    launcher.exit(1, Exit::Code(1));
+    launcher.exit(0, Exit::Code(1));
     let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: false, .. })).await;
     assert_eq!(seen.crashes, 2);
     let _ = id;
@@ -483,9 +535,22 @@ async fn a_slot_used_again_is_the_new_vms_alone() {
         ..spec()
     };
     h.start(&spec(), 3, 5, &key("start")).await.unwrap();
-    // web-1 ends, and before anything looks, db-1 starts in its slot.
+    // web-1 ends. Its disks are still here, so its slot stays its own
+    // (decision 0017): db-1 is not started there.
     launcher.exit(2, Exit::Signal(11));
+    assert_eq!(
+        h.start(&db, 1, 6, &key("start")).await.unwrap(),
+        Verdict::Failed
+    );
+    assert!(launcher.0.resets.lock().unwrap().eq(&[2]));
+    // Once web-1 is drained from here, db-1 starts in its slot, emptied
+    // first.
+    assert_eq!(
+        h.drain(&web, 5, &key("drain")).await.unwrap(),
+        Verdict::Done
+    );
     h.start(&db, 1, 6, &key("start")).await.unwrap();
+    assert!(launcher.0.resets.lock().unwrap().eq(&[2, 2]));
     assert!(!h.dir(&web).join("record").exists());
     // A driver that starts now takes the slot for db-1's.
     let h2 = again(&launcher, &h.run);
@@ -572,4 +637,383 @@ fn the_seed_is_sealed_and_read_only() {
     std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
     let s = spec();
     assert_eq!(bytes, s.cloud_init.as_ref().unwrap().image(&s.id, &s.nics));
+}
+
+#[tokio::test]
+async fn a_vm_whose_launcher_died_is_not_started_twice() {
+    // #473: an earlier driver started web-1 in slot 4; its slot's launcher
+    // died, so `busy` leaves the slot out, but QEMU still runs there.
+    let (h, launcher) = host("orphan");
+    std::fs::create_dir_all(h.run.join("web-1")).unwrap();
+    std::fs::write(h.run.join("web-1/record"), record_text(4, 3, 5)).unwrap();
+    launcher.0.orphans.lock().unwrap().push(4);
+    let h2 = again(&launcher, &h.run);
+    assert_eq!(h2.adopt().await.unwrap(), [spec().id]);
+    // Not ended: no crash, no new start.
+    assert!(matches!(
+        h2.see(&spec().id).await.unwrap().qemu,
+        Qemu::Starting { version: 3, .. }
+    ));
+    assert!(h2.dir(&spec().id).join("record").exists());
+    h2.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    assert!(launcher.0.starts.lock().unwrap().is_empty());
+    // A kill reaches it through the slot's cgroup, and only then is it
+    // gone.
+    assert_eq!(
+        h2.kill(&spec().id, &key("kill")).await.unwrap(),
+        Verdict::Done
+    );
+    assert_eq!(*launcher.0.killed.lock().unwrap(), [4]);
+    assert!(matches!(
+        h2.see(&spec().id).await.unwrap().qemu,
+        Qemu::Exited { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_launcher_that_dies_while_the_driver_runs_leaves_the_vm_orphaned() {
+    let (h, launcher) = host("orphan-live");
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    // The slot's launcher dies: the slot leaves `busy` and no exit comes,
+    // but QEMU still runs in it.
+    let slot = launcher.0.starts.lock().unwrap()[0].0;
+    launcher.0.busy.lock().unwrap().retain(|s| *s != slot);
+    launcher.0.orphans.lock().unwrap().push(slot);
+    launcher.0.exits.lock().unwrap().remove(&slot);
+    assert!(matches!(
+        h.see(&spec().id).await.unwrap().qemu,
+        Qemu::Running { version: 3 }
+    ));
+    // Asked to start again, it starts nothing.
+    h.start(&spec(), 3, 5, &key("start-again")).await.unwrap();
+    assert_eq!(launcher.0.starts.lock().unwrap().len(), 1);
+    // Once its cgroup is empty, it is gone.
+    launcher.0.orphans.lock().unwrap().clear();
+    assert!(matches!(
+        h.see(&spec().id).await.unwrap().qemu,
+        Qemu::Exited { asked: false, .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_lost_run_directory_still_checks_the_slots() {
+    // #474: no run directory, but a slot still runs a child or holds a
+    // process: the driver refuses to go on rather than start a VM again.
+    let launcher = FakeLauncher::default();
+    let run = run_dir("no-run-dir");
+    std::fs::remove_dir_all(&run).ok();
+    launcher.0.busy.lock().unwrap().push(2);
+    let h: Host = QemuHost::new(
+        launcher.clone(),
+        FakeVolumes::default(),
+        FakeTaps,
+        run.clone(),
+    );
+    assert!(h.adopt().await.is_err());
+    launcher.0.busy.lock().unwrap().clear();
+    launcher.0.orphans.lock().unwrap().push(7);
+    assert!(h.adopt().await.is_err());
+    launcher.0.orphans.lock().unwrap().clear();
+    assert!(h.adopt().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nothing_starts_before_the_host_has_adopted() {
+    let launcher = FakeLauncher::default();
+    let run = run_dir("not-adopted");
+    let h: Host = QemuHost::new(
+        launcher.clone(),
+        FakeVolumes::default(),
+        FakeTaps,
+        run.clone(),
+    );
+    assert!(h.start(&spec(), 3, 5, &key("start")).await.is_err());
+    assert!(launcher.0.starts.lock().unwrap().is_empty());
+    // `open` adopts first.
+    let (h, found) = QemuHost::open(launcher.clone(), FakeVolumes::default(), FakeTaps, run)
+        .await
+        .unwrap();
+    assert!(found.is_empty());
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    assert_eq!(launcher.0.starts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn cgroup_events_read() {
+    assert_eq!(events_populated("populated 1\nfrozen 0\n"), Some(true));
+    assert_eq!(events_populated("frozen 0\npopulated 0\n"), Some(false));
+    assert_eq!(events_populated("frozen 0\n"), None);
+}
+
+#[tokio::test]
+async fn a_power_down_qmp_does_not_hear_still_counts_as_asked() {
+    // #475: QEMU answered once, then its QMP is out of reach.
+    let (h, _launcher) = host("powerdown-hangs");
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    std::fs::remove_file(h.dir(&spec().id).join("qmp.sock")).unwrap();
+    assert!(h.power_down(&spec().id, &key("power-down")).await.is_err());
+    // Stopping from the ask, so the kill after the grace follows.
+    assert!(matches!(
+        h.see(&spec().id).await.unwrap().qemu,
+        Qemu::Stopping { .. }
+    ));
+}
+
+#[test]
+fn a_connect_to_a_socket_that_does_not_accept_gives_up() {
+    use rustix::net::{
+        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, listen, socket_with,
+    };
+    let dir = run_dir("connect-limit");
+    let path = dir.join("qmp.sock");
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .unwrap();
+    bind(&fd, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+    listen(&fd, 0).unwrap();
+    // Fill the backlog; nothing ever accepts.
+    let mut held = Vec::new();
+    let started = Instant::now();
+    let refused = loop {
+        match connect_within(&path, Duration::from_millis(200)) {
+            Ok(s) => held.push(s),
+            Err(e) => break e,
+        }
+        assert!(held.len() < 64, "the backlog never filled");
+    };
+    assert!(
+        refused.to_string().contains("no connection within"),
+        "{refused}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn a_restarted_driver_knows_the_spec_its_qemu_runs() {
+    // #476: the entry a start was read from is kept beside the record.
+    let (h, launcher) = host("kept-entry");
+    let entry = br#"{"format":1,"power":"on","spec":{"vcpus":2,"memory_mib":256,"vars":"web-1-vars","disks":[{"volume":"web-1-boot","serial":"boot","boot":true}]}}"#;
+    let kept = crate::wire::vm_desired(&spec().id, 3, entry).unwrap().spec;
+    h.start_entry(&kept, entry, 3, 5, &key("start"))
+        .await
+        .unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let h2 = again(&launcher, &h.run);
+    h2.adopt().await.unwrap();
+    let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    assert_eq!(seen.spec, Some(kept.clone()));
+    // An entry kept for another version than the record's tells nothing.
+    std::fs::write(h.dir(&spec().id).join("entry"), entry_text(9, entry)).unwrap();
+    let h3 = again(&launcher, &h.run);
+    h3.adopt().await.unwrap();
+    assert_eq!(h3.see(&spec().id).await.unwrap().spec, None);
+}
+
+#[tokio::test]
+async fn a_vm_keeps_its_slot_while_its_disks_are_here() {
+    // #477: started again after an exit, and after a driver restart, it
+    // goes back to its own slot, not emptied; a new VM passes it over.
+    let (h, launcher) = host("kept-slot");
+    let db = VmSpec {
+        id: VmId::new("db-1").unwrap(),
+        ..spec()
+    };
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    launcher.exit(0, Exit::Signal(11));
+    eventually(&h, |q| matches!(q, Qemu::Exited { .. })).await;
+    let h2 = again(&launcher, &h.run);
+    h2.adopt().await.unwrap();
+    h2.start(&db, 1, 6, &key("start")).await.unwrap();
+    assert_eq!(
+        h2.start(&spec(), 3, 7, &key("start")).await.unwrap(),
+        Verdict::Done
+    );
+    let slots: Vec<u16> = launcher
+        .0
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(slots, [0, 1, 0]);
+    assert!(launcher.0.resets.lock().unwrap().eq(&[0, 1]));
+}
+
+#[tokio::test]
+async fn a_lost_slot_is_left_by_a_vm_that_never_ran_in_it() {
+    let (h, launcher) = host("lost-slot");
+    let start = async || h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    // Slot 0's launcher is gone when the VM first starts.
+    launcher.0.lost.lock().unwrap().insert(0, false);
+    *launcher.0.slot.lock().unwrap() = Some(0);
+    assert_eq!(start().await, Verdict::Failed);
+    let dir = h.dir(&spec().id);
+    assert!(!dir.join("record").exists() && !dir.join("slot").exists());
+    *launcher.0.slot.lock().unwrap() = Some(1);
+    assert_eq!(start().await, Verdict::Done);
+    // Slot 1's goes once the VM has run there: it keeps the slot, and
+    // starts in no other.
+    launcher.exit(1, Exit::Signal(11));
+    eventually(&h, |q| matches!(q, Qemu::Exited { .. })).await;
+    launcher.0.lost.lock().unwrap().insert(1, false);
+    *launcher.0.slot.lock().unwrap() = Some(2);
+    assert_eq!(start().await, Verdict::Failed);
+    assert_eq!(start().await, Verdict::Failed);
+    assert_eq!(launcher.0.starts.lock().unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(dir.join("slot")).unwrap(), "1\n");
+}
+
+#[tokio::test]
+async fn a_launcher_that_dies_after_it_started_qemu_leaves_the_vm_there() {
+    let (h, launcher) = host("lost-mid-start");
+    launcher.0.lost.lock().unwrap().insert(0, true);
+    assert_eq!(
+        h.start(&spec(), 3, 5, &key("start")).await.unwrap(),
+        Verdict::Done
+    );
+    assert!(h.dir(&spec().id).join("record").exists());
+    // Asked again, it starts no second one, and a kill reaches it.
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    assert!(launcher.0.starts.lock().unwrap().is_empty());
+    h.kill(&spec().id, &key("kill")).await.unwrap();
+    assert_eq!(*launcher.0.killed.lock().unwrap(), [0]);
+    assert!(matches!(
+        h.see(&spec().id).await.unwrap().qemu,
+        Qemu::Exited { .. }
+    ));
+}
+
+#[tokio::test]
+async fn the_console_is_only_a_running_vms() {
+    use nl_vm_console::wire::{Reason, Request, Which};
+    use std::io::{Read as _, Write as _};
+
+    let (h, launcher) = host("console");
+    assert!(h.console_vms().is_empty());
+    let ask = |which| Request {
+        vm: "web-1".into(),
+        which,
+    };
+    assert_eq!(
+        h.console(&ask(Which::Serial)).unwrap_err(),
+        Reason::NotRunning
+    );
+    h.open_disks(&spec(), 3, 5, &key("open-disks"))
+        .await
+        .unwrap();
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    // The proxy reads its in stream now.
+    assert_eq!(h.console_vms(), vec!["web-1".to_owned()]);
+    // The serial console is a connection to the socket QEMU holds.
+    let mut console = UnixStream::from(h.console(&ask(Which::Serial)).unwrap());
+    let qemu = UnixListener::from(launcher.0.consoles.lock().unwrap().remove(0));
+    let (mut guest, _) = qemu.accept().unwrap();
+    guest.write_all(b"login: ").unwrap();
+    let mut buf = [0u8; 7];
+    console.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"login: ");
+    // The screen: a socket pair, the other end given to QEMU over QMP.
+    h.console(&ask(Which::Screen)).unwrap();
+    let commands = launcher.0.commands.lock().unwrap().clone();
+    assert!(
+        commands.ends_with(&[
+            "qmp_capabilities".into(),
+            "getfd".into(),
+            "add_client".into()
+        ]),
+        "{commands:?}"
+    );
+    assert_eq!(
+        h.console(&Request {
+            vm: "web-2".into(),
+            which: Which::Serial
+        })
+        .unwrap_err(),
+        Reason::NotRunning
+    );
+    // Not once it is asked to stop.
+    h.power_down(&spec().id, &key("power-down")).await.unwrap();
+    assert_eq!(
+        h.console(&ask(Which::Serial)).unwrap_err(),
+        Reason::NotRunning
+    );
+    assert!(h.console_vms().is_empty());
+}
+
+#[tokio::test]
+async fn the_app_channel_is_nl_guest_s_alone() {
+    use nl_vm_console::driver::Host as _;
+    use nl_vm_console::wire::{Reason, Request, Which};
+    use std::io::{Read as _, Write as _};
+
+    let (h, launcher) = host("app");
+    let mut app = spec();
+    app.cloud_init = None;
+    app.app = Some(nl_vm_qemu::App {
+        description: br#"{"format":1}"#.to_vec(),
+    });
+    let ask = |which| Request {
+        vm: "web-1".into(),
+        which,
+    };
+    let apps = AppHost(&h);
+    assert_eq!(
+        apps.console(&ask(Which::App)).unwrap_err(),
+        Reason::NotRunning
+    );
+    h.open_disks(&app, 3, 5, &key("open-disks")).await.unwrap();
+    h.start(&app, 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    let args = launcher.0.starts.lock().unwrap()[0].1.clone();
+    assert!(
+        args.iter()
+            .any(|a| a == "virtio-blk-pci,drive=app,serial=app")
+    );
+    assert_eq!(apps.running(), vec!["web-1".to_owned()]);
+    // The console socket never hands the channel out, and the app socket
+    // hands out nothing else.
+    assert_eq!(h.console(&ask(Which::App)).unwrap_err(), Reason::NotRunning);
+    assert_eq!(
+        apps.console(&ask(Which::Serial)).unwrap_err(),
+        Reason::NotRunning
+    );
+    assert_eq!(
+        apps.console(&ask(Which::Screen)).unwrap_err(),
+        Reason::NotRunning
+    );
+    // The channel is a connection to the socket QEMU holds for the port.
+    let mut channel = UnixStream::from(apps.console(&ask(Which::App)).unwrap());
+    let qemu = UnixListener::from(launcher.0.channels.lock().unwrap().remove(0));
+    let (mut guest, _) = qemu.accept().unwrap();
+    guest.write_all(b"hello").unwrap();
+    let mut buf = [0u8; 5];
+    channel.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"hello");
+    h.power_down(&app.id, &key("power-down")).await.unwrap();
+    assert!(apps.running().is_empty());
+    assert_eq!(
+        apps.console(&ask(Which::App)).unwrap_err(),
+        Reason::NotRunning
+    );
+}
+
+#[tokio::test]
+async fn a_vm_without_an_app_has_no_channel() {
+    use nl_vm_console::driver::Host as _;
+    let (h, launcher) = host("no-app");
+    h.open_disks(&spec(), 3, 5, &key("open-disks"))
+        .await
+        .unwrap();
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    assert!(AppHost(&h).running().is_empty());
+    assert!(launcher.0.channels.lock().unwrap().is_empty());
 }

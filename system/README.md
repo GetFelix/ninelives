@@ -1,3 +1,8 @@
 # system
 
 Programs that run on the log: the scheduler and the name service (M5). The `fx` command that people use to work with them is a client, in [`tools/fx/`](../tools/fx/) ([0011](../docs/decisions/0011-fx-is-a-client.md)).
+
+| Program | What it is |
+|---|---|
+| [`names/`](names/) | The name service's program ([names.md](../docs/components/names.md)), slice 1: a felixd workload deciding bind and unbind requests on `sys.names.in` and keeping the tree. Built and replay-tested; not deployed yet |
+| [`figures/`](figures/) | Figures of machines and VMs ([figures.md](../docs/components/figures.md)): a machine's report, the history folded from it and the alert rules, as a library. The service and the two workloads that run it aren't built yet |

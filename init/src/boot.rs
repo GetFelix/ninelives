@@ -32,6 +32,7 @@ use crate::output;
 use crate::phase0;
 use crate::power;
 use crate::privilege::{self, linux::Linux as Privilege};
+use crate::ptp;
 use crate::record::{self, MachineState, Record};
 use crate::runtime;
 use crate::select::{self, JoinEnv, RoleFile};
@@ -54,7 +55,7 @@ pub(crate) struct Booted {
     /// machine for the shutdown `syncfs`.
     pub(crate) data: Option<OwnedFd>,
     /// Each service's launcher, in the config's order: `None` where it
-    /// failed. While PID 1 holds the socket, the launcher waits.
+    /// failed or the service doesn't run on this machine. While PID 1 holds the socket, the launcher waits.
     pub(crate) launchers: Vec<Option<Launcher>>,
     /// The config, once it is read and checked.
     pub(crate) config: Option<&'static Config>,
@@ -64,6 +65,8 @@ pub(crate) struct Booted {
     /// `$DATA/join/env`, read with the role on a boot after the join, or
     /// `None` on a first boot or without `$DATA`.
     pub(crate) env: Option<Result<JoinEnv, &'static str>>,
+    /// Whether the time service has the hypervisor's clock (`ptp`).
+    pub(crate) clock: bool,
     pub(crate) outcome: BootOutcome,
     /// The test image's fault switch, read in boot (`fault`).
     #[cfg(feature = "test-image")]
@@ -197,6 +200,7 @@ pub(crate) fn run() -> Booted {
         config: planned.config,
         role,
         env,
+        clock: planned.clock,
         outcome,
         #[cfg(feature = "test-image")]
         switch,
@@ -323,6 +327,10 @@ impl BootOps for Linux {
 
     fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32> {
         tpm::linux::give_device(access).map_err(Errno::raw_os_error)
+    }
+
+    fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
+        ptp::linux::give_device(gid).map_err(Errno::raw_os_error)
     }
 
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32> {
@@ -459,9 +467,15 @@ impl BootOps for Linux {
             {
                 self.console.write(&record);
             }
-            // The first service's launcher also stands in for the bad
-            // starts' throwaway ones, and for those told to fail a step.
-            if self.launchers.is_empty() && launcher.is_ok() {
+            // The attempts' records of all the test services come faster
+            // than the console takes them and are together more than the
+            // backlog holds: the last launchers' and PID 1's own drop
+            // records were lost on a fast machine. Nothing else runs yet,
+            // so let the console catch up after each.
+            self.console.drain(RECORDS_DRAIN);
+            // The first launcher also stands in for the bad starts'
+            // throwaway ones, and for those told to fail a step.
+            if self.launchers.iter().all(Option::is_none) && launcher.is_ok() {
                 self.bad_starts(service, data);
                 self.failed_steps(service, data);
             }
@@ -471,6 +485,10 @@ impl BootOps for Linux {
         let result = launcher.as_ref().map(|_| ()).map_err(|f| *f);
         self.launchers.push(launcher.ok());
         result
+    }
+
+    fn no_launcher(&mut self) {
+        self.launchers.push(None);
     }
 
     fn record(&mut self, record: &Record) {
@@ -528,22 +546,19 @@ impl Linux {
                 failure,
             ));
         }
-        // The boot's records come faster than the serial console takes
-        // them, and the backlog holds what waits only up to its cap. The
-        // throwaway launchers' records take the test image's boot past
-        // it: the later launchers' and PID 1's own drop records were
-        // dropped. Nothing else runs yet, so let the console catch up.
+        // As after each launcher's own records.
         if let Some(w) = &mut self.watchdog {
             w.pet(&mut self.console, MachineState::Booting);
         }
-        self.console.drain(THROWAWAY_DRAIN);
+        self.console.drain(RECORDS_DRAIN);
     }
 }
 
-/// The test image's wait for the console after its throwaway launchers:
-/// about 11 KiB at 115200 baud, three times what their records add.
+/// The most the test image waits for the console after one launcher's
+/// records or the throwaway launchers': about 11 KiB at 115200 baud, three
+/// times what the most of them add. It ends as soon as nothing waits.
 #[cfg(feature = "test-image")]
-const THROWAWAY_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+const RECORDS_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Forks a launcher for `service`, sends it `start` and waits up to
 /// `LAUNCHER_BOUND` for its answer, then reaps it. Its end of file with no

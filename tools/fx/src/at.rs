@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::module::{self, Head};
@@ -21,15 +20,15 @@ use felixd_core::snapshot::{self, Manifest, Record as SnapRecord, Taken};
 use felixd_core::spec::{SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names};
 use felixd_runtime::{Input, Runtime, Workload};
-use tokio::time::Instant;
 
-use crate::path::StreamRef;
-use crate::walk::{self, Log, READY_WITHIN, ReadError, Rec};
+use ninelives_reader::error::{Trimmed, failed};
+use ninelives_reader::path::{BadPath, StreamRef, rfc3339_micros, valid_id};
+use ninelives_reader::walk::{self, Log, ReadError, Rec};
 
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
 /// releases fx decodes records of.
-pub(crate) const LINKED: &str = "0.2.0-preview.2";
+pub(crate) const LINKED: &str = "0.2.0-preview.3";
 
 /// Where a replay stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +38,35 @@ pub(crate) enum Target {
     /// The state after every input appended before this time, in
     /// microseconds since the Unix epoch.
     Time(u64),
+}
+
+/// Parses the workload path `fx at` takes, `/proc/<id>`, to the id.
+pub(crate) fn parse_workload(path: &str) -> Result<String, BadPath> {
+    let Some(id) = path.strip_prefix("/proc/") else {
+        return Err(BadPath(
+            "fx at rebuilds a workload's state, so give /proc/<id>",
+        ));
+    };
+    if !valid_id(id) {
+        return Err(BadPath(
+            "a workload id is 1 to 64 characters of a-z, 0-9 and '-'",
+        ));
+    }
+    Ok(id.to_owned())
+}
+
+/// Parses where `fx at` stops: a decimal input offset, or an RFC 3339 time
+/// such as `2026-10-24T14:02:00Z` or `2026-10-24T07:02:00.5-07:00`.
+pub(crate) fn parse_position(text: &str) -> Result<Target, BadPath> {
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return text
+            .parse::<u64>()
+            .map(Target::Offset)
+            .map_err(|_| BadPath("the offset is too large"));
+    }
+    rfc3339_micros(text).map(Target::Time).ok_or(BadPath(
+        "give an input offset, such as 41, or a time in RFC 3339, such as 2026-10-24T14:02:00Z",
+    ))
 }
 
 /// How a replay runs.
@@ -56,10 +84,6 @@ pub(crate) const PAGE: u64 = 256;
 
 /// Records read at a time looking for one record, as felixd does.
 const LOOK_RECORDS: u64 = 16;
-
-/// The pause before a stream that is not served yet is asked for again. As
-/// felixd's.
-const SERVED_PAUSE: Duration = Duration::from_millis(200);
 
 /// The state a replay rebuilt and how it got there.
 #[derive(Debug)]
@@ -149,61 +173,15 @@ pub(crate) fn check_cap(needed: u64, start: &Start, max: u64) -> Result<()> {
     Ok(())
 }
 
-/// A read error as an error, naming the stream.
-pub(crate) fn failed(stream: &StreamRef, error: ReadError) -> anyhow::Error {
-    match error {
-        ReadError::Trimmed { oldest } => Trimmed {
-            stream: stream.name.clone(),
-            oldest,
-        }
-        .into(),
-        ReadError::NotWritten => anyhow!("{} has no record there yet", stream.name),
-        ReadError::NoStream => anyhow!("Felix knows no stream {}", stream.name),
-        ReadError::NotReady(why) | ReadError::Failed(why) => {
-            anyhow!("reading {}: {why}", stream.name)
-        }
-    }
-}
-
-/// Felix holds `stream` only from `oldest` on.
-#[derive(Debug)]
-pub(crate) struct Trimmed {
-    pub(crate) stream: String,
-    pub(crate) oldest: u64,
-}
-
-impl std::fmt::Display for Trimmed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} no longer holds records below offset {}",
-            self.stream, self.oldest
-        )
-    }
-}
-
-impl std::error::Error for Trimmed {}
-
-/// Calls `call` until Felix serves `stream`, as felixd does: a stream just
-/// created, or whose leader is moving, is refused for a moment. One still
-/// refused after that is an error and never taken to be empty, since a stream
-/// fx is not shown would give a state that lacks its records.
-pub(crate) async fn served<T, F, Fut>(stream: &StreamRef, mut call: F) -> Result<T>
+/// As [`walk::served`]. A stream still refused after that is an error and never
+/// taken to be empty, since a stream fx is not shown would give a state that
+/// lacks its records.
+pub(crate) async fn served<T, F, Fut>(stream: &StreamRef, call: F) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, ReadError>>,
 {
-    let started = Instant::now();
-    loop {
-        match call().await {
-            Err(ReadError::NoStream | ReadError::NotReady(_))
-                if started.elapsed() < READY_WITHIN =>
-            {
-                tokio::time::sleep(SERVED_PAUSE).await;
-            }
-            answer => return answer.map_err(|e| failed(stream, e)),
-        }
-    }
+    walk::served(call).await.map_err(|e| failed(stream, e))
 }
 
 /// The offset the next record of `stream` will have.

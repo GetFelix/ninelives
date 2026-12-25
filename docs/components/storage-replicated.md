@@ -1,7 +1,11 @@
 # storage-replicated: a VM's disk on two machines
 
 Decision: [0022](../decisions/0022-vm-disks-on-two-machines.md) (accepted).
-Not built, and not offered to users until it has been measured on real disks
+The controller's step, `volume-copies`, is built in
+[`plugins/volume-copies/`](../../plugins/volume-copies/). Of the service that
+moves the data, the frames between machines, the write gate, the copy and state
+files, the region map and the keeper's side of a session are built in [`plugins/storage-replicated/`](../../plugins/storage-replicated/);
+the rest is not. Not offered to users until it has been measured on real disks
 and a real network (the last row of the test plan). What was tested, and on what, is in
 [experiments/replicated-disks](../experiments/replicated-disks/README.md).
 
@@ -372,6 +376,16 @@ It answers T75, T78 and T90 for its volumes, and adds T92 to T95 to the
 Then, in order: the service with two fixed copies and catching up; the
 controller with open, drop and add; `vm-ha` choosing from `hosts` (#333);
 placing, rebuilding and draining; standby for live migration (#337).
+
+## Decided
+
+- **Which certificate the peer link uses.** A kind and a root of its own,
+  since none of the join's six fits
+  ([0029](../decisions/0029-storage-peer-certificates.md)). The join and the
+  issuer make it for workers, and the plugin's `link` module carries a
+  session over it: TLS 1.3, the storage root alone on both sides, the
+  keeper's name checked by the holder, and the caller's checked against the
+  record's holder at the hello's epoch.
 
 ## Open questions
 

@@ -9,10 +9,11 @@ use dioxus::prelude::*;
 use super::PageHead;
 use crate::Route;
 use crate::data::{self, Machine, Workload};
+use crate::feed::Feed;
 use crate::nodeops::{self, Action, Ask, Issuer};
 use crate::plan::Verdict;
 use crate::teams::Session;
-use crate::ui::{Panel, Scroll};
+use crate::ui::{Panel, ReadNotice, Scroll};
 use crate::view::View;
 
 /// The object pane's tabs for a machine (design, "Layout").
@@ -59,6 +60,7 @@ pub(crate) fn Node(id: String) -> Element {
     // the machine it was made on.
     let mut picked_on = use_signal(|| None::<(String, Action)>);
     let mut tab = use_signal(|| Tab::Summary);
+    let feed = use_context::<Feed>();
     let s = session.read().clone();
     let machines = data::machines();
 
@@ -82,7 +84,12 @@ pub(crate) fn Node(id: String) -> Element {
         };
     };
     let facts = data::facts(m.id);
-    let leases = held(m.id, &data::workloads());
+    let read = feed.workloads.read();
+    let notice = read.notice("workloads");
+    let known = read.value().is_some();
+    let stale = read.stale();
+    let leases = held(m.id, read.value().map_or(&[], Vec::as_slice));
+    drop(read);
     let (dot, word) = if m.lost() {
         ("bad", "not reporting")
     } else if facts.drained {
@@ -177,9 +184,12 @@ pub(crate) fn Node(id: String) -> Element {
             },
             Tab::Workloads => rsx! {
                 Panel { title: "Workloads".to_string(), meta: slots.clone(),
-                    if leases.is_empty() {
+                    ReadNotice { notice }
+                    if known && leases.is_empty() {
                         p { class: "note",
-                            if facts.drained {
+                            if stale {
+                                "None when the workloads were last read."
+                            } else if facts.drained {
                                 "None: it is drained, so it claims nothing."
                             } else if m.slots.is_none() {
                                 "None: it runs effects for workloads on other machines."
@@ -187,7 +197,7 @@ pub(crate) fn Node(id: String) -> Element {
                                 "None right now."
                             }
                         }
-                    } else {
+                    } else if known {
                         Scroll { label: "Workloads",
                             table { class: "table dense",
                                 thead {
@@ -376,8 +386,11 @@ mod tests {
     #[test]
     fn a_machine_holds_the_workloads_that_name_it() {
         let ws = data::workloads();
-        let names: Vec<_> = held("worker-3", &ws).iter().map(|w| w.name).collect();
-        assert!(names.contains(&"temp-alerts"), "{names:?}");
+        let names: Vec<_> = held("worker-3", &ws)
+            .iter()
+            .map(|w| w.name.clone())
+            .collect();
+        assert!(names.iter().any(|n| n == "temp-alerts"), "{names:?}");
         assert!(held("worker-2", &ws).is_empty());
     }
 

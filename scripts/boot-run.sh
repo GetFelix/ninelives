@@ -24,7 +24,8 @@
 # display that takes a screendump of the boot splash (splash-screendump.png in
 # --out), and reports every outcome. services is for the test image
 # (images/test/): prepare, then one power-down boot that watches its probe
-# services (boot_image.py --services). shell is for the development image
+# services, with a lying NTP server on its network (boot_image.py --services
+# --rogue-ntp). shell is for the development image
 # (images/development/): prepare, then one boot that powers off from its
 # shell through the init's request FIFO (boot_image.py --shell). issuer is
 # for the issuer image (images/issuer/): prepare, then one power-down boot
@@ -187,7 +188,9 @@ case $cmd in
   services)
     [[ -f $image && -n $out ]] || { echo "services needs --image and --out" >&2; exit 2; }
     prepare
-    run_case services services
+    # The same boot checks that an NTP server on its network, an hour off,
+    # cannot move its clock (#59): one boot, not another.
+    run_case services services --rogue-ntp
     ;;
   shell)
     [[ -f $image && -n $out ]] || { echo "shell needs --image and --out" >&2; exit 2; }

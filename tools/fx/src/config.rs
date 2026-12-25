@@ -4,15 +4,11 @@
 //! and a token file are required, and the token and key files must be the
 //! user's own and private (I7).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-/// A broker to dial: an address, or a `host:port` name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Broker {
-    Addr(std::net::SocketAddr),
-    Name(String),
-}
+use ninelives_reader::conn::{Conn, broker};
+use ninelives_reader::settings::{self, Fault, Setting};
 
 /// What `fx` was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,9 +54,45 @@ pub(crate) enum Command {
         /// needs.
         control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
+    /// `fx vm import --dry-run`: a report on a backup, with no cluster.
+    Import(Box<crate::import::Ask>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
+    /// `fx ls <path>`: a directory of the name service's tree, or what a
+    /// path names.
+    Ls {
+        /// The path, as given.
+        path: String,
+        json: bool,
+        conn: Box<Conn>,
+    },
+    /// `fx bind <path> <target>`, or with no target `fx unbind <path>`: a
+    /// request to the name service.
+    Bind {
+        /// The name's path, as given.
+        path: String,
+        /// The target, as given (`stream:<name>`, `workload:<id>` or
+        /// `cache:<cache>/<key>`); `None` for an unbind.
+        target: Option<String>,
+        /// In the root view rather than the requester's own.
+        root: bool,
+        /// How long to wait for the decision.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
+    /// `fx cat <path>`: what a path names, shown.
+    Cat {
+        /// The path, as given.
+        path: String,
+        /// Records of a stream shown, the latest.
+        last: u64,
+        json: bool,
+        conn: Box<Conn>,
+    },
+    /// `fx library ...`: the entries of the workload library, and starting one.
+    Library(crate::library::Ask),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -75,33 +107,33 @@ pub(crate) enum Command {
     },
 }
 
-/// How long `fx run` waits for admission unless `--wait-secs` says otherwise.
+/// How long `fx run` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
+/// the name service, unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
 /// Inputs `fx at` and `fx what-if` run at most unless `--max-inputs` says otherwise (I11).
 pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
-/// How to reach Felix, and as whom.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Conn {
-    pub(crate) brokers: Vec<Broker>,
-    pub(crate) server_name: String,
-    pub(crate) tenant: String,
-    pub(crate) namespace: String,
-    pub(crate) token_file: PathBuf,
-    pub(crate) ca_file: PathBuf,
-    pub(crate) identity: Option<(PathBuf, PathBuf)>,
-    pub(crate) timeout: Duration,
-}
-
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
+       fx why /vm/<name>[/spec]|/vol/<id>[/spec] [--json] [settings]
+       fx ls <path> [--json] [settings]
+       fx cat <path> [--last <n>] [--json] [settings]
+       fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
+       fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
+       fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
+             [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
        fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
              [--json] [settings]
+       fx library list [--json]
+       fx library show <publisher>/<name> [--json]
+       fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
+             [--in <name>=<stream>]... [--entry <file>] [--module <file>]
+             [--copies <n>] [--wait-secs <n>] [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -109,13 +141,57 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx issuer revoke-token <token> [--yes] [issuer settings]
        fx issuer approve <token> <fingerprint> [--yes] [issuer settings]
        fx issuer make-token core|storage|worker <node> --out <path>
-             [--lifetime-mins <n>] [--from <prefix>] [--yes] [issuer settings]
+             [--address <ip>] [--lifetime-mins <n>] [--from <prefix>] [--yes]
+             [issuer settings]
+       fx issuer form <node>... [--yes] [issuer settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
+       fx vm import <backup> --dry-run [--name <name>]
+             [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
+             [--without <disk|card|tpmstate0>]... [--notes] [--json]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
+
+ls lists a directory of the name service's tree, / or a path ending in /,
+in your view and then the root view, yours shadowing the root's; at / it
+lists fx's own paths too. Given a path with no trailing /, it lists the
+names under it, or else shows what that one name is bound to. Each name
+shows its view and who bound it. fx's own paths answer with no read, and
+work with no name service running. It reads only.
+
+/vm, /vol and /node are computed: /vm/<name> is a VM vm-qemu's desired
+state holds, /vol/<id> a volume storage-local's does, /node/<id> a machine
+in felixd's nodes cache. Under each, state is what was last seen, spec what
+is wanted (VMs and volumes only) and log the records about it. ls lists
+them, cat shows one; at <offset|time> shows a spec as of an offset or time
+on vm-placement's output stream, or a machine's last fact on sys.facts; why
+walks back from the output that set a spec. A spec and its history are read
+in the system namespace, where vm-placement runs; the rest in the namespace
+connected to. A deleted VM or volume has no path, and at before its delete
+still shows it.
+
+/lib and /app are computed too. /lib/<publisher>/<entry> is the newest
+version of a library entry, from the library program's view in system;
+at reads its history on wl.library.out and why walks back from the output
+it was folded from. /app/<name> is an app admission accepted: spec is the
+decision that set what it holds, on wl.admission.out, and /app/<name>/<program>
+is the workload /proc/<name>-<program> or the VM /vm/<name>-<program>, which
+fx reads in its place. A stopped app is still listed.
+
+cat shows what a path names, resolved as ls resolves it: a stream's last 10
+records (or --last, at most 1000), a workload's last 10 outputs, or a cache
+entry's value. It reads only.
+
+bind asks the name service to bind <path> to <target> in your own view, or
+with --root in the root view (operators only), and waits up to 60 seconds
+(or --wait-secs) for its decision; unbind asks it to unbind <path>. A target
+is stream:<name>, workload:<id> or cache:<cache>/<key>, such as
+stream:orders, workload:stats or cache:prices/eur. Each publishes one
+request to sys.names.in and nothing else, and refuses before publishing what
+the name service rejects from anyone, such as a path under /proc, /stream or
+/sys (built_in).
 
 at replays a workload's module over its recorded inputs, from the nearest
 snapshot, and prints its state after the input at <offset>, or after every
@@ -141,6 +217,19 @@ writes the module to the modules cache and one request to sys.intake, and
 nothing else. Everything but the module and its inputs is felixd's default,
 so it refuses a workload whose spec sets more, or that has output from
 another module or inputs.
+
+library shows the workload library, ready-made workloads that need settings
+and no code. list prints every entry fx comes with, and show what one reads
+and every setting it takes; neither connects. start asks the cluster to run
+one as <app>, a new name: --set gives a setting, --in names the stream to
+read for one of its names. A name with no --in gets a new, empty stream that
+is made with the app, and start prints it, since that is where you send
+records; an operator has to grant whoever sends them publish on it. Before
+it asks, start checks that admission and at least one machine are new enough,
+that the cluster has the module and that the name is free, and says
+everything that is missing at once. --entry reads the entry from a file, and
+--module uploads the module from one if its sha256 is the entry's. --copies
+is how many machines keep the app's streams (3).
 
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
@@ -168,7 +257,19 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
-Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>.
+vm import says what of a Proxmox backup would come over to a cluster, what
+would differ, what stays behind and what isn't possible, with the option that
+goes on without it. <backup> is what vzdump wrote, .vma, .vma.zst or .vma.gz,
+or - for one on standard input. It reads the backup to its end, needs no
+settings, and sends and writes nothing; sending the VM isn't built yet. A
+setting's value that it has no use for, such as a password, is never shown.
+It exits 1 when something isn't possible.
+
+Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
+fx maps itself; /vm, /vol, /node, /lib and /app, computed as above; /net,
+kept for a computed path not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+name in the name service's tree, which fx ls and fx cat read and fx bind and
+fx unbind change.
 
 Settings, each a flag or the environment variable beside it:
   --brokers <host:port,...>  FX_BROKERS       required
@@ -196,25 +297,18 @@ host is the name on its certificate, with --tenant, --token-file and
 certificate.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
-comparison ran, whatever it found, or the workload was accepted and
-recorded; 1 when any stopped early, or the request was rejected, not
+comparison ran, whatever it found, the workload was accepted and recorded,
+the name service accepted the request, ls or cat showed the path, or library
+showed its entries; 1 when
+any stopped early, or ls or cat found nothing bound or no name service, or
+cat's stream or cache entry is not there, or the request was rejected, not
 settled in time or may have been published with its answer lost, or
-admission does not run, or the issuer answered refused or not found; 2 for a
-usage, settings or connection error, a module refused before anything was
-written, a write Felix refused, or an issuer answer that breaks the protocol.
+admission or the name service does not run, or the cluster is not ready for
+the entry library start was given, or the issuer answered refused or not
+found; 2 for a usage, settings or connection error, a module, an entry or a
+name request refused before anything was written, a write Felix refused, or
+an issuer answer that breaks the protocol.
 ";
-
-const SETTINGS: [(&str, &str); 9] = [
-    ("--brokers", "FX_BROKERS"),
-    ("--server-name", "FX_SERVER_NAME"),
-    ("--tenant", "FX_TENANT"),
-    ("--namespace", "FX_NAMESPACE"),
-    ("--token-file", "FX_TOKEN_FILE"),
-    ("--ca-file", "FX_CA_FILE"),
-    ("--cert-file", "FX_CERT_FILE"),
-    ("--key-file", "FX_KEY_FILE"),
-    ("--timeout-secs", "FX_TIMEOUT_SECS"),
-];
 
 /// Parses the command line, taking unset settings from `env`.
 pub(crate) fn parse(
@@ -226,10 +320,21 @@ pub(crate) fn parse(
         None | Some("help" | "-h" | "--help") => return Ok(Command::Help),
         Some("--version" | "version") => return Ok(Command::Version),
         Some("why") => "why",
+        Some("ls") => "ls",
+        Some("cat") => "cat",
+        Some("bind") => "bind",
+        Some("unbind") => "unbind",
         Some("at") => "at",
         Some("what-if") => "what-if",
         Some("run") => "run",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
+        Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("vm") => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
+        }
         Some("node") => {
             let rest: Vec<String> = args.cloned().collect();
             if rest.iter().any(|a| a == "-h" || a == "--help") {
@@ -253,6 +358,8 @@ pub(crate) fn parse(
     let mut inputs: Vec<String> = Vec::new();
     let mut run_as = None;
     let mut wait_secs = None;
+    let mut root = false;
+    let mut last = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -275,7 +382,21 @@ pub(crate) fn parse(
                 return Err("--as given twice".to_owned());
             }
             run_as = Some(value.clone());
-        } else if command == "run" && arg == "--wait-secs" {
+        } else if (command == "bind" || command == "unbind") && arg == "--root" {
+            root = true;
+        } else if command == "cat" && arg == "--last" {
+            let value = args.next().ok_or("--last needs a value")?;
+            if last.is_some() {
+                return Err("--last given twice".to_owned());
+            }
+            last = Some(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=crate::cat::MAX_LAST).contains(n))
+                    .ok_or("--last is 1 to 1000")?,
+            );
+        } else if matches!(command, "run" | "bind" | "unbind") && arg == "--wait-secs" {
             let value = args.next().ok_or("--wait-secs needs a value")?;
             if wait_secs.is_some() {
                 return Err("--wait-secs given twice".to_owned());
@@ -301,9 +422,9 @@ pub(crate) fn parse(
             );
         } else if arg == "-h" || arg == "--help" {
             return Ok(Command::Help);
-        } else if let Some((flag, _)) = SETTINGS.iter().find(|(f, _)| f == arg) {
+        } else if let Some(flag) = Setting::ALL.iter().map(|s| s.flag()).find(|f| f == arg) {
             let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
-            if given.iter().any(|(f, _)| f == flag) {
+            if given.iter().any(|(f, _)| *f == flag) {
                 return Err(format!("{flag} given twice"));
             }
             given.push((flag, value.clone()));
@@ -320,7 +441,24 @@ pub(crate) fn parse(
         ("why", [record]) => Shape::Why(record.clone()),
         ("why", []) => return Err("give a record, such as /proc/stats@41".to_owned()),
         ("why", _) => return Err("give one record".to_owned()),
+        ("ls", [path]) => Shape::Ls(path.clone()),
+        ("ls", _) => return Err("give one path, such as / or /svc/orders".to_owned()),
+        ("cat", [path]) => Shape::Cat(path.clone()),
+        ("cat", _) => return Err("give one path, such as /svc/orders".to_owned()),
+        ("bind", [path, target]) => Shape::Bind(path.clone(), Some(target.clone())),
+        ("bind", _) => {
+            return Err(
+                "give fx bind <path> <target>, such as fx bind /svc/orders stream:orders"
+                    .to_owned(),
+            );
+        }
+        ("unbind", [path]) => Shape::Bind(path.clone(), None),
+        ("unbind", _) => return Err("give one path, such as fx unbind /svc/orders".to_owned()),
         ("at", [position, path, verb]) if verb == "inspect" => {
+            Shape::At(position.clone(), path.clone())
+        }
+        // A computed path's state is read, not rebuilt: no export to call.
+        ("at", [position, path]) if crate::computed::asked(path).is_some() => {
             Shape::At(position.clone(), path.clone())
         }
         ("what-if", [module, path]) => Shape::WhatIf(module.clone(), path.clone()),
@@ -351,61 +489,24 @@ pub(crate) fn parse(
             );
         }
     };
-    let get = |flag: &str| -> Option<String> {
-        given
-            .iter()
-            .find(|(f, _)| *f == flag)
-            .map(|(_, v)| v.clone())
-            .or_else(|| {
-                SETTINGS
-                    .iter()
-                    .find(|(f, _)| *f == flag)
-                    .and_then(|(_, var)| env(var))
-            })
-            .filter(|v| !v.is_empty())
-    };
-    let need = |flag: &str| -> Result<String, String> {
-        get(flag).ok_or_else(|| {
-            let var = SETTINGS
-                .iter()
-                .find(|(f, _)| *f == flag)
-                .map_or("", |(_, v)| *v);
-            format!("{flag} or {var} is required")
-        })
-    };
-    let brokers = need("--brokers")?
-        .split(',')
-        .map(|b| broker(b.trim()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let namespace = get("--namespace").unwrap_or_else(|| "default".to_owned());
-    if namespace.ends_with(".sys") || !crate::path::valid_stream(&namespace) {
-        return Err("the namespace is a workload namespace, not one ending in .sys".to_owned());
-    }
-    let identity = match (get("--cert-file"), get("--key-file")) {
-        (Some(cert), Some(key)) => Some((PathBuf::from(cert), PathBuf::from(key))),
-        (None, None) => None,
-        _ => return Err("--cert-file and --key-file go together".to_owned()),
-    };
-    let timeout = match get("--timeout-secs") {
-        None => 30,
-        Some(t) => t
-            .parse::<u64>()
-            .ok()
-            .filter(|t| (1..=3600).contains(t))
-            .ok_or("--timeout-secs is 1 to 3600")?,
-    };
-    let conn = Box::new(Conn {
-        brokers,
-        server_name: need("--server-name")?,
-        tenant: need("--tenant")?,
-        namespace,
-        token_file: need("--token-file")?.into(),
-        ca_file: need("--ca-file")?.into(),
-        identity,
-        timeout: Duration::from_secs(timeout),
-    });
+    let conn = conn(&given, env)?;
     Ok(match shape {
         Shape::Why(record) => Command::Why { record, json, conn },
+        Shape::Ls(path) => Command::Ls { path, json, conn },
+        Shape::Cat(path) => Command::Cat {
+            path,
+            last: last.unwrap_or(crate::cat::LAST),
+            json,
+            conn,
+        },
+        Shape::Bind(path, target) => Command::Bind {
+            path,
+            target,
+            root,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
         Shape::At(position, path) => Command::At {
             position,
             path,
@@ -434,6 +535,34 @@ pub(crate) fn parse(
     })
 }
 
+/// How to reach Felix, from flags given or the environment.
+pub(crate) fn conn(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Box<Conn>, String> {
+    settings::conn(&|s: Setting| {
+        given
+            .iter()
+            .find(|(f, _)| *f == s.flag())
+            .map(|(_, v)| v.clone())
+            .or_else(|| env(s.var()))
+    })
+    .map(Box::new)
+    .map_err(|faults| faults.first().map(say).unwrap_or_default())
+}
+
+/// What is wrong with a setting, by the flag and variable fx takes it from.
+fn say((setting, fault): &(Setting, Fault)) -> String {
+    match fault {
+        Fault::Missing => format!("{} or {} is required", setting.flag(), setting.var()),
+        Fault::Apart => "--cert-file and --key-file go together".to_owned(),
+        Fault::Bad(_) if *setting == Setting::TimeoutSecs => {
+            "--timeout-secs is 1 to 3600".to_owned()
+        }
+        Fault::Bad(why) => why.clone(),
+    }
+}
+
 pub(crate) const ISSUER_SETTINGS: [(&str, &str); 5] = [
     ("--issuer", "FX_ISSUER"),
     ("--issuer-name", "FX_ISSUER_NAME"),
@@ -455,6 +584,7 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     let mut out = None;
     let mut lifetime = None;
     let mut source = None;
+    let mut address: Option<std::net::IpAddr> = None;
     let mut given: Vec<(&str, String)> = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--json" {
@@ -488,6 +618,17 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             })?;
             if source.replace(prefix).is_some() {
                 return Err("--from given twice".to_owned());
+            }
+        } else if arg == "--address" {
+            let value = args.next().ok_or("--address needs an address")?;
+            let ip = value.parse::<std::net::IpAddr>().map_err(|_| {
+                format!(
+                    "--address {:?} is not an IP address, such as 10.0.0.11",
+                    crate::render::escape(value.as_bytes())
+                )
+            })?;
+            if address.replace(ip).is_some() {
+                return Err("--address given twice".to_owned());
             }
         } else if arg == "--after" {
             let value = args.next().ok_or("--after needs a hash")?;
@@ -541,21 +682,52 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
             node: node_id(node)?,
             lifetime: lifetime.take(),
             source: source.take(),
+            address: address.take(),
             out: out
                 .take()
                 .ok_or("give the file for the config with --out <path>")?,
         },
+        ["form", nodes @ ..] if !nodes.is_empty() => {
+            let nodes = nodes
+                .iter()
+                .map(|n| node_id(n))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !ninelives_join::wire::admin::valid_founders(&nodes) {
+                return Err("fx issuer form takes 1, 3 or 5 core nodes, none twice".to_owned());
+            }
+            Ask::Form(nodes)
+        }
         _ => {
             return Err(
                 "give fx issuer list tokens|nodes|intermediates|images, alerts, keys, revoke-node <id>, \
-                 revoke-token <token>, approve <token> <fingerprint> or make-token <role> <node> \
-                 --out <path>"
+                 revoke-token <token>, approve <token> <fingerprint>, make-token <role> <node> \
+                 --out <path> or form <node>..."
                     .to_owned(),
             );
         }
     };
-    if lifetime.is_some() || source.is_some() || out.is_some() {
-        return Err("--out, --lifetime-mins and --from are for fx issuer make-token".to_owned());
+    if lifetime.is_some() || source.is_some() || out.is_some() || address.is_some() {
+        return Err(
+            "--out, --address, --lifetime-mins and --from are for fx issuer make-token".to_owned(),
+        );
+    }
+    // The issuer requires a core or storage token's address and refuses a
+    // worker's (formation.md); saying so here costs nothing and sends
+    // nothing.
+    if let Ask::MakeToken { role, address, .. } = &ask {
+        use ninelives_join::state::Role;
+        match (role, address) {
+            (Role::Core | Role::Storage, None) => {
+                return Err(format!(
+                    "a {} token needs the machine's fixed address: --address <ip>",
+                    role.name()
+                ));
+            }
+            (Role::Worker, Some(_)) => {
+                return Err("--address is for a core or storage token".to_owned());
+            }
+            _ => {}
+        }
     }
     if yes && !ask.writes() {
         return Err("--yes is for the commands that change the registry".to_owned());
@@ -705,73 +877,18 @@ fn hex32(text: &str) -> Option<[u8; 32]> {
 /// The words a command was given.
 enum Shape {
     Why(String),
+    Ls(String),
+    Cat(String),
+    /// A path and, for a bind, a target.
+    Bind(String, Option<String>),
     At(String, String),
     WhatIf(String, String),
     Run(String, String),
 }
 
-fn broker(text: &str) -> Result<Broker, String> {
-    if let Ok(addr) = text.parse() {
-        return Ok(Broker::Addr(addr));
-    }
-    match text.rsplit_once(':') {
-        Some((host, port)) if !host.is_empty() && port.parse::<u16>().is_ok() => {
-            Ok(Broker::Name(text.to_owned()))
-        }
-        _ => Err(format!(
-            "broker {:?} is not host:port",
-            crate::render::escape(text.as_bytes())
-        )),
-    }
-}
-
-/// Refuses a secret file that is not a regular file, not the user's own, or
-/// readable by anyone else (I7).
-pub(crate) fn check_private(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let shown = path.display();
-    let meta = std::fs::metadata(path).map_err(|e| format!("{shown}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{shown} is not a regular file"));
-    }
-    if meta.uid() != rustix::process::geteuid().as_raw() {
-        return Err(format!("{shown} belongs to another user"));
-    }
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!(
-            "{shown} can be read or written by others; chmod 600 it"
-        ));
-    }
-    Ok(())
-}
-
-/// Checks the files a connection needs before anything is dialled (I7).
-pub(crate) fn check_files(conn: &Conn) -> Result<(), String> {
-    check_private(&conn.token_file)?;
-    if let Some((_, key)) = &conn.identity {
-        check_private(key)?;
-    }
-    if !conn.ca_file.is_file() {
-        return Err(format!("{} is not a file", conn.ca_file.display()));
-    }
-    Ok(())
-}
-
-/// Reads the token, checking the file again each time.
-pub(crate) fn read_token(path: &Path) -> Result<String, String> {
-    check_private(path)?;
-    let token = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let token = token.trim();
-    if token.is_empty() || token.contains(char::is_whitespace) {
-        return Err(format!("{} does not hold one token", path.display()));
-    }
-    Ok(token.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use ninelives_reader::conn::Broker;
 
     use super::*;
 
@@ -918,6 +1035,8 @@ mod tests {
                 "45",
                 "--from",
                 "2001:db8::/32",
+                "--address",
+                "10.0.0.11",
             ]),
             &none,
         )
@@ -933,8 +1052,146 @@ mod tests {
                 node: "core-1".to_owned(),
                 lifetime: Some(45),
                 source: Some(Source::V6(v6, 32)),
+                address: Some("10.0.0.11".parse().unwrap()),
                 out: PathBuf::from("/tmp/c.cfg"),
             }
+        );
+    }
+
+    #[test]
+    fn fx_issuer_form_takes_one_three_or_five_node_ids() {
+        use crate::issuer::Ask;
+        let none = |_: &str| None;
+        let Command::Issuer { ask, yes, .. } = parse(
+            &issuer_args(&["form", "core-b", "core-a", "core-c", "--yes"]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert!(yes);
+        assert_eq!(
+            ask,
+            Ask::Form(vec![
+                "core-b".to_owned(),
+                "core-a".to_owned(),
+                "core-c".to_owned()
+            ])
+        );
+        for (words, needle) in [
+            (&["form"][..], "give fx issuer"),
+            (&["form", "a", "b"], "1, 3 or 5"),
+            (&["form", "a", "b", "c", "d"], "1, 3 or 5"),
+            (&["form", "a", "b", "a"], "none twice"),
+            (&["form", "Core_1"], "not a node id"),
+            (
+                &["form", "a", "--address", "10.0.0.1"],
+                "for fx issuer make-token",
+            ),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_core_or_storage_token_needs_an_address_and_a_worker_s_takes_none() {
+        use crate::issuer::Ask;
+        let none = |_: &str| None;
+        for (words, needle) in [
+            (
+                &["make-token", "core", "core-1", "--out", "x"][..],
+                "--address <ip>",
+            ),
+            (
+                &[
+                    "make-token",
+                    "core",
+                    "core-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0",
+                ],
+                "not an IP address",
+            ),
+            (
+                &[
+                    "make-token",
+                    "core",
+                    "core-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0.1",
+                    "--address",
+                    "10.0.0.2",
+                ],
+                "given twice",
+            ),
+            (
+                &[
+                    "make-token",
+                    "worker",
+                    "w-1",
+                    "--out",
+                    "x",
+                    "--address",
+                    "10.0.0.1",
+                ],
+                "for a core or storage token",
+            ),
+            (
+                &["make-token", "storage", "s-1", "--out", "x"][..],
+                "a storage token needs the machine's fixed address",
+            ),
+        ] {
+            let error = parse(&issuer_args(words), &none).unwrap_err();
+            assert!(error.contains(needle), "{words:?}: {error}");
+        }
+        let Command::Issuer { ask, .. } = parse(
+            &issuer_args(&[
+                "make-token",
+                "core",
+                "core-2",
+                "--out",
+                "x",
+                "--address",
+                "fd00::2",
+            ]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let Ask::MakeToken { address, .. } = ask else {
+            panic!()
+        };
+        assert_eq!(address, Some("fd00::2".parse().unwrap()));
+        let Command::Issuer { ask, .. } = parse(
+            &issuer_args(&[
+                "make-token",
+                "storage",
+                "store-2",
+                "--out",
+                "x",
+                "--address",
+                "10.0.0.22",
+            ]),
+            &none,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let Ask::MakeToken { role, address, .. } = ask else {
+            panic!()
+        };
+        assert_eq!(
+            (role, address),
+            (
+                ninelives_join::state::Role::Storage,
+                Some("10.0.0.22".parse().unwrap())
+            )
         );
     }
 
@@ -950,7 +1207,15 @@ mod tests {
             "--ca-file",
             "/tmp/ca.pem",
         ];
-        let mut words = vec!["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"];
+        let mut words = vec![
+            "make-token",
+            "storage",
+            "store-3",
+            "--out",
+            "/tmp/s.cfg",
+            "--address",
+            "10.0.0.23",
+        ];
         words.extend_from_slice(&cp);
         let Command::Issuer { control_plane, .. } = parse(&issuer_args(&words), &none).unwrap()
         else {
@@ -963,7 +1228,15 @@ mod tests {
         );
         // Without the settings it parses: the preview says what a run needs.
         let Command::Issuer { control_plane, .. } = parse(
-            &issuer_args(&["make-token", "core", "core-1", "--out", "/tmp/c.cfg"]),
+            &issuer_args(&[
+                "make-token",
+                "core",
+                "core-1",
+                "--out",
+                "/tmp/c.cfg",
+                "--address",
+                "10.0.0.1",
+            ]),
             &none,
         )
         .unwrap() else {
@@ -989,7 +1262,15 @@ mod tests {
         assert!(parse(&issuer_args(&["list", "nodes"]), &half).is_ok());
         assert!(
             parse(
-                &issuer_args(&["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"]),
+                &issuer_args(&[
+                    "make-token",
+                    "storage",
+                    "store-3",
+                    "--out",
+                    "/tmp/s.cfg",
+                    "--address",
+                    "10.0.0.23"
+                ]),
                 &half
             )
             .unwrap_err()
@@ -997,12 +1278,28 @@ mod tests {
         );
         // The group granted holds the issuer's name as its certificate has
         // it.
-        let mut words = issuer_args(&["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"]);
+        let mut words = issuer_args(&[
+            "make-token",
+            "storage",
+            "store-3",
+            "--out",
+            "/tmp/s.cfg",
+            "--address",
+            "10.0.0.23",
+        ]);
         let at = words.iter().position(|w| w == "--issuer-name").unwrap();
         words[at + 1] = words[at + 1].to_uppercase();
         assert!(parse(&words, &none).unwrap_err().contains("lower case"));
         // The address names its certificate's host.
-        let mut words = vec!["make-token", "storage", "store-3", "--out", "/tmp/s.cfg"];
+        let mut words = vec![
+            "make-token",
+            "storage",
+            "store-3",
+            "--out",
+            "/tmp/s.cfg",
+            "--address",
+            "10.0.0.23",
+        ];
         words.extend_from_slice(&["--control-plane", "10.0.0.5:8443"]);
         assert!(parse(&issuer_args(&words), &none).is_err());
     }
@@ -1191,51 +1488,6 @@ mod tests {
         assert_eq!(parse(&args(&[]), &none), Ok(Command::Help));
     }
 
-    fn scratch(name: &str, mode: u32) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("fx-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
-        fs::write(&path, "tok3n\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-        path
-    }
-
-    #[test]
-    fn i7_refuses_token_and_key_files_others_can_read() {
-        let private = scratch("private", 0o600);
-        assert_eq!(read_token(&private).unwrap(), "tok3n");
-        for mode in [0o640, 0o604, 0o660, 0o644] {
-            let loose = scratch(&format!("loose-{mode:o}"), mode);
-            assert!(check_private(&loose).is_err(), "{mode:o}");
-            assert!(read_token(&loose).is_err(), "{mode:o}");
-        }
-        assert!(check_private(&std::env::temp_dir()).is_err());
-        assert!(check_private(Path::new("/nonexistent/fx-token")).is_err());
-    }
-
-    #[test]
-    fn i7_checks_the_key_before_connecting() {
-        let Command::Why { mut conn, .. } = parse(&full(), &none).unwrap() else {
-            panic!()
-        };
-        conn.token_file = scratch("token", 0o600);
-        conn.ca_file = scratch("ca", 0o644);
-        assert_eq!(check_files(&conn), Ok(()));
-        conn.identity = Some((scratch("cert", 0o644), scratch("key", 0o644)));
-        assert!(check_files(&conn).unwrap_err().contains("key"));
-        conn.identity = Some((scratch("cert", 0o644), scratch("key2", 0o600)));
-        assert_eq!(check_files(&conn), Ok(()));
-    }
-
-    #[test]
-    fn a_token_file_must_hold_one_token() {
-        let path = scratch("two", 0o600);
-        fs::write(&path, "a b").unwrap();
-        assert!(read_token(&path).is_err());
-        fs::write(&path, "\n").unwrap();
-        assert!(read_token(&path).is_err());
-    }
-
     #[test]
     fn reads_fx_at() {
         let at = |extra: &[&str]| {
@@ -1278,8 +1530,16 @@ mod tests {
         };
         assert!(from_start && json);
         assert_eq!(max_inputs, 50);
+        // A computed path's state is read, so it takes no export.
+        for given in [&["41", "/vm/web-1"][..], &["41", "/node/node-a/log"]] {
+            let Ok(Command::At { path, .. }) = at(given) else {
+                panic!("{given:?}")
+            };
+            assert_eq!(Some(path.as_str()), given.get(1).copied());
+        }
         for bad in [
             &["41", "/proc/stats"][..],
+            &["41", "/svc/orders"],
             &["41", "/proc/stats", "dump"],
             &["41", "/proc/stats", "inspect", "more"],
             &["41", "/proc/stats", "inspect", "--max-inputs", "0"],
@@ -1471,5 +1731,122 @@ mod tests {
         let mut a = full();
         a.extend(args(&["--in", "/stream/orders"]));
         assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn ls_takes_one_path_and_the_usual_settings() {
+        let ls = |words: &[&str]| {
+            let mut a = args(&["ls"]);
+            a.extend(args(words));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        let Ok(Command::Ls { path, json, conn }) = ls(&["/svc/", "--json"]) else {
+            panic!("ls parses");
+        };
+        assert_eq!((path.as_str(), json), ("/svc/", true));
+        assert_eq!(conn.tenant, "t1");
+        assert!(ls(&[]).is_err());
+        assert!(ls(&["/a", "/b"]).is_err());
+        assert!(ls(&["/a", "--from-start"]).is_err());
+        assert!(USAGE.contains("fx ls <path>"));
+    }
+
+    fn with(command: &str, words: &[&str]) -> Result<Command, String> {
+        let mut a = args(&[command]);
+        a.extend(args(words));
+        a.extend(full().into_iter().skip(2));
+        parse(&a, &none)
+    }
+
+    #[test]
+    fn bind_takes_a_path_and_a_target_unbind_a_path() {
+        let Ok(Command::Bind {
+            path,
+            target,
+            root,
+            wait,
+            json,
+            conn,
+        }) = with("bind", &["/svc/orders", "stream:orders"])
+        else {
+            panic!("bind parses");
+        };
+        assert_eq!(
+            (path.as_str(), target.as_deref(), root, wait, json),
+            (
+                "/svc/orders",
+                Some("stream:orders"),
+                false,
+                Duration::from_secs(WAIT_SECS),
+                false
+            )
+        );
+        assert_eq!(conn.tenant, "t1");
+        let Ok(Command::Bind {
+            path,
+            target,
+            root,
+            wait,
+            json,
+            ..
+        }) = with(
+            "unbind",
+            &["/svc/orders", "--root", "--wait-secs", "5", "--json"],
+        )
+        else {
+            panic!("unbind parses");
+        };
+        assert_eq!(
+            (path.as_str(), target, root, wait, json),
+            ("/svc/orders", None, true, Duration::from_secs(5), true)
+        );
+        for bad in [
+            &[][..],
+            &["/svc/orders"],
+            &["/svc/orders", "stream:a", "stream:b"],
+            &["/svc/orders", "stream:a", "--wait-secs", "0"],
+            &["/svc/orders", "stream:a", "--last", "5"],
+            &["/svc/orders", "stream:a", "--in", "/stream/x"],
+        ] {
+            assert!(with("bind", bad).is_err(), "{bad:?}");
+        }
+        for bad in [&[][..], &["/a", "/b"], &["/a", "--from-start"]] {
+            assert!(with("unbind", bad).is_err(), "{bad:?}");
+        }
+        // --root is bind's and unbind's alone.
+        assert!(with("ls", &["/svc/", "--root"]).is_err());
+        assert!(with("run", &["a.wasm", "--root"]).is_err());
+        assert!(USAGE.contains("fx bind <path> <target>"));
+        assert!(USAGE.contains("fx unbind <path>"));
+    }
+
+    #[test]
+    fn cat_takes_one_path_and_how_many_records() {
+        let Ok(Command::Cat {
+            path, last, json, ..
+        }) = with("cat", &["/svc/orders"])
+        else {
+            panic!("cat parses");
+        };
+        assert_eq!((path.as_str(), last, json), ("/svc/orders", 10, false));
+        let Ok(Command::Cat { last, json, .. }) =
+            with("cat", &["/proc/stats", "--last", "1000", "--json"])
+        else {
+            panic!("cat parses");
+        };
+        assert_eq!((last, json), (1000, true));
+        for bad in [
+            &[][..],
+            &["/a", "/b"],
+            &["/a", "--last", "0"],
+            &["/a", "--last", "1001"],
+            &["/a", "--last"],
+            &["/a", "--last", "1", "--last", "2"],
+            &["/a", "--root"],
+        ] {
+            assert!(with("cat", bad).is_err(), "{bad:?}");
+        }
+        assert!(USAGE.contains("fx cat <path>"));
     }
 }

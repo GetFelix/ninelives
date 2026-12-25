@@ -83,7 +83,8 @@ pub(crate) const CONNECT_TCP: u64 = 1 << 1;
 pub(crate) const HANDLED_NET: u64 = BIND_TCP | CONNECT_TCP;
 
 /// The TCP ports a service may bind and connect to, each once, in port
-/// order: `listen` and `listen_local` bind, `connect` connects, and
+/// order: `listen` and `listen_local` bind, `connect` and `connect_local`
+/// connect, and
 /// `metadata` connects to [`METADATA_PORT`]. Landlock checks the port and
 /// not the address, so the packet filter still decides where a connection
 /// may go and who may reach a listener.
@@ -98,7 +99,12 @@ pub(crate) fn ports(service: &Service) -> Vec<(u16, u64)> {
     {
         *out.entry(p.number).or_default() |= BIND_TCP;
     }
-    for p in service.connect.iter().filter(tcp) {
+    for p in service
+        .connect
+        .iter()
+        .chain(&service.connect_local)
+        .filter(tcp)
+    {
         *out.entry(p.number).or_default() |= CONNECT_TCP;
     }
     if service.metadata {
@@ -126,6 +132,15 @@ impl Rule<'_> {
         } else {
             self.access & FILE_RIGHTS
         }
+    }
+
+    /// Whether the launcher does without this rule when nothing is at its
+    /// path: only for the TPM's device, which a machine with no TPM does not
+    /// have and whose services say so themselves (attested-join.md, "How the
+    /// join reaches the TPM"). Leaving a rule out only takes access away, so
+    /// a device that turned up later would still be refused.
+    pub(crate) fn may_be_absent(&self) -> bool {
+        self.access == DEVICE && self.path == crate::tpm::DEVICE
     }
 }
 

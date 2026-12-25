@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::testutil::{form_alone, machine_address};
 use ninelives_join::wire::Refusal;
 use ninelives_join::wire::admin::{Command as AdminCommand, Outcome as AdminOutcome};
 
@@ -131,6 +132,7 @@ fn join_config(lab: &Lab, n: u8, s: [u8; 32], pin: [u8; 32]) -> Box<JoinConfig> 
             cluster: lab.roots.cluster,
             internal: lab.roots.internal,
             raft: lab.roots.raft,
+            storage: lab.roots.storage,
         },
     )
     .unwrap()
@@ -146,7 +148,13 @@ fn join(
     let mut session = join_tls::connect(&[addr], client, NAME)?;
     let now = || Duration::from_secs(NOW_S);
     let local = Local {
-        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS"],
+        join_env: &[
+            "FELIXD_NODE_ID",
+            "FELIX_BROKERS",
+            "FELIX_CLIENT_ADVERTISE_ADDR",
+            "FELIX_NODE_ADVERTISE_ADDR",
+            "FELIX_NODE_ID",
+        ],
         now: &now,
     };
     exchange(&mut session, data, config, &local, None)
@@ -467,8 +475,10 @@ fn an_attested_core_join_over_tls_on_swtpm() {
                 operator: "ana".into(),
                 time: NOW_S * 1000,
                 ek: Some(ek.public.pin()),
+                address: Some(machine_address("core-1")),
             }))
             .unwrap();
+        form_alone(&mut registry, Role::Core, "core-1");
         registry
             .commit(&Entry::ImageAllowed {
                 uki: Sha256::digest(b"the UKI image").into(),
@@ -497,7 +507,7 @@ fn an_attested_core_join_over_tls_on_swtpm() {
     let mut session = join_tls::connect(&[addr], client, NAME).unwrap();
     let now = || Duration::from_secs(NOW_S);
     let local = Local {
-        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS"],
+        join_env: &["FELIXD_NODE_ID", "FELIX_BROKERS", "FELIX_NODE_ID"],
         now: &now,
     };
     let config = join_config(&lab, 1, secret(1), pin);

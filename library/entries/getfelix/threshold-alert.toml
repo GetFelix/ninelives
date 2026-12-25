@@ -1,0 +1,115 @@
+# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+format = 1
+id = "getfelix/threshold-alert"
+version = "1.0.0"
+name = "Threshold alert"
+summary = "Writes an alert when a number goes past a limit and stays there, and says when it is back."
+licence = "MIT"
+category = "alerts"
+for = ["home", "company"]
+needs-client = 1
+
+[needs]
+level = 12
+
+[[program]]
+name = "alert"
+kind = "stream"
+module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+view = "alert"
+one-of = [["above", "below"]]
+
+[program.names]
+in = { read = "?", label = "Readings" }
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "Number to read"
+help = "Where the number is in a record."
+default = "/value"
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Where a record says which thing it is about. Each one is judged on its own."
+default = "one thing, all"
+
+[[program.setting]]
+id = "above"
+type = "number"
+label = "Alert above"
+help = "A number over this is past the limit."
+
+[[program.setting]]
+id = "below"
+type = "number"
+label = "Alert below"
+help = "A number under this is past the limit."
+
+[[program.setting]]
+id = "for"
+type = "duration"
+label = "For at least"
+help = "How long it stays past before it is an alert."
+default = "0s"
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most things past the limit at once"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "over"
+label = "Past the limit now"
+show = "count"
+of = "state"
+is = "alert"
+bad = "> 0"
+
+[[watch.figure]]
+id = "seen"
+label = "Things that have had an alert"
+show = "count"
+of = "key"
+
+[watch.table]
+first = { field = "state", is = "alert" }
+
+[[watch.table.column]]
+field = "key"
+label = "Thing"
+type = "text"
+
+[[watch.table.column]]
+field = "state"
+label = "State"
+type = "state"
+
+[[watch.table.column]]
+field = "value"
+label = "Value"
+type = "number"
+
+[[watch.table.column]]
+field = "limit"
+label = "Limit"
+type = "number"
+
+[[watch.table.column]]
+field = "since"
+label = "Since"
+type = "time"
+
+[[watch.alert]]
+when = "over > 0"
+say = "{key} is past its limit"

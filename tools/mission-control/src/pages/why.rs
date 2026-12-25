@@ -3,128 +3,12 @@
 use dioxus::prelude::*;
 
 use super::PageHead;
+use crate::connect::First;
 use crate::data;
+use crate::feed::Feed;
+use crate::trail::{self, Held, Hop, Trail};
 use crate::ui::Panel;
 use crate::{Moment, Route};
-
-struct Hop {
-    r#ref: &'static str,
-    kind: &'static str,
-    by: &'static str,
-    time: &'static str,
-    depth: u8,
-    publisher: &'static str,
-    holder: &'static str,
-    /// Whether the publisher held the lease; `None` where there is no lease.
-    ok: Option<bool>,
-    body: &'static str,
-}
-
-struct Chain {
-    label: &'static str,
-    cmd: &'static str,
-    foot: &'static str,
-    hops: &'static [Hop],
-}
-
-const CHAINS: [Chain; 3] = [
-    Chain {
-        label: "wl.temp-alerts.out@9,412 · the alert",
-        cmd: "wl.temp-alerts.out@9412",
-        foot: "2 steps. The output depends on one input record and one effect response.",
-        hops: &[
-            Hop {
-                r#ref: "wl.temp-alerts.out@9,412",
-                kind: "output",
-                by: "worker-3, epoch 2",
-                time: "14:04:58",
-                depth: 0,
-                publisher: "worker-3",
-                holder: "worker-3, epoch 2",
-                ok: Some(true),
-                body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"temp_c\": 74.1,\n  \"level\": \"warn\",\n  \"vision_check\": \"ok\"\n}",
-            },
-            Hop {
-                r#ref: "wl.temp-stats.out@20,511",
-                kind: "input that ran it",
-                by: "worker-3, epoch 5",
-                time: "14:04:58",
-                depth: 1,
-                publisher: "worker-3",
-                holder: "worker-3, epoch 5",
-                ok: Some(true),
-                body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"mean_c\": 74.1,\n  \"window_s\": 60\n}",
-            },
-            Hop {
-                r#ref: "wl.temp-alerts.resp@77",
-                kind: "effect response it read",
-                by: "gpu-1",
-                time: "14:04:57",
-                depth: 1,
-                publisher: "gpu-1",
-                holder: "gpu-1, executor",
-                ok: Some(true),
-                body: "{\n  \"request\": 9409,\n  \"status\": \"ok\",\n  \"ms\": 340,\n  \"label\": \"no-smoke\"\n}",
-            },
-        ],
-    },
-    Chain {
-        label: "wl.temp-alerts.out@9,409 · the inference request",
-        cmd: "wl.temp-alerts.out@9409",
-        foot: "3 steps, ending at a device outside the cluster.",
-        hops: &[
-            Hop {
-                r#ref: "wl.temp-alerts.out@9,409",
-                kind: "effect request",
-                by: "worker-3, epoch 2",
-                time: "14:04:56",
-                depth: 0,
-                publisher: "worker-3",
-                holder: "worker-3, epoch 2",
-                ok: Some(true),
-                body: "{\n  \"effect\": \"ninelives:inference/run@0.1.0\",\n  \"model\": \"smoke-v3\",\n  \"input\": \"frame line-4-cam-2 #88213\"\n}",
-            },
-            Hop {
-                r#ref: "wl.temp-stats.out@20,509",
-                kind: "input",
-                by: "worker-3, epoch 5",
-                time: "14:04:55",
-                depth: 1,
-                publisher: "worker-3",
-                holder: "worker-3, epoch 5",
-                ok: Some(true),
-                body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"mean_c\": 73.8,\n  \"window_s\": 60\n}",
-            },
-            Hop {
-                r#ref: "/stream/sensors.temp@771,040",
-                kind: "input to temp-stats",
-                by: "device:line-4-gw",
-                time: "14:04:55",
-                depth: 2,
-                publisher: "device:line-4-gw",
-                holder: "no lease: device stream",
-                ok: None,
-                body: "{\n  \"sensor\": \"line-4/zone-2/t1\",\n  \"temp_c\": 73.9\n}",
-            },
-        ],
-    },
-    Chain {
-        label: "wl.temp-alerts.out@8,120 · a claim",
-        cmd: "wl.temp-alerts.out@8120",
-        foot: "1 step. A claim has no input; it follows the lease record before it.",
-        hops: &[Hop {
-            r#ref: "wl.temp-alerts.out@8,120",
-            kind: "claim, epoch 2",
-            by: "worker-3",
-            time: "13:21:44",
-            depth: 0,
-            publisher: "worker-3",
-            holder: "worker-3 from this record; worker-1 drained 13:21:40",
-            ok: Some(true),
-            body: "{\n  \"claim\": \"temp-alerts\",\n  \"epoch\": 2,\n  \"node\": \"worker-3\",\n  \"after\": \"worker-1 drained\"\n}",
-        }],
-    },
-];
 
 /// The tree glyph for hop `i`: the start, a branch, or the last branch.
 fn glyph(hops: &[Hop], i: usize) -> &'static str {
@@ -139,140 +23,346 @@ fn glyph(hops: &[Hop], i: usize) -> &'static str {
 }
 
 fn indent(depth: u8) -> String {
-    let w = 24.0 + 24.0 * f64::from(depth);
+    // A long walk stays inside its panel.
+    let w = 24.0 + 24.0 * f64::from(depth.min(6));
     format!(
         "display:inline-block;flex:none;width:{w}px;text-align:right;padding-right:var(--space-2)"
     )
 }
 
 #[component]
-pub(crate) fn Why() -> Element {
+pub(crate) fn Why(from: String) -> Element {
+    if use_context::<Feed>().whole {
+        rsx! {
+            Sample { from }
+        }
+    } else {
+        rsx! {
+            OnCluster { from }
+        }
+    }
+}
+
+#[component]
+fn Sample(from: String) -> Element {
     let mut moment = use_context::<Moment>();
     let mut start = use_signal(|| 0usize);
-    let mut hop = use_signal(|| 0usize);
-
-    let Some(chain) = CHAINS.get(start()) else {
+    let mut picked = use_signal(|| 0usize);
+    let all = use_hook(trail::sample);
+    let Some(chain) = all.get(start()).cloned() else {
         return rsx! {};
     };
-    let hi = hop().min(chain.hops.len().saturating_sub(1));
-    let Some(h) = chain.hops.get(hi) else {
-        return rsx! {};
-    };
-    let first = chain.hops.first().map_or("", |f| f.r#ref);
-    let n = chain.hops.len();
-    let chain_head = format!("{n} step{} from {first}", if n > 1 { "s" } else { "" });
-    let (check, check_style) = match h.ok {
-        None => (
-            "not checked: no lease on a device stream",
-            "color:var(--muted)",
-        ),
-        Some(true) => ("yes", "color:var(--text)"),
-        Some(false) => ("no: publisher held no lease", "color:var(--danger)"),
-    };
-    let on_line = data::on_timeline(h.time);
+    let at = chain
+        .hops
+        .get(picked())
+        .map_or(String::new(), |h| h.time.clone());
+    let off_line = data::on_timeline(&at).is_none();
+    let labels: Vec<String> = all.iter().map(|t| t.label.clone()).collect();
+    let known = all.clone();
 
     // Picking a step moves every page to that moment, when the sample's
     // timeline reaches it; the first step of the first chain is live.
-    let mut go = move |c: usize, i: usize| {
+    let go = use_callback(move |(c, i): (usize, usize)| {
         start.set(c);
-        hop.set(i);
+        picked.set(i);
         let at = if c == 0 && i == 0 {
             Some(data::SPAN_S)
         } else {
-            CHAINS
-                .get(c)
-                .and_then(|ch| ch.hops.get(i))
-                .and_then(|h| data::on_timeline(h.time))
+            all.get(c)
+                .and_then(|t| t.hops.get(i))
+                .and_then(|h| data::on_timeline(&h.time))
         };
         if let Some(at) = at {
             moment.at.set(at);
         }
-    };
+    });
+
+    let absent = !from.is_empty() && trail::find(&known, &from).is_none();
+    use_effect(use_reactive((&from,), move |(from,)| {
+        if let Some(found) = trail::find(&known, &from) {
+            go(found);
+        }
+    }));
 
     rsx! {
         PageHead {
             title: "Why",
             lede: "Follow a record back, step by step, to the input that caused it. Pick a step to see the cluster at that moment.",
+            actions: rsx! { Same { start: chain.start.clone() } },
+        }
+
+        Panel {
+            title: "Start from",
+            meta: "pick a record, or press Why on any record elsewhere".to_string(),
+            if absent {
+                p { class: "note", role: "status", "{from} is not in the sample. It has these:" }
+            }
+            div { class: "seg", style: "flex-wrap:wrap",
+                for (c , label) in labels.into_iter().enumerate() {
+                    button {
+                        key: "{c}",
+                        class: if c == start() { "btn on" } else { "btn" },
+                        onclick: move |_| go((c, 0)),
+                        {label}
+                    }
+                }
+            }
+        }
+
+        Steps {
+            trail: chain,
+            picked: picked(),
+            pick: move |i| go((start(), i)),
+            if off_line {
+                p { class: "note",
+                    "{at} is before the 25 minutes this sample's timeline covers, so the other pages stay where they were."
+                }
+            }
+            div { class: "actions", style: "margin-top:var(--space-3)",
+                Link { class: "btn", to: Route::Cluster {}, "Open Cluster at this step" }
+                Link {
+                    class: "btn",
+                    to: Route::Workloads {},
+                    onclick: move |_| moment.workload.set(Some("temp-alerts".to_string())),
+                    "Open in Workloads"
+                }
+            }
+        }
+    }
+}
+
+/// The same walk from a terminal.
+#[component]
+fn Same(start: String) -> Element {
+    rsx! {
+        span { class: "muted xs",
+            "Same as "
+            span { class: "mono", "fx why {start}" }
+            " in a terminal"
+        }
+    }
+}
+
+/// Any record of a cluster, followed when the page is opened on it.
+#[component]
+fn OnCluster(from: String) -> Element {
+    let feed = use_context::<Feed>();
+    let on = use_context::<First>().cluster;
+    let nav = use_navigator();
+    let mut moment = use_context::<Moment>();
+    let mut asked = use_signal(|| from.clone());
+    let mut text = use_signal(|| from.clone());
+    let mut picked = use_signal(|| 0usize);
+    let mut bad = use_signal(|| false);
+    // The field keeps its own text, as the search field in shell.rs does.
+    let mut fields = use_signal(|| 0u32);
+    // The page stays when only the record in its address changes.
+    if *asked.peek() != from {
+        asked.set(from.clone());
+        if *text.peek() != from {
+            text.set(from.clone());
+            let n = *fields.peek();
+            fields.set(n.wrapping_add(1));
+        }
+        picked.set(0);
+        bad.set(false);
+    }
+    let mut found = use_resource(move || {
+        let (on, start) = (on(), asked());
+        async move {
+            if start.is_empty() {
+                return None;
+            }
+            Some(trail::follow(on, start).await)
+        }
+    });
+    let reading = !found.finished();
+    let mut go = move || {
+        let place = trail::place(&text.peek());
+        match place {
+            Some(start) if start == *asked.peek() => {
+                bad.set(false);
+                found.restart();
+            }
+            Some(from) => {
+                // As the address will have it, so the field is not replaced
+                // under the cursor.
+                text.set(from.clone());
+                nav.push(Route::Why { from });
+            }
+            None => bad.set(true),
+        }
+    };
+    // Something to start from: what each workload wrote last.
+    let latest: Vec<(String, String)> = feed
+        .workloads
+        .read()
+        .value()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| Some((w.name.clone(), w.written.clone()?)))
+        .take(8)
+        .collect();
+    let answer = found.read().clone().flatten().filter(|_| !reading);
+    let by = answer
+        .as_ref()
+        .and_then(|a| a.as_ref().ok()?.hops.get(picked())?.workload.clone());
+
+    rsx! {
+        PageHead {
+            title: "Why",
+            lede: "Follow a record back, step by step, to the input that caused it.",
             actions: rsx! {
-                span { class: "muted xs",
-                    "Same as "
-                    span { class: "mono", "fx why {chain.cmd}" }
-                    " in a terminal"
+                if !from.is_empty() {
+                    Same { start: from.clone() }
                 }
             },
         }
 
         Panel {
             title: "Start from",
-            meta: "pick a record, or press Why on any record elsewhere".to_string(),
-            div { class: "seg", style: "flex-wrap:wrap",
-                for (c , ch) in CHAINS.iter().enumerate() {
-                    button {
-                        key: "{ch.cmd}",
-                        class: if c == start() { "btn on" } else { "btn" },
-                        onclick: move |_| go(c, 0),
-                        {ch.label}
+            meta: "a workload's record is /proc/<workload>@<offset>".to_string(),
+            form {
+                style: "display:flex;gap:var(--space-2);flex-wrap:wrap",
+                onsubmit: move |e| {
+                    e.prevent_default();
+                    go();
+                },
+                for n in [fields()] {
+                    input {
+                        key: "{n}",
+                        class: "input",
+                        style: "flex:1 1 220px;width:auto",
+                        spellcheck: "false",
+                        autocomplete: "off",
+                        "aria-label": "Record",
+                        "aria-invalid": bad(),
+                        placeholder: "/proc/<workload>@<offset>",
+                        initial_value: "{text}",
+                        oninput: move |e| {
+                            text.set(e.value());
+                            bad.set(false);
+                        },
+                    }
+                }
+                button { class: "btn primary", r#type: "submit", "Follow" }
+            }
+            if bad() {
+                p { class: "note bad", role: "alert",
+                    "Write a record as a path and an offset: /proc/<workload>@41, /stream/<stream>@41 or /sys/intake@41."
+                }
+            }
+            if !latest.is_empty() {
+                p { class: "muted xs", style: "margin:var(--space-3) 0 var(--space-2)", "Or the last record of" }
+                div { class: "actions", style: "flex-wrap:wrap",
+                    for (name , from) in latest {
+                        Link { key: "{name}", class: "btn mono", to: Route::Why { from }, "{name}" }
                     }
                 }
             }
         }
 
+        if reading && !from.is_empty() {
+            p { class: "muted", role: "status", "Reading {from} and what led to it." }
+        }
+        match answer {
+            Some(Ok(trail)) => rsx! {
+                Steps {
+                    trail,
+                    picked: picked(),
+                    pick: move |i| picked.set(i),
+                    if let Some(name) = by {
+                        div { class: "actions", style: "margin-top:var(--space-3)",
+                            Link {
+                                class: "btn",
+                                to: Route::Workloads {},
+                                onclick: move |_| moment.workload.set(Some(name.clone())),
+                                "Open in Workloads"
+                            }
+                        }
+                    }
+                }
+            },
+            Some(Err(why)) => rsx! {
+                div { class: "callout", role: "alert",
+                    "{from} could not be followed. {why}"
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+/// A walk's records beside the one that is picked. `children` go under it.
+#[component]
+fn Steps(trail: Trail, picked: usize, pick: EventHandler<usize>, children: Element) -> Element {
+    let hi = picked.min(trail.hops.len().saturating_sub(1));
+    let Some(h) = trail.hops.get(hi).cloned() else {
+        return rsx! {
+            div { class: "callout", role: "alert", "{trail.foot}" }
+        };
+    };
+    let first = trail.hops.first().map_or("", |f| f.at.as_str());
+    let n = trail.hops.len();
+    let head = format!("{n} step{} from {first}", if n > 1 { "s" } else { "" });
+    let (check, check_style) = match h.held {
+        Held::Unchecked(why) => (format!("not checked: {why}"), "color:var(--muted)"),
+        Held::Yes => ("yes".to_string(), "color:var(--text)"),
+        Held::No => (
+            "no: someone else published it".to_string(),
+            "color:var(--danger)",
+        ),
+    };
+    rsx! {
         div { class: "cols-even",
             Panel {
                 title: "Chain",
-                meta: format!("{chain_head} · press a step to see it"),
-                for (i , x) in chain.hops.iter().enumerate() {
+                meta: format!("{head} · press a step to see it"),
+                for (i , x) in trail.hops.iter().enumerate() {
                     button {
-                        key: "{x.r#ref}",
+                        key: "{x.at}",
                         class: if i == hi { "list-row sel" } else { "list-row" },
                         style: "align-items:flex-start;padding-left:0;min-height:44px",
-                        onclick: move |_| go(start(), i),
+                        onclick: move |_| pick(i),
                         span {
                             class: "mono dim",
                             style: indent(x.depth),
-                            {glyph(chain.hops, i)}
+                            {glyph(&trail.hops, i)}
                         }
                         span {
-                            span { class: "mono strong", {x.r#ref} }
+                            span { class: if i == hi { "mono strong" } else { "mono" }, "{x.at}" }
                             span { class: "muted", " · {x.kind}" }
                             span { class: "mono xs dim", style: "display:block", "{x.by} · {x.time}" }
                         }
                     }
                 }
-                p { class: "note", {chain.foot} }
+                p { class: if trail.complete { "note" } else { "note bad" }, "{trail.foot}" }
             }
 
             section { class: "panel",
                 div { class: "panel-head",
-                    h2 { class: "panel-title mono", {h.r#ref} }
-                    span { class: "panel-meta", {h.time} }
+                    h2 { class: "panel-title mono", "{h.at}" }
+                    span { class: "panel-meta", "{h.time}" }
                 }
-                pre { class: "code", style: "margin-bottom:var(--space-3)", {h.body} }
+                if !h.body.is_empty() {
+                    pre { class: "code", style: "margin-bottom:var(--space-3)", "{h.body}" }
+                }
                 dl { class: "kv",
                     dt { "Publisher" }
-                    dd { {h.publisher} }
+                    dd { "{h.publisher}" }
                     dt { "Holder at that offset" }
-                    dd { {h.holder} }
+                    dd { "{h.holder}" }
                     dt { "Publisher is the holder" }
-                    dd { style: check_style, {check} }
+                    dd { style: check_style, "{check}" }
+                    for (name , value) in h.more {
+                        dt { "{name}" }
+                        dd { "{value}" }
+                    }
                 }
                 p { class: "note",
                     "The broker records who published each record. Comparing it with the claim in force at that offset shows whether the record came from the machine that held the lease."
                 }
-                if on_line.is_none() {
-                    p { class: "note",
-                        "{h.time} is before the 25 minutes this sample's timeline covers, so the other pages stay where they were."
-                    }
-                }
-                div { class: "actions", style: "margin-top:var(--space-3)",
-                    Link { class: "btn", to: Route::Cluster {}, "Open Cluster at this step" }
-                    Link {
-                        class: "btn",
-                        to: Route::Workloads {},
-                        onclick: move |_| moment.workload.set(Some("temp-alerts".to_string())),
-                        "Open in Workloads"
-                    }
-                }
+                {children}
             }
         }
     }

@@ -6,8 +6,9 @@
 //! own record, never from a request (join.md, "Certificates per role").
 
 use std::fmt;
+use std::net::IpAddr;
 
-use ninelives_join::answer::{Ca, MAX_LEAF_LIFETIME, ca_for, ekus_for};
+use ninelives_join::answer::{Ca, MAX_LEAF_LIFETIME, ca_for, ekus_for, raft_member_uri};
 use ninelives_join::der::{self as join_der, Cert, ECDSA_WITH_SHA256};
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::state::Role;
@@ -23,8 +24,8 @@ use sha2::{Digest, Sha256};
 use webpki::{EndEntityCert, KeyUsage, VerifiedPath};
 
 use crate::der::{
-    self, BIT_STRING, BOOLEAN, DNS_NAME, DerError, EXTENSIONS, INTEGER, KEY_ID, OCTET_STRING, OID,
-    PRINTABLE_STRING, SEQUENCE, SET, URI, UTF8_STRING, VERSION,
+    self, BIT_STRING, BOOLEAN, DNS_NAME, DerError, EXTENSIONS, INTEGER, IP_ADDRESS, KEY_ID,
+    OCTET_STRING, OID, PRINTABLE_STRING, SEQUENCE, SET, URI, UTF8_STRING, VERSION,
 };
 use crate::entry::{Hash, Id, Start};
 use crate::service::Service;
@@ -37,18 +38,18 @@ pub const BACKDATE: u64 = 5 * 60;
 /// The longest a certificate lives from the issuer's time.
 pub const LIFETIME: u64 = 24 * 3600;
 
-const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
+pub(crate) const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
 const OID_SERIAL_NUMBER: &[u8] = &[0x55, 0x04, 0x05];
-const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
-const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
-const OID_EKU: &[u8] = &[0x55, 0x1d, 0x25];
-const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
+pub(crate) const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+pub(crate) const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+pub(crate) const OID_EKU: &[u8] = &[0x55, 0x1d, 0x25];
+pub(crate) const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
 const OID_AKI: &[u8] = &[0x55, 0x1d, 0x23];
-const OID_SKI: &[u8] = &[0x55, 0x1d, 0x0e];
+pub(crate) const OID_SKI: &[u8] = &[0x55, 0x1d, 0x0e];
 /// basicConstraints with `cA` left at its default, false: an empty SEQUENCE.
-const BASIC_CONSTRAINTS_LEAF: &[u8] = &[0x30, 0x00];
+pub(crate) const BASIC_CONSTRAINTS_LEAF: &[u8] = &[0x30, 0x00];
 /// keyUsage `digitalSignature` only: one bit, seven unused.
-const KEY_USAGE_DIGITAL_SIGNATURE: &[u8] = &[0x03, 0x02, 0x07, 0x80];
+pub(crate) const KEY_USAGE_DIGITAL_SIGNATURE: &[u8] = &[0x03, 0x02, 0x07, 0x80];
 /// The prefix of Felix's principal URI (felix-common's TLS binding).
 pub const PRINCIPAL_URI_PREFIX: &str = "felix:principal:";
 
@@ -87,12 +88,41 @@ pub enum Name {
     Dns(String),
     /// A uniformResourceIdentifier.
     Uri(String),
+    /// An iPAddress.
+    Ip(IpAddr),
+}
+
+/// What a Raft member's certificates name besides the node id
+/// (formation.md): its member number in the group the cluster id
+/// names, and its fixed address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member<'a> {
+    /// `FELIX_RAFT_CLUSTER_ID`, from the cluster's `config` env.
+    pub cluster: &'a str,
+    /// Its Raft member number.
+    pub number: u64,
+    /// The address its peers dial.
+    pub address: IpAddr,
 }
 
 /// The names on a kind's certificate, in order (join.md, "Certificates per
-/// role"). All URIs or all DNS names, never both.
+/// role"). A principal's certificate carries its one URI and nothing else.
+/// A core node that is a Raft member (`member`) also has its address on
+/// the Raft and API certificates, and its member name on the Raft one,
+/// which Felix's peer mTLS checks (felix#2802). A machine with a fixed
+/// `address` has it on the broker's internal certificate, which its peers
+/// dial it at, and a storage machine on the client listener's too, which
+/// clients dial it at (formation.md, "A broker's own address").
 #[must_use]
-pub fn names(kind: Kind, role: Role, node: &str, incarnation: &Id, start: &Start) -> Vec<Name> {
+pub fn names(
+    kind: Kind,
+    role: Role,
+    node: &str,
+    incarnation: &Id,
+    start: &Start,
+    member: Option<&Member<'_>>,
+    address: Option<IpAddr>,
+) -> Vec<Name> {
     let principal = |service| {
         let sub = subject(node, incarnation, service);
         Name::Uri(format!(
@@ -105,10 +135,37 @@ pub fn names(kind: Kind, role: Role, node: &str, incarnation: &Id, start: &Start
         Kind::FelixdClient => vec![principal(Service::Felixd)],
         Kind::BrokerControlPlaneClient => vec![principal(Service::Broker)],
         // A core broker is internal-only and never carries the cluster's
-        // broker name.
-        Kind::BrokerTls if role == Role::Storage => vec![dns(node), dns(&start.broker)],
-        Kind::BrokerTls | Kind::BrokerInternal | Kind::ControlPlaneRaft => vec![dns(node)],
-        Kind::ControlPlaneApi => vec![dns(&start.control_plane), dns(node)],
+        // broker name, nor the address clients would dial.
+        Kind::BrokerTls if role == Role::Storage => {
+            [vec![dns(node), dns(&start.broker)], ip(address)].concat()
+        }
+        Kind::BrokerInternal => [vec![dns(node)], ip(address)].concat(),
+        Kind::BrokerTls | Kind::StoragePeer => vec![dns(node)],
+        Kind::ControlPlaneRaft => match member {
+            Some(m) => vec![
+                dns(node),
+                Name::Uri(raft_member_uri(m.cluster, m.number)),
+                Name::Ip(m.address),
+            ],
+            None => vec![dns(node)],
+        },
+        Kind::ControlPlaneApi => match member {
+            Some(m) => vec![dns(&start.control_plane), dns(node), Name::Ip(m.address)],
+            None => vec![dns(&start.control_plane), dns(node)],
+        },
+    }
+}
+
+/// The iPAddress name for `address`, if there is one.
+fn ip(address: Option<IpAddr>) -> Vec<Name> {
+    address.into_iter().map(Name::Ip).collect()
+}
+
+/// An address as an iPAddress holds it: 4 or 16 bytes.
+fn ip_bytes(address: IpAddr) -> Vec<u8> {
+    match address {
+        IpAddr::V4(a) => a.octets().to_vec(),
+        IpAddr::V6(a) => a.octets().to_vec(),
     }
 }
 
@@ -343,7 +400,7 @@ fn unhex(text: &[u8]) -> Result<Id, DerError> {
     Ok(out)
 }
 
-/// The three CAs' intermediates: the active one of each, which signs, and
+/// The four CAs' intermediates: the active one of each, which signs, and
 /// any a rotation keeps beside it (issuer.md, "Replacing an
 /// intermediate").
 #[derive(Debug)]
@@ -354,11 +411,13 @@ pub struct Cas {
     pub internal: CaKey,
     /// The Raft CA.
     pub raft: CaKey,
+    /// The storage CA (0029).
+    pub storage: CaKey,
     /// Each CA's superseded intermediate, until it is retired: its leaves
     /// stay current until they expire.
-    superseded: [Option<CaKey>; 3],
+    superseded: [Option<CaKey>; 4],
     /// Each CA's prepared intermediate, unused until it is activated.
-    prepared: [Option<CaKey>; 3],
+    prepared: [Option<CaKey>; 4],
 }
 
 fn slot(ca: AdminCa) -> usize {
@@ -366,19 +425,21 @@ fn slot(ca: AdminCa) -> usize {
         AdminCa::Cluster => 0,
         AdminCa::Internal => 1,
         AdminCa::Raft => 2,
+        AdminCa::Storage => 3,
     }
 }
 
 impl Cas {
-    /// The three active intermediates, with nothing kept beside them.
+    /// The four active intermediates, with nothing kept beside them.
     #[must_use]
-    pub fn new(cluster: CaKey, internal: CaKey, raft: CaKey) -> Self {
+    pub fn new(cluster: CaKey, internal: CaKey, raft: CaKey, storage: CaKey) -> Self {
         Self {
             cluster,
             internal,
             raft,
-            superseded: [None, None, None],
-            prepared: [None, None, None],
+            storage,
+            superseded: [None, None, None, None],
+            prepared: [None, None, None, None],
         }
     }
 
@@ -389,6 +450,7 @@ impl Cas {
             Ca::Cluster => &self.cluster,
             Ca::Internal => &self.internal,
             Ca::Raft => &self.raft,
+            Ca::Storage => &self.storage,
         }
     }
 
@@ -399,6 +461,7 @@ impl Cas {
             AdminCa::Cluster => &self.cluster,
             AdminCa::Internal => &self.internal,
             AdminCa::Raft => &self.raft,
+            AdminCa::Storage => &self.storage,
         }
     }
 
@@ -407,6 +470,7 @@ impl Cas {
             AdminCa::Cluster => &mut self.cluster,
             AdminCa::Internal => &mut self.internal,
             AdminCa::Raft => &mut self.raft,
+            AdminCa::Storage => &mut self.storage,
         }
     }
 
@@ -490,6 +554,12 @@ pub struct Leaf<'a> {
     pub spki: [u8; SPKI_LEN],
     /// The issuer's time, seconds since the epoch.
     pub now: u64,
+    /// A core node's Raft membership, once the cluster is formed; `None`
+    /// for every other node, and for a core node that joined before.
+    pub member: Option<Member<'a>>,
+    /// The machine's fixed address, for a core or storage node whose token
+    /// gave one (formation.md); `None` for a worker.
+    pub address: Option<IpAddr>,
 }
 
 /// Why a certificate was not signed.
@@ -578,11 +648,19 @@ fn plan(leaf: &Leaf<'_>, start: &Start, ca: &CaKey) -> Result<Plan, SignError> {
         spki: leaf.spki,
         not_before,
         not_after,
-        names: names(leaf.kind, leaf.role, leaf.node, &leaf.incarnation, start),
+        names: names(
+            leaf.kind,
+            leaf.role,
+            leaf.node,
+            &leaf.incarnation,
+            start,
+            leaf.member.as_ref(),
+            leaf.address,
+        ),
     })
 }
 
-fn extension(oid: &[u8], critical: bool, value: &[u8]) -> Result<Vec<u8>, DerError> {
+pub(crate) fn extension(oid: &[u8], critical: bool, value: &[u8]) -> Result<Vec<u8>, DerError> {
     let oid = der::tlv(OID, oid)?;
     let value = der::tlv(OCTET_STRING, value)?;
     if critical {
@@ -616,6 +694,7 @@ fn tbs(plan: &Plan, ca: &CaKey) -> Result<Vec<u8>, DerError> {
         .map(|n| match n {
             Name::Dns(d) => der::tlv(DNS_NAME, d.as_bytes()),
             Name::Uri(u) => der::tlv(URI, u.as_bytes()),
+            Name::Ip(a) => der::tlv(IP_ADDRESS, &ip_bytes(*a)),
         })
         .collect::<Result<Vec<_>, _>>()?;
     let names: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
@@ -813,6 +892,17 @@ fn check_extensions(extensions: &[Extension<'_>], plan: &Plan, ca: &CaKey) -> Re
     let read: Vec<Name> = der::all(der::only(san.value, SEQUENCE)?)?
         .into_iter()
         .map(|t| {
+            if t.tag == IP_ADDRESS {
+                return match t.content.len() {
+                    4 => <[u8; 4]>::try_from(t.content)
+                        .map(|a| Name::Ip(IpAddr::from(a)))
+                        .map_err(|_| DerError),
+                    16 => <[u8; 16]>::try_from(t.content)
+                        .map(|a| Name::Ip(IpAddr::from(a)))
+                        .map_err(|_| DerError),
+                    _ => Err(DerError),
+                };
+            }
             let text = std::str::from_utf8(t.content).map_err(|_| DerError)?;
             if !text.is_ascii() {
                 return Err(DerError);
@@ -824,8 +914,14 @@ fn check_extensions(extensions: &[Extension<'_>], plan: &Plan, ca: &CaKey) -> Re
             }
         })
         .collect::<Result<_, _>>()?;
-    let uris = read.iter().filter(|n| matches!(n, Name::Uri(_))).count();
-    if read.is_empty() || read != plan.names || (uris != 0 && uris != read.len()) {
+    // A principal's certificate is its URI alone: Felix reads the
+    // principal from the one URI SAN.
+    let principal = matches!(
+        plan.kind,
+        Kind::FelixdClient | Kind::BrokerControlPlaneClient
+    );
+    let only_uri = matches!(read.as_slice(), [Name::Uri(_)]);
+    if read.is_empty() || read != plan.names || principal != only_uri {
         return Err(DerError);
     }
     if aki.oid != OID_AKI || aki.critical {
@@ -899,11 +995,13 @@ fn check(cert: &[u8], plan: &Plan, ca: &CaKey) -> Result<(), ()> {
         .map_err(|_| ())?;
     }
     for name in &plan.names {
-        if let Name::Dns(d) = name {
-            let server = ServerName::try_from(d.as_str()).map_err(|_| ())?;
-            ee.verify_is_valid_for_subject_name(&server)
-                .map_err(|_| ())?;
-        }
+        let server = match name {
+            Name::Dns(d) => ServerName::try_from(d.as_str()).map_err(|_| ())?,
+            Name::Ip(a) => ServerName::IpAddress((*a).into()),
+            Name::Uri(_) => continue,
+        };
+        ee.verify_is_valid_for_subject_name(&server)
+            .map_err(|_| ())?;
     }
     Ok(())
 }

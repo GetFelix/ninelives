@@ -14,8 +14,8 @@ how workloads run, hold leases, write exactly-once output and replay. This
 document covers the operating system around it: what runs on each machine, how
 a machine joins, what we can promise when a machine is lost, and the plan for
 the first three milestones against felixd as released
-([v0.2.0-preview.2](https://github.com/GetFelix/felixd/releases/tag/v0.2.0-preview.2),
-on Felix 0.8.0-preview.4).
+([v0.2.0-preview.3](https://github.com/GetFelix/felixd/releases/tag/v0.2.0-preview.3),
+on Felix 0.8.1).
 
 The choices that shape the system are [decision records](decisions/), each
 with what it costs and when it gets reviewed again. Through M2: stock Linux,
@@ -57,10 +57,13 @@ failure domain ([Lessons from Barrelfish](#lessons-from-barrelfish)).
 | Boot | Read the desired state and claim leases. A cold start of the cluster is a replay. |
 | Upgrades | Machines: an image swap that can roll back (A/B partitions are the proposal). Workloads: run the new module over recorded inputs, compare, switch at an offset. |
 
-In felixd 0.1 a workload is a deterministic WebAssembly component. Native
-programs are felixd's next tier
-([felixd#75](https://github.com/GetFelix/felixd/issues/75)) and are not built
-yet, so until then a workload on NineLives is Wasm.
+A workload is a deterministic WebAssembly component in felixd. Existing
+software runs in a VM, a full one or a small one that starts container images
+([0028](decisions/0028-small-vms-before-the-native-tier.md)); the small ones
+are not built yet
+([#508](https://github.com/GetFelix/ninelives/issues/508)). felixd's native
+tier ([felixd#75](https://github.com/GetFelix/felixd/issues/75)) waits until
+the measured cost of small VMs calls for it.
 
 ## How a machine joins
 
@@ -184,10 +187,9 @@ These are the ones for the operating system around it:
   their software behind, and Pike's own summary is that it lost to systems
   that were good enough. Its POSIX layer, APE, could not emulate much of what
   existing programs needed. NineLives aims to run existing programs unmodified
-  through felixd's native tier
-  ([felixd#75](https://github.com/GetFelix/felixd/issues/75)), which is not
-  built yet, and to stay compatible with Linux programs whichever kernel is
-  chosen.
+  in VMs, small ones of its own for container images among them
+  ([0028](decisions/0028-small-vms-before-the-native-tier.md)), and to stay
+  compatible with Linux programs whichever kernel is chosen.
 - **Drivers come from an existing kernel or a compatibility layer.** Few
   drivers was one of the usual reasons given for Plan 9's slow adoption.
   NineLives does not plan to write its own.
@@ -364,7 +366,7 @@ for hardware means M4, M5 and M6.
 
 M0 to M2 were planned against felixd 0.1.0 and Felix 0.7.2.
 [`images/components.toml`](../images/components.toml) now pins felixd
-0.2.0-preview.2 and Felix 0.8.0-preview.4. Features on felixd's main branch
+0.2.0-preview.3 and Felix 0.8.1. Features on felixd's main branch
 that are not in the pinned release count as gaps until a release has them.
 
 ### M0: boots in a VM
@@ -469,8 +471,9 @@ the machine holding the workload's lease, and checks the failover with
 **Gaps:**
 
 - **Wasm only.** The demo runs felixd's example `counter` workload. An
-  unmodified program needs the native tier
-  ([felixd#75](https://github.com/GetFelix/felixd/issues/75)).
+  unmodified program runs in a VM
+  ([0028](decisions/0028-small-vms-before-the-native-tier.md)), which the
+  demo does not have.
 - **Recovery waits on Felix's control plane lease** when the lost VM held it
   ([felix#1009](https://github.com/GetFelix/felix/issues/1009),
   [felix#1197](https://github.com/GetFelix/felix/issues/1197)). The demo should
@@ -493,8 +496,9 @@ In order:
    so a workload can reach the network, files and clocks through recorded
    requests.
 4. **The native tier**
-   ([felixd#75](https://github.com/GetFelix/felixd/issues/75)), so existing
-   programs run unmodified.
+   ([felixd#75](https://github.com/GetFelix/felixd/issues/75)), if small VMs
+   turn out to cost more than the programs they run
+   ([0028](decisions/0028-small-vms-before-the-native-tier.md)).
 
 ## Licensing
 

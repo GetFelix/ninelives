@@ -4,6 +4,7 @@
 use dioxus::prelude::*;
 
 use crate::chart;
+use crate::feed::Notice;
 
 /// A KPI card. `hero` is `"primary"` or `"secondary"` for the two lit cards.
 #[component]
@@ -26,7 +27,7 @@ pub(crate) fn Kpi(
                 }
             }
             span { class: "kpi-sub", {children} }
-            if let Some(values) = spark {
+            if let Some(values) = spark.filter(|v| !v.is_empty()) {
                 svg {
                     view_box: "0 0 100 32",
                     preserve_aspect_ratio: "none",
@@ -40,6 +41,24 @@ pub(crate) fn Kpi(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Says that what is below is old or missing, and why. Nothing when it is
+/// current.
+#[component]
+pub(crate) fn ReadNotice(#[props(!optional)] notice: Option<Notice>) -> Element {
+    let Some(n) = notice else {
+        return rsx! {};
+    };
+    rsx! {
+        div {
+            class: if n.bad { "callout" } else { "callout calm" },
+            role: "status",
+            style: "margin-bottom:var(--space-3)",
+            span { class: "strong", {n.title} }
+            " {n.detail}"
         }
     }
 }

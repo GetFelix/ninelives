@@ -4,8 +4,9 @@ Status: design, in review. Part of S19, one machine with its own credentials
 ([#63](https://github.com/GetFelix/ninelives/issues/63)). Slices 2 to 4 are
 built in [`join/`](../../join/): the join's three `NINELIVES_*` lines
 (`exchange::issuer_lines`), the library (`renewal.rs`) and the `nl-renew`
-binary (`renewd.rs`). No image lists the names in `join_env` or runs a
-helper yet; that is slice 5.
+binary (`renewd.rs`). The production image runs `renew-controlplane`,
+`renew-broker` and `renew-felixd` and lists the names in `join_env`
+(`images/production/init.toml`); slice 5's qemu renewal test is not built.
 
 `nl-renew` keeps one service's certificates alive after the join. The
 issuer's side of every message is fixed in the [issuer design](issuer.md#renewal)
@@ -25,6 +26,7 @@ a long-running service at that service's uid and gid
 | felixd | `renew-felixd` | felixd client | felixd client (`client.pem`) |
 | broker | `renew-broker` | broker client listener, broker internal, broker control-plane client | broker internal (`internal.pem`) |
 | control plane | `renew-controlplane` | control-plane API, control-plane Raft | control-plane Raft (`raft.pem`) |
+| storage-replicated | `renew-storage-replicated` | storage peer | storage peer (`peer.pem`), [0029](../decisions/0029-storage-peer-certificates.md) |
 
 `nl-renew <service> --data PATH`. The service name picks the row; nothing
 else on the command line or in the environment changes what it renews.
@@ -34,6 +36,15 @@ one presented.
 It holds nothing its service does not already hold: the same uid, the same
 credential directory. What it adds is the connection to the issuer and,
 on an attested core machine, `nl-tpm`'s socket.
+
+The broker's and felixd's helpers also keep their service's Felix token
+chain alive: once a minute they check it and, only when it is dead,
+exchange an issuer assertion for a new one
+([Felix tokens for machine services](felix-tokens.md)). That needs
+`FELIX_CONTROLPLANE_URL` and `FELIX_AUTH_TENANT` from the join; without
+them the helper says so once and renews certificates only. The token
+check and the certificate schedule share one thread, so the seccomp
+profile has no thread calls.
 
 ## Its files
 
@@ -71,6 +82,12 @@ this machine joined with attestation
 ([below](#the-cluster-keys-signature)). All three are the join's own. It
 refuses an Issued whose env names any of them, since the image's `join_env`
 now lists names the issuer has no business setting.
+
+Following [formation](formation.md#the-cluster-tenant), a
+core machine's join writes a fourth, `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes
+in lowercase hex, for the control plane and `nl-form` only. It is the
+join's own in the same way: the issuer's `config` may not set it, and an
+Issued that does is refused. No renewal helper reads it.
 
 The init refuses `join/env` whole when a service of the role lists a name
 the file does not give, and then starts no service with a `join_env` list.
@@ -214,8 +231,8 @@ learns the place is open, below; the stagger lands with the restart.
 | uid, gid | The service's ([init design](init.md#programs-it-starts)) |
 | Landlock read | `/usr/lib/ninelives/nl-renew` and its libraries, `$DATA/credentials/<service>`, `$DATA/trust/` |
 | Landlock write | `$DATA/credentials/<service>`, `$DATA/trust-inbox/<service>`; the control plane's helper also its restart FIFO |
-| Network | TCP to the issuer port (7443) only (S7); the `nl-tpm` socket, a Unix socket, needs no network rule |
-| Seccomp | Its own profile, recorded as the join's is |
+| Network | TCP to the issuer port (7443) only (S7), and for the broker's and felixd's helpers the control plane's API port (8443, [felix-tokens.md](felix-tokens.md#privileges)); the `nl-tpm` socket, a Unix socket, needs no network rule |
+| Seccomp | [`images/seccomp/renew.toml`](../../images/seccomp/renew.toml): recorded from a real renewal ([init design](init.md#service-profiles)); `socket` Unix, IPv4 or IPv6 streams only, no `listen` |
 
 ## Slices
 

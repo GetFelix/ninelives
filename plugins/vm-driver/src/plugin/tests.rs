@@ -153,9 +153,15 @@ fn a_newer_entry_restarts_only_for_another_machine() {
         d(&entry(4, 2), &running(1)),
         Next::Step("power-down".to_owned())
     );
-    // A host that can't say what it runs restarts nothing.
+    // A host that can't say what it runs (#476): a newer entry restarts
+    // it, since it may run another spec, and the entry it was started for
+    // does not.
     let unknown = seen(Qemu::Running { version: 3 });
-    assert_eq!(d(&entry(4, 2), &unknown), Next::Settled);
+    assert_eq!(
+        d(&entry(4, 1), &unknown),
+        Next::Step("power-down".to_owned())
+    );
+    assert_eq!(d(&entry(3, 1), &unknown), Next::Settled);
     // Other cloud-init fields alone restart nothing.
     let mut seeded = running(1);
     seeded.spec.as_mut().unwrap().cloud_init = Some(nl_vm_qemu::CloudInit {
@@ -201,7 +207,10 @@ impl Hypervisor for FakeHost {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("open {} v{v} e{e} {k}", spec.disks[0].volume));
+            .push(match &spec.disks[0].source {
+                nl_vm_qemu::Source::Volume(volume) => format!("open {volume} v{v} e{e} {k}"),
+                nl_vm_qemu::Source::Image { id, .. } => format!("open image {id} v{v} e{e} {k}"),
+            });
         Ok(Verdict::Done)
     }
     async fn start(&self, spec: &VmSpec, v: u64, e: u64, k: &ActionKey) -> Result<Verdict> {

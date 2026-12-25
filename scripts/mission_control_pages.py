@@ -21,7 +21,9 @@ A page fails when it:
 - does not say "Sample data" (I1 in docs/components/mission-control.md);
 - logs an error, which is also where a Rust panic shows;
 - is wider than the screen, unless KNOWN_WIDE lists it;
-- has a box that cuts off what does not fit, with no way to scroll to it.
+- has a box that cuts off what does not fit, with no way to scroll to it;
+- is shown in one state of its reads (`?state=`) and still has text only the
+  whole sample may show, or says it is live when that state is not.
 
 axe-core's WCAG 2.2 A and AA rules run on every page too. A rule that breaks
 fails the run unless KNOWN_RULES lists it. Both lists name the issue that will
@@ -55,7 +57,27 @@ PAGES = [
     ("/cluster", "/cluster", "cluster"),
     ("/capacity", "/capacity", "capacity"),
     ("/workloads", "/workloads", "workloads"),
-    ("/why", "/why", "why"),
+    ("/library?:find", "/library", "library"),
+    ("/library?:find", "/library?find=in-routing", "library-category"),
+    # "alert", and "alert" in a category that has none.
+    ("/library?:find", "/library?find=q-616c657274", "library-search"),
+    ("/library?:find", "/library?find=q-616c657274_in-routing", "library-none"),
+    ("/library/:publisher/:name", "/library/getfelix/threshold-alert", "library-entry"),
+    ("/library/:publisher/:name", "/library/getfelix/no-such-entry", "library-unknown"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start", "start"),
+    ("/library/:publisher/:name/start", "/library/getfelix/check-records/start", "start-json"),
+    ("/library/:publisher/:name/start", "/library/getfelix/no-such-entry/start", "start-unknown"),
+    # What a look at a cluster finds, and what becomes of a request
+    # (src/start.rs).
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-ready", "start-ready"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-missing", "start-missing"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-failed", "start-failed"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-asking", "start-asking"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-refused", "start-refused"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-maybe", "start-maybe"),
+    ("/library/:publisher/:name/start", "/library/getfelix/threshold-alert/start?state=start-accepted", "start-accepted"),
+    ("/why?:from", "/why", "why"),
+    ("/why?:from", "/why?from=/proc/temp-stats@20511", "why-record"),
     ("/run", "/run", "run"),
     ("/run/:noun", "/run/vm", "run-vm"),
     ("/stats", "/stats", "stats"),
@@ -69,8 +91,37 @@ PAGES = [
     ("/r/:noun/:name", "/r/vm/build-runner", "vm"),
     ("/r/:noun/:name", "/r/volume/win-test-root", "volume"),
     ("/r/:noun/:name", "/r/vm/no-such-vm", "vm-unknown"),
+    ("/names/:..path", "/names", "names"),
+    ("/names/:..path", "/names/plant/temperature", "names-directory"),
+    ("/names/:..path", "/names/plant/line-4/vision", "names-name"),
+    ("/names/:..path", "/names/node", "names-machines"),
+    ("/names/:..path", "/names/svc/no-such", "names-unknown"),
+    ("/names/:..path", "/names/node/worker-2", "names-lost-machine"),
     ("/access", "/access", "access"),
     ("/audit", "/audit", "audit"),
+    # What a cluster can fill, in each state a read can be in (src/feed.rs).
+    ("/", "/?state=ready", "overview-ready"),
+    ("/", "/?state=loading", "overview-loading"),
+    ("/", "/?state=stale", "overview-stale"),
+    ("/", "/?state=refused", "overview-refused"),
+    ("/workloads", "/workloads?state=ready", "workloads-ready"),
+    ("/workloads", "/workloads?state=empty", "workloads-empty"),
+    ("/workloads", "/workloads?state=stale", "workloads-stale"),
+    ("/workloads", "/workloads?state=failed", "workloads-failed"),
+    ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
+    ("/library?:find", "/library?state=ready", "library-ready"),
+    ("/run", "/run?state=ready", "run-ready"),
+    ("/run", "/run?state=refused", "run-refused"),
+    ("/why?:from", "/why?state=ready", "why-start"),
+    ("/why?:from", "/why?from=/proc/temp-alerts@9412&state=ready", "why-ready"),
+    ("/why?:from", "/why?from=/proc/no-such@1&state=ready", "why-unknown"),
+    ("/names/:..path", "/names?state=ready", "names-ready"),
+    # A cluster with no name service.
+    ("/names/:..path", "/names?state=empty", "names-not-running"),
+    ("/names/:..path", "/names/svc?state=stale", "names-stale"),
+    ("/names/:..path", "/names/svc?state=refused", "names-refused"),
+    # The desktop app's first screen, with two settings at fault.
+    ("/", "/?state=connect", "connect"),
 ]
 
 # A laptop, a small window beside something else, and a phone.
@@ -246,7 +297,7 @@ class Browser:
 
     def press(self, key: str, code: str, ctrl: bool = False):
         """Presses and releases a key, as the keyboard does."""
-        text = {} if ctrl else {"text": key}
+        text = {} if ctrl else {"text": "\r" if key == "Enter" else key}
         self.cdp("Input.dispatchKeyEvent", type="keyDown", key=key, code=code, modifiers=2 if ctrl else 0, **text)
         self.cdp("Input.dispatchKeyEvent", type="keyUp", key=key, code=code, modifiers=2 if ctrl else 0)
 
@@ -309,6 +360,33 @@ def problems(look: dict, errors: list[str]) -> list[str]:
     return out + [f"console: {e[:400]}" for e in errors]
 
 
+# Text only the whole sample may show, and workloads that a list which was
+# empty, refused or never read cannot name.
+SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp-alerts @"]
+SAMPLE_WORKLOADS = ["temp-alerts", "cam-dedupe", "ingest-sensors", "line-4-vision"]
+
+
+def state_problems(address: str, text: str, moment: str) -> list[str]:
+    """What a page shown in one state of its reads (`?state=`) gives away of
+    the sample, or claims to be current when it is not. `text` is all there is
+    on the page, `moment` what a person sees on the top bar's button."""
+    _, asked, state = re.split(r"([?&]state=|$)", address, maxsplit=1)
+    # The first screen is not a view of a cluster.
+    if not asked or state == "connect":
+        return []
+    # How a start stands, on a cluster that answers (src/start.rs).
+    if state.startswith("start-"):
+        state = "ready"
+    wrong = [t for t in SAMPLE_ONLY if t in text]
+    if state not in ("ready", "stale"):
+        wrong += [t for t in SAMPLE_WORKLOADS if t in text]
+    out = [f'shows "{t}", which only the sample has' for t in wrong]
+    due = "LIVE" if state in ("ready", "empty") else "NOT LIVE"
+    if moment.strip() != due:
+        out.append(f'the top bar says "{moment.strip()}", not "{due}"')
+    return out
+
+
 def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: pathlib.Path) -> dict:
     _, address, name = page
     width, height = size
@@ -331,6 +409,8 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
     browser.run(axe + "\n;window.axe = axe;")
     found = browser.run(AXE, AXE_TAGS, wait=True)
     bad = problems(look, browser.errors())
+    bad += state_problems(address, browser.run("return document.querySelector('.console')?.textContent ?? '';"),
+                          browser.run("return document.querySelector('.pos')?.innerText ?? '';"))
     if not ready:
         bad.append("not ready after 20 s: the heading, a font or an image is missing")
     if "error" in found:
@@ -373,6 +453,7 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     expect("[ steps back 30 seconds", browser.until(SHOWS, "14:04:30", seconds=5))
     browser.press("l", "KeyL")
     expect("L returns to live", browser.until(SHOWS, "LIVE", seconds=5))
+    expect("the tab is named after the page", browser.run("return document.title.startsWith('Cluster ');"))
     # The timeline runs from 13:40:00 to 14:05:00; its middle is 13:52:30.
     browser.click(*browser.run(MIDDLE))
     expect("a press on the timeline moves there", browser.until(SHOWS, "13:52:", seconds=5))
@@ -382,6 +463,13 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     time.sleep(0.5)
     expect("a key typed in the search box is only typed", browser.run(SHOWS, "13:52:")
            and browser.run("return document.getElementById('jump').value === 'l';"))
+    # Ctrl K also selects what is there, so this replaces it.
+    browser.press("k", "KeyK", ctrl=True)
+    for key in "counter":
+        browser.press(key, f"Key{key.upper()}")
+    browser.press("Enter", "Enter")
+    expect("the search box is empty after it goes to a page, and keeps the focus", browser.until(
+        "return document.title.startsWith('Workloads ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
 
     saved = out / "saved"
     shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's

@@ -1,0 +1,61 @@
+# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+format = 1
+id = "getfelix/only-changes"
+version = "1.0.0"
+name = "Only changes"
+summary = "Passes a record on when what it says of its thing has changed, and drops the rest."
+licence = "MIT"
+category = "routing"
+for = ["home", "company"]
+needs-client = 1
+
+[needs]
+level = 12
+
+[[program]]
+name = "changes"
+kind = "stream"
+module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+view = "out"
+
+[program.names]
+in = { read = "?", label = "Records" }
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Where a record says which thing it is about. Each one is followed on its own."
+default = "one thing, all"
+
+[[program.setting]]
+id = "value"
+type = "field"
+label = "What decides"
+help = "A record goes on when this differs from the last one that did."
+default = "the whole record"
+
+[[program.setting]]
+id = "by"
+type = "number"
+label = "A number moved by at least"
+help = "Smaller moves are dropped until they add up."
+default = "any difference"
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most things to follow"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 10000
+whole = true
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"
+
+[[watch.figure]]
+id = "things"
+label = "Things followed"
+show = "count"

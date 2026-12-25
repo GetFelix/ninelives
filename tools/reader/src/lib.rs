@@ -1,0 +1,60 @@
+//! Reads a NineLives cluster's log, as the person asking.
+//!
+//! fx and mission control both read through this crate, so they show the same
+//! thing for the same record. It reads and does not write
+//! (I1 of docs/components/fx.md): [`walk::Log`] has no method that does, and
+//! tests read the source for calls that would. The `write` feature hands out
+//! the client underneath, which can; `ninelives-start` and `fx bind` use it.
+//!
+//! - [`conn`]: which brokers, as whom, and the checks on the files that say so.
+//! - [`settings`]: the settings a connection takes, for fx and mission control.
+//! - [`felix`]: the connection to the brokers.
+//! - [`error`]: a read that failed, in words.
+//! - [`check`]: which setting to look at when a connection does not work.
+//! - [`cluster`]: every workload and node, as `felixd ps` shows them.
+//! - [`follow`]: a cluster looked at again and again, for a page that is live.
+//! - [`resources`]: plugins' resources, from the `desired` and `observed` caches.
+//! - [`library`]: the workload library's entries, from the `library` program's view.
+//! - [`apps`]: apps, folded from admission's decisions about them.
+//! - [`names`]: the name service's tree, and what a path names in it.
+//! - [`requests`]: the latest requests, and what admission answered.
+//! - [`path`]: the paths people type, and the streams they name.
+//! - [`formats`]: felixd's records, through felixd's own decoders.
+//! - [`walk`]: the walk from a record back to its source.
+//! - [`records`]: the last records a workload wrote.
+//!
+//! Records come from workloads and nodes that may be hostile. What this crate
+//! returns is checked against felixd's formats and not made safe to print: a
+//! program escapes what it shows.
+
+#![deny(unsafe_code)]
+
+pub mod apps;
+pub mod check;
+pub mod cluster;
+pub mod conn;
+pub mod error;
+pub mod felix;
+pub mod follow;
+pub mod formats;
+pub mod library;
+pub mod names;
+mod once;
+pub mod path;
+pub mod records;
+pub mod requests;
+pub mod resources;
+pub mod settings;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+pub mod walk;
+pub mod walk_back;
+
+/// felixd's own types in what [`cluster`] returns.
+pub mod status {
+    pub use felixd_core::class::{ErrorClass, Failure};
+    pub use felixd_core::lease::Lease;
+    pub use felixd_core::node::NodeInfo;
+    pub use felixd_core::spec::WorkloadSpec;
+    pub use felixd_core::status::{Degraded, Parked, State};
+}

@@ -1,0 +1,262 @@
+//! From an entry and what a person filled in to the request that starts it.
+//!
+//! The client makes the whole of it: admission has no copy of the library, so
+//! it decides exactly the workloads the person was shown (#504). `fx` and
+//! Mission control both build it here, so one entry starts the same thing from
+//! either.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value, json};
+
+use crate::entry::{Entry, Name, Program, Source};
+use crate::request::MAX_APP;
+use crate::text::is_id;
+use crate::{Problem, manifest, settings};
+
+/// The longest name a stream a person picks may have.
+const MAX_STREAM: usize = 256;
+
+/// felixd's bounds for a workload that asks for none of its own, which a spec
+/// states and does not leave out.
+const FUEL_PER_CALL: u64 = 50_000_000;
+const MEMORY_BYTES: u64 = 64 << 20;
+
+/// The felixd record level that brought settings and a workload's own input
+/// stream (felixd #459). An older felixd takes a spec with either, and then
+/// drops the settings and makes no stream, so no entry can ask for less.
+pub const SETTINGS_LEVEL: u32 = 12;
+
+/// Where the records of a stream the entry asks for come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// One made with the program and empty at first, `wl.<id>.in`.
+    New,
+    /// One that is there already.
+    Named(String),
+}
+
+/// What a person filled in for one program, and what the client looked up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Given {
+    /// By the setting's id. An empty value counts as left out.
+    pub settings: BTreeMap<String, String>,
+    /// By the program's own name for the stream.
+    pub streams: BTreeMap<String, Stream>,
+    /// The module's length, from the cluster's `modules` cache. A cluster that
+    /// does not have the module cannot start the entry.
+    pub module_bytes: u64,
+}
+
+/// The id of `program` in the app `app`, which felixd and every list show.
+pub fn id(app: &str, program: &str) -> String {
+    format!("{app}-{program}")
+}
+
+/// The felixd record level it takes to start `entry` with `given`: the entry's
+/// own, or more for what was filled in.
+pub fn level(entry: &Entry, given: &Given) -> u32 {
+    let set = given.settings.values().any(|value| !value.is_empty());
+    let new = given.streams.values().any(|s| *s == Stream::New);
+    if set || new {
+        entry.level.max(SETTINGS_LEVEL)
+    } else {
+        entry.level
+    }
+}
+
+/// The stream a client writes to when it sends records to a program whose
+/// stream is [`Stream::New`].
+pub fn new_stream(id: &str) -> String {
+    format!("wl.{id}.in")
+}
+
+/// The body of the `app/start@1` request that starts `entry` as `app`, or
+/// everything that is wrong with what was filled in, by its place in the entry.
+/// `app/update@1` takes the same body.
+///
+/// `manifest` is the sha256 the library's view gives for the entry. `given` is
+/// by the program's name, and `copies` is how many machines keep each stream.
+pub fn body(
+    entry: &Entry,
+    manifest: &str,
+    app: &str,
+    given: &BTreeMap<String, Given>,
+    copies: u32,
+) -> Result<Value, Vec<Problem>> {
+    let mut problems = Vec::new();
+    let mut problem = |at: String, what: String| problems.push(Problem { at, what });
+    if !is_id(app, MAX_APP) {
+        problem(
+            "app".to_owned(),
+            format!("is 1 to {MAX_APP} of a-z, 0-9 and -"),
+        );
+    }
+    if manifest::hash(&format!("sha256:{manifest}")).is_none() {
+        problem("manifest".to_owned(), "is not 64 hex digits".to_owned());
+    }
+    if copies == 0 {
+        problem("copies".to_owned(), "is at least 1".to_owned());
+    }
+    for name in given.keys() {
+        if !entry.programs.iter().any(|program| program.name == *name) {
+            problem(
+                format!("program.{name}"),
+                "is not a program of this entry".to_owned(),
+            );
+        }
+    }
+    let nothing = Given::default();
+    let mut items = Vec::with_capacity(entry.programs.len());
+    for program in &entry.programs {
+        let at = format!("program.{}", program.name);
+        let id = id(app, &program.name);
+        if !is_id(&id, 64) {
+            problem(
+                at.clone(),
+                format!("would be {id}, and a workload's id has at most 64 characters"),
+            );
+        }
+        let given = given.get(&program.name).unwrap_or(&nothing);
+        if given.module_bytes == 0 {
+            problem(
+                format!("{at}.module"),
+                "is not in this cluster, so sync the library first".to_owned(),
+            );
+        }
+        for found in settings::problems(program, &given.settings) {
+            let place = match found.at.as_str() {
+                "" => at.clone(),
+                setting => format!("{at}.setting.{setting}"),
+            };
+            problem(place, found.what);
+        }
+        let inputs = inputs(app, &id, program, given, |name, what| {
+            problem(format!("{at}.names.{name}"), what);
+        });
+        items.push(json!({"workload": {
+            "format": 1,
+            "id": id,
+            "spec": spec(entry, program, given, &id, &inputs),
+            "module_bytes": given.module_bytes,
+            "replication_factor": copies,
+        }}));
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(json!({
+        "entry": entry.id.to_string(),
+        "version": entry.version.to_string(),
+        "manifest": format!("sha256:{manifest}"),
+        "items": items,
+    }))
+}
+
+/// The streams `program` reads, in the order of its names.
+fn inputs(
+    app: &str,
+    id: &str,
+    program: &Program,
+    given: &Given,
+    mut problem: impl FnMut(&str, String),
+) -> Vec<String> {
+    for name in given.streams.keys() {
+        let asked = |n: &Name| n.name == *name && n.read == Source::Asked;
+        if !program.names.iter().any(asked) {
+            problem(name, "is not a stream this program asks for".to_owned());
+        }
+    }
+    let output = output(id);
+    let mut read = BTreeSet::new();
+    let mut inputs = Vec::with_capacity(program.names.len());
+    for Name {
+        name, read: from, ..
+    } in &program.names
+    {
+        let stream = match from {
+            Source::Program(other) => self::output(&self::id(app, other)),
+            Source::Asked => match given.streams.get(name) {
+                None => {
+                    problem(name, "is needed".to_owned());
+                    continue;
+                }
+                Some(Stream::New) => new_stream(id),
+                Some(Stream::Named(stream)) => {
+                    if let Some(why) = stream_problem(stream, &output) {
+                        problem(name, why.to_owned());
+                    }
+                    stream.clone()
+                }
+            },
+        };
+        // felixd merges a program's inputs, and one it reads twice has no order.
+        if !read.insert(stream.clone()) {
+            problem(name, format!("is {stream}, which another name reads"));
+        }
+        inputs.push(stream);
+    }
+    inputs
+}
+
+fn output(id: &str) -> String {
+    format!("wl.{id}.out")
+}
+
+/// Why a program whose output is `output` cannot read `stream`.
+fn stream_problem(stream: &str, output: &str) -> Option<&'static str> {
+    let plain = |b: u8| b.is_ascii_graphic() && !matches!(b, b'*' | b'/' | b'\\');
+    if stream.is_empty() || stream.len() > MAX_STREAM || !stream.bytes().all(plain) {
+        Some("is not the name of a stream")
+    } else if stream.starts_with("sys.") || stream.starts_with("wl.admission.") {
+        Some("is one of the system's own streams")
+    } else if stream == output {
+        Some("is what this program writes, so it would feed itself")
+    } else {
+        None
+    }
+}
+
+/// The program's spec, as felixd reads it. What felixd leaves out when it is
+/// empty is left out here.
+fn spec(entry: &Entry, program: &Program, given: &Given, id: &str, inputs: &[String]) -> Value {
+    let mut spec = Map::new();
+    let mut set = |key: &str, value: Value| spec.insert(key.to_owned(), value);
+    set("module", json!(program.module));
+    match inputs {
+        [input] => set("input", json!(input)),
+        inputs => set("inputs", json!(inputs)),
+    };
+    set("output", json!(output(id)));
+    let settings: BTreeMap<&String, &String> = given
+        .settings
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    if !settings.is_empty() {
+        set("settings", json!(settings));
+    }
+    set("state", json!("running"));
+    set(
+        "limits",
+        json!({"fuel_per_call": FUEL_PER_CALL, "max_memory_bytes": MEMORY_BYTES}),
+    );
+    // What the run's page finds the entry by. An id's `/` cannot be in a label's
+    // value, so it is two.
+    set(
+        "labels",
+        json!({
+            "library.publisher": entry.id.publisher,
+            "library.entry": entry.id.name,
+            "library.version": entry.version.to_string(),
+            "library.program": program.name,
+        }),
+    );
+    // A node that reads a lower level leaves the workload, and does not run it
+    // without what it doesn't know.
+    set("reads", json!(level(entry, given)));
+    if let Some(view) = &program.view {
+        set("view", json!(view));
+    }
+    Value::Object(spec)
+}

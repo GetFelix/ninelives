@@ -105,7 +105,7 @@ pub enum Step {
     /// Ask storage-local for the volumes of desired `version`.
     OpenDisks { version: u64 },
     /// Start QEMU for desired `version`, with this spec.
-    Start { version: u64, spec: VmSpec },
+    Start { version: u64, spec: Box<VmSpec> },
     /// ACPI power-down through QMP, for this reason.
     PowerDown(Why),
     /// Kill QEMU: it did not power down or start in time.
@@ -236,7 +236,7 @@ fn start(d: &Desired, history: History) -> Step {
     if history.disks_open {
         Step::Start {
             version: d.version,
-            spec: d.spec.clone(),
+            spec: Box::new(d.spec.clone()),
         }
     } else {
         Step::OpenDisks { version: d.version }

@@ -1,5 +1,5 @@
 //! What the app does to the page it is drawn in: keys that work wherever
-//! focus is, and saving a file.
+//! focus is, its title, and saving a file.
 //!
 //! The browser build calls the browser's own interfaces. Dioxus's
 //! `document::eval` would compile a string as code there, and the content
@@ -7,7 +7,17 @@
 //! mobile builds draw in the system's web view and reach it only through a
 //! script.
 
-pub(crate) use imp::{on_key, save};
+pub(crate) use imp::{asked_state, on_key, save};
+
+/// Names the window, or the browser's tab, after the page in it.
+pub(crate) fn name(page: &str) {
+    const APP: &str = "NineLives mission control";
+    imp::set_title(&if page.is_empty() {
+        APP.to_string()
+    } else {
+        format!("{page} · {APP}")
+    });
+}
 
 /// The keys that move the shared moment.
 fn is_step(key: &str) -> bool {
@@ -58,6 +68,22 @@ mod imp {
             document.add_event_listener_with_callback("keydown", listener.as_ref().unchecked_ref());
         if added.is_ok() {
             listener.forget();
+        }
+    }
+
+    /// The `state` the page's address asks for (`?state=stale`).
+    pub(crate) fn asked_state() -> Option<String> {
+        let search = web_sys::window()?.location().search().ok()?;
+        search
+            .trim_start_matches('?')
+            .split('&')
+            .find_map(|p| p.strip_prefix("state="))
+            .map(str::to_string)
+    }
+
+    pub(super) fn set_title(title: &str) {
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            document.set_title(title);
         }
     }
 
@@ -114,6 +140,15 @@ mod imp {
                 }
             }
         });
+    }
+
+    /// Only the web build has an address to ask with.
+    pub(crate) fn asked_state() -> Option<String> {
+        None
+    }
+
+    pub(super) fn set_title(title: &str) {
+        document::document().set_title(title.to_string());
     }
 
     /// Saves `text` as a file the person downloads.

@@ -10,13 +10,15 @@
 //! Every command in the table is here: Make token to Store Raft token (1
 //! to 6), List (7), Alerts (8), Export keys (9), Activate key (10),
 //! Intermediate (11), Break glass (12), Operators (13), Remove operator
-//! (14) and Log (15).
+//! (14), Log (15), Allow image (16), Remove image (17) and Form (18), from
+//! the cluster formation design (formation.md).
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks
 //! only what the layout itself fixes: lengths, ranges and codes.
 
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use zeroize::Zeroizing;
 
@@ -81,6 +83,47 @@ const REMOVE_OPERATOR: u8 = 14;
 const LOG: u8 = 15;
 const ALLOW_IMAGE: u8 = 16;
 const REMOVE_IMAGE: u8 = 17;
+const FORM: u8 = 18;
+
+/// How many core nodes a founding set may name (formation.md, "The
+/// founding set"): Felix's Raft group is 1, 3 or 5 members.
+pub const FOUNDING_SIZES: [usize; 3] = [1, 3, 5];
+/// The largest founding set, which is also the last tag Form's list uses.
+const MAX_FOUNDERS: u16 = 5;
+
+/// Whether `nodes` is a founding set the wire carries: 1, 3 or 5 valid node
+/// ids, none twice. Which of them are core nodes with tokens is the
+/// issuer's to check.
+#[must_use]
+pub fn valid_founders(nodes: &[String]) -> bool {
+    FOUNDING_SIZES.contains(&nodes.len())
+        && nodes.iter().all(|n| valid_node_id(n))
+        && nodes
+            .iter()
+            .enumerate()
+            .all(|(i, n)| !nodes.iter().take(i).any(|m| m == n))
+}
+
+/// A core or storage machine's fixed address on the wire and in the
+/// registry: its 4 or 16 bytes, the length saying which family.
+#[must_use]
+pub fn address_bytes(address: IpAddr) -> Vec<u8> {
+    match address {
+        IpAddr::V4(a) => a.octets().to_vec(),
+        IpAddr::V6(a) => a.octets().to_vec(),
+    }
+}
+
+/// Reads [`address_bytes`]'s bytes.
+#[must_use]
+pub fn address_from_bytes(bytes: &[u8]) -> Option<IpAddr> {
+    if let Ok(v4) = <[u8; 4]>::try_from(bytes) {
+        return Some(IpAddr::V4(Ipv4Addr::from(v4)));
+    }
+    <[u8; 16]>::try_from(bytes)
+        .ok()
+        .map(|v6| IpAddr::V6(Ipv6Addr::from(v6)))
+}
 
 /// The longest allowed image's name: visible ASCII, as the build's output
 /// names it.
@@ -165,7 +208,9 @@ pub enum Command {
     /// tag 4 the node id; tag 5, optional, the lifetime in minutes, 1 byte,
     /// `1..=60`; tag 6, optional, the source range as [`Source::encode`];
     /// tag 7, optional, the EK's pin (attested-join.md), only for a core
-    /// token, which the issuer checks.
+    /// token, which the issuer checks; tag 8, optional, the machine's
+    /// fixed address, 4 or 16 bytes (formation.md), which the issuer
+    /// requires on a core or storage token and refuses on a worker's.
     MakeToken {
         /// The role it joins as.
         role: Role,
@@ -178,6 +223,9 @@ pub enum Command {
         /// The SHA-256 of the machine's EK `TPMT_PUBLIC`, for an attested
         /// core join.
         ek: Option<[u8; 32]>,
+        /// A core or storage machine's fixed address, which its Raft
+        /// peers, its broker's peers and a storage broker's clients dial.
+        address: Option<IpAddr>,
     },
     /// Code 2: revoke a token. Tag 3 the token id.
     RevokeToken {
@@ -287,6 +335,13 @@ pub enum Command {
         /// The UKI's Authenticode SHA-256.
         uki: [u8; 32],
     },
+    /// Code 18: fix the founding set of the cluster's Raft group
+    /// (formation.md). Tag 3 the node ids, in member-number order, as
+    /// records from tag 1, one node id each: 1, 3 or 5 of them, none twice.
+    Form {
+        /// The founding core nodes, member 1 first.
+        nodes: Vec<String>,
+    },
     /// Code 15: the registry's entries as signed mirror records, and the
     /// signed head (security-log.md). Tag 3, optional, the 8-byte index of
     /// the last entry read; without it the page starts at Start. Tag 4 the
@@ -320,6 +375,7 @@ impl Command {
             Command::RemoveOperator { .. } => REMOVE_OPERATOR,
             Command::AllowImage { .. } => ALLOW_IMAGE,
             Command::RemoveImage { .. } => REMOVE_IMAGE,
+            Command::Form { .. } => FORM,
             Command::Log { .. } => LOG,
         }
     }
@@ -336,6 +392,7 @@ impl fmt::Debug for Command {
                 lifetime,
                 source,
                 ek,
+                address,
             } => f
                 .debug_struct("MakeToken")
                 .field("role", role)
@@ -343,6 +400,7 @@ impl fmt::Debug for Command {
                 .field("lifetime", lifetime)
                 .field("source", source)
                 .field("ek", ek)
+                .field("address", address)
                 .finish(),
             Command::RevokeToken { token } => {
                 f.debug_struct("RevokeToken").field("token", token).finish()
@@ -406,6 +464,7 @@ impl fmt::Debug for Command {
             Command::RemoveImage { uki } => {
                 f.debug_struct("RemoveImage").field("uki", uki).finish()
             }
+            Command::Form { nodes } => f.debug_struct("Form").field("nodes", nodes).finish(),
             Command::Log { after, max } => f
                 .debug_struct("Log")
                 .field("after", after)
@@ -477,7 +536,8 @@ pub enum Table {
     Tokens,
     /// `2`: nodes, by node id.
     Nodes,
-    /// `3`: the issuing CAs' intermediates, cluster, internal then Raft.
+    /// `3`: the issuing CAs' intermediates, cluster, internal, Raft then
+    /// storage.
     Intermediates,
     /// `4`: the images allowed for attested joins, by the UKI's hash. Its
     /// rows are of kind 7, since kind 4 is an alert's.
@@ -556,10 +616,12 @@ pub enum Ca {
     Internal,
     /// `3`: the Raft CA.
     Raft,
+    /// `4`: the storage CA (0029).
+    Storage,
 }
 
 impl Ca {
-    const ALL: [Ca; 3] = [Ca::Cluster, Ca::Internal, Ca::Raft];
+    const ALL: [Ca; 4] = [Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Storage];
 
     /// The byte List carries, which is also the intermediates table's key.
     #[must_use]
@@ -568,6 +630,7 @@ impl Ca {
             Ca::Cluster => 1,
             Ca::Internal => 2,
             Ca::Raft => 3,
+            Ca::Storage => 4,
         }
     }
 
@@ -1002,10 +1065,9 @@ impl Answer {
 /// does not read.
 fn argument_tags(code: u8) -> Option<&'static [u16]> {
     Some(match code {
-        MAKE_TOKEN => &[3, 4, 5, 6, 7],
-        REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | BREAK_GLASS | OPERATORS | REMOVE_OPERATOR => {
-            &[3]
-        }
+        MAKE_TOKEN => &[3, 4, 5, 6, 7, 8],
+        REVOKE_TOKEN | REVOKE_NODE | REFUSE_SERIAL | BREAK_GLASS | OPERATORS | REMOVE_OPERATOR
+        | FORM => &[3],
         APPROVE | STORE_RAFT_TOKEN | LIST => &[3, 4],
         ALERTS | ACTIVATE_KEY | REMOVE_IMAGE => &[3],
         ALLOW_IMAGE => &[3, 4, 5, 6],
@@ -1024,6 +1086,7 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             lifetime,
             source,
             ek,
+            address,
         } => {
             if !valid_node_id(node) {
                 return Err(MessageError::BadNodeId);
@@ -1045,6 +1108,9 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             }
             if let Some(ek) = ek {
                 records::push(body, 7, ek)?;
+            }
+            if let Some(address) = address {
+                records::push(body, 8, &address_bytes(*address))?;
             }
         }
         Command::RevokeToken { token } => {
@@ -1151,6 +1217,17 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
         Command::RemoveImage { uki } => {
             records::push(body, 2, &[REMOVE_IMAGE])?;
             records::push(body, 3, uki)?;
+        }
+        Command::Form { nodes } => {
+            if !valid_founders(nodes) {
+                return Err(MessageError::BadFounders);
+            }
+            let mut list = Vec::new();
+            for (tag, node) in (1u16..).zip(nodes) {
+                records::push(&mut list, tag, node.as_bytes())?;
+            }
+            records::push(body, 2, &[FORM])?;
+            records::push(body, 3, &list)?;
         }
         Command::Log { after, max } => {
             if !(1..=MAX_LOG_ENTRIES).contains(max) {
@@ -1263,14 +1340,14 @@ fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
     Ok(Page { rows, next })
 }
 
-/// Reads an Admin message's fields, indexed by tag. Tags past 7 were
+/// Reads an Admin message's fields, indexed by tag. Tags past 8 were
 /// refused by the caller.
 pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, MessageError> {
     let field = |tag: u16| fields.get(usize::from(tag)).copied().flatten();
     let get = |tag: u16| field(tag).ok_or(MessageError::Missing(tag));
     let [code] = exact::<1>(2, get(2)?)?;
     let allowed = argument_tags(code).ok_or(MessageError::BadCommand(code))?;
-    if let Some(tag) = (3..=7).find(|t| field(*t).is_some() && !allowed.contains(t)) {
+    if let Some(tag) = (3..=8).find(|t| field(*t).is_some() && !allowed.contains(t)) {
         return Err(MessageError::UnexpectedTag {
             message: super::TYPE_ADMIN,
             tag,
@@ -1305,12 +1382,17 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
                 Some(content) => Some(exact::<32>(7, content)?),
                 None => None,
             };
+            let address = match field(8) {
+                Some(content) => Some(address_from_bytes(content).ok_or(MessageError::BadAddress)?),
+                None => None,
+            };
             Command::MakeToken {
                 role: role_from_wire(role)?,
                 node: node(4)?,
                 lifetime,
                 source,
                 ek,
+                address,
             }
         }
         REVOKE_TOKEN => Command::RevokeToken {
@@ -1436,6 +1518,9 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
         REMOVE_IMAGE => Command::RemoveImage {
             uki: exact::<32>(3, get(3)?)?,
         },
+        FORM => Command::Form {
+            nodes: decode_founders(get(3)?)?,
+        },
         LOG => {
             let max = u16::from_be_bytes(exact::<2>(4, get(4)?)?);
             if !(1..=MAX_LOG_ENTRIES).contains(&max) {
@@ -1463,6 +1548,27 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
             }
         }
     })
+}
+
+/// Reads Form's founding set: records from tag 1, one node id each, in
+/// order, 1, 3 or 5 of them, none twice.
+fn decode_founders(content: &[u8]) -> Result<Vec<String>, MessageError> {
+    let list = records::split(content, MAX_FOUNDERS, &[]).map_err(|_| MessageError::BadFounders)?;
+    let mut nodes = Vec::with_capacity(list.len());
+    for (tag, r) in (1u16..).zip(&list) {
+        if r.tag != tag {
+            return Err(MessageError::BadFounders);
+        }
+        let node = std::str::from_utf8(r.content).map_err(|_| MessageError::BadNodeId)?;
+        if !valid_node_id(node) {
+            return Err(MessageError::BadNodeId);
+        }
+        nodes.push(node.to_owned());
+    }
+    if !valid_founders(&nodes) {
+        return Err(MessageError::BadFounders);
+    }
+    Ok(nodes)
 }
 
 /// Reads an AdminAnswer's fields, indexed by tag. Tags past 5 were refused

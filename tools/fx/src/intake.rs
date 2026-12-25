@@ -1,108 +1,53 @@
-//! The only code in fx that writes to Felix, and only `fx run` reaches it
-//! (I13).
+//! The only code in fx itself that writes to Felix, and only `fx bind` and
+//! `fx unbind` reach it (I13).
 //!
-//! It has two write methods: a cache put on `modules`, under a key the module
-//! store names by the content's hash, and a conditional publish on
-//! `sys.intake`. Nothing else in fx names this module but `fx run`'s, and a
-//! test fails if this file calls anything else that writes.
+//! It has one write method: a conditional publish on `sys.names.in`. What
+//! `fx run` and `fx library start` write is in `ninelives-start`, which
+//! mission control uses too. Tests fail if this file calls anything else that
+//! writes, or if another command names either.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use felix_client::{Client, ConditionalWrite};
-use felixd_core::names;
+use felix_client::Client;
+use nl_names::REQUESTS;
 
-use crate::config::Conn;
-use crate::felix::read_error;
-use crate::walk::ReadError;
+use ninelives_reader::conn::Conn;
+use ninelives_start::writes::{Published, WriteError, within};
 
-/// What a conditional publish on `sys.intake` did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Published {
-    /// Written at this offset.
-    Written(u64),
-    /// Not written, because the stream's next offset is this.
-    Refused(u64),
-}
-
-/// Why a write failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum WriteError {
-    /// Felix answered that nothing was written: refused, or not served yet.
-    NotWritten(ReadError),
-    /// No answer came, so the write may have landed.
-    Unknown(String),
-}
-
-/// Writes for `fx run`, and nothing else.
-pub(crate) trait Intake {
-    /// Stores `value` under `key` in the `modules` cache.
-    async fn put_module(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError>;
-
-    /// Publishes `payload` on `sys.intake` if its next offset is `expected`.
-    async fn publish_request(
+/// The write of `fx bind` and `fx unbind`, and nothing else.
+pub(crate) trait NameRequests {
+    /// Publishes `payload` on `sys.names.in` if its next offset is
+    /// `expected`: a request to the name service.
+    async fn publish_name_request(
         &self,
         payload: Vec<u8>,
         expected: u64,
     ) -> Result<Published, WriteError>;
 }
 
-/// [`Intake`] on Felix, as the user.
+/// [`NameRequests`] on Felix, as the user.
 pub(crate) struct Submitter {
     client: Arc<Client>,
     tenant: String,
-    namespace: String,
     system: String,
     timeout: Duration,
 }
 
 impl Submitter {
-    /// Writes through `client`, a connection [`crate::felix::connect`] made.
+    /// Writes through `client`, a connection [`ninelives_reader::felix::client`] made.
     pub(crate) fn over(client: Arc<Client>, conn: &Conn) -> Submitter {
         Submitter {
             client,
             tenant: conn.tenant.clone(),
-            namespace: conn.namespace.clone(),
             system: format!("{}.sys", conn.namespace),
             timeout: conn.timeout,
         }
     }
-
-    fn lost(&self) -> WriteError {
-        WriteError::Unknown(format!(
-            "no answer within {} seconds",
-            self.timeout.as_secs()
-        ))
-    }
 }
 
-/// An error Felix answered with, which says nothing was written; anything
-/// else may have been.
-fn answered(error: &anyhow::Error) -> WriteError {
-    match read_error(error) {
-        ReadError::Failed(why) => WriteError::Unknown(why),
-        refused => WriteError::NotWritten(refused),
-    }
-}
-
-impl Intake for Submitter {
-    async fn put_module(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError> {
-        let put = self.client.cache_put(
-            &self.tenant,
-            &self.namespace,
-            names::MODULES,
-            key,
-            value.into(),
-            None,
-        );
-        match tokio::time::timeout(self.timeout, put).await {
-            Err(_) => Err(self.lost()),
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(answered(&error)),
-        }
-    }
-
-    async fn publish_request(
+impl NameRequests for Submitter {
+    async fn publish_name_request(
         &self,
         payload: Vec<u8>,
         expected: u64,
@@ -110,17 +55,12 @@ impl Intake for Submitter {
         let publish = self.client.publish_if(
             &self.tenant,
             &self.system,
-            names::INTAKE,
+            REQUESTS,
             None,
             vec![payload],
             expected,
         );
-        match tokio::time::timeout(self.timeout, publish).await {
-            Err(_) => Err(self.lost()),
-            Ok(Ok(ConditionalWrite::Written { offset })) => Ok(Published::Written(offset)),
-            Ok(Ok(ConditionalWrite::Refused { tail })) => Ok(Published::Refused(tail)),
-            Ok(Err(error)) => Err(answered(&error)),
-        }
+        within(self.timeout, publish).await.map(Published::from)
     }
 }
 
@@ -138,9 +78,8 @@ mod tests {
     }
 
     #[test]
-    fn i13_fx_run_writes_only_modules_and_one_intake_request() {
+    fn i13_fx_itself_writes_only_a_names_request() {
         let code = code(include_str!("intake.rs"));
-        // The only calls on the client are these two, each to its one place.
         let calls: Vec<&str> = code
             .match_indices("self.client.")
             .map(|(i, _)| {
@@ -148,14 +87,16 @@ mod tests {
                 &rest[..rest.find('(').unwrap()]
             })
             .collect();
-        assert_eq!(calls, ["cache_put", "publish_if"]);
-        assert!(code.contains("&self.namespace,names::MODULES,key,"));
-        assert!(code.contains("&self.system,names::INTAKE,None,vec![payload],expected,"));
+        assert_eq!(calls, ["publish_if"]);
+        assert_eq!(code.matches("client.").count(), calls.len());
+        assert!(code.contains("&self.system,REQUESTS,None,vec![payload],expected,"));
+        assert_eq!(nl_names::REQUESTS, "sys.names.in");
         // A conditional publish of one record, never an append.
         for other in [
             "publish(",
             "publish_batch",
             "commit",
+            "cache_put",
             "cache_delete",
             "trim",
             "lease",
@@ -164,33 +105,80 @@ mod tests {
         }
     }
 
-    #[test]
-    fn i13_only_fx_run_reaches_the_writes() {
-        for (file, source) in [
-            ("at.rs", include_str!("at.rs")),
-            ("config.rs", include_str!("config.rs")),
-            ("felix.rs", include_str!("felix.rs")),
-            ("path.rs", include_str!("path.rs")),
-            ("records.rs", include_str!("records.rs")),
-            ("render.rs", include_str!("render.rs")),
-            ("walk.rs", include_str!("walk.rs")),
-            ("whatif.rs", include_str!("whatif.rs")),
-        ] {
-            let code = code(source);
-            for name in [
-                "intake::",
-                "Intake",
-                "Submitter",
-                "put_module",
-                "publish_request",
-            ] {
-                assert!(!code.contains(name), "{file} names {name}");
+    /// Every source file under `dir`, by its path from `src`, but the tests.
+    fn sources(dir: &std::path::Path, under: &str, found: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                sources(&path, &format!("{under}{name}/"), found);
+            } else if name.ends_with(".rs") && name != "tests.rs" {
+                let source = std::fs::read_to_string(&path).unwrap();
+                found.push((format!("{under}{name}"), code(&source)));
             }
         }
-        // main.rs makes the writer only for fx run.
+    }
+
+    #[test]
+    fn i13_only_run_library_start_and_bind_reach_the_writes() {
+        // What names a way to write, and the one file here that may.
+        let names = [
+            ("felix_client", "intake.rs"),
+            ("NameRequests", "bind.rs"),
+            ("publish_name_request", "bind.rs"),
+            ("Submitter", "main.rs"),
+            ("felix::client(", "main.rs"),
+            ("ninelives_start::connect(", "main.rs"),
+            ("Intake", "run.rs"),
+            ("ninelives_start::ask(", "run.rs"),
+            ("ninelives_start::start(", "library.rs"),
+            // Only `ninelives-start` itself calls these.
+            ("put_module", ""),
+            ("publish_request", ""),
+        ];
+        let mut found = Vec::new();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        sources(&src, "", &mut found);
+        assert!(found.len() > 15, "{}", found.len());
+        for (file, code) in &found {
+            // controlplane.rs reads the same CA file, which writes nothing.
+            let code = code.replace("felix_client::root_store_from_pem_file(", "");
+            for (name, may) in names {
+                let itself = file == "intake.rs" && !name.contains("ninelives_start");
+                if itself || file == may || (name == "Intake" && file == "library.rs") {
+                    continue;
+                }
+                assert!(!code.contains(name), "{file} names {name}");
+            }
+            // Nor another part of that crate that asks.
+            let asks = [
+                "ask.rs",
+                "bind.rs",
+                "run.rs",
+                "library.rs",
+                "intake.rs",
+                "main.rs",
+            ];
+            if !asks.contains(&file.as_str()) {
+                assert!(!code.contains("ninelives_start"), "{file} names it");
+            }
+        }
+        // main.rs makes a writer for these three commands alone.
         let main = code(include_str!("main.rs"));
+        assert_eq!(main.matches("ninelives_start").count(), 2);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 2);
         assert_eq!(main.matches("Submitter::over").count(), 1);
-        let run_arm = &main[main.find("Command::Run{").unwrap()..];
-        assert!(run_arm.contains("Submitter::over"));
+        assert_eq!(main.matches("felix::client(").count(), 1);
+        let part = |start: &str, end: &str| {
+            let rest = &main[main.find(start).unwrap() + start.len()..];
+            rest[..rest.find(end).unwrap_or(rest.len())].to_owned()
+        };
+        assert!(part("Command::Run{", "Command::").contains("ninelives_start::connect("));
+        let bind = part("Command::Bind{", "Command::");
+        assert!(bind.contains("Submitter::over") && bind.contains("felix::client("));
+        assert!(part("fnlibrary_start(", "///").contains("ninelives_start::connect("));
+        // Defined once, and called once: by the library command that starts.
+        assert_eq!(main.matches("library_start(").count(), 2);
+        assert!(part("Command::Library(", "Command::").contains("Ask::Start(ask)=>library_start("));
     }
 }

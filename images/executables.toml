@@ -14,6 +14,101 @@ path = "/usr/lib/ninelives/init"
 origin = "ninelives-init (this commit)"
 requirement = "S1"
 
+# The time service, chronyd from Debian's chrony (#59). Installed; the
+# init's time service that runs it comes in its own change. Its libraries
+# are below with the C library's.
+[[executable]]
+path = "/usr/sbin/chronyd"
+origin = "chrony"
+arches = ["x86_64"]
+requirement = "S1, S15"
+needed = ["libm.so.6", "libnettle.so.8", "libgnutls.so.30", "libcap.so.2", "libseccomp.so.2", "libc.so.6"]
+
+[[executable]]
+path = "/usr/sbin/chronyd"
+origin = "chrony"
+arches = ["aarch64"]
+requirement = "S1, S15"
+needed = ["libm.so.6", "libnettle.so.8", "libgnutls.so.30", "libcap.so.2", "libseccomp.so.2", "libc.so.6", "{ld_so}"]
+
+# The join's programs (scripts/init-build.sh build --join), in every
+# variant: nl-join, the first-boot join (#5); nl-tpm, which signs with the
+# cluster key (#268); nl-renew, the renewal helper (#63); nl-form, which
+# makes the cluster tenant (#6). Only the
+# production image runs them (images/production/init.toml). As for nl-issuer, the loader is a DT_NEEDED entry on x86_64 only.
+[[executable]]
+path = "/usr/lib/ninelives/nl-join"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-join"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-tpm"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-tpm"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-renew"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-renew"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-form"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-form"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+# The network service's program (network.md; scripts/init-build.sh build
+# --network), in every variant: `network` and `network-parse` both run it.
+# It reads frames from the network, so its libraries are pinned too.
+[[executable]]
+path = "/usr/lib/ninelives/nl-network"
+origin = "ninelives-network (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4, T20"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-network"
+origin = "ninelives-network (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4, T20"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
 # Components. Their shared libraries are pinned, so a new one fails the build.
 [[executable]]
 path = "/usr/lib/felix/felix-broker"
@@ -86,4 +181,60 @@ requirement = "S1"
 path = "/usr/lib/{triplet}/libgcc_s.so.1"
 origin = "libgcc-s1"
 requirement = "S1"
+
+# chronyd's libraries (#59).
+[[executable]]
+path = "/usr/lib/{triplet}/libgnutls.so.30.40.3"
+origin = "libgnutls30t64"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libnettle.so.8.10"
+origin = "libnettle8t64"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libhogweed.so.6.10"
+origin = "libhogweed6t64"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libgmp.so.10.5.0"
+origin = "libgmp10"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libp11-kit.so.0.4.1"
+origin = "libp11-kit0"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libffi.so.8.1.4"
+origin = "libffi8"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libtasn1.so.6.6.4"
+origin = "libtasn1-6"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libidn2.so.0.4.0"
+origin = "libidn2-0"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libunistring.so.5.2.0"
+origin = "libunistring5"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libcap.so.2.75"
+origin = "libcap2"
+requirement = "S1, S15"
+
+[[executable]]
+path = "/usr/lib/{triplet}/libseccomp.so.2.6.0"
+origin = "libseccomp2"
+requirement = "S1, S15"
 

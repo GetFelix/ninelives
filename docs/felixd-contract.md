@@ -10,10 +10,10 @@ If a felixd release changes anything here, the pull request that bumps it
 updates this page too. A property that is not on this page is not one
 NineLives may rely on.
 
-Pinned: **felixd 0.2.0-preview.2**, which needs a **Felix 0.8.0-preview.4**
-control plane and broker (it builds against `felix-client` 0.8.0-preview.4;
+Pinned: **felixd 0.2.0-preview.3**, which needs a **Felix 0.8.1**
+control plane and broker (it builds against `felix-client` 0.8.1;
 a 0.8 client and a 0.7 broker refuse each other). The `smoke` job in CI tests
-that pair: felixd 0.2.0-preview.2 agents on Felix 0.8.0-preview.4 control
+that pair: felixd 0.2.0-preview.3 agents on Felix 0.8.1 control
 planes and brokers, three machines, with the workload's holder killed
 ([`scripts/smoke_cluster.py`](../scripts/smoke_cluster.py)). It gives felixd no
 client certificate.
@@ -27,7 +27,7 @@ client certificate.
 | Checksums | `SHA256SUMS` over the tarballs |
 | Signature | `SHA256SUMS.sigstore.json`, a keyless Sigstore bundle. Identity `https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v<version>`, issuer `https://token.actions.githubusercontent.com` |
 | Reproducible | Built twice in felixd's release workflow, the second time on a clean runner, and compared |
-| Linking | Dynamically linked against glibc. The 0.2.0-preview.2 binaries need glibc 2.38 or newer (they reference `GLIBC_2.38` symbols; felixd builds on an Ubuntu 24.04 runner), which Debian 13 (glibc 2.41, [0006](decisions/0006-debian-base.md)) provides. Felix 0.8.0-preview.4's server has the same floor (`GLIBC_2.38`). |
+| Linking | Dynamically linked against glibc. The 0.2.0-preview.3 binaries need glibc 2.39 or newer (they reference `GLIBC_2.39` symbols; felixd builds on an Ubuntu 24.04 runner), which Debian 13 (glibc 2.41, [0006](decisions/0006-debian-base.md)) provides. Felix 0.8.1's server needs glibc 2.38. |
 
 ## Running it
 
@@ -44,7 +44,8 @@ writes nothing to local disk. Workload modules and snapshots live in Felix.
 | `FELIX_NAMESPACE` | no (`default`) | Left at the default |
 | `FELIX_AUTH_TOKEN_FILE` | yes | A file on the data partition holding the node token. felixd reads it every time it uses the token, so replacing the file rotates the token. If a later read fails or finds it empty, felixd keeps the last good token. |
 | `FELIX_CA_FILE` | no | The cluster CA from the join, on the data partition |
-| `FELIX_CLIENT_CERT_FILE`, `FELIX_CLIENT_KEY_FILE` | no, both or neither | The client certificate and key felixd presents, issued to the token's subject, at the paths in [init.md](components/init.md). Nothing issues them yet. Without them felixd's tokens are bearer tokens. |
+| `FELIXD_REFRESH_TOKEN_FILE` | no | The refresh token beside the node token, `credentials/felixd/refresh.jwt`: felixd refreshes its own node token with it and writes both files ([felix-tokens.md](components/felix-tokens.md)). |
+| `FELIX_CLIENT_CERT_FILE`, `FELIX_CLIENT_KEY_FILE` | no, both or neither | The felixd client certificate and key the join writes, issued to the token's subject (`credentials/felixd/client.pem`, `client.key`). Without them felixd's tokens are bearer tokens. |
 | `FELIX_CONTROLPLANE_URL` | yes | The control plane from the join config |
 | `FELIX_CONTROLPLANE_TOKEN_FILE` | no | Not set on the agent. Only `felixd init`, run once on a core machine when the cluster forms, gets the control plane token. With it set, an agent may also run admission. |
 | `FELIXD_ADMISSION_TOKEN_FILE` | no | Set only on the core machines that run admission, once the identity design (#16) says how that token is issued |

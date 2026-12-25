@@ -265,8 +265,8 @@ fn renewal_replaces_one_service_and_supersedes_the_old_serials() {
     }
     // The other services are untouched.
     assert!(s.is_current(&s.node("c1").unwrap().certs[&Kind::FelixdClient].serial));
-    // I2: one current serial per node and kind.
-    for kind in Kind::ALL {
+    // I2: one current serial per node and kind, for the core node's kinds.
+    for &kind in ninelives_join::answer::kinds_for(Role::Core) {
         let current = (0..1000)
             .map(id)
             .filter(|serial| {
@@ -665,4 +665,228 @@ fn approve_takes_exactly_what_the_console_shows() {
     let hex: String = shown.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(console.replace(' ', ""), hex);
     assert_eq!(&full[..16], &shown[..]);
+}
+
+/// Core tokens 11, 12 and 13 for `c1`, `c2` and `c3`, at their test
+/// addresses, none joined.
+fn with_core_tokens() -> State {
+    let mut s = started();
+    for (n, node) in [(11, "c1"), (12, "c2"), (13, "c3")] {
+        s.apply(&testutil::token_made(n, Role::Core, node)).unwrap();
+    }
+    s
+}
+
+#[test]
+fn formed_numbers_the_founders_in_order_once() {
+    let mut s = with_core_tokens();
+    assert_eq!(s.formed(), None);
+    assert_eq!(s.next_member(), None);
+    s.apply(&testutil::formed(&["c2", "c1", "c3"])).unwrap();
+    let formed = s.formed().unwrap();
+    assert_eq!(
+        formed
+            .iter()
+            .map(|f| (f.node.as_str(), f.member, f.address))
+            .collect::<Vec<_>>(),
+        [
+            ("c2", 1, testutil::machine_address("c2")),
+            ("c1", 2, testutil::machine_address("c1")),
+            ("c3", 3, testutil::machine_address("c3")),
+        ]
+    );
+    assert_eq!(s.member("c2"), Some(1));
+    assert_eq!(s.member("c3"), Some(3));
+    assert_eq!(s.member("c4"), None);
+    assert_eq!(s.founder("c1").unwrap().member, 2);
+    assert_eq!(s.next_member(), Some(4));
+    // Once per cluster.
+    assert_eq!(
+        refuse(&mut s, &testutil::formed(&["c1"])),
+        Refusal::Formation
+    );
+}
+
+#[test]
+fn formed_names_only_core_nodes_with_a_token_at_their_address() {
+    let mut s = with_core_tokens();
+    s.apply(&testutil::token_made(14, Role::Storage, "s1"))
+        .unwrap();
+    // No token at all, a storage node's, or an address the token lacks.
+    for nodes in [&["c9"][..], &["s1"], &["c1", "c2", "c9"]] {
+        assert_eq!(
+            refuse(&mut s, &testutil::formed(nodes)),
+            Refusal::Formation,
+            "{nodes:?}"
+        );
+    }
+    let Entry::Formed {
+        mut members,
+        operator,
+        time,
+    } = testutil::formed(&["c1"])
+    else {
+        panic!()
+    };
+    members[0].address = testutil::machine_address("c2");
+    let elsewhere = Entry::Formed {
+        members,
+        operator,
+        time,
+    };
+    assert_eq!(refuse(&mut s, &elsewhere), Refusal::Formation);
+    // A revoked token is no token.
+    s.apply(&Entry::TokenRevoked {
+        token: id(11),
+        operator: "ana".into(),
+        time: NOW,
+    })
+    .unwrap();
+    assert_eq!(
+        refuse(&mut s, &testutil::formed(&["c1"])),
+        Refusal::Formation
+    );
+    // A core token made before addresses gives none to form at.
+    let Entry::TokenMade(t) = testutil::token_made(15, Role::Core, "c5") else {
+        panic!()
+    };
+    s.apply(&Entry::TokenMade(TokenMade { address: None, ..t }))
+        .unwrap();
+    assert_eq!(s.founder_address("c5"), None);
+    assert_eq!(
+        refuse(&mut s, &testutil::formed(&["c5"])),
+        Refusal::Formation
+    );
+    // Two open tokens for one node that disagree name no address.
+    let Entry::TokenMade(t) = testutil::token_made(16, Role::Core, "c2") else {
+        panic!()
+    };
+    s.apply(&Entry::TokenMade(TokenMade {
+        address: Some(testutil::machine_address("c3")),
+        ..t
+    }))
+    .unwrap();
+    assert_eq!(s.founder_address("c2"), None);
+    assert_eq!(
+        refuse(&mut s, &testutil::formed(&["c2"])),
+        Refusal::Formation
+    );
+    s.apply(&testutil::formed(&["c3"])).unwrap();
+}
+
+#[test]
+fn formed_is_refused_once_a_core_node_has_joined() {
+    // c1 joined before any Formed: a registry from before formation.md.
+    let mut s = with_core();
+    s.apply(&testutil::token_made(12, Role::Core, "c2"))
+        .unwrap();
+    assert_eq!(
+        refuse(&mut s, &testutil::formed(&["c2"])),
+        Refusal::Formation
+    );
+    // A worker that joined does not count.
+    let mut s = with_core_tokens();
+    s.apply(&testutil::token_made(1, Role::Worker, "w1"))
+        .unwrap();
+    s.apply(&testutil::joined(1, Role::Worker, "w1", 100, 100))
+        .unwrap();
+    s.apply(&testutil::formed(&["c1"])).unwrap();
+}
+
+#[test]
+fn a_worker_s_token_has_no_address_and_a_founder_keeps_its_own() {
+    let mut s = with_core_tokens();
+    let Entry::TokenMade(t) = testutil::token_made(20, Role::Worker, "w1") else {
+        panic!()
+    };
+    let worker = Entry::TokenMade(TokenMade {
+        address: Some(testutil::machine_address("w1")),
+        ..t
+    });
+    assert_eq!(refuse(&mut s, &worker), Refusal::Formation);
+    // A storage token has its machine's address (formation.md, "A broker's
+    // own address").
+    s.apply(&testutil::token_made(22, Role::Storage, "s1"))
+        .unwrap();
+    assert_eq!(
+        s.token(&id(22)).unwrap().address,
+        Some(testutil::machine_address("s1"))
+    );
+    s.apply(&testutil::formed(&["c1", "c2", "c3"])).unwrap();
+    // A founder's next token: at its own address, and as core.
+    let Entry::TokenMade(t) = testutil::token_made(21, Role::Core, "c1") else {
+        panic!()
+    };
+    let moved = Entry::TokenMade(TokenMade {
+        address: Some(testutil::machine_address("c2")),
+        ..t.clone()
+    });
+    assert_eq!(refuse(&mut s, &moved), Refusal::Formation);
+    let none = Entry::TokenMade(TokenMade {
+        address: None,
+        ..t.clone()
+    });
+    assert_eq!(refuse(&mut s, &none), Refusal::Formation);
+    let Entry::TokenMade(w) = testutil::token_made(21, Role::Worker, "c1") else {
+        panic!()
+    };
+    assert_eq!(refuse(&mut s, &Entry::TokenMade(w)), Refusal::Formation);
+    s.apply(&Entry::TokenMade(t)).unwrap();
+}
+
+#[test]
+fn a_core_node_joined_after_form_gets_the_next_number_once() {
+    let mut s = with_core_tokens();
+    s.apply(&testutil::formed(&["c1"])).unwrap();
+    // The founder joins and keeps 1; two more core nodes get 2 and 3 in
+    // the order they join, whatever their tokens' order.
+    s.apply(&testutil::joined(11, Role::Core, "c1", 300, 300))
+        .unwrap();
+    s.apply(&testutil::joined(13, Role::Core, "c3", 310, 310))
+        .unwrap();
+    s.apply(&testutil::joined(12, Role::Core, "c2", 320, 320))
+        .unwrap();
+    assert_eq!(s.member("c1"), Some(1));
+    assert_eq!(s.member("c3"), Some(2));
+    assert_eq!(s.member("c2"), Some(3));
+    assert_eq!(
+        s.node("c3").unwrap().address,
+        Some(testutil::machine_address("c3"))
+    );
+    // A worker gets none.
+    s.apply(&testutil::token_made(1, Role::Worker, "w1"))
+        .unwrap();
+    s.apply(&testutil::joined(1, Role::Worker, "w1", 100, 100))
+        .unwrap();
+    assert_eq!(s.member("w1"), None);
+    assert_eq!(s.node("w1").unwrap().address, None);
+    // A revoked member's number is not given again.
+    s.apply(&Entry::NodeRevoked {
+        node: "c2".into(),
+        operator: "ana".into(),
+        time: NOW,
+    })
+    .unwrap();
+    assert_eq!(s.next_member(), Some(4));
+    s.apply(&testutil::token_made(14, Role::Core, "c4"))
+        .unwrap();
+    s.apply(&testutil::joined(14, Role::Core, "c4", 330, 330))
+        .unwrap();
+    assert_eq!(s.member("c4"), Some(4));
+    // A later incarnation keeps its number (whether the old one is still
+    // active is the join's check, which knows the clock).
+    s.apply(&testutil::token_made(15, Role::Core, "c3"))
+        .unwrap();
+    s.apply(&testutil::joined(15, Role::Core, "c3", 340, 340))
+        .unwrap();
+    assert_eq!(s.member("c3"), Some(2));
+    assert_eq!(s.next_member(), Some(5));
+    assert_eq!(s.members().len(), 4);
+}
+
+#[test]
+fn a_core_node_joined_before_form_gets_no_number() {
+    let s = with_core();
+    assert_eq!(s.member("c1"), None);
+    assert_eq!(s.next_member(), None);
 }

@@ -22,6 +22,7 @@ import argparse
 import re
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 UNSAFE = re.compile(r"\bunsafe\b")
@@ -161,6 +162,19 @@ def manifest_lint_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if LINT.search(line.split("#", 1)[0])]
 
 
+def denies(text: str) -> bool:
+    """Whether a workspace manifest denies unsafe code for its members."""
+    return "[workspace.lints.rust]" in text and manifest_lint_lines(text) == ['unsafe_code = "deny"']
+
+
+def workspace_of(manifest: Path) -> Path | None:
+    """The manifest of the workspace a package says it is in, when that is
+    outside its own directory (`package.workspace`)."""
+    named = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("workspace")
+    root = manifest.parent / named / "Cargo.toml" if isinstance(named, str) else None
+    return root if root and root.is_file() else None
+
+
 def check_tree(top: Path) -> list[str]:
     errors: list[str] = []
     manifests = [p for p in sorted(top.rglob("Cargo.toml")) if "target" not in p.relative_to(top).parts]
@@ -170,11 +184,13 @@ def check_tree(top: Path) -> list[str]:
     for manifest in manifests:
         text = manifest.read_text(encoding="utf-8")
         lines = manifest_lint_lines(text)
-        is_workspace = "[workspace.lints.rust]" in text
-        if is_workspace and lines == ['unsafe_code = "deny"']:
+        if denies(text):
             workspace_deny = True
         elif lines:
             errors.append(f"{manifest}: names unsafe_code outside [workspace.lints.rust] deny")
+        root = workspace_of(manifest)
+        if root and denies(root.read_text(encoding="utf-8")):
+            workspace_deny = True
         if is_package(manifest):
             if not re.search(r"^\[lints\]\s*\n\s*workspace\s*=\s*true", text, re.M):
                 errors.append(f"{manifest}: package does not inherit the workspace lints")
@@ -240,6 +256,19 @@ def self_test() -> None:
             got = check_tree(Path(d))
             if len(got) != want:
                 failed.append(f"{name}: {len(got)} errors, want {want}: {got}")
+    # A crate whose workspace is in another directory takes that one's lints.
+    for name, lint, want in (("deny", "deny", 0), ("warn", "warn", 1)):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "outer").mkdir()
+            (root / "outer" / "Cargo.toml").write_text(manifest.replace('"deny"', f'"{lint}"'))
+            (root / "member" / "src").mkdir(parents=True)
+            (root / "member" / "Cargo.toml").write_text(
+                '[package]\nname = "y"\nworkspace = "../outer"\n\n[lints]\nworkspace = true\n')
+            (root / "member" / "src" / "lib.rs").write_text("#![deny(unsafe_code)]\n")
+            got = check_tree(root / "member")
+            if len(got) != want:
+                failed.append(f"workspace elsewhere, {name}: {len(got)} errors, want {want}: {got}")
     # A manifest that check_tree does not check as a package, or one under
     # src/, hides nothing.
     for where, text in (("src/x", ""), ("src/x", manifest), ("x", "")):
@@ -256,7 +285,7 @@ def self_test() -> None:
                 failed.append(f"manifest in {where} ({'package' if text else 'empty'}): hid unsafe code")
     if failed:
         sys.exit("self-test failed:\n" + "\n".join(failed))
-    print(f"self-test: {len(cases) + 6} cases pass")
+    print(f"self-test: {len(cases) + 8} cases pass")
 
 
 def main() -> None:

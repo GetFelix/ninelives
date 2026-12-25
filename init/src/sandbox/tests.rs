@@ -81,6 +81,25 @@ fn a_path_in_two_lists_gets_both_and_one_rule() {
 }
 
 #[test]
+fn only_the_tpms_device_may_be_absent() {
+    let l = landlock(
+        &["/usr", "/var/lib/ninelives"],
+        &["/usr"],
+        &["/var/lib/ninelives/join"],
+        &["/dev/null", "/dev/tpmrm0"],
+    );
+    let absent: Vec<&str> = rules(&l)
+        .iter()
+        .filter(|r| r.may_be_absent())
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(absent, ["/dev/tpmrm0"]);
+    // In another list it is a path like any other.
+    let l = landlock(&["/dev/tpmrm0"], &[], &[], &["/dev/tpmrm0"]);
+    assert!(rules(&l).iter().all(|r| !r.may_be_absent()));
+}
+
+#[test]
 fn a_rule_on_a_file_keeps_only_file_rights() {
     let l = landlock(&[], &[], &["/var/lib/x/state"], &[]);
     let rule = &rules(&l)[0];
@@ -275,7 +294,11 @@ fn tcp_ports_become_bind_and_connect_rules_and_udp_none() {
         ports(&service("felix-broker")),
         [(7000, BIND_TCP), (8443, CONNECT_TCP)]
     );
-    assert_eq!(ports(&service("felixd")), [(8443, CONNECT_TCP)]);
+    // felixd's unit config also connects to tcp/9095 on loopback alone.
+    assert_eq!(
+        ports(&service("felixd")),
+        [(8443, CONNECT_TCP), (9095, CONNECT_TCP)]
+    );
 }
 
 #[test]
@@ -293,6 +316,16 @@ fn a_local_listen_binds_and_one_port_gets_both_rights() {
         ports(&s),
         [(8080, BIND_TCP), (8443, BIND_TCP | CONNECT_TCP)]
     );
+}
+
+#[test]
+fn a_local_connect_connects_and_binds_nothing() {
+    let mut s = service("time");
+    s.connect_local = vec![crate::config::Port {
+        proto: crate::config::Proto::Tcp,
+        number: 9095,
+    }];
+    assert_eq!(ports(&s), [(9095, CONNECT_TCP)]);
 }
 
 #[test]

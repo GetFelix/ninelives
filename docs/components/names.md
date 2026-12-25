@@ -1,6 +1,6 @@
 # Name service
 
-Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Nothing here is built.
+Status: design, in review ([#11](https://github.com/GetFelix/ninelives/issues/11)); three of its open questions were decided on 2026-12-23. Slice 1, the program, is built ([`system/names/`](../../system/names/)); it is not deployed yet. Slice 2, `fx ls`, which resolves and lists names read only, and slice 3, `fx bind`, `fx unbind` and `fx cat`, are built ([fx ls](fx.md#fx-ls), [fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind), [fx cat](fx.md#fx-cat)). #505's computed paths `/vm`, `/vol` and `/node` are built too ([Computed paths](#computed-paths)).
 
 ## What it does
 
@@ -29,13 +29,18 @@ program gives the tree at any past offset.
   and only clients resolve them. Nothing in Felix or felixd reads the tree.
 - **It does not move the built-in paths.** `/proc/<id>`, `/stream/<name>` and
   `/sys/<name>` keep the meaning fx gives them today
-  ([fx paths](fx.md#paths)). They are computed, not stored, and no bind can
-  shadow them, in the root view or any other. So a path that works with fx
-  now works the same once the name service runs.
+  ([fx paths](fx.md#paths)), and `/vm`, `/vol`, `/net`, `/node`, `/app` and
+  `/lib` are kept for the computed paths
+  [#505](https://github.com/GetFelix/ninelives/issues/505) adds. They are
+  computed, not stored, and no bind can shadow them, in the root view or any
+  other. So a path that works with fx now works the same once the name
+  service runs.
 - **It is not a file system.** No file contents, no 9P, no mount of a remote
   server. A name's target is a Felix stream, a cache entry or a workload.
-- **No per-process views.** A view belongs to a principal, as Felix
-  authenticates it. A workload sees the names its token's principal sees.
+- **No per-process views here.** A view belongs to a principal, as Felix
+  authenticates it. A program's own view is the list of names in its spec,
+  bound when the spec is written
+  ([0026](../decisions/0026-a-program-sees-its-names.md)).
 - **No union directories.** A path names one target. A directory is the set
   of paths under it. Plan 9's `bind -a` and `-b`, which merge directories,
   are left out until someone needs them.
@@ -52,10 +57,14 @@ A path is `/` followed by 1 to 16 segments joined by `/`. A segment is 1 to
 64 bytes of `a-z`, `0-9`, `-`, `_` and `.`, and is not `.` or `..`. A whole
 path is at most 255 bytes. A trailing `/` names the directory itself.
 
-The top-level segments `proc`, `stream` and `sys` are the built-ins. `u` is
-for principals' own subtrees: `/u/<principal>/...` can be bound only in that
-principal's view and by that principal. Every other top-level segment, such
-as `svc` or `net`, is open to the root view, by an operator.
+The top-level segments `proc`, `stream` and `sys` are the built-ins, and so
+are `vm`, `vol`, `net`, `node`, `app` and `lib`, which
+[#505](https://github.com/GetFelix/ninelives/issues/505) reserves for
+computed paths before the first name is stored, so that none is ever
+shadowed. `u` is for principals' own subtrees: `/u/<principal>/<name>...`
+can be bound only in that principal's view and by that principal. Every
+other top-level segment, such as `svc`, is open to the root view, by an
+operator.
 
 A Felix principal is a string with no rule on its characters: `p:alice`, or
 the hex of `sha256(iss + "|" + sub)` (0009). In a path and in a key it is
@@ -75,7 +84,9 @@ one is `bad_path`, and its own view holds no names.
 | Workload | A workload by id; where a stream is meant, its output stream | `{"workload": "stats"}` |
 | Cache entry | One key of one cache in the workload namespace | `{"cache": "prices", "key": "eur"}` |
 
-A target is checked for its form (felixd's id and stream name rules), not for
+A target is checked for its form (felixd's id rule; fx's stream name rule,
+1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, not `sys.`; a cache
+name by the stream name rule and a key of 1 to 255 bytes), not for
 existing: a name can be bound before its stream is created, and a stream can
 be deleted under a name. A client that resolves a name to a missing stream
 says so.
@@ -89,11 +100,19 @@ On `sys.names.in`, in the system namespace, as JSON:
 {"format": 1, "op": "unbind", "view": "root", "path": "/svc/orders"}
 ```
 
-`view` is `own` (the requester's view) or `root`. The requester is the
+`view` is `own` (the requester's view) or `root`. A client writes these bytes
+with the program's crate (`nl_names::Ask`), with no space and in this field
+order, and checks them first with the program's own checks that need
+neither the requester nor the tree (`Ask::check`: `bad_path`, `built_in`,
+`not_yours` for `/u/` in the root view, `bad_target`), so it never publishes
+what the program rejects from anyone. `fx bind` takes a target as
+`stream:<name>`, `workload:<id>` or `cache:<cache>/<key>`. The requester is the
 principal the broker recorded as the record's publisher, never a field of
 the request, as admission does with intake. A bind to a path already bound in
 that view replaces it; an unbind of a path not bound is rejected as
-`not_bound`.
+`not_bound`. A request's path names a name, never a directory, so a trailing
+`/` is `bad_path`; so is `/u/<principal>` with no name under it. Fields not
+listed here make a request `unreadable`.
 
 ### Decisions
 
@@ -106,9 +125,12 @@ its `sys.names.in` offset in decimal, in the shape of admission's decisions:
 ```
 
 Reasons: `unreadable`, `no_requester`, `bad_path`, `bad_target`, `built_in`
-(a path under `/proc`, `/stream` or `/sys`), `not_yours` (`/u/<p>` from
-anyone but `p`), `not_operator` (the root view from anyone but an operator),
-`not_bound`, `over_limit`.
+(a path under a built-in top-level segment), `not_yours` (`/u/<p>` from
+anyone but `p`, or in the root view), `not_operator` (the root view from
+anyone but an operator), `not_bound`, `over_limit`. A request wrong in
+several ways gets the first that applies, in the order `unreadable`,
+`no_requester`, `bad_path`, `built_in`, `not_yours`, `not_operator`,
+`bad_target`, `not_bound`, `over_limit`.
 
 ### The tree, as outputs and a cache
 
@@ -148,9 +170,9 @@ carries the tree as text (its `inspect` is the tree as JSON), and a client
 resolves from the latest snapshot's rendering plus the `entry` outputs after
 it, as `fx at` reads a workload's state. felixd leaves a rendering over 4 MiB
 out of a snapshot with only a warning, so the tree is bounded to fit (N8):
-at most 3,072 names in all views together, each entry at most 1 KiB, which
-renders well under 4 MiB. A client that still finds a snapshot with no
-rendering folds the `entry` outputs from the start of `wl.names.out`, which
+at most 3,072 names in all views together, each entry, its key and payload
+together, at most 1 KiB, which renders in about 3 MiB. A client that still
+finds a snapshot with no rendering folds the `entry` outputs from the start of `wl.names.out`, which
 the program keeps untrimmed for that reason. That costs a read of the snapshot
 stream and of the outputs since it, bounded by the snapshot cadence, instead
 of one cache read.
@@ -159,9 +181,16 @@ of one cache read.
 
 A client resolving path `P` for principal `U`:
 
-1. `P` under `/proc`, `/stream` or `/sys`: the built-in rule, with no read.
+1. `P` under a built-in top-level segment: the built-in rule, with no read.
 2. Otherwise read `u:<U>:P`, with `U` written as a segment, then `root:P`. The first found is the target.
 3. Neither: the name is not bound. The client says so and stops.
+
+`U` is the principal the client connects as. fx takes it from the `sub` claim
+of its Felix token, which is the principal the broker records for what that
+token publishes; it does not verify the token, since the principal only picks
+which view to read and every view is readable by the tenant. A client that
+cannot tell its principal, or whose principal has no view of its own, reads
+the root view alone and says so.
 
 With the cache, that is at most two reads. A directory lists the names in
 both views under it, the principal's shadowing the root's, with the
@@ -169,13 +198,202 @@ built-ins at `/`; a cache has no prefix read, so a directory listing comes
 from the rendering, or from a `<view>:<dir>/` listing entry the program
 writes as an `entry` output too, at most 1,024 names, once the cache exists.
 
+### Computed paths
+
+Built for `/vm`, `/vol`, `/node`, `/lib` and `/app`
+([#505](https://github.com/GetFelix/ninelives/issues/505), [fx's computed
+paths](fx.md#computed-paths)). `/net` stays reserved and not built: no
+record it would read exists yet ([Not yet](#not-yet)). `/lib` and `/app`
+are built against the formats their accepted designs give, and nothing on
+main writes those records yet, so on a cluster today they are empty.
+
+**A kind's directory.** A resource kind gets a top-level directory from its
+plugin's declaration ([plugins.md](../plugins.md#what-a-declaration-says)):
+the new field `path`, a top-level segment such as `vm`. The declaration's
+`noun` is not enough, since the directories #505 names differ from the nouns
+for volumes (`volume`, `/vol`) and networks (`network`, `/net`). A resource's
+key in felixd's `desired` and `observed` caches is `<plugin>.<noun>.<name>`,
+which felixd's driver workloads already fix, so `noun` and the plugin's name
+say where its records are and no other field is added for that. The
+declaration also names, in `desired_by`, the control workload whose
+`desired` outputs felixd puts in `desired`, which is where `fx at` and
+`fx why` read a resource's history. `path` must be one of the reserved
+segments (N1): reserving another is a change to `BUILT_IN` made before the
+plugin's install is accepted, so no stored name is ever shadowed by a new
+kind. Until the `plugins` cache exists, fx and the shared reader
+(`ninelives-reader`'s `resources`) hold the first-party declarations as
+values; reading them from the cache is the next step, and then a new kind
+gets a path with no change to fx.
+
+Machines are felixd's own, not a plugin's: `/node` is fixed, read from the
+`nodes` cache, as mission control lists machines.
+
+#### Where a kind's records are
+
+A resource's records are read in two namespaces of the cluster tenant, each
+where its writers run.
+
+- **What is wanted:** the `desired` cache and the output stream of the
+  workload that fills it (`desired_by`), in that workload's namespace. For
+  VMs and volumes that is `vm-placement`, which runs in `system`
+  ([0019](../decisions/0019-system-programs-namespace.md),
+  [vm-placement.md](vm-placement.md)), so `/vm/<name>/spec`, `/vol/<id>/spec`
+  and their history (`fx at`, `fx why`) are read there: `desired` and
+  `wl.vm-placement.out` in `system`, and the walk from an output on through
+  admission's decisions and the requests in `system` and `system.sys`.
+- **What is seen:** the `observed` cache and the drivers' event streams
+  (`obs.<host>.<plugin>`), in the namespace the client connects to, where
+  the machines' felixd agents are nodes and `/node` is read.
+
+Each kind names its control namespace (`Kind::control` in the reader's
+`resources`), and fx and mission control open a second reader of it over
+the same connection, as the same principal, reading only.
+
+*Why.* 0019 lets only core machines' `system` agents write in `system`, and
+gives a driver on any machine nothing there but `stream.subscribe` on the
+outputs it acts on. A driver therefore cannot hold claims or write
+`observed` in `system`; it does both where its machine's felixd agent is a
+node, which is the namespace connected to, as `driver-host`'s single
+`namespace` setting does today. What is wanted is the other way round: only
+`vm-placement` writes it, and 0019 places it in `system` because its inputs,
+`inputs.facts` and `inputs.<plugin>`, are only written there. Reading a
+spec in the namespace connected to would show what any machine's felixd
+agent, a node there, can write as if `vm-placement` had decided it (0019's
+T84), so a `desired` entry put in that namespace has no path.
+plugins.md's example manifest still lists `vm-placement` among vm-qemu's
+controllers in `plg.vm`; 0019, accepted with vm-placement.md following it,
+places it in `system`, and this follows 0019. A plugin's own controllers,
+which 0015 and 0019 run in `plugin.<id>`, name that namespace when their
+kinds are declared.
+
+**What a resource's names point at.** Each resource is a directory holding
+the same few names where they make sense. None takes a command.
+
+| Path | Points at | On the log? |
+|---|---|---|
+| `/vm/<name>/state` | `observed`, key `vm-qemu.vm.<name>`: what vm-qemu's driver last saw (felixd-driver's entry: status, desired version acted on, epoch, host) | No: a driver's cache entry, not replayed, no history |
+| `/vm/<name>/spec` | `desired`, key `vm-qemu.vm.<name>`: power and spec, what `vm-placement` wants | Yes: `vm-placement`'s `desired` outputs keyed by it, on `wl.vm-placement.out` |
+| `/vm/<name>/log` | `obs.<host>.vm-qemu`, the events about that key, on the host its observed entry names | A stream: read, not replayed |
+| `/vol/<id>/state` | `observed`, key `storage-local.volume.<id>`: what storage-local's driver last saw (present, absent or deleted, its length, owner and machine) | No, as a VM's |
+| `/vol/<id>/spec` | `desired`, key `storage-local.volume.<id>`: the machine, owning VM, length and image `vm-placement` asks for | Yes: `vm-placement`'s `desired` outputs keyed by it |
+| `/vol/<id>/log` | `obs.<host>.storage-local`, the events about that key | A stream, as a VM's |
+| `/node/<id>/state` | `nodes`, key `<id>`, with its mark in `drains` and the leases that name it | No: a cache with a TTL |
+| `/node/<id>/log` | `sys.facts`, the facts node `<id>` wrote | Yes, while a scheduler runs, and trimmed below its oldest snapshot |
+
+A node has no `spec`: what operators want of a machine (0014's requests)
+is not a record per machine yet.
+
+**A resource exists while its desired entry does.** `/vm/<name>` is a path
+only while `desired` holds `vm-qemu.vm.<name>`. A deleted VM has no path,
+even while its driver still reports tearing it down, and `fx at` before the
+delete still shows it from `wl.vm-placement.out`. A VM with a desired entry
+and no observed one is listed, with no `state` or `log` yet. Volumes are the
+same, with `storage-local.volume.<id>`: a volume kept after its VM's delete
+(`volumes: keep`) stays listed, since vm-placement keeps its entry.
+
+**A volume is named by its id.** `/vol/v1f-d0`, not a name made from its
+VM's. vm-placement names volumes from the create decision's offset
+(`v<hex>-d<i>`, `v<hex>-vars`) because a VM's name can be taken again while
+a deleted VM's kept volumes stay, so a path built from the VM's name would
+point at another volume after a delete and a create, which a computed path
+must not. storage-local's id rule (1 to 64 bytes of `a-z`, `0-9` and `-`)
+fits a path segment as it is. Which VM a volume belongs to is in its
+listing line and its `spec` (`owner`); a VM's own disks are in its `spec`.
+
+#### The library and apps
+
+Neither is a plugin's kind, so neither is in the reader's `KINDS`. Each has a
+module of its own in the reader, `library` and `apps`, which fx reads
+through and mission control can too.
+
+| Path | Points at | On the log? |
+|---|---|---|
+| `/lib/` | the publishers with an entry in the library program's view | |
+| `/lib/<publisher>/` | that publisher's entries, the newest version of each, with its name, version and state | |
+| `/lib/<publisher>/<entry>` | `views`, key `library/entry/<publisher>/<entry>`, in `system`: the entry's JSON ([library.md](library.md#the-view)) | Yes: the program's `entry` output keyed `<publisher>/<entry>` on `wl.library.out`, which the view entry names |
+| `/app/` | every app an accepted `ninelives:app/start@1` made | |
+| `/app/<name>/spec` | admission's accepted start or update for the app, a record on `wl.admission.out` | Yes: `fx at` reads admission's decisions about the app, start, update and stop |
+| `/app/<name>/<program>` | the workload `/proc/<name>-<program>` or the VM `/vm/<name>-<program>` the decision started | That path's own |
+
+**The library** runs in `system` (0019), so `/lib` is read there: the
+`views` cache, and its output stream for `fx at` and `fx why`. An entry is
+one name, not a directory: it is the newest version, and the older versions
+the view keeps (`@<version>` keys) are counted in its line, not given paths,
+since `@` already means a position in fx's paths. An entry never leaves the
+view (library.md's L5), so a withdrawn one keeps its path and says
+`withdrawn`. One too large for the cache is read from the output record the
+view names.
+
+**An app** is what admission accepted for it (0025): a start makes it, an
+update replaces what it holds, a stop marks it stopped. Stopping deletes no
+stream and no volume, so a stopped app keeps its path, and its line says when
+it was stopped. An app's names are its items' names with `<name>-` taken off,
+as `/app/receipts/reader` is `receipts-reader`; an item whose name is not the
+app's own (admission refuses one, `not_its_own`) is not shown. fx reads a
+program's path in its place, so `fx cat /app/receipts/db/state` is
+`fx cat /vm/receipts-db/state`, and says so on stderr. An item named `spec`
+is reached by its own path, since `spec` is the decision.
+
+Admission decides only workload specs today, and the typed decision #504
+adds is not defined in code yet. The reader takes the fields #504 gives a
+decision, spelled as felixd's `Decision` spells its own: `request`,
+`outcome` (`accepted`), and the request's `type`, `key` and `body` quoted
+beside them, the body being what `nl-library`'s `request.rs` checks. That is
+one function, `apps::decided`, to check against admission's format when it
+lands. There is no view of apps yet, so the reader folds admission's last
+65,536 records, and a listing says when the stream holds more than that, or
+Felix has trimmed it, and an app started before may be missing. The `apps`
+program 0025 describes, which carries out an update's steps, is the place
+for a view of apps; once it keeps one, `/app` reads that.
+
+#### Not yet
+
+The rest of #505, and why each waits:
+
+- **Mission control's tree** ([#507](https://github.com/GetFelix/ninelives/issues/507))
+  lists machines from the same `nodes` read as `/node`, and VMs through the
+  reader's `follow`, which reads each kind with
+  `resources::list(control, drivers, kind)` in the same two namespaces as
+  `fx ls /vm`. Volumes, library entries and apps are not in its tree yet:
+  it can list them through `resources::list` for `vol`,
+  `library::catalog(system)` and `apps::read(connected)`.
+- **Nothing writes `desired` yet.** `vm-placement`'s workload and the
+  projector that puts its `desired` outputs in `desired` are not built
+  (vm-placement.md, "Not yet"), so on a cluster today `/vm` and `/vol` are
+  empty. `driver-host` reads `desired` in its one `namespace` setting, the
+  namespace it claims in; 0019 has drivers read vm-placement's decisions in
+  `system`, so the driver service needs a second namespace for that read
+  when it is built.
+- **storage-replicated's volumes** (0022) join `/vol` once its controller,
+  `volume-copies`, writes desired entries under keys of its own. A directory
+  then holds two kinds, which the reader's `KINDS` (one kind a directory) does
+  not yet allow.
+- **`/net`.** vm-placement takes each network's VLAN from a `network/<name>`
+  record, but nothing on main writes one, names its stream or cache, or
+  defines a request that makes one (that is the IPAM controller's,
+  [#331](https://github.com/GetFelix/ninelives/issues/331), not built). A network is not a driver resource either: no `desired` key, no
+  driver. `/net/<name>` reads that record once it exists; until then there is
+  nothing to compute it from.
+- **Nothing writes `/lib`'s or `/app`'s records yet.** The `library`
+  program that keeps the view needs felixd's settings and typed requests
+  (library.md), and admission decides no app requests until #504. Both are
+  built and tested on fixtures in the formats their designs give.
+- **An app's own streams.** 0025 puts the streams an app makes under its
+  directory. Today an entry's programs read `wl.<id>.in` and write
+  `wl.<id>.out`, which are under each program's `/proc/<id>`; a stream
+  between programs, or one 0026's names bind, gets a name under
+  `/app/<name>/` when the spec holds names (felixd #454).
+- **The `plugins` cache.** The first-party kinds are held as values in the
+  reader until it exists; then a kind gets a path from its declaration with
+  no change to fx.
+
 ### Programs and grants
 
 | Who | Grants |
 |---|---|
 | `names` (the workload) | Read `sys.names.in`; write `wl.names.out` (felixd's node grants, as for any workload) |
 | `names`'s holder, folding its view | Write felixd's `views` cache (felixd's node grants, as `felixd init` sets them) |
-| A principal who binds | Publish on `sys.names.in` |
+| A principal who binds | Publish on `sys.names.in`; read on `wl.names.out` and `workloads`, for `fx bind` to see the decision and that `names` runs |
 | A client that resolves | `cache.read` on the `names/entry/` prefix of `views`, which reads this view and no other |
 | An operator | As a principal; the program's policy lists operators by principal, as admission's does |
 
@@ -187,21 +405,41 @@ as a system workload of the namespace, like admission, until then.
 
 1. The program (`system/names/`), its decisions and `entry` outputs, with
    replay tests; deployed beside admission in the test image's smoke cluster,
-   with `render`.
+   with `render`. The program and its tests are built;
+   the deployment is not: felixd lets only its own system workloads read a
+   `sys.` stream ([felixd 465](https://github.com/GetFelix/felixd/issues/465)).
 2. fx resolves any path, read only, from the rendering and the outputs after
    it, and `fx ls <dir>` lists a directory. fx's paths keep working with no
-   name service running.
+   name service running. Built as `fx ls <path>`
+   ([fx ls](fx.md#fx-ls)): a directory, or what one path names. fx links this
+   crate natively for the path rules, the principal's segment, the keys
+   (`own_view`, `entry_key`, `split_key`) and the fold of `entry` outputs
+   (`Tree::apply`), so a client reads the tree by the rules the program
+   writes it by.
 3. `fx bind` and `fx unbind`, which publish requests the way `fx run` does,
    through the same writer, extended by one call (I13 is widened, in that
-   slice's design change).
-4. Mission control shows the tree in its resource tree.
+   slice's design change). Built
+   ([fx bind and fx unbind](fx.md#fx-bind-and-fx-unbind)): the writer has a
+   third method, a conditional publish on `sys.names.in`, and fx.md's I13
+   says so. The request is built and checked by the program's crate
+   (`Ask`, `Ask::check`, `Ask::encode`), and fx waits for the `decision`
+   keyed by the request's offset as `fx run` waits for admission's. The
+   same slice adds `fx cat <path>` ([fx cat](fx.md#fx-cat)), which resolves
+   a path as `fx ls` does and shows the target: a stream's last records, a
+   workload's last outputs, decoded, or a cache entry's value.
+4. Mission control shows the tree in its resource tree, and each path on a
+   page. Built, for the tree as it is now; a past moment is not.
 5. Once NineLives ships a felixd with views (felixd PR 422), the spec sets
    `view = "entry"` and clients read `views` instead.
 
+The computed paths are #505's, beside these slices: `/vm`, `/vol` and
+`/node` are built ([Computed paths](#computed-paths)).
+
 ## Invariants
 
-- **N1.** No path under `/proc`, `/stream` or `/sys` is ever in the
-  `names` view, and a request for one is rejected as `built_in`.
+- **N1.** No path under a built-in top-level segment (`proc`, `stream`,
+  `sys`, and #505's `vm`, `vol`, `net`, `node`, `app` and `lib`) is ever in
+  the tree, and a request for one is rejected as `built_in`.
 - **N2.** The root view changes only on requests from a principal the policy
   lists as an operator.
 - **N3.** `/u/<p>/...` changes only on requests published by `p`, where
@@ -217,7 +455,7 @@ as a system workload of the namespace, like admission, until then.
 - **N7.** A name's target is never read, written or checked by the program;
   with the cache, resolution reads at most two keys.
 - **N8.** No view holds more than 1,024 names, the tree no more than 3,072,
-  no entry is over 1 KiB, and no request above 4 KiB is read.
+  no entry is over 1 KiB with its key, and no request above 4 KiB is read.
 
 ## Failure modes
 
@@ -265,6 +503,7 @@ is [#273](https://github.com/GetFelix/ninelives/issues/273)'s.
 | The same requests replayed from 0 and from a snapshot; the fold of `entry` outputs against the rendering | N4, N6 | Unit, under felixd-runtime |
 | One decision per request, including unreadable and oversized ones; a full tree's rendering under 4 MiB | N5, N8 | Unit and a fuzz target on request parsing |
 | Resolution order, shadowing, missing targets | N7 and the failure rows | Unit, in fx against an in-memory log |
+| A client's request bytes and its check: every request `Ask::check` refuses, the program rejects with the same reason and words, from any requester; `fx bind` and `fx unbind` against the program's own `decide` | N1 to N3 seen from a client, N5 | Unit, in the program and in fx |
 | The program beside admission in the smoke cluster, a bind, a failover, a resolve | Failover of the program and the cache | qemu, the smoke job |
 
 ## Open questions

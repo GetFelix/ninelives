@@ -4,10 +4,13 @@
 //! It serves every command: Make token, List, Alerts, Export keys, Activate
 //! key, Intermediate ([`crate::rotation`]), Break glass, the commands that
 //! keep the list itself (Operators, Remove operator), and the ones that act
-//! on the registry alone: Revoke token, Approve, Revoke node, Refuse serial
-//! and Store Raft token.
+//! on the registry alone: Revoke token, Approve, Revoke node and Refuse
+//! serial. Form, and the fixed address Make token takes for a core or
+//! storage machine, come from the cluster formation design (formation.md),
+//! which also retires
+//! Store Raft token: it is refused and writes nothing.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Mutex, RwLock};
 
 use ninelives_join::config::{self, ConfigError, JoinConfig, Roots, TokenSecret};
@@ -25,7 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::assertion::{Assertions, Key};
 use crate::cert::Cas;
-use crate::entry::{self, Entry, Hash, Id, OperatorChange, TokenMade};
+use crate::entry::{self, Entry, Founder, Hash, Id, OperatorChange, TokenMade};
 use crate::join::{RETRY, Stop};
 use crate::registry::{CommitError, Disk, Registry};
 use crate::rotation::{self, Keys, Plan};
@@ -90,6 +93,7 @@ impl Maker {
             cluster: [0; 32],
             internal: [0; 32],
             raft: [0; 32],
+            storage: [0; 32],
         };
         let name = "issuer.invalid".to_owned();
         JoinConfig::new(
@@ -338,31 +342,47 @@ fn run<D: Disk>(
                 time: now,
             }
         }
-        Command::StoreRaftToken { node, ciphertext } => match state.node(node) {
-            None => return bare(Outcome::NotFound),
-            // Sealed to the node's current incarnation: the registry
-            // refuses it unless that is an active core node's.
-            Some(n) => Entry::RaftToken {
-                node: node.clone(),
-                incarnation: n.incarnation,
-                ciphertext: ciphertext.clone(),
-                operator: operator.to_owned(),
-                time: now,
-            },
-        },
+        // Retired with Fetch: Raft peers authenticate by certificate, so
+        // there is no peer token to keep. Old RaftToken entries still read.
+        Command::StoreRaftToken { .. } => return bare(Outcome::Refused),
         Command::MakeToken {
             role,
             node,
             lifetime,
             source,
             ek,
+            address,
         } => {
-            // Only a core machine attests (attested-join.md).
+            // Only a core machine attests (attested-join.md). Every
+            // machine that runs a broker, core or storage, has a fixed
+            // address, which its peers and a storage broker's clients
+            // dial, and a worker has none (formation.md).
             if ek.is_some() && *role != Role::Core {
                 return bare(Outcome::Refused);
             }
-            return make_token(registry, cx, *role, node, *lifetime, *source, *ek);
+            match (*role, address) {
+                (Role::Core | Role::Storage, Some(a))
+                    if usable_address(*a) && !state.address_taken(node, *a, now) => {}
+                (Role::Worker, None) => {}
+                _ => return bare(Outcome::Refused),
+            }
+            let made = Made {
+                role: *role,
+                lifetime: *lifetime,
+                source: *source,
+                ek: *ek,
+                address: *address,
+            };
+            return make_token(registry, cx, node, made);
         }
+        Command::Form { nodes } => match founders(state, nodes) {
+            Some(members) => Entry::Formed {
+                members,
+                operator: operator.to_owned(),
+                time: now,
+            },
+            None => return bare(Outcome::Refused),
+        },
         Command::AllowImage {
             uki,
             kernel,
@@ -486,18 +506,65 @@ struct Context<'a> {
     now: u64,
 }
 
+/// Whether a core or storage machine can be reached at `address`: not the
+/// unspecified address, not multicast, not IPv4's broadcast, not an IPv6
+/// link-local one, which means nothing without the link's name, and not an
+/// IPv4 address spelled as IPv6, which would hide that two machines share
+/// it. Loopback is allowed, for a one-machine cluster under test.
+fn usable_address(address: IpAddr) -> bool {
+    let family = match address {
+        IpAddr::V4(a) => !a.is_broadcast(),
+        IpAddr::V6(a) => !a.is_unicast_link_local() && a.to_ipv4_mapped().is_none(),
+    };
+    family && !address.is_unspecified() && !address.is_multicast()
+}
+
+/// Form's founding set, member 1 first, or `None` when Form is refused:
+/// formed already, a core node joined already, or a listed node without
+/// an unrevoked core token, or whose tokens disagree on its address. The
+/// registry checks the same again when the entry is applied.
+fn founders(state: &State, nodes: &[String]) -> Option<Vec<Founder>> {
+    if state.formed().is_some() || state.nodes().any(|(_, n)| n.role == Role::Core) {
+        return None;
+    }
+    let members: Vec<Founder> = (1u64..)
+        .zip(nodes)
+        .map(|(member, node)| {
+            Some(Founder {
+                node: node.clone(),
+                member,
+                address: state.founder_address(node)?,
+            })
+        })
+        .collect::<Option<_>>()?;
+    entry::valid_founding_set(&members).then_some(members)
+}
+
+/// Make token's arguments past the node id.
+struct Made {
+    role: Role,
+    lifetime: Option<u8>,
+    source: Option<wire_admin::Source>,
+    ek: Option<Hash>,
+    address: Option<IpAddr>,
+}
+
 /// Make token: a fresh id and secret, the TokenMade that keeps the
 /// secret's hash, and the config that carries the secret itself. The node
 /// id must be free: never joined, so never revoked either.
 fn make_token<D: Disk>(
     registry: &mut Registry<D>,
     cx: &Context<'_>,
-    role: Role,
     node: &str,
-    lifetime: Option<u8>,
-    source: Option<wire_admin::Source>,
-    ek: Option<Hash>,
+    made: Made,
 ) -> Result<Option<Answer>, Stop> {
+    let Made {
+        role,
+        lifetime,
+        source,
+        ek,
+        address,
+    } = made;
     let refused = Ok(Some(Answer::bare(Outcome::Refused)));
     let state = registry.state();
     let Some(start) = state.start() else {
@@ -516,6 +583,7 @@ fn make_token<D: Disk>(
         cluster: start.roots.cluster,
         internal: start.roots.internal,
         raft: start.roots.raft,
+        storage: start.roots.storage,
     };
     let made = JoinConfig::new(
         token,
@@ -546,6 +614,7 @@ fn make_token<D: Disk>(
         operator: cx.operator.to_owned(),
         time: cx.now,
         ek,
+        address,
     });
     Ok(commit(registry, &entry)?.map(|outcome| match outcome {
         Outcome::Done => Answer {
@@ -688,6 +757,7 @@ fn list(state: &State, cas: &Cas, table: Table, after: Option<&[u8]>) -> Option<
                 (Ca::Cluster, &cas.cluster),
                 (Ca::Internal, &cas.internal),
                 (Ca::Raft, &cas.raft),
+                (Ca::Storage, &cas.storage),
             ]
             .into_iter()
             .filter(|(ca, _)| ca.code() > after)

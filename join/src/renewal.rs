@@ -38,6 +38,8 @@ pub enum Service {
     Broker,
     /// The control plane.
     ControlPlane,
+    /// The link between a VM disk's two copies (0029).
+    StorageReplicated,
 }
 
 impl Service {
@@ -49,6 +51,7 @@ impl Service {
             "felixd" => Some(Self::Felixd),
             "broker" => Some(Self::Broker),
             "control-plane" => Some(Self::ControlPlane),
+            "storage-replicated" => Some(Self::StorageReplicated),
             _ => None,
         }
     }
@@ -60,6 +63,7 @@ impl Service {
             Self::Felixd => "felixd",
             Self::Broker => "broker",
             Self::ControlPlane => "control-plane",
+            Self::StorageReplicated => "storage-replicated",
         }
     }
 
@@ -74,6 +78,7 @@ impl Service {
                 Kind::BrokerControlPlaneClient,
             ],
             Self::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
+            Self::StorageReplicated => &[Kind::StoragePeer],
         }
     }
 
@@ -85,6 +90,7 @@ impl Service {
             Self::Felixd => Kind::FelixdClient,
             Self::Broker => Kind::BrokerInternal,
             Self::ControlPlane => Kind::ControlPlaneRaft,
+            Self::StorageReplicated => Kind::StoragePeer,
         }
     }
 
@@ -334,6 +340,7 @@ fn root_file(data: &impl Data, kind: Kind) -> String {
         Ca::Cluster => "cluster",
         Ca::Internal => "internal",
         Ca::Raft => "raft",
+        Ca::Storage => "storage",
     };
     match data.pointed(crate::trustdir::CURRENT) {
         Ok(Some(generation)) => format!("{TRUST}/{generation}/{name}.pem"),
@@ -673,29 +680,57 @@ pub fn issuer_pins(data: &impl Data) -> Result<Vec<[u8; 32]>, Error> {
         .collect()
 }
 
-/// The certificate a service connects with, as rustls takes it: the leaf
-/// and its key's PKCS#8.
+/// The cluster roots, DER, one or two: `cluster.pem` in the generation
+/// `trust/current` names, or the join's `trust/cluster.pem` before
+/// `nl-trust` has installed one. The control plane's API certificate chains
+/// to one of them (felix-tokens.md, "One exchange").
+///
+/// # Errors
+///
+/// [`Error::Io`] or a file that does not read.
+pub fn cluster_roots(data: &impl Data) -> Result<Vec<Vec<u8>>, Error> {
+    let file = match data.pointed(crate::trustdir::CURRENT) {
+        Ok(Some(generation)) => format!("{TRUST}/{generation}/cluster.pem"),
+        _ => format!("{TRUST}/cluster.pem"),
+    };
+    read_roots(data, &file)
+}
+
+/// A TLS client identity: the chain, leaf first, and the leaf key's PKCS#8.
+pub type Identity = (Vec<Vec<u8>>, Zeroizing<Vec<u8>>);
+
+/// The certificate a service connects with, as rustls takes it: its chain,
+/// the leaf then the intermediate it was issued under, and the leaf key's
+/// PKCS#8. The issuer trusts only the CA roots for client certificates, so
+/// a leaf sent alone fails the handshake.
 ///
 /// # Errors
 ///
 /// As [`read_current`].
-pub fn identity(
-    current: &[Current],
-    keys: &KeySet,
-    service: Service,
-) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), Error> {
-    let kind = service.connects_with();
-    let leaf = current
+pub fn identity(current: &[Current], keys: &KeySet, service: Service) -> Result<Identity, Error> {
+    identity_of(current, keys, service.connects_with())
+}
+
+/// The installed certificate of `kind`, as [`identity`] gives it: what a
+/// token helper presents (felix-tokens.md).
+///
+/// # Errors
+///
+/// [`Error::Installed`] when the service holds no such certificate.
+pub fn identity_of(current: &[Current], keys: &KeySet, kind: Kind) -> Result<Identity, Error> {
+    let cert = current
         .iter()
         .find(|c| c.kind == kind)
-        .map(|c| c.leaf.clone())
         .ok_or(Error::Installed(kind))?;
     let key = keys
         .keys()
         .iter()
         .find(|k| k.kind() == kind)
         .ok_or(Error::Installed(kind))?;
-    Ok((leaf, Zeroizing::new(key.pkcs8().to_vec())))
+    Ok((
+        vec![cert.leaf.clone(), cert.intermediate.clone()],
+        Zeroizing::new(key.pkcs8().to_vec()),
+    ))
 }
 
 /// `nl-tpm`'s socket, as a renewal helper asks it (attested-join.md, "Its

@@ -1,0 +1,776 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::await_holding_refcell_ref
+)]
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+use felixd_core::admission::{self, Outcome, Owners, Policy};
+use felixd_core::lease::Lease;
+use felixd_core::output::{self, Addressed, OutputHeader};
+use felixd_core::spec::SpecRecord;
+use ninelives_reader::path::StreamRef;
+use ninelives_reader::testing::{MemLog, run};
+use ninelives_reader::walk::{Page, ReadError};
+use serde_json::json;
+
+use super::*;
+use crate::ready::ready;
+use crate::writes::{Published, WriteError};
+
+const ALERT: &str = include_str!("../../../../library/entries/getfelix/threshold-alert.toml");
+const MANIFEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const OUT: &str = "wl.admission.out";
+const ID: &str = "boiler-alert";
+const ME: &str = "alice";
+/// What a felixd with settings reads, and the one before it.
+pub(crate) const NEW: u32 = 12;
+pub(crate) const OLD: u32 = 10;
+
+/// Enough of a module for the `modules` cache, which checks only its hash.
+pub(crate) fn wasm() -> Module {
+    Module::new(b"\0asm and the rest of it".to_vec())
+}
+
+/// The alert, naming [`wasm`].
+pub(crate) fn alert() -> Entry {
+    entry(&ALERT.replace(&"0".repeat(64), &wasm().hash))
+}
+
+fn entry(text: &str) -> Entry {
+    nl_library::read(text.as_bytes()).unwrap()
+}
+
+pub(crate) fn given(stream: Stream) -> Given {
+    Given {
+        settings: [("above", "80"), ("for", "3m")]
+            .map(|(id, value)| (id.to_owned(), value.to_owned()))
+            .into(),
+        streams: [("in".to_owned(), stream)].into(),
+        module_bytes: 0,
+    }
+}
+
+/// What the stand-in for admission does with a request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// Decides it as a felixd with settings does, and records it.
+    Decides,
+    /// Decides it with a module from before settings, which drops them. This
+    /// is what the felixd-core linked here does by itself.
+    OldModule,
+    /// Decides it as the first, on a machine from before settings, which
+    /// drops them from the record.
+    OldNode,
+    /// Decides it, and the projector passes over it.
+    Skips,
+    /// Never decides it.
+    Idle,
+}
+
+/// A cluster in memory: the log that is read, the intake that is written, and
+/// admission deciding what lands there as `ME`.
+pub(crate) struct Cluster {
+    pub(crate) log: RefCell<MemLog>,
+    intake: RefCell<Vec<Vec<u8>>>,
+    /// Every put on `modules`, in order.
+    puts: RefCell<Vec<String>>,
+    /// Every conditional publish, by the offset it expected.
+    publishes: RefCell<Vec<u64>>,
+    admission: Admission,
+    owners: RefCell<Owners>,
+    /// Records someone else publishes just before each of the next writes.
+    others: Cell<u32>,
+    /// The next publish at the tail lands, and its answer is lost.
+    lose: Cell<bool>,
+    /// After the request lands, how many reads of admission's output Felix
+    /// refuses, as while its leader moves.
+    moving: Cell<u32>,
+}
+
+pub(crate) fn node(reads: u32) -> Vec<u8> {
+    let node = json!({"version": "0", "max_workloads": 8, "held": 1, "reads": reads});
+    node.to_string().into_bytes()
+}
+
+pub(crate) fn put(log: &mut MemLog, cache: &str, key: &str, value: Vec<u8>) {
+    let at = (cache.to_owned(), key.to_owned());
+    log.caches.insert(at, value);
+}
+
+impl Cluster {
+    /// One that can start the alert: two machines, the first with admission,
+    /// and the module.
+    pub(crate) fn new(admission: Admission) -> Cluster {
+        let mut log = MemLog::default();
+        let runs =
+            br#"{"module":"a","input":"sys.intake","output":"wl.admission.out","state":"running"}"#;
+        log.cache.insert(names::ADMISSION.to_owned(), runs.to_vec());
+        put(&mut log, "nodes", "node-a", node(NEW));
+        put(&mut log, "nodes", "node-b", node(NEW));
+        let lease = Lease::held("node-a", 1).encode();
+        put(&mut log, "leases", names::ADMISSION, lease);
+        put(&mut log, "modules", &wasm().hash, wasm().bytes);
+        log.streams.insert(OUT.to_owned(), Vec::new());
+        log.streams.insert(names::SPECS.to_owned(), Vec::new());
+        let cluster = Cluster {
+            log: RefCell::new(log),
+            intake: RefCell::default(),
+            puts: RefCell::default(),
+            publishes: RefCell::default(),
+            admission,
+            owners: RefCell::default(),
+            others: Cell::new(0),
+            lose: Cell::new(false),
+            moving: Cell::new(0),
+        };
+        // Two before, decided and recorded. The second answers a request at
+        // the offset the start's would have if the tails were misread.
+        for id in ["prices", "older"] {
+            cluster.land(&other(id), "bob", Admission::Decides);
+        }
+        cluster
+    }
+
+    /// Appends `payload` to intake as `who`, and has admission act on it.
+    fn land(&self, payload: &[u8], who: &str, admission: Admission) -> u64 {
+        let offset = self.intake.borrow().len() as u64;
+        self.intake.borrow_mut().push(payload.to_vec());
+        if admission == Admission::Idle {
+            return offset;
+        }
+        let policy = Policy::default();
+        let owners = &mut self.owners.borrow_mut();
+        let decision = admission::decide(&policy, owners, offset, Some(who), payload);
+        let accepted = matches!(decision.outcome, Outcome::Accepted { .. });
+        let mut decided = serde_json::to_value(&decision).unwrap();
+        decided["reads"] = json!(OLD);
+        if admission != Admission::OldModule {
+            decided["reads"] = json!(NEW);
+            let asked: Value = serde_json::from_slice(payload).unwrap();
+            for key in ["settings", "reads"] {
+                if accepted && asked["spec"].get(key).is_some() {
+                    decided["spec"][key] = asked["spec"][key].clone();
+                }
+            }
+        }
+        let mut log = self.log.borrow_mut();
+        let decision_at = log.streams[OUT].len() as u64;
+        log.put(OUT, decision_at, decided_record(offset, &decided));
+        if accepted {
+            let mut record = json!({
+                "format": 1,
+                "id": decision.id,
+                "spec": decided["spec"],
+                "admitted": decision_at,
+            });
+            if admission == Admission::Skips {
+                record["skipped"] = json!(true);
+            }
+            let mut record = record.to_string().into_bytes();
+            if admission == Admission::OldNode {
+                record = SpecRecord::decode(&record).unwrap().encode();
+            }
+            let at = log.streams[names::SPECS].len() as u64;
+            log.put(names::SPECS, at, record);
+        }
+        offset
+    }
+
+    fn nothing_written(&self) -> bool {
+        self.puts.borrow().is_empty() && self.publishes.borrow().is_empty()
+    }
+}
+
+/// `decision` as admission's step at `offset` writes it.
+pub(crate) fn decided_record(offset: u64, decision: &Value) -> Vec<u8> {
+    let header = OutputHeader {
+        input_offset: offset,
+        index: 0,
+    };
+    let payload = decision.to_string().into_bytes();
+    output::encode_addressed(header, 1, Addressed::unnamed(&payload)).unwrap()
+}
+
+/// A log that no refusal of the form or the entry may read or write.
+struct Untouched;
+
+impl Log for Untouched {
+    async fn page(&self, _: &StreamRef, _: u64, _: u64) -> Result<Page, ReadError> {
+        panic!("it was read")
+    }
+
+    async fn cache_get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        panic!("it was read")
+    }
+
+    async fn tail(&self, _: &StreamRef) -> Result<u64, ReadError> {
+        panic!("it was read")
+    }
+
+    async fn offset_for_time(&self, _: &StreamRef, _: u64) -> Result<Option<u64>, ReadError> {
+        panic!("it was read")
+    }
+}
+
+impl Caches for Untouched {
+    async fn entries(&self, _: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        panic!("it was read")
+    }
+
+    async fn version(&self, _: &str, _: &str) -> Result<Option<u64>, ReadError> {
+        panic!("it was read")
+    }
+}
+
+impl Intake for Untouched {
+    async fn put_module(&self, _: &str, _: Vec<u8>) -> Result<(), WriteError> {
+        panic!("it was written")
+    }
+
+    async fn publish_request(&self, _: Vec<u8>, _: u64) -> Result<Published, WriteError> {
+        panic!("it was written")
+    }
+}
+
+/// Someone else's request.
+fn other(id: &str) -> Vec<u8> {
+    let spec = json!({
+        "module": "b".repeat(64),
+        "input": "in",
+        "output": format!("wl.{id}.out"),
+        "state": "running",
+    });
+    let request = json!({
+        "format": 1, "id": id, "spec": spec, "module_bytes": 9, "replication_factor": 3,
+    });
+    request.to_string().into_bytes()
+}
+
+impl Log for Cluster {
+    async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
+        assert_ne!(stream.name, names::INTAKE, "a submitter may not read it");
+        self.log.borrow().page(stream, from, end).await
+    }
+
+    async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        self.log.borrow().cache_get(cache, key).await
+    }
+
+    async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
+        assert_ne!(stream.name, names::INTAKE, "a submitter may not read it");
+        self.log.borrow().tail(stream).await
+    }
+
+    async fn offset_for_time(&self, _: &StreamRef, _: u64) -> Result<Option<u64>, ReadError> {
+        panic!("a start asks for no time")
+    }
+}
+
+impl Caches for Cluster {
+    async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        self.log.borrow().entries(cache).await
+    }
+
+    async fn version(&self, _: &str, _: &str) -> Result<Option<u64>, ReadError> {
+        panic!("a start asks for no version")
+    }
+}
+
+impl Intake for Cluster {
+    async fn put_module(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError> {
+        self.puts.borrow_mut().push(key.to_owned());
+        put(&mut self.log.borrow_mut(), "modules", key, value);
+        Ok(())
+    }
+
+    async fn publish_request(
+        &self,
+        payload: Vec<u8>,
+        expected: u64,
+    ) -> Result<Published, WriteError> {
+        self.publishes.borrow_mut().push(expected);
+        if self.others.get() > 0 {
+            self.others.set(self.others.get() - 1);
+            self.land(&other("third"), "bob", Admission::Decides);
+        }
+        let tail = self.intake.borrow().len() as u64;
+        if expected != tail {
+            return Ok(Published::Refused(tail));
+        }
+        let offset = self.land(&payload, ME, self.admission);
+        if self.moving.get() > 0 {
+            let log = self.log.borrow();
+            let mut unserved = log.unserved.borrow_mut();
+            unserved.insert(OUT.to_owned(), self.moving.get());
+        }
+        if self.lose.get() {
+            return Err(WriteError::Unknown(
+                "no answer within 30 seconds".to_owned(),
+            ));
+        }
+        Ok(Published::Written(offset))
+    }
+}
+
+fn try_start(
+    cluster: &Cluster,
+    entry: &Entry,
+    given: &Given,
+    module: Option<&Module>,
+) -> Result<Started, NotStarted> {
+    let asked = asked(entry, given);
+    let wait = Duration::from_secs(60);
+    run(start(cluster, cluster, &asked, module, wait))
+}
+
+pub(crate) fn asked<'a>(entry: &'a Entry, given: &'a Given) -> Start<'a> {
+    Start {
+        entry,
+        manifest: MANIFEST,
+        app: "boiler",
+        given,
+        copies: 3,
+    }
+}
+
+/// Starts the alert on a new stream.
+fn begin(cluster: &Cluster) -> Result<Started, NotStarted> {
+    try_start(cluster, &alert(), &given(Stream::New), None)
+}
+
+/// Why a start that was asked for did not end as asked.
+fn unsettled(cluster: &Cluster) -> String {
+    match begin(cluster) {
+        Err(NotStarted::Stopped(Stopped::Unsettled { request: 2, why })) => format!("{why:#}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_entry_starts_as_one_workload() {
+    let cluster = Cluster::new(Admission::Decides);
+    let started = begin(&cluster).unwrap();
+    assert_eq!(
+        started,
+        Started {
+            id: ID.to_owned(),
+            module: wasm().hash,
+            module_bytes: wasm().len(),
+            reads: vec![Read {
+                name: "in".to_owned(),
+                stream: "wl.boiler-alert.in".to_owned(),
+                new: true,
+            }],
+            output: "wl.boiler-alert.out".to_owned(),
+            request: 2,
+            settled: Settled::Accepted {
+                decision: 2,
+                record: 2
+            },
+            unchecked: Vec::new(),
+        }
+    );
+    // The library's own item, unwrapped: what felixd's admission reads.
+    let mut one = given(Stream::New);
+    one.module_bytes = wasm().len();
+    let given = [("alert".to_owned(), one)].into();
+    let body = body(&alert(), MANIFEST, "boiler", &given, 3).unwrap();
+    let sent: Value = serde_json::from_slice(&cluster.intake.borrow()[2]).unwrap();
+    assert_eq!(sent, body["items"][0]["workload"]);
+    assert_eq!(
+        sent["spec"]["settings"],
+        json!({"above": "80", "for": "3m"})
+    );
+    // The tail came from a refused write, then one write at it. The cluster
+    // had the module, so nothing was uploaded.
+    assert_eq!(*cluster.publishes.borrow(), [u64::MAX, 2]);
+    assert!(cluster.puts.borrow().is_empty());
+}
+
+#[test]
+fn a_module_the_cluster_lacks_is_uploaded_first() {
+    let cluster = Cluster::new(Admission::Decides);
+    let key = ("modules".to_owned(), wasm().hash);
+    cluster.log.borrow_mut().caches.remove(&key);
+    let named = given(Stream::Named("readings".to_owned()));
+    cluster.log.borrow_mut().put("readings", 0, b"21".to_vec());
+    let started = try_start(&cluster, &alert(), &named, Some(&wasm())).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+    assert_eq!(
+        (started.reads[0].stream.as_str(), started.reads[0].new),
+        ("readings", false)
+    );
+    assert_eq!(*cluster.puts.borrow(), [wasm().hash]);
+    // Given again for another cluster that has it, it stays here.
+    let cluster = Cluster::new(Admission::Decides);
+    try_start(&cluster, &alert(), &given(Stream::New), Some(&wasm())).unwrap();
+    assert!(cluster.puts.borrow().is_empty());
+}
+
+#[test]
+fn a_rejection_is_admissions_reason_and_detail() {
+    // prices is bob's, and only bob's workloads may read what it writes.
+    let cluster = Cluster::new(Admission::Decides);
+    let theirs = given(Stream::Named("wl.prices.out".to_owned()));
+    cluster.log.borrow_mut().put("wl.prices.out", 0, vec![1]);
+    let started = try_start(&cluster, &alert(), &theirs, None).unwrap();
+    let Settled::Rejected {
+        decision,
+        reason,
+        detail,
+    } = started.settled
+    else {
+        panic!("{:?}", started.settled)
+    };
+    assert_eq!((decision, reason.as_str()), (2, "not_reader"));
+    assert!(detail.contains("wl.prices.out"), "{detail}");
+}
+
+/// Each thing that is missing is named, and nothing is written for any.
+#[test]
+fn i13_nothing_is_written_when_the_cluster_is_not_ready() {
+    type Change = fn(&mut MemLog);
+    let changes: [(&str, Change); 12] = [
+        ("no_admission", |log| {
+            log.cache.remove("admission");
+        }),
+        ("admission_too_old", |log| {
+            let old = json!({
+                "format": 1, "request": 1, "id": "x", "reads": OLD,
+                "outcome": "rejected", "reason": "not_owner", "detail": "",
+            });
+            log.put(OUT, 2, decided_record(1, &old));
+        }),
+        ("no_module", |log| {
+            log.caches.remove(&("modules".to_owned(), wasm().hash));
+        }),
+        ("bad_module", |log| {
+            put(log, "modules", &wasm().hash, b"\0asm other".to_vec());
+        }),
+        ("no_machine", |log| {
+            log.caches.retain(|(cache, _), _| cache != "nodes");
+        }),
+        ("machines_too_old", |log| {
+            put(log, "nodes", "node-a", node(OLD));
+            put(log, "nodes", "node-b", node(OLD));
+        }),
+        ("admission_node_too_old", |log| {
+            put(log, "nodes", "node-a", node(OLD));
+        }),
+        ("no_machine_free", |log| {
+            // One is being drained, and the other has no room.
+            put(log, "drains", "node-a", b"{}".to_vec());
+            let full = String::from_utf8(node(NEW)).unwrap();
+            let full = full.replace("\"held\":1", "\"held\":8");
+            put(log, "nodes", "node-b", full.into_bytes());
+        }),
+        ("no_machine_free", |log| {
+            for (id, claims) in [("node-a", "system"), ("node-b", "labelled")] {
+                let mut kept: Value = serde_json::from_slice(&node(NEW)).unwrap();
+                kept["claims"] = json!(claims);
+                kept["labels"] = json!({"trust": "tenant-a"});
+                put(log, "nodes", id, kept.to_string().into_bytes());
+            }
+        }),
+        ("name_taken", |log| {
+            log.cache.insert(ID.to_owned(), b"anything".to_vec());
+        }),
+        ("name_used", |log| {
+            log.put("wl.boiler-alert.out", 0, vec![4, 1]);
+        }),
+        ("no_stream", |log| {
+            log.streams.remove("readings");
+        }),
+    ];
+    let named = given(Stream::Named("readings".to_owned()));
+    for (word, change) in changes {
+        let cluster = Cluster::new(Admission::Decides);
+        cluster.log.borrow_mut().put("readings", 0, vec![1]);
+        change(&mut cluster.log.borrow_mut());
+        let reasons = match try_start(&cluster, &alert(), &named, None) {
+            Err(NotStarted::NotReady(reasons)) => reasons,
+            other => panic!("{word}: {other:?}"),
+        };
+        let words: Vec<&str> = reasons.iter().map(Reason::word).collect();
+        assert_eq!(words, [word], "{reasons:?}");
+        assert!(cluster.nothing_written(), "{word}");
+        // The check alone says the same.
+        let entry = alert();
+        let found = run(ready(&cluster, &asked(&entry, &named), None)).unwrap();
+        assert_eq!(found.reasons, reasons);
+    }
+}
+
+#[test]
+fn i13_an_entry_that_can_never_start_is_refused_before_a_read() {
+    let first = ALERT.find("[[program]]").unwrap();
+    let rest = ALERT.find("[watch]").unwrap();
+    let second = ALERT[first..rest].replace("name = \"alert\"", "name = \"again\"");
+    let watch = ALERT[rest..]
+        .replace("of = \"", "program = \"alert\"\nof = \"")
+        .replace("[watch.table]", "[watch.table]\nprogram = \"alert\"");
+    let two = format!("{}{second}{watch}", &ALERT[..rest]);
+    let plugin = ALERT.replace(
+        "level = 12",
+        "level = 12\ninterfaces = [\"acme:tape/store@1\"]",
+    );
+    let named = |text: &str| text.replace(&"0".repeat(64), &wasm().hash);
+    let another = Module::new(b"\0asm another".to_vec());
+    for (text, module, word) in [
+        (ALERT.to_owned(), None, "not_published"),
+        (ALERT.to_owned(), Some(&another), "not_published"),
+        (named(&two), None, "several_programs"),
+        (named(&plugin), None, "needs_interface"),
+        (named(ALERT), Some(&another), "other_module"),
+    ] {
+        let (entry, given) = (entry(&text), given(Stream::New));
+        let asked = asked(&entry, &given);
+        let wait = Duration::from_secs(60);
+        match run(start(&Untouched, &Untouched, &asked, module, wait)) {
+            Err(NotStarted::NotReady(reasons)) => assert_eq!(reasons[0].word(), word),
+            other => panic!("{word}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn i13_everything_wrong_with_the_form_is_said_at_once_and_nothing_is_written() {
+    let mut wrong = given(Stream::Named("sys.specs".to_owned()));
+    wrong.settings = [("for", "3"), ("abvoe", "80")]
+        .map(|(id, value)| (id.to_owned(), value.to_owned()))
+        .into();
+    let entry = alert();
+    let asked = asked(&entry, &wrong);
+    let wait = Duration::from_secs(60);
+    match run(start(&Untouched, &Untouched, &asked, None, wait)) {
+        Err(NotStarted::Form(problems)) => {
+            let at: Vec<&str> = problems.iter().map(|p| p.at.as_str()).collect();
+            assert_eq!(
+                at,
+                [
+                    "program.alert.setting.abvoe",
+                    "program.alert.setting.for",
+                    "program.alert.setting.above",
+                    "program.alert.names.in",
+                ]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The alert asking for record level `level` and for no setting.
+fn asking(level: u32) -> Entry {
+    let text = ALERT
+        .replace(&"0".repeat(64), &wasm().hash)
+        .replace("one-of = [[\"above\", \"below\"]]\n", "")
+        .replace("level = 12", &format!("level = {level}"));
+    entry(&text)
+}
+
+/// A cluster on the last felixd without settings, admission and machines.
+fn before_settings() -> Cluster {
+    let cluster = Cluster::new(Admission::OldModule);
+    let mut log = cluster.log.borrow_mut();
+    log.put("readings", 0, vec![1]);
+    put(&mut log, "nodes", "node-a", node(OLD));
+    put(&mut log, "nodes", "node-b", node(OLD));
+    let old = json!({
+        "format": 1, "request": 1, "id": "x", "reads": OLD,
+        "outcome": "rejected", "reason": "not_owner", "detail": "",
+    });
+    log.put(OUT, 2, decided_record(1, &old));
+    drop(log);
+    cluster
+}
+
+/// What an older felixd would drop counts, not only what the entry asks for.
+#[test]
+fn i13_settings_and_a_new_stream_are_not_asked_of_an_older_felixd() {
+    let named = || Stream::Named("readings".to_owned());
+    let without = |stream| Given {
+        settings: BTreeMap::new(),
+        ..given(stream)
+    };
+    for given in [without(Stream::New), given(named())] {
+        let cluster = before_settings();
+        match try_start(&cluster, &asking(7), &given, None) {
+            Err(NotStarted::NotReady(reasons)) => {
+                let words: Vec<&str> = reasons.iter().map(Reason::word).collect();
+                assert_eq!(words, ["admission_too_old", "machines_too_old"]);
+            }
+            other => panic!("{given:?}: {other:?}"),
+        }
+        assert!(cluster.nothing_written());
+    }
+    // With neither, it is a workload that felixd runs as asked.
+    let started = try_start(&before_settings(), &asking(7), &without(named()), None).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+}
+
+/// An admission from before settings writes level 8 for an entry that needs
+/// 10, and an older machine could then take it.
+#[test]
+fn i13_a_level_an_older_admission_would_lower_is_not_asked_of_it() {
+    let cluster = before_settings();
+    let given = Given {
+        settings: BTreeMap::new(),
+        ..given(Stream::Named("readings".to_owned()))
+    };
+    match try_start(&cluster, &asking(OLD), &given, None) {
+        Err(NotStarted::NotReady(reasons)) => assert_eq!(
+            reasons,
+            [Reason::AdmissionReads {
+                reads: OLD,
+                needs: NEW
+            }]
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(cluster.nothing_written());
+}
+
+/// felixd's submitter role writes the `modules` cache and cannot read it.
+#[test]
+fn a_submitter_starts_with_the_module_and_without_it_is_told_the_grant() {
+    let cluster = Cluster::new(Admission::Decides);
+    cluster.log.borrow_mut().refused = vec!["modules".to_owned()];
+    match try_start(&cluster, &alert(), &given(Stream::New), None) {
+        Err(NotStarted::NotReady(reasons)) => {
+            assert_eq!(reasons, [Reason::ModulesUnread]);
+            assert!(
+                reasons[0]
+                    .to_string()
+                    .contains("cache.read on the modules cache")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(cluster.nothing_written());
+    let started = try_start(&cluster, &alert(), &given(Stream::New), Some(&wasm())).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+    assert_eq!(*cluster.puts.borrow(), [wasm().hash]);
+    assert!(started.unchecked[0].contains("so it is uploaded"));
+}
+
+#[test]
+fn a_lost_answer_is_not_published_again() {
+    let cluster = Cluster::new(Admission::Decides);
+    cluster.lose.set(true);
+    match begin(&cluster) {
+        Err(NotStarted::Stopped(Stopped::MayHaveAsked { asked_at: 2, why })) => {
+            let why = format!("{why:#}");
+            assert!(why.contains("may have been published at sys.intake:2"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(*cluster.publishes.borrow(), [u64::MAX, 2]);
+    assert_eq!(cluster.intake.borrow().len(), 3);
+}
+
+#[test]
+fn a_refused_publish_is_tried_again_at_the_tail_it_carries() {
+    let cluster = Cluster::new(Admission::Decides);
+    cluster.others.set(2);
+    let started = begin(&cluster).unwrap();
+    assert_eq!(started.request, 4);
+    assert_eq!(*cluster.publishes.borrow(), [u64::MAX, 3, 4]);
+}
+
+#[test]
+fn a_leader_move_during_the_wait_is_waited_out() {
+    let cluster = Cluster::new(Admission::Decides);
+    cluster.moving.set(5);
+    let started = begin(&cluster).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+    let log = cluster.log.borrow();
+    assert_eq!(log.unserved.borrow()[OUT], 0);
+}
+
+/// Admission was changed since its last decision, so nothing says beforehand
+/// that its module is too old.
+#[test]
+fn settings_an_older_admission_dropped_are_said() {
+    let why = unsettled(&just_upgraded());
+    assert!(
+        why.starts_with(
+            "admission accepted the request at wl.admission.out:2 without its settings (above, for)"
+        ),
+        "{why}"
+    );
+    let given = Given {
+        settings: BTreeMap::new(),
+        ..given(Stream::New)
+    };
+    match try_start(&just_upgraded(), &asking(NEW), &given, None) {
+        Err(NotStarted::Stopped(Stopped::Unsettled { why, .. })) => {
+            let why = format!("{why:#}");
+            assert!(why.contains("at record level 8, and it needs 12"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn just_upgraded() -> Cluster {
+    let cluster = Cluster::new(Admission::OldModule);
+    let upgraded = format!(
+        r#"{{"module":"{0}","input":"sys.intake","output":"wl.admission.out","state":"running",
+           "upgrades":[{{"at":2,"module":"{0}"}}]}}"#,
+        "a".repeat(64)
+    );
+    let admission = names::ADMISSION.to_owned();
+    let mut log = cluster.log.borrow_mut();
+    log.cache.insert(admission, upgraded.into_bytes());
+    drop(log);
+    cluster
+}
+
+#[test]
+fn settings_an_older_machine_dropped_are_said() {
+    // Its entry says it is new enough: another took admission over since.
+    let why = unsettled(&Cluster::new(Admission::OldNode));
+    assert!(
+        why.contains("recorded it at sys.specs:2 without its settings (above, for)"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_request_nobody_settles_ends_at_the_wait() {
+    let why = unsettled(&Cluster::new(Admission::Idle));
+    assert!(why.contains("has not decided the request at sys.intake:2 within 60 seconds"));
+    let why = unsettled(&Cluster::new(Admission::Skips));
+    assert!(why.contains("passed over it for good"));
+}
+
+/// Admission adds to a spec and never takes away.
+#[test]
+fn more_than_was_sent_is_as_asked_and_less_is_not() {
+    let sent = json!({
+        "input": "in", "reads": 12, "settings": {"above": "80"},
+        "limits": {"fuel_per_call": 5, "max_memory_bytes": 6},
+    });
+    let changed = |path: &str, value: Value| {
+        let mut got = sent.clone();
+        got["owner"] = json!("alice");
+        got["snapshot_every"] = json!(1000);
+        got["limits"]["snapshot_fuel"] = json!(7);
+        *got.pointer_mut(path).unwrap() = value;
+        differs(&sent, &got)
+    };
+    assert_eq!(changed("/reads", json!(12)), Vec::<String>::new());
+    assert_eq!(changed("/reads", json!(13)), Vec::<String>::new());
+    assert_eq!(changed("/reads", json!(8)), ["reads"]);
+    assert_eq!(changed("/input", json!("other")), ["input"]);
+    assert_eq!(changed("/settings/above", json!("8")), ["settings"]);
+    assert_eq!(changed("/limits/fuel_per_call", json!(4)), ["limits"]);
+    // A setting nobody asked for is not what was asked.
+    let more = json!({"above": "80", "for": "1s"});
+    assert_eq!(changed("/settings", more), ["settings"]);
+    assert_eq!(differs(&sent, &Value::Null).len(), 4);
+}

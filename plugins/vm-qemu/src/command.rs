@@ -6,8 +6,10 @@ use crate::spec::{SpecError, VmSpec};
 /// build without Secure Boot, which needs SMM (see [`VmSpec`]).
 pub const FIRMWARE_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 
-/// The child pool's `args_max` for the VM driver's pool (0017).
-pub const MAX_ARGS: usize = 128;
+/// The child pool's `args_max` for the VM driver's pool (0017), which its
+/// config in the compute image sets to this. 0017's example has 128; the
+/// largest VM's command line is 128 with the screen, so this leaves room.
+pub const MAX_ARGS: usize = 192;
 /// The child pool's limit on one argument.
 pub const MAX_ARG_BYTES: usize = 4096;
 
@@ -23,13 +25,20 @@ pub enum Fd {
     Console,
     /// The VM's UEFI variable store, a file opened read-write.
     FirmwareVars,
+    /// A listening Unix socket for the app's channel (app-runner.md), the
+    /// other end of the virtio serial port `ninelives.app.0`. Only for a VM
+    /// with an app.
+    AppChannel,
     /// The n-th disk's volume, opened read-write, or read-only for a
-    /// read-only disk: QEMU takes an fd from its set only if the access mode
-    /// matches.
+    /// read-only disk, or its image, opened read-only: QEMU takes an fd from
+    /// its set only if the access mode matches.
     Disk(usize),
     /// The cloud-init seed image, read only: a sealed memfd the driver
     /// filled with [`crate::CloudInit::image`] and opened again read only.
     Seed,
+    /// The app's description disk, read only: a sealed memfd the driver
+    /// filled with [`crate::App::image`] and opened again read only.
+    Description,
     /// The n-th NIC's tap.
     Nic(usize),
 }
@@ -38,9 +47,15 @@ pub enum Fd {
 /// fd 0 and the rest on 3 upward.
 pub fn fd_order(spec: &VmSpec) -> Vec<Fd> {
     let mut out = vec![Fd::Control, Fd::Console, Fd::FirmwareVars];
+    if spec.app.is_some() {
+        out.push(Fd::AppChannel);
+    }
     out.extend((0..spec.disks.len()).map(Fd::Disk));
     if spec.cloud_init.is_some() {
         out.push(Fd::Seed);
+    }
+    if spec.app.is_some() {
+        out.push(Fd::Description);
     }
     out.extend((0..spec.nics.len()).map(Fd::Nic));
     out
@@ -84,6 +99,10 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     // Nothing QEMU would add by itself: no default devices, no config files
     // read from the host, no display.
     push(&["-nodefaults", "-no-user-config", "-display", "none"]);
+    // The screen (vm-console.md): QEMU's VNC server with no listener, so a
+    // client reaches it only through QMP's add_client with a descriptor the
+    // driver passes, and a display device OVMF drives.
+    push(&["-vnc", "none", "-device", "bochs-display"]);
     // The compute kernel has no in-kernel I/O APIC (KVM_IOAPIC, #347), so
     // the local APICs are KVM's and the rest is QEMU's.
     push(&[
@@ -178,6 +197,32 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
             "-device",
             // No option ROM: the firmware has its own virtio-net driver.
             &format!("virtio-net-pci,netdev=nic{i},mac={},romfile=", nic.mac),
+        ]);
+    }
+    if spec.app.is_some() {
+        let fd = n(Fd::Description);
+        push(&["-add-fd", &format!("fd={fd},set={fd}")]);
+        // As the seed: a memfd, read only, never booted.
+        push(&[
+            "-blockdev",
+            &format!(
+                "driver=raw,node-name=app,read-only=on,file.driver=file,file.filename=/dev/fdset/{fd},file.read-only=on"
+            ),
+        ]);
+        push(&["-device", "virtio-blk-pci,drive=app,serial=app"]);
+        // The channel (app-runner.md): one virtio serial port the runner
+        // finds by name, its host end a listening socket like the console's.
+        push(&[
+            "-chardev",
+            &format!(
+                "socket,id=app-channel,fd={},server=on,wait=off",
+                n(Fd::AppChannel)
+            ),
+        ]);
+        push(&["-device", "virtio-serial-pci,id=app-bus"]);
+        push(&[
+            "-device",
+            "virtserialport,bus=app-bus.0,chardev=app-channel,name=ninelives.app.0",
         ]);
     }
     // Entropy from QEMU's getrandom, not a path under /dev it cannot open.

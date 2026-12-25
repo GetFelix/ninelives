@@ -19,9 +19,15 @@
 #                                      from a copy of issuer/ and join/ at
 #                                      /build, so as root, as in the container
 #   init-build.sh build --work DIR --join
-#                                      nl-join from join/, with the same
-#                                      toolchain and the crates of its own
-#                                      Cargo.lock, leaving DIR/out/nl-join
+#                                      nl-join, nl-tpm, nl-renew and nl-form from
+#                                      join/, with the same toolchain and
+#                                      the crates of its own Cargo.lock, for
+#                                      every image, leaving each in DIR/out
+#   init-build.sh build --work DIR --network
+#                                      nl-network, the network service, from
+#                                      network/, with the same toolchain and
+#                                      the crates of its own Cargo.lock, for
+#                                      every image, leaving DIR/out/nl-network
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
 # `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
@@ -36,7 +42,7 @@ cmd=${1:-}
 [[ $cmd == prepare || $cmd == build ]] || { echo "usage: init-build.sh prepare|build --work DIR" >&2; exit 2; }
 [[ ${2:-} == --work && -n ${3:-} ]] || { echo "usage: init-build.sh $cmd --work DIR" >&2; exit 2; }
 work=$3
-features=() out_name=init crate=init bin=init bin_args=()
+features=() out_name=init crate=init bins=(init) bin_args=()
 case ${4:-} in
   "") ;;
   --test-image)
@@ -44,11 +50,14 @@ case ${4:-} in
     features=(--features test-image) out_name=init-test ;;
   --issuer)
     [[ $cmd == build ]] || { echo "usage: --issuer is for build" >&2; exit 2; }
-    crate=issuer bin=nl-issuer out_name=nl-issuer bin_args=(--bin nl-issuer) ;;
+    crate=issuer bins=(nl-issuer) out_name=nl-issuer bin_args=(--bin nl-issuer) ;;
   --join)
     [[ $cmd == build ]] || { echo "usage: --join is for build" >&2; exit 2; }
-    crate=join bin=nl-join out_name=nl-join bin_args=(--bin nl-join) ;;
-  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join]" >&2; exit 2 ;;
+    crate=join bins=(nl-join nl-tpm nl-renew nl-form) out_name="" bin_args=(--bin nl-join --bin nl-tpm --bin nl-renew --bin nl-form) ;;
+  --network)
+    [[ $cmd == build ]] || { echo "usage: --network is for build" >&2; exit 2; }
+    crate=network bins=(nl-network) out_name="" bin_args=(--bin nl-network) ;;
+  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join|--network]" >&2; exit 2 ;;
 esac
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
@@ -95,7 +104,13 @@ case $cmd in
       --config 'source.crates-io.replace-with="pinned-crates"' \
       --config "source.pinned-crates.directory=\"$store/vendor\""
     mkdir -p "$work/out"
-    cp "target/release/$bin" "$work/out/$out_name"
-    sha256sum "$work/out/$out_name"
+    # One binary keeps the name it is installed under (init-test is the
+    # init with the test-image feature); the join's three and nl-network
+    # keep their own.
+    for bin in "${bins[@]}"; do
+      dest=${out_name:-$bin}
+      cp "target/release/$bin" "$work/out/$dest"
+      sha256sum "$work/out/$dest"
+    done
     ;;
 esac

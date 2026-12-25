@@ -8,51 +8,51 @@
 
 [[component]]
 name = "felixd"
-version = "0.2.0-preview.2"
+version = "0.2.0-preview.3"
 license = "MIT"
 source = "https://github.com/GetFelix/felixd"
 contract = "docs/felixd-contract.md"
 
 [component.source_archive]
-url = "https://github.com/GetFelix/felixd/archive/refs/tags/v0.2.0-preview.2.tar.gz"
-sha256 = "85eeb3ef8a75ac1daaf5996daeb9cb272033c08d7ce1b74cb3a7a05bdf28be13"
-commit = "36a27c37c0fed0eba13912f28d85994a1f736955"
+url = "https://github.com/GetFelix/felixd/archive/refs/tags/v0.2.0-preview.3.tar.gz"
+sha256 = "3290378945c90be602503dbffba4161c9d31c69dd4f47423e7803db37938d8de"
+commit = "d641ef94a55cd1d68a77cc77af1404bdf0c5ce38"
 
 [component.signature]
 kind = "sigstore"
-checksums = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.2/SHA256SUMS"
-bundle = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.2/SHA256SUMS.sigstore.json"
-identity = "https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v0.2.0-preview.2"
+checksums = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.3/SHA256SUMS"
+bundle = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.3/SHA256SUMS.sigstore.json"
+identity = "https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v0.2.0-preview.3"
 issuer = "https://token.actions.githubusercontent.com"
 
 [component.artifacts.x86_64]
-url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.2/felixd-v0.2.0-preview.2-x86_64-unknown-linux-gnu.tar.gz"
-sha256 = "0b0707038af2e20e8d6bf4ab2d1f35064807cfb7ceaec4064a69b8fb2eacaf9f"
+url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.3/felixd-v0.2.0-preview.3-x86_64-unknown-linux-gnu.tar.gz"
+sha256 = "30951a461a2a952b4b4092dfdd46084089ed0978a43bfe10d2feef288b4bdd3d"
 
 [component.artifacts.aarch64]
-url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.2/felixd-v0.2.0-preview.2-aarch64-unknown-linux-gnu.tar.gz"
-sha256 = "c8cf2cd9518c1c7cd8c6206c067913438caabc58b9dc8c88c8b7a138e0191699"
+url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.3/felixd-v0.2.0-preview.3-aarch64-unknown-linux-gnu.tar.gz"
+sha256 = "b7e234ee25973c6dc392fa4173eb1b5edac139edc584ff40f6caf6b36337c7d2"
 
 [[component]]
 name = "felix"
-version = "0.8.0-preview.4"
+version = "0.8.1"
 license = "AGPL-3.0-only"
 source = "https://github.com/GetFelix/felix"
 
 [component.source_archive]
-url = "https://github.com/GetFelix/felix/archive/refs/tags/v0.8.0-preview.4.tar.gz"
-sha256 = "b0f62fc8ed6fbfa5b66ed602457a3da4a0670c2edd1e33c67aeda948b1546c12"
-commit = "854de3c27bea73d0939ac7393c514e282c7624fd"
+url = "https://github.com/GetFelix/felix/archive/refs/tags/v0.8.1.tar.gz"
+sha256 = "140e3831c51ae095212ec4eeb4b3c8a320728b69cc520cbf4c8a982bc666aeef"
+commit = "a7b8422391e03f0a2f18d0e556d8ca7cd2c76c91"
 
 # Felix publishes its server for Linux x86_64 only (felix#2797), so an
 # aarch64 machine cannot take a core or storage role.
 [component.signature]
 kind = "sigstore"
-checksums = "https://github.com/GetFelix/felix/releases/download/v0.8.0-preview.4/SHA256SUMS"
-bundle = "https://github.com/GetFelix/felix/releases/download/v0.8.0-preview.4/SHA256SUMS.sigstore.json"
-identity = "https://github.com/GetFelix/felix/.github/workflows/release.yml@refs/tags/v0.8.0-preview.4"
+checksums = "https://github.com/GetFelix/felix/releases/download/v0.8.1/SHA256SUMS"
+bundle = "https://github.com/GetFelix/felix/releases/download/v0.8.1/SHA256SUMS.sigstore.json"
+identity = "https://github.com/GetFelix/felix/.github/workflows/release.yml@refs/tags/v0.8.1"
 issuer = "https://token.actions.githubusercontent.com"
 
 [component.artifacts.x86_64]
-url = "https://github.com/GetFelix/felix/releases/download/v0.8.0-preview.4/felix-v0.8.0-preview.4-linux-x86_64.tar.gz"
-sha256 = "210709573c52afa597c8247a63b203e51cc220a333c9a99fd608bd81de0d43d9"
+url = "https://github.com/GetFelix/felix/releases/download/v0.8.1/felix-v0.8.1-linux-x86_64.tar.gz"
+sha256 = "700fd36fe7e64e95e7672d37751b1bb99d7441f77491c5f3ecb9bb28d9bb299e"

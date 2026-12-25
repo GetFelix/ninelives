@@ -33,6 +33,11 @@
 # built from this commit with the init's pins (scripts/init-build.sh build
 # --issuer), installed at /usr/lib/ninelives/nl-issuer.
 #
+# --join DIR (every variant needs it, but --fetch-only): DIR holds nl-join,
+# nl-tpm, nl-renew and nl-form, built from this commit with the init's pins
+# (scripts/init-build.sh build --join), and nl-network (build --network),
+# installed in /usr/lib/ninelives.
+#
 # --felixd FILE (test variant only; #51): install FILE, a felixd built from
 # its main branch, in place of the pinned release's, for the nightly test
 # against felixd main. FELIXD_COMMIT names the commit it was built from. Such
@@ -55,7 +60,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 engine=$(command -v docker || command -v podman) || { echo "needs docker or podman" >&2; exit 1; }
-kernel="" init="" out="" work="" store="" base="" felixd="" issuer="" offline=0 fetch_only=0
+kernel="" init="" out="" work="" store="" base="" felixd="" issuer="" join="" offline=0 fetch_only=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --kernel) kernel=$(cd "$2" && pwd); shift 2 ;;
@@ -65,13 +70,17 @@ while [[ $# -gt 0 ]]; do
     --store) store=$(cd "$2" && pwd); shift 2 ;;
     --felixd) felixd=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
     --issuer) issuer=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
+    --join) join=$(cd "$2" && pwd); shift 2 ;;
     --base) mkdir -p "$2"; base=$(cd "$2" && pwd); shift 2 ;;
     --offline) offline=1; shift ;;
     --fetch-only) fetch_only=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--base DIR] [--felixd FILE] [--issuer FILE] [--offline] [--fetch-only]" >&2; exit 2; }
+[[ -n $kernel && -n $init && -n $out ]] || { echo "usage: tools/image.sh --kernel DIR --init FILE --out DIR [--work DIR] [--store DIR] [--base DIR] [--felixd FILE] [--issuer FILE] [--join DIR] [--offline] [--fetch-only]" >&2; exit 2; }
+if [[ $fetch_only == 0 && -z $join ]]; then
+  echo "every variant needs --join DIR, the join's programs and nl-network (scripts/init-build.sh build --join and --network)" >&2; exit 2
+fi
 if [[ ${NL_VARIANT:-} == issuer ]]; then
   [[ -f $issuer ]] || { echo "the issuer variant needs --issuer FILE" >&2; exit 2; }
 elif [[ -n $issuer ]]; then
@@ -111,6 +120,10 @@ if [[ -n $issuer ]]; then
   # One mount per directory: the engine refuses the same target twice.
   [[ $(dirname "$issuer") == "$(dirname "$init")" ]] || mounts+=(-v "$(dirname "$issuer"):$(dirname "$issuer"):ro")
   args+=(--issuer "$issuer")
+fi
+if [[ -n $join ]]; then
+  [[ $join == "$(dirname "$init")" || ( -n $issuer && $join == "$(dirname "$issuer")" ) ]] || mounts+=(-v "$join:$join:ro")
+  args+=(--join "$join")
 fi
 tag=ninelives-build-$$
 cid=""

@@ -1,0 +1,60 @@
+# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+format = 1
+id = "getfelix/mask-fields"
+version = "1.0.0"
+name = "Mask fields"
+summary = "Takes personal fields out of records, or puts a digest in their place, before others read them."
+licence = "MIT"
+category = "checks"
+for = ["home", "company"]
+needs-client = 1
+
+[needs]
+level = 12
+
+[[program]]
+name = "mask"
+kind = "stream"
+module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+one-of = [["keep", "remove", "hash"]]
+
+[program.names]
+in = { read = "?", label = "Records" }
+
+[[program.setting]]
+id = "keep"
+type = "fields"
+label = "Keep only"
+help = "Every other field is left out, new ones too. The safest of the three."
+default = "every field"
+
+[[program.setting]]
+id = "remove"
+type = "fields"
+label = "Leave out"
+help = "These fields are taken out."
+default = "none"
+
+[[program.setting]]
+id = "hash"
+type = "fields"
+label = "Put a digest in place of"
+help = "The same value always gives the same digest, so records can still be counted."
+default = "none"
+
+[[program.setting]]
+id = "salt"
+type = "text"
+label = "Salt for the digests"
+help = "At least 16 characters nobody could guess. Whoever sees these settings can test guesses with it."
+default = "needed with digests"
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Writes each record under this name, read after masking."
+default = "no name"
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"

@@ -6,6 +6,7 @@ import pathlib
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -120,8 +121,12 @@ class Generated(unittest.TestCase):
     def test_passwd_and_group_come_from_users_toml(self):
         passwd, group = st.passwd_group(ic.load_toml(ic.IMAGES / "users.toml"))
         self.assertEqual(passwd, "root:x:0:0:root:/nonexistent:/usr/sbin/nologin\n"
-                                 "init:x:900:900:init:/nonexistent:/usr/sbin/nologin\n")
-        self.assertEqual(group, "root:x:0:\ninit:x:900:\nnl-stop:x:901:\nnl-inspect:x:902:\n")
+                                 "init:x:900:900:init:/nonexistent:/usr/sbin/nologin\n"
+                                 "time:x:910:910:time:/nonexistent:/usr/sbin/nologin\n"
+                                 "network:x:911:911:network:/nonexistent:/usr/sbin/nologin\n"
+                                 "network-parse:x:912:912:network-parse:/nonexistent:/usr/sbin/nologin\n")
+        self.assertEqual(group, "root:x:0:\ninit:x:900:\ntime:x:910:\nnetwork:x:911:\nnetwork-parse:x:912:\n"
+                                "nl-stop:x:901:\nnl-inspect:x:902:\n")
 
     def test_the_inits_user_is_the_one_the_init_drops_to(self):
         import re
@@ -242,7 +247,7 @@ class FelixdFromMain(unittest.TestCase):
 
     def run_main(self, *extra: str) -> str:
         argv = ["image_stage.py", "--root", "/nonexistent", "--store", "/nonexistent", "--init", "/nonexistent",
-                "--commit", "c", "--source-date-epoch", "0", "--meta", "/nonexistent", *extra]
+                "--commit", "c", "--source-date-epoch", "0", "--meta", "/nonexistent", "--join", "/nonexistent", *extra]
         with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as caught:
             st.main()
         return str(caught.exception)
@@ -261,7 +266,7 @@ class IssuerBinary(unittest.TestCase):
 
     def run_main(self, *extra: str) -> str:
         argv = ["image_stage.py", "--root", "/nonexistent", "--store", "/nonexistent", "--init", "/nonexistent",
-                "--commit", "c", "--source-date-epoch", "0", "--meta", "/nonexistent", *extra]
+                "--commit", "c", "--source-date-epoch", "0", "--meta", "/nonexistent", "--join", "/nonexistent", *extra]
         with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as caught:
             st.main()
         return str(caught.exception)
@@ -272,6 +277,33 @@ class IssuerBinary(unittest.TestCase):
     def test_no_other_variant_takes_it(self):
         for variant in ("production", "test", "development"):
             self.assertIn("issuer variant", self.run_main("--variant", variant, "--issuer", "/bin/true"))
+
+
+class JoinPrograms(unittest.TestCase):
+    """Every variant installs the join's programs (#5), so every variant's
+    staging needs --join."""
+
+    def test_every_variant_needs_it(self):
+        for variant in ic.VARIANTS:
+            argv = ["image_stage.py", "--root", "/nonexistent", "--store", "/nonexistent", "--init", "/nonexistent",
+                    "--commit", "c", "--source-date-epoch", "0", "--meta", "/nonexistent", "--variant", variant]
+            with mock.patch.object(sys, "argv", argv), mock.patch("sys.stderr"), self.assertRaises(SystemExit) as caught:
+                st.main()
+            self.assertEqual(caught.exception.code, 2, variant)
+
+    def test_the_names_are_join_s_bins(self):
+        bins = [b["name"] for b in tomllib.loads((ic.ROOT / "join" / "Cargo.toml").read_text())["bin"]]
+        self.assertEqual(sorted(bins), sorted(ic.JOIN_BINS))
+
+    def test_the_network_name_is_network_s_bin(self):
+        bins = [b["name"] for b in tomllib.loads((ic.ROOT / "network" / "Cargo.toml").read_text())["bin"]]
+        self.assertEqual(sorted(bins), sorted(ic.NETWORK_BINS))
+
+    def test_executables_toml_lists_each_for_each_arch(self):
+        execs = tomllib.loads((ic.IMAGES / "executables.toml").read_text())["executable"]
+        for name in ic.JOIN_BINS + ic.NETWORK_BINS:
+            arches = sorted(a for e in execs if e["path"] == f"{ic.JOIN_DIR}/{name}" for a in e["arches"])
+            self.assertEqual(arches, ["aarch64", "x86_64"], name)
 
 
 class Filters(unittest.TestCase):

@@ -1,0 +1,267 @@
+//! What an entry holds, once checked.
+
+use crate::rule::{Healthy, Op, When};
+use crate::text::is_id;
+
+/// The entry format this build reads.
+pub const FORMAT: i64 = 1;
+/// The newest settings and page parts this build knows (`needs-client`).
+pub const CLIENT: i64 = 1;
+
+/// One version of one entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub id: Id,
+    pub version: Version,
+    pub name: String,
+    pub summary: String,
+    pub licence: String,
+    /// What kind of work it does, such as `alerts`, for clients to group by. A
+    /// client that has no words for one shows the id itself.
+    pub category: Option<String>,
+    pub audience: Vec<Audience>,
+    pub needs_client: i64,
+    /// The felixd record level every node has to read.
+    pub level: u32,
+    /// The plugin interfaces it uses, such as `ninelives:vm/driver@1`.
+    pub interfaces: Vec<String>,
+    /// In the order the manifest lists them.
+    pub programs: Vec<Program>,
+    pub watch: Watch,
+}
+
+/// `publisher/name`, each 1 to 63 of `a-z`, `0-9` and `-`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Id {
+    pub publisher: String,
+    pub name: String,
+}
+
+impl Id {
+    /// `index` is not a publisher: the view keeps each one's index under
+    /// `index/`.
+    pub(crate) fn new(publisher: &str, name: &str) -> Option<Id> {
+        let named = is_id(publisher, 63) && is_id(name, 63) && publisher != "index";
+        named.then(|| Id {
+            publisher: publisher.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+}
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.publisher, self.name)
+    }
+}
+
+/// `major.minor.patch`, ordered as numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+impl Version {
+    /// `1.2.3`, each part written the one way a number is, so two versions that
+    /// are equal look the same.
+    pub(crate) fn read(text: &str) -> Option<Version> {
+        let mut parts = text.split('.').map(|part| {
+            let n: u32 = part.parse().ok()?;
+            (n.to_string() == part).then_some(n)
+        });
+        let version = Version(parts.next()??, parts.next()??, parts.next()??);
+        parts.next().is_none().then_some(version)
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+/// Whom an entry is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    Home,
+    Company,
+}
+
+impl Audience {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Audience::Home => "home",
+            Audience::Company => "company",
+        }
+    }
+}
+
+/// One program of an entry. So far each is a stream: a Wasm module in felixd.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    pub name: String,
+    /// The module's sha256, 64 hex digits.
+    pub module: String,
+    /// The outputs felixd keeps for the run's page (a felixd view).
+    pub view: Option<String>,
+    /// All it can see, in the order of the names.
+    pub names: Vec<Name>,
+    /// In the order the manifest lists them, which is the form's.
+    pub settings: Vec<Setting>,
+    /// Sets of settings of which at least one is given.
+    pub one_of: Vec<Vec<String>>,
+}
+
+/// A name a program sees, and what is behind it. So far each is a stream the
+/// program reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name {
+    pub name: String,
+    pub label: String,
+    pub read: Source,
+}
+
+/// Where a stream a program reads comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The person picks it at the start (`?`).
+    Asked,
+    /// Another program of the same entry writes it (`./name`).
+    Program(String),
+}
+
+/// A setting a person fills in. Its id is the module's own name for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting {
+    pub id: String,
+    pub label: String,
+    pub help: Option<String>,
+    pub kind: Kind,
+    pub required: bool,
+    /// What the module does when the setting is left out, for the form to show.
+    pub default: Option<String>,
+}
+
+/// What a setting holds, and so which control the form shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Text,
+    Number {
+        min: Option<f64>,
+        max: Option<f64>,
+        whole: bool,
+    },
+    /// Whole seconds, minutes, hours or days: `90s`, `5m`, `2h`, `1d`.
+    Duration {
+        min: Option<String>,
+    },
+    /// Where a field is in a JSON record, as a JSON pointer.
+    Field,
+    /// Places of fields, separated by commas. `*` in one is every element of
+    /// a list or every field of an object.
+    Fields,
+    /// `value=output` pairs, separated by commas.
+    Pairs,
+    /// A JSON object, such as a schema.
+    Json,
+}
+
+impl Kind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Kind::Text => "text",
+            Kind::Number { .. } => "number",
+            Kind::Duration { .. } => "duration",
+            Kind::Field => "field",
+            Kind::Fields => "fields",
+            Kind::Pairs => "pairs",
+            Kind::Json => "json",
+        }
+    }
+}
+
+/// What the page of a run shows of its own, beside the frame every run has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Watch {
+    pub healthy: Healthy,
+    pub figures: Vec<Figure>,
+    pub table: Option<Table>,
+    pub alerts: Vec<Alert>,
+}
+
+/// A figure, computed over the entries of a program's view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Figure {
+    pub id: String,
+    pub label: String,
+    /// The program whose view it reads.
+    pub program: String,
+    pub show: Show,
+    /// The field of each entry it reads.
+    pub of: Option<String>,
+    /// Only the entries whose `of` is this.
+    pub is: Option<String>,
+    /// When the figure is a bad sign.
+    pub bad: Option<(Op, f64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    Count,
+    Sum,
+    Min,
+    Max,
+}
+
+impl Show {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Show::Count => "count",
+            Show::Sum => "sum",
+            Show::Min => "min",
+            Show::Max => "max",
+        }
+    }
+}
+
+/// The entries of a program's view, one a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Table {
+    pub program: String,
+    pub columns: Vec<Column>,
+    /// The field and value whose rows come first.
+    pub first: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Column {
+    pub field: String,
+    pub label: String,
+    pub show: Cell,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cell {
+    Text,
+    Number,
+    Time,
+    State,
+}
+
+impl Cell {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Cell::Text => "text",
+            Cell::Number => "number",
+            Cell::Time => "time",
+            Cell::State => "state",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub when: When,
+    /// How long it has to hold first.
+    pub lasts: Option<String>,
+    /// One sentence. `{key}` is the entry's key.
+    pub say: String,
+}

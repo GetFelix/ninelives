@@ -1,0 +1,279 @@
+# The production image's services, appended to images/init.toml in the
+# production image only (docs/components/image.md, "Variants"): what a
+# machine that joins a cluster runs beyond the services every image has.
+# The issuer image is provisioned, not joined, and the test and development
+# images join nothing, so none of them has these. Only [[service]] tables
+# belong here: the image build refuses anything else.
+
+# The first-boot join (join.md; #5): nl-join, phase 2, once, on the first
+# boot only (PID 1 skips it once $DATA/join/role exists). It reads the
+# config partition on fd 3, which PID 1 opens for it, attests with the TPM
+# that PID 1 gives its group on the first boot (attested-join.md), waits
+# for the time service's synchronized clock, makes one TCP connection to
+# the issuer's port and writes only its own outputs (join.md, "Privileges,
+# sandbox and egress"). --join-env is the union of the services'
+# join_env, in byte order, which init check holds it to: the names the
+# issuer may send this machine.
+[[service]]
+name = "join"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "once"
+first_boot = true
+exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-env", "FELIXD_NODE_ID,FELIX_AUTH_TENANT,FELIX_BOOTSTRAP_TOKEN,FELIX_BROKERS,FELIX_CLIENT_ADVERTISE_ADDR,FELIX_CONTROLPLANE_URL,FELIX_NODE_ADVERTISE_ADDR,FELIX_NODE_ID,FELIX_RAFT_CLUSTER_ID,FELIX_RAFT_INITIAL_CLUSTER_STATE,FELIX_RAFT_NODE_ID,FELIX_RAFT_PEERS,FELIX_SERVER_NAME,NINELIVES_ATTESTED,NINELIVES_ISSUERS,NINELIVES_ISSUER_NAME"]
+uid = 920
+gid = 920
+seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
+landlock = { read = ["/usr", "/proc", "/var/lib/ninelives"], execute = ["/usr"], write = ["/var/lib/ninelives/join", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials"], devices = ["/dev/null", "/dev/tpmrm0"] }
+connect = ["tcp/7443"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 16 }
+
+
+# Felix and felixd after the join (#6; formation.md, felix-tokens.md,
+# renew.md). Every path is on the data partition the join wrote: each
+# service's certificates in credentials/<service>, the roots in trust/.
+# The values that differ between machines or clusters come from the join
+# (join_env): the issuer sends FELIXD_NODE_ID, FELIX_NODE_ID, FELIX_BROKERS
+# and, on a core machine, the Raft values; the join adds NINELIVES_* and,
+# on a core machine, FELIX_BOOTSTRAP_TOKEN; the rest comes from the
+# issuer's `config` env, which must therefore carry FELIX_AUTH_TENANT,
+# FELIX_CONTROLPLANE_URL (https://<core address>:8443), FELIX_RAFT_CLUSTER_ID
+# and FELIX_SERVER_NAME (the cluster's broker name). The init refuses a
+# machine's whole join env when a name its role's services list is missing,
+# so a cluster whose config lacks one starts none of these. Felix publishes
+# its server for x86_64 only (felix#2797): on aarch64 the control plane and
+# the broker cannot start, so such a machine cannot take a core or storage
+# role. The seccomp profiles were recorded from the smoke test's Felix
+# (images/test/init.toml), which runs the same programs without TLS on the
+# API and with a Raft peer token; the image build's check of the qemu
+# boot's syscall trace is what shows whether TLS everywhere needs more.
+
+# nl-tpm (attested-join.md, "Who opens the TPM"): signs renewals with the
+# cluster key for the renewal helpers on an attested core machine; with no
+# cluster key it waits without a socket. --callers is every renewal
+# helper's uid, which init check holds it to.
+[[service]]
+name = "nl-tpm"
+roles = ["core"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-tpm", "--data", "/var/lib/ninelives", "--callers", "1101,1102,1105"]
+uid = 1200
+gid = 1200
+seccomp = "/usr/lib/ninelives/seccomp/tpm.bpf"
+landlock = { read = ["/var/lib/ninelives/tpm"], execute = ["/usr"], write = ["/run/ninelives/tpm"], devices = ["/dev/tpmrm0"] }
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+# The renewal helpers (renew.md), one per service with certificates, at
+# that service's uid, writing only its credential directory. Each connects
+# to the issuer; the broker's and felixd's also exchange issuer assertions
+# for Felix tokens at the control plane when their service's token chain
+# is dead (felix-tokens.md), so they take the control plane's URL and the
+# tenant too. In phase 3, beside the services they renew or before them.
+[[service]]
+name = "renew-controlplane"
+roles = ["core"]
+phase = 3
+kind = "long-running"
+renews = "control-plane"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "control-plane", "--data", "/var/lib/ninelives"]
+uid = 1101
+gid = 1101
+join_env = ["NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/control-plane"] }
+connect = ["tcp/7443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+[[service]]
+name = "renew-broker"
+roles = ["core", "storage"]
+phase = 3
+kind = "long-running"
+renews = "broker"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "broker", "--data", "/var/lib/ninelives"]
+uid = 1102
+gid = 1102
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/broker"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+[[service]]
+name = "renew-felixd"
+roles = ["core", "storage", "worker"]
+phase = 3
+kind = "long-running"
+renews = "felixd"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "felixd", "--data", "/var/lib/ninelives"]
+uid = 1105
+gid = 1105
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/felixd"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+# The control plane (formation.md, "What a core machine is given" and "The
+# cluster tenant"). Raft peers authenticate by mutual TLS with the Raft
+# certificate, which names the member (felix#2802), so there is no peer
+# token. The API takes TLS with the cluster's client CA and binds each
+# token to its caller's certificate (S10). The bootstrap listener is on
+# loopback only, with the token the join made on this machine, for nl-form
+# (the service `form` below).
+# FELIX_CONTROLPLANE_STORAGE_BACKEND = raft makes a member without the Raft
+# values refuse to start, rather than run on an empty store in memory.
+[[service]]
+name = "control-plane"
+roles = ["core"]
+phase = 3
+kind = "long-running"
+exec = ["/usr/lib/felix/felix-controlplane"]
+uid = 1101
+gid = 1101
+state_dir = "control-plane"
+quota = "1G"
+on_launcher_loss = "reboot"
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_STORAGE_BACKEND = "raft", FELIX_RAFT_DATA_DIR = "/var/lib/ninelives/control-plane/raft", FELIX_RAFT_BIND_ADDR = "0.0.0.0:9444", FELIX_RAFT_TLS_CERT = "/var/lib/ninelives/credentials/control-plane/raft.pem", FELIX_RAFT_TLS_KEY = "/var/lib/ninelives/credentials/control-plane/raft.key", FELIX_RAFT_TLS_CA = "/var/lib/ninelives/trust/raft.pem", FELIX_CONTROLPLANE_BIND = "0.0.0.0:8443", FELIX_CONTROLPLANE_TLS_CERT = "/var/lib/ninelives/credentials/control-plane/api.pem", FELIX_CONTROLPLANE_TLS_KEY = "/var/lib/ninelives/credentials/control-plane/api.key", FELIX_CONTROLPLANE_TLS_CLIENT_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_CONTROLPLANE_METRICS_BIND = "127.0.0.1:9101", FELIX_BOOTSTRAP_ENABLED = "true", FELIX_BOOTSTRAP_BIND_ADDR = "127.0.0.1:9095" }
+join_env = ["FELIX_BOOTSTRAP_TOKEN", "FELIX_RAFT_CLUSTER_ID", "FELIX_RAFT_INITIAL_CLUSTER_STATE", "FELIX_RAFT_NODE_ID", "FELIX_RAFT_PEERS"]
+seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/credentials/control-plane", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/control-plane"], execute = ["/usr/lib"] }
+listen = ["tcp/8443", "tcp/9444"]
+# The bootstrap listener and the metrics listener, on loopback only.
+listen_local = ["tcp/9095", "tcp/9101"]
+connect = ["tcp/9444"]
+stop_timeout_s = 30
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 1000, memory_min = "0", memory_low = "256M", memory_max = "1G", io_weight = 1000, pids_max = 512 }
+
+# nl-form (formation.md, "The cluster tenant"): once on every core machine,
+# after the control plane, it sends the issuer's seed to its own control
+# plane's bootstrap listener with the token the join made, and records in
+# its state directory that the tenant exists; every later start sees that
+# and exits 0. A core machine joined after formation has no seed and exits
+# 0 at once. It runs at a uid of its own, not the control plane's: the
+# token comes in its env from join/env (join_env), and the seed is in its
+# own credential directory, so it can read neither the control plane's keys
+# nor its Raft store, and the control plane cannot change its record.
+# connect_local lets it reach tcp/9095 on loopback and nowhere else: its
+# line in the packet filter names the interface lo. A run waits up to 270 s for a leader
+# and exits 75 to be started again; felixd's phase on a core machine waits
+# for it.
+[[service]]
+name = "form"
+roles = ["core"]
+phase = 4
+kind = "once"
+exec = ["/usr/lib/ninelives/nl-form", "--data", "/var/lib/ninelives"]
+uid = 1106
+gid = 1106
+state_dir = "form"
+quota = "1M"
+join_env = ["FELIX_AUTH_TENANT", "FELIX_BOOTSTRAP_TOKEN", "FELIX_RAFT_INITIAL_CLUSTER_STATE"]
+seccomp = "/usr/lib/ninelives/seccomp/form.bpf"
+landlock = { read = ["/var/lib/ninelives/credentials/form"], execute = ["/usr"], write = ["/var/lib/ninelives/form"] }
+connect_local = ["tcp/9095"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+# The broker (formation.md, "A broker's own address"), as two services that
+# run one program at one account, uid 1102, and never on one machine: the
+# init's role variants (init.md, "Role variants"). Both share the broker's
+# credential directory, which the join writes as credentials/broker, and its
+# renewal helper, renew-broker. Each advertises its machine's fixed address,
+# which the issuer gives in FELIX_NODE_ADVERTISE_ADDR at the internal port,
+# 5001, the port FELIX_INTERNAL_BIND binds.
+#
+# On a core machine, `broker`: internal-only (join.md, "Core machines are
+# internal-only"). FELIX_NODE_ROLE = internal places no shard on it (T72),
+# and only the internal port is listed, so the client port stays closed
+# (S7); its client listener is configured as S10 asks for, and nothing
+# reaches it.
+[[service]]
+name = "broker"
+roles = ["core"]
+phase = 4
+kind = "long-running"
+exec = ["/usr/lib/felix/felix-broker"]
+uid = 1102
+gid = 1102
+state_dir = "broker"
+quota = "64G"
+on_launcher_loss = "reboot"
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_NODE_ROLE = "internal", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker/durable" }
+join_env = ["FELIX_CONTROLPLANE_URL", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID"]
+seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/broker", "/var/lib/ninelives/credentials/broker"], execute = ["/usr/lib"] }
+listen = ["udp/5001"]
+# The metrics listener, on loopback only.
+listen_local = ["tcp/9100"]
+connect = ["tcp/8443", "udp/5001"]
+stop_timeout_s = 60
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 1000, memory_min = "0", memory_low = "512M", memory_max = "4G", io_weight = 1000, pids_max = 1024 }
+
+# On a storage machine, `broker-storage`: the cluster's brokers, which hold
+# tenants' shards and serve clients. It has no FELIX_NODE_ROLE, so the
+# control plane places shards on it, and it listens on the client port, 5000,
+# as well as the internal one. The issuer gives FELIX_CLIENT_ADVERTISE_ADDR at
+# the client port its config names, the one FELIX_BROKERS lists. Its own
+# state directory holds its log.
+[[service]]
+name = "broker-storage"
+roles = ["storage"]
+role_variant_of = "broker"
+phase = 4
+kind = "long-running"
+exec = ["/usr/lib/felix/felix-broker"]
+uid = 1102
+gid = 1102
+state_dir = "broker-storage"
+quota = "64G"
+on_launcher_loss = "reboot"
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_CONTROLPLANE_CLIENT_CERT = "/var/lib/ninelives/credentials/broker/cp-client.pem", FELIX_CONTROLPLANE_CLIENT_KEY = "/var/lib/ninelives/credentials/broker/cp-client.key", FELIX_NODE_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node.jwt", FELIX_NODE_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/broker/node-refresh.jwt", FELIX_QUIC_BIND = "0.0.0.0:5000", FELIX_TLS_CERT = "/var/lib/ninelives/credentials/broker/tls.pem", FELIX_TLS_KEY = "/var/lib/ninelives/credentials/broker/tls.key", FELIX_TLS_REQUIRE_CERT = "true", FELIX_TLS_CLIENT_CA = "/var/lib/ninelives/trust/cluster.pem", FELIX_TLS_CLIENT_CERT_BIND_SUBJECT = "true", FELIX_INTERNAL_BIND = "0.0.0.0:5001", FELIX_INTERNAL_TLS_CERT = "/var/lib/ninelives/credentials/broker/internal.pem", FELIX_INTERNAL_TLS_KEY = "/var/lib/ninelives/credentials/broker/internal.key", FELIX_INTERNAL_TLS_CA = "/var/lib/ninelives/trust/internal.pem", FELIX_BROKER_METRICS_BIND = "127.0.0.1:9100", FELIX_DURABLE_STORAGE_DIR = "/var/lib/ninelives/broker-storage/durable" }
+join_env = ["FELIX_CLIENT_ADVERTISE_ADDR", "FELIX_CONTROLPLANE_URL", "FELIX_NODE_ADVERTISE_ADDR", "FELIX_NODE_ID"]
+seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/broker-storage", "/var/lib/ninelives/credentials/broker"], execute = ["/usr/lib"] }
+listen = ["udp/5000", "udp/5001"]
+# The metrics listener, on loopback only.
+listen_local = ["tcp/9100"]
+connect = ["tcp/8443", "udp/5001"]
+stop_timeout_s = 60
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 1000, memory_min = "0", memory_low = "512M", memory_max = "4G", io_weight = 1000, pids_max = 1024 }
+
+# felixd (docs/felixd-contract.md, "Running it"), on every role. It
+# presents its client certificate to the brokers and refreshes its own
+# Felix tokens, writing both token files in its credential directory
+# (felix-tokens.md); renew-felixd writes them only when the chain is dead.
+# Until the cluster has formed, felixd init has run and a storage broker
+# answers, it exits at start and is restarted with backoff
+# (felixd-contract.md, "Starting"; formation.md, "felixd init").
+[[service]]
+name = "felixd"
+roles = ["core", "storage", "worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/felixd/felixd", "agent"]
+uid = 1105
+gid = 1105
+on_launcher_loss = "reboot"
+env = { RUST_LOG = "info", NO_COLOR = "1", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/token.jwt", FELIXD_REFRESH_TOKEN_FILE = "/var/lib/ninelives/credentials/felixd/refresh.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/felixd/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/felixd/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_CONTROLPLANE_URL", "FELIX_SERVER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/felixd.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/var/lib/ninelives/trust"], write = ["/var/lib/ninelives/credentials/felixd"], execute = ["/usr/lib"] }
+connect = ["udp/5000", "tcp/8443"]
+stop_timeout_s = 135
+rlimits = { nofile = 65536 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "1G", io_weight = 100, pids_max = 512 }

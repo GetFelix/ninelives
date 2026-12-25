@@ -5,10 +5,12 @@
 | Call | Does |
 |---|---|
 | `VmSpec::check` | 1 to 64 vCPUs, 128 MiB to 1 TiB of memory in even MiB, 1 to 8 disks with one boot disk and unique serials, a storage-local volume id for each disk and for the firmware's vars store, no two the same, up to 4 NICs with unique unicast MACs, each on a VLAN from 1 to 4094 |
-| `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, each disk, each tap. The pool puts them on fd 0, then 3 upward |
+| `fd_order(spec)` | The fds a start passes, in order: QMP socket, console socket, UEFI variables, the app's channel socket (a VM with an app), each disk, the seed or the app's description, each tap. The pool puts them on fd 0, then 3 upward |
+| `App` | The app runner's description ([app-runner.md](../../docs/components/app-runner.md), #508), in place of cloud-init: 1 byte to 64 KiB, no NUL; `App::image` is the description disk (serial `app`), the description then zeros to whole sectors, for the driver to pass as a sealed, read-only memfd. A VM with an app also gets a virtio serial bus with one port, `ninelives.app.0`, whose host end is a listening socket like the console's |
+| `Source` | What holds a disk: a storage-local volume the VM owns, or an image of kind `disk` (64 lower-case hex, its SHA-256) and the namespace it is opened from, always read-only and shared, never copied |
 | `args(spec)` | QEMU's arguments, naming each fd by the number the child sees |
 | `CloudInit::image` | A cloud image's NoCloud seed (#329): `meta-data`, `user-data` and `network-config` on ISO 9660 labelled `cidata`, for the driver to pass as a sealed, read-only memfd |
-| `qmp::Session` | QMP on the control socket: the handshake, `query-status`, `system_powerdown`, `quit`, and events, all bounded and parsed as untrusted |
+| `qmp::Session` | QMP on the control socket: the handshake, `query-status`, `system_powerdown`, `quit`, and events, all bounded and parsed as untrusted; `add_screen_client`, which sends a descriptor with `getfd` and makes it a client of the VNC server with `add_client` ([vm-console.md](../../docs/components/vm-console.md)) |
 | `next(desired, qemu, history, claim, now)` | The driver's next step for one VM: open its disks, start, power down, kill, drain, release, wait, or nothing |
 
 `next` is the driver loop's decision, pure so each rule is tested alone (felixd's [driver-workloads.md](https://github.com/GetFelix/felixd/blob/main/docs/driver-workloads.md), "Reconciling"):
@@ -27,7 +29,7 @@ What the command line holds, and why:
 
 - **Nothing opened by path** but OVMF's code under `/usr` (and `/dev/kvm`, which the pool's Landlock rule allows). Disks and the variable store come in through fd sets (`-add-fd`, `/dev/fdset/N`), the tap as `fd=`, QMP and the console as listening sockets the driver binds under its run directory and passes (`server=on,wait=off`), so a driver that restarts connects to them again. A read-only disk's fd must be opened read-only, since QEMU takes an fd from a set only if its access mode matches. The option ROMs QEMU would load for a virtio NIC and for the APIC are turned off; the firmware has its own network driver.
 - **`-sandbox on`** with every option denied (obsolete calls, privilege changes, `execve`, resource changes), under the pool's own filter (T86).
-- **No defaults** (`-nodefaults -no-user-config`), no display, no USB, no SMM, guest memory not merged with other guests' (`mem-merge=off`) and left out of core dumps.
+- **No defaults** (`-nodefaults -no-user-config`), no display but a VNC server with no listener and a `bochs-display` device for the screen console, which a client reaches only through a descriptor passed over QMP, no USB, no SMM, guest memory not merged with other guests' (`mem-merge=off`) and left out of core dumps.
 - **Disks** are raw with `O_DIRECT` and native AIO, and pass discards through, so a guest's TRIM punches holes in its sparse file ([0021](../../docs/decisions/0021-vm-disks-are-files.md)).
 - **Entropy** from `rng-builtin` (QEMU's `getrandom`), not a path under `/dev`.
 - **`kernel-irqchip=split`**, because the compute kernel has no in-kernel I/O APIC ([kernel.md](../../docs/components/kernel.md)): KVM keeps the local APICs and QEMU does the rest.

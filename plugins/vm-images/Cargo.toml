@@ -1,0 +1,62 @@
+[package]
+name = "nl-vm-images"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "NineLives' VM image library: image entries, the upload stream's chunks and checks, and a bounded qcow2 reader (#328)"
+publish = false
+
+[dependencies]
+# SHA-256 for ids and parts; X25519, HKDF and ChaCha20-Poly1305 for the
+# sealed link answers. The cryptography vm-backup, the join and the issuer
+# already carry.
+ring = { version = "0.17.14", default-features = false }
+# A qcow2's compressed clusters are raw deflate.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+# Flattening a container image (app-runner.md): its manifests and config
+# are JSON, its layers tar, gzip or zstd. Pure Rust, so fx builds them on
+# macOS too; gzip through miniz_oxide, which the qcow2 reader uses.
+# Only with the `flat` feature: no cluster machine parses a container image
+# (app-runner.md, R1), so the crates storage-local and nl-backup build carry
+# none of it.
+serde_json = { version = "1.0.157", optional = true }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"], optional = true }
+ruzstd = { version = "0.9.1", optional = true }
+
+[[example]]
+name = "flatten"
+required-features = ["flat"]
+
+[features]
+flat = ["dep:serde_json", "dep:flate2", "dep:ruzstd"]
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

@@ -1,0 +1,80 @@
+# nl-form's seccomp profile (docs/components/formation.md, "The cluster
+# tenant"; docs/components/init.md, "Service profiles").
+# scripts/image_seccomp.py compiles it at image build into
+# /usr/lib/ninelives/seccomp/form.bpf for each architecture once a service
+# names it; a call not listed here is refused with EKEYREJECTED.
+#
+# Recorded from nl-form under strace on glibc 2.39 (x86_64), every path run
+# for real against a fake bootstrap listener on 127.0.0.1:9095 and a $DATA
+# laid out as the init and the join leave it: two 503s and then a 200, which
+# writes form/formed; a start with form/formed already there, which
+# contacts nothing; a 409; a 401 for a wrong token; nothing listening, cut
+# short with SIGINT in its wait; a member that is not founding; a missing
+# --data directory; and bad arguments. It starts no thread. What the runs
+# could not reach is taken from join/src/formd.rs, formation.rs and data.rs,
+# and each such rule says so. Calls only aarch64 has are listed beside
+# their x86_64 forms; scripts/image_seccomp.py leaves out what an
+# architecture lacks.
+#
+# Narrower than nl-renew's: one IPv4 TCP connection to loopback and nothing
+# else, no Unix socket, no IPv6, no clock state, no directory made or link
+# read, no syncfs.
+#
+# Not allowed, though a run outside the image makes it: sched_getaffinity,
+# which glibc's pthread_getattr_np makes for std's main-thread stack guard
+# after reading /proc/self/maps. Landlock gives nl-form no /proc, so glibc
+# stops before it, and std goes on without the guard's bounds when either
+# fails.
+
+program = "/usr/lib/ninelives/nl-form"
+
+[[allow]]
+why = "$DATA: credentials/form/seed.json read, form/formed checked and written whole (a temporary file, fchmod, fsync, rename, the directory's fsync, and unlinkat of the temporary file when a step fails, from join/src/data.rs); every file call is confined by Landlock and RESOLVE_BENEATH, not here. write is also the one stderr line per event"
+calls = ["open", "openat", "openat2", "close", "read", "write", "fstat", "newfstatat", "fchmod", "fsync",
+         "renameat", "renameat2", "unlinkat"]
+
+[[allow]]
+why = "The dynamic loader reads its libraries with pread64"
+calls = ["pread64"]
+
+[[allow]]
+why = "The clock: Instant through the vDSO, real calls where the clock source has none; the wait between calls, restarted after a stop and continue"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "restart_syscall"]
+
+[[allow]]
+why = "One TCP connection to the bootstrap listener on 127.0.0.1, IPv4 only"
+calls = ["socket"]
+args = [{ arg = 0, in = [2] }, { arg = 1, mask = 0xf, in = [1] }]   # AF_INET; SOCK_STREAM
+
+[[allow]]
+why = "std's connect_timeout (nonblocking connect, poll), reading the answer and writing the request; poll also checks fds 0 to 2 at std's start"
+calls = ["connect", "poll", "ppoll", "recvfrom", "sendto"]
+
+[[allow]]
+why = "The read and write timeouts on the connection (SO_RCVTIMEO, SO_SNDTIMEO)"
+calls = ["setsockopt"]
+args = [{ arg = 1, in = [1] }, { arg = 2, in = [20, 21] }]   # SOL_SOCKET; SO_RCVTIMEO_OLD, SO_SNDTIMEO_OLD
+
+[[allow]]
+why = "std's connect_timeout reads SO_ERROR when the connection fails (recorded with nothing listening)"
+calls = ["getsockopt"]
+args = [{ arg = 1, in = [1] }, { arg = 2, in = [4] }]   # SOL_SOCKET; SO_ERROR
+
+[[allow]]
+why = "std's connect_timeout sets the socket nonblocking and back with FIONBIO; no other ioctl"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "glibc asks for 8 bytes at start (GRND_NONBLOCK); nl-form uses no randomness of its own"
+calls = ["getrandom"]
+
+[[allow]]
+why = "Memory: glibc's allocator; madvise and mremap were not seen in the runs, but the allocator makes them for large or freed blocks"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup (stack guard, SIGPIPE), the launcher's execve; a panic aborts through glibc's abort (blocked signals, SIGABRT to itself)"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "rt_sigaction",
+         "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "access", "faccessat", "faccessat2", "getpid", "gettid",
+         "tgkill", "exit", "exit_group"]

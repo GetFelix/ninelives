@@ -8,10 +8,11 @@
 | `gate` | The one gate every write to a copy passes (V3, V4, V11): it lets writes in only at its ticket (epoch, then session). A higher ticket refuses later writes at the old one at once, waits for those in hand, and has a new epoch durable before anything enters at it. A failed write, flush or persist closes it for good |
 | `copy` | `volumes/<id>.raw`, its length fixed when made: writes, reads and zeros within it, a flush, and the SHA-256 of each 64 KiB region |
 | `region` | The regions written since the copies were last equal, in memory only, and whether that map can be trusted: only if it ran without a break since they were equal (V7) |
+| `holder` | The holder's states for a volume (both, hold, one, catching up, adding, over): where a write goes, when it is answered, and which event moves it on |
 | `keeper` | The keeper's side of a session: the hello raises the copy's gate and is answered once a new epoch is durable here (V4, V8); each frame then enters the gate, is applied, and is answered in order; a failure here closes the copy (V11) |
 | `state` | `state/<volume>`: the copy's random id and the highest epoch it has seen, parsed strictly and replaced whole with the file and directory synced |
 
-**Not yet:** the holder's side and catching up, the NBD server QEMU attaches to, the peer connection and its TLS, the requests to the log, and the service around them.
+**Not yet:** the holder's sessions and the catching up itself, the NBD server QEMU attaches to, the peer connection and its TLS, the requests to the log, and the service around them.
 
 ```
 cargo test

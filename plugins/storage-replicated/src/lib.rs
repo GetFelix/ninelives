@@ -11,6 +11,7 @@
 pub mod copy;
 pub mod frame;
 pub mod gate;
+pub mod holder;
 pub mod keeper;
 pub mod region;
 pub mod state;

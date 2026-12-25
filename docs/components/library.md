@@ -208,7 +208,7 @@ index played back, with the program.
 - **Who holds the signing key, and where.** Needed before the first index.
   Until then the eight entries are files in `library/entries/`, with zeros for
   the module's hash.
-- **Where felixd publishes the four modules.** Its releases hold only
+- **Where felixd publishes the eight modules.** Its releases hold only
   `felixd`. The hashes come from there.
 - **Keeping an offered module.** `fx library sync` puts each entry's module in
   felixd's `modules` cache, so a start uploads nothing. `felixd gc --modules`

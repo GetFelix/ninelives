@@ -236,6 +236,8 @@ fn workload_state(w: &data::Workload) -> (&'static str, &'static str) {
     match w.stand {
         Stand::NeedsYou => ("bad", "needs you"),
         Stand::Runs if w.falls_behind() => ("warn", "behind"),
+        // Whether it keeps up is not known.
+        Stand::Runs if w.may_be_behind() => ("ok", "runs"),
         Stand::Runs => ("ok", "ok"),
         Stand::Waits => ("dim", "waiting"),
         Stand::Stopped => ("dim", "stopped"),

@@ -46,10 +46,7 @@ pub(crate) fn Workloads() -> Element {
     let all = read.value().cloned().unwrap_or_default();
     drop(read);
     let tally = Tally::of(&all);
-    let (most, most_by) = match tally.most_behind.clone() {
-        Some((name, n)) => (name, n.to_string()),
-        None => ("every workload keeps up".to_string(), "0".to_string()),
-    };
+    let (most, most_unit, most_by) = tally.most();
     let picked = moment
         .workload
         .read()
@@ -148,10 +145,10 @@ pub(crate) fn Workloads() -> Element {
             }
             Kpi {
                 label: "Most behind",
-                value: most_by,
-                small: "records".to_string(),
+                value: most,
+                small: most_unit.to_string(),
                 spark: if whole { vec![0.0, 1.7, 5.0, 8.3, 10.8, 14.9, 17.4, 19.0, 21.5, 23.2, 24.0, 24.0] } else { vec![] },
-                {most}
+                {most_by}
             }
             if whole {
                 Kpi {
@@ -165,6 +162,9 @@ pub(crate) fn Workloads() -> Element {
                     label: "Behind",
                     value: "{tally.behind}",
                     "by more than {data::KEEPS_UP} records"
+                    if tally.unsure > 0 {
+                        ", {tally.unsure} more may be"
+                    }
                 }
             }
         }

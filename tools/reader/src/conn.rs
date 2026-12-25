@@ -4,7 +4,7 @@
 //! are checked again on every read.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// A broker to dial: an address, or a `host:port` name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +70,16 @@ pub fn check_files(conn: &Conn) -> Result<(), String> {
         return Err(format!("{} is not a file", conn.ca_file.display()));
     }
     Ok(())
+}
+
+/// When each file a connection reads was last changed.
+pub fn changed(conn: &Conn) -> Vec<Option<SystemTime>> {
+    let identity = conn.identity.iter().flat_map(|(cert, key)| [cert, key]);
+    [&conn.token_file, &conn.ca_file]
+        .into_iter()
+        .chain(identity)
+        .map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
+        .collect()
 }
 
 /// Reads the token, checking the file again each time.

@@ -20,7 +20,8 @@ same thing for the same record.
 
 It reads and does not write. The interface everything reads through has no
 method for it, a test fails if `src/felix.rs` calls anything but `read`,
-`cache_get` and `offset_for_time`, and no other file may name the client. The
+`offset_for_time`, `cache_get`, `cache_get_versioned` and
+`watch_cache_retained`, and no other file may name the client. The
 client itself could write what its user may, so the crate keeps it private
 unless the `write` feature is on. `fx` turns that on for `fx run`. Mission
 control must not.

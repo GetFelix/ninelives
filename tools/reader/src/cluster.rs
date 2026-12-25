@@ -68,9 +68,8 @@ pub struct Workload {
     pub id: String,
     /// One of felixd's own, as admission.
     pub system: bool,
-    /// Who holds the lease. A lease this build cannot read is no holder, and
-    /// makes the state unknown.
-    pub holder: Option<Lease>,
+    /// Who holds the lease, if anyone does, or why this build cannot read it.
+    pub holder: Result<Option<Lease>, String>,
     /// What its streams say, or why they could not be read.
     pub found: Result<Standing, Unread>,
 }
@@ -99,7 +98,16 @@ pub struct Standing {
     pub last_micros: Option<u64>,
     /// Input records it has not taken yet, over all its inputs. `None` when
     /// nothing within the bounds of a look shows how far it is.
-    pub behind: Option<u64>,
+    pub behind: Option<Behind>,
+}
+
+/// How many input records a workload has not taken. One that writes nothing
+/// for an input leaves no mark of having read it until its next snapshot, so
+/// this is a range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Behind {
+    pub at_least: u64,
+    pub at_most: u64,
 }
 
 /// What one look leaves for the next. A snapshot can hold a workload's whole
@@ -120,11 +128,11 @@ pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, Rea
     let rows = specs.iter().map(|(id, spec)| {
         let lease = leases.get(id.as_str());
         async move {
-            let holder = lease.and_then(|l| l.as_ref().ok()).cloned();
-            let found = match lease {
-                Some(Err(why)) => Err(Unread::Records(format!("its lease: {why}"))),
-                _ => {
-                    let read = standing(log, memory, id, spec, holder.as_ref());
+            let holder = lease.cloned().transpose();
+            let found = match &holder {
+                Err(why) => Err(Unread::Records(format!("its lease: {why}"))),
+                Ok(held) => {
+                    let read = standing(log, memory, id, spec, held.as_ref());
                     timeout(ROW_WITHIN, read).await.unwrap_or_else(|_| {
                         let within = ROW_WITHIN.as_secs();
                         let why = format!("no answer within {within} seconds");
@@ -200,39 +208,52 @@ async fn standing<L: Log + Caches>(
     })
 }
 
-/// How many input records the workload has not taken.
 async fn behind<L: Log>(
     log: &L,
     memory: &Memory,
     id: &str,
     spec: &WorkloadSpec,
     outputs: u64,
-) -> Result<Option<u64>, Unread> {
-    let next = if spec.merged() {
-        let (_, recent) = end_of(log, &names::merge_stream(id), 1).await?;
-        let last = recent
-            .last()
-            .map(|r| merge::decode(&r.payload))
-            .transpose()
-            .map_err(|e| Unread::Records(format!("its merge log: {e}")))?;
-        merge::cursor(last.as_ref(), spec.sources().len())
-            .map_err(|e| Unread::Records(format!("its merge log: {e}")))?
-    } else {
-        let written = last_of(log, &spec.output, outputs, written).await?;
-        let (snaps, taken) = snapshot(log, memory, id).await?;
-        // With none on a stream it starts at the first input, unless the
-        // bound hid one.
-        if (written.is_none() && outputs > LOOK_BACK) || (taken.is_none() && snaps > LOOK_BACK) {
-            return Ok(None);
-        }
-        vec![status::next_step(written, taken)]
-    };
-    let mut behind = 0u64;
-    for (input, next) in spec.sources().iter().zip(next) {
-        let (tail, _) = end_of(log, input, 0).await?;
-        behind = behind.saturating_add(tail.saturating_sub(next));
+) -> Result<Option<Behind>, Unread> {
+    let written = last_of(log, &spec.output, outputs, written).await?;
+    let (snaps, taken) = snapshot(log, memory, id).await?;
+    // With none on a stream it starts at the first input, unless the bound
+    // hid one.
+    if (written.is_none() && outputs > LOOK_BACK) || (taken.is_none() && snaps > LOOK_BACK) {
+        return Ok(None);
     }
-    Ok(Some(behind))
+    let next = status::next_step(written, taken);
+    // It may have read on since, by as much as one snapshot is from the next.
+    // Not when nothing ran it yet.
+    let since = if outputs == 0 && snaps == 0 {
+        0
+    } else {
+        spec.snapshot_every
+    };
+    let range = |left: u64| Behind {
+        at_least: left.saturating_sub(since),
+        at_most: left,
+    };
+    let sources = spec.sources();
+    if let ([only], false) = (sources.as_slice(), spec.merged()) {
+        let (tail, _) = end_of(log, only, 0).await?;
+        return Ok(Some(range(tail.saturating_sub(next))));
+    }
+    // Its steps are entries of its merge log, which says what was taken from
+    // each input. The entries it has not stepped through are left to do too.
+    let (steps, recent) = end_of(log, &names::merge_stream(id), 1).await?;
+    let unread = |e: String| Unread::Records(format!("its merge log: {e}"));
+    let last = recent.last().map(|r| merge::decode(&r.payload));
+    let last = last.transpose().map_err(|e| unread(e.to_string()))?;
+    let cursor = merge::cursor(last.as_ref(), sources.len()).map_err(|e| unread(e.to_string()))?;
+    let mut left = range(steps.saturating_sub(next));
+    for (input, next) in sources.iter().zip(cursor) {
+        let (tail, _) = end_of(log, input, 0).await?;
+        let unmerged = tail.saturating_sub(next);
+        left.at_least = left.at_least.saturating_add(unmerged);
+        left.at_most = left.at_most.saturating_add(unmerged);
+    }
+    Ok(Some(left))
 }
 
 /// The snapshot stream's next offset and its latest snapshot.

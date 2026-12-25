@@ -8,18 +8,21 @@
 //! The client itself can write, so it stays in here. Only the `write` feature
 //! hands it out, for `fx run`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use felix_client::{
     AuthError, BrokerError, CacheWatchFilter, CacheWatchItem, Client, ClientConfig, ClientIdentity,
-    CursorErrorReason, ErrorCode, ReconnectPolicy, Seed, SubscribeCursorError, TokenFuture,
-    TokenProvider, quic_client_config, quic_client_config_with_identity, root_store_from_pem_file,
+    ClusterCacheWatch, Connection, CursorErrorReason, ErrorCode, ReconnectPolicy, Seed,
+    SubscribeCursorError, TokenFuture, TokenProvider, quic_client_config,
+    quic_client_config_with_identity, root_store_from_pem_file,
 };
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use crate::check;
 use crate::cluster::Caches;
@@ -30,6 +33,8 @@ use crate::walk::{Log, Page, ReadError, Rec};
 
 /// Streams have one shard, as felixd uses them.
 const SHARD: u32 = 0;
+/// How long the broker behind a listed cache may take to show it is there.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 
 /// The token file, read again each time Felix asks.
 struct TokenFile(std::path::PathBuf);
@@ -48,6 +53,53 @@ pub struct Felix {
     namespace: String,
     system: String,
     timeout: Duration,
+    lists: Mutex<HashMap<String, Kept>>,
+}
+
+/// A cache's entries, kept current by a watch that stays open. A watch for
+/// each listing would leave one more on the broker every time: a dropped one
+/// ends there at the cache's next write
+/// (https://github.com/GetFelix/felix/issues/4181).
+struct Kept {
+    listed: watch::Receiver<Listed>,
+    /// The broker the watch is on.
+    broker: Arc<Connection>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct Listed {
+    entries: BTreeMap<String, Vec<u8>>,
+    /// Every entry there was at the start has arrived.
+    whole: bool,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Keeps `listed` current until the watch ends or was opened again. One that
+/// was opened again may have missed that a key went away.
+async fn keep(mut changes: ClusterCacheWatch, listed: watch::Sender<Listed>) {
+    loop {
+        if !changes.in_state_phase() {
+            listed.send_if_modified(|l| !std::mem::replace(&mut l.whole, true));
+        }
+        let Some(CacheWatchItem::Change(change)) = changes.recv().await else {
+            return;
+        };
+        if changes.moves() > 0 || changes.reconnects() > 0 {
+            return;
+        }
+        listed.send_modify(|l| {
+            match change.value {
+                Some(value) => l.entries.insert(change.key, value.to_vec()),
+                None => l.entries.remove(&change.key),
+            };
+        });
+    }
 }
 
 /// A connection to the brokers as the user, which can also write what the
@@ -184,6 +236,7 @@ impl Felix {
             namespace: conn.namespace.clone(),
             system: format!("{}.sys", conn.namespace),
             timeout: conn.timeout,
+            lists: Mutex::default(),
         }
     }
 
@@ -310,41 +363,65 @@ impl Log for Felix {
     }
 }
 
+impl Felix {
+    fn lists(&self) -> MutexGuard<'_, HashMap<String, Kept>> {
+        self.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lists `cache` and goes on following it. The client has no call that
+    /// lists one, but a watch gives the entries there are first.
+    async fn list(&self, cache: &str) -> Result<Kept, ReadError> {
+        self.bounded(async {
+            let changes = self
+                .client
+                .watch_cache_retained(
+                    &self.tenant,
+                    &self.namespace,
+                    cache,
+                    CacheWatchFilter::Prefix(String::new()),
+                )
+                .await?;
+            changes
+                .retained_count()
+                .with_context(|| format!("{cache} did not say how many entries it holds"))?;
+            let (tell, listed) = watch::channel(Listed::default());
+            let mut kept = Kept {
+                listed,
+                broker: Arc::clone(changes.client()),
+                task: tokio::spawn(keep(changes, tell)),
+            };
+            let whole = kept.listed.wait_for(|l| l.whole).await.map(drop);
+            whole.with_context(|| format!("{cache} ended before its last entry"))?;
+            Ok(kept)
+        })
+        .await
+    }
+
+    /// Whether `kept` is still current. A watch whose broker died can wait
+    /// without ending, so the broker is asked.
+    async fn current(&self, cache: &str, kept: &Kept) -> bool {
+        let read = kept
+            .broker
+            .cache_get(&self.tenant, &self.namespace, cache, check::KEY);
+        let answers = tokio::time::timeout(ANSWERS_WITHIN, read).await;
+        matches!(answers, Ok(Ok(_))) && kept.listed.has_changed().is_ok()
+    }
+}
+
 impl Caches for Felix {
     async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
-        // The client has no call that lists a cache. A watch gives the
-        // entries there are first, and says how many.
-        let listed = self
-            .bounded(async {
-                let mut watch = self
-                    .client
-                    .watch_cache_retained(
-                        &self.tenant,
-                        &self.namespace,
-                        cache,
-                        CacheWatchFilter::Prefix(String::new()),
-                    )
-                    .await?;
-                let count = watch
-                    .retained_count()
-                    .with_context(|| format!("{cache} did not say how many entries it holds"))?;
-                let mut entries = BTreeMap::new();
-                for _ in 0..count {
-                    let Some(CacheWatchItem::Change(change)) = watch.recv().await else {
-                        anyhow::bail!("{cache} ended before its last entry");
-                    };
-                    if let Some(value) = change.value {
-                        entries.insert(change.key, value.to_vec());
-                    }
-                }
-                Ok(entries)
-            })
-            .await;
-        match listed {
-            // A cache nobody made yet holds nothing.
-            Err(ReadError::NoStream) => Ok(BTreeMap::new()),
-            listed => listed,
-        }
+        let held = self.lists().remove(cache);
+        let kept = match held {
+            Some(kept) if self.current(cache, &kept).await => kept,
+            _ => match self.list(cache).await {
+                // A cache nobody made yet holds nothing.
+                Err(ReadError::NoStream) => return Ok(BTreeMap::new()),
+                listed => listed?,
+            },
+        };
+        let entries = kept.listed.borrow().entries.clone();
+        self.lists().insert(cache.to_owned(), kept);
+        Ok(entries)
     }
 
     async fn version(&self, cache: &str, key: &str) -> Result<Option<u64>, ReadError> {

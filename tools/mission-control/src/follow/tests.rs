@@ -1,4 +1,4 @@
-use ninelives_reader::cluster::Standing;
+use ninelives_reader::cluster::{Behind, Standing};
 use ninelives_reader::status::{Failure, Lease, NodeInfo};
 
 use super::*;
@@ -9,12 +9,15 @@ fn found(id: &str, holder: Option<&str>, state: State) -> Found {
     Found {
         id: id.to_string(),
         system: false,
-        holder: holder.map(|owner| Lease::held(owner, 3)),
+        holder: Ok(holder.map(|owner| Lease::held(owner, 3))),
         found: Ok(Standing {
             state,
             outputs: 1_235,
             last_micros: None,
-            behind: Some(12),
+            behind: Some(Behind {
+                at_least: 12,
+                at_most: 1_012,
+            }),
         }),
     }
 }
@@ -72,8 +75,8 @@ fn a_lease_names_a_machine_lost_before_the_app_was_opened() {
 #[test]
 fn a_row_says_what_the_records_say() {
     let r = row(found("stats", Some("node-a"), State::Running));
-    assert_eq!((r.holder.as_str(), r.epoch), ("node-a", 3));
-    assert_eq!((r.lag.as_str(), r.last.as_str()), ("12", "@1,234"));
+    assert_eq!((r.holder.as_str(), r.epoch.as_str()), ("node-a", "3"));
+    assert_eq!((r.lag.as_str(), r.last.as_str()), ("up to 1,012", "@1,234"));
     assert!(r.falls_behind());
 
     let failure = Failure {
@@ -93,11 +96,16 @@ fn a_row_says_what_the_records_say() {
     unread.found = Err(Unread::Read(ReadError::NotReady("no leader".to_string())));
     let r = row(unread);
     assert_eq!(r.stand, Stand::Unknown);
+    assert_eq!(r.holder, "none");
     assert_eq!(r.state, "not known: no leader");
     assert_eq!(
         (r.lag.as_str(), r.last.as_str()),
         ("not known", "not known")
     );
+
+    let mut lease = found("stats", None, State::Running);
+    lease.holder = Err("not a lease".to_string());
+    assert_eq!(row(lease).holder, "not known");
 }
 
 #[test]

@@ -33,6 +33,10 @@ fn cluster() -> MemLog {
     log
 }
 
+fn range(at_least: u64, at_most: u64) -> Option<Behind> {
+    Some(Behind { at_least, at_most })
+}
+
 fn cached(log: &mut MemLog, cache: &str, key: &str, value: Vec<u8>) {
     log.caches.insert((cache.into(), key.into()), value);
 }
@@ -61,16 +65,16 @@ fn a_look_shows_every_workload_and_node() {
     assert_eq!((node.leases, node.draining), (1, false));
 
     let stats = row(&log, "stats");
-    assert_eq!(stats.holder, Some(Lease::held("node-a", 1)));
+    assert_eq!(stats.holder, Ok(Some(Lease::held("node-a", 1))));
     let at = stats.found.unwrap();
     assert_eq!(at.state, State::Running);
-    assert_eq!((at.outputs, at.behind), (2, Some(1)));
+    assert_eq!((at.outputs, at.behind), (2, range(0, 1)));
     assert_eq!(at.last_micros, Some(1_700_000_000_000_001));
 
     // Nothing has run it, so everything on its input is ahead of it.
     let idle = standing_of(&log, "idle");
     assert_eq!(idle.state, State::Waiting);
-    assert_eq!((idle.outputs, idle.behind), (0, Some(9)));
+    assert_eq!((idle.outputs, idle.behind), (0, range(9, 9)));
 }
 
 #[test]
@@ -80,7 +84,7 @@ fn a_node_whose_entry_is_gone_is_not_there() {
     let found = run(look(&log, &Memory::default())).unwrap();
     assert!(found.nodes.unwrap().is_empty());
     // Its lease can outlive the entry, and is still the workload's holder.
-    assert!(row(&log, "stats").holder.is_some());
+    assert!(row(&log, "stats").holder.unwrap().is_some());
 }
 
 #[test]
@@ -120,8 +124,11 @@ fn several_inputs_are_counted_from_the_merge_log() {
     };
     let merged = merge::encode_entry(1, entry, &mut next);
     log.put("wl.both.merge", 3, merged);
-    // Taken: temp up to 8 of 9, humidity up to 4 of 5.
-    assert_eq!(standing_of(&log, "both").behind, Some(2));
+    // Taken: temp up to 8 of 9, humidity up to 4 of 5. Nothing ran it yet, so
+    // its four merged entries are all to do.
+    assert_eq!(standing_of(&log, "both").behind, range(6, 6));
+    log.put("wl.both.out", 0, output(1, 2, b"x"));
+    assert_eq!(standing_of(&log, "both").behind, range(2, 3));
 }
 
 #[test]
@@ -144,7 +151,7 @@ fn one_unreadable_workload_does_not_hide_the_others() {
 
     cached(&mut log, "leases", "stats", b"?".to_vec());
     let stats = row(&log, "stats");
-    assert_eq!(stats.holder, None);
+    assert!(stats.holder.is_err());
     assert!(matches!(stats.found, Err(Unread::Records(why)) if why.contains("lease")));
 }
 
@@ -177,7 +184,15 @@ fn a_snapshot_is_read_once_until_the_stream_moves() {
     assert_eq!(cost(&log), first - 1);
     // It took input 8 and wrote nothing, which only the snapshot shows.
     log.put("wl.stats.snap", 1, snap(8));
-    assert_eq!(behind(&log), Some(0));
+    assert_eq!(behind(&log), range(0, 0));
+}
+
+#[test]
+fn a_quiet_workload_is_behind_only_past_a_snapshot() {
+    let mut log = cluster();
+    log.put("sensors.temp", 1_207, b"21.7".to_vec());
+    // It took input 7, and snapshots are 1,000 inputs apart.
+    assert_eq!(standing_of(&log, "stats").behind, range(200, 1_200));
 }
 
 #[test]

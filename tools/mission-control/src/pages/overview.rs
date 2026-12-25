@@ -61,9 +61,10 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
                 (
                     "Most behind",
                     known(|t| {
-                        t.most_behind
-                            .as_ref()
-                            .map_or_else(|| "none".to_string(), |(name, n)| format!("{name}, {n}"))
+                        t.most_behind.as_ref().map_or_else(
+                            || "none".to_string(),
+                            |(name, lag)| format!("{name}, {lag}"),
+                        )
                     }),
                 ),
                 ("Effects in flight", "2".to_string()),
@@ -230,12 +231,10 @@ pub(crate) fn Overview() -> Element {
         ),
         None => ("–".to_string(), String::new(), "not known".to_string()),
     };
-    let (most, most_by) = match tally.as_ref().map(|t| t.most_behind.clone()) {
-        Some(Some((name, n))) => (n.to_string(), name),
-        Some(None) => ("0".to_string(), "every workload keeps up".to_string()),
-        None => ("–".to_string(), "not known".to_string()),
-    };
-    let most_unit = if tally.is_some() { "records" } else { "" }.to_string();
+    let (most, most_unit, most_by) = tally.as_ref().map_or_else(
+        || ("–".to_string(), "", "not known".to_string()),
+        Tally::most,
+    );
     let requests = feed.requests.read();
     let (waiting, refused) = match requests.value() {
         Some(all) => {
@@ -267,8 +266,12 @@ pub(crate) fn Overview() -> Element {
                 color: "var(--danger)",
             },
         ];
-        // The sample has neither, and most clusters most of the time.
-        for (label, count) in [("Not running", tally.idle), ("Not known", tally.unknown)] {
+        // The sample has none of these.
+        for (label, count) in [
+            ("May be behind", tally.unsure),
+            ("Not running", tally.idle),
+            ("Not known", tally.unknown),
+        ] {
             if count > 0 {
                 parts.push(Part {
                     label,
@@ -330,7 +333,7 @@ pub(crate) fn Overview() -> Element {
                 Kpi {
                     label: "Most behind",
                     value: most,
-                    small: most_unit,
+                    small: most_unit.to_string(),
                     {most_by}
                 }
                 Kpi {

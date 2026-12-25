@@ -18,7 +18,7 @@ felix-client = "=0.8.1"
 felixd-core = { version = "=0.2.0-preview.3", git = "https://github.com/GetFelix/felixd", rev = "d641ef94a55cd1d68a77cc77af1404bdf0c5ce38" }
 # Already under felix-client; reads several workloads at once.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }

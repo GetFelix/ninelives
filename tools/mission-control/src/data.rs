@@ -452,18 +452,53 @@ pub(crate) const TAIL: [(u32, &str, &str, &str); 13] = [
     (1490, "wl.temp-alerts.out@9,412", "output", "worker-3"),
 ];
 
+/// How many input records a workload has not read. A cluster gives a range: a
+/// workload that writes nothing for a record leaves no mark of having read it
+/// until its next snapshot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Lag {
+    pub(crate) at_least: u64,
+    pub(crate) at_most: u64,
+}
+
+impl Lag {
+    pub(crate) fn exact(n: u64) -> Lag {
+        Lag {
+            at_least: n,
+            at_most: n,
+        }
+    }
+
+    fn unit(self) -> &'static str {
+        if self.at_least == self.at_most {
+            "records"
+        } else {
+            "records at most"
+        }
+    }
+}
+
+impl std::fmt::Display for Lag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.at_least != self.at_most {
+            f.write_str("up to ")?;
+        }
+        f.write_str(&thousands(self.at_most))
+    }
+}
+
 /// One workload as the log stands at 14:05:00.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Workload {
     pub(crate) name: String,
     pub(crate) holder: String,
-    pub(crate) epoch: u64,
+    pub(crate) epoch: String,
     pub(crate) stand: Stand,
     /// `stand` in words, with the reason when there is one.
     pub(crate) state: String,
     pub(crate) lag: String,
     /// The input records it has not read yet, once it has started.
-    pub(crate) behind: Option<u64>,
+    pub(crate) behind: Option<Lag>,
     pub(crate) last: String,
     pub(crate) system: bool,
 }
@@ -492,7 +527,14 @@ impl Workload {
 
     /// It runs and does not keep up with its input.
     pub(crate) fn falls_behind(&self) -> bool {
-        self.stand == Stand::Runs && self.behind.is_some_and(|n| n > KEEPS_UP)
+        self.stand == Stand::Runs && self.behind.is_some_and(|n| n.at_least > KEEPS_UP)
+    }
+
+    /// It runs, and its records do not say whether it keeps up.
+    pub(crate) fn may_be_behind(&self) -> bool {
+        self.stand == Stand::Runs
+            && !self.falls_behind()
+            && self.behind.is_none_or(|n| n.at_most > KEEPS_UP)
     }
 }
 
@@ -500,11 +542,15 @@ fn w(name: &str, holder: &str, epoch: u64, state: &str, lag: &str, last: &str) -
     Workload {
         name: name.to_string(),
         holder: holder.to_string(),
-        epoch,
+        epoch: epoch.to_string(),
         stand: Stand::Runs,
         state: state.to_string(),
         lag: lag.to_string(),
-        behind: lag.split(' ').next().and_then(|n| n.parse().ok()),
+        behind: lag
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .map(Lag::exact),
         last: last.to_string(),
         system: false,
     }
@@ -521,11 +567,15 @@ pub(crate) struct Tally {
     pub(crate) running: u32,
     /// Of those that run.
     pub(crate) behind: u32,
+    /// Of those that run, where it is not known.
+    pub(crate) unsure: u32,
     /// Stopped, or waiting for a machine.
     pub(crate) idle: u32,
     pub(crate) unknown: u32,
     /// The one furthest behind, and by how many records.
-    pub(crate) most_behind: Option<(String, u64)>,
+    pub(crate) most_behind: Option<(String, Lag)>,
+    /// Those whose lag is not known at all.
+    unmeasured: u32,
 }
 
 impl Tally {
@@ -538,13 +588,18 @@ impl Tally {
             need_operator: count(&Workload::needs_operator),
             running: count(&|w| w.stand == Stand::Runs),
             behind: count(&Workload::falls_behind),
+            unsure: count(&Workload::may_be_behind),
             idle: count(&|w| matches!(w.stand, Stand::Waits | Stand::Stopped)),
             unknown: count(&|w| w.stand == Stand::Unknown),
             most_behind: workloads
                 .iter()
                 .filter(|w| w.stand != Stand::Stopped)
-                .filter_map(|w| Some((w.name.clone(), w.behind.filter(|n| *n > 0)?)))
-                .max_by_key(|(_, n)| *n),
+                .filter_map(|w| Some((w.name.clone(), w.behind.filter(|n| n.at_most > 0)?)))
+                .max_by_key(|(_, n)| n.at_most),
+            unmeasured: count(&|w| match w.stand {
+                Stand::Runs => w.behind.is_none(),
+                stand => stand == Stand::Unknown,
+            }),
         }
     }
 
@@ -559,7 +614,26 @@ impl Tally {
     }
 
     pub(crate) fn keeping_up(&self) -> u32 {
-        self.running.saturating_sub(self.behind)
+        self.running
+            .saturating_sub(self.behind)
+            .saturating_sub(self.unsure)
+    }
+
+    /// The most records any workload is behind, their unit, and which it is.
+    pub(crate) fn most(&self) -> (String, &'static str, String) {
+        match &self.most_behind {
+            Some((name, lag)) => (thousands(lag.at_most), lag.unit(), name.clone()),
+            None if self.unmeasured > 0 => (
+                "–".to_string(),
+                "",
+                format!("not known for {}", self.unmeasured),
+            ),
+            None => (
+                "0".to_string(),
+                "records",
+                "every workload keeps up".to_string(),
+            ),
+        }
     }
 }
 
@@ -811,11 +885,38 @@ mod tests {
         let t = Tally::of(&workloads());
         assert_eq!((t.all, t.running, t.need_operator), (10, 9, 1));
         assert_eq!((t.keeping_up(), t.behind), (7, 2));
-        assert_eq!(t.most_behind, Some(("line-4-vision".to_string(), 41)));
+        assert_eq!(
+            t.most(),
+            ("41".to_string(), "records", "line-4-vision".to_string())
+        );
         assert_eq!(t.keeping_up() + t.behind + t.need_operator, t.all);
         assert_eq!(Tally::of(&[]), Tally::default());
         assert_eq!(t.needing("you"), "1 needs you");
         assert_eq!(Tally::default().needing("you"), "0 need you");
+    }
+
+    #[test]
+    fn what_is_not_known_is_not_counted_as_keeping_up() {
+        let mut row = w("a", "node-1", 1, "running", "0", "@1");
+        let tally = |row: &Workload| Tally::of(std::slice::from_ref(row));
+        assert_eq!(tally(&row).keeping_up(), 1);
+        row.behind = None;
+        let t = tally(&row);
+        assert_eq!((t.keeping_up(), t.behind, t.unsure), (0, 0, 1));
+        assert_eq!(t.most().2, "not known for 1");
+        row.behind = Some(Lag {
+            at_least: 0,
+            at_most: 1_500,
+        });
+        let t = tally(&row);
+        assert_eq!((t.keeping_up(), t.behind, t.unsure), (0, 0, 1));
+        assert_eq!(t.most(), ("1,500".into(), "records at most", "a".into()));
+        assert_eq!(row.behind.unwrap().to_string(), "up to 1,500");
+        row.behind = Some(Lag {
+            at_least: 11,
+            at_most: 1_011,
+        });
+        assert_eq!((tally(&row).behind, tally(&row).unsure), (1, 0));
     }
 
     #[test]

@@ -9,8 +9,8 @@ use std::time::Duration;
 use futures_util::future::join;
 use tokio::time::{sleep, timeout};
 
-use crate::cluster::{self, Caches, Look, Memory};
-use crate::conn::Conn;
+use crate::cluster::{self, Caches, Look, Memory, Unread};
+use crate::conn::{self, Conn};
 use crate::felix::Felix;
 use crate::requests::{self, Asked};
 use crate::walk::{Log, ReadError};
@@ -43,8 +43,10 @@ pub enum News {
 pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
     let memory = Memory::default();
     loop {
+        let files = conn::changed(conn);
+        let renewed = || conn::changed(conn) != files;
         match Felix::check(conn).await {
-            Ok(felix) => watch(&felix, &memory, conn.timeout, &mut tell).await,
+            Ok(felix) => watch(&felix, &memory, conn.timeout, &renewed, &mut tell).await,
             Err(faults) => {
                 let why: Vec<String> = faults.into_iter().map(|(_, why)| why).collect();
                 tell(News::Lost(why.join(" ")));
@@ -54,11 +56,30 @@ pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
     }
 }
 
-/// Looks again and again until the connection fails.
+/// Whether the token may not read something a look reads.
+fn refused(look: &Result<Look, ReadError>, asked: &Result<Vec<Asked>, ReadError>) -> bool {
+    let no = |e: &ReadError| matches!(e, ReadError::Refused(_));
+    asked.as_ref().is_err_and(no)
+        || match look {
+            Err(e) => no(e),
+            Ok(look) => {
+                let row = |e: &Unread| matches!(e, Unread::Read(e) if no(e));
+                look.nodes.as_ref().is_err_and(no)
+                    || look
+                        .workloads
+                        .iter()
+                        .any(|w| w.found.as_ref().is_err_and(row))
+            }
+        }
+}
+
+/// Looks again and again until the connection fails, or something is refused
+/// and the files the connection reads are `renewed`.
 async fn watch<L: Log + Caches>(
     log: &L,
     memory: &Memory,
     answer: Duration,
+    renewed: &impl Fn() -> bool,
     tell: &mut impl FnMut(News),
 ) {
     let most = answer.max(TOO_LONG);
@@ -81,10 +102,11 @@ async fn watch<L: Log + Caches>(
             )));
             return;
         };
-        let lost = matches!(look, Err(ReadError::Failed(_)));
+        let again =
+            matches!(look, Err(ReadError::Failed(_))) || (refused(&look, &asked) && renewed());
         tell(News::Cluster(look));
         tell(News::Requests(asked));
-        if lost {
+        if again {
             return;
         }
         sleep(EVERY).await;
@@ -99,13 +121,15 @@ mod tests {
     use crate::testing::{MemLog, run};
 
     /// What `watch` says of `log` in its first `within`, and when.
-    fn heard(log: &MemLog, within: Duration) -> Vec<(u64, News)> {
+    fn heard(log: &MemLog, within: Duration, renewed: bool) -> Vec<(u64, News)> {
         let mut news = Vec::new();
         run(async {
             let began = Instant::now();
             let mut tell = |n| news.push((began.elapsed().as_secs(), n));
             let memory = Memory::default();
-            let watching = watch(log, &memory, Duration::from_secs(5), &mut tell);
+            let answer = Duration::from_secs(5);
+            let renewed = || renewed;
+            let watching = watch(log, &memory, answer, &renewed, &mut tell);
             let _ = timeout(within, watching).await;
         });
         news
@@ -113,7 +137,7 @@ mod tests {
 
     #[test]
     fn it_looks_again_and_again() {
-        let news = heard(&MemLog::default(), Duration::from_secs(5));
+        let news = heard(&MemLog::default(), Duration::from_secs(5), true);
         let looks: Vec<u64> = news
             .iter()
             .filter(|(_, n)| matches!(n, News::Cluster(Ok(_))))
@@ -128,7 +152,7 @@ mod tests {
             delay: Duration::from_secs(12),
             ..MemLog::default()
         };
-        let news = heard(&log, Duration::from_secs(100));
+        let news = heard(&log, Duration::from_secs(100), false);
         assert_eq!(news[0], (10, News::Slow));
         assert!(matches!(news.last(), Some((30, News::Lost(_)))), "{news:?}");
     }
@@ -139,9 +163,11 @@ mod tests {
             broken: Some(ReadError::Failed("closed".into())),
             ..MemLog::default()
         };
-        let news = heard(&log, Duration::from_secs(9));
+        let news = heard(&log, Duration::from_secs(9), false);
         assert_eq!(news.len(), 2, "{news:?}");
         log.broken = Some(ReadError::Refused("no".into()));
-        assert!(heard(&log, Duration::from_secs(9)).len() > 4);
+        assert!(heard(&log, Duration::from_secs(9), false).len() > 4);
+        // Until there may be a token that is allowed to.
+        assert_eq!(heard(&log, Duration::from_secs(9), true).len(), 2);
     }
 }

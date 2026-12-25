@@ -52,7 +52,10 @@ fn say(news: News) -> (&'static str, String) {
                 .workloads
                 .iter()
                 .map(|w| {
-                    let holder = w.holder.as_ref().map_or("none", |l| l.owner.as_str());
+                    let holder = match &w.holder {
+                        Ok(held) => held.as_ref().map_or("none", |l| l.owner.as_str()),
+                        Err(_) => "?",
+                    };
                     let state = match &w.found {
                         Ok(at) => at.state.to_string(),
                         Err(why) => format!("unread {why:?}"),

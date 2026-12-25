@@ -12,7 +12,7 @@ use ninelives_reader::walk::ReadError;
 
 use crate::audit::{Entry, Outcome, Source};
 use crate::connect::Form;
-use crate::data::{Stand, Workload, thousands};
+use crate::data::{Lag, Stand, Workload, thousands};
 use crate::feed::{Feed, Host, Millis, Problem, Read};
 
 /// How long a machine that stopped reporting stays listed. After that it is
@@ -156,7 +156,11 @@ fn row(found: Found) -> Workload {
                 }
             };
             let last = at.outputs.checked_sub(1);
-            (stand, state, at.behind, last)
+            let behind = at.behind.map(|b| Lag {
+                at_least: b.at_least,
+                at_most: b.at_most,
+            });
+            (stand, state, behind, last)
         }
         Err(why) => {
             let why = match why {
@@ -167,16 +171,18 @@ fn row(found: Found) -> Workload {
         }
     };
     let known = stand != Stand::Unknown;
+    let (holder, epoch) = match &found.holder {
+        Ok(Some(lease)) => (clean(&lease.owner), lease.epoch.to_string()),
+        Ok(None) => ("none".to_string(), "–".to_string()),
+        Err(_) => ("not known".to_string(), "–".to_string()),
+    };
     Workload {
         name: clean(&found.id),
-        holder: found
-            .holder
-            .as_ref()
-            .map_or_else(|| "none".to_string(), |l| clean(&l.owner)),
-        epoch: found.holder.map_or(0, |l| l.epoch),
+        holder,
+        epoch,
         stand,
         state,
-        lag: behind.map_or_else(|| "not known".to_string(), thousands),
+        lag: behind.map_or_else(|| "not known".to_string(), |lag| lag.to_string()),
         behind,
         last: match last {
             Some(offset) => format!("@{}", thousands(offset)),
@@ -247,7 +253,10 @@ impl Seen {
         }
         // A lease outlives its holder's entry for a while, so this finds a
         // machine lost just before the app was opened.
-        for lease in workloads.iter().filter_map(|w| w.holder.as_ref()) {
+        for lease in workloads
+            .iter()
+            .filter_map(|w| w.holder.as_ref().ok()?.as_ref())
+        {
             let unseen = Last { at, let_go: false };
             self.0.entry(lease.owner.clone()).or_insert(unseen);
         }

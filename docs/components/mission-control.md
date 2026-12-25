@@ -172,6 +172,14 @@ known". Lease history, effects and records are not read yet. Machine figures
 (CPU, memory, disk, network) need the collector's machine reports, whose read
 path is not designed.
 
+How far behind a workload is can be a range. A workload that writes nothing
+for an input, as a filter does, leaves no mark of having read it until its next
+snapshot. Until then its lag is shown as "up to 500". It counts as behind once
+it is more than 10 records behind whatever it has read since, and as keeping up
+when it is at most 10 behind. In between, Overview says "May be behind". An
+input is waiting until the workload has stepped through it, so for one with
+several inputs or effects this includes what is merged and not yet stepped.
+
 A machine is lost when its entry in `nodes` goes away, which felixd lets
 happen when the machine stops renewing it. It stays listed as lost for an
 hour, unless it was drained first. Mission control keeps nothing between
@@ -326,14 +334,17 @@ until the reader can check who may read a file there.
 
 - **The read path fails or is slow.** A page shows what it last read with its
   time, says it is out of date and why, and the top bar says NOT LIVE. That
-  happens as soon as a read fails, or when a look takes over ten seconds. It
+  happens as soon as the list behind a page cannot be read, or when a look
+  takes over ten seconds. It
   connects again every five seconds, reading the token file anew, so a broker
   restart or a new token needs no restart of the app. It never shows a sample
   in place of real data.
 - **One workload cannot be read.** Its row says "not known" and why, and
-  Overview says its list may be wrong. The other rows are not held up.
+  Overview counts it as "Not known" and says its list may be wrong. The other
+  rows are not held up, and the top bar stays LIVE.
 - **The token may not read something.** The page names what could not be read
-  and the grant it needs, and drops what it showed of it.
+  and the grant it needs, and drops what it showed of it. It connects again
+  once the token file changes.
 - **A record version it does not know** (planned). Shown as raw bytes in hex
   with "no schema for version N", as the sample shows for record 9,407,
   never guessed at.

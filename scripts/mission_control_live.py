@@ -210,6 +210,9 @@ def check(a, stack, work, processes):
     shot = screens(a, env, processes)
     shot("1-overview")
     shot("2-workloads", "counter")
+    # Its first records are its claim and then outputs, one for an input.
+    shot("2a-why", "/proc/windows@9")
+    shot("2b-run", (75, 577))
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]
     victim = re.search(r"counter@(node-\d)", state)[1]
@@ -270,11 +273,14 @@ def screens(a, env, processes):
         if go == "home":
             # The logo, at the top left.
             run("xdotool", "mousemove", "60", "25", "click", "1", env=env)
+        elif isinstance(go, tuple):
+            # A page in the menu, by where it is.
+            run("xdotool", "mousemove", *go, "click", "1", env=env)
         elif go:
             run("xdotool", "key", "ctrl+k", env=env)
             run("xdotool", "type", go, env=env)
             run("xdotool", "key", "Return", env=env)
-        time.sleep(1.5)
+        time.sleep(3)
         run("import", "-window", "root", a.out / f"{name}.png", env=env)
 
     return shot

@@ -57,7 +57,7 @@ PAGES = [
     ("/cluster", "/cluster", "cluster"),
     ("/capacity", "/capacity", "capacity"),
     ("/workloads", "/workloads", "workloads"),
-    ("/why", "/why", "why"),
+    ("/why?:from", "/why", "why"),
     ("/run", "/run", "run"),
     ("/run/:noun", "/run/vm", "run-vm"),
     ("/stats", "/stats", "stats"),
@@ -83,6 +83,11 @@ PAGES = [
     ("/workloads", "/workloads?state=stale", "workloads-stale"),
     ("/workloads", "/workloads?state=failed", "workloads-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
+    ("/run", "/run?state=ready", "run-ready"),
+    ("/run", "/run?state=refused", "run-refused"),
+    ("/why?:from", "/why?state=ready", "why-start"),
+    ("/why?:from", "/why?from=/proc/temp-alerts@9412&state=ready", "why-ready"),
+    ("/why?:from", "/why?from=/proc/no-such@1&state=ready", "why-unknown"),
     # The desktop app's first screen, with two settings at fault.
     ("/", "/?state=connect", "connect"),
 ]
@@ -333,7 +338,7 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     """What a page shown in one state of its reads (`?state=`) gives away of
     the sample, or claims to be current when it is not. `text` is all there is
     on the page, `moment` what a person sees on the top bar's button."""
-    _, asked, state = address.partition("?state=")
+    _, asked, state = re.split(r"([?&]state=|$)", address, maxsplit=1)
     # The first screen is not a view of a cluster.
     if not asked or state == "connect":
         return []

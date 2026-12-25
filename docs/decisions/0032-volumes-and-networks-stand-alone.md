@@ -39,8 +39,9 @@ Attaching is a change of that description. There is no request to attach.**
 - **Two kinds of network.** A private one is a VLAN whose number the cluster picks. A
   LAN one, at most one per cluster and only where the image's profile allows it, puts
   VMs on the machines' own network.
-- **On the LAN, a guest still never reaches a cluster machine.** That rests on fixed
-  rules loaded at boot, on every machine of the cluster. The rule that no guest bridge
+- **On the LAN, a guest doesn't reach a cluster machine directly.** That rests on fixed
+  rules loaded at boot, on every machine of the cluster. By way of the home's router
+  it can reach the ports a laptop there can. The rule that no guest bridge
   has an address holds for private networks only.
 - **A Wasm program gets neither.** Its state stays on the log and its reach is the
   names in its spec ([0026](0026-a-program-sees-its-names.md)).
@@ -79,6 +80,9 @@ Attaching is a change of that description. There is no request to attach.**
   sends it yet.
 - A cluster that turns the LAN on needs an image with that setting on every machine,
   the issuers included.
+- A guest on the LAN is to the cluster's machines at least what a laptop there is: it
+  finds their open ports, by way of the router, and only certificates and tokens keep
+  it out. On a private network without a gateway it can't send them anything.
 - VMs on the LAN can't open pages that a cluster machine serves on its own address,
   Mission Control's included, until one way in is designed.
 - A private network has no way out until the router VM exists, except through a router

@@ -220,8 +220,8 @@ joins a bridge, `nll0`, and the machine's own address moves onto that.
   as the machine's port.
 - `nl-net-bridge` makes a guest's port on `nll0` when a card's VLAN is `0`, with
   the same steps as on any other bridge. Without `nll0` it refuses.
-- **A guest never reaches a machine of the cluster.** Three fixed rules, loaded at
-  boot like the others and never changed after:
+- **A guest doesn't reach a machine of the cluster directly.** Three fixed rules,
+  loaded at boot like the others and never changed after:
   1. what comes in on a guest's port and would go up to the host is dropped;
   2. a guest's port on `nll0` sends only from a `02:4e:…` MAC;
   3. every machine drops what comes in from such a MAC.
@@ -236,13 +236,21 @@ a guest and a guest the laptop, two guests on two machines reach each other, the
 machines reach each other, and a guest reaches neither its own machine nor the
 other. That is without `nl-network`, without the pins and without a real switch.
 
+**The way around, by the router.** A guest can hand the home's router a packet for
+a machine. The router passes it back onto the same wire with its own MAC, and
+rule 3 lets it in: in the same trial the guest reached the other machine that way.
+To that machine the guest is then what any computer in the home is. It finds the
+ports that are open to the LAN and gets no further without a certificate, but the
+rules alone don't keep it out. [Open questions](#open-questions) has a fourth rule
+that closes most of it.
+
 What it costs: a VM on the LAN can't open Mission Control or an app published by
 the web gateway on a machine's own address. The gateway's address for guests is an
 [open question](#open-questions).
 
 This changes guest-network.md, whose rule G4 says that no guest bridge has an
-address. It holds for private networks. For `nll0` the rule becomes: nothing from
-a guest's port reaches the host, whatever address the host has there.
+address. It holds for private networks. For `nll0` the rule becomes: nothing that
+comes in on a guest's port goes up to the host, whatever address the host has there.
 
 ### Ways in and out
 
@@ -391,7 +399,8 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
 - **V5.** An address, and an entry under `/net`, always leads to the decision that
   made it.
 - **V6.** No frame from a guest's port reaches a cluster machine's own address, on
-  either kind of network.
+  either kind of network. On the LAN that is the guest's own frames, not what a
+  router passes on for it.
 - **V7.** Nothing writes the packet filter after boot (G1).
 
 ## Failure modes
@@ -411,8 +420,10 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
 - **The LAN is the bigger step.** A guest there shares a wire with the machines. V6
   rests on three rules in the filter that is loaded at boot, and on every machine
   having them, those without VMs too. So `guest.lan` puts rule 3 into every image
-  of the cluster, issuers included. The check on who may join is still by
-  certificate, not by address.
+  of the cluster, issuers included. By way of the home's router a guest still
+  reaches the machines' open ports, as a laptop there does. So what keeps it out is
+  what keeps the laptop out: certificates and tokens.
+  The check on who may join is still by certificate, not by address.
 - **A guest on the LAN reaches the home's other devices**, as any computer there
   does. That is why it needs `network.lan`, and why the form names it.
 - **A volume keeps what was on it** when it goes from one VM to another. Same owner
@@ -458,6 +469,12 @@ around `vm-placement` do, which this page doesn't change.
   compiled into the image today, so a network outside it needs a new image. Either
   the profile allows a wide block (10.0.0.0/8 less the machines' own), or the list
   becomes a signed setting read at boot. Proposed: the wide block.
+- **What a guest on the LAN sends by way of the router.** Rule 3 knows a guest by
+  its MAC, which the router replaces. Proposed: the setting that turns the LAN on
+  also names the guests' range, every address given to a LAN card is from that range,
+  fixed ones too, and each machine drops what comes from it. The range is then in the
+  image and a new one needs a new image. A router that puts its own address on what
+  it passes back would still get through.
 - **An address of the web gateway that guests on the LAN may reach.** Rule 3 drops
   them today. One port let through would do.
 - **A probe before a LAN address is leased**, so that one the router gave out is

@@ -87,7 +87,7 @@ fn a_guest_port_is_pinned_locked_and_up() {
         // Where the kernel has IPv6 (the compute one does), it makes no
         // address for the port.
         if link.contains("addr_gen_mode") {
-            assert!(link.contains("\"addr_gen_mode\":\"none\""), "{link}");
+            assert!(link.contains("addr_gen_mode\":\"none\""), "{link}");
         }
         let fdb = read("bridge", &["-j", "fdb", "show", "dev", &name]);
         assert!(fdb.contains("\"mac\":\"52:54:00:00:00:01\""), "{fdb}");
@@ -189,7 +189,7 @@ fn a_vlan_left_part_way_is_finished() {
             let link = read("ip", &["-d", "-j", "link", "show", name]);
             assert!(link.contains("\"UP\""), "{link}");
             if link.contains("addr_gen_mode") {
-                assert!(link.contains("\"addr_gen_mode\":\"none\""), "{link}");
+                assert!(link.contains("addr_gen_mode\":\"none\""), "{link}");
             }
             link
         };

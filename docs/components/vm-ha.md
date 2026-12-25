@@ -46,7 +46,7 @@ Its driver finds a higher epoch on its disks, or reads the new placement once it
 
 ## Inputs and outputs
 
-Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s placements, providers' capabilities, the volume providers' observed reports (epoch and holder), and the network controller's port moves. Outputs: new `desired` starts, and a record per VM (`moved`, `lost`, `waiting`, `refused`) with its reason, so `fx why` explains each.
+Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s placements and deletes (one of an older start than a move already made is passed over, and a deleted VM never starts again), providers' capabilities, the volume providers' observed reports (epoch and holder), and the network controller's port moves. Outputs: new `desired` starts, and a record per VM (`moved`, `lost`, `waiting`, `refused`) with its reason, so `fx why` explains each.
 
 ## Test plan
 

@@ -281,3 +281,126 @@ fn a_shorter_grace_and_a_refused_open() {
     });
     assert!(s.step(Input::Tick { at: 1000 }).is_empty());
 }
+
+#[test]
+fn a_deleted_vm_is_not_started_again_and_frees_its_room() {
+    let mut s = three(true);
+    s.step(Input::Lease {
+        machine: "a".into(),
+        held: false,
+        at: 100,
+    });
+    assert!(s.step(Input::Deleted { vm: "vm1".into() }).is_empty());
+    assert!(s.step(Input::Tick { at: 1000 }).is_empty());
+
+    // Deleted while its port was moving: nothing starts once it has.
+    let mut s = three(true);
+    s.step(Input::Lease {
+        machine: "a".into(),
+        held: false,
+        at: 100,
+    });
+    assert!(!s.step(Input::Tick { at: 200 }).is_empty());
+    s.step(Input::Deleted { vm: "vm1".into() });
+    let moved = Input::PortMoved {
+        vm: "vm1".into(),
+        machine: "b".into(),
+    };
+    assert!(s.step(moved).is_empty());
+    assert_eq!(s.used("b"), Need::default());
+}
+
+#[test]
+fn a_vm_lost_with_its_machine_is_judged_again_the_next_time() {
+    let mut s = three(false);
+    let lose = |s: &mut Step, at| {
+        s.step(Input::Lease {
+            machine: "a".into(),
+            held: false,
+            at,
+        });
+        s.step(Input::Tick { at: at + GRACE_S })
+    };
+    let lost = vec![("vm1".to_owned(), Report::Lost { disk: "d1".into() })];
+    assert_eq!(reports(&lose(&mut s, 100)), lost);
+    s.step(Input::Lease {
+        machine: "a".into(),
+        held: true,
+        at: 200,
+    });
+    assert_eq!(reports(&lose(&mut s, 300)), lost);
+}
+
+#[test]
+fn a_placement_older_than_the_move_is_passed_over() {
+    let mut s = three(true);
+    s.step(Input::Lease {
+        machine: "a".into(),
+        held: false,
+        at: 100,
+    });
+    s.step(Input::Tick { at: 200 });
+    // A change while the port moves: the move goes on.
+    s.step(Input::Placed {
+        vm: "vm1".into(),
+        machine: "a".into(),
+        start: 3,
+        need: NEED,
+        disks: vec!["d1".into()],
+        grace_s: Some(30),
+    });
+    let out = s.step(Input::PortMoved {
+        vm: "vm1".into(),
+        machine: "b".into(),
+    });
+    assert!(matches!(&out[0], Output::Start { start: 4, .. }));
+    // Written before placement saw the move: still start 3 on a.
+    s.step(Input::Placed {
+        vm: "vm1".into(),
+        machine: "a".into(),
+        start: 3,
+        need: NEED,
+        disks: vec!["d1".into()],
+        grace_s: None,
+    });
+    assert!(s.step(Input::Tick { at: 1000 }).is_empty());
+}
+
+#[test]
+fn a_changed_vm_keeps_its_turn() {
+    let mut s = three(true);
+    for (id, vm) in [("d2", "vm2"), ("d3", "vm3")] {
+        s.step(Input::Volume {
+            id: id.into(),
+            hosts: set(&["a", "b"]),
+            fenced: true,
+        });
+        s.step(Input::Placed {
+            vm: vm.into(),
+            machine: "a".into(),
+            start: 1,
+            need: NEED,
+            disks: vec![id.into()],
+            grace_s: None,
+        });
+    }
+    // vm1 gets a longer grace; it was still made first.
+    s.step(Input::Placed {
+        vm: "vm1".into(),
+        machine: "a".into(),
+        start: 3,
+        need: NEED,
+        disks: vec!["d1".into()],
+        grace_s: Some(70),
+    });
+    s.step(Input::Lease {
+        machine: "a".into(),
+        held: false,
+        at: 100,
+    });
+    let order: Vec<String> = reports(&s.step(Input::Tick { at: 200 }))
+        .into_iter()
+        .map(|(vm, _)| vm)
+        .collect();
+    assert_eq!(order, ["vm1", "vm2", "vm3"]);
+}

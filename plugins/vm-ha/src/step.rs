@@ -38,6 +38,7 @@ pub enum Input {
     },
     /// Where a VM runs, from placement or an earlier move: its start, what
     /// it needs, its disks in order, and its grace (`None` for the default).
+    /// One of an older start than a move already made is passed over.
     Placed {
         vm: String,
         machine: String,
@@ -45,6 +46,10 @@ pub enum Input {
         need: Need,
         disks: Vec<String>,
         grace_s: Option<i64>,
+    },
+    /// The VM was deleted: it never starts again and frees its room.
+    Deleted {
+        vm: String,
     },
     /// A volume's provider: the machines with a current copy, and whether
     /// opening it elsewhere fences the old holder's writes.
@@ -149,9 +154,13 @@ impl Step {
                 if held {
                     self.leases.insert(machine.clone());
                     self.lost.remove(&machine);
-                    // Back before anything moved: its waiting VMs stay.
+                    // Back before anything moved: its waiting VMs stay, and
+                    // those reported lost with it run again, so the next
+                    // time it goes is judged and reported afresh.
                     for v in self.vms.values_mut() {
-                        if v.machine == machine && v.state == Some(Report::Waiting) {
+                        if v.machine == machine
+                            && matches!(v.state, Some(Report::Waiting | Report::Lost { .. }))
+                        {
                             v.state = None;
                         }
                     }
@@ -170,8 +179,25 @@ impl Step {
                 disks,
                 grace_s,
             } => {
-                self.placed = self.placed.saturating_add(1);
-                let order = self.placed;
+                let order = match self.vms.get(&vm) {
+                    // Placement had not seen the move when it wrote this:
+                    // taking it would put the VM back on the lost machine
+                    // and use the same start twice.
+                    Some(known) if known.start > start => return Vec::new(),
+                    // A changed VM keeps its turn.
+                    Some(known) => known.order,
+                    None => {
+                        self.placed = self.placed.saturating_add(1);
+                        self.placed
+                    }
+                };
+                // A change to a VM whose port is moving doesn't undo the move.
+                let state = self
+                    .vms
+                    .get(&vm)
+                    .filter(|known| known.start == start && known.machine == machine)
+                    .and_then(|known| known.state.clone())
+                    .filter(|state| matches!(state, Report::Moving { .. }));
                 self.vms.insert(
                     vm,
                     Vm {
@@ -181,9 +207,13 @@ impl Step {
                         disks,
                         grace_s: grace_s.unwrap_or(GRACE_S).max(0),
                         order,
-                        state: None,
+                        state,
                     },
                 );
+                Vec::new()
+            }
+            Input::Deleted { vm } => {
+                self.vms.remove(&vm);
                 Vec::new()
             }
             Input::Volume { id, hosts, fenced } => {

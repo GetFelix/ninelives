@@ -228,3 +228,40 @@ fn an_answer_opens_only_for_its_request() {
         Err(FetchError::Answer)
     ));
 }
+
+/// A step that never ends the first time, as when the claim is lost under it.
+struct Stuck(Fake, StdMutex<bool>);
+
+impl ImageSource for Stuck {
+    async fn record(&self, id: &ImageId) -> anyhow::Result<Option<Record>> {
+        self.0.record(id).await
+    }
+
+    async fn ask(&self, request: Request) -> anyhow::Result<Vec<u8>> {
+        self.0.ask(request).await
+    }
+
+    async fn fetch(&self, record: Vec<u8>, answer: Vec<u8>, out: OwnedFd) -> anyhow::Result<()> {
+        if std::mem::take(&mut *self.1.lock().unwrap()) {
+            std::future::pending::<()>().await;
+        }
+        self.0.fetch(record, answer, out).await
+    }
+}
+
+#[tokio::test]
+async fn a_fetch_dropped_halfway_leaves_nothing_in_the_way_of_the_next() {
+    let (raw, record) = image();
+    let id = record.id;
+    let store = Store::open(&temp("dropped"), 1 << 30).unwrap();
+    let source = Stuck(fake(Some(record), granted(), raw), StdMutex::new(true));
+    let f = Fetcher::new(Arc::new(Mutex::new(store)), source);
+    let ns = acme();
+    tokio::select! {
+        biased;
+        ended = f.fetch(&id, &ns) => panic!("{ended:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    f.fetch(&id, &acme()).await.unwrap();
+    assert!(lock(&f.store).images().open(&acme(), &id).is_ok());
+}

@@ -18,7 +18,7 @@ use std::future::Future;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 
-use nl_storage_local::images::ImageError;
+use nl_storage_local::images::{ImageError, Pending};
 use nl_storage_local::{Store, VolumeId};
 use nl_vm_images::ImageId;
 use nl_vm_images::links::{Answer, Opener, Request, What};
@@ -133,6 +133,33 @@ impl Drop for UnderWay<'_> {
     }
 }
 
+/// The cache's file while the step fills it. It is given up when this is
+/// dropped: the loop drops a fetch halfway when the resource's claim is lost,
+/// and the file would stay, and every later fetch of the image find it under
+/// way, until the service starts again.
+struct Filling<'a> {
+    store: &'a Mutex<Store>,
+    pending: Option<Pending>,
+}
+
+impl Filling<'_> {
+    fn finish(mut self, namespace: &VolumeId) -> Result<(), ImageError> {
+        match self.pending.take() {
+            Some(pending) => lock(self.store).images_mut().finish(pending, namespace),
+            None => Err(ImageError::Missing),
+        }
+    }
+}
+
+impl Drop for Filling<'_> {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            // Nothing more to do if it fails: the next start removes it.
+            let _ = lock(self.store).images_mut().abandon(pending);
+        }
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -177,27 +204,16 @@ impl<S: ImageSource> Fetcher<S> {
             .images_mut()
             .begin(&record)
             .map_err(FetchError::Cache)?;
-        let out = match pending.file().try_clone() {
-            Ok(out) => out,
-            Err(e) => {
-                let _ = lock(&self.store).images_mut().abandon(pending);
-                return Err(FetchError::Cache(ImageError::Io(e)));
-            }
+        let out = pending.file().try_clone();
+        let filling = Filling {
+            store: &self.store,
+            pending: Some(pending),
         };
-        let fetched = self
-            .source
+        let out = out.map_err(|e| FetchError::Cache(ImageError::Io(e)))?;
+        self.source
             .fetch(record.to_text().into_bytes(), answer.encode(), out)
-            .await;
-        let mut store = lock(&self.store);
-        match fetched {
-            Ok(()) => store
-                .images_mut()
-                .finish(pending, namespace)
-                .map_err(FetchError::Cache),
-            Err(e) => {
-                let _ = store.images_mut().abandon(pending);
-                Err(FetchError::Source(e))
-            }
-        }
+            .await
+            .map_err(FetchError::Source)?;
+        filling.finish(namespace).map_err(FetchError::Cache)
     }
 }

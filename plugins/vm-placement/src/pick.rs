@@ -1,0 +1,144 @@
+//! Which machine a VM goes to, and why each other one was passed over.
+//!
+//! The rule is the same on every replay: only facts on the log and the
+//! controller's own record of what it promised count, never a clock or what
+//! a machine says it uses now. A machine fits when it carries both plugins,
+//! every label asked for, and room for the VM beside everything promised on
+//! it already. Of those that fit, the one with the most memory left after
+//! the VM takes it; then the one with fewest VMs; then the first by name.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::body::Need;
+
+/// A machine's facts, as its drivers report them: what VMs may have of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Machine {
+    /// vCPUs VMs may be given, one each.
+    pub vcpus: u32,
+    /// MiB VMs may be given, the host's own share already taken out.
+    pub memory_mib: u64,
+    /// Bytes of storage-local's pool.
+    pub pool_bytes: u64,
+    pub labels: BTreeSet<String>,
+    /// The plugins whose host part it runs.
+    pub plugins: BTreeSet<String>,
+}
+
+impl Machine {
+    pub fn room(&self) -> Need {
+        Need {
+            vcpus: self.vcpus,
+            memory_mib: self.memory_mib,
+            pool_bytes: self.pool_bytes,
+        }
+    }
+}
+
+/// The plugins a VM needs on its machine.
+pub const PLUGINS: [&str; 2] = ["vm-qemu", "storage-local"];
+
+/// Why a machine was passed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    /// It does not run this plugin's host part.
+    NoPlugin(&'static str),
+    /// It lacks this label.
+    NoLabel(String),
+    /// Too few vCPUs left: left, asked.
+    Vcpus { left: u32, asked: u32 },
+    /// Too little memory left, in MiB.
+    Memory { left: u64, asked: u64 },
+    /// Too little of the pool left, in bytes.
+    Pool { left: u64, asked: u64 },
+}
+
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoPlugin(p) => write!(f, "does not run {p}"),
+            Self::NoLabel(l) => write!(f, "has no label {l}"),
+            Self::Vcpus { left, asked } => write!(f, "{left} vCPUs left, {asked} asked"),
+            Self::Memory { left, asked } => write!(f, "{left} MiB left, {asked} MiB asked"),
+            Self::Pool { left, asked } => {
+                write!(f, "{left} bytes of disk left, {asked} asked")
+            }
+        }
+    }
+}
+
+/// What a machine has promised already, and to how many VMs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Promised {
+    pub need: Need,
+    pub vms: u32,
+}
+
+/// Why `machine` cannot take `need` beside `promised` with `labels`, or
+/// `None` when it can.
+pub fn passed(
+    machine: &Machine,
+    promised: Need,
+    need: Need,
+    labels: &BTreeSet<String>,
+) -> Option<Reason> {
+    if let Some(p) = PLUGINS.iter().find(|p| !machine.plugins.contains(**p)) {
+        return Some(Reason::NoPlugin(p));
+    }
+    if let Some(l) = labels.iter().find(|l| !machine.labels.contains(*l)) {
+        return Some(Reason::NoLabel(l.clone()));
+    }
+    let left = machine.room().minus(promised);
+    if left.memory_mib < need.memory_mib {
+        return Some(Reason::Memory {
+            left: left.memory_mib,
+            asked: need.memory_mib,
+        });
+    }
+    if left.vcpus < need.vcpus {
+        return Some(Reason::Vcpus {
+            left: left.vcpus,
+            asked: need.vcpus,
+        });
+    }
+    if left.pool_bytes < need.pool_bytes {
+        return Some(Reason::Pool {
+            left: left.pool_bytes,
+            asked: need.pool_bytes,
+        });
+    }
+    None
+}
+
+/// The machine for `need`, and every other machine with why it was passed
+/// over; `None` with every machine's reason when none fits. A machine that
+/// fits but was not the best is not listed: it was not passed over for a
+/// fault of its own.
+pub fn choose(
+    machines: &BTreeMap<String, Machine>,
+    promised: &BTreeMap<String, Promised>,
+    need: Need,
+    labels: &BTreeSet<String>,
+) -> (Option<String>, Vec<(String, Reason)>) {
+    let mut fits = Vec::new();
+    let mut passed_over = Vec::new();
+    for (name, machine) in machines {
+        let p = promised.get(name).copied().unwrap_or_default();
+        match passed(machine, p.need, need, labels) {
+            Some(reason) => passed_over.push((name.clone(), reason)),
+            None => {
+                let left = machine.room().minus(p.need.plus(need)).memory_mib;
+                fits.push((left, p.vms, name.clone()));
+            }
+        }
+    }
+    // Most memory left, then fewest VMs, then the first name.
+    let best = fits
+        .into_iter()
+        .min_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)))
+        .map(|(_, _, name)| name);
+    (best, passed_over)
+}
+
+#[cfg(test)]
+mod tests;

@@ -23,3 +23,27 @@ paths = [
   "/usr/lib/{triplet}/libutil.so.1",
 ]
 reason = "debugging, profiling and legacy NSS libraries nothing links against or loads; nsswitch.conf names only files and dns"
+
+[[prune]]
+paths = [
+  "/usr/bin/chronyc",
+  "/usr/libexec/chrony",
+  "/etc/init.d/chrony",
+  "/etc/default/chrony",
+  "/etc/apparmor.d",
+  "/etc/chrony",
+  "/etc/logrotate.d/chrony",
+  "/etc/dhcp",
+  "/etc/network",
+  "/etc/ppp",
+  "/usr/lib/networkd-dispatcher",
+  "/usr/lib/NetworkManager",
+  "/usr/lib/systemd",
+  "/usr/share/lintian",
+  "/usr/share/chrony",
+]
+reason = "chrony's client, its shell helpers, its hooks for other init systems and network managers, its AppArmor profile (the kernel builds no AppArmor) and Debian's config with its keys: the init runs chronyd itself, with cmdport 0 and the image's own config, so nothing talks to it and no script runs (S1, #59)"
+
+[[prune]]
+path = "/usr/lib/{triplet}/libpsx.so.2.75"
+reason = "libcap2's POSIX semantics helper for threaded programs; chronyd links only libcap"

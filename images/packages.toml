@@ -18,3 +18,51 @@ reason = "libgcc_s.so.1, which Felix and felixd link against (S1)"
 [[package]]
 name = "gcc-14-base"
 reason = "libgcc-s1 depends on it (S1)"
+
+[[package]]
+name = "chrony"
+reason = "chronyd, the time service (S15, #59): the hypervisor's clock through PTP_1588_CLOCK_KVM in qemu, NTS elsewhere; run as `_chrony` with CAP_SYS_TIME only"
+
+[[package]]
+name = "libgnutls30t64"
+reason = "chronyd links GnuTLS for NTS (RFC 8915), the authenticated time S15 asks for on machines with no hypervisor clock"
+
+[[package]]
+name = "libnettle8t64"
+reason = "chronyd and GnuTLS link Nettle, the crypto library under GnuTLS"
+
+[[package]]
+name = "libhogweed6t64"
+reason = "GnuTLS links Hogweed, Nettle's public-key half"
+
+[[package]]
+name = "libgmp10"
+reason = "Hogweed links GMP for its big-number arithmetic"
+
+[[package]]
+name = "libp11-kit0"
+reason = "GnuTLS links p11-kit; the image installs no PKCS#11 module, so it loads none"
+
+[[package]]
+name = "libffi8"
+reason = "p11-kit links libffi"
+
+[[package]]
+name = "libtasn1-6"
+reason = "GnuTLS links libtasn1 to parse certificates"
+
+[[package]]
+name = "libidn2-0"
+reason = "GnuTLS links libidn2 for internationalised host names"
+
+[[package]]
+name = "libunistring5"
+reason = "libidn2 and GnuTLS link libunistring"
+
+[[package]]
+name = "libcap2"
+reason = "chronyd links libcap to keep CAP_SYS_TIME and drop everything else"
+
+[[package]]
+name = "libseccomp2"
+reason = "chronyd links libseccomp to load its own filter (-F 1)"

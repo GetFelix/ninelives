@@ -18,7 +18,9 @@ It passes when the join exits 0 and its outputs are what join.md's "Files
 the join writes" says: `join/role` is the role, `join/env` names the node,
 no pending or failed state is left, each credential the role needs is
 there with its key, the five roots in `trust/` are the ones the config
-pinned, the config partition reads all zeros, the issuer's output has one
+pinned, `trust/client-ca.pem` is the cluster root then the People root the
+config pins (and the People root is in no other trust file), the config
+partition reads all zeros, the issuer's output has one
 `Join(Issued)`, and the token's secret is in no output and no file under
 the machine's $DATA. The result is one `join-result:` line, and the exit
 status is 0 only if every check held.
@@ -66,6 +68,12 @@ PARTITION = 1 << 20
 MAGIC = b"NLJOIN01"
 # Record tags in a join config.
 TOKEN_SECRET, ISSUER_ROOT, CLUSTER_ROOT, INTERNAL_ROOT, RAFT_ROOT, STORAGE_ROOT = 2, 5, 6, 7, 8, 9
+# Optional: the People root, from an issuer provisioned with it (join.md,
+# "The config partition"). It has no file of its own: it is the second
+# certificate of trust/client-ca.pem, the bundle only brokers' client
+# listeners and the control-plane API read (sign-in.md, I7).
+PEOPLE_ROOT = 10
+CLIENT_CA = "client-ca.pem"
 ROOT_TAGS = {"issuer": ISSUER_ROOT, "cluster": CLUSTER_ROOT, "internal": INTERNAL_ROOT, "raft": RAFT_ROOT,
              "storage": STORAGE_ROOT}
 # Each kind's files under credentials/ (join/src/install.rs, place), by role
@@ -119,6 +127,12 @@ def pins(config: bytes) -> dict[str, bytes]:
     """The five roots' fingerprints a join config pins, by name."""
     recs = config_records(config)
     return {name: recs[tag][0] for name, tag in ROOT_TAGS.items()}
+
+
+def people_pin(config: bytes) -> bytes | None:
+    """The People root's fingerprint, if the config pins one."""
+    found = config_records(config).get(PEOPLE_ROOT)
+    return found[0] if found else None
 
 
 def secret(config: bytes) -> bytes:
@@ -214,6 +228,29 @@ def output_errors(data: pathlib.Path, config: bytes, role: str, node: str) -> li
             errors.append(f"trust/{name}.pem holds {len(certs)} certificates, not one")
         elif hashlib.sha256(spki(certs[0])).digest() != fingerprint:
             errors.append(f"trust/{name}.pem is not the root the config pinned")
+    errors += client_ca_errors(data, pinned["cluster"], people_pin(config))
+    return errors
+
+
+def client_ca_errors(data: pathlib.Path, cluster: bytes, people: bytes | None) -> list[str]:
+    """trust/client-ca.pem is the cluster root, then the People root when
+    the config pins one, and the People root is in no other trust file
+    (join.md, J5)."""
+    trust = data / "trust"
+    f = trust / CLIENT_CA
+    if not f.is_file():
+        return [f"no trust/{CLIENT_CA}"]
+    want = [cluster] + ([people] if people else [])
+    got = [hashlib.sha256(spki(c)).digest() for c in pem_certificates(f.read_text())]
+    errors = []
+    if got != want:
+        errors.append(f"trust/{CLIENT_CA} is not the cluster root{' then the People root' if people else ''}"
+                      " the config pinned")
+    if people:
+        for other in sorted(trust.glob("*.pem")):
+            if other.name != CLIENT_CA and any(
+                    hashlib.sha256(spki(c)).digest() == people for c in pem_certificates(other.read_text())):
+                errors.append(f"the People root is in trust/{other.name}")
     return errors
 
 

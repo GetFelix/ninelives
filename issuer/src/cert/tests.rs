@@ -222,6 +222,8 @@ pub(crate) struct World {
     pub(crate) internal: TestCa,
     pub(crate) raft: TestCa,
     pub(crate) storage: TestCa,
+    /// Only its root is used: Issued carries it, nothing chains to it.
+    pub(crate) people: TestCa,
     pub(crate) start: Start,
     pub(crate) cas: Cas,
     /// The issuer root, which signs operator lists and break-glass
@@ -238,6 +240,7 @@ impl World {
         let internal = TestCa::new("internal");
         let raft = TestCa::new("raft");
         let storage = TestCa::new("storage");
+        let people = TestCa::new("people");
         let issuer_root = crate::operators::tests::Root::new();
         let start = Start {
             issuer: "issuer.lab.example".into(),
@@ -252,18 +255,21 @@ impl World {
             },
             time: NOW * 1000,
             log_key: None,
+            people_root: Some(people.root_key.fingerprint()),
         };
         let cas = Cas::new(
             cluster.ca_key(),
             internal.ca_key(),
             raft.ca_key(),
             storage.ca_key(),
-        );
+        )
+        .with_people_root(people.root.clone());
         Self {
             cluster,
             internal,
             raft,
             storage,
+            people,
             start,
             cas,
             issuer_root,
@@ -333,6 +339,7 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             certs,
             env: vec![("FELIXD_NODE_ID".into(), "node-7".into())],
             seed: None,
+            people_root: Some(w.people.root.clone()),
         };
         let roots = config::Roots {
             issuer: [1; 32],
@@ -340,6 +347,7 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             internal: w.start.roots.internal,
             raft: w.start.roots.raft,
             storage: w.start.roots.storage,
+            people: w.start.people_root,
         };
         let expected = Expected {
             roots: &roots,

@@ -94,6 +94,8 @@ pub(crate) struct Lab {
     pub(crate) clock: TestClock,
     pub(crate) cluster_root: Vec<u8>,
     pub(crate) roots: crate::entry::Roots,
+    /// The People root's pin, which Start holds and join configs carry.
+    pub(crate) people_root: Option<crate::entry::Hash>,
 }
 
 impl Lab {
@@ -114,6 +116,7 @@ impl Lab {
             start.roots.issuer = issuer;
         }
         let roots = start.roots;
+        let people_root = start.people_root;
         let registry = Registry::create(SharedDisk::default(), start).unwrap();
         let clock = TestClock::new();
         let policy = Policy::new(false, 7000, Vec::new()).unwrap();
@@ -141,6 +144,7 @@ impl Lab {
             clock,
             cluster_root: cluster.root,
             roots,
+            people_root,
         }
     }
 

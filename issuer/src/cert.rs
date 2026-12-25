@@ -453,6 +453,10 @@ pub struct Cas {
     superseded: [Option<CaKey>; 4],
     /// Each CA's prepared intermediate, unused until it is activated.
     prepared: [Option<CaKey>; 4],
+    /// The People root (sign-in.md), which Issued carries to joining
+    /// machines. The issuer holds no key under it, signs nothing with it,
+    /// and never trusts it for a client.
+    people_root: Option<Vec<u8>>,
 }
 
 fn slot(ca: AdminCa) -> usize {
@@ -475,7 +479,21 @@ impl Cas {
             storage,
             superseded: [None, None, None, None],
             prepared: [None, None, None, None],
+            people_root: None,
         }
+    }
+
+    /// These CAs, with the People root Issued carries.
+    #[must_use]
+    pub fn with_people_root(mut self, root: Vec<u8>) -> Self {
+        self.people_root = Some(root);
+        self
+    }
+
+    /// The People root Issued carries, if Start pins one.
+    #[must_use]
+    pub fn people_root(&self) -> Option<&[u8]> {
+        self.people_root.as_deref()
     }
 
     /// The CA that signs `kind`.

@@ -333,6 +333,7 @@ pub fn request_with(
         development,
         env,
         addresses,
+        people_root: keys.people.fingerprint(),
     };
     // What the issuer will read: checked here so a bad name or address
     // stops the ceremony, not the issuer.
@@ -405,7 +406,7 @@ pub fn read_block(text: &str) -> Result<Block, CeremonyError> {
 }
 
 /// The answer for `block`, which an issuer showed for `request`: its
-/// server leaf, its four intermediates under `keys`' roots, the roots, and
+/// server leaf, its four intermediates under `keys`' roots, the roots (the People root among them), and
 /// an operator list naming `keys.operator` as [`OPERATOR`], all valid from
 /// a day before `now` (seconds).
 ///
@@ -476,6 +477,9 @@ pub fn answer(
         raft: pair("raft", &keys.raft, &block.raft)?,
         storage: pair("storage", &keys.storage, &block.storage)?,
         operators,
+        // Named as `people_answer` names it, so `nl-people`'s intermediate
+        // chains to it.
+        people_root: root("people", &keys.people)?,
     };
     answer.write()?;
     Ok(answer)

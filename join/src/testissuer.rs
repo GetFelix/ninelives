@@ -113,6 +113,8 @@ pub(crate) struct Cas {
     pub(crate) internal: TestCa,
     pub(crate) raft: TestCa,
     pub(crate) storage: TestCa,
+    /// The People CA: its root goes in Issued, nothing chains to it here.
+    pub(crate) people: TestCa,
 }
 
 impl Cas {
@@ -122,6 +124,7 @@ impl Cas {
             internal: TestCa::new("internal"),
             raft: TestCa::new("raft"),
             storage: TestCa::new("storage"),
+            people: TestCa::new("people"),
         })
     }
 
@@ -132,6 +135,7 @@ impl Cas {
             internal: self.internal.pin(),
             raft: self.raft.pin(),
             storage: self.storage.pin(),
+            people: Some(self.people.pin()),
         }
     }
 
@@ -169,6 +173,7 @@ impl Cas {
                 ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
             ],
             seed: None,
+            people_root: Some(self.people.root_der.clone()),
         }))
     }
 }

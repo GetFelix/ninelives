@@ -1140,6 +1140,7 @@ impl<D: Disk> Joins<'_, D> {
             certs,
             env: parts.env,
             seed: parts.seed,
+            people_root: self.cas.people_root().map(<[u8]>::to_vec),
         })
     }
 

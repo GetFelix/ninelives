@@ -85,7 +85,10 @@ fn token_id(n: u8) -> Id {
 
 impl Lab {
     fn new(approval: bool) -> Self {
-        let w = World::new();
+        Self::of(World::new(), approval)
+    }
+
+    fn of(w: World, approval: bool) -> Self {
         let disk = MemDisk::default();
         let reg = Registry::create(disk.clone(), w.start.clone()).unwrap();
         let policy = Policy::new(
@@ -219,6 +222,7 @@ impl Lab {
             internal: self.w.start.roots.internal,
             raft: self.w.start.roots.raft,
             storage: self.w.start.roots.storage,
+            people: self.w.start.people_root,
         };
         let expected = Expected {
             roots: &roots,
@@ -347,6 +351,34 @@ fn every_role_s_answer_passes_the_join_s_checks() {
         let i = issued(lab.redeem(n, &k));
         lab.check(&i, &k);
     }
+}
+
+#[test]
+fn issued_carries_the_people_root_and_an_older_issuer_s_carries_none() {
+    let mut lab = Lab::new(false);
+    with_storage(&mut lab);
+    lab.token(3, Role::Worker, "node-3");
+    let k = keys(Role::Worker);
+    let i = issued(lab.redeem(3, &k));
+    assert_eq!(i.people_root.as_ref(), Some(&lab.w.people.root));
+    lab.check(&i, &k);
+
+    // Provisioned before the People root: Start pins none and the CAs
+    // carry none, so Issued has none and its config no pin.
+    let mut w = World::new();
+    w.start.people_root = None;
+    w.cas = Cas::new(
+        w.cluster.ca_key(),
+        w.internal.ca_key(),
+        w.raft.ca_key(),
+        w.storage.ca_key(),
+    );
+    let mut lab = Lab::of(w, false);
+    with_storage(&mut lab);
+    lab.token(3, Role::Worker, "node-3");
+    let i = issued(lab.redeem(3, &k));
+    assert_eq!(i.people_root, None);
+    lab.check(&i, &k);
 }
 
 #[test]

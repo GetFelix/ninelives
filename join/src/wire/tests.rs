@@ -139,6 +139,7 @@ fn issued() -> Issued {
             ("FELIX_BROKERS".to_owned(), "a=b, c".to_owned()),
         ],
         seed: None,
+        people_root: Some(vec![0x30, 7, 7]),
     }
 }
 
@@ -269,8 +270,8 @@ fn the_type_comes_first_and_must_be_known() {
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
     assert_eq!(
-        err(&records(&[(1, &[1]), (13, &[])])),
-        MessageError::Record(RecordError::UnknownTag(13))
+        err(&records(&[(1, &[1]), (14, &[])])),
+        MessageError::Record(RecordError::UnknownTag(14))
     );
     assert_eq!(
         err(&records(&[(1, &[1]), (5, &[])])),
@@ -621,9 +622,57 @@ fn issued_matches_the_hand_written_layout() {
         (10, b"FELIXD_NODE_ID=node-7"),
         (10, b"FELIX_BROKERS=a=b, c"),
         (11, &[0x30, 5]),
+        (13, &[0x30, 7, 7]),
     ]);
     assert_eq!(issued_body(&i), expected);
     assert_eq!(decode_issued_ok(&expected), i);
+}
+
+#[test]
+fn issued_s_people_root_is_optional_last_and_a_certificate_s_length() {
+    // An issuer provisioned before it sends none: tag 13 is absent.
+    let mut i = issued();
+    i.people_root = None;
+    let b = issued_body(&i);
+    assert_eq!(decode_issued_ok(&b), i);
+    // With a seed, it still comes last.
+    let mut i = issued();
+    i.seed = Some(b"{}".to_vec());
+    let b = issued_body(&i);
+    assert_eq!(decode_issued_ok(&b), i);
+    assert!(b.ends_with(&[0, 13, 0, 3, 0x30, 7, 7]));
+    // Empty or too long is refused both ways.
+    for bad in [Vec::new(), vec![0x30; MAX_CERT + 1]] {
+        let mut i = issued();
+        i.people_root = Some(bad.clone());
+        assert_eq!(
+            Message::Issued(Box::new(i)).encode().unwrap_err(),
+            MessageError::BadCert
+        );
+    }
+    let mut b = issued_body(&issued());
+    let tail = b.len() - 7;
+    b.truncate(tail);
+    b.extend_from_slice(&[0, 13, 0, 0]);
+    assert_eq!(err(&b), MessageError::WrongLength { tag: 13, length: 0 });
+    // Twice, or before the storage root, is not Issued.
+    let mut b = issued_body(&issued());
+    b.extend_from_slice(&[0, 13, 0, 1, 0x30]);
+    assert!(Message::decode(&b).is_err());
+    let expected = records(&[
+        (1, &[5]),
+        (2, b"node-7"),
+        (3, &[2]),
+        (4, &[0x66; 16]),
+        (5, &1_765_779_202_000u64.to_be_bytes()),
+        (6, &[0x30, 1, 2]),
+        (7, &[0x30, 3]),
+        (8, &[0x30]),
+        (9, &[1, 0, 1, 0x30, 0x30]),
+        (13, &[0x30, 7, 7]),
+        (11, &[0x30, 5]),
+    ]);
+    assert!(Message::decode(&expected).is_err());
 }
 
 #[test]
@@ -752,7 +801,9 @@ fn issued_certificates_split_and_are_bounded() {
 
 #[test]
 fn issued_needs_every_single_field_once() {
-    let good = issued_body(&issued());
+    let mut lean = issued();
+    lean.people_root = None;
+    let good = issued_body(&lean);
     let recs = records::split(&good, 11, &[9, 10]).unwrap();
     for tag in (2..=9u16).chain([11]) {
         let kept: Vec<(u16, &[u8])> = recs
@@ -781,6 +832,7 @@ fn issued_needs_every_single_field_once() {
 #[test]
 fn issued_carries_a_seed_as_tag_12_of_printable_ascii() {
     let mut i = issued();
+    i.people_root = None;
     i.seed = Some(br#"{"display_name":"lab"}"#.to_vec());
     let b = issued_body(&i);
     let recs = records::split(&b, 12, &[9, 10]).unwrap();
@@ -794,6 +846,9 @@ fn issued_carries_a_seed_as_tag_12_of_printable_ascii() {
     // printable, on both sides.
     i.seed = Some(vec![b'x'; MAX_SEED]);
     assert_eq!(decode_issued_ok(&issued_body(&i)), i);
+    // Pushed after the last record, so without the People root.
+    let mut lean = issued();
+    lean.people_root = None;
     for bad in [
         vec![b'x'; MAX_SEED + 1],
         Vec::new(),
@@ -806,13 +861,13 @@ fn issued_carries_a_seed_as_tag_12_of_printable_ascii() {
             Message::Issued(Box::new(i)).encode().unwrap_err(),
             MessageError::BadSeed
         );
-        let mut body = issued_body(&issued());
+        let mut body = issued_body(&lean);
         if !bad.is_empty() && bad.len() <= usize::from(u16::MAX) {
             records::push(&mut body, 12, &bad).unwrap();
             assert_eq!(err(&body), MessageError::BadSeed);
         }
     }
-    let mut body = issued_body(&issued());
+    let mut body = issued_body(&lean);
     records::push(&mut body, 12, &[]).unwrap();
     assert_eq!(err(&body), MessageError::BadSeed);
     // Tag 12 is no other message's.

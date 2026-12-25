@@ -72,7 +72,7 @@ cannot start an issuer on a core machine.
 | Path | Mode | Holds |
 |---|---|---|
 | `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key`, `storage.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
-| `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft, storage), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
+| `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft, storage), `people.pem` (the People root alone, from 2026-12-25), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
 Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role
@@ -519,7 +519,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 
 | Entry | Type | Fields |
 |---|---|---|
-| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the five roots' fingerprints, the storage root's last ([0029](../decisions/0029-storage-peer-certificates.md)); the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
+| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the five roots' fingerprints, the storage root's last ([0029](../decisions/0029-storage-peer-certificates.md)); the log key's public key (tag 8, absent in registries provisioned before it); the People root's fingerprint (tag 9, absent in registries provisioned before it: [The People root](#the-people-root)). Written once, at provisioning |
 | TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)); for a core or storage token, the machine's address, tag 11, 4 or 16 bytes, absent in core tokens made before it and storage tokens made before storage machines had one, never on a worker's ([formation](formation.md)) |
 | TokenRevoked | 3 | Token id; operator; time |
 | Held | 4 | Token id; the proven kinds and public keys; time; for an attested join, the cluster key |
@@ -891,7 +891,8 @@ Decided, for provisioning:
   repeated, `NAME=value` for the env every machine gets, by the join
   policy's rules; 12, repeated one to four times, the addresses machines
   reach the issuer at, written and checked as a join config's; 13 the
-  storage root's SHA-256 fingerprint ([0029](../decisions/0029-storage-peer-certificates.md)). These are
+  storage root's SHA-256 fingerprint ([0029](../decisions/0029-storage-peer-certificates.md));
+  14 the People root's (2026-12-25: [The People root](#the-people-root)). These are
   what `config` holds, so the ceremony sets them and nothing on the
   machine can.
 - The block's records: tag 1 the code, then the SubjectPublicKeyInfos of
@@ -904,7 +905,7 @@ Decided, for provisioning:
 - The answer's records: tag 1 the code; 2 the server leaf; 3 the issuer
   root's certificate; 4 and 5 the cluster intermediate and root; 6 and 7
   the internal pair; 8 and 9 the Raft pair; 10 the first operator list;
-  11 and 12 the storage pair.
+  11 and 12 the storage pair; 13 the People root, alone (2026-12-25).
 - The issuer refuses an answer whose code is not the request's, any
   certificate that is not for a key it made, a root whose key is not the
   fingerprint the request pins, an issuer certificate not valid now or
@@ -912,7 +913,8 @@ Decided, for provisioning:
   ceremony), a server leaf that is not a server certificate for the
   issuer's name under the issuer root, and an operator list that is not
   this cluster's or not valid now. The intermediates go through the same
-  check the issuer makes at every start.
+  check the issuer makes at every start. The People root is checked as the
+  issuer root is: a CA that names itself, with the pinned key.
 
 - On the issuer, provisioning is one step run over whatever the
   partition holds. A request makes the keys once, writes them, then keeps
@@ -920,7 +922,7 @@ Decided, for provisioning:
   all there; the same request again shows the same block, and another one
   is refused until `$DATA` is emptied. A zeroed partition while a request
   is kept shows the block again. The answer, checked, writes `server.pem`,
-  `ca.pem` and `config`, then the registry with its Start and its first
+  `ca.pem`, `people.pem` and `config`, then the registry with its Start and its first
   Operators entry (operator `ceremony`) under a new name, renamed into
   place, so the registry never exists without its operator list. Then the
   request goes and the partition is zeroed. A registry on disk means
@@ -984,7 +986,7 @@ Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
 - `answer` reads the block exactly as the issuer wrote it
   (`$DATA/issuer/block`, or the console's copy), refusing anything whose
   fingerprint or line breaks are not the issuer's, and writes the 1 MiB
-  answer: the server leaf, the four intermediates and the five roots,
+  answer: the server leaf, the four intermediates and the six roots,
   valid from a day back for 365 days, and an operator list naming its one
   operator, `test`, for 300 days.
 - `make-token` is that operator's Make token over the issuer's port,
@@ -1140,6 +1142,36 @@ no fd 3 and is retried, and since both provisioning services are in phase
 ([#8](https://github.com/GetFelix/ninelives/issues/8)) must refuse such an
 image for such a disk.
 
+### The People root
+
+Amended 2026-12-25; Gabriel accepted this change to the accepted design on
+that date: machines learn the People root through the join
+([join design](join.md#the-people-root)), so the issuer carries it, and
+only carries it.
+
+- The ceremony pins it in the provisioning request (tag 14) and puts the
+  certificate in the answer (tag 13), beside the four CAs' pairs; it is the
+  same root `nl-people`'s answer carries, and its intermediate is
+  `nl-people`'s, never the issuer's. Provisioning checks it against the pin,
+  writes it alone to `issuer/people.pem` (0600), and Start keeps its
+  fingerprint (tag 9).
+- At every start, `load` reads `issuer/people.pem` only when Start pins a
+  People root, and refuses a file that holds anything but that one root.
+  The root sits beside the CAs for the join to send, and is never one of
+  the issuer's client roots: those stay the cluster, internal, Raft and
+  storage roots, so a People certificate completes no handshake on 7443,
+  for Renew or anything else (sign-in.md, I7). The issuer holds no key
+  under it and signs nothing with it.
+- Make token pins it in each join config (config tag 10) and every Issued
+  carries it (tag 13).
+
+An issuer provisioned before this change has no tag 9 in Start and no
+`issuer/people.pem`: it loads and serves as before, its configs carry no
+tag 10 and its Issued no tag 13, and the machines that join it trust the
+cluster root alone for clients ([join design](join.md#the-people-root)).
+Provisioning happens once, so such an issuer gets the People root only by a
+new install and ceremony, as for `nl-people` itself (above).
+
 ### Changes this design needs elsewhere
 
 | Where | Change | Status |
@@ -1278,6 +1310,8 @@ admin commands.
 | Search the registry, output and data partition for a planted token secret and every private key | qemu | I12, S8 |
 | Fuzz every message the issuer parses (the shared frame and record parser, Renew, Admin, the operator list, the break-glass authorization) | CI and scheduled fuzzing: `join/fuzz` covers the frames, Renew and Admin; the operator list and the break-glass authorization (`Authorization::read`) have no target yet | Hostile input |
 | Provisioning: a request and answer through the config partition give a serving issuer; an answer with a certificate for a key the issuer did not make is refused | unit and qemu | Provisioning |
+| The People root: the request's tag 14 and the answer's tag 13 are required and read back; a root of another key, the cluster root or an intermediate in its place is refused; provisioning writes it alone and Start keeps its pin; `load` gives it to the CAs and never to the client roots, refuses another root in its file, and loads a Start without it; Make token pins it and Issued carries it, and neither does for a Start without it; a People chain fails the issuer's client verification | unit | [The People root](#the-people-root), sign-in.md I7 |
+| An operator's People certificate is refused in the handshake at 7443 and at `nl-people`'s 7444 | qemu (`scripts/formation_test.py`) | sign-in.md I7 |
 | Replacing an intermediate: the steps out of order, a certificate for another key or root, a reused key, a retire before the taint ends; a leaf under the superseded intermediate renews under the new one; a restart loads what the registry says | unit | 0008's rotation |
 | The issuer's process holds no capability, makes no outbound connection, and cannot open a file outside its directories | qemu (test image) | Security |
 

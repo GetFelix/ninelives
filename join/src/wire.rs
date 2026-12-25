@@ -49,7 +49,7 @@ pub const MAX_EVENT_LOG: usize = 32 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
 
 const TAG_TYPE: u16 = 1;
-const LAST_TAG: u16 = 12;
+const LAST_TAG: u16 = 13;
 /// Issued's tag for a founding core member's bootstrap seed
 /// (formation.md, "The seed").
 const TAG_SEED: u16 = 12;
@@ -59,6 +59,9 @@ const TAG_CERTS: u16 = 9;
 const TAG_ENV: u16 = 10;
 /// Issued's storage root (0029), after the env lines.
 const TAG_STORAGE_ROOT: u16 = 11;
+/// Issued's People root (sign-in.md), after the seed: optional, from an
+/// issuer provisioned with it.
+const TAG_PEOPLE_ROOT: u16 = 13;
 /// Renewed's one repeatable tag: one record per kind's certificates.
 const TAG_RENEWED_CERTS: u16 = 2;
 
@@ -251,6 +254,10 @@ pub struct Issued {
     /// JSON in printable ASCII, 1 to [`MAX_SEED`] bytes. Tag 12, after
     /// the env values.
     pub seed: Option<Vec<u8>>,
+    /// The People CA's root, in DER (sign-in.md), which the join adds to
+    /// the client CA bundle beside the cluster root. Tag 13, last; none
+    /// from an issuer provisioned before it.
+    pub people_root: Option<Vec<u8>>,
 }
 
 /// Whether `seed` is one Issued may carry: 1 to [`MAX_SEED`] bytes of
@@ -867,7 +874,20 @@ impl Message {
             TYPE_AWAITING_APPROVAL => &[2],
             TYPE_ACTIVATE => &[2, 3],
             TYPE_REFUSED => &[2, 3],
-            TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10, TAG_STORAGE_ROOT, TAG_SEED],
+            TYPE_ISSUED => &[
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10,
+                TAG_STORAGE_ROOT,
+                TAG_SEED,
+                TAG_PEOPLE_ROOT,
+            ],
             TYPE_RENEW => &[2, 3, 4],
             TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
             TYPE_ASSERT | TYPE_CERTIFY => &[],
@@ -1225,6 +1245,12 @@ fn encode_issued(body: &mut Vec<u8>, issued: &Issued) -> Result<(), MessageError
         }
         records::push(body, TAG_SEED, seed)?;
     }
+    if let Some(people) = &issued.people_root {
+        if !cert_len_ok(people) {
+            return Err(MessageError::BadCert);
+        }
+        records::push(body, TAG_PEOPLE_ROOT, people)?;
+    }
     Ok(())
 }
 
@@ -1297,6 +1323,11 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         Some(_) => return Err(MessageError::BadSeed),
         None => None,
     };
+    let people_root = records
+        .iter()
+        .any(|r| r.tag == TAG_PEOPLE_ROOT)
+        .then(|| root(TAG_PEOPLE_ROOT))
+        .transpose()?;
 
     Ok(Message::Issued(Box::new(Issued {
         node_id,
@@ -1310,6 +1341,7 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         certs,
         env,
         seed,
+        people_root,
     })))
 }
 

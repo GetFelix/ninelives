@@ -32,6 +32,7 @@ pub(crate) fn start() -> Entry {
         },
         time: NOW,
         log_key: None,
+        people_root: None,
     })
 }
 

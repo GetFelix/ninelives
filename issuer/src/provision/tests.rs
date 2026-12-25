@@ -17,6 +17,7 @@ pub(crate) struct Ceremony {
     internal: Key,
     raft: Key,
     storage: Key,
+    people: Key,
     pub(crate) request: Request,
 }
 
@@ -46,6 +47,7 @@ impl Ceremony {
         let issuer = Root::new();
         let (cluster, internal, raft) = (Key::new(), Key::new(), Key::new());
         let storage = Key::new();
+        let people = Key::new();
         let request = Request {
             issuer: NAME.into(),
             broker: "broker.lab.example".into(),
@@ -65,6 +67,7 @@ impl Ceremony {
                 "10.0.0.2:7443".parse().unwrap(),
                 "[fd00::2]:7443".parse().unwrap(),
             ],
+            people_root: people.fingerprint(),
         };
         Self {
             issuer,
@@ -72,6 +75,7 @@ impl Ceremony {
             internal,
             raft,
             storage,
+            people,
             request,
         }
     }
@@ -119,6 +123,7 @@ impl Ceremony {
             operators: self
                 .issuer
                 .list(1, (NOW + 300 * DAY) * 1000, &[("ana", [5; 32])]),
+            people_root: root_cert("people root", &self.people),
         }
     }
 }
@@ -274,6 +279,83 @@ fn an_answer_under_a_root_the_request_does_not_pin_is_refused() {
         answer.check(&c.request, &m, NOW),
         Err(ProvisionError::Certificate(answer_tag::ISSUER_ROOT))
     ));
+}
+
+#[test]
+fn the_people_root_is_pinned_by_the_request_and_carried_alone_by_the_answer() {
+    let c = Ceremony::new();
+    let m = made();
+    let block = m.block(&c.request.code).unwrap();
+    // The request's tag 14 reads back, and Start keeps it.
+    let read = Request::read(&c.request.write().unwrap()).unwrap();
+    assert_eq!(read.people_root, c.people.fingerprint());
+    assert_eq!(
+        read.start(NOW, [0; SPKI_LEN]).people_root,
+        Some(c.people.fingerprint())
+    );
+    // The answer's tag 13 reads back.
+    let answer = c.answer(&block);
+    let partition = answer.write().unwrap();
+    assert_eq!(
+        Answer::read(&partition).unwrap().people_root,
+        answer.people_root
+    );
+    // Another key than the pin, a certificate that is not a CA, or the
+    // cluster root in its place.
+    let mut bad = c.answer(&block);
+    bad.people_root = root_cert("people root", &Key::new());
+    assert!(matches!(
+        bad.check(&c.request, &m, NOW),
+        Err(ProvisionError::Certificate(answer_tag::PEOPLE_ROOT))
+    ));
+    let mut bad = c.answer(&block);
+    bad.people_root = bad.cluster.1.clone();
+    assert!(matches!(
+        bad.check(&c.request, &m, NOW),
+        Err(ProvisionError::Certificate(answer_tag::PEOPLE_ROOT))
+    ));
+    let mut bad = c.answer(&block);
+    bad.people_root = bad.cluster.0.clone();
+    assert!(matches!(
+        bad.check(&c.request, &m, NOW),
+        Err(ProvisionError::Certificate(answer_tag::PEOPLE_ROOT))
+    ));
+}
+
+#[test]
+fn a_request_or_answer_without_the_people_root_is_refused() {
+    let c = Ceremony::new();
+    let strip = |partition: &[u8], magic: [u8; 8], max: usize, tag: u16| -> Vec<u8> {
+        let body = unframe(magic, partition, max).unwrap();
+        let mut out = Vec::new();
+        for r in ninelives_join::records::split(body, 20, &[11, 12]).unwrap() {
+            if r.tag != tag {
+                ninelives_join::records::push(&mut out, r.tag, r.content).unwrap();
+            }
+        }
+        frame(magic, &out, max).unwrap()
+    };
+    let request = strip(
+        &c.request.write().unwrap(),
+        REQUEST_MAGIC,
+        MAX_REQUEST,
+        tag::PEOPLE_ROOT,
+    );
+    assert_eq!(
+        Request::read(&request),
+        Err(ProvisionError::Field(tag::PEOPLE_ROOT))
+    );
+    let answer = c.answer(&made().block(&c.request.code).unwrap());
+    let answer = strip(
+        &answer.write().unwrap(),
+        ANSWER_MAGIC,
+        MAX_ANSWER,
+        answer_tag::PEOPLE_ROOT,
+    );
+    assert_eq!(
+        Answer::read(&answer),
+        Err(ProvisionError::Field(answer_tag::PEOPLE_ROOT))
+    );
 }
 
 #[test]

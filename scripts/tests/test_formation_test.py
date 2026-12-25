@@ -3,6 +3,7 @@ their addresses, what it reads from consoles, its checks, and the VM
 supervisor's protocol with a stand-in for qemu."""
 import json
 import pathlib
+import ssl
 import sys
 import tempfile
 import threading
@@ -155,6 +156,25 @@ class TheImages(unittest.TestCase):
         for name in (ft.JOIN, ft.FORM, *ft.BROKER.values(), *{h for hs in ft.EXCHANGERS.values() for h in hs}):
             self.assertIn(name, self.services)
 
+    def test_nl_people_is_the_issuer_images_and_serves_on_its_port(self):
+        with (REPO / "images" / "issuer" / "init.toml").open("rb") as f:
+            issuer = {s["name"]: s for s in tomllib.load(f)["service"]}
+        self.assertIn(ft.PEOPLE, issuer)
+        self.assertEqual(issuer[ft.PEOPLE_SERVE]["listen"], [f"tcp/{ft.PEOPLE_PORT}"])
+
+    def test_only_the_api_and_brokers_client_listeners_read_the_people_bundle(self):
+        # The I7 split the handshakes check: the API takes the bundle, Raft
+        # and the brokers' internal listeners their own roots.
+        readers = {(name, key) for name, s in self.services.items()
+                   for key, value in s.get("env", {}).items() if value.endswith("/trust/client-ca.pem")}
+        self.assertEqual(readers, {("control-plane", "FELIX_CONTROLPLANE_TLS_CLIENT_CA"),
+                                   ("broker", "FELIX_TLS_CLIENT_CA"),
+                                   ("broker-storage", "FELIX_TLS_CLIENT_CA")})
+        cp = self.services["control-plane"]["env"]
+        self.assertTrue(cp["FELIX_CONTROLPLANE_BIND"].endswith(f":{ft.API_PORT}"))
+        self.assertTrue(cp["FELIX_RAFT_BIND_ADDR"].endswith(f":{ft.RAFT_PORT}"))
+        self.assertTrue(cp["FELIX_RAFT_TLS_CA"].endswith("/trust/raft.pem"))
+
 
 class Consoles(unittest.TestCase):
     def test_the_block_is_read_back_from_its_records(self):
@@ -174,6 +194,20 @@ class Consoles(unittest.TestCase):
         # Another service's lines are never read as the block.
         other = [r.replace('"nl-issuer"', '"join"') for r in block_records()]
         self.assertIsNone(ft.block_text(console(*other)))
+
+    def test_nl_peoples_block_is_read_under_its_own_service_and_header(self):
+        people = ["nl-people provisioning block v1", *BLOCK[1:]]
+        lines = [rec(service="nl-people", step="provisioning", line=n, block=text) for n, text in enumerate(people, 1)]
+        recs = console(*block_records(), *lines)
+        self.assertEqual(ft.block_text(recs, ft.PEOPLE, ft.PEOPLE_HEADER), "".join(f"{l}\n" for l in people))
+        self.assertEqual(ft.block_text(recs), "".join(f"{l}\n" for l in BLOCK))
+        # The issuer's block is never read as nl-people's.
+        self.assertIsNone(ft.block_text(console(*block_records()), ft.PEOPLE, ft.PEOPLE_HEADER))
+
+    def test_nl_people_serves_once_its_provisioning_exits_zero(self):
+        done = [rec(service="nl-people", state="exited", code=0), rec(service="nl-people-serve", state="running")]
+        self.assertTrue(ft.provisioned(console(*done), ft.PEOPLE, ft.PEOPLE_SERVE))
+        self.assertFalse(ft.provisioned(console(*done)))
 
     def test_a_held_joins_fingerprint_becomes_approves_digits(self):
         recs = console(rec(service="join", step="approval", fingerprint="ffff " * 7 + "ffff"),
@@ -314,6 +348,67 @@ class Checks(unittest.TestCase):
     def test_what_waits_on_slice_6_is_named(self):
         self.assertTrue(any("felixd takes its Felix tokens and registers" in w for w in ft.WAITING))
         self.assertTrue(any("publishes and reads" in w for w in ft.WAITING))
+
+
+def alert(reason: str) -> ssl.SSLError:
+    e = ssl.SSLError(1, reason.lower())
+    e.reason = reason
+    return e
+
+
+class PeopleHandshakes(unittest.TestCase):
+    def test_the_listeners_are_the_issuers_ports_and_each_founders_api_and_raft(self):
+        ms = ft.machines(3, 2)
+        got = {name: (address, port, takes) for name, address, port, takes, _ in ft.people_listeners(ms)}
+        self.assertEqual(got["issuer (Renew)"], ("10.77.0.2", ft.ISSUER_PORT, False))
+        self.assertEqual(got["nl-people"], ("10.77.0.2", ft.PEOPLE_PORT, False))
+        for m in ms:
+            if m.role == "core":
+                self.assertEqual(got[f"{m.name} control-plane API"], (m.address, ft.API_PORT, True))
+                self.assertEqual(got[f"{m.name} control-plane Raft"], (m.address, ft.RAFT_PORT, False))
+        # Only the API takes it: the storage machines' brokers are QUIC.
+        self.assertEqual(len(got), 2 + 2 * 3)
+        self.assertEqual([n for n, (_, _, takes) in got.items() if takes], [f"core-{i}" + " control-plane API" for i in (1, 2, 3)])
+
+    def test_an_alert_for_the_certificate_is_a_refusal_and_nothing_else_is(self):
+        for reason in ("TLSV1_ALERT_UNKNOWN_CA", "SSLV3_ALERT_BAD_CERTIFICATE", "SSLV3_ALERT_CERTIFICATE_UNKNOWN",
+                       "TLSV1_ALERT_ACCESS_DENIED"):
+            self.assertEqual(ft.outcome(alert(reason), False), "refused", reason)
+        # Not about the certificate: no ALPN, no answer, nothing listening.
+        self.assertTrue(ft.outcome(alert("TLSV1_ALERT_NO_APPLICATION_PROTOCOL"), False).startswith("other"))
+        self.assertTrue(ft.outcome(ConnectionRefusedError(111, "refused"), False).startswith("other"))
+        self.assertTrue(ft.outcome(TimeoutError("timed out"), False).startswith("other"))
+        self.assertEqual(ft.outcome(None, True), "accepted")
+        self.assertTrue(ft.outcome(None, False).startswith("other"))
+
+    def test_i7_holds_only_when_the_api_takes_it_and_every_other_listener_refuses_it(self):
+        good = {"issuer (Renew)": (False, "refused"), "core-1 control-plane API": (True, "accepted"),
+                "core-1 control-plane Raft": (False, "refused")}
+        self.assertEqual(ft.people_errors(good), [])
+        self.assertEqual(ft.people_errors({}), [])
+        bad = dict(good, **{"core-1 control-plane Raft": (False, "accepted")})
+        self.assertEqual(ft.people_errors(bad), ["core-1 control-plane Raft did not refuse the People certificate"
+                                                 " for its CA (accepted): I7"])
+        bad = dict(good, **{"core-1 control-plane API": (True, "refused")})
+        self.assertIn("lacks the People root", ft.people_errors(bad)[0])
+        # A listener that could not be reached shows neither.
+        bad = dict(good, **{"issuer (Renew)": (False, "other: TimeoutError: timed out")})
+        self.assertEqual(len(ft.people_errors(bad)), 1)
+
+    def test_a_partition_is_written_whole_by_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk"
+            disk.write_bytes(bytes(4 << 20))
+            part = {"name": ft.PEOPLE_PARTITION, "offset": 1 << 20, "size": 1 << 20}
+            with mock.patch.object(ft.ci, "read_gpt", return_value=[part]):
+                ft.write_partition(disk, ft.PEOPLE_PARTITION, b"NLPEOA01")
+                data = disk.read_bytes()
+                self.assertEqual(data[1 << 20:(1 << 20) + 8], b"NLPEOA01")
+                self.assertFalse(any(data[(1 << 20) + 8:2 << 20]))
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, "ninelives-config", b"x")
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, ft.PEOPLE_PARTITION, bytes((1 << 20) + 1))
 
 
 class Supervisor(unittest.TestCase):

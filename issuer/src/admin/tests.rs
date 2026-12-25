@@ -108,9 +108,16 @@ struct Lab {
 impl Lab {
     /// A registry with list 1 of ana, bo and cy, good for 30 days.
     fn new() -> Self {
+        Self::with_start(|_| {})
+    }
+
+    /// [`Lab::new`], with Start changed by `edit` first.
+    fn with_start(edit: impl FnOnce(&mut crate::entry::Start)) -> Self {
         let root = Root::new();
         let disk = Disk::default();
-        let registry = Registry::create(disk.clone(), root.start()).unwrap();
+        let mut start = root.start();
+        edit(&mut start);
+        let registry = Registry::create(disk.clone(), start).unwrap();
         let (ana, bo, cy) = (
             Operator::new("ana"),
             Operator::new("bo"),
@@ -578,6 +585,23 @@ fn make_token_answers_a_config_the_join_reads() {
     assert_eq!(token.node, "core-2");
     assert_eq!(token.expiry, NOW + 60 * 60_000);
     assert_eq!(token.source, Some(entry::Source::V4([10, 1, 0, 0], 16)));
+}
+
+#[test]
+fn make_token_pins_the_people_root_start_pins_and_none_without_it() {
+    let mut lab = Lab::with_start(|s| s.people_root = Some([0x77; 32]));
+    let config = made(
+        lab.run("ana", &make(Role::Storage, "node-1", None, None), NOW)
+            .0,
+    );
+    assert_eq!(config.people_root(), Some(&[0x77; 32]));
+    // An issuer provisioned before it makes configs without the tag.
+    let mut lab = Lab::new();
+    let config = made(
+        lab.run("ana", &make(Role::Storage, "node-1", None, None), NOW)
+            .0,
+    );
+    assert_eq!(config.people_root(), None);
 }
 
 #[test]

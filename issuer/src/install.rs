@@ -8,6 +8,7 @@
 //! | `issuer/keys/server.pem` | The server leaf, then the issuer root |
 //! | `issuer/request` | A provisioning request's body, while its answer is awaited |
 //! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft, storage |
+//! | `issuer/people.pem` | The People root alone, for Issued; absent on an issuer provisioned before it |
 //! | `issuer/config` | What the request set: [`Config`] |
 //! | `issuer/registry` | The registry, made last: its presence means provisioned |
 //!
@@ -56,6 +57,9 @@ pub const BLOCK: &str = "issuer/block";
 pub const MAX_BLOCK: usize = 1024;
 const REQUEST: &str = "issuer/request";
 const CA_PEM: &str = "issuer/ca.pem";
+/// The People root (sign-in.md), which Issued carries to joining machines
+/// for their client CA bundle. Never among the issuer's own client roots.
+const PEOPLE_PEM: &str = "issuer/people.pem";
 const CONFIG: &str = "issuer/config";
 const SERVER_PEM: &str = "issuer/keys/server.pem";
 const SERVER_KEY: &str = "issuer/keys/server.key";
@@ -355,6 +359,9 @@ pub fn step<D: Disk>(
         pem::push(&mut ca, CERT_LABEL, root);
     }
     data.write(CA_PEM, &ca, FILE_MODE)?;
+    let mut people = Vec::new();
+    pem::push(&mut people, CERT_LABEL, &answer.people_root);
+    data.write(PEOPLE_PEM, &people, FILE_MODE)?;
     let kid = made_kid(&made)?;
     let config = Config {
         broker_port: request.broker_port,
@@ -504,7 +511,8 @@ pub struct Loaded {
     /// The four CAs.
     pub cas: crate::cert::Cas,
     /// The cluster, internal, Raft and storage roots, for client
-    /// certificates.
+    /// certificates. Never the People root: a person's or an operator's
+    /// People certificate completes no handshake here (sign-in.md, I7).
     pub client_roots: Vec<Vec<u8>>,
     /// What the ceremony set.
     pub config: Config,
@@ -576,6 +584,21 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
             }
             Some(key)
         }
+    };
+    // Only the root Start pins, and only when it pins one: an issuer
+    // provisioned before the People root sends none.
+    let people_root = match &start.people_root {
+        None => None,
+        Some(pin) => {
+            let [root] = <[Vec<u8>; 1]>::try_from(certificates(&data.read(PEOPLE_PEM, MAX_FILE)?)?)
+                .map_err(|_| InstallError::Config)?;
+            crate::provision::check_root(&root, pin, 0).map_err(|_| InstallError::Config)?;
+            Some(root)
+        }
+    };
+    let cas = match people_root {
+        Some(root) => cas.with_people_root(root),
+        None => cas,
     };
     Ok(Loaded {
         server_chain,

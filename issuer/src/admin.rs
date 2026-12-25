@@ -94,6 +94,7 @@ impl Maker {
             internal: [0; 32],
             raft: [0; 32],
             storage: [0; 32],
+            people: None,
         };
         let name = "issuer.invalid".to_owned();
         JoinConfig::new(
@@ -584,6 +585,7 @@ fn make_token<D: Disk>(
         internal: start.roots.internal,
         raft: start.roots.raft,
         storage: start.roots.storage,
+        people: start.people_root,
     };
     let made = JoinConfig::new(
         token,

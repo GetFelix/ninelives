@@ -126,6 +126,7 @@ impl World {
                 ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
             ],
             seed: None,
+            people_root: Some(ca("people")),
         };
         Self {
             keys,
@@ -232,8 +233,65 @@ fn every_kind_goes_to_its_service_s_directory() {
             .into_iter()
             .map(|n| format!("trust/{n}.pem")),
     );
+    want.push(CLIENT_CA.to_owned());
     want.sort();
     assert_eq!(disk.paths(), want);
+}
+
+#[test]
+fn the_client_ca_bundle_is_the_cluster_root_then_the_people_root() {
+    for role in [Role::Core, Role::Storage, Role::Worker] {
+        let w = World::new(role);
+        let disk = Disk::default();
+        let saved = w.saved(&disk);
+        assert_eq!(install(&disk, &saved), Ok(role));
+        let people = w.issued.people_root.as_deref().unwrap();
+        assert_eq!(
+            disk.file(CLIENT_CA).unwrap(),
+            pem_of(pem::CERTIFICATE, &[&w.issued.cluster_root, people]),
+            "{role:?}"
+        );
+        assert_eq!(disk.mode(CLIENT_CA), Some(0o644));
+    }
+}
+
+#[test]
+fn an_answer_without_the_people_root_gives_the_cluster_root_alone() {
+    // An issuer provisioned before the People root.
+    let mut w = World::new(Role::Storage);
+    w.issued.people_root = None;
+    let disk = Disk::default();
+    let saved = w.saved(&disk);
+    assert_eq!(install(&disk, &saved), Ok(Role::Storage));
+    assert_eq!(
+        disk.file(CLIENT_CA).unwrap(),
+        pem_of(pem::CERTIFICATE, &[&w.issued.cluster_root])
+    );
+}
+
+#[test]
+fn the_people_root_lands_in_the_client_ca_bundle_and_no_other_file() {
+    for role in [Role::Core, Role::Storage, Role::Worker] {
+        let w = World::new(role);
+        let disk = Disk::default();
+        let saved = w.saved(&disk);
+        install(&disk, &saved).unwrap();
+        let people = w.issued.people_root.as_deref().unwrap();
+        // As DER in the saved answer, as PEM in the bundle; in no other
+        // file in either form.
+        let block = pem_of(pem::CERTIFICATE, &[people]);
+        let holding: Vec<String> = disk
+            .files
+            .borrow()
+            .iter()
+            .filter(|(_, (bytes, _))| {
+                bytes.windows(people.len()).any(|x| x == people)
+                    || bytes.windows(block.len()).any(|x| x == block.as_slice())
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert_eq!(holding, [ISSUED, CLIENT_CA], "{role:?}");
+    }
 }
 
 #[test]

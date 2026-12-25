@@ -56,6 +56,9 @@ struct World {
     internal: TestCa,
     raft: TestCa,
     storage: TestCa,
+    people: TestCa,
+    /// The People root's pin in the config, as a new issuer's token has it.
+    people_pin: Option<[u8; 32]>,
     keys: KeySet,
     issued: Issued,
     own_env: usize,
@@ -68,6 +71,8 @@ impl World {
             internal: TestCa::new("internal"),
             raft: TestCa::new("raft"),
             storage: TestCa::new("storage"),
+            people: TestCa::new("people"),
+            people_pin: None,
             keys: KeySet::generate(kinds_for(role)).unwrap(),
             issued: Issued {
                 node_id: "node-7".to_owned(),
@@ -84,6 +89,7 @@ impl World {
                     ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
                 ],
                 seed: None,
+                people_root: None,
             },
             own_env: 0,
         };
@@ -91,6 +97,8 @@ impl World {
         w.issued.internal_root = w.internal.root_der.clone();
         w.issued.raft_root = w.raft.root_der.clone();
         w.issued.storage_root = w.storage.root_der.clone();
+        w.issued.people_root = Some(w.people.root_der.clone());
+        w.people_pin = Some(w.people.pin());
         w.issued.certs = w
             .keys
             .kinds()
@@ -130,6 +138,7 @@ impl World {
             internal: self.internal.pin(),
             raft: self.raft.pin(),
             storage: self.storage.pin(),
+            people: self.people_pin,
         };
         check(
             &self.issued,
@@ -278,6 +287,48 @@ fn roots_must_be_the_pinned_self_signed_cas() {
     // Not a certificate.
     let mut w = World::new(Role::Core);
     w.issued.internal_root = vec![0x30, 0];
+    w.fails(Reason::Roots);
+}
+
+#[test]
+fn the_people_root_comes_exactly_when_the_config_pins_it() {
+    // An issuer provisioned before the People root: neither pin nor root.
+    for role in [Role::Core, Role::Storage, Role::Worker] {
+        let mut w = World::new(role);
+        w.issued.people_root = None;
+        w.people_pin = None;
+        assert_eq!(w.check(), Ok(()), "{role:?}");
+    }
+
+    // The config pins it and the answer leaves it out.
+    let mut w = World::new(Role::Storage);
+    w.issued.people_root = None;
+    w.fails(Reason::Roots);
+
+    // The answer carries one the config does not pin: never installed.
+    let mut w = World::new(Role::Storage);
+    w.people_pin = None;
+    w.fails(Reason::Roots);
+
+    // Another root than the pin, or the cluster root in its place.
+    let mut w = World::new(Role::Core);
+    w.issued.people_root = Some(TestCa::new("other").root_der);
+    w.fails(Reason::Roots);
+    let mut w = World::new(Role::Core);
+    w.issued.people_root = Some(w.cluster.root_der.clone());
+    w.fails(Reason::Roots);
+
+    // The pinned key, but not a CA, or expired.
+    let mut w = World::new(Role::Worker);
+    let mut spec = Spec::ca("people root", w.people.root.spki());
+    spec.ca = false;
+    w.issued.people_root = Some(testcert::sign(&spec, &w.people.root));
+    w.fails(Reason::Roots);
+    let mut w = World::new(Role::Worker);
+    let mut spec = Spec::ca("people root", w.people.root.spki());
+    spec.not_before = NOW - 10 * HOUR;
+    spec.not_after = NOW - HOUR;
+    w.issued.people_root = Some(testcert::sign(&spec, &w.people.root));
     w.fails(Reason::Roots);
 }
 

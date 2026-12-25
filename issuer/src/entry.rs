@@ -69,6 +69,11 @@ pub struct Start {
     /// records and head (security-log.md). Registries provisioned before
     /// it have none, and their issuer answers no Log.
     pub log_key: Option<[u8; SPKI_LEN]>,
+    /// Tag 9: the People root's fingerprint (sign-in.md), which the issuer
+    /// pins in each join config it makes and sends in Issued. Registries
+    /// provisioned before it have none, and their machines' client
+    /// listeners trust the cluster root alone (join.md, J5).
+    pub people_root: Option<Hash>,
 }
 
 /// Where a token may be redeemed from: an IPv4 or IPv6 prefix with no host
@@ -656,6 +661,9 @@ impl Entry {
                 if let Some(key) = &s.log_key {
                     records::push(&mut out, 8, key)?;
                 }
+                if let Some(people) = &s.people_root {
+                    records::push(&mut out, 9, people)?;
+                }
             }
             Entry::TokenMade(t) => {
                 records::push(&mut out, 2, &t.token)?;
@@ -895,7 +903,7 @@ impl Entry {
             .map_err(|_| EntryError::Type)?;
         let entry = match ty {
             1 => {
-                f.last(8)?;
+                f.last(9)?;
                 if u16::from_be_bytes(exact(2, f.one(2)?)?) != VERSION {
                     return Err(EntryError::Field(2));
                 }
@@ -920,6 +928,7 @@ impl Entry {
                     },
                     time: time(7, f.one(7)?)?,
                     log_key: f.opt(8)?.map(|c| exact(8, c)).transpose()?,
+                    people_root: f.opt(9)?.map(|c| exact(9, c)).transpose()?,
                 })
             }
             2 => {

@@ -20,6 +20,7 @@
 //!   Raft member, the address the peer list gives it.
 //! - Each root's SubjectPublicKeyInfo hashes to the fingerprint the config
 //!   pins, and the root is a P-256 CA that signed itself and is valid now.
+//!   The People root comes exactly when the config pins it (join.md, J5).
 //! - Each leaf holds the public key the join made for its kind, has exactly
 //!   that kind's extended key usages, lives at most 24 hours and 5 minutes,
 //!   and chains, valid now, through its intermediate to the root that kind
@@ -300,6 +301,16 @@ pub fn check(issued: &Issued, expected: &Expected<'_>) -> Result<(), Stop> {
     )?;
     let raft = check_root(&issued.raft_root, &expected.roots.raft, expected.now)?;
     let storage = check_root(&issued.storage_root, &expected.roots.storage, expected.now)?;
+    // The People root comes exactly when the config pins it: an issuer
+    // provisioned before it sends none and makes configs without the pin,
+    // and an unpinned root is never installed.
+    match (&issued.people_root, &expected.roots.people) {
+        (Some(der), Some(pin)) => {
+            check_root(der, pin, expected.now)?;
+        }
+        (None, None) => {}
+        _ => return Err(fail(Reason::Roots)),
+    }
 
     let kinds: Vec<Kind> = issued.certs.iter().map(|c| c.kind).collect();
     if kinds != expected.keys.kinds() {

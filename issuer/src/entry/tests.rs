@@ -15,10 +15,14 @@ fn every_entry() -> Vec<Entry> {
         _ => panic!(),
     };
     logged.log_key = Some(spki(9));
+    let mut people = logged.clone();
+    people.people_root = Some([0x42; 32]);
     vec![
         testutil::start(),
         // A registry provisioned with a log key names it in Start.
         Entry::Start(logged),
+        // And with the People root, its fingerprint too.
+        Entry::Start(people),
         Entry::TokenMade(made),
         testutil::token_made(2, Role::Core, "c1"),
         Entry::TokenRevoked {

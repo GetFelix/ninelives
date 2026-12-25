@@ -1,6 +1,6 @@
 //! Step 9 of a run (join.md, "Order of a run"): from the saved answer,
 //! write every credential file, a founding core member's bootstrap seed,
-//! the four roots in `trust/` and `join/env`.
+//! the roots in `trust/`, the client CA bundle and `join/env`.
 //!
 //! A fresh run and a resumed one take the same path: [`load`] reads what
 //! step 8 saved under `join/pending/`, and [`install`] writes the files.
@@ -21,8 +21,8 @@ use crate::der;
 use crate::keys::{self, KEYS_FILE_MAX, KeySet, SPKI_LEN};
 use crate::pem;
 use crate::state::{
-    CREDENTIALS, Data, ENV, ISSUED, ISSUER_ROOT, ISSUERS, KEYS, MODE_CREDENTIAL, MODE_SHARED,
-    MODE_TRUST, Reason, Role, Stop, TRUST, classify,
+    CLIENT_CA, CREDENTIALS, Data, ENV, ISSUED, ISSUER_ROOT, ISSUERS, KEYS, MODE_CREDENTIAL,
+    MODE_SHARED, MODE_TRUST, Reason, Role, Stop, TRUST, classify,
 };
 use crate::wire::{self, Issued, Kind, MAX_FRAME, Message};
 
@@ -228,6 +228,8 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         data.write(&format!("{TRUST}/{name}.pem"), &text, MODE_TRUST)
             .map_err(|e| classify(&e))?;
     }
+    data.write(CLIENT_CA, &client_ca(issued), MODE_TRUST)
+        .map_err(|e| classify(&e))?;
 
     let mut env = String::new();
     for (name, value) in issued.env.iter().chain(&saved.issuers) {
@@ -239,6 +241,21 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
     data.write(ENV, env.as_bytes(), MODE_SHARED)
         .map_err(|e| classify(&e))?;
     Ok(issued.role)
+}
+
+/// `trust/client-ca.pem`: the cluster root, then the People root when the
+/// answer carries one. An answer from an issuer provisioned before the
+/// People root gives the cluster root alone, so people and operators reach
+/// no listener on this machine until it joins again (join.md, J5). The
+/// People root goes in this file and no other.
+#[must_use]
+pub fn client_ca(issued: &Issued) -> Vec<u8> {
+    let mut text = Vec::new();
+    pem::push(&mut text, pem::CERTIFICATE, &issued.cluster_root);
+    if let Some(people) = &issued.people_root {
+        pem::push(&mut text, pem::CERTIFICATE, people);
+    }
+    text
 }
 
 /// The join's own env lines: each `NAME=value`, a name the join fills

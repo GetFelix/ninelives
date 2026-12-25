@@ -58,6 +58,7 @@ impl Root {
             },
             time: NOW,
             log_key: None,
+            people_root: None,
         }
     }
 

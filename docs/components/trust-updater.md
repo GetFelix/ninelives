@@ -245,3 +245,4 @@ machine is cut off its peers:
 |---|---|---|
 | Whether the broker and control plane take two certificates per CA file today, or need a Felix change | Checked in slice 3 | Before slice 3 |
 | Whether a set should also be able to restart services, through the init's request FIFO, so a rotation needs no reboots | Gabriel | Before slice 4 |
+| How a set carries the People root, which the join writes only into `trust/client-ca.pem` after the cluster root ([join.md, The People root](join.md#the-people-root)), and how an install rewrites that bundle, so a machine joined before 2026-12-25 can get the root without a rejoin | Design, with slice 3 | Before slice 3 |

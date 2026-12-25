@@ -82,6 +82,10 @@ pub struct Request {
     /// The addresses machines reach this issuer at, 1 to 4, in the order
     /// they try them: what every join config Make token writes carries.
     pub addresses: Vec<SocketAddr>,
+    /// The People root's fingerprint (sign-in.md): the issuer neither
+    /// holds nor uses its key, and only passes the root on to joining
+    /// machines for their client CA bundle (join.md, J5).
+    pub people_root: Hash,
 }
 
 /// Why a request or an answer was refused.
@@ -143,6 +147,7 @@ mod tag {
     pub(super) const ENV: u16 = 11;
     pub(super) const ADDRESS: u16 = 12;
     pub(super) const STORAGE_ROOT: u16 = 13;
+    pub(super) const PEOPLE_ROOT: u16 = 14;
 }
 
 /// Answer tags.
@@ -159,6 +164,7 @@ mod answer_tag {
     pub(super) const OPERATORS: u16 = 10;
     pub(super) const STORAGE_INTERMEDIATE: u16 = 11;
     pub(super) const STORAGE_ROOT: u16 = 12;
+    pub(super) const PEOPLE_ROOT: u16 = 13;
 }
 
 /// Block tags.
@@ -275,7 +281,7 @@ impl Request {
     /// See [`ProvisionError`].
     pub fn read(partition: &[u8]) -> Result<Request, ProvisionError> {
         let body = unframe(REQUEST_MAGIC, partition, MAX_REQUEST)?;
-        let f = Fields::read(body, tag::STORAGE_ROOT, &[tag::ENV, tag::ADDRESS])?;
+        let f = Fields::read(body, tag::PEOPLE_ROOT, &[tag::ENV, tag::ADDRESS])?;
         let [development] = exact::<1>(tag::DEVELOPMENT, f.one(tag::DEVELOPMENT)?)?;
         let development = match development {
             0 => false,
@@ -325,6 +331,7 @@ impl Request {
             development,
             env,
             addresses,
+            people_root: exact(tag::PEOPLE_ROOT, f.one(tag::PEOPLE_ROOT)?)?,
         };
         // The join's policy holds the env values to its rules.
         crate::join::Policy::new(!development, broker_port, request.env.clone())
@@ -356,6 +363,7 @@ impl Request {
             records::push(&mut body, tag::ADDRESS, address.to_string().as_bytes())?;
         }
         records::push(&mut body, tag::STORAGE_ROOT, &self.roots.storage)?;
+        records::push(&mut body, tag::PEOPLE_ROOT, &self.people_root)?;
         let partition = frame(REQUEST_MAGIC, &body, MAX_REQUEST)?;
         if Request::read(&partition)? != *self {
             return Err(ProvisionError::Layout);
@@ -374,6 +382,7 @@ impl Request {
             roots: self.roots,
             time,
             log_key: Some(log_key),
+            people_root: Some(self.people_root),
         }
     }
 }
@@ -559,6 +568,9 @@ pub struct Answer {
     pub operators: Vec<u8>,
     /// The storage intermediate and root (0029).
     pub storage: (Vec<u8>, Vec<u8>),
+    /// The People root (sign-in.md), alone: its intermediate is
+    /// `nl-people`'s, never the issuer's.
+    pub people_root: Vec<u8>,
 }
 
 /// An answer that checked: what the issuer writes and serves with.
@@ -584,7 +596,7 @@ impl Answer {
     pub fn read(partition: &[u8]) -> Result<Answer, ProvisionError> {
         use answer_tag as t;
         let body = unframe(ANSWER_MAGIC, partition, MAX_ANSWER)?;
-        let f = Fields::read(body, t::STORAGE_ROOT, &[])?;
+        let f = Fields::read(body, t::PEOPLE_ROOT, &[])?;
         let cert = |tag: u16| -> Result<Vec<u8>, ProvisionError> {
             let c = f.one(tag)?;
             join_der::parse(c).map_err(|_| ProvisionError::Field(tag))?;
@@ -599,6 +611,7 @@ impl Answer {
             raft: (cert(t::RAFT_INTERMEDIATE)?, cert(t::RAFT_ROOT)?),
             operators: f.one(t::OPERATORS)?.to_vec(),
             storage: (cert(t::STORAGE_INTERMEDIATE)?, cert(t::STORAGE_ROOT)?),
+            people_root: cert(t::PEOPLE_ROOT)?,
         })
     }
 
@@ -622,6 +635,7 @@ impl Answer {
         records::push(&mut body, t::OPERATORS, &self.operators)?;
         records::push(&mut body, t::STORAGE_INTERMEDIATE, &self.storage.0)?;
         records::push(&mut body, t::STORAGE_ROOT, &self.storage.1)?;
+        records::push(&mut body, t::PEOPLE_ROOT, &self.people_root)?;
         let partition = frame(ANSWER_MAGIC, &body, MAX_ANSWER)?;
         if Answer::read(&partition)? != *self {
             return Err(ProvisionError::Layout);
@@ -650,6 +664,7 @@ impl Answer {
         }
         let block = made.block(&request.code)?;
         check_root(&self.issuer_root, &request.roots.issuer, t::ISSUER_ROOT)?;
+        check_root(&self.people_root, &request.people_root, t::PEOPLE_ROOT)?;
         check_server(
             &self.server,
             &self.issuer_root,

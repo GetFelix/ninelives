@@ -304,6 +304,7 @@ fn token_config(token: [u8; 16]) -> TokenConfig {
             internal: [3; 32],
             raft: [4; 32],
             storage: [5; 32],
+            people: None,
         },
     )
     .unwrap();

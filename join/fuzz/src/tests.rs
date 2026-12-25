@@ -55,6 +55,7 @@ fn config_seed() -> Vec<u8> {
             internal: [0x77; 32],
             raft: [0x88; 32],
             storage: [0x99; 32],
+            people: Some([0xaa; 32]),
         },
     )
     .unwrap();
@@ -132,6 +133,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                     ("FELIX_NODE_ID".to_owned(), node()),
                 ],
                 seed: None,
+                people_root: Some(vec![0x30, 4]),
             })),
         ),
         (

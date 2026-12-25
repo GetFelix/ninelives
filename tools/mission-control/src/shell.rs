@@ -717,10 +717,10 @@ pub(crate) fn Shell() -> Element {
                 }
                 ul { class: "tree-list",
                     if let Some(n) = workloads_notice {
-                        li { class: "t-note", "{n.title} {n.detail}" }
+                        li { class: "t-note", title: "{n.detail}", "{n.title}" }
                     }
                     if let (Some(n), true) = (machines_notice, datacenter) {
-                        li { class: "t-note", "{n.title} {n.detail}" }
+                        li { class: "t-note", title: "{n.detail}", "{n.title}" }
                     }
                     match tree_by() {
                         TreeBy::Machine if datacenter => rsx! {

@@ -525,7 +525,13 @@ DIR --offline` ([kernel/README.md](../../kernel/README.md)). The pinned base
 container is kept too: `scripts/base_image.py` fetches the index the digest
 pins, takes its one linux entry for the architecture, checks that manifest,
 its config and its layers against the digests and sizes the index and
-manifest name, and writes them as an OCI layout. The production image jobs
+manifest name, and writes them as an OCI layout. A refusal the registry
+may lift on its own, Docker Hub's rate limit (429), a 408 or 5xx answer, or a
+connection dropped or timed out, is tried again after 2, 4, 8 s and so on,
+or after the answer's `Retry-After`, each wait at most 60 s and all of them
+at most 300 s ([#480](https://github.com/GetFelix/ninelives/issues/480));
+any other answer fails the job at once, and every blob is still checked
+against its digest. The production image jobs
 build from that layout (`tools/image.sh --base DIR`, which loads it into the
 engine, so the build never pulls the image from the registry), check it again
 offline in the store fixture, and keep it as `image-base-qemu-ARCH` on pushes

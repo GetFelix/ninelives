@@ -3,12 +3,16 @@
 Run from the repository root: python3 -m unittest discover -s scripts/tests
 No network: a fake registry serves blobs from a dict.
 """
+import email.message
 import hashlib
+import io
 import json
 import pathlib
 import sys
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -155,6 +159,86 @@ class Keep(unittest.TestCase):
         for bad in ("sha256:../../x", "sha512:" + "0" * 128, "sha256:" + "A" * 64):
             with self.subTest(bad=bad), self.assertRaises(bi.Bad):
                 bi.blob_path(self.out, bad)
+
+
+class Answer(io.BytesIO):
+    """What urlopen returns: a readable body that is its own context."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def refusal(code: int, retry_after: str | None = None) -> urllib.error.HTTPError:
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError("https://r/x", code, "no", headers, io.BytesIO())
+
+
+class Retries(unittest.TestCase):
+    """Docker Hub's 429, its 5xx answers and a dropped connection are tried
+    again with a growing wait, or the one Retry-After asks for, within a
+    total budget (#480). Anything else fails at once, as before."""
+
+    def registry(self, answers):
+        sleeps = []
+        reg = bi.Registry("https://r", "library/debian", sleep=sleeps.append, clock=lambda: 1_000_000.0)
+        it = iter(answers)
+
+        def urlopen(req, timeout):
+            a = next(it)
+            if isinstance(a, BaseException):
+                raise a
+            return Answer(a)
+        return reg, sleeps, mock.patch("urllib.request.urlopen", urlopen), mock.patch("sys.stderr")
+
+    def test_429_and_5xx_and_a_reset_are_tried_again_with_growing_waits(self):
+        reg, sleeps, opener, quiet = self.registry(
+            [refusal(429), refusal(503), ConnectionResetError(), urllib.error.URLError("timed out"), b"blob"])
+        with opener, quiet:
+            self.assertEqual(reg.get("blobs", "sha256:x", 10), b"blob")
+        self.assertEqual(sleeps, [2.0, 4.0, 8.0, 16.0])
+
+    def test_retry_after_is_honoured_and_capped(self):
+        reg, sleeps, opener, quiet = self.registry([refusal(429, "7"), refusal(429, "3600"), b"blob"])
+        with opener, quiet:
+            self.assertEqual(reg.get("blobs", "sha256:x", 10), b"blob")
+        self.assertEqual(sleeps, [7.0, bi.RETRY_WAIT_MAX])
+
+    def test_retry_after_as_a_date(self):
+        self.assertEqual(bi.retry_after("Mon, 12 Jan 1970 13:46:50 GMT", 1_000_000.0), 10.0)
+        self.assertIsNone(bi.retry_after("soon", 0.0))
+        self.assertEqual(bi.retry_after("Thu, 01 Jan 1970 00:00:00 GMT", 5.0), 0.0)
+
+    def test_the_budget_ends_it_with_the_last_refusal_named(self):
+        reg, sleeps, opener, quiet = self.registry([refusal(429)] * 50)
+        with opener, quiet, self.assertRaises(bi.Bad) as caught:
+            reg.get("blobs", "sha256:x", 10)
+        self.assertIn("HTTP 429", str(caught.exception))
+        self.assertLessEqual(sum(sleeps), bi.RETRY_TOTAL)
+        self.assertGreater(sum(sleeps) + bi.RETRY_WAIT_MAX, bi.RETRY_TOTAL)
+
+    def test_other_errors_fail_at_once(self):
+        for code in (403, 404):
+            reg, sleeps, opener, quiet = self.registry([refusal(code), b"never"])
+            with opener, quiet, self.assertRaises(bi.Bad) as caught:
+                reg.get("blobs", "sha256:x", 10)
+            self.assertIn(f"HTTP {code}", str(caught.exception))
+            self.assertEqual(sleeps, [])
+
+    def test_a_401_still_fetches_a_token_once(self):
+        challenge = email.message.Message()
+        challenge["WWW-Authenticate"] = 'Bearer realm="https://auth/token",service="registry",scope="repository:x:pull"'
+        unauthorized = urllib.error.HTTPError("https://r/x", 401, "no", challenge, io.BytesIO())
+        reg, sleeps, opener, quiet = self.registry(
+            [unauthorized, refusal(503), json.dumps({"token": "t"}).encode(), b"blob"])
+        with opener, quiet:
+            self.assertEqual(reg.get("blobs", "sha256:x", 10), b"blob")
+        self.assertEqual(reg.token, "t")
+        self.assertEqual(sleeps, [2.0])
 
 
 class Pin(unittest.TestCase):

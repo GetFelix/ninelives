@@ -2,6 +2,7 @@
 //! library.md. Each signature here is the hash of the key and what it signs;
 //! the state takes whatever check the program brings.
 
+#![deny(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::collections::BTreeMap;

@@ -122,7 +122,7 @@ impl Form {
     }
 
     /// The value for a variable, `None` when it is empty.
-    #[cfg_attr(not(any(test, feature = "desktop")), allow(dead_code))]
+    #[cfg_attr(not(any(test, all(feature = "desktop", unix))), allow(dead_code))]
     pub(crate) fn get(&self, var: &str) -> Option<String> {
         FIELDS
             .iter()
@@ -141,7 +141,7 @@ impl Form {
     }
 
     /// Every required setting has a value.
-    #[cfg_attr(not(any(test, feature = "desktop")), allow(dead_code))]
+    #[cfg_attr(not(any(test, all(feature = "desktop", unix))), allow(dead_code))]
     pub(crate) fn complete(&self) -> bool {
         FIELDS
             .iter()
@@ -149,7 +149,7 @@ impl Form {
             .all(|f| self.get(f.var).is_some())
     }
 
-    #[cfg_attr(feature = "desktop", allow(dead_code))]
+    #[cfg_attr(all(feature = "desktop", unix), allow(dead_code))]
     fn sample() -> Form {
         let mut form = Form::of(|var| {
             Some(
@@ -176,24 +176,24 @@ impl Form {
 }
 
 /// The first screen, or `None` to open the console at once.
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(all(feature = "desktop", unix)))]
 pub(crate) fn first() -> Option<Form> {
     (crate::page::asked_state().as_deref() == Some("connect")).then(Form::sample)
 }
 
 /// The first screen, with the settings from the environment or the last check
 /// that passed.
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", unix))]
 pub(crate) fn first() -> Option<Form> {
     Some(crate::live::settings())
 }
 
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(all(feature = "desktop", unix)))]
 async fn run(form: Form) -> Check {
     form.check
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", unix))]
 async fn run(form: Form) -> Check {
     crate::live::check(&form).await
 }

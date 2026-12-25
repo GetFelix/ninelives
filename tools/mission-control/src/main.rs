@@ -11,7 +11,7 @@ mod chart;
 mod connect;
 mod data;
 mod feed;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", unix))]
 mod live;
 mod nodeops;
 mod page;

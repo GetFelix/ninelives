@@ -40,8 +40,9 @@ web-sys = { version = "0.3.107", optional = true, features = [
 # Reads a cluster as the person using the app: the connection and record
 # formats fx uses, never with the reader's `write` feature. For the desktop
 # build only. The web build sends nothing (I2, decision 0020), so WebAssembly
-# cannot link it with any feature; mission-control.yml checks that too.
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# cannot link it with any feature; mission-control.yml checks that too. Nor can
+# Windows, where the reader cannot yet check who may read a secret file.
+[target.'cfg(unix)'.dependencies]
 ninelives-reader = { path = "../reader", optional = true }
 
 [features]

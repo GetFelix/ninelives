@@ -269,8 +269,8 @@ at, with the client's own message. When a check passes, the settings are kept in
 (`~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config`
 on Linux). The file holds names and paths. What the token and key files hold
 is never kept, shown or logged. The pages do not show a cluster yet, so the
-form leads on to the sample. The app does not run on Windows until the
-reader can check who may read a file there.
+form leads on to the sample. On Windows the app shows the sample only,
+until the reader can check who may read a file there.
 
 ## Invariants
 

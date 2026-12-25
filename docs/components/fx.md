@@ -654,7 +654,7 @@ Decided:
   `fx issuer form <node>...`. A core token takes the machine's fixed
   address with `--address`, which fx requires for core and refuses for any
   other role; `form` sends 1, 3 or 5 core nodes, member 1 first (both
-  follow the proposed [formation design](formation.md)). Without `--yes`
+  follow the [formation design](formation.md)). Without `--yes`
   each prints the issuer it would ask, what it would ask and as which
   operator, sends nothing and exits 0. With `--yes` it sends the command
   once: a connection that fails after sending is not retried, since the

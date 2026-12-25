@@ -1,4 +1,4 @@
-//! The control plane's bootstrap seed (formation.md, "The seed", proposed):
+//! The control plane's bootstrap seed (formation.md, "The seed"):
 //! the body `nl-form` sends to its own control plane's
 //! `POST /internal/bootstrap/tenants/{t}/initialize`, built here so every
 //! founding member gets the same bytes and no machine composes it.

@@ -34,8 +34,8 @@ const ROOT_MAX: usize = 4096;
 /// The most the join's own env lines can be: four lines of a name and a
 /// value of at most 1023 bytes.
 const ISSUERS_MAX: usize = 4 * (64 + 1 + 1023 + 1);
-/// Where a founding core member's bootstrap seed goes (formation.md,
-/// proposed): beside the control plane's certificates, at their mode.
+/// Where a founding core member's bootstrap seed goes (formation.md):
+/// beside the control plane's certificates, at their mode.
 pub const SEED: &str = "credentials/control-plane/seed.json";
 /// The most an installed key file may hold.
 const KEY_FILE_MAX: usize = 4096;

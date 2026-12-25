@@ -10,8 +10,8 @@
 //! Every command in the table is here: Make token to Store Raft token (1
 //! to 6), List (7), Alerts (8), Export keys (9), Activate key (10),
 //! Intermediate (11), Break glass (12), Operators (13), Remove operator
-//! (14), Log (15), Allow image (16), Remove image (17) and Form (18), which
-//! follows the proposed cluster formation design (formation.md).
+//! (14), Log (15), Allow image (16), Remove image (17) and Form (18), from
+//! the cluster formation design (formation.md).
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks

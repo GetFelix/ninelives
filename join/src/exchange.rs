@@ -127,7 +127,7 @@ impl std::fmt::Debug for Local<'_> {
 /// `join/env` naming one no service takes: the config's issuer addresses,
 /// in its order, the issuer's name, and whether this join attested
 /// (renew.md); on a core machine, the control plane's bootstrap token
-/// (formation.md, proposed), which only the join ever holds.
+/// (formation.md), which only the join ever holds.
 #[must_use]
 pub fn issuer_lines(
     config: &JoinConfig,

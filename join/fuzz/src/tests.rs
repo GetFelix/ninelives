@@ -131,6 +131,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                     ("FELIX_BROKERS".to_owned(), "192.0.2.1:9000".to_owned()),
                     ("FELIX_NODE_ID".to_owned(), node()),
                 ],
+                seed: None,
             })),
         ),
         (

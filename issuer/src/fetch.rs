@@ -2,7 +2,7 @@
 //! token"). A control plane's `nl-renew` once sent Fetch(`1`) with its
 //! Raft certificate for the peer token an operator stored for it. With
 //! Raft peer mTLS (felix#2802), whose certificates name each member
-//! (formation.md, proposed), there is no peer token, so every Fetch is
+//! (formation.md), there is no peer token, so every Fetch is
 //! refused with `bad_request` and nothing is read or written. The wire
 //! still reads the message, and the registry still reads old RaftToken
 //! entries.

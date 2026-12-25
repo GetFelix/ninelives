@@ -3,7 +3,7 @@
 //! tag 2 on.
 //!
 //! Every type in the design's table is here, 1 to 19, and Formed (20),
-//! which follows the proposed cluster formation design (formation.md).
+//! which the cluster formation design adds (formation.md).
 //!
 //! [`Entry::encode`] checks what it writes by reading it back, so an entry
 //! this module writes always reads, and one it reads always writes the same

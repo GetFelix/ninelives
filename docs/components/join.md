@@ -603,7 +603,7 @@ epoch in 8 bytes.
 | AwaitingApproval | 6 | fingerprint, 32 | | |
 | Refused | 7 | code, 1: `1` retry, `2` token_refused, `3` bad_request | delay in seconds, 4 bytes, `1..=3600`, for `retry` only | |
 
-Issued has seven more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
+Issued has eight more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
 7 and 8 are the cluster, internal and Raft roots, and tag 11, after the env
 lines, is the storage root
 ([0029](../decisions/0029-storage-peer-certificates.md)), each one DER
@@ -614,12 +614,12 @@ bytes. Tag 10, repeated 0 to 32 times, names strictly increasing, is one
 `NAME=value` for `$DATA/join/env`: a name of 1 to 64 bytes, an uppercase
 letter then uppercase letters, digits and underscores, and a value of 0 to
 1023 printable ASCII bytes. Tags 9 and 10 are the only fields that repeat.
-Tag 11, optional, is a founding core member's bootstrap seed, 1 to 16384
-bytes of printable ASCII JSON, installed as
-`credentials/control-plane/seed.json` ([formation](formation.md#the-cluster-tenant),
-proposed).
+Tag 12, optional, after the storage root, is a founding core member's
+bootstrap seed, 1 to 16384 bytes of printable ASCII JSON, installed as
+`credentials/control-plane/seed.json`
+([formation](formation.md#the-cluster-tenant)).
 
-Following the proposed formation, the join also checks, beside
+Following [formation](formation.md#what-a-core-machine-is-given), the join also checks, beside
 `FELIXD_NODE_ID`: `FELIX_NODE_ID`, when sent, is the node id and the role
 runs a broker (core or storage). `FELIX_RAFT_NODE_ID`, `FELIX_RAFT_PEERS`
 and `FELIX_RAFT_INITIAL_CLUSTER_STATE` come all three or none, only on a
@@ -891,7 +891,7 @@ All under `$DATA`, through directories the init made
 |---|---|---|---|
 | `join/pending/` | 0700, `nl-join` | The join's own crash-recovery state | Created first, removed last |
 | `join/pending/keys` | 0600 | The private keys | Before the Proof is sent; removed once the keys are installed |
-| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, and `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, and on a core machine `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes from `getrandom` in lowercase hex, made when the Issued answer arrives (formation, proposed), each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
+| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, and `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, and on a core machine `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes from `getrandom` in lowercase hex, made when the Issued answer arrives ([formation](formation.md#the-cluster-tenant)), each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
 | `join/pending/issuer-root` | 0600 | The issuer root the connection was pinned to, DER. Issued does not carry it, and step 9 installs it | Right after the checks pass, before `issued` |
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |

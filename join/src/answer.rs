@@ -7,7 +7,7 @@
 //!   image knows and needs exactly the kinds that were proven, every env
 //!   name is one the image's `join_env` lists, and `FELIXD_NODE_ID` is the
 //!   node id, as `FELIX_NODE_ID` is where the role runs a broker.
-//! - On a core machine, the Raft values (formation.md, proposed) come all
+//! - On a core machine, the Raft values (formation.md) come all
 //!   together or not at all: a member number, a peer list in number order
 //!   that names it, `new` or `existing`, and the cluster id they name. A
 //!   founding member (`new`) gets the bootstrap seed, and no other machine

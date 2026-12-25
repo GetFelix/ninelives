@@ -245,7 +245,7 @@ pub struct Issued {
     pub env: Vec<(String, String)>,
     /// For a founding core member, the control plane's bootstrap seed:
     /// `credentials/control-plane/seed.json` (formation.md, "The seed").
-    /// JSON in printable ASCII, 1 to [`MAX_SEED`] bytes. Tag 11, after
+    /// JSON in printable ASCII, 1 to [`MAX_SEED`] bytes. Tag 12, after
     /// the env values.
     pub seed: Option<Vec<u8>>,
 }

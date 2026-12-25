@@ -23,7 +23,7 @@ it:
 - **Assert.** It signs a 60-second assertion that a service exchanges at the
   Felix control plane for its tokens.
 - **Fetch.** Retired: it handed a new core member the Raft peer token. With
-  Raft peer mTLS ([formation](formation.md), proposed) every Fetch is
+  Raft peer mTLS ([formation](formation.md)) every Fetch is
   refused.
 - **Admin.** It takes operator commands: tokens, approvals, revocations, the
   alert feed.
@@ -202,14 +202,14 @@ Decided, for the issuer's side:
   redeemed with other keys does. An unknown, expired or revoked token, a
   revoked node and a node with an active incarnation are refused with no
   alert; the issuer's output names which.
-- A core join waits for Form (following the proposed
+- A core join waits for Form (following
   [cluster formation](formation.md#the-founding-set)). With approval, it is
   held as before and answered AwaitingApproval until it is both approved
   and formed, in either order. A development issuer has nothing to approve,
   so a core join before Form is a `retry`. A core node that joins after Form
   is given the next Raft member number, once per node id; numbers are never
   reused.
-- Following the proposed [formation](formation.md#what-a-core-machine-is-given),
+- Following [formation](formation.md#what-a-core-machine-is-given),
   a core join after Form also gets `FELIX_RAFT_NODE_ID` (its member
   number), `FELIX_RAFT_PEERS` and `FELIX_RAFT_INITIAL_CLUSTER_STATE`. A
   founder gets exactly the founding set at the addresses Form recorded, so
@@ -227,7 +227,7 @@ Decided, for the issuer's side:
   core join after Form on an issuer without it is a `retry`, logged, until
   an operator adds it; Form itself does not check it.
 - A founder's Issued answer also carries the control plane's bootstrap
-  seed, tag 11, which the join installs as
+  seed, tag 12, which the join installs as
   `credentials/control-plane/seed.json`. The issuer writes it as
   [formation](formation.md#the-cluster-tenant) gives it, from Start's
   names, the cluster id as `display_name`, the active then the standby
@@ -406,7 +406,7 @@ Decided, for assertions:
 
 ### Fetch: the Raft peer token
 
-Retired, following the proposed [formation](formation.md#what-a-core-machine-is-given):
+Retired, following [formation](formation.md#what-a-core-machine-is-given):
 Felix 0.8.0 has Raft peer mTLS
 ([felix#2802](https://github.com/GetFelix/felix/issues/2802)), whose
 certificates name each member, so there is no peer token. Every Fetch is
@@ -460,7 +460,7 @@ Decided, for Fetch:
 | Public key | The proven P-256 key |
 | Extensions | `basicConstraints` critical, `cA` false. `keyUsage` critical, `digitalSignature` only. `extendedKeyUsage` as the [kind's row](join.md#certificates-per-role), in that order. `subjectAltName` as the kind's row: a principal's one URI and nothing else, or the DNS names, and for a Raft member the names below. `authorityKeyIdentifier` the intermediate's key id |
 
-Following the proposed [formation](formation.md#what-a-core-machine-is-given),
+Following [formation](formation.md#what-a-core-machine-is-given),
 a core node that is a Raft member (it has a member number and an address)
 gets more names, at its join and every renewal: the Raft certificate
 `DNS = node id`, then the URI
@@ -524,7 +524,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | ImageAllowed | 17 | The UKI's Authenticode hash; its PCR 11; its name; operator; time; the kernel's hash, if the firmware measures it |
 | ImageRemoved | 18 | The UKI's hash; operator; time |
 | AttestationFailed | 19 | Token id; the number of the check that failed; time. It closes the token |
-| Formed | 20 | The founding set, one record (tag 2, repeated) per member in order: its 8-byte member number (1 to N), its address's length (4 or 16) and address, then its node id; operator; time. Written once ([formation](formation.md), proposed) |
+| Formed | 20 | The founding set, one record (tag 2, repeated) per member in order: its 8-byte member number (1 to N), its address's length (4 or 16) and address, then its node id; operator; time. Written once ([formation](formation.md)) |
 
 Every public key the registry has ever seen is in a Held, Joined or Renewed
 entry, so join check 6 and the renew check need no separate list.
@@ -557,7 +557,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 
 | Command | Code | Arguments | Result |
 |---|---|---|---|
-| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)); the core machine's address, required on a core token and refused on any other ([formation](formation.md), proposed) | The join config blob, ready for the config partition; refused for a core token without a usable address (not unspecified, multicast or broadcast), or for a founder at another address than Form recorded |
+| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)); the core machine's address, required on a core token and refused on any other ([formation](formation.md)) | The join config blob, ready for the config partition; refused for a core token without a usable address (not unspecified, multicast or broadcast), or for a founder at another address than Form recorded |
 | Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
 | Approve | 3 | Token id; the fingerprint the operator read on the console: the first 16 bytes of the held keys' SHA-256, all the console shows | done; not found; refused if no Held matches, if the token is Blocked, or if the 16 bytes differ from the first 16 of the Held keys' fingerprint |
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
@@ -574,7 +574,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Log | 15 | The index of the last entry read, optional; the most entries wanted, `1..=100` | The entries after it as signed mirror records, oldest first, at most 100 and 48 KiB, and the signed head ([security-log.md](security-log.md#records)); not found past the last entry; refused when Start names no log key |
 | Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
 | Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
-| Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md), proposed) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, or for a node without an unrevoked core token or whose tokens disagree on its address |
+| Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md)) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, or for a node without an unrevoked core token or whose tokens disagree on its address |
 
 Decided, for the Admin wire:
 

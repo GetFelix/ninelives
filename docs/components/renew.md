@@ -73,7 +73,7 @@ this machine joined with attestation
 refuses an Issued whose env names any of them, since the image's `join_env`
 now lists names the issuer has no business setting.
 
-Following the proposed [formation](formation.md#the-cluster-tenant), a
+Following [formation](formation.md#the-cluster-tenant), a
 core machine's join writes a fourth, `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes
 in lowercase hex, for the control plane and `nl-form` only. It is the
 join's own in the same way: the issuer's `config` may not set it, and an

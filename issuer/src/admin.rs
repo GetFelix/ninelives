@@ -5,8 +5,8 @@
 //! key, Intermediate ([`crate::rotation`]), Break glass, the commands that
 //! keep the list itself (Operators, Remove operator), and the ones that act
 //! on the registry alone: Revoke token, Approve, Revoke node and Refuse
-//! serial. Form, and the core address Make token takes, follow the
-//! proposed cluster formation design (formation.md), which also retires
+//! serial. Form, and the core address Make token takes, come from the
+//! cluster formation design (formation.md), which also retires
 //! Store Raft token: it is refused and writes nothing.
 
 use std::net::{IpAddr, SocketAddr};

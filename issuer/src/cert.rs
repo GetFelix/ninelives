@@ -93,7 +93,7 @@ pub enum Name {
 }
 
 /// What a Raft member's certificates name besides the node id
-/// (formation.md, proposed): its member number in the group the cluster id
+/// (formation.md): its member number in the group the cluster id
 /// names, and its fixed address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Member<'a> {

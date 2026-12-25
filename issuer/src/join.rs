@@ -84,7 +84,7 @@ impl Policy {
     /// names strictly increasing, never one the issuer sets per machine
     /// (`answer::ISSUER_OWN_ENV`) or the join fills itself
     /// (`answer::JOIN_OWN_ENV`). Its `FELIX_RAFT_CLUSTER_ID`, which core
-    /// machines need once the cluster is formed (formation.md, proposed),
+    /// machines need once the cluster is formed (formation.md),
     /// must be one a certificate's URI can carry.
     ///
     /// # Errors
@@ -917,8 +917,7 @@ impl<D: Disk> Joins<'_, D> {
 
     /// The env values, and for a core node of a formed cluster its Raft
     /// values, its certificates' member names and, for a founder, the
-    /// bootstrap seed (formation.md, "What a core machine is given",
-    /// proposed).
+    /// bootstrap seed (formation.md, "What a core machine is given").
     fn parts(&self, token: &Token, now: u64) -> Result<Parts, Why> {
         let mut env = self.env(&token.node, token.role, now)?;
         let raft = match token.role {

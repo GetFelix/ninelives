@@ -112,7 +112,7 @@ pub struct Renewals<'a, D: Disk> {
     /// The three CAs' intermediates and keys.
     pub cas: &'a Cas,
     /// `FELIX_RAFT_CLUSTER_ID` from the config, which a Raft member's
-    /// certificates name (formation.md, proposed).
+    /// certificates name (formation.md).
     pub cluster: Option<&'a str>,
     /// Randomness for serials and signatures.
     pub rng: &'a dyn SecureRandom,
@@ -498,7 +498,7 @@ impl<D: Disk> Renewals<'_, D> {
     }
 
     /// A Raft member's number and address, which its certificates keep
-    /// naming as its join's did (formation.md, proposed); `None` for any
+    /// naming as its join's did (formation.md); `None` for any
     /// other node, and for a core node that joined before formation.
     fn member(&self, id: &str, node: &Node) -> Result<Option<Member<'_>>, Why> {
         let state = self.registry.state();

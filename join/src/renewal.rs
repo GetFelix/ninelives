@@ -673,8 +673,13 @@ pub fn issuer_pins(data: &impl Data) -> Result<Vec<[u8; 32]>, Error> {
         .collect()
 }
 
-/// The certificate a service connects with, as rustls takes it: the leaf
-/// and its key's PKCS#8.
+/// A TLS client identity: the chain, leaf first, and the leaf key's PKCS#8.
+pub type Identity = (Vec<Vec<u8>>, Zeroizing<Vec<u8>>);
+
+/// The certificate a service connects with, as rustls takes it: its chain,
+/// the leaf then the intermediate it was issued under, and the leaf key's
+/// PKCS#8. The issuer trusts only the CA roots for client certificates, so
+/// a leaf sent alone fails the handshake.
 ///
 /// # Errors
 ///
@@ -683,19 +688,21 @@ pub fn identity(
     current: &[Current],
     keys: &KeySet,
     service: Service,
-) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), Error> {
+) -> Result<Identity, Error> {
     let kind = service.connects_with();
-    let leaf = current
+    let cert = current
         .iter()
         .find(|c| c.kind == kind)
-        .map(|c| c.leaf.clone())
         .ok_or(Error::Installed(kind))?;
     let key = keys
         .keys()
         .iter()
         .find(|k| k.kind() == kind)
         .ok_or(Error::Installed(kind))?;
-    Ok((leaf, Zeroizing::new(key.pkcs8().to_vec())))
+    Ok((
+        vec![cert.leaf.clone(), cert.intermediate.clone()],
+        Zeroizing::new(key.pkcs8().to_vec()),
+    ))
 }
 
 /// `nl-tpm`'s socket, as a renewal helper asks it (attested-join.md, "Its

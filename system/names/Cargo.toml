@@ -30,8 +30,8 @@ wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macr
 # felixd's tag v0.2.0-preview.4, as fx pins it (a tag can be moved), and wrap
 # the core module into a component with wit-component, at felixd's version.
 [dev-dependencies]
-felixd-core = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "1a3f09e8bc1d3d08548d18b8e21dad4e2c2a4b72" }
-felixd-runtime = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "1a3f09e8bc1d3d08548d18b8e21dad4e2c2a4b72" }
+felixd-core = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "a007f03bb68c7c7cdc7609f4df1ce78876b14c3f" }
+felixd-runtime = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "a007f03bb68c7c7cdc7609f4df1ce78876b14c3f" }
 wit-component = "=0.262.0"
 
 [lints]

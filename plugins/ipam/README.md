@@ -1,0 +1,16 @@
+# ipam
+
+NineLives' IPAM controller ([guest-leases.md](../../docs/components/guest-leases.md), [#331](https://github.com/GetFelix/ninelives/issues/331)): guest address leases decided as a pure step over the networks and the VMs' entries, read in log order, so a replay gives the same leases.
+
+| Call | Does |
+|---|---|
+| `Network::check()` | A VLAN of 1 to 4094; a subnet with a prefix of 8 to 30 and no host bits; the gateway, if any, and the responder hosts of the subnet and not one address; a pool of hosts, in order, holding neither; at most 3 DNS servers |
+| `alloc::Ipam::new(quarantine_ms)`, `step(record)` | One input record (a request about a network, a VM's NICs or deletion), with the log's time and its place, in; the lease, refusal and release records it causes out, each naming that place. A NIC whose network, MAC and fixed address are unchanged keeps its lease; a changed or removed one releases it. A fixed address is leased if it is a host of the subnet, not the gateway's or the responder's, and no lease or quarantine holds it; otherwise the lowest free pool address. One MAC per network. A released address is held on its VLAN for `quarantine_ms` of the log's time. A refused NIC waits, and is tried again when its network's entry changes or a quarantine ends, in NIC order; its refusal is written again only when the reason changes |
+
+A request to make, change or delete a network (`Input::Request`) is decided in the same step, since the controller holds the leases it depends on: the name is checked, the entry is checked, a VLAN is one network's, and a network a NIC holds a lease on can't be deleted or have its VLAN, subnet or responder changed, nor a pool or gateway that would leave a lease outside I2. An accepted request is the `network/<name>` entry the step writes; new DNS servers or a new gateway are written to the leases it has given too. The request's public shape is not settled here.
+
+**Not yet:** the workload around the step (reading the requests and the VM stream, writing `ipam.leases`, the cache the responder reads), which comes with felixd's workload runtime.
+
+```
+cargo test
+```

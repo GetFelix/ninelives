@@ -1,0 +1,237 @@
+//! `ninelives:storage-local` as a plugin of felixd-driver's reconcile loop:
+//! the loop holds each volume's claim, settles steps a stopped driver left
+//! open, reports the volume's observed entry and takes one step a round;
+//! this module says what the volume is, what to report and what to do next.
+//!
+//! A volume taken off its machine's list is let go of, never deleted: only
+//! a deleted desired entry deletes it, and the controller keeps the volume
+//! listed until it is gone (vm-placement.md). The store's side of each step
+//! is a [`Volumes`], so the rules are tested without a state directory.
+
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use felixd_driver::actions::{ActionKey, Intent, Verdict};
+use felixd_driver::claim::State;
+use felixd_driver::desired::Desired;
+use felixd_driver::reconcile::{Next, Plugin};
+use nl_storage_local::{Action, Key, MAX_KEYS, Observed, Step, StepError, Store, VolumeId};
+
+use crate::wire;
+
+/// The store's side of a volume's steps.
+pub trait Volumes: Send + Sync {
+    /// The volume's record and file, as they are now.
+    fn see(&self, volume: &VolumeId) -> impl Future<Output = Result<Observed>> + Send;
+    /// Takes `step`: `Ok(Err(_))` for a refusal, `Err` when whether it
+    /// happened is not known.
+    fn step(&self, step: Step) -> impl Future<Output = Result<Result<(), StepError>>> + Send;
+}
+
+/// The store, shared with the attach socket's service in one process.
+pub struct StoreVolumes(pub Arc<Mutex<Store>>);
+
+impl StoreVolumes {
+    fn store(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Volumes for StoreVolumes {
+    async fn see(&self, volume: &VolumeId) -> Result<Observed> {
+        let all = self.store().probe().map_err(|e| anyhow!("probe: {e}"))?;
+        Ok(all
+            .into_iter()
+            .find(|o| o.volume == *volume)
+            .unwrap_or(Observed {
+                volume: volume.clone(),
+                record: None,
+                file_length: None,
+            }))
+    }
+
+    async fn step(&self, step: Step) -> Result<Result<(), StepError>> {
+        match self.store().step(&step) {
+            Ok(_) => Ok(Ok(())),
+            // A failed system call may have acted: the intent stays open
+            // and is probed by its key.
+            Err(StepError::Io(e)) => Err(anyhow!("{}: {e}", step.volume.as_str())),
+            Err(refused) => Ok(Err(refused)),
+        }
+    }
+}
+
+/// The volume plugin over a store, on the machine `host`.
+pub struct VolumePlugin<V> {
+    pub volumes: V,
+    pub host: String,
+}
+
+fn volume(resource: &str) -> Result<VolumeId> {
+    wire::volume_of(resource).with_context(|| format!("{resource} is not a volume's key"))
+}
+
+/// The three steps, and the byte each puts in its idempotency key.
+const STEPS: [(&str, u8); 3] = [("create", 1), ("grow", 2), ("delete", 3)];
+
+/// The store's idempotency key for `key`: the desired version, the intent's
+/// offset and the step, 17 bytes, all from the log. The volume is the
+/// record's own, so it is left out.
+pub fn store_key(key: &ActionKey) -> Result<Key> {
+    let step = STEPS
+        .iter()
+        .find(|(name, _)| *name == key.step)
+        .map(|(_, b)| *b)
+        .with_context(|| format!("no step {}", key.step))?;
+    let mut bytes = Vec::with_capacity(17);
+    bytes.extend_from_slice(&key.desired_version.to_be_bytes());
+    bytes.extend_from_slice(&key.intent.to_be_bytes());
+    bytes.push(step);
+    Key::new(&bytes).map_err(|e| anyhow!("{e}"))
+}
+
+/// What to do next for `resource`. Pure: the plugin's `next` is this.
+pub fn decide(
+    resource: &str,
+    desired: Option<&Desired>,
+    seen: &Observed,
+    claim: &State,
+    host: &str,
+    placed: bool,
+) -> Next {
+    if volume(resource).is_err() || *claim != State::Held {
+        return Next::Wait;
+    }
+    // Off the list: let go, whatever the volume holds.
+    if !placed {
+        return Next::Release;
+    }
+    let record = seen.record.as_ref();
+    match desired {
+        None => Next::Wait,
+        Some(Desired::Deleted) => match record {
+            Some(r) if !r.deleted => Next::Step("delete".to_owned()),
+            // Gone, or never made: reported so, and the controller takes it
+            // off the list.
+            _ => Next::Wait,
+        },
+        Some(Desired::Set { value, .. }) => {
+            let Ok(wanted) = wire::volume_wanted(value) else {
+                return Next::Wait;
+            };
+            // Another machine's, or an image this build cannot fill: left
+            // as it is.
+            if wanted.host != host || wanted.image.is_some() {
+                return Next::Wait;
+            }
+            match record {
+                None => Next::Step("create".to_owned()),
+                // A deleted id is never made again, and another VM's
+                // volume is never handed over: the status says so.
+                Some(r) if r.deleted || r.owner.as_ref() != Some(&wanted.owner) => Next::Wait,
+                // A grow to its own length also finishes one a crash left.
+                Some(r) if r.length < wanted.length || seen.file_length != Some(r.length) => {
+                    Next::Step("grow".to_owned())
+                }
+                Some(_) => Next::Settled,
+            }
+        }
+    }
+}
+
+impl<V: Volumes> Plugin for VolumePlugin<V> {
+    type Seen = Observed;
+
+    async fn see(&self, resource: &str) -> Result<Observed> {
+        self.volumes.see(&volume(resource)?).await
+    }
+
+    fn status(&self, seen: &Observed) -> serde_json::Value {
+        wire::status(seen, &self.host)
+    }
+
+    fn next(
+        &self,
+        resource: &str,
+        desired: Option<&Desired>,
+        seen: &Observed,
+        claim: &State,
+        _acted_on: u64,
+        placed: bool,
+    ) -> Next {
+        decide(resource, desired, seen, claim, &self.host, placed)
+    }
+
+    /// A delete can't be taken back, so the loop reads the desired entry
+    /// again before one and takes it only if both reads agree.
+    fn destructive(&self, step: &str) -> bool {
+        step == "delete"
+    }
+
+    async fn act(
+        &self,
+        resource: &str,
+        step: &str,
+        desired: Option<&Desired>,
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> Result<Verdict> {
+        let id = volume(resource)?;
+        let action = match step {
+            "create" | "grow" => {
+                let wanted = match desired {
+                    Some(Desired::Set { version: v, value }) if *v == version => {
+                        wire::volume_wanted(value)?
+                    }
+                    _ => bail!("{resource}: {step} with no desired entry at version {version}"),
+                };
+                if step == "create" {
+                    Action::Create {
+                        length: wanted.length,
+                        owner: wanted.owner,
+                    }
+                } else {
+                    // Never below what it has: the store refuses a shrink.
+                    let has = self.volumes.see(&id).await?.record.map_or(0, |r| r.length);
+                    Action::Grow {
+                        length: wanted.length.max(has),
+                    }
+                }
+            }
+            "delete" => Action::Delete,
+            other => bail!("{resource}: no step {other}"),
+        };
+        let step = Step {
+            volume: id,
+            epoch,
+            key: store_key(key)?,
+            action,
+        };
+        Ok(match self.volumes.step(step).await? {
+            Ok(()) => Verdict::Done,
+            // A refusal is the volume's state, which its status reports.
+            Err(_) => Verdict::Failed,
+        })
+    }
+
+    async fn probe(&self, intent: &Intent, key: &ActionKey) -> Result<Verdict> {
+        let id = volume(&intent.resource)?;
+        let ours = store_key(key)?;
+        let seen = self.volumes.see(&id).await?;
+        Ok(match seen.record {
+            None => Verdict::Failed,
+            Some(r) if r.keys.contains(&ours) => Verdict::Done,
+            // The record keeps its last keys only: an older one may have
+            // fallen out.
+            Some(r) if r.keys.len() >= MAX_KEYS => Verdict::Unknown,
+            Some(_) => Verdict::Failed,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

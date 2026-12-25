@@ -1,0 +1,53 @@
+[package]
+name = "nl-storage-local-driver"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "ninelives:storage-local's driver: volumes from desired state, through felixd-driver (#327)"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+# felixd's driver runtime, at the commit the VM driver pins.
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
+# The volume store whose steps the driver takes.
+nl-storage-local = { path = "../storage-local" }
+# The host loop, shared with the VM driver.
+nl-driver-host = { path = "../driver-host" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

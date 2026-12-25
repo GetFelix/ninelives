@@ -211,10 +211,10 @@ def check(a, stack, work, processes):
 
     shot = screens(a, env, processes)
     shot("1-overview")
-    shot("2-workloads", "counter")
+    shot("2-workloads", "counter", "Workloads")
     # "Why its last output" on the workload's page, then Run in the menu.
-    shot("2a-why", (1317, 610))
-    shot("2b-run", (75, 577))
+    shot("2a-why", (1317, 610), "Why")
+    shot("2b-run", (75, 577), "Run")
 
     state = [line for _, line in follow.lines if line.startswith("cluster nodes")][-1]
     victim = re.search(r"counter@(node-\d)", state)[1]
@@ -269,7 +269,7 @@ def screens(a, env, processes):
     processes.append(app)
     time.sleep(15)
 
-    def shot(name, go=None):
+    def shot(name, go=None, page=None):
         if app.poll() is not None:
             raise SystemExit(f"FAILED: the app stopped with {app.returncode}")
         if go == "home":
@@ -284,6 +284,9 @@ def screens(a, env, processes):
             run("xdotool", "key", "Return", env=env)
         time.sleep(3)
         run("import", "-window", "root", a.out / f"{name}.png", env=env)
+        # The window is named after the page, so a lost key or click shows.
+        if page and not run("xdotool", "search", "--name", f"^{page} ", env=env, check=False).strip():
+            raise SystemExit(f"FAILED: {name}: the app did not open {page}")
 
     return shot
 

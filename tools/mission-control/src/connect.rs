@@ -426,7 +426,9 @@ fn Setting(
             input {
                 class: "input",
                 id: var,
-                value,
+                // Not `value`, which would undo fast typing (see the search
+                // field in shell.rs).
+                initial_value: value,
                 spellcheck: "false",
                 autocomplete: "off",
                 "autocapitalize": "off",

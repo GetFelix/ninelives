@@ -9,6 +9,7 @@
 //! - [`conn`]: which brokers, as whom, and the checks on the files that say so.
 //! - [`settings`]: the settings a connection takes, for fx and mission control.
 //! - [`felix`]: the connection to the brokers.
+//! - [`check`]: which setting to look at when a connection does not work.
 //! - [`path`]: the paths people type, and the streams they name.
 //! - [`formats`]: felixd's records, through felixd's own decoders.
 //! - [`walk`]: the walk from a record back to its source.

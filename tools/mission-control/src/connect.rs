@@ -7,7 +7,7 @@
 
 use dioxus::prelude::*;
 
-use crate::LOGO_DARK;
+use crate::{LOGO_DARK, LOGO_LIGHT};
 
 /// One setting as the form shows it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -223,7 +223,8 @@ pub(crate) fn Connect(form: Form, onsample: EventHandler<()>) -> Element {
     let running = f.check == Check::Running;
     rsx! {
         main { class: "connect",
-            img { class: "logo", src: LOGO_DARK, alt: "NineLives" }
+            img { class: "logo logo-dark", src: LOGO_DARK, alt: "NineLives" }
+            img { class: "logo logo-light", src: LOGO_LIGHT, alt: "NineLives" }
             h1 { "Connect to a cluster" }
             if f.sample {
                 p { span { class: "chip new", "Sample data" } }

@@ -373,6 +373,13 @@ fn the_config_offers_only_a_fresh_tls_1_3_handshake() {
     assert!(client_config("Not A Name!", [0; 32]).is_err());
 }
 
+/// A subjectAltName iPAddress for an IPv4 address, as a whole GeneralName.
+fn ip_san(ip: [u8; 4]) -> Vec<u8> {
+    let mut name = vec![0x87, 4];
+    name.extend_from_slice(&ip);
+    name
+}
+
 /// A control plane at 127.0.0.1 whose API certificate chains to a cluster
 /// root (felix-tokens.md, "One exchange"), and the client the helper uses.
 fn control_plane(
@@ -387,7 +394,7 @@ fn control_plane(
     let root_der = testcert::sign(&Spec::ca(&root.name, root.spki()), &root);
     let api = Signer::new("control plane");
     let mut spec = Spec::leaf(&api.name, api.spki(), &[EKU_SERVER]);
-    spec.ip = Some([127, 0, 0, 1]);
+    spec.sans = vec![ip_san([127, 0, 0, 1])];
     edit(&mut spec);
     let api_der = testcert::sign(&spec, &root);
     let client = Signer::new("felixd");
@@ -437,10 +444,10 @@ fn the_control_plane_is_checked_against_the_cluster_roots_and_its_address() {
         (cert.clone(), key.clone_key())
     ));
     // A certificate for another address, or for a name only.
-    let (root, server, cert, key) = control_plane(|s| s.ip = Some([10, 0, 0, 11]));
+    let (root, server, cert, key) = control_plane(|s| s.sans = vec![ip_san([10, 0, 0, 11])]);
     assert!(!reach_control_plane(&[root], server, (cert, key)));
     let (root, server, cert, key) = control_plane(|s| {
-        s.ip = None;
+        s.sans.clear();
         s.dns = Some("127.0.0.1".to_owned());
     });
     assert!(!reach_control_plane(&[root], server, (cert, key)));

@@ -991,6 +991,14 @@ Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
   self-signed certificate, as `fx issuer make-token` sends it, with the
   machine's fixed address for a core token. It writes
   the config padded to 1 MiB to a new file, mode 0600.
+- `form` and `approve` are the same operator's Form, with the founding
+  core nodes in member order, and Approve, with a held join's token id and
+  the fingerprint its console showed, over the same connection.
+- `request` takes the brokers' client port (`--broker-port`, Felix's 7000
+  unless given) and the env every machine gets (`--env NAME=value`,
+  repeated), so a test that boots the production image can ask for the
+  port its storage broker binds, 5000, and the cluster's names
+  (`scripts/formation_test.py`).
 
 The issuer cannot tell these roots from a ceremony's, so a test takes the
 production code path from the request to the join. `scripts/join_test.py

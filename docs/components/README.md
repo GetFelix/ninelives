@@ -40,4 +40,4 @@ code. The required sections are in
 | App runner (`nl-runner`, `nl-guest`) | [app-runner.md](app-runner.md) ([#508](https://github.com/GetFelix/ninelives/issues/508)) | Design in review; not built |
 | Asking a model, asking a person (`models`, `approvals`) | [models-and-people.md](models-and-people.md) ([#552](https://github.com/GetFelix/ninelives/issues/552)) | Design in review; not built |
 | Workload library | [library.md](library.md) ([0024](../decisions/0024-workload-library.md)) | Design in review; the crate that reads and checks entries, makes a start request and folds the library's state is built in [`library/`](../../library/), with the first eight entries. The program on the log is not built |
-| Network service (`nl-network`) | [network.md](network.md) | Accepted; not built |
+| Network service (`nl-network`) | [network.md](network.md) | Accepted; both services are built in [`network/`](../../network/) and tested in a network namespace; no image runs them |

@@ -893,7 +893,9 @@ never from the join token.
 
 All under `$DATA`, through directories the init made
 ([init design](init.md#boot-as-root) step 5), opened with
-`openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV)`.
+`openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV)`. `$DATA` itself is held
+as a path only (`O_PATH`): `nl-form`, `nl-renew` and `nl-tpm` share this code, and
+their Landlock rules let them open their own directories and not `$DATA`.
 
 | Path | Mode | Content | When |
 |---|---|---|---|

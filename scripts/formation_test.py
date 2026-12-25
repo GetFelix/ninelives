@@ -140,8 +140,6 @@ WAITING = [
     "stream and grants",
     "a storage broker registers: its node needs node.manage over node:<id>, which the seed gives founders "
     "only (formation.md, open point on storage nodes); the run reports what Felix did as `open`",
-    "felixd reaches a storage broker by its seeds: FELIX_BROKERS names storage brokers by node id "
-    "(storage-1:5000), and nothing resolves a machine's name before Felix runs",
 ]
 # Felix's refusal of a registration without node.manage over the node
 # (felix-controlplane-service, api/nodes.rs, require_node_manage).
@@ -791,6 +789,14 @@ class Run:
         tail(self.out / "dhcp.log", 10)
         for f in sorted(self.out.glob("serial-*.log")):
             tail(f, 40 if why else 10)
+        if why:
+            # What each service said, which the console doesn't have: only
+            # these say why the cluster did not form.
+            for m in self.ms:
+                for f in sorted((self.out / m.name).glob("*")):
+                    if f.name != "join-env":
+                        print(f"{m.name}, ", end="")
+                        tail(f, 15)
 
     def main(self) -> int:
         start = time.monotonic()

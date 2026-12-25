@@ -7,7 +7,7 @@
 //! mobile builds draw in the system's web view and reach it only through a
 //! script.
 
-pub(crate) use imp::{on_key, save};
+pub(crate) use imp::{asked_state, on_key, save};
 
 /// The keys that move the shared moment.
 fn is_step(key: &str) -> bool {
@@ -59,6 +59,16 @@ mod imp {
         if added.is_ok() {
             listener.forget();
         }
+    }
+
+    /// The `state` the page's address asks for (`?state=stale`).
+    pub(crate) fn asked_state() -> Option<String> {
+        let search = web_sys::window()?.location().search().ok()?;
+        search
+            .trim_start_matches('?')
+            .split('&')
+            .find_map(|p| p.strip_prefix("state="))
+            .map(str::to_string)
     }
 
     /// Saves `text` as a file the person downloads.
@@ -114,6 +124,11 @@ mod imp {
                 }
             }
         });
+    }
+
+    /// Only the web build has an address to ask with.
+    pub(crate) fn asked_state() -> Option<String> {
+        None
     }
 
     /// Saves `text` as a file the person downloads.

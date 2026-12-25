@@ -27,7 +27,7 @@ pub(crate) fn Kpi(
                 }
             }
             span { class: "kpi-sub", {children} }
-            if let Some(values) = spark {
+            if let Some(values) = spark.filter(|v| !v.is_empty()) {
                 svg {
                     view_box: "0 0 100 32",
                     preserve_aspect_ratio: "none",

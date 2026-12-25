@@ -21,7 +21,9 @@ A page fails when it:
 - does not say "Sample data" (I1 in docs/components/mission-control.md);
 - logs an error, which is also where a Rust panic shows;
 - is wider than the screen, unless KNOWN_WIDE lists it;
-- has a box that cuts off what does not fit, with no way to scroll to it.
+- has a box that cuts off what does not fit, with no way to scroll to it;
+- is shown in one state of its reads (`?state=`) and still has text only the
+  whole sample may show, or says it is live when that state is not.
 
 axe-core's WCAG 2.2 A and AA rules run on every page too. A rule that breaks
 fails the run unless KNOWN_RULES lists it. Both lists name the issue that will
@@ -71,6 +73,16 @@ PAGES = [
     ("/r/:noun/:name", "/r/vm/no-such-vm", "vm-unknown"),
     ("/access", "/access", "access"),
     ("/audit", "/audit", "audit"),
+    # What a cluster can fill, in each state a read can be in (src/feed.rs).
+    ("/", "/?state=ready", "overview-ready"),
+    ("/", "/?state=loading", "overview-loading"),
+    ("/", "/?state=stale", "overview-stale"),
+    ("/", "/?state=refused", "overview-refused"),
+    ("/workloads", "/workloads?state=ready", "workloads-ready"),
+    ("/workloads", "/workloads?state=empty", "workloads-empty"),
+    ("/workloads", "/workloads?state=stale", "workloads-stale"),
+    ("/workloads", "/workloads?state=failed", "workloads-failed"),
+    ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
 ]
 
 # A laptop, a small window beside something else, and a phone.
@@ -309,6 +321,29 @@ def problems(look: dict, errors: list[str]) -> list[str]:
     return out + [f"console: {e[:400]}" for e in errors]
 
 
+# Text only the whole sample may show, and workloads that a list which was
+# empty, refused or never read cannot name.
+SAMPLE_ONLY = ["14:05:00", "REPLAY", "Effect time", "13:52", "CPU in use", "temp-alerts @"]
+SAMPLE_WORKLOADS = ["temp-alerts", "cam-dedupe", "ingest-sensors", "line-4-vision"]
+
+
+def state_problems(address: str, text: str, moment: str) -> list[str]:
+    """What a page shown in one state of its reads (`?state=`) gives away of
+    the sample, or claims to be current when it is not. `text` is all there is
+    on the page, `moment` what a person sees on the top bar's button."""
+    _, asked, state = address.partition("?state=")
+    if not asked:
+        return []
+    wrong = [t for t in SAMPLE_ONLY if t in text]
+    if state not in ("ready", "stale"):
+        wrong += [t for t in SAMPLE_WORKLOADS if t in text]
+    out = [f'shows "{t}", which only the sample has' for t in wrong]
+    due = "LIVE" if state in ("ready", "empty") else "NOT LIVE"
+    if moment.strip() != due:
+        out.append(f'the top bar says "{moment.strip()}", not "{due}"')
+    return out
+
+
 def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: pathlib.Path) -> dict:
     _, address, name = page
     width, height = size
@@ -331,6 +366,8 @@ def visit(browser: Browser, base: str, axe: str, page: tuple, size: tuple, out: 
     browser.run(axe + "\n;window.axe = axe;")
     found = browser.run(AXE, AXE_TAGS, wait=True)
     bad = problems(look, browser.errors())
+    bad += state_problems(address, browser.run("return document.querySelector('.console')?.textContent ?? '';"),
+                          browser.run("return document.querySelector('.pos')?.innerText ?? '';"))
     if not ready:
         bad.append("not ready after 20 s: the heading, a font or an image is missing")
     if "error" in found:

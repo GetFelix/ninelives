@@ -104,6 +104,7 @@ Xcode and has not been built yet.
   file, for the browser and for the desktop's web view.
 - `src/chart.rs`: chart geometry as strings, tested without a renderer.
 - `src/data.rs`: the sample cluster.
+- `src/feed.rs`: what the pages read, and how much is known of it.
 - `src/teams.rs`: the sample's tenants, roles, holders, session and audit records.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,
   and the role templates.

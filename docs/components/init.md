@@ -674,7 +674,10 @@ network right; the packet filter bounds the network
 A path in several lists gets their union. A rule on a file keeps only the
 rights that apply to files. Each path is opened from `/` with `openat2`
 and `RESOLVE_NO_SYMLINKS`, so a symlink anywhere on it fails the launcher
-(`ELOOP`) instead of pointing a rule elsewhere. The seccomp program is read
+(`ELOOP`) instead of pointing a rule elsewhere. A path that is not there
+fails it too (`ENOENT`), except `/dev/tpmrm0` in `devices`: a machine with
+no TPM has none, so the launcher leaves that rule out and the service starts
+without it. The seccomp program is read
 the same way, non-blocking, and must be a regular file of whole
 instructions; the image build checks what it does. A failure is the
 launcher's `up_failed` with step `launcher: build sandbox` and the errno,

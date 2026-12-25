@@ -8,6 +8,7 @@ same thing for the same record.
 | Module | What it holds |
 |---|---|
 | `conn` | Which brokers, as whom, and the checks on the token and key files |
+| `settings` | The settings a connection takes, and what is wrong with each |
 | `felix` | The connection, over TLS 1.3 with the cluster CA as the only trust root |
 | `path` | Paths such as `/proc/stats@41`, and the streams they name |
 | `formats` | felixd's records, read with felixd's own decoders |

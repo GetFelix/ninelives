@@ -7,6 +7,7 @@
 //! the client underneath, which can; only `fx run` uses it.
 //!
 //! - [`conn`]: which brokers, as whom, and the checks on the files that say so.
+//! - [`settings`]: the settings a connection takes, for fx and mission control.
 //! - [`felix`]: the connection to the brokers.
 //! - [`path`]: the paths people type, and the streams they name.
 //! - [`formats`]: felixd's records, through felixd's own decoders.
@@ -22,6 +23,7 @@ pub mod conn;
 pub mod felix;
 pub mod formats;
 pub mod path;
+pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod walk;

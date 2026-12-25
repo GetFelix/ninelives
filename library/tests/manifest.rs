@@ -30,8 +30,7 @@ fn good() -> Entry {
 /// Each change is refused, for one reason, at the place it was made.
 #[test]
 fn each_change_is_refused_where_it_is() {
-    let zeros = "0".repeat(64);
-    let module = format!("module = \"sha256:{zeros}\"");
+    let module = format!("module = \"sha256:{}\"", good().programs[0].module);
     let cases: &[(&str, &str, &str)] = &[
         ("format = 1", "format = 2", "format 2 is not 1"),
         ("format = 1\n", "", "format = 1 is missing"),

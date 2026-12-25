@@ -293,12 +293,9 @@ mod tests {
 
     #[test]
     fn a_start_that_is_off_names_what_is_missing() {
-        let mut entry = entry("threshold-alert");
-        assert!(start_off(&entry).is_some_and(|w| w.contains("not published")));
-        for p in &mut entry.programs {
-            p.module = "ab".to_string();
-        }
-        assert_eq!(start_off(&entry), None);
+        let off = start_off(&entry("mask-fields"));
+        assert!(off.is_some_and(|w| w.contains("not published")));
+        assert_eq!(start_off(&entry("threshold-alert")), None);
     }
 
     #[test]

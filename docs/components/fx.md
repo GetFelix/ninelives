@@ -632,7 +632,7 @@ The workload library is a list of ready-made workloads that need settings and
 no code ([workload-library.md](../workload-library.md)).
 
 `fx library list [--json]` prints each entry's name, category and what it
-does. `fx library show <publisher>/<name> [--json]` prints what one reads and
+does, and says which can't be started yet. `fx library show <publisher>/<name> [--json]` prints what one reads and
 its settings: what each takes, what it is when left out, and which are needed.
 Both print the entries this fx was built with and connect to nothing. Once
 the program `library` runs, they will read the cluster's own list

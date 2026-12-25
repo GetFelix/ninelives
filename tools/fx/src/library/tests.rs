@@ -57,7 +57,14 @@ fn file(name: &str, bytes: &[u8]) -> PathBuf {
 /// The alert's manifest, naming `module`.
 fn manifest_of(module: &[u8]) -> String {
     let text = SHIPPED.iter().find(|t| t.contains(ALERT)).unwrap();
-    text.replace(&"0".repeat(64), &felixd_core::module::hash(module))
+    naming(text, &felixd_core::module::hash(module))
+}
+
+/// `text`, a manifest with one program, naming the module `hash`.
+fn naming(text: &str, hash: &str) -> String {
+    let (before, rest) = text.split_once("\"sha256:").unwrap();
+    let (_, after) = rest.split_once('"').unwrap();
+    format!("{before}\"sha256:{hash}\"{after}")
 }
 
 #[test]
@@ -172,7 +179,11 @@ fn a_wrong_command_says_what_to_write() {
 fn every_problem_is_said_at_once_by_its_flag() {
     let mut ask = starting(&["--set", "for=3", "--set", "abvoe=8", "--in", "in=sys.specs"]);
     ask.app = "Not An App".to_owned();
+    let text = SHIPPED.iter().find(|t| t.contains(ALERT)).unwrap();
+    let entry = file("unpublished.toml", naming(text, &"0".repeat(64)).as_bytes());
+    ask.entry = Some(entry.display().to_string());
     let wrong = prepare(&ask).unwrap_err();
+    std::fs::remove_file(&entry).unwrap();
     assert!(wrong[0].contains("not published"), "{wrong:?}");
     // The name is wrong by itself, and so is the workload's id it makes.
     for (flag, times) in [
@@ -270,10 +281,20 @@ fn list_says_what_each_entry_does() {
         line.contains("alerts") && line.contains("Writes an alert"),
         "{line}"
     );
-    assert!(text.ends_with("their modules are not published\n"));
+    // One that can't be started says so on its own line, and the others don't.
+    let off = |id: &str| {
+        let line = text.lines().find(|l| l.starts_with(id)).unwrap();
+        line.ends_with("(can't be started yet)")
+    };
+    assert!(!off(ALERT) && off("getfelix/mask-fields"), "{text}");
     let json: Value = serde_json::from_str(&list_json(&shipped())).unwrap();
     assert_eq!(json["entries"].as_array().unwrap().len(), SHIPPED.len());
-    assert_eq!(json["entries"][0]["published"], false);
+    let published = |id: &str| {
+        let all = json["entries"].as_array().unwrap();
+        all.iter().find(|e| e["id"] == id).unwrap()["published"].clone()
+    };
+    assert_eq!(published(ALERT), true);
+    assert_eq!(published("getfelix/mask-fields"), false);
     assert_eq!(json["complete"], true);
 }
 
@@ -285,14 +306,16 @@ fn show_says_what_an_entry_reads_and_takes() {
         "  for: For at least\n",
         "when left out: 0s",
         "at least one of above, below is needed",
-        "can't be started yet",
     ] {
         assert!(text.contains(says), "{says:?} in {text}");
     }
+    assert!(!text.contains("can't be started"), "{text}");
+    let off = show_text(&find("getfelix/mask-fields").unwrap());
+    assert!(off.contains("can't be started yet"), "{off}");
     let json: Value = serde_json::from_str(&show_json(&find(ALERT).unwrap())).unwrap();
     assert_eq!(json["id"], ALERT);
     assert_eq!(json["programs"][0]["one-of"], json!([["above", "below"]]));
-    assert_eq!(json["published"], false);
+    assert_eq!(json["published"], true);
     // What only a cluster's own library says is not made up here.
     assert!(json.get("state").is_none() && json.get("since").is_none());
 }

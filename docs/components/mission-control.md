@@ -218,7 +218,8 @@ payload is shown as text when it is text, otherwise in hex, up to 2,048 bytes.
 over names, summaries and settings and a tab for each category. The search and
 the category are the page's address, as a table's view is. An entry names its
 category in its manifest; one this build has no words for is shown by its id.
-Each entry has a page: who publishes it, what it may see, its settings, and
+One whose module no release ships yet says that it can't be started. Each entry
+has a page: who publishes it, what it may see, its settings, and
 what the page of a run will show. The entries are read by `nl-library`, the
 crate that checks them ([library.md](library.md)). They are the ones in
 `library/entries/` and come with the app, on the sample and on a cluster alike:

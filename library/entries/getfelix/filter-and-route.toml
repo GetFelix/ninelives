@@ -1,4 +1,4 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is route.wasm of felixd 0.2.0-preview.4, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/filter-and-route"
 version = "1.0.0"
@@ -15,7 +15,7 @@ level = 12
 [[program]]
 name = "route"
 kind = "stream"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:5acc34f633d14739af960d615cb61c061b184a9ca2e62c55e3a6c5840dfc5632"
 one-of = [["routes", "other"]]
 
 [program.names]

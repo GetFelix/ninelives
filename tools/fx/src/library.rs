@@ -416,14 +416,16 @@ pub(crate) fn list_text(all: &[Kept]) -> String {
     for kept in all {
         let _ = writeln!(
             out,
-            "{:ids$}  {:categories$}  {}",
+            "{:ids$}  {:categories$}  {}{}",
             id(kept),
             category(kept),
-            escape(kept.entry.summary.as_bytes())
+            escape(kept.entry.summary.as_bytes()),
+            if published(&kept.entry) {
+                ""
+            } else {
+                " (can't be started yet)"
+            }
         );
-    }
-    if !all.iter().any(|k| published(&k.entry)) {
-        out.push_str("none can be started yet: their modules are not published\n");
     }
     out
 }

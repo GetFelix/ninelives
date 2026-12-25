@@ -60,7 +60,7 @@ class Outputs(unittest.TestCase):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))
         self.assertIn("init", ran("pull_request", "images/test/init.toml"))
         self.assertIn("fx", ran("pull_request", "images/components.toml"))
-        for f in ("scripts/mission_control_pages.py", ".github/workflows/mission-control.yml"):
+        for f in ("scripts/mission_control_pages.py", "scripts/mission_control_live.py", ".github/workflows/mission-control.yml"):
             self.assertEqual(ran("pull_request", f), {"mission_control"}, f)
 
     def test_the_workflow_and_the_unsafe_check_run_every_crate_job(self):

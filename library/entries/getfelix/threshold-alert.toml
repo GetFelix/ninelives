@@ -18,6 +18,7 @@ kind = "stream"
 module = "sha256:49034a37103b424bdb054e4681badf546e91a66d11dab92380368097947f9a54"
 view = "alert"
 one-of = [["above", "below"]]
+ordered = [["below", "above"]]
 
 [program.names]
 in = { read = "?", label = "Readings" }

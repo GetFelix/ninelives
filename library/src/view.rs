@@ -74,6 +74,7 @@ fn program(program: &Program) -> Value {
         "names": names,
         "settings": settings,
         "one-of": program.one_of,
+        "ordered": program.ordered,
     })
 }
 

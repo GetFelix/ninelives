@@ -131,7 +131,8 @@ mod tests {
             ("ninelives_start::connect(", "main.rs"),
             ("Intake", "run.rs"),
             ("ninelives_start::ask(", "run.rs"),
-            ("ninelives_start::start(", "library.rs"),
+            ("ninelives_start::start(", ""),
+            ("ninelives_start::start_checked(", "library.rs"),
             // Only `ninelives-start` itself calls these.
             ("put_module", ""),
             ("publish_request", ""),

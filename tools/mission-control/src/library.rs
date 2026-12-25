@@ -142,6 +142,7 @@ pub(crate) fn takes(setting: &Setting) -> String {
         Kind::Fields => "Fields of the record, such as /name,/people/*/email".to_string(),
         Kind::Json => "A JSON object".to_string(),
         Kind::Pairs => "Pairs, such as error=errors,warn=warnings".to_string(),
+        Kind::Output => "An output's name, 1 to 64 of a-z, 0-9 and -".to_string(),
     }
 }
 

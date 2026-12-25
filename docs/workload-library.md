@@ -84,6 +84,23 @@ An entry is a list of programs, though each of the first ones holds one. What a 
 
 **Both are recorded at the start: the local name and the stream it was bound to.** Until a felixd spec holds names itself ([felixd #454](https://github.com/GetFelix/felixd/issues/454)), the spec's `inputs` lists the streams in the order in which the program lists its `read` names, and the labels say which program of which entry and version it is. The entry's record is kept as long as anything runs from it, so the pair can always be read back, and a later spec with names says the same thing without a new entry format.
 
+### Settings
+
+A setting's `type` says what it holds. Each is checked in the form, before anything is sent, the way the program itself would:
+
+| `type` | Holds |
+|---|---|
+| `text` | Any text |
+| `number` | A number; `min`, `max` and `whole` narrow it |
+| `duration` | A whole number and `s`, `m`, `h` or `d`, such as `90s`; `min` is the shortest |
+| `field` | Where a field is in a record, such as `/sensor/id` |
+| `fields` | Several of those, with commas between them |
+| `pairs` | `value=output` pairs, with commas between them |
+| `output` | The name of one output: 1 to 64 of `a-z`, `0-9` and `-` |
+| `json` | A JSON object |
+
+A program can also say two things about its settings together. `one-of = [["above", "below"]]` asks for at least one of the settings in each list. `ordered = [["below", "above"]]` takes pairs of numbers of which the first is not over the second when both are given; equal is fine. A person is told at the second one.
+
 There are no scripts, templates or expressions beyond the small comparison above. A manifest that holds an unknown field, a tag in place of a hash, or markup is refused.
 
 ## Library or plugin

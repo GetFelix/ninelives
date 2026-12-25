@@ -169,6 +169,14 @@ fn what_the_module_would_refuse_is_found_first() {
             [format!("routes: {why}")]
         );
     }
+    assert_eq!(
+        at(route, &given(&[("field", "/level"), ("other", "Rest")])),
+        ["other: \"Rest\" is not 1 to 64 of a-z, 0-9 and -"]
+    );
+    assert_eq!(
+        at(threshold, &given(&[("above", "9.5"), ("below", "10")])),
+        ["above: is less than 10, which below is set to"]
+    );
     let mask = "getfelix/mask-fields";
     assert_eq!(
         at(mask, &given(&[("salt", "s")])),
@@ -192,4 +200,137 @@ fn what_the_module_would_refuse_is_found_first() {
         at(route, &given(&[("field", "/a"), ("other", &long)])),
         ["other: is 4097 bytes, over 4096"]
     );
+}
+
+/// What a person set, by the setting's id.
+type Case<'a> = &'a [(&'a str, &'a str)];
+
+/// The settings each module of felixd 0.2.0-preview.4 refuses, a case for
+/// every way its `configure` says no. A workload started with one is accepted
+/// by admission and then fails on every node.
+#[test]
+fn nothing_a_released_module_refuses_gets_through() {
+    let long = "a".repeat(65);
+    let refused: &[(&str, &[Case])] = &[
+        (
+            "getfelix/threshold-alert",
+            &[
+                &[],
+                &[("above", "warm")],
+                &[("above", "inf")],
+                &[("below", "1e999")],
+                &[("above", "10"), ("below", "20")],
+                &[("above", "-2"), ("below", "-1.5")],
+                &[("above", "1"), ("value", "value")],
+                &[("above", "1"), ("key", "id")],
+                &[("above", "1"), ("for", "3")],
+                &[("above", "1"), ("for", "1.5h")],
+                &[("above", "1"), ("for", "4294967296s")],
+                &[("above", "1"), ("max-keys", "0")],
+                &[("above", "1"), ("max-keys", "10001")],
+                &[("above", "1"), ("max-keys", "1.5")],
+                &[("above", "1"), ("max-keys", "-1")],
+                &[("above", "1"), ("over", "1")],
+            ],
+        ),
+        (
+            "getfelix/rolling-summary",
+            &[
+                &[("value", "value")],
+                &[("key", "id")],
+                &[("every", "0s")],
+                &[("every", "0d")],
+                &[("every", "5")],
+                &[("max-keys", "0")],
+                &[("max-keys", "2501")],
+                &[("max-keys", "many")],
+                &[("evry", "5m")],
+            ],
+        ),
+        (
+            "getfelix/latest-value",
+            &[
+                &[],
+                &[("key", "")],
+                &[("key", "id")],
+                &[("key", "/id"), ("value", "state")],
+                &[("key", "/id"), ("keep", "/state")],
+            ],
+        ),
+        (
+            "getfelix/filter-and-route",
+            &[
+                &[],
+                &[("routes", "a=x")],
+                &[("field", "level"), ("routes", "a=x")],
+                &[("field", "/level")],
+                &[("field", "/level"), ("routes", " , ")],
+                &[("field", "/level"), ("routes", "a")],
+                &[("field", "/level"), ("routes", "a=")],
+                &[("field", "/level"), ("routes", "a=X")],
+                &[("field", "/level"), ("routes", "a=x,a=y")],
+                &[("field", "/level"), ("routes", "a=x, a =y")],
+                &[("field", "/level"), ("other", "Rest")],
+                &[("field", "/level"), ("other", "the rest")],
+                &[("field", "/level"), ("other", " ")],
+                &[("field", "/level"), ("other", &long)],
+                &[("field", "/level"), ("routes", "a=x"), ("key", "id")],
+                &[("field", "/level"), ("routes", "a=x"), ("rest", "y")],
+            ],
+        ),
+    ];
+    let entries = entries();
+    for (id, cases) in refused {
+        let program = &entries.iter().find(|(i, _)| i == id).unwrap().1.programs[0];
+        for case in *cases {
+            let problems = settings::problems(program, &given(case));
+            assert!(!problems.is_empty(), "{id} takes {case:?}");
+        }
+    }
+}
+
+/// What a module takes is not refused either, at the edge of each rule.
+#[test]
+fn the_edges_a_released_module_takes_are_taken() {
+    let longest = "a".repeat(64);
+    let taken: &[(&str, Case)] = &[
+        (
+            "getfelix/threshold-alert",
+            &[("above", "20"), ("below", "20")],
+        ),
+        (
+            "getfelix/threshold-alert",
+            &[("above", "20.0"), ("below", "20")],
+        ),
+        ("getfelix/threshold-alert", &[("below", "20")]),
+        (
+            "getfelix/threshold-alert",
+            &[("above", "1"), ("max-keys", "10000")],
+        ),
+        (
+            "getfelix/rolling-summary",
+            &[("max-keys", "2500"), ("every", "1s")],
+        ),
+        (
+            "getfelix/filter-and-route",
+            &[("field", "/l"), ("other", &longest)],
+        ),
+        (
+            "getfelix/filter-and-route",
+            &[("field", "/l"), ("other", " rest-1 ")],
+        ),
+        (
+            "getfelix/filter-and-route",
+            &[("field", "/l"), ("routes", "a=b=x, ,c=x")],
+        ),
+    ];
+    let entries = entries();
+    for (id, case) in taken {
+        let program = &entries.iter().find(|(i, _)| i == id).unwrap().1.programs[0];
+        assert_eq!(
+            settings::problems(program, &given(case)),
+            [],
+            "{id} {case:?}"
+        );
+    }
 }

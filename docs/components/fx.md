@@ -427,8 +427,10 @@ spec keeps none. Any other read that fails this way is an error at once.
 stream. For a moment it says the same of a stream just made, and a broker that
 just came up may say it of one that has records. So where a missing stream has
 a meaning, as for a new workload's name or a mistyped input, fx asks twice, and
-felix-client itself tries for a second or more each time. A cache that is
-answered so is an error, and never an empty cache.
+felix-client itself tries for about two seconds each time. A cache that is
+answered so is an error, and never an empty cache. Neither is an input that a
+workload has read from taken for one that does not exist: how far behind that
+workload is is then not known.
 
 **A time relies on append times.** Felix finds the place of a time by a search
 that expects append times to rise along the stream. They can fall where a
@@ -681,9 +683,7 @@ the second counts as a change to the first.
 connecting: the entry's module is published, the entry has one program and
 needs no plugin, and the form is right. A module given with `--module` is also
 run on the settings, as every machine will run it, so one that takes no
-settings, or refuses these together, stops the start here. Without `--module`,
-and in mission control, nobody checks that: the workload is accepted and then
-fails on each machine. Then on the cluster:
+settings, or refuses these together, stops the start here. Then on the cluster:
 
 - admission runs, and its module knows the record level this start needs: the
   entry's, or 12 when it is lower and a setting is given or a stream is new,
@@ -698,7 +698,9 @@ fails on each machine. Then on the cluster:
   is uploaded again, which repairs it. Without `cache.read` on the chunks,
   `--module` uploads it, and a start without it goes ahead and prints them as
   `not checked`. Mission control's page asks often and looks at the last chunk
-  only, until the start itself;
+  only, until the start itself. Without `--module`, fx runs the cluster's copy
+  on the settings too, before it asks. Mission control has no Wasm engine and
+  relies on the form, which knows what the library's modules refuse;
 - a machine that is up, and not full, drained or kept for other work, knows
   that level, and so does the machine admission runs on, which records what
   admission accepted;

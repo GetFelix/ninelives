@@ -49,6 +49,15 @@ pub fn problems(program: &Program, given: &BTreeMap<String, String>) -> Vec<Prob
             problem(first, format!("one of {} is needed", set.join(", ")));
         }
     }
+    for [low, high] in &program.ordered {
+        // One that is no number is said above.
+        let set = |id: &str| value(id).and_then(|text| Some((text, number(text)?)));
+        if let (Some((text, least)), Some((_, found))) = (set(low), set(high))
+            && found < least
+        {
+            problem(high, format!("is less than {text}, which {low} is set to"));
+        }
+    }
     let together: usize = given
         .iter()
         .map(|(id, value)| id.len().saturating_add(value.len()))
@@ -93,6 +102,7 @@ fn problem_with(setting: &Setting, value: &str) -> Option<String> {
         }
         Kind::Fields => fields_problem(value),
         Kind::Pairs => pairs_problem(value),
+        Kind::Output => output_problem(value.trim()),
         Kind::Json => match serde_json::from_str(value) {
             Ok(serde_json::Value::Object(_)) => None,
             Ok(_) => Some("is JSON, but not an object".to_owned()),
@@ -110,6 +120,11 @@ fn fields_problem(text: &str) -> Option<String> {
     }
 }
 
+/// The name of an output as felixd takes one. The `route` workload trims it.
+fn output_problem(name: &str) -> Option<String> {
+    (!is_id(name, 64)).then(|| format!("{name:?} is not 1 to 64 of a-z, 0-9 and -"))
+}
+
 /// `value=output` pairs as the `route` workload reads them: the last `=`
 /// parts a pair, so a value may hold one, and no value comes twice.
 fn pairs_problem(text: &str) -> Option<String> {
@@ -119,8 +134,8 @@ fn pairs_problem(text: &str) -> Option<String> {
             return Some(format!("{pair:?} is not value=output"));
         };
         let (value, output) = (value.trim(), output.trim());
-        if !is_id(output, 64) {
-            return Some(format!("{output:?} is not 1 to 64 of a-z, 0-9 and -"));
+        if let Some(why) = output_problem(output) {
+            return Some(why);
         }
         if seen.contains(&value) {
             return Some(format!("{value:?} comes twice"));

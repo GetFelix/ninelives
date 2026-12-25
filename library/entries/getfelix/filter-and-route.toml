@@ -36,7 +36,7 @@ help = "Which value goes to which output. One named out is what a next stage rea
 
 [[program.setting]]
 id = "other"
-type = "text"
+type = "output"
 label = "Everything else goes to"
 help = "An output for records no route takes."
 default = "dropped"

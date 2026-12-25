@@ -7,6 +7,9 @@
 
 use std::path::PathBuf;
 
+use ninelives_reader::testing::{MemLog, run as on_paused_clock};
+use ninelives_start::writes::{Published, WriteError};
+
 use super::*;
 use crate::at::tests::{COUNTER, FAULTY, THRESHOLD};
 use crate::config::parse;
@@ -52,6 +55,15 @@ fn file(name: &str, bytes: &[u8]) -> PathBuf {
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, bytes).unwrap();
     path
+}
+
+/// [`manifest_of`] without the rule that above is not less than below, which
+/// leaves the module to say so.
+fn unordered(module: &[u8]) -> String {
+    let rule = "ordered = [[\"below\", \"above\"]]\n";
+    let text = manifest_of(module);
+    assert!(text.contains(rule));
+    text.replace(rule, "")
 }
 
 /// The alert's manifest, naming `module`.
@@ -243,7 +255,7 @@ fn an_entry_and_its_module_come_from_files() {
 #[test]
 fn settings_the_module_refuses_are_refused_before_connecting() {
     let asking = |name: &str, module: &[u8], set: &[&str]| {
-        let entry = file(&format!("{name}.toml"), manifest_of(module).as_bytes());
+        let entry = file(&format!("{name}.toml"), unordered(module).as_bytes());
         let wasm = file(&format!("{name}.wasm"), module);
         let mut ask = starting(set);
         ask.entry = Some(entry.display().to_string());
@@ -265,6 +277,62 @@ fn settings_the_module_refuses_are_refused_before_connecting() {
     // A module on a contract without settings.
     let wrong = asking("plain", COUNTER, &apart).unwrap_err();
     assert!(wrong[0].contains("takes none"), "{wrong:?}");
+}
+
+/// An intake nothing may reach.
+struct Closed;
+
+impl Intake for Closed {
+    async fn put_module(&self, _: &str, _: Vec<u8>) -> Result<(), WriteError> {
+        panic!("it puts a module")
+    }
+
+    async fn publish_request(&self, _: Vec<u8>, _: u64) -> Result<Published, WriteError> {
+        panic!("it asks")
+    }
+}
+
+/// Without `--module` nobody ran it, and the cluster has a copy to run.
+#[test]
+fn settings_the_clusters_module_refuses_are_refused_before_asking() {
+    let entry = file("cluster.toml", unordered(THRESHOLD).as_bytes());
+    let mut ask = starting(&["--set", "above=10", "--set", "below=90"]);
+    ask.entry = Some(entry.display().to_string());
+    let prepared = prepare(&ask).unwrap();
+    std::fs::remove_file(&entry).unwrap();
+    let mut log = MemLog::default();
+    let admission =
+        br#"{"module":"a","input":"sys.intake","output":"wl.admission.out","state":"running"}"#;
+    log.cache.insert("admission".to_owned(), admission.to_vec());
+    let node = br#"{"version":"0","max_workloads":8,"held":1,"reads":12}"#;
+    let hash = felixd_core::module::hash(THRESHOLD);
+    for (cache, key, value) in [
+        ("nodes", "node-a", node.as_slice()),
+        ("modules", &hash, THRESHOLD),
+    ] {
+        let at = (cache.to_owned(), key.to_owned());
+        log.caches.insert(at, value.to_vec());
+    }
+    let started = on_paused_clock(start(&log, &Closed, &ask, &prepared));
+    let Err(NotStarted::Stopped(Stopped::Unasked(why))) = started else {
+        panic!("{started:?}")
+    };
+    let why = format!("{why:#}");
+    assert!(
+        why.starts_with("the cluster's copy of the entry's module: ")
+            && why.contains("every reading is an alert"),
+        "{why}"
+    );
+}
+
+/// The form says it by itself, so mission control does too.
+#[test]
+fn crossed_limits_are_said_at_the_setting() {
+    let wrong = prepare(&starting(&["--set", "above=10", "--set", "below=90"])).unwrap_err();
+    assert_eq!(
+        wrong,
+        ["--set above: is less than 90, which below is set to"]
+    );
 }
 
 #[test]
@@ -306,6 +374,7 @@ fn show_says_what_an_entry_reads_and_takes() {
         "  for: For at least\n",
         "when left out: 0s",
         "at least one of above, below is needed",
+        "above is not less than below",
     ] {
         assert!(text.contains(says), "{says:?} in {text}");
     }

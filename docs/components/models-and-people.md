@@ -67,14 +67,18 @@ A call (felixd's form) has `what` = `getfelix:models/ask@1` and this body:
 
 `to` is one of `models`' names, `path` what follows it, and `request` the provider's
 own JSON, passed on as it is once `models` has checked that the limit in it is
-`most_out`. A request that points at a picture or a file by its address is refused,
-since what it costs can't be known before.
+`most_out`. What `models` can't put a highest cost on before it is sent is refused,
+as `cost_unknown`: a picture or a file, by its address or in the request itself,
+since a small one can cost more tokens than it has bytes; a tool that the provider
+runs, such as its web search; more than one answer to a request; and anything
+kept at the provider, such as an earlier conversation. Each provider has a list of
+the fields that `models` knows, and one that isn't on it is refused too.
 
 | Answer | When |
 |---|---|
 | `answered` | The provider's answer, with its status, and `tokens_in`, `tokens_out` and `cost` beside it |
 | `refused`, `over_budget` | It would go past a limit. `detail` says which, and when it starts again |
-| `refused`, `too_large`, `no_such_model`, `limit_missing`, `by_address` | It was never sent |
+| `refused`, `too_large`, `no_such_model`, `limit_missing`, `cost_unknown` | It was never sent |
 | `expired` | It waited in line until `by` |
 | `unknown` | It was sent, the answer was lost, and it was not tried again |
 
@@ -153,7 +157,9 @@ closed, if it isn't the one they saw, or if they may not answer.
 that the broker recorded, or `as` from the gateway, with the groups
 in `as_groups` beside it. Someone who publishes directly counts by name only, since their
 groups aren't on the record. The person in `for` may not answer their own question
-unless the setting allows it.
+unless the setting allows it. A program may never answer: a `say` that another
+workload sent is refused whatever the setting lists, so that the program that asks
+can't also say yes.
 
 **Telling them.** A second name, `tell`, may be bound to a webhook or a mail service.
 The message has the title, the app and a link to the question. It has no facts and
@@ -167,7 +173,7 @@ no button that answers: a message can be forwarded, and mail scanners follow lin
   restart, move or replay.
 - **M3.** Only `models` has a name with the provider's credential.
 - **P1.** Each question is closed once, by one person, by its time or by its asker.
-- **P2.** `said` names a person only if the platform says that they sent the answer,
+- **P2.** An answer is a person's, never a program's. `said` names them only if the platform says that they sent the answer,
   and they were allowed to.
 - **P3.** The person answered the question they saw: its hash is in their answer.
 - **P4.** A question outlives every machine in the cluster, one at a time.
@@ -211,7 +217,7 @@ no button that answers: a message can be forwarded, and mail scanners follow lin
 | M1, M2: any order of calls, answers, losses and midnights, and a restart at each step, against a simple model of the budget | Unit, with the SDK's harness |
 | M3 | `fx run --plan` on the entry: one program with the credential |
 | A provider that answers 429, 529, 500, nothing, half an answer, no usage, or 5 MB | felixd's test cluster, with a stand-in provider |
-| P1 to P3: two answers at once, an old hash, somebody not on the list, one's own question, `as` from a stranger | Unit and test cluster |
+| P1 to P3: two answers at once, an old hash, somebody not on the list, one's own question, `as` from a stranger, a `say` from the asking program | Unit and test cluster |
 | P4: ask, then restart every machine in turn, then answer | felixd's three-node cluster |
 | A question asked in one version of a program and answered in the next | SDK's harness |
 | Replay of a day with no network | felixd's `replay` |
@@ -232,6 +238,9 @@ no button that answers: a message can be forwarded, and mail scanners follow lin
 - **How long a call to a provider may take.** Web calls end at 60 s by default, and
   a long answer takes minutes. The ceiling is a setting of `felixd-http`. Pick: a
   ceiling per target, up to 10 minutes. That is the one setting this page asks for.
+- **Pictures and files.** Most providers say how many tokens a picture costs by its
+  size, and a document by its pages, so `models` could work out the highest cost
+  itself. Pick: not in the first version.
 - **Words as they come.** A person who watches a chat expects them. It would mean
   records that nobody keeps. Pick: not in the first version, and measured first.
 - **One `approvals` for each app, or one for all.** One per app keeps an app's

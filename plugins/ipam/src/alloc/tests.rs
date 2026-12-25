@@ -41,7 +41,6 @@ fn lab() -> Network {
 /// pool's last address, so the pool asked for is one longer.
 fn asked(n: &Network) -> NetworkAsk {
     NetworkAsk {
-        kind: n.kind,
         subnet: n.subnet,
         prefix: n.prefix,
         pool: (n.pool.0, Ipv4Addr::from(u32::from(n.pool.1) + 1)),
@@ -91,12 +90,23 @@ impl Log {
         })
     }
 
+    /// Makes `name` as `n`, changes it if it is there, or deletes it.
     fn request(&mut self, at: u64, name: &str, n: Option<Network>) -> Vec<Outcome> {
+        let there = self.ipam.networks.contains_key(name);
+        let ask = match n {
+            Some(n) if there => NetworkRequest::Change(asked(&n)),
+            Some(n) => NetworkRequest::Create(n.kind, asked(&n)),
+            None => NetworkRequest::Delete,
+        };
+        self.ask(at, name, ask)
+    }
+
+    fn ask(&mut self, at: u64, name: &str, ask: NetworkRequest) -> Vec<Outcome> {
         self.at(
             at,
             Input::Request {
                 name: name.into(),
-                ask: n.as_ref().map(asked),
+                ask,
             },
         )
     }
@@ -501,12 +511,10 @@ fn a_vlan_is_picked_from_the_range_and_kept() {
         } => n.clone(),
         other => panic!("{other:?}"),
     };
-    let one = entry(&l.at(
+    let one = entry(&l.ask(
         1,
-        Input::Request {
-            name: "one".into(),
-            ask: Some(unnamed(&lab())),
-        },
+        "one",
+        NetworkRequest::Create(Kind::Private, unnamed(&lab())),
     ));
     assert_eq!(one.vlan, 3000);
     // The responder is the pool's last address, out of what is handed out.
@@ -519,65 +527,45 @@ fn a_vlan_is_picked_from_the_range_and_kept() {
     other.gateway = None;
     other.dns = vec![];
     other.pool = (ip("10.31.0.10"), ip("10.31.0.13"));
-    let two = entry(&l.at(
+    let two = entry(&l.ask(
         2,
-        Input::Request {
-            name: "two".into(),
-            ask: Some(unnamed(&other)),
-        },
+        "two",
+        NetworkRequest::Create(Kind::Private, unnamed(&other)),
     ));
     assert_eq!(two.vlan, 3001);
     // A change that names none keeps it.
     let mut wider = unnamed(&lab());
     wider.pool.1 = ip("10.30.0.40");
     assert_eq!(
-        entry(&l.at(
-            3,
-            Input::Request {
-                name: "one".into(),
-                ask: Some(wider)
-            }
-        ))
-        .vlan,
+        entry(&l.ask(3, "one", NetworkRequest::Change(wider))).vlan,
         3000
     );
     // A range with no VLAN left.
     let mut l = Log::new();
     l.ipam = Ipam::with_vlans(1, 3000..=3000);
-    l.at(
+    l.ask(
         1,
-        Input::Request {
-            name: "one".into(),
-            ask: Some(unnamed(&lab())),
-        },
+        "one",
+        NetworkRequest::Create(Kind::Private, unnamed(&lab())),
     );
-    let out = summary(&l.at(
+    let out = summary(&l.ask(
         2,
-        Input::Request {
-            name: "two".into(),
-            ask: Some(unnamed(&other)),
-        },
+        "two",
+        NetworkRequest::Create(Kind::Private, unnamed(&other)),
     ));
     assert_eq!(out, ["network two refused NoVlan"]);
 }
 
 #[test]
-fn one_lan_overlapping_ranges_and_a_kind_change_in_use() {
+fn one_lan_without_a_vlan_and_no_overlapping_ranges() {
     let mut l = Log::new();
     let mut home = asked(&lab());
-    home.kind = Kind::Lan;
     home.subnet = ip("192.168.1.0");
     home.gateway = Some(ip("192.168.1.1"));
     home.dns = vec![ip("192.168.1.1")];
     home.pool = (ip("192.168.1.200"), ip("192.168.1.239"));
-    home.vlan = Some(77);
-    let out = l.at(
-        1,
-        Input::Request {
-            name: "home".into(),
-            ask: Some(home.clone()),
-        },
-    );
+    home.vlan = None;
+    let out = l.ask(1, "home", NetworkRequest::Create(Kind::Lan, home.clone()));
     let Outcome::NetworkEntry {
         network: Some(n), ..
     } = &out[0]
@@ -590,13 +578,7 @@ fn one_lan_overlapping_ranges_and_a_kind_change_in_use() {
     second.gateway = Some(ip("192.168.2.1"));
     second.dns = vec![];
     second.pool = (ip("192.168.2.200"), ip("192.168.2.239"));
-    let out = summary(&l.at(
-        2,
-        Input::Request {
-            name: "home2".into(),
-            ask: Some(second),
-        },
-    ));
+    let out = summary(&l.ask(2, "home2", NetworkRequest::Create(Kind::Lan, second)));
     assert_eq!(
         out,
         ["network home2 refused LanTaken { network: \"home\" }"]
@@ -608,28 +590,42 @@ fn one_lan_overlapping_ranges_and_a_kind_change_in_use() {
     inside.gateway = None;
     inside.dns = vec![];
     inside.pool = (ip("10.20.0.130"), ip("10.20.0.140"));
-    let out = summary(&l.at(
-        3,
-        Input::Request {
-            name: "inner".into(),
-            ask: Some(inside),
-        },
-    ));
+    let out = summary(&l.ask(3, "inner", NetworkRequest::Create(Kind::Private, inside)));
     assert_eq!(out, ["network inner refused Overlap { network: \"prod\" }"]);
-    // prod in use can't become the LAN.
-    l.vm(4, "web-1", Some(vec![ask(0, 1, None)]));
-    l.request(5, "home", None);
-    let mut lan = asked(&prod());
-    lan.kind = Kind::Lan;
-    assert!(
-        summary(&l.at(
-            6,
-            Input::Request {
-                name: "prod".into(),
-                ask: Some(lan)
-            }
-        ))
-        .join("")
-        .contains("InUse")
+    // A LAN has no VLAN to name, in a change either.
+    let mut tagged = home.clone();
+    tagged.vlan = Some(77);
+    assert_eq!(
+        summary(&l.ask(4, "home", NetworkRequest::Change(tagged.clone()))),
+        ["network home refused LanVlan"]
     );
+    l.ask(5, "home", NetworkRequest::Delete);
+    assert_eq!(
+        summary(&l.ask(6, "home", NetworkRequest::Create(Kind::Lan, tagged))),
+        ["network home refused LanVlan"]
+    );
+}
+
+/// Create and change have grants of their own (volumes-and-networks.md), so
+/// neither does the other's work.
+#[test]
+fn a_create_never_changes_a_network_and_a_change_never_makes_one() {
+    let mut l = Log::new();
+    let mut wider = asked(&prod());
+    wider.pool.1 = ip("10.20.0.40");
+    let create = NetworkRequest::Create(Kind::Private, wider.clone());
+    assert_eq!(
+        summary(&l.ask(1, "prod", create)),
+        ["network prod refused Exists"]
+    );
+    assert_eq!(l.ipam.networks["prod"], prod());
+    assert_eq!(
+        summary(&l.ask(2, "lab", NetworkRequest::Change(asked(&lab())))),
+        ["network lab refused NoNetwork"]
+    );
+    assert_eq!(
+        summary(&l.ask(3, "prod", NetworkRequest::Change(wider))),
+        ["network prod written"]
+    );
+    assert_eq!(l.ipam.networks["prod"].kind, Kind::Private);
 }

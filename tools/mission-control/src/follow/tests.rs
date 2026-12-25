@@ -1,5 +1,5 @@
 use ninelives_reader::cluster::{Behind, Standing};
-use ninelives_reader::status::{Failure, Lease, NodeInfo};
+use ninelives_reader::status::{Failure, Lease, NodeInfo, WorkloadSpec};
 
 use super::*;
 
@@ -12,6 +12,10 @@ fn found(id: &str, holder: Option<&str>, state: State) -> Found {
         holder: Ok(holder.map(|owner| Lease::held(owner, 3))),
         found: Ok(Standing {
             state,
+            spec: WorkloadSpec::decode(
+                br#"{"module":"aa","input":"in","output":"wl.x.out","state":"running"}"#,
+            )
+            .unwrap(),
             outputs: 1_235,
             last_written: Some(1_233),
             last_micros: None,

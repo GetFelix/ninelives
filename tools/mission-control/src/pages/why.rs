@@ -34,7 +34,7 @@ fn indent(depth: u8) -> String {
 pub(crate) fn Why(from: String) -> Element {
     if use_context::<Feed>().whole {
         rsx! {
-            Sample {}
+            Sample { from }
         }
     } else {
         rsx! {
@@ -44,7 +44,7 @@ pub(crate) fn Why(from: String) -> Element {
 }
 
 #[component]
-fn Sample() -> Element {
+fn Sample(from: String) -> Element {
     let mut moment = use_context::<Moment>();
     let mut start = use_signal(|| 0usize);
     let mut picked = use_signal(|| 0usize);
@@ -58,6 +58,7 @@ fn Sample() -> Element {
         .map_or(String::new(), |h| h.time.clone());
     let off_line = data::on_timeline(&at).is_none();
     let labels: Vec<String> = all.iter().map(|t| t.label.clone()).collect();
+    let known = all.clone();
 
     // Picking a step moves every page to that moment, when the sample's
     // timeline reaches it; the first step of the first chain is live.
@@ -76,6 +77,13 @@ fn Sample() -> Element {
         }
     });
 
+    let absent = !from.is_empty() && trail::find(&known, &from).is_none();
+    use_effect(use_reactive((&from,), move |(from,)| {
+        if let Some(found) = trail::find(&known, &from) {
+            go(found);
+        }
+    }));
+
     rsx! {
         PageHead {
             title: "Why",
@@ -86,6 +94,9 @@ fn Sample() -> Element {
         Panel {
             title: "Start from",
             meta: "pick a record, or press Why on any record elsewhere".to_string(),
+            if absent {
+                p { class: "note", role: "status", "{from} is not in the sample. It has these:" }
+            }
             div { class: "seg", style: "flex-wrap:wrap",
                 for (c , label) in labels.into_iter().enumerate() {
                     button {

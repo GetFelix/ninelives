@@ -14,6 +14,7 @@ same thing for the same record.
 | `cluster` | Every workload and node, as `felixd ps` shows them; the machines alone for fx's `/node` |
 | `resources` | Plugins' resources from the `desired` and `observed` caches, for fx's `/vm` and a resource tree |
 | `follow` | A cluster looked at again and again, for a page that is live |
+| `records` | The last records a workload wrote, for its page |
 | `walk_back` | One walk with a time limit, for a page that shows why |
 | `requests` | The latest requests, and what admission answered |
 | `path` | Paths such as `/proc/stats@41`, and the streams they name |

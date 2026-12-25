@@ -10,7 +10,7 @@ MinIO, Ceph's object gateway and the cloud providers' stores with one
 client. Snapshots come from `storage-local` (#336, part 1); which backups
 to keep is `plugins/vm-backup`'s retention (part 2).
 
-**Status:** design. Snapshots and retention are built; nothing below is.
+**Status:** design. Snapshots, retention and the controller's step are built; the rest below is not.
 
 ## What it does
 
@@ -82,25 +82,63 @@ manifest over several objects would lift this and needs a new format.
 
 ### Keys and credentials
 
-The repository key (32 bytes) and the S3 access key come from the
-cluster's secret source, which plugins.md leaves open (shared with
-`nl-sandbox`'s credentials, plugins.md "Open questions"). Backups run
-nowhere but a test cluster until that is decided. Losing the repository key
-loses every backup; mission control shows its fingerprint, and the operator
-keeps a copy off the cluster.
+**Decided 2026-12-25** ([vm-images.md](vm-images.md)): `nl-links`, on the
+storage machines, is the one service that holds the bucket's key, for
+backups and images alike. It signs a link for each request (SigV4's query
+form, 15 minutes) and sends it sealed to the asker over Felix, so no
+machine that runs VMs holds a bucket key. `nl-backup` asks it for the
+links a step needs: a batch of up to 1000 objects per request for chunks
+(`HEAD` and `PUT` for a backup, `GET` for a restore), the manifest's, and
+list and delete links for a collection.
+
+Proposed: the repository key (32 bytes) is `nl-links`'s too, and reaches
+`nl-backup` inside the same sealed answer for each step, held in memory for
+that step only, so a compute machine keeps no key of the repository's
+either. Both keys come from the cluster's secret source, which plugins.md
+leaves open (shared with `nl-sandbox`'s credentials, plugins.md "Open
+questions"). Backups run nowhere but a test cluster until that is decided.
+Losing the repository key loses every backup; mission control shows its
+fingerprint, and the operator keeps a copy off the cluster.
 
 ### Services and steps
 
 | Part | Where | Does |
 |---|---|---|
 | Controller | felixd, deterministic | Schedules backups per policy, asks for them, plans retention ([retention](../../plugins/vm-backup/)), asks for prunes and collections, plans restores |
-| `nl-backup` | Each compute machine, its own user, no capabilities | Reads a snapshot from a descriptor `storage-local` passes it, uploads chunks and the manifest; for a restore, writes chunks into a descriptor of a new volume; outbound only to the S3 endpoint (S18) |
+| `nl-backup` | Each compute machine, its own user, no capabilities | Reads a snapshot from a descriptor `storage-local` passes it, uploads chunks and the manifest; for a restore, writes chunks into a descriptor of a new volume; fetches VM images ([vm-images.md](vm-images.md)); outbound only to the S3 endpoint (S18), by links from `nl-links`, holding no bucket key |
+| `nl-links` | Storage machines, its own user, no capabilities | Holds the bucket's key and signs links for backups and images; Felix only |
 | VM driver | `ninelives:vm-qemu` | Stops or pauses the VM's disk writes for the snapshot, then resumes |
 | `storage-local` | Its store | Takes and deletes the snapshot; creates the restore's volumes; passes descriptors |
 
 Each step is a driver step under 0013: fenced, keyed, with an outcome on
 the action log. A backup's record on the log (VM, backup id, time, manifest
 key, bytes uploaded) is what retention plans over and what `fx why` shows.
+
+### The controller
+
+`plugins/vm-backup`'s `controller` is the step, over the log's time alone
+(each input's append time), so a replay asks for the same steps.
+
+| Input | |
+|---|---|
+| A VM's schedule, or its removal | How often (at least an hour) and the retention policy. A schedule that keeps nothing is not taken |
+| A backup asked for now | Goes as soon as nothing keeps it back |
+| The machine a VM is on | From the placement controller; a backup runs there |
+| `nl-backup`'s start report | A report for a step that is not live (given up, or never asked) is refused |
+| A step's outcome | Backed up, pruned, collected, failed, or unknown |
+| Anything else | Only its time, so a schedule falls due |
+
+It asks for a backup once a VM's last try is a schedule's length old; for
+prunes after each backup, as retention plans; and for a collection a week
+after the last one (or the first backup), on the first-named machine. A
+collection that fails, or never starts, is due again a day later on the next
+machine, and backups run in between, so a dead machine or a bucket that
+refuses deletes never stops them. A backup's id is its step's name and its
+time is its start report's on the log, which `nl-backup` writes in the
+manifest, so no machine's clock decides what retention prunes. A backup whose
+outcome comes after the controller let it go is still recorded. The request types for a schedule and for a backup
+now are not in admission's table yet (`ninelives:backup/schedule@1` and
+`backup/now@1` are proposed), nor is a restore.
 
 ### Retention and collection
 

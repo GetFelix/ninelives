@@ -8,9 +8,12 @@
 # issuer: fd 3, `$DATA`, the clock, the TCP connection and a TLS handshake
 # the server's certificate fails. The steps after the exchange (the key and
 # credential writes and the partition's wipe) are from join/src/data.rs and
-# sys.rs, which make every file call through rustix. Each rule says where its
-# calls come from. Calls only aarch64 has are listed beside their x86_64
-# forms; scripts/image_seccomp.py leaves out what an architecture lacks.
+# sys.rs, which make every file call through rustix. A whole join against an
+# issuer on loopback, run since under this program, refused only
+# sched_getaffinity, which glibc stops short of without /proc (init.md,
+# "Service profiles"). Each rule says where its calls come from. Calls only
+# aarch64 has are listed beside their x86_64 forms; scripts/image_seccomp.py
+# leaves out what an architecture lacks.
 
 program = "/usr/lib/ninelives/nl-join"
 
@@ -29,8 +32,13 @@ calls = ["pwrite64", "fdatasync"]
 args = [{ arg = 0, in = [3] }]
 
 [[allow]]
-why = "The clock rules: adjtimex reads the sync state (sys.rs), clock_gettime when the clock source has no vDSO"
-calls = ["adjtimex", "clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep"]
+why = "The clock rules read the sync state (sys.rs): libc's adjtimex is glibc's clock_adjtime on CLOCK_REALTIME, read only without CAP_SYS_TIME"
+calls = ["clock_adjtime"]
+args = [{ arg = 0, in = [0] }]   # CLOCK_REALTIME
+
+[[allow]]
+why = "The clock rules: clock_gettime when the clock source has no vDSO, and the waits"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep"]
 
 [[allow]]
 why = "One TCP connection to the issuer, IPv4 or IPv6"

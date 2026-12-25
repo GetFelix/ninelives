@@ -57,6 +57,98 @@ pub(crate) async fn follow(on: Option<Form>, start: String) -> Result<Trail, Str
     }
 }
 
+/// What a workload wrote last.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct History {
+    /// Newest first.
+    pub(crate) rows: Vec<Row>,
+    /// Each claim among the records read, newest first.
+    pub(crate) moves: Vec<Move>,
+    /// What was read of the stream, in a sentence or two.
+    pub(crate) read: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Row {
+    /// As `fx why` takes it.
+    pub(crate) at: String,
+    pub(crate) time: String,
+    pub(crate) kind: String,
+    /// The start of its payload, in one line.
+    pub(crate) body: String,
+}
+
+/// A claim: a machine took the workload, to start it or from another.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Move {
+    pub(crate) at: String,
+    pub(crate) time: String,
+    /// As the claim says it.
+    pub(crate) node: String,
+    pub(crate) epoch: u64,
+    /// As the broker recorded it.
+    pub(crate) publisher: String,
+}
+
+/// The last records of `workload`, on the cluster `on` names or on the sample.
+pub(crate) async fn history(on: Option<Form>, workload: String) -> Result<History, String> {
+    match on {
+        #[cfg(all(feature = "desktop", unix))]
+        Some(form) => crate::walk::history(&form, &workload).await,
+        _ => sample_history(&workload),
+    }
+}
+
+fn sample_history(workload: &str) -> Result<History, String> {
+    let of = format!("/proc/{workload}@");
+    let mut hops: Vec<Hop> = Vec::new();
+    for hop in sample().into_iter().flat_map(|t| t.hops) {
+        if hop.at.starts_with(&of) && !hops.iter().any(|h| h.at == hop.at) {
+            hops.push(hop);
+        }
+    }
+    if hops.is_empty() {
+        return Err(format!("The sample has no records of {workload}."));
+    }
+    hops.sort_by_key(|h| std::cmp::Reverse(offset(&h.at)));
+    Ok(History {
+        moves: hops
+            .iter()
+            .filter(|h| h.kind.contains("claim"))
+            .map(|h| Move {
+                at: h.at.clone(),
+                time: h.time.clone(),
+                node: h.publisher.clone(),
+                epoch: 2,
+                publisher: h.publisher.clone(),
+            })
+            .collect(),
+        read: "These are the ones the sample has.".to_string(),
+        rows: hops.into_iter().map(row).collect(),
+    })
+}
+
+/// The offset in a record's place.
+pub(crate) fn offset(at: &str) -> Option<u64> {
+    at.rsplit_once('@')?.1.replace(',', "").parse().ok()
+}
+
+pub(crate) fn row(hop: Hop) -> Row {
+    /// Enough to tell records apart; the record's page has the rest.
+    const LONG: usize = 80;
+    let line = hop.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut body: String = line.chars().take(LONG).collect();
+    if body.len() < line.len() {
+        body.push('…');
+    }
+    Row {
+        at: hop.at,
+        time: hop.time,
+        kind: hop.kind,
+        body,
+    }
+}
+
 /// `text` as a record's place, `/proc/<workload>@<offset>` or the like, if it
 /// has only the characters one can have.
 pub(crate) fn place(text: &str) -> Option<String> {
@@ -83,8 +175,19 @@ pub(crate) fn sample() -> Vec<Trail> {
         .collect()
 }
 
+/// The chain and the step in it that show the record `from`: a chain that
+/// starts there, or else the first that passes it.
+pub(crate) fn find(all: &[Trail], from: &str) -> Option<(usize, usize)> {
+    let starts = all.iter().position(|t| t.start == from).map(|c| (c, 0));
+    starts.or_else(|| {
+        all.iter()
+            .enumerate()
+            .find_map(|(c, t)| Some((c, t.hops.iter().position(|h| h.at == from)?)))
+    })
+}
+
 /// The module the sample's workload runs, by its SHA-256.
-const MODULE: &str = "3f0c9a1e7b52d8464be1c07f95a2386dd40b7ce9182fa6530e97b4c1d86a25f3";
+pub(crate) const MODULE: &str = "3f0c9a1e7b52d8464be1c07f95a2386dd40b7ce9182fa6530e97b4c1d86a25f3";
 
 fn hop(s: &Said) -> Hop {
     Hop {
@@ -132,12 +235,12 @@ struct Chain {
 
 const CHAINS: [Chain; 3] = [
     Chain {
-        label: "wl.temp-alerts.out@9,412 · the alert",
+        label: "/proc/temp-alerts@9412 · the alert",
         start: "/proc/temp-alerts@9412",
         foot: "2 steps. The output depends on one input record and one effect response.",
         hops: &[
             Said {
-                r#ref: "wl.temp-alerts.out@9,412",
+                r#ref: "/proc/temp-alerts@9412",
                 kind: "output",
                 by: "worker-3, epoch 2",
                 time: "14:04:58",
@@ -148,7 +251,7 @@ const CHAINS: [Chain; 3] = [
                 body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"temp_c\": 74.1,\n  \"level\": \"warn\",\n  \"vision_check\": \"ok\"\n}",
             },
             Said {
-                r#ref: "wl.temp-stats.out@20,511",
+                r#ref: "/proc/temp-stats@20511",
                 kind: "input that ran it",
                 by: "worker-3, epoch 5",
                 time: "14:04:58",
@@ -159,7 +262,7 @@ const CHAINS: [Chain; 3] = [
                 body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"mean_c\": 74.1,\n  \"window_s\": 60\n}",
             },
             Said {
-                r#ref: "wl.temp-alerts.resp@77",
+                r#ref: "/stream/wl.temp-alerts.resp@77",
                 kind: "effect response it read",
                 by: "gpu-1",
                 time: "14:04:57",
@@ -172,12 +275,12 @@ const CHAINS: [Chain; 3] = [
         ],
     },
     Chain {
-        label: "wl.temp-alerts.out@9,409 · the inference request",
+        label: "/proc/temp-alerts@9409 · the inference request",
         start: "/proc/temp-alerts@9409",
         foot: "3 steps, ending at a device outside the cluster.",
         hops: &[
             Said {
-                r#ref: "wl.temp-alerts.out@9,409",
+                r#ref: "/proc/temp-alerts@9409",
                 kind: "effect request",
                 by: "worker-3, epoch 2",
                 time: "14:04:56",
@@ -188,7 +291,7 @@ const CHAINS: [Chain; 3] = [
                 body: "{\n  \"effect\": \"ninelives:inference/run@0.1.0\",\n  \"model\": \"smoke-v3\",\n  \"input\": \"frame line-4-cam-2 #88213\"\n}",
             },
             Said {
-                r#ref: "wl.temp-stats.out@20,509",
+                r#ref: "/proc/temp-stats@20509",
                 kind: "input",
                 by: "worker-3, epoch 5",
                 time: "14:04:55",
@@ -199,7 +302,7 @@ const CHAINS: [Chain; 3] = [
                 body: "{\n  \"zone\": \"line-4/zone-2\",\n  \"mean_c\": 73.8,\n  \"window_s\": 60\n}",
             },
             Said {
-                r#ref: "/stream/sensors.temp@771,040",
+                r#ref: "/stream/sensors.temp@771040",
                 kind: "input to temp-stats",
                 by: "device:line-4-gw",
                 time: "14:04:55",
@@ -212,11 +315,11 @@ const CHAINS: [Chain; 3] = [
         ],
     },
     Chain {
-        label: "wl.temp-alerts.out@8,120 · a claim",
+        label: "/proc/temp-alerts@8120 · a claim",
         start: "/proc/temp-alerts@8120",
         foot: "1 step. A claim has no input; it follows the lease record before it.",
         hops: &[Said {
-            r#ref: "wl.temp-alerts.out@8,120",
+            r#ref: "/proc/temp-alerts@8120",
             kind: "claim, epoch 2",
             by: "worker-3",
             time: "13:21:44",
@@ -260,6 +363,19 @@ mod tests {
         for t in sample() {
             assert_eq!(place(&t.start), Some(t.start.clone()));
         }
+    }
+
+    #[test]
+    fn the_sample_opens_at_the_record_asked_for() {
+        let all = sample();
+        for (c, t) in all.iter().enumerate() {
+            assert_eq!(find(&all, &t.start), Some((c, 0)));
+            for h in &t.hops {
+                let (c, i) = find(&all, &h.at).expect(&h.at);
+                assert_eq!(all[c].hops[i].at, h.at);
+            }
+        }
+        assert_eq!(find(&all, "/proc/no-such@1"), None);
     }
 
     #[test]

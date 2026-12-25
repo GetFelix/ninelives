@@ -485,7 +485,7 @@ pub(crate) fn Overview() -> Element {
                     kbd { "L" }
                     " back to live, "
                     kbd { "Ctrl K" }
-                    " jump to a workload, machine or record from the search box."
+                    " jump to a workload, machine or path from the search box."
                 }
             }
             p { class: "note",

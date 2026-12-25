@@ -92,6 +92,8 @@ impl From<ReadError> for Unread {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
     pub state: State,
+    /// What it runs, as the `workloads` cache holds it.
+    pub spec: WorkloadSpec,
     /// The output stream's next offset.
     pub outputs: u64,
     /// Its last output, rejection or request there, if a look finds it. The
@@ -228,6 +230,7 @@ async fn standing<L: Log + Caches>(
         last_written,
         last_micros: last.map(|r| r.timestamp_micros),
         behind: behind(log, memory, id, &spec, outputs, written).await?,
+        spec,
     })
 }
 

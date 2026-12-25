@@ -128,7 +128,7 @@ arch = ["x86_64"]
 services = ["nl-vm-driver", "nl-vm-console"]
 devices = ["/dev/kvm", "/dev/vhost-net", "/dev/vhost-vsock", "/dev/net/tun"]
 capabilities = []             # none: taps come from the network plugin
-ports = [{ port = 5901, proto = "tcp", why = "console proxy, mTLS (#332)" }]
+ports = []                    # none: the console travels over Felix (#332)
 outbound = []
 kernel = ["KVM", "KVM_INTEL", "KVM_AMD", "VHOST_NET", "VHOST_VSOCK"]
 packages = ["qemu-system-x86", "ovmf"]
@@ -534,8 +534,9 @@ before exec, so no process is root (S24). The init starts one launcher per
 service at a fixed uid today, so a launcher that may drop to a uid in a
 reserved range is new init work (see open questions). The tap comes from
 `net-bridge`, which creates it owned by the VM's uid, so the VM driver holds
-no `CAP_NET_ADMIN`. `nl-vm-console` is the console proxy (#332), the
-plugin's one port, mTLS only, which checks the person's `vm.console` grant.
+no `CAP_NET_ADMIN`. `nl-vm-console` is the console proxy (#332), which
+carries a console's bytes over Felix, so the plugin has no port; Felix's
+grant on the VM's console streams is the person's `vm.console` grant.
 
 **Control part.** `vm-placement` folds VM requests, node facts (vCPU,
 memory, the volume provider's pool space, labels) and observed events, and
@@ -680,7 +681,7 @@ with no change to mission control.
 | #329 cloud-init seeds | Part of `vm-qemu` |
 | #330 guest bridge and VLANs | Becomes `ninelives:net-bridge` implementing `net/port@1` |
 | #331 guest IP leases | A controller in `net-bridge`; guests get them by DHCP from `nl-guest-dhcp`, whose acknowledgements pin each port's address ([guest-network.md](components/guest-network.md)) |
-| #332 console proxy | `vm-qemu`'s `nl-vm-console`, its port declared in the manifest |
+| #332 console proxy | `vm-qemu`'s `nl-vm-console`, over Felix with no port ([vm-console.md](components/vm-console.md)) |
 | #333 restart elsewhere | `vm-ha` in `vm-qemu`; chooses from its volumes' `hosts`, backup restore otherwise |
 | #334 resource tree, VM page, wizard | Rendered from declarations; the widget set is built here |
 | #335 node page | Plugin sections only for machines whose facts carry the plugin |

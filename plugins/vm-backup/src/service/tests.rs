@@ -416,3 +416,29 @@ fn a_repository_key_is_hex_digits_only() {
     assert!(repository_key(&[b'a'; 64]).is_ok());
     assert!(repository_key("+a".repeat(32).as_bytes()).is_err());
 }
+
+#[test]
+fn image_fetch_takes_three_descriptors_and_nothing_else() {
+    let c = Command::parse(args(
+        "--config /c --timeout 600 image-fetch --record-fd 3 --link-fd 4 --out-fd 5",
+    ))
+    .unwrap();
+    assert_eq!(
+        c.step,
+        Step::ImageFetch {
+            record_fd: 3,
+            link_fd: 4,
+            out_fd: 5
+        }
+    );
+    assert_eq!(c.descriptors(), [3, 4, 5]);
+    for bad in [
+        "--config /c image-fetch --record-fd 3 --link-fd 4",
+        "--config /c image-fetch --record-fd 3 --link-fd 3 --out-fd 5",
+        "--config /c image-fetch --record-fd 3 --link-fd 4 --out-fd 5 --vm a",
+        "--config /c image-fetch --record-fd 2 --link-fd 4 --out-fd 5",
+        "--config /c list --out-fd 5",
+    ] {
+        assert!(Command::parse(args(bad)).is_err(), "{bad}");
+    }
+}

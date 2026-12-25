@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use ninelives_reader::path::{output_stream, parse_at};
+use ninelives_reader::path::parse_at;
+use ninelives_reader::records::{Listed, Recent, read_recent};
 use ninelives_reader::walk::{
     self, Bytes, Claim, End, Limits, Meta, Said, SpecFrom, Step, StepResult, Via, What,
 };
@@ -13,7 +14,7 @@ use crate::connect::Form;
 use crate::data::{hex, thousands};
 use crate::feed::stamp;
 use crate::follow::{clean, hides};
-use crate::trail::{Held, Hop, Trail};
+use crate::trail::{Held, History, Hop, Move, Row, Trail, row};
 
 /// Less than `fx why` reads, as a person waits for the page. A claim further
 /// back than this is said not to be found.
@@ -37,6 +38,86 @@ pub(crate) async fn walk(form: &Form, from: &str) -> Result<Trail, String> {
     walked
         .map(|w| trail(&w))
         .map_err(|why| format!("Reading it failed: {}.", clean(&why)))
+}
+
+/// Records read for a workload's page: one read, as Felix takes it.
+const LAST: u64 = 256;
+/// The most of them the page lists.
+const LISTED: usize = 50;
+
+/// Connects as the form says, and reads what `workload` wrote last.
+pub(crate) async fn history(form: &Form, workload: &str) -> Result<History, String> {
+    let conn =
+        crate::live::conn(form).map_err(|_| "The connection's settings changed.".to_string())?;
+    read_recent(&conn, workload, LAST, WITHIN)
+        .await
+        .map(|r| listed(&r))
+        .map_err(|why| format!("Reading its records failed: {}.", clean(&why)))
+}
+
+fn listed(recent: &Recent) -> History {
+    let newest = || recent.records.iter().rev();
+    let moves = newest().filter_map(|r| {
+        let (epoch, node) = r.claim()?;
+        Some(Move {
+            at: r.at.path(),
+            time: stamp(r.meta.timestamp_micros / 1000),
+            node: line(node),
+            epoch,
+            publisher: publisher(&r.meta),
+        })
+    });
+    let read = match (recent.tail, recent.end.checked_sub(1)) {
+        (0, _) => "It has written nothing yet.".to_string(),
+        (tail, _) if recent.from == recent.end && recent.trimmed => format!(
+            "Felix no longer holds the records before @{}, and there are none after.",
+            thousands(tail)
+        ),
+        (_, last) => {
+            let mut read = format!(
+                "Read from @{} to @{}.",
+                thousands(recent.from),
+                thousands(last.unwrap_or_default())
+            );
+            if recent.trimmed {
+                read.push_str(" Felix no longer holds the ones before.");
+            }
+            if recent.end < recent.tail {
+                read.push_str(" What comes after is not committed yet.");
+            }
+            read
+        }
+    };
+    History {
+        rows: newest().take(LISTED).map(said_of).collect(),
+        moves: moves.collect(),
+        read,
+    }
+}
+
+fn said_of(record: &Listed) -> Row {
+    let what = match &record.what {
+        Ok(what) => what.clone(),
+        Err(why) => {
+            return Row {
+                at: record.at.path(),
+                time: stamp(record.meta.timestamp_micros / 1000),
+                kind: format!("not read: {}", clean(&why.to_string())),
+                body: String::new(),
+            };
+        }
+    };
+    let found = walk::Hop {
+        at: record.at.clone(),
+        meta: record.meta.clone(),
+        what,
+    };
+    let mut hop = hop(&found, 0);
+    // A claim has no payload, so its node stands in for one.
+    if let Some((epoch, node)) = record.claim() {
+        hop.body = format!("{}, epoch {epoch}", line(node));
+    }
+    row(hop)
 }
 
 fn trail(walk: &walk::Walk) -> Trail {
@@ -127,9 +208,9 @@ fn hop(found: &walk::Hop, depth: u8) -> Hop {
             hop.more = vec![(
                 "Answers".to_string(),
                 format!(
-                    "the request of step {}, output {index}, epoch {request_epoch}, on {}",
+                    "the request of step {}, output {index}, epoch {request_epoch}, of /proc/{}",
                     thousands(*step),
-                    output_stream(&clean(workload))
+                    clean(workload)
                 ),
             )];
             hop.body = body(text);
@@ -322,6 +403,33 @@ mod tests {
     }
 
     #[test]
+    fn a_workloads_last_records_are_listed_newest_first() {
+        let read = |n| run(ninelives_reader::records::recent(&pipeline(), "stats", n)).unwrap();
+        let all = listed(&read(LAST));
+        let offsets: Vec<_> = all
+            .rows
+            .iter()
+            .map(|r| crate::trail::offset(&r.at))
+            .collect();
+        assert!(offsets.is_sorted_by(|a, b| a > b) && !offsets.is_empty());
+        assert!(all.read.starts_with("Read from @0 to @"), "{}", all.read);
+        let first = all.moves.last().unwrap();
+        assert_eq!(first.at, "/proc/stats@0");
+        assert!(first.node.starts_with("node-"), "{first:?}");
+        assert!(all.rows.last().unwrap().body.starts_with(&first.node));
+        let one = listed(&read(1));
+        assert_eq!(one.rows.len(), 1);
+        let mut log = pipeline();
+        log.floors.insert("wl.stats.out".to_string(), 1);
+        let kept = listed(&run(ninelives_reader::records::recent(&log, "stats", LAST)).unwrap());
+        assert!(kept.read.contains("no longer holds"), "{}", kept.read);
+        log.floors.clear();
+        log.commits.insert("wl.stats.out".to_string(), 1);
+        let some = listed(&run(ninelives_reader::records::recent(&log, "stats", LAST)).unwrap());
+        assert!(some.read.contains("not committed"), "{}", some.read);
+    }
+
+    #[test]
     fn a_record_someone_else_published_is_marked() {
         let mut log = pipeline();
         let out = log.streams.get_mut("wl.stats.out").unwrap();
@@ -337,6 +445,16 @@ mod tests {
         assert_eq!((t.hops.len(), t.complete), (1, false));
         assert!(t.foot.contains("/stream/sensors.temp@7"), "{}", t.foot);
         assert!(walked(&log, "/proc/nobody@1").hops.is_empty());
+    }
+
+    #[test]
+    fn every_place_the_sample_shows_is_one_fx_takes() {
+        for trail in crate::trail::sample() {
+            for at in trail.hops.iter().map(|h| &h.at).chain([&trail.start]) {
+                let read = parse_at(at).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(read.path(), *at);
+            }
+        }
     }
 
     #[test]

@@ -36,7 +36,7 @@ keeps the history that graphs are drawn from, and `alerts` watches the rules.
 stream `sys.figures`, at most 64 KiB:
 
 ```json
-{"format": 1, "machine": "core-2", "boot": "2c91a4d8-…", "span_ms": 10003,
+{"format": 1, "machine": "core-2", "boot": "2c91a4d8-…", "span_ms": 10003, "ago_ms": 0,
  "node": {"cpu": 312, "mem": 640, "mem_kib": 65536000, "data": 410,
           "rd": 1200000, "wr": 5200000, "rx": 900000, "tx": 450000},
  "vms": {"shop": {"cpu": 87, "mem_kib": 8388608, "rd": 0, "wr": 40960,
@@ -47,7 +47,8 @@ stream `sys.figures`, at most 64 KiB:
 All are whole numbers, so every replay adds them up alike. Shares are in
 thousandths. A processor share is of the whole machine, or of the vCPUs that the VM
 was given. `rd`, `wr`, `rx` and `tx` are bytes per second over the span. What couldn't
-be read is left out, never written as 0.
+be read is left out, never written as 0. `ago_ms` is how long ago the span ended, by the
+machine's steady clock, for a report that had to wait: 60,000 at most.
 
 | Figure | Read from |
 |---|---|
@@ -156,13 +157,13 @@ minutes in place of reports, so a peak shorter than one may be missed.
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
 | `nl-figures` stops | The init starts it again. The graph has a gap | |
-| Felix can't be reached | The service keeps the last 6 reports and sends them with their own times when it can | A minute is what a leader change may take |
+| Felix can't be reached | The service keeps the last 6 reports and sends them, each with its `ago_ms`, when it can | A minute is what a leader change may take |
 | `figures` or `alerts` moves to another machine | It goes on from its snapshot and the reports since | Two hours of them are kept |
 | It is down for longer than two hours | The graph has a gap, and `alerts` says after its return which machines are quiet now | |
 | The message can't be sent | It is tried again, and the alert is on the list | Someone who relies on a message should test it: the page has a button |
 | **The whole cluster is down** | Nobody is told | A cluster can't report its own death. The page for targets says so, and offers a sign of life: a call every few minutes to a service outside that speaks up when it stops |
-| A machine's clock is off | A report counts at the time the broker appended it | |
-| One machine floods | A report is at most 64 KiB, and more than one in 5 seconds is passed over | |
+| A machine's clock is off | A report counts at the time the broker appended it, less its `ago_ms`. No time of day in it is read | |
+| One machine floods | A report is at most 64 KiB, and past 14 from one machine in a minute the rest are passed over, which leaves room for the 6 that waited | |
 
 ## Security
 
@@ -174,7 +175,9 @@ minutes in place of reports, so a peak shorter than one may be missed.
   machine. False figures hide or cause an alert about that machine and its VMs. F6 is
   why it is no more than that.
 - **What figures give away.** Processor figures in fine steps can show what a neighbour
-  computes. Tenants get minutes, of their own VMs only, rounded to thousandths.
+  computes. Tenants get those of
+  their own VMs only, every 10 seconds at the finest and in thousandths, which is less than
+  a guest can measure of itself.
 - **Requirements.** S7 and S18: the scraper has its place. The words "to the collector" in
   both mean Felix from here on.
 - **Threats.** T9, which this answers, and a new row: a machine writes false reports about

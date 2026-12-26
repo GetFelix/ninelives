@@ -273,7 +273,8 @@ pub trait Bucket: Sync {
 /// `batch` is `nl-links`'s answer to `upload` from part `first`: its part
 /// links, then the list link, then the complete link. A part the store
 /// holds with another checksum than the record's is an error: the upload
-/// was of other bytes and is aborted, not mended.
+/// was of other bytes and is aborted, not mended. `sent` hears how many parts
+/// there are after each few.
 pub fn send_batch(
     bucket: &dyn Bucket,
     image: &Image<'_>,
@@ -281,6 +282,7 @@ pub fn send_batch(
     batch: &Granted,
     first: u32,
     etags: &mut [Option<String>],
+    sent: &mut dyn FnMut(usize),
 ) -> Result<(), UploadError> {
     let total = u32::try_from(parts.parts.len()).map_err(|_| UploadError::Link)?;
     let end = first.saturating_add(PARTS_PER_ANSWER).min(total);
@@ -317,7 +319,7 @@ pub fn send_batch(
         })
         .collect();
     for group in todo.chunks(AT_ONCE) {
-        let sent: Vec<Result<(u32, String), UploadError>> = std::thread::scope(|s| {
+        let done: Vec<Result<(u32, String), UploadError>> = std::thread::scope(|s| {
             let handles: Vec<_> = group
                 .iter()
                 .map(|&n| {
@@ -344,12 +346,13 @@ pub fn send_batch(
                 .map(|h| h.join().unwrap_or(Err(UploadError::Body("a send stopped"))))
                 .collect()
         });
-        for r in sent {
+        for r in done {
             let (n, etag) = r?;
             if let Some(slot) = etags.get_mut(usize::try_from(n).unwrap_or(usize::MAX)) {
                 *slot = Some(etag);
             }
         }
+        sent(etags.iter().filter(|e| e.is_some()).count());
     }
     Ok(())
 }

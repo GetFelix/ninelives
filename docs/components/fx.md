@@ -22,7 +22,14 @@ releases ship the modules of all nine entries. `fx volume` and `fx network`
 `delete`, `reconfigure` and `describe` ([`fx vm`](#fx-vm)), are built against
 a log in memory: a cluster decides and carries out their requests once it
 runs a felixd with typed requests, NineLives' admission
-([admission.md](admission.md)) and the controllers' workloads.
+([admission.md](admission.md)) and the controllers' workloads. They have
+run on one broker so: `scripts/fx_e2e.py` starts Felix, felixd 0.2.0-preview.6
+or later, admission and the three programs `fx cluster init --programs`
+starts, and `tools/fx/tests/cluster.rs` makes, changes and deletes a network,
+a volume and VMs through fx, with drivers that stand in for one machine and
+no QEMU: a VM from an image by its name, `fx grant` and `fx revoke` for a
+second person, a stop with a time of its own and a forced one, and a disk the
+machine refuses, with its reason in `fx ls /vol`.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
 own Felix tokens and `felixd init` after formation, are built
@@ -116,9 +123,10 @@ refused. A path names exactly one stream.
 | `fx stop /proc/<id>` | `workloads`, the workload's spec record on `sys.specs`, and admission's decisions on `wl.admission.out` | One request on `sys.intake` | [`fx stop`](#fx-stop) |
 | `fx library list`, `fx library show <publisher>/<name>` | `views` in `system`, and `wl.library.out` there for an entry too large for the cache; with no connection, nothing | Nothing | [`fx library`](#fx-library) |
 | `fx library start <publisher>/<name> --as <app>` | The entry, as `show`; `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
-| `fx volume create\|grow\|delete <name>`, `fx network create\|delete <name>`, `fx vm create\|start\|stop\|delete <name>` | `wl.admission.out` and the controller's output stream, `wl.vm-placement.out` or `wl.ipam.out`, in `system` | One typed request on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
+| `fx volume create\|grow\|delete\|use-copy <name>`, `fx network create\|delete <name>`, `fx vm create\|start\|stop\|restart\|delete <name>` | `wl.admission.out` and the controller's output stream, `wl.vm-placement.out`, `wl.volume-copies.out` or `wl.ipam.out`, in `system` | One typed request on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx volume attach\|detach <volume> <vm>`, `fx network attach\|detach <network> <vm>`, `fx vm reconfigure <name>` | The same, and first admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes | One `ninelives:vm/reconfigure@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network), [`fx vm`](#fx-vm) |
 | `fx network change <name>` | The same, and first `wl.ipam.out` for the network's record and admission's last 65,536 records for the latest request about it | One `ninelives:network/change@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
+| `fx image upload <file>`, `fx image list`, `fx image delete <name>` | The view of `images`, `views/images/out`, and `wl.admission.out`, `wl.images.out` and `plg.vm.images.links.reply` in `system` | `ninelives:image/create@1`, `finish@1`, `delete@1`, `upload-links@1` and `delete-link@1` on `sys.intake` in `system`; and the image, encrypted, to the cluster's bucket by signed links | [vm-images.md](vm-images.md#fx) |
 | `fx quota set\|delete <principal\|everyone>` | `wl.admission.out` and `wl.vm-placement.out` in `system`, from the request on | One `ninelives:quota/*@1` on `sys.intake` in `system` | [`fx quota`](#fx-quota) |
 | `fx quota ls` | `wl.vm-placement.out` and `wl.ipam.out` in `system`, the last 1,048,576 records of each | Nothing | [`fx quota`](#fx-quota) |
 | `fx vm describe <name>` | Admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes, in `system` | Nothing | [`fx vm`](#fx-vm) |
@@ -900,9 +908,10 @@ Volumes and networks are made by name and given to VMs
 sends one typed request and waits for what came of it.
 
 ```
-fx volume create pgdata --size 100GiB [--image lib/debian-13] [--machine node-2] [--label ssd]...
+fx volume create pgdata --size 100GiB [--copies 2] [--image default/debian-13] [--machine node-2] [--label ssd]...
 fx volume grow pgdata --size 200GiB
 fx volume delete pgdata
+fx volume use-copy pgdata --machine node-2 --machine-off
 fx volume attach pgdata db [--serial pg]
 fx volume detach pgdata db
 fx network create office --lan --subnet 192.168.1.0/24 --pool 192.168.1.200-192.168.1.239 \
@@ -916,9 +925,10 @@ fx network detach lab db
 
 | Command | Type | Key | Body |
 |---|---|---|---|
-| `volume create` | `ninelives:volume/create@1` | the volume | `size_gib`; `image`?; `on`? with `machine` and `labels` |
+| `volume create` | `ninelives:volume/create@1` | the volume | `size_gib`; `copies`?, 2 for one kept on two machines ([storage-replicated](storage-replicated.md)); `image`?; `on`? with `machine` and `labels` |
 | `volume grow` | `ninelives:volume/grow@1` | the volume | `size_gib` |
 | `volume delete` | `ninelives:volume/delete@1` | the volume | nothing |
+| `volume use-copy` | `ninelives:volume/use-copy@1` | the volume | `{"machine", "confirmed_off": true}`: the copy there is the volume now, whatever it lacks ([storage-replicated](storage-replicated.md)). `--machine-off` is the word that the machine that had the volume is off, and nothing is sent without it. `volume-copies` answers |
 | `network create` | `ninelives:network/create@1` | the network | `kind` (`private`, or `lan` with `--lan`); `subnet`; `pool`; `gateway`?; `dns`?; `vlan`? |
 | `network change` | `ninelives:network/change@1`, with `if` | the network | `subnet`; `pool`; `gateway`?; `dns`?; `vlan`?: the network whole, without `kind` |
 | `network delete` | `ninelives:network/delete@1` | the network | nothing |
@@ -1047,7 +1057,8 @@ fx vm create db --vcpus 2 --memory 2GiB --image public/debian-13 --disk new:20Gi
     --network office[=192.168.1.210] [--label ssd]... [--user ops --ssh-key ~/.ssh/id_ed25519.pub [--host-name db]]
 fx vm create db -f db.json
 fx vm start db
-fx vm stop db
+fx vm stop db [--force | --within 30]
+fx vm restart db [--force | --within 30]
 fx vm delete db --volumes keep|delete
 fx vm reconfigure db [--vcpus 4] [--memory 8GiB]
 fx vm describe db > db.json
@@ -1058,7 +1069,8 @@ fx vm reconfigure db -f db.json [--if 41]
 |---|---|---|
 | `vm create` | `ninelives:vm/create@1` | `vcpus`; `memory_mib`; `disks`; `nics`?; `cloud_init`?; `on`? |
 | `vm start` | `ninelives:vm/start@1` | nothing |
-| `vm stop` | `ninelives:vm/stop@1` | `{"how": "clean"}` |
+| `vm stop` | `ninelives:vm/stop@1` | `{"how": "clean"}`, with `"within_s"` from `--within`; `{"how": "forced"}` with `--force` |
+| `vm restart` | `ninelives:vm/restart@1` | as `vm stop`'s; its rule asks for `vm.start` too |
 | `vm delete` | `ninelives:vm/delete@1` | `{"volumes": "keep"}` or `"delete"` |
 | `vm reconfigure` | `ninelives:vm/reconfigure@1`, with `if` | the description whole |
 
@@ -1085,7 +1097,7 @@ so a field it doesn't know is refused (a card's `vlan`, a `host`), and within
 vm-qemu's limits: 1 to 64 vCPUs, 128 to 1,048,576 MiB and even, 1 to 8
 disks counting the seed, exactly one boot disk, each disk a new one or a
 volume and never both, no volume named twice, a size of 1 to 65,536 GiB,
-images as `namespace/id`, serials of 1 to 20 of `A-Z`, `a-z`, `0-9` and `-`,
+images as `namespace/name`, serials of 1 to 20 of `A-Z`, `a-z`, `0-9` and `-`,
 4 cards and 16 labels at most, a card's `address` an IPv4 address and one
 card's on its network. Whether a volume, an image or a network is
 there, and whether a machine has room, are the cluster's to say.
@@ -1094,9 +1106,10 @@ there, and whether a machine has room, are the cluster's to say.
 VM's new volumes there and starts the VM once they are. A machine passed over
 is listed with why. **Start** and **stop** are answered `changed`: the VM's
 desired state says on or off, and its machine's driver does it. A stop is
-clean, the only one NineLives' admission takes; the driver powers the guest
-down and ends it after its own limit (`--forced` and a limit of one's own are
-refused there as `not_supported`, so fx has neither). **Delete** says what
+clean: the driver powers the guest down and ends it if it hasn't gone after
+two minutes, or after `--within` seconds, an hour at most. `--force` ends it
+at once, as pulling the plug does. vm-placement writes the way and the time
+beside the off power, and a start takes them away. **Delete** says what
 becomes of the VM's volumes, with no default: `keep`, for another VM, or
 `delete`. It is answered `deleting`; `vm-placement` answers `deleted` later.
 
@@ -1672,7 +1685,8 @@ without the fields this fx does not know.
   `modules`, a conditional publish on `sys.intake`, and a conditional publish
   on `sys.intake` in `system` for a typed request. fx's own `intake.rs`
   has a conditional publish on `sys.names.in`. Tests fail if either's source
-  calls anything else. `fx volume`, `fx network` and `fx vm` use the third,
+  calls anything else. `fx image` also sends an image's encrypted bytes to the
+  bucket, by links signed for it and to nowhere else. `fx volume`, `fx network`, `fx image` and `fx vm` use the third,
   and only through `ninelives-start`'s `typed.rs`: one request, written only
   after its names, sizes and addresses pass fx's checks, a VM's description
   passes `vm-placement`'s checks of a body, and, for `attach`, `detach`,
@@ -1864,6 +1878,7 @@ answered by I2.
 | `fx quota` | `set` whole, sizes in GiB and memory in MiB too; what is no quota and who is no principal refused before connecting; `delete`; `ls` from both controllers' records in memory, a person's own quota in place of everyone's, one who has nothing any more left out, the records not whole said; text and JSON | unit |
 | `fx undo` | Paths, moments and flags, and no send without `--dry-run`; a VM compared by `vm-placement`'s own `undo` on states stepped as its workload steps them, its request's body one that `vm-placement` and `fx vm` read, a card's fixed address kept; a volume deleted, grown or as it was; a network by the address controller's own `undo`, its body read back by its `body::change` and `body::create`; the controllers' states read from postcard as their shell writes them, more bytes or others refused; a request's number and `last` found on a merge log, a refused request still a moment, one not stepped yet said, the first step of all the state it starts with; `fx at`'s held state the same bytes as a snapshot of the stepped workload; text and JSON escaped, `sent` false | unit |
 | `fx grant`, `fx revoke` | The exact rule for one name, a pattern, a role, an image and a program; against felixd's `keyMatch2`, what is written reaches the keys admission asks about and no other grant's or namespace's; every grant admission asks for is known and none reaches another; refused: groups, unknown grants, `*` not after `.`, `/`, `:` and regular expression syntax, empty and long patterns, a namespaced grant with no `.`; against an in-memory control plane: a grant written once, then not again; a revoke removes that rule and no other, ends the sessions Felix ends, and names what is still held through roles; a revoke of a rule not held sends nothing; one a group reaches is refused with nothing sent; a 403 says only an operator may; list, by subject and through roles, with rules fx can't read escaped; the HTTPS calls' paths and bodies | unit |
+| `fx image` | Against `system` in memory with `images` and `nl-links` themselves, and a bucket over HTTPS: an image comes back with the bytes that went up; again it is there already; one that stopped goes on; a delete leaves no record, object or parts; a qcow2 is converted and its own sum kept; a wrong sum, no whole blocks and only zeros ask for nothing | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

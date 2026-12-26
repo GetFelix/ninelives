@@ -262,6 +262,80 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  # A network, a volume and VMs through fx on one broker, with NineLives'
+  # admission and the ipam, vm-placement and images controllers as felixd
+  # workloads, drivers that stand in for one machine, and fx grant against the
+  # control plane (scripts/fx_e2e.py). It needs a felixd with typed requests
+  # and controllers' views, 0.2.0-preview.6 or later: with an older pin the
+  # fetch says so and the rest is skipped.
+  fx-cluster:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.fx_cluster == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Felix and felixd, as images/components.toml pins them
+        id: fetch
+        run: |
+          python3 -I scripts/fx_e2e.py fetch --out "$RUNNER_TEMP/bin" > "$RUNNER_TEMP/fetch.txt"
+          cat "$RUNNER_TEMP/fetch.txt"
+          if grep -q '^fx-e2e: skipped:' "$RUNNER_TEMP/fetch.txt"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: wasm-tools
+        if: steps.fetch.outputs.skip != 'true'
+        env:
+          # Of the version images/tools.toml names.
+          WASM_TOOLS_SHA256: 655b8df67d54c3ef9b52fc237c4e94bbfbb5f5f43825245cb0940a7002a9ed65
+        run: |
+          v=$(python3 -I -c 'import tomllib; print(tomllib.load(open("images/tools.toml", "rb"))["smoke"]["wasm_tools"])')
+          cd "$RUNNER_TEMP"
+          curl -fsSLo wasm-tools.tgz "https://github.com/bytecodealliance/wasm-tools/releases/download/v$v/wasm-tools-$v-x86_64-linux.tar.gz"
+          echo "$WASM_TOOLS_SHA256  wasm-tools.tgz" | sha256sum -c -
+          tar -xzf wasm-tools.tgz --strip-components=1 --wildcards '*/wasm-tools'
+      - name: admission, ipam, vm-placement, images and tunnel, as components
+        if: steps.fetch.outputs.skip != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/wasm"
+          (cd system/controllers && rustup toolchain install &&
+            cargo build --release --locked --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload \
+              -p nl-images-workload -p nl-tunnel-workload)
+          (cd system/admission && rustup toolchain install &&
+            cargo build --release --locked --target wasm32-unknown-unknown --lib)
+          new() { "$RUNNER_TEMP/wasm-tools" component new "$1" -o "$RUNNER_TEMP/wasm/$2.wasm"; }
+          new system/controllers/target/wasm32-unknown-unknown/release/nl_ipam_workload.wasm ipam
+          new system/controllers/target/wasm32-unknown-unknown/release/nl_vm_placement_workload.wasm vm-placement
+          new system/controllers/target/wasm32-unknown-unknown/release/nl_images_workload.wasm images
+          new system/controllers/target/wasm32-unknown-unknown/release/nl_tunnel_workload.wasm tunnel
+          new system/admission/target/wasm32-unknown-unknown/release/nl_admission.wasm admission
+      - name: fx and the test
+        if: steps.fetch.outputs.skip != 'true'
+        working-directory: tools/fx
+        run: rustup toolchain install && cargo test --locked --test cluster --no-run
+      - name: The test, on a broker
+        if: steps.fetch.outputs.skip != 'true'
+        working-directory: tools/fx
+        run: |
+          python3 -I ../../scripts/fx_e2e.py run --felix "$RUNNER_TEMP/bin/felix" --felixd "$RUNNER_TEMP/bin/felixd" \
+            --wasm "$RUNNER_TEMP/wasm" --out "$RUNNER_TEMP/fx-cluster" -- \
+            cargo test --locked --test cluster -- --nocapture
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure() && steps.fetch.outputs.skip != 'true'
+        with:
+          name: fx-cluster-logs
+          # The development tokens are left out; they open nothing once the run is over.
+          path: |
+            ${{ runner.temp }}/fx-cluster/*.log
+            ${{ runner.temp }}/fx-cluster/drivers.json
+          retention-days: 14
+
   mission-control:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.mission_control == 'true'
@@ -707,6 +781,7 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --features call -- -D warnings
+          cargo clippy --locked --features upload -- -D warnings
           cargo clippy --locked --features host -- -D warnings
           cargo clippy --locked --all-targets --features standin -- -D warnings
       - name: test
@@ -2137,6 +2212,7 @@ jobs:
       issuer: ${{ steps.diff.outputs.issuer }}
       sources: ${{ steps.diff.outputs.sources }}
       guest_boot: ${{ steps.diff.outputs.guest_boot }}
+      fx_cluster: ${{ steps.diff.outputs.fx_cluster }}
       compute: ${{ steps.diff.outputs.compute }}
       epoch: ${{ steps.diff.outputs.epoch }}
     steps:
@@ -5061,6 +5137,7 @@ jobs:
       - init
       - init-aarch64
       - fx
+      - fx-cluster
       - mission-control
       - mission-control-pages
       - storage-local

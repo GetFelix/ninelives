@@ -135,11 +135,15 @@ pub const TYPES: &[TypeRule] = &[
 const SHARED: &[&str] = &["wl.admission.out"];
 
 /// The policy this module is built with: felixd's own for workloads, and the
-/// decisions shared with the controllers.
+/// decisions shared with the controllers. A workload reads its own streams and
+/// no other stream of the namespace: in `system` those are what the machines
+/// say of everybody's VMs, volumes and networks. The controllers read them, by
+/// specs that an operator writes and no request asks for.
 pub fn policy() -> Policy {
     Policy {
         types: TYPES,
         shared_inputs: SHARED,
+        listed_inputs_only: true,
         ..Policy::default()
     }
 }

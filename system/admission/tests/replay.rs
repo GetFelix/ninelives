@@ -153,7 +153,7 @@ fn app(name: &str, workloads: usize) -> Value {
     let workload = |i: usize| {
         let id = format!("{name}-{i}");
         let spec = json!({
-            "module": "ab".repeat(32), "input": "orders", "output": format!("wl.{id}.out"),
+            "module": "ab".repeat(32), "input": format!("wl.{id}.in"), "output": format!("wl.{id}.out"),
             "state": "running",
             "limits": {"fuel_per_call": 50_000_000, "max_memory_bytes": 1 << 26},
             "settings": {"above": "80", "for": "3m"},

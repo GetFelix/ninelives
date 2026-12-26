@@ -510,7 +510,7 @@ fn a_rule_about_machines_needs_a_view_of_them() {
 fn workload(id: &str, state: &str) -> Value {
     let spec = json!({
         "module": "ab".repeat(32),
-        "input": "orders",
+        "input": format!("wl.{id}.in"),
         "output": format!("wl.{id}.out"),
         "snapshot_every": 100,
         "limits": {"fuel_per_call": 50_000_000, "max_memory_bytes": 1 << 26, "snapshot_fuel": 500_000_000},
@@ -622,6 +622,23 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
 
 /// An app doesn't take what somebody started by itself, and gives up nothing
 /// that is its own.
+/// In `system` those are what the machines say of everybody's VMs, volumes and
+/// networks.
+#[test]
+fn a_program_reads_no_stream_but_its_own() {
+    let mut admission = Admission::anas();
+    for stream in ["obs.vm-qemu", "obs.storage-local", "wl.ipam.out"] {
+        let mut asked = workload("nosy", "running")["workload"].take();
+        asked["spec"]["input"] = json!(stream);
+        let decided = admission.step(ANA, &serde_json::to_vec(&asked).unwrap());
+        let outcome = &decided[0].outcome;
+        assert!(
+            matches!(outcome, Outcome::Rejected { reason, .. } if *reason == Reason::NotReader),
+            "{stream}: {outcome:?}"
+        );
+    }
+}
+
 #[test]
 fn an_app_does_not_take_what_is_there() {
     let mut admission = Admission::anas();

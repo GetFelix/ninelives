@@ -19,6 +19,9 @@ carries a request out, felixd, `vm-placement`, the address controller, `nl-ops` 
 the `library` and `alerts` programs, reads accepted decisions and nothing else. The
 policy shares that stream with every workload, which felixd's own module does not.
 It shows nobody more: who may submit a request may read the decisions.
+Apart from its own and its owner's workload streams, a workload that somebody
+asks for reads no other stream there: the rest of `system` is what the machines
+say of everybody's VMs, volumes and networks.
 
 felixd's own module decides requests about workloads. This one is built from the
 same code (`felixd_core::admission`), decides those the same way, and has a table

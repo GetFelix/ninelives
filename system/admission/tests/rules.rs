@@ -598,8 +598,11 @@ fn an_app_starts_and_stops_whole_and_starts_again() {
 #[test]
 fn an_app_needs_the_grants_of_all_that_is_in_it() {
     let mut admission = Admission::new(&[
-        (ANA, &["app.start=.*", "app.stop=.*", "vm.create=shop-.*"]),
-        (BEN, &["app.start=.*"]),
+        (
+            ANA,
+            &["app.start=.*", "vm.create=shop-.*", "workload.run=system.*"],
+        ),
+        (BEN, &["app.start=.*", "workload.run=system.*"]),
     ]);
     let before = admission.owners.clone();
     for (who, missing) in [
@@ -618,6 +621,44 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
         );
         assert_eq!(admission.owners, before);
     }
+}
+
+/// A program of an app would run on core machines, beside the controllers, so
+/// it takes a grant that only operators hold. An app of VMs takes none.
+#[test]
+fn a_program_in_an_app_needs_a_grant_to_run_there() {
+    let all: Vec<String> = TYPES
+        .iter()
+        .flat_map(|t| std::iter::once(&t.grant).chain(t.also))
+        .filter(|grant| **grant != "workload.run")
+        .map(|grant| format!("{grant}=.*"))
+        .collect();
+    let bens: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mut anas = bens.clone();
+    anas.push("workload.run=system.shop-desk");
+    let mut admission = Admission::new(&[(ANA, &anas), (BEN, &bens)]);
+    let lacks = |decided: &[Decision], id: &str| {
+        assert_eq!(decided.len(), 1);
+        assert_eq!(word(&decided[0]), "no_grant");
+        let detail = detail(&decided[0]);
+        assert!(
+            detail.contains(&format!("workload.run on system.{id}")),
+            "{detail}"
+        );
+    };
+    lacks(
+        &admission.all(BEN, "app/start", "shop", shop()),
+        "shop-desk",
+    );
+    let vms = app(&shop()["items"].as_array().unwrap()[1..]);
+    let mut bens = Admission::new(&[(BEN, &bens)]);
+    assert_eq!(bens.ask(BEN, "app/start", "shop", vms), "ok");
+    assert_eq!(admission.ask(ANA, "app/start", "shop", shop()), "ok");
+    // An update brings a program that Ana may not run.
+    lacks(
+        &admission.all(ANA, "app/update", "shop", next()),
+        "shop-search",
+    );
 }
 
 /// An app doesn't take what somebody started by itself, and gives up nothing

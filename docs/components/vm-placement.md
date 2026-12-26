@@ -169,7 +169,9 @@ then a machine that did stop is quiet.
    person chose (`on`, a machine or labels), whose room is then promised.
    Nothing is written yet, since storage-local's file always has a VM
    (storage-local.md, L2): it is made with the first VM that uses it.
-   `copies: 2` and `from` are refused as `not_supported`.
+   `copies: 2` and `from` are refused as `not_supported`. No more than 4,096
+   volumes are on no machine, since no machine's room holds those back; one more
+   is refused as `too_many_volumes`.
 2. **Attached.** A VM's create or reconfigure names it. It goes to that VM's
    machine, and its entry names the VM as its `owner`. A volume of another
    person's is refused as `not_theirs`, by who the VM belongs to and not by who
@@ -256,8 +258,7 @@ between (`if`), come next.
   writes their three rights in `system`.
 - **Quotas.** Admission will count each person's volumes
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). Until then
-  whoever may make volumes can make so many that the controller's snapshot no
-  longer fits its limit ([README](../../system/controllers/README.md#running-it)).
+  one person can take all the room there is.
 - **A machine taken out of the cluster** stays in the list as quiet, with what it
   had on it. No request says yet that it is gone for good.
 - **A drain.** felixd's `drains` cache isn't on the log, so a machine that an

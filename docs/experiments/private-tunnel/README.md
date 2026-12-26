@@ -22,5 +22,7 @@ So VXLAN needs nothing from the switches and works across a router, where a VLAN
 doesn't. And a filter on addresses doesn't protect it: anyone on the machines' network
 can write into every guest network. That is why the design puts it inside WireGuard.
 
-**Not tried:** WireGuard itself, since this kernel had none, guests that are VMs, and
-speed.
+**Not tried here:** WireGuard itself, since this kernel had none, guests that are VMs, and
+speed. WireGuard is tried in net-bridge's own tests since, which found that VXLAN over
+ordinary addresses sends some frames around it
+([net-bridge.md](../../components/net-bridge.md#the-tunnel)).

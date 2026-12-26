@@ -130,25 +130,19 @@ mod linux {
         // The service's Felix tokens (felix-tokens.md), checked
         // in the same loop as the certificates: one thread, so the seccomp
         // profile needs no thread calls.
-        let mut tokens =
-            TokenService::from_name(service.name()).and_then(
-                |token_service| match token_settings() {
-                    Ok((control_plane, tenant)) => Some(TokenLoop {
-                        service: token_service,
-                        control_plane,
-                        tenant,
-                        watch: Watch::default(),
-                        waits: Waits::default(),
-                        due: Due::default(),
-                        unproven: false,
-                        said: String::new(),
-                    }),
-                    Err(e) => {
-                        say(service, &format!("no Felix tokens: {e}"));
-                        None
-                    }
-                },
-            );
+        let mut tokens: Vec<_> = TokenService::named(service.name()).collect();
+        let mut tokens = match token_settings() {
+            Ok((control_plane, tenant)) => tokens
+                .drain(..)
+                .map(|service| TokenLoop::new(service, &control_plane, &tenant))
+                .collect(),
+            Err(e) => {
+                if !tokens.is_empty() {
+                    say(service, &format!("no Felix tokens: {e}"));
+                }
+                Vec::new()
+            }
+        };
         // Up to an hour, picked once per start (0008).
         let mut b = [0u8; 2];
         let jitter = if SystemRandom::new().fill(&mut b).is_ok() {
@@ -181,7 +175,7 @@ mod linux {
                 addresses: &addresses,
                 name: &issuer_name,
             };
-            if let Some(t) = tokens.as_mut().filter(|t| t.due.is(up())) {
+            for t in tokens.iter_mut().filter(|t| t.due.is(up())) {
                 let wait = t.step(&data, service, &issuer, unix_now());
                 t.due.after(up(), wait);
             }
@@ -190,9 +184,8 @@ mod linux {
                 certificates_due.after(up(), wait);
             }
             let now = up();
-            let wait = certificates_due.wait(now);
-            let wait = tokens.as_ref().map_or(wait, |t| wait.min(t.due.wait(now)));
-            sleep(wait);
+            let waits = tokens.iter().map(|t| t.due.wait(now));
+            sleep(waits.fold(certificates_due.wait(now), Duration::min));
         }
     }
 
@@ -319,6 +312,19 @@ mod linux {
     }
 
     impl TokenLoop {
+        fn new(service: TokenService, control_plane: &ControlPlane, tenant: &str) -> TokenLoop {
+            TokenLoop {
+                service,
+                control_plane: control_plane.clone(),
+                tenant: tenant.to_owned(),
+                watch: Watch::default(),
+                waits: Waits::default(),
+                due: Due::default(),
+                unproven: false,
+                said: String::new(),
+            }
+        }
+
         /// One check, and an exchange if the chain is dead; returns how long
         /// until the next check.
         fn step(

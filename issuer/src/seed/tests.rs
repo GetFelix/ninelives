@@ -51,6 +51,14 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.policy.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.assignment.manage"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.says","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.says","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.ask","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.answer","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.out","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"cache:cluster/system/credentials","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"cache:cluster/system/credentials","action":"cache.write"},"#,
     r#"{"subject":"role:ninelives.figures","object":"stream:cluster/system/inputs.figures","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.tunnel","object":"stream:cluster/system/inputs.tunnel","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.tunnel","object":"stream:cluster/system/wl.tunnel.out","action":"stream.subscribe"},"#,
@@ -61,8 +69,11 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.storage-local","object":"cache:cluster/system/views/vm-placement/desired/storage-local.*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/obs.storage-local","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"tenant:cluster","action":"rbac.view"},"#,
     r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
-    r#"{"subject":"role:node-core-b","object":"node:core-b","action":"node.manage"}],"#,
+    r#"{"subject":"role:ninelives.machines","object":"stream:cluster/system.sys/ask.machine.core=core-a","action":"stream.publish"},"#,
+    r#"{"subject":"role:node-core-b","object":"node:core-b","action":"node.manage"},"#,
+    r#"{"subject":"role:ninelives.machines","object":"stream:cluster/system.sys/ask.machine.core=core-b","action":"stream.publish"}],"#,
     r#""groupings":["#,
     r#"{"user":"group:issuer.lab.example#felixd","role":"role:felixd.default.node"},"#,
     r#"{"user":"group:issuer.lab.example#broker","role":"role:ninelives.broker"},"#,
@@ -220,6 +231,19 @@ fn held(rules: &[Rule], groupings: &[Assignment], group: &str) -> Vec<(String, S
         .collect()
 }
 
+/// The rules that name the core machines allow nobody anything.
+#[test]
+fn the_machines_role_has_no_members() {
+    let (keys, founders) = ([seed_key(1)], founders());
+    let seed = String::from_utf8(build(&inputs(&keys, &founders)).unwrap()).unwrap();
+    let (rules, groupings) = role_table(&seed);
+    assert!(groupings.iter().all(|(_, role)| role != MACHINES_ROLE));
+    let of = rules
+        .iter()
+        .filter(|(subject, _, _)| subject == MACHINES_ROLE);
+    assert_eq!(of.count(), founders.len());
+}
+
 #[test]
 fn only_operators_may_write_rules_or_groupings() {
     let keys = [seed_key(1)];
@@ -272,10 +296,15 @@ fn only_operators_may_write_rules_or_groupings() {
         );
     }
 
-    // And no rule in the seed gives an RBAC right to any role but the
-    // operators'.
+    // And no rule in the seed lets any role but the operators' change an RBAC
+    // rule. `nl-credentials` reads them.
     for (subject, object, action) in &rules {
-        if action.starts_with("rbac.") || action == "tenant.manage" {
+        if action == "rbac.view" {
+            assert_eq!(
+                (subject.as_str(), object.as_str()),
+                ("role:ninelives.credentials", "tenant:cluster")
+            );
+        } else if action.starts_with("rbac.") || action == "tenant.manage" {
             assert_eq!(
                 (subject.as_str(), object.as_str()),
                 (OPERATOR_ROLE, "cluster:*")

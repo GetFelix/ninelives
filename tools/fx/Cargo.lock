@@ -1102,10 +1102,44 @@ name = "ninelives-start"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "felix-client",
  "felixd-core",
  "ninelives-reader",
+ "nl-credentials",
+ "nl-credentials-service",
  "nl-library",
+ "rustix",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "nl-credentials-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "felix-client",
+ "felixd-core",
+ "nl-credentials",
+ "nl-machine-felix",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -1126,6 +1160,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "toml",
+]
+
+[[package]]
+name = "nl-machine-felix"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
 ]
 
 [[package]]

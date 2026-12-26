@@ -393,9 +393,12 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
         admission.ask(ANA, "volume/create", "v", from),
         "not_supported"
     );
-    // Two copies are vm-placement's and volume-copies' to make.
+    // Until a machine has the service that keeps the copies.
     let copies = json!({"size_gib": 20, "copies": 2});
-    assert_eq!(admission.ask(ANA, "volume/create", "v", copies), "ok");
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "v", copies),
+        "not_supported"
+    );
     let three = json!({"size_gib": 20, "copies": 3});
     assert_eq!(
         admission.ask(ANA, "volume/create", "w", three),

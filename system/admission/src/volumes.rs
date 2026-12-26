@@ -16,6 +16,11 @@ pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
         // It needs a grant on what it copies, whose name has no form yet.
         return Err(not_supported("a volume from a snapshot or a backup"));
     }
+    if ask.copies != 1 {
+        // vm-placement and volume-copies have it, and no machine yet has the
+        // service that keeps the copies.
+        return Err(not_supported("a volume with two copies"));
+    }
     if let Some(image) = &ask.image {
         reads(asked, image)?;
     }

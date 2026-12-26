@@ -130,25 +130,25 @@ mod linux {
         // The service's Felix tokens (felix-tokens.md), checked
         // in the same loop as the certificates: one thread, so the seccomp
         // profile needs no thread calls.
-        let mut tokens =
-            TokenService::from_name(service.name()).and_then(
-                |token_service| match token_settings() {
-                    Ok((control_plane, tenant)) => Some(TokenLoop {
-                        service: token_service,
-                        control_plane,
-                        tenant,
-                        watch: Watch::default(),
-                        waits: Waits::default(),
-                        due: Due::default(),
-                        unproven: false,
-                        said: String::new(),
-                    }),
-                    Err(e) => {
-                        say(service, &format!("no Felix tokens: {e}"));
-                        None
-                    }
-                },
-            );
+        let mut tokens = Vec::new();
+        for token_service in TokenService::from_name(service.name()) {
+            match token_settings() {
+                Ok((control_plane, tenant)) => tokens.push(TokenLoop {
+                    service: token_service,
+                    control_plane,
+                    tenant,
+                    watch: Watch::default(),
+                    waits: Waits::default(),
+                    due: Due::default(),
+                    unproven: false,
+                    said: String::new(),
+                }),
+                Err(e) => {
+                    say(service, &format!("no Felix tokens: {e}"));
+                    break;
+                }
+            }
+        }
         // Up to an hour, picked once per start (0008).
         let mut b = [0u8; 2];
         let jitter = if SystemRandom::new().fill(&mut b).is_ok() {
@@ -181,7 +181,7 @@ mod linux {
                 addresses: &addresses,
                 name: &issuer_name,
             };
-            if let Some(t) = tokens.as_mut().filter(|t| t.due.is(up())) {
+            for t in tokens.iter_mut().filter(|t| t.due.is(up())) {
                 let wait = t.step(&data, service, &issuer, unix_now());
                 t.due.after(up(), wait);
             }
@@ -191,7 +191,7 @@ mod linux {
             }
             let now = up();
             let wait = certificates_due.wait(now);
-            let wait = tokens.as_ref().map_or(wait, |t| wait.min(t.due.wait(now)));
+            let wait = tokens.iter().fold(wait, |w, t| w.min(t.due.wait(now)));
             sleep(wait);
         }
     }

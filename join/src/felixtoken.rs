@@ -63,11 +63,16 @@ pub enum TokenService {
     StorageLocal,
     /// The broker token of what answers VMs' DHCP.
     GuestDhcp,
+    /// The broker token of felixd for the system programs (0019).
+    FelixdSystem,
+    /// The control plane token of the same felixd: whichever core machine
+    /// runs admission makes the streams of what it accepts.
+    FelixdSystemControlPlane,
 }
 
 impl TokenService {
     /// Every one of them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Felixd,
         Self::Broker,
         Self::Credentials,
@@ -76,6 +81,8 @@ impl TokenService {
         Self::VmQemu,
         Self::StorageLocal,
         Self::GuestDhcp,
+        Self::FelixdSystem,
+        Self::FelixdSystemControlPlane,
     ];
 
     /// Those that a machine of `role` may hold tokens for, whether or not its
@@ -86,19 +93,10 @@ impl TokenService {
             .filter(move |s| kinds_for(role).contains(&s.presents()))
     }
 
-    /// The service named on the command line, if it holds Felix tokens.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "broker" => Some(Self::Broker),
-            "felixd" => Some(Self::Felixd),
-            "credentials" => Some(Self::Credentials),
-            "figures" => Some(Self::Figures),
-            "tunnel" => Some(Self::Tunnel),
-            "vm-qemu" => Some(Self::VmQemu),
-            "storage-local" => Some(Self::StorageLocal),
-            _ => None,
-        }
+    /// The Felix tokens of the service named on the command line: none, one,
+    /// or for `felixd-system` two.
+    pub fn from_name(name: &str) -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(move |s| s.dir() == name)
     }
 
     /// Its credential directory.
@@ -113,6 +111,7 @@ impl TokenService {
             Self::VmQemu => "vm-qemu",
             Self::StorageLocal => "storage-local",
             Self::GuestDhcp => "guest-dhcp",
+            Self::FelixdSystem | Self::FelixdSystemControlPlane => "felixd-system",
         }
     }
 
@@ -121,6 +120,7 @@ impl TokenService {
     pub fn token_file(self) -> &'static str {
         match self {
             Self::Broker => "node.jwt",
+            Self::FelixdSystemControlPlane => "controlplane.jwt",
             _ => "token.jwt",
         }
     }
@@ -130,6 +130,7 @@ impl TokenService {
     pub fn refresh_file(self) -> &'static str {
         match self {
             Self::Broker => "node-refresh.jwt",
+            Self::FelixdSystemControlPlane => "controlplane-refresh.jwt",
             _ => "refresh.jwt",
         }
     }
@@ -138,7 +139,7 @@ impl TokenService {
     #[must_use]
     pub fn audience(self) -> &'static str {
         match self {
-            Self::Broker => "felix-controlplane",
+            Self::Broker | Self::FelixdSystemControlPlane => "felix-controlplane",
             _ => "felix-broker",
         }
     }
@@ -156,6 +157,7 @@ impl TokenService {
             Self::VmQemu => Kind::VmQemuClient,
             Self::StorageLocal => Kind::StorageLocalClient,
             Self::GuestDhcp => Kind::GuestDhcpClient,
+            Self::FelixdSystem | Self::FelixdSystemControlPlane => Kind::FelixdSystemClient,
         }
     }
 

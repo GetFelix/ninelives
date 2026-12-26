@@ -243,6 +243,8 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
             Kind::Credentials,
             Kind::CredentialsClient,
             Kind::FiguresClient,
+            // The system programs run here alone (0019).
+            Kind::FelixdSystemClient,
         ],
         Role::Storage => &[
             Kind::FelixdClient,
@@ -280,7 +282,8 @@ pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
         | Kind::TunnelClient
         | Kind::VmQemuClient
         | Kind::StorageLocalClient
-        | Kind::GuestDhcpClient => &[EKU_CLIENT],
+        | Kind::GuestDhcpClient
+        | Kind::FelixdSystemClient => &[EKU_CLIENT],
         Kind::BrokerTls | Kind::ControlPlaneApi => &[EKU_SERVER],
         Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
             &[EKU_SERVER, EKU_CLIENT]
@@ -320,7 +323,8 @@ pub fn ca_for(kind: Kind) -> Ca {
         | Kind::TunnelClient
         | Kind::VmQemuClient
         | Kind::StorageLocalClient
-        | Kind::GuestDhcpClient => Ca::Cluster,
+        | Kind::GuestDhcpClient
+        | Kind::FelixdSystemClient => Ca::Cluster,
     }
 }
 

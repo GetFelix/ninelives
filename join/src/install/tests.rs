@@ -228,6 +228,7 @@ fn every_kind_goes_to_its_service_s_directory() {
         "credentials/credentials/client",
         "credentials/credentials/core",
         "credentials/felixd/client",
+        "credentials/felixd-system/client",
         "credentials/figures/client",
     ]
     .into_iter()

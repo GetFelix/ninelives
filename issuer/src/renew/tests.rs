@@ -84,6 +84,7 @@ impl Machine {
             Service::VmQemu => Kind::VmQemuClient,
             Service::StorageLocal => Kind::StorageLocalClient,
             Service::GuestDhcp => Kind::GuestDhcpClient,
+            Service::FelixdSystem => Kind::FelixdSystemClient,
         })
     }
 

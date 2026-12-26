@@ -1,12 +1,11 @@
 # 0036: One admission decides for every namespace
 
-**Status:** Proposed. It answers a question that
+**Status:** Accepted, 2026-12-25. Not built. It answers a question that
 [0019](0019-system-programs-namespace.md) and
-[0025](0025-apps-are-directories.md) leave between them: in which namespace the
-programs of an app run, and who decides that they may. It changes one sentence of
-0019: `system`'s admission decides for the other namespaces of the cluster tenant
-too, and they have none of their own. It needs a change in felixd, which nobody has
-started.
+[0025](0025-apps-are-directories.md) left between them: in which namespace the
+programs of an app run, and who decides that they may. It changes 0019 in one
+place: `system`'s admission decides for the other namespaces of the cluster tenant
+too, and they have none of their own. It needs a change in felixd.
 
 ## Context
 
@@ -105,7 +104,7 @@ nothing of this.
   shouldn't know of other machines' work has to stay out of a request.
 - One program decides everything, so its speed bounds the cluster's requests, and a
   mistake in it reaches further. Its rules are plain functions that are replayed over
-  the past before an update ([admission.md](../components/admission.md)).
+  the past before an update.
 - `fx`, Mission Control and `felixd run` send to one place. `fx why` on a program goes
   from its spec in `default` to a decision in `system`, as it does for a VM.
 - Enabling a plugin ([0015](0015-plugins.md)) can start its controllers in

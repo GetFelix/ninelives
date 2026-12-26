@@ -164,17 +164,6 @@ fn claim_of(state: &State) -> Claim {
     }
 }
 
-/// Whether a VM running `runs` has to restart to run `wanted`. Its cloud-init
-/// fields don't count: the guest reads its seed on its first boot, so a
-/// restart would change nothing.
-fn needs_restart(runs: &VmSpec, wanted: &VmSpec) -> bool {
-    let wanted = VmSpec {
-        cloud_init: runs.cloud_init.clone(),
-        ..wanted.clone()
-    };
-    *runs != wanted
-}
-
 /// The step `nl_vm_qemu::next` gives for `resource`, and what the loop
 /// should be told. Pure: the plugin's `next` is this.
 pub fn decide(
@@ -206,17 +195,6 @@ pub fn decide(
         disks_open: wanted
             .as_ref()
             .is_some_and(|d| seen.disks_open == Some(d.version)),
-        other_spec: match (&seen.spec, &wanted) {
-            (Some(runs), Some(d)) => needs_restart(runs, &d.spec),
-            // A QEMU whose spec the host does not know (adopted with no
-            // kept entry) and a newer entry: it may run another spec, so
-            // it is restarted rather than reported settled (#476).
-            (None, Some(d)) => match seen.qemu {
-                Qemu::Running { version } | Qemu::Starting { version, .. } => version < d.version,
-                _ => false,
-            },
-            (_, None) => false,
-        },
     };
     let step = next(
         wanted.as_ref(),

@@ -232,7 +232,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         }
     }
     assert!(
-        answers > 300 && running > 30 && rejected > 20 && quiet > 20,
+        answers > 300 && running > 30 && rejected > 20 && quiet > 5,
         "{answers} {running} {rejected} {quiet}"
     );
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());

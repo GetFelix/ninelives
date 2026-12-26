@@ -109,7 +109,7 @@ struct Driver {
     principal: String,
     /// The epoch of its claim on the machine.
     epoch: u64,
-    /// When it last said what the machine has.
+    /// When it last said what the machine has, by its stream's clock.
     heard_ms: u64,
     facts: Facts,
 }
@@ -149,7 +149,6 @@ impl Controller {
 
     /// Takes one record, and gives what it causes, in order.
     pub fn step(&mut self, settings: &Settings, read: Read) -> Result<Vec<Written>, NotTaken> {
-        self.placement.at(read.at_ms);
         if read.payload.len() > MAX_RECORD {
             return Err(NotTaken::Unreadable("it is over 64 KiB"));
         }
@@ -244,7 +243,8 @@ impl Controller {
                 // are what counts from here on.
                 self.placement.forget_epochs(&event.host, plugin);
             }
-            return Ok(self.machine(&event, plugin, publisher, said.facts, read.at_ms));
+            let heard_ms = self.placement.spoke(plugin, read.at_ms);
+            return Ok(self.machine(&event, plugin, publisher, said.facts, heard_ms));
         }
         if !known(self) {
             return Err(NotTaken::Unreadable(ANOTHER));
@@ -288,7 +288,7 @@ impl Controller {
             pool_bytes: of("storage-local").map_or(0, |f| f.pool_bytes),
             labels: of("vm-qemu").map_or_else(BTreeSet::new, |f| f.labels.clone()),
             plugins: drivers.keys().cloned().collect(),
-            heard_ms: drivers.values().map(|d| d.heard_ms).min().unwrap_or(0),
+            heard: (drivers.iter().map(|(p, d)| (p.clone(), d.heard_ms))).collect(),
         };
         self.placement.step(Input::Machine {
             host: event.host.clone(),

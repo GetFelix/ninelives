@@ -331,60 +331,103 @@ fn a_machines_facts_are_the_latest_of_its_newest_claim() {
     );
 }
 
+/// What a driver says of its machine every two minutes, as `cluster` has it.
+fn report(run: &mut Run, host: &str, plugin: &str) {
+    let mib = if host == "a" { 4096 } else { 8192 };
+    let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": mib,
+        "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+    let (stream, resource) = (format!("obs.{plugin}"), format!("{plugin}.host.{host}"));
+    run.said(&stream, host, &resource, has);
+}
+
+const PLUGINS: [&str; 2] = ["vm-qemu", "storage-local"];
+
+fn answer(run: &mut Run, kind: &str, name: &str, body: Value) -> Value {
+    on(&run.asked(kind, name, body), To::Answers)[0].1.clone()
+}
+
 /// A machine that is off says nothing. So nothing new goes there once it has
 /// missed two of its reports, and what is there stays.
 #[test]
 fn nothing_new_goes_to_a_machine_that_is_quiet() {
     let mut run = cluster();
-    let placed = |out: &Out| on(out, To::Answers)[0].1.clone();
     let on_b = json!({"size_gib": 1, "on": {"machine": "b"}});
     run.asked("volume/create", "data", on_b.clone());
-    run.asked("vm/create", "old", web());
-    let start = run.at_ms;
-    let says = |run: &mut Run, host: &str, plugins: &[&str]| {
-        for plugin in plugins {
-            let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 4096,
-                "labels": ["ssd"], "pool_bytes": 1u64 << 40});
-            let resource = format!("{plugin}.host.{host}");
-            run.said(&format!("obs.{plugin}"), host, &resource, has);
-        }
-    };
-    // `b`, the better one, has said nothing for exactly as long as it may.
-    run.at_ms = start + crate::pick::QUIET_MS;
-    says(&mut run, "a", &["vm-qemu", "storage-local"]);
-    assert_eq!(placed(&run.asked("vm/create", "one", web()))["host"], "b");
+    assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "b");
+    // `a` goes on. `b`, the one with more room, has said nothing for exactly as
+    // long as it may.
+    for ms in [120_000, 120_000, 60_000] {
+        run.at_ms += ms;
+        PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    }
+    assert_eq!(answer(&mut run, "vm/create", "one", web())["host"], "b");
     // Then for a little longer. One of its drivers alone isn't enough.
     run.at_ms += 1;
-    says(&mut run, "b", &["vm-qemu"]);
-    let two = placed(&run.asked("vm/create", "two", web()));
+    PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    report(&mut run, "b", "vm-qemu");
+    let two = answer(&mut run, "vm/create", "two", web());
     assert_eq!(two["host"], "a");
     assert_eq!(
         two["passed"],
         json!([{"host": "b", "reason": "not heard from for 5 minutes"}])
     );
-    let volume = placed(&run.asked("volume/create", "more", on_b.clone()));
-    assert_eq!(
-        (&volume["outcome"], &volume["word"]),
-        (&json!("refused"), &json!("no_room"))
-    );
+    let volume = answer(&mut run, "volume/create", "more", on_b.clone());
+    assert_eq!(volume["word"], "no_room");
     // A new VM can't go where its volume is, and a VM that is there can still
     // be changed: its driver does that when it is back.
     let mut with_data = web();
     with_data["disks"] = json!([{"size_gib": 1, "boot": true}, {"volume": "data"}]);
-    let tied = placed(&run.asked("vm/create", "tied", with_data));
+    let tied = answer(&mut run, "vm/create", "tied", with_data);
     assert_eq!(tied["word"], "machine_down");
-    let stop = placed(&run.asked("vm/stop", "old", json!({"how": "clean"})));
+    let stop = answer(&mut run, "vm/stop", "old", json!({"how": "clean"}));
     assert_eq!(stop["outcome"], "changed");
     // A record of a broker whose clock is behind doesn't turn the time back.
-    run.at_ms = start;
-    let three = placed(&run.asked("vm/create", "three", web()));
+    run.at_ms -= 200_000;
+    report(&mut run, "a", "storage-local");
+    run.at_ms += 200_000;
+    report(&mut run, "a", "storage-local");
+    let three = answer(&mut run, "vm/create", "three", web());
     assert_eq!(three["host"], "a");
-    assert_eq!(three["passed"][0]["host"], "b");
     // Back again.
-    run.at_ms = start + crate::pick::QUIET_MS + 2;
-    says(&mut run, "b", &["storage-local"]);
-    let volume = placed(&run.asked("volume/create", "more", on_b));
+    report(&mut run, "b", "storage-local");
+    let volume = answer(&mut run, "volume/create", "more", on_b);
     assert_eq!(volume["host"], "b");
+}
+
+/// The controller can read requests long before the reports that were written
+/// before them, and there can be no reports for a while. Neither makes a machine
+/// quiet.
+#[test]
+fn only_a_machine_that_others_outlast_is_quiet() {
+    let mut run = cluster();
+    let start = run.at_ms;
+    run.at_ms = start + 600_000;
+    let network = json!({"format": 1, "kind": "private", "vlan": 3001, "subnet": "10.1.0.0/24",
+        "cause": {"stream": DECISIONS, "offset": 1}});
+    run.take(NETWORKS, "network/lab", &network, None).unwrap();
+    let ahead = answer(&mut run, "vm/create", "ahead", web());
+    assert_eq!((&ahead["host"], ahead.get("passed")), (&json!("b"), None));
+    // An hour without any report, right before `b` would have spoken. The first
+    // to speak again is `a`, twice.
+    run.at_ms = start + 119_000;
+    PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    for ms in [3_600_000, 1_000] {
+        run.at_ms += ms;
+        PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    }
+    let after = answer(&mut run, "vm/create", "after", web());
+    assert_eq!((&after["host"], after.get("passed")), (&json!("b"), None));
+    // One stream that is behind the other, as by a flood: each has its own time.
+    for _ in 0..3 {
+        run.at_ms += 120_000;
+        report(&mut run, "a", "storage-local");
+        report(&mut run, "b", "storage-local");
+    }
+    let flooded = answer(&mut run, "vm/create", "flooded", web());
+    assert_eq!(
+        (&flooded["host"], flooded.get("passed")),
+        (&json!("b"), None)
+    );
 }
 
 #[test]

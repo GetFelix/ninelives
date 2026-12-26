@@ -15,7 +15,7 @@ use nl_driver_host::{Config, HostPlugin, SYSTEM, list_key, machine_event, placed
 use nl_storage_local::Store;
 use nl_storage_local_driver::plugin::{StoreVolumes, VolumePlugin};
 use nl_vm_placement::controller::{Controller, DECISIONS, NotTaken, Read, Settings, To, principal};
-use nl_vm_placement::pick::QUIET_MS;
+use nl_vm_placement::pick::{MOST_MS, QUIET_MS};
 use serde_json::{Value, json};
 
 use super::*;
@@ -209,11 +209,13 @@ impl Cluster {
     }
 }
 
-/// The controller counts on two words from a machine in that time.
+/// The controller counts on two words from a machine in that time, its clock
+/// follows them, and an outage right before one of them makes none quiet.
 #[test]
 fn a_machine_speaks_twice_before_it_counts_as_quiet() {
-    let twice = 2 * nl_driver_host::CHECK.as_millis();
-    assert!(twice < u128::from(QUIET_MS) && u128::from(QUIET_MS) < twice * 3 / 2);
+    let every = u64::try_from(nl_driver_host::CHECK.as_millis()).unwrap();
+    assert!(2 * every < QUIET_MS && QUIET_MS < 3 * every);
+    assert!(every < MOST_MS && every + MOST_MS < QUIET_MS);
 }
 
 #[tokio::test]

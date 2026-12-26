@@ -68,7 +68,7 @@ the other side takes.
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
-| `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type | `nl-library` |
+| `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
 | `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
 
@@ -76,6 +76,14 @@ A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key
 `ask.vm.create=.*` is every VM, and `ask.vm.create=web-.*` each whose name begins
 with `web-`. An image is written `<namespace>.<id>`. A grant on all machines is
 one that reaches the key `_every`, which no machine can be called.
+
+`workload.run` is on `<namespace>.<id>`. A program that this admission accepts runs in
+its own namespace, `system`, so on core machines, beside the controllers. Only an
+operator holds `workload.run=system..*`, and anybody else's app has VMs alone. Decision
+0036, proposed, has one admission for every namespace, so that an app's programs run
+where people's programs do. A request for a workload by itself is felixd's own form and
+asks for no grant yet: that takes a change in felixd, and no cluster should run this
+admission before it.
 
 ### An app
 

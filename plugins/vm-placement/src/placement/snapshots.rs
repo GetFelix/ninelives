@@ -14,12 +14,13 @@
 use std::collections::BTreeSet;
 use std::mem;
 
+use nl_quota::Used;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
     Answer, Cause, File, Need, Of, Outcome, Output, Phase, Placement, RareVol, Refusal, Step, Vol,
-    Whose,
+    Whose, quota,
 };
 use crate::body::{self, OnAsk};
 use crate::rare::{Few, Rare};
@@ -253,6 +254,8 @@ impl Placement {
             return Err(Refusal::TooManySnapshots);
         }
         let need = Need::volume(v.bytes);
+        let used = v.used();
+        self.within(&v.by, &used, &used.plus(&quota::room(v.bytes)))?;
         self.fits_on(host, Need::default(), need, &BTreeSet::new())?;
         if let Some(v) = self.vol_mut(step, volume) {
             v.rare.past.snaps.push(Snap {
@@ -283,6 +286,7 @@ impl Placement {
             pool_bytes: snap.bytes.saturating_sub(v.bytes),
             ..Need::default()
         };
+        self.within(&v.by, &v.used(), &v.used_at(snap.bytes))?;
         self.fits_on(host, Need::default(), more, &BTreeSet::new())?;
         // The copy's disks are to be of one moment.
         if let Some(copy) = v.attached.as_deref().and_then(|vm| self.being_copied(vm)) {
@@ -382,6 +386,7 @@ impl Placement {
             return Err(Refusal::MachineDown(host));
         }
         let labels = on.map(|on| on.labels.clone()).unwrap_or_default();
+        self.within(&by, &Used::default(), &quota::volume(bytes))?;
         self.fits_on(&host, Need::default(), Need::volume(bytes), &labels)?;
 
         let id = format!("v{:x}", cause.offset);

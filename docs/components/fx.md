@@ -1276,7 +1276,10 @@ Decided:
   core|storage` writes them at the control plane before it asks for the
   token, the rule first, since Felix assigns only a role that has rules,
   with `--control-plane host:port` and the tenant, token file and CA it
-  already takes for Felix. It does not read the tenant first: an
+  already takes for Felix. The host is a name or an address on the control
+  plane's API certificate: a name is checked against its DNS names, an IPv4
+  address or an IPv6 address in brackets against its IP addresses
+  ([formation](formation.md), the IP SAN), never skipping the check. It does not read the tenant first: an
   operator's `rbac.view` is over the tenant, and Felix lists a rule over a
   node only to a caller who can view a scope holding it. So a second run
   writes both again; Felix keeps every copy, a copy grants nothing more,
@@ -1403,7 +1406,9 @@ Decided:
     this list is only for the first copy.
   - *The programs.* `--programs` is a directory with `admission.wasm` and one
     module for each program in fx's table (`cluster/programs.rs`): `ipam`,
-    `vm-placement` and `images`. fx asks for each with `felixd run`, with the inputs,
+    `vm-placement`, `images` and `tunnel`. It first makes the stream that the
+    machines' `nl-tunnel` writes to for `tunnel`, `inputs.tunnel`, as the drivers'
+    `obs.vm-qemu` is, since nothing else makes it. fx asks for each with `felixd run`, with the inputs,
     settings and views in that table, and waits for admission's answer.
     The first can take ten minutes: a core machine's felixd gets the rights
     that `felixd init` gave its role with the next refresh of its token. A

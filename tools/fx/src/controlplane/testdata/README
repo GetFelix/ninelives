@@ -1,3 +1,7 @@
 Test-only certificates for the control plane client tests in ../tests.rs: a CA and a
 server certificate for localhost, valid until 2126, made with openssl. The CA key
 was not kept. server.key is for these tests and nothing else.
+
+ip-ca.pem, ip-server.pem and ip-server.key: a second CA and a server certificate that
+names only the addresses 127.0.0.1 and ::1 (IP SANs, no DNS name), for --control-plane
+by address; valid until 2126, made with openssl. That CA key was not kept either.

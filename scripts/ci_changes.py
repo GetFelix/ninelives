@@ -17,8 +17,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   aarch64, or the workflows themselves. Everything else waits for the next
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
-- one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `credentials_service`, `figures`, `figures_service`, `links`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `storage_replicated_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+- one per Rust crate job, the names in CRATES: the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.

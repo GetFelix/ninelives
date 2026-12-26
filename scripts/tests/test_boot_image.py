@@ -203,11 +203,17 @@ class KernelOffset(unittest.TestCase):
         errors = bi.verdict(log, "verity", "x86_64")
         self.assertTrue(any("never printed the kernel offset" in e for e in errors), errors)
 
-    def test_disabled_or_zero_fails(self):
+    def test_disabled_fails(self):
         last = VERITY_PANIC.split("\n")[-1]
-        for line in ("[    0.72] Kernel Offset: disabled", "[    0.72] Kernel Offset: 0x0 from 0xffffffff81000000"):
-            errors = bi.verdict(VERITY_PANIC.replace(last, line), "verity", "x86_64")
-            self.assertTrue(any("KASLR is off" in e for e in errors), (line, errors))
+        errors = bi.verdict(VERITY_PANIC.replace(last, "[    0.72] Kernel Offset: disabled"), "verity", "x86_64")
+        self.assertTrue(any("KASLR is off" in e for e in errors), errors)
+
+    def test_zero_is_a_slot_of_its_own_but_not_twice(self):
+        zero = VERITY_PANIC.replace("0x2a600000", "0x0")
+        self.assertEqual(bi.verdict(zero, "verity", "x86_64"), [])
+        self.assertEqual(bi.verdict(zero, "verity", "x86_64", VERITY_PANIC), [])
+        errors = bi.verdict(zero, "verity", "x86_64", zero)
+        self.assertTrue(any("same kernel offset 0x0" in e for e in errors), errors)
 
     def test_two_offsets_in_one_boot_fail(self):
         errors = bi.verdict(VERITY_PANIC + "\n" + VERITY_PANIC.split("\n")[-1], "verity", "x86_64")

@@ -49,11 +49,16 @@ fn testdata(name: &str) -> std::path::PathBuf {
 /// One TLS connection on localhost: hands back the request it read and
 /// answers with `answer`.
 fn serve_once(answer: &'static [u8]) -> (u16, thread::JoinHandle<Vec<u8>>) {
-    let chain = CertificateDer::pem_file_iter(testdata("server.pem"))
+    serve_once_as("server", answer)
+}
+
+/// [`serve_once`] with `<name>.pem` and `<name>.key` from the testdata.
+fn serve_once_as(name: &str, answer: &'static [u8]) -> (u16, thread::JoinHandle<Vec<u8>>) {
+    let chain = CertificateDer::pem_file_iter(testdata(&format!("{name}.pem")))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    let key = PrivateKeyDer::from_pem_file(testdata("server.key")).unwrap();
+    let key = PrivateKeyDer::from_pem_file(testdata(&format!("{name}.key"))).unwrap();
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = Arc::new(
@@ -173,6 +178,8 @@ struct FakeGrants {
     refuse_logs: bool,
     refuse_rules: bool,
     refuse_groupings: bool,
+    /// How many groupings come before this member has the rule.
+    behind: u32,
 }
 
 impl Grants for FakeGrants {
@@ -196,6 +203,11 @@ impl Grants for FakeGrants {
     fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String> {
         if self.refuse_groupings {
             return added(403, b"", "rbac.assignment.manage");
+        }
+        if let Some(left) = self.behind.checked_sub(1) {
+            self.behind = left;
+            let body = br#"{"code":"forbidden","message":"role has no policies"}"#;
+            return added(403, body, "rbac.assignment.manage");
         }
         self.sent.push(grouping.json().to_string());
         Ok(())
@@ -356,7 +368,7 @@ fn a_log_is_kept_as_the_plugins_events_are() {
         like: "obs.vm-qemu".to_owned(),
     };
     let like = br#"{"tenant_id":"cluster","namespace":"default","stream":"obs.vm-qemu","kind":"Stream","shards":1,"replication_factor":3,"retention":{"max_age_seconds":null,"max_size_bytes":null},"consistency":"Quorum","delivery":"AtLeastOnce","durable":true,"routing":"jump_hash","incarnation":1798269414877056}"#;
-    let request = log_request(&log, like).unwrap();
+    let request = stream_request(&log.stream, &log.like, like).unwrap();
     let request: serde_json::Value = serde_json::from_str(&request).unwrap();
     assert_eq!(
         request,
@@ -371,7 +383,7 @@ fn a_log_is_kept_as_the_plugins_events_are() {
             "durable": true,
         })
     );
-    assert!(log_request(&log, b"no").is_err());
+    assert!(stream_request(&log.stream, &log.like, b"no").is_err());
 
     let token = token_file("log");
     let (port, server) = serve_once(b"HTTP/1.1 404 Not Found\r\n\r\n");
@@ -404,6 +416,18 @@ fn a_refused_rule_writes_no_grouping_and_a_refused_grouping_says_so() {
     );
     assert!(e.contains("node.manage over node:store-3 for role:node-store-3 was written"));
     assert_eq!(g.sent.len(), 1);
+}
+
+/// The rule is written through the leader, and the member that fx asks may apply
+/// it a moment after it answered.
+#[test]
+fn a_grouping_waits_for_the_member_that_has_not_seen_its_rule() {
+    let mut g = FakeGrants {
+        behind: 3,
+        ..FakeGrants::default()
+    };
+    grant(&mut g, &NodeGrant::new("iss", "store-3")).unwrap();
+    assert_eq!((g.behind, g.sent.len()), (0, 2));
 }
 
 #[test]
@@ -530,6 +554,146 @@ fn a_control_plane_nobody_answers_on_was_never_sent_to() {
     let mut cp = Https::new(&minting).unwrap();
     let failed = cp.refresh(b"id.secret", Audience::Broker).unwrap_err();
     assert!(!failed.sent, "{failed:?}");
+}
+
+fn given(address: &str) -> Result<Option<CpConn>, String> {
+    let given = [
+        ("--control-plane", address.to_owned()),
+        ("--tenant", "cluster".to_owned()),
+        ("--token-file", "/t".to_owned()),
+        ("--ca-file", "/ca.pem".to_owned()),
+    ];
+    settings(&given, &|_| None)
+}
+
+#[test]
+fn the_control_plane_is_a_name_or_an_address() {
+    for ok in [
+        "cp.example:8443",
+        "localhost:8443",
+        "10.77.0.2:8443",
+        "[fd00::11]:8443",
+        "[::1]:8443",
+    ] {
+        assert_eq!(given(ok).unwrap().unwrap().address, ok);
+    }
+    for bad in [
+        ":8443",
+        "cp.example",
+        "cp.example:port",
+        "cp.example:70000",
+        "fd00::11:8443",
+        "[fd00::11]",
+        "[10.77.0.2]:8443",
+        "[fd00::11:8443",
+        "[]:8443",
+    ] {
+        assert_eq!(
+            given(bad).unwrap_err(),
+            "--control-plane is host:port, the host a name or an address on its certificate (an \
+             IPv6 address in brackets)",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn an_address_is_checked_against_the_certificates_addresses_and_a_name_against_its_names() {
+    assert_eq!(
+        server_name("10.77.0.2").unwrap(),
+        ServerName::IpAddress(IpAddr::V4(Ipv4Addr::from([10, 77, 0, 2])))
+    );
+    assert_eq!(
+        server_name("[fd00::11]").unwrap(),
+        ServerName::IpAddress(IpAddr::V6(Ipv6Addr::from([0xfd00, 0, 0, 0, 0, 0, 0, 0x11])))
+    );
+    assert_eq!(
+        server_name("cp.example").unwrap(),
+        ServerName::try_from("cp.example").unwrap()
+    );
+    assert!(matches!(
+        server_name("cp.example").unwrap(),
+        ServerName::DnsName(_)
+    ));
+    for bad in ["[cp.example]", "fd00::11", "cp example", ""] {
+        assert!(server_name(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_control_plane_by_address_is_verified_against_that_address() {
+    // ip-server.pem names 127.0.0.1 and ::1, and no DNS name.
+    let (port, server) = serve_once_as(
+        "ip-server",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"revoked\":1}",
+    );
+    let token = token_file("by-address");
+    let mut c = conn(port, &token);
+    c.address = format!("127.0.0.1:{port}");
+    c.ca_file = testdata("ip-ca.pem");
+    let mut cp = Https::new(&c).unwrap();
+    assert_eq!(cp.revoke("abc123"), Ok(Revoked::Ended(1)));
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.contains(&format!("\r\nHost: 127.0.0.1:{port}\r\n")));
+}
+
+#[test]
+fn an_address_the_certificate_does_not_name_is_refused() {
+    // server.pem names localhost alone: by its address it is refused, and
+    // nothing is sent.
+    let (port, _server) = serve_once(b"HTTP/1.1 200 OK\r\n\r\n{\"revoked\":0}");
+    let token = token_file("not-named");
+    let mut c = conn(port, &token);
+    c.address = format!("127.0.0.1:{port}");
+    let cp = Https::new(&c).unwrap();
+    let failed = cp.send("POST", "/", None, b"{}").unwrap_err();
+    assert!(!failed.sent, "{failed:?}");
+    assert!(
+        failed.message.contains("TLS handshake"),
+        "{}",
+        failed.message
+    );
+    assert!(
+        failed.message.contains("not valid for"),
+        "{}",
+        failed.message
+    );
+
+    // And a certificate that names only addresses is refused by a name.
+    let (port, _server) = serve_once_as("ip-server", b"HTTP/1.1 200 OK\r\n\r\n{\"revoked\":0}");
+    let mut c = conn(port, &token);
+    c.ca_file = testdata("ip-ca.pem");
+    let failed = Https::new(&c)
+        .unwrap()
+        .send("POST", "/", None, b"{}")
+        .unwrap_err();
+    assert!(
+        !failed.sent && failed.message.contains("not valid for"),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn an_ipv6_address_is_checked_against_the_certificates_ipv6_addresses() {
+    // No socket: IPv6 may not be up where the tests run. The verifier fx's
+    // connection uses, with the name fx gives it.
+    use rustls::client::danger::ServerCertVerifier as _;
+    let roots = felix_client::root_store_from_pem_file(testdata("ip-ca.pem")).unwrap();
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier =
+        rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+            .build()
+            .unwrap();
+    let leaf = CertificateDer::from_pem_file(testdata("ip-server.pem")).unwrap();
+    let now = rustls_pki_types::UnixTime::now();
+    let check =
+        |host: &str| verifier.verify_server_cert(&leaf, &[], &server_name(host).unwrap(), &[], now);
+    assert!(check("[::1]").is_ok());
+    assert!(check("127.0.0.1").is_ok());
+    assert!(check("[::2]").is_err());
+    assert!(check("[fd00::11]").is_err());
+    assert!(check("127.0.0.2").is_err());
 }
 
 #[test]

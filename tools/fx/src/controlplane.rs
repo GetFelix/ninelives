@@ -21,7 +21,7 @@ use felixd_core::grants::driver_host_policies;
 use ninelives_join::felixtoken::{MACHINES_ACTION, MACHINES_ROLE, MachineIs};
 use ninelives_join::state::Role;
 use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls_pki_types::{CertificateDer, IpAddr, Ipv4Addr, Ipv6Addr, PrivateKeyDer, ServerName};
 
 use crate::render::escape;
 
@@ -31,7 +31,8 @@ const MAX_ANSWER: usize = 1024 * 1024;
 /// How to reach the control plane, and as whom.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CpConn {
-    /// `host:port`; the host is the name on the control plane's certificate.
+    /// `host:port`; the host is a name on the control plane's certificate,
+    /// or an address on it (IPv6 in brackets), see [`server_name`].
     pub(crate) address: String,
     pub(crate) tenant: String,
     /// The person's Felix token, the bearer of every call but the two that
@@ -128,13 +129,12 @@ fn read_settings(
         return Ok(None);
     };
     match address.rsplit_once(':') {
-        Some((host, port))
-            if !host.is_empty()
-                && host.parse::<std::net::IpAddr>().is_err()
-                && port.parse::<u16>().is_ok() => {}
+        Some((host, port)) if host_ok(host) && port.parse::<u16>().is_ok() => {}
         _ => {
             return Err(
-                "--control-plane is host:port, the host the name on its certificate".to_owned(),
+                "--control-plane is host:port, the host a name or an address on its certificate \
+                 (an IPv6 address in brackets)"
+                    .to_owned(),
             );
         }
     }
@@ -168,6 +168,44 @@ fn read_settings(
     }))
 }
 
+/// A host `--control-plane` takes: an IPv4 address, an IPv6 address in
+/// brackets, or a name, which is anything else that is not an address
+/// (so an IPv6 address without brackets, whose port can't be told apart,
+/// is refused).
+fn host_ok(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[') {
+        return inner
+            .strip_suffix(']')
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
+    }
+    !host.is_empty()
+        && (host.parse::<std::net::Ipv4Addr>().is_ok() || host.parse::<std::net::IpAddr>().is_err())
+}
+
+/// What the control plane's certificate must name, from `--control-plane`'s
+/// host: an address is checked against the certificate's IP addresses, a
+/// name against its DNS names. Either way the certificate is verified.
+pub(crate) fn server_name(host: &str) -> Result<ServerName<'static>, String> {
+    if let Some(ip) = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .and_then(|h| h.parse::<std::net::Ipv6Addr>().ok())
+    {
+        return Ok(ServerName::IpAddress(IpAddr::V6(Ipv6Addr::from(
+            ip.segments(),
+        ))));
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return Ok(ServerName::IpAddress(IpAddr::V4(Ipv4Addr::from(
+            ip.octets(),
+        ))));
+    }
+    ServerName::try_from(host.to_owned())
+        .ok()
+        .filter(|n| matches!(n, ServerName::DnsName(_)))
+        .ok_or_else(|| "the control plane's host is not a DNS name or an address".to_owned())
+}
+
 /// How a revocation went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Revoked {
@@ -189,11 +227,14 @@ pub(crate) trait ControlPlane {
     fn left(&mut self, node: &str) -> Result<(), String>;
 }
 
-/// Felix's fleet features (Felix docs/control-plane.md). Tests use a fake.
-pub(crate) trait Features {
-    /// Turns `feature` on for the whole fleet, for good. One that is on
-    /// already stays on.
+/// What `fx cluster init` does at the control plane itself. Tests use a fake.
+pub(crate) trait Setup {
+    /// Turns the fleet feature `feature` on for the whole fleet, for good
+    /// (Felix docs/control-plane.md). One that is on already stays on.
     fn finalize(&mut self, feature: &str) -> Result<(), String>;
+    /// Makes `stream` in `namespace` as its stream `like` is, if it isn't
+    /// there.
+    fn make_stream(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String>;
 }
 
 /// The control plane over HTTPS.
@@ -274,8 +315,7 @@ impl Https {
             sent: false,
             message,
         };
-        let name = ServerName::try_from(self.host.clone())
-            .map_err(|_| before("the control plane's host is not a DNS name".to_owned()))?;
+        let name = server_name(&self.host).map_err(before)?;
         let addresses = self
             .conn
             .address
@@ -455,11 +495,15 @@ impl ControlPlane for Https {
     }
 }
 
-impl Features for Https {
+impl Setup for Https {
     fn finalize(&mut self, feature: &str) -> Result<(), String> {
         let path = format!("/v1/fleet/features/{feature}/finalize");
         let (status, answer) = self.request("POST", &path, "")?;
         finalized(feature, status, &answer)
+    }
+
+    fn make_stream(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String> {
+        self.make_like(namespace, stream, like)
     }
 }
 
@@ -688,11 +732,27 @@ pub(crate) trait Grants {
     fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String>;
 }
 
+/// What Felix says of a grouping whose role has no rule that this member of the
+/// control plane knows of.
+const NO_RULES: &str = "role has no policies";
+/// How often [`grant`] asks again for a grouping refused so, and how long it
+/// waits before each.
+const GROUPING_TRIES: u32 = 40;
+const GROUPING_WAIT: Duration = Duration::from_millis(250);
+
 /// What adding a rule (`right` `rbac.policy.manage`) or a grouping
 /// (`rbac.assignment.manage`) answered.
 pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String> {
     match status {
         204 => Ok(()),
+        403 if body
+            .windows(NO_RULES.len())
+            .any(|w| w == NO_RULES.as_bytes()) =>
+        {
+            Err(format!(
+                "the control plane refused the grant (403): {NO_RULES}"
+            ))
+        }
         401 | 403 => Err(format!(
             "the control plane refused the grant ({status}): it needs {right} over what it grants"
         )),
@@ -707,30 +767,30 @@ pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String>
     }
 }
 
-/// What makes `log`, from what the control plane says of the stream it is
-/// like: the same shards, replicas and retention.
-fn log_request(log: &DriverLog, like: &[u8]) -> Result<String, String> {
-    let Ok(serde_json::Value::Object(mut stream)) = serde_json::from_slice(like) else {
+/// What makes `stream`, from what the control plane says of `like`: the same
+/// shards, replicas and retention.
+fn stream_request(stream: &str, like: &str, said: &[u8]) -> Result<String, String> {
+    let Ok(serde_json::Value::Object(mut made)) = serde_json::from_slice(said) else {
         return Err(format!(
-            "the control plane's answer about {} doesn't read",
-            log.like
+            "the control plane's answer about {like} doesn't read"
         ));
     };
     // Its own, or the control plane's to say.
     for field in ["tenant_id", "namespace", "routing", "incarnation"] {
-        stream.remove(field);
+        made.remove(field);
     }
-    stream.insert("stream".to_owned(), log.stream.clone().into());
-    Ok(serde_json::Value::Object(stream).to_string())
+    made.insert("stream".to_owned(), stream.into());
+    Ok(serde_json::Value::Object(made).to_string())
 }
 
-impl Grants for Https {
-    fn make_log(&mut self, log: &DriverLog) -> Result<(), String> {
+impl Https {
+    /// Makes `stream` in `namespace` as `like` is, which `felixd init` made.
+    fn make_like(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String> {
         let streams = format!(
-            "/v1/tenants/{}/namespaces/{FELIXD_NAMESPACE}/streams",
+            "/v1/tenants/{}/namespaces/{namespace}/streams",
             self.conn.tenant
         );
-        let (status, like) = self.request("GET", &format!("{streams}/{}", log.like), "")?;
+        let (status, said) = self.request("GET", &format!("{streams}/{like}"), "")?;
         let refused = |what: &str, status: u16, answer: &[u8]| {
             let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
             Err(format!("{what} ({status}): {}", escape(shown)))
@@ -739,25 +799,31 @@ impl Grants for Https {
             200 => {}
             404 => {
                 return Err(format!(
-                    "the cluster has no stream {} in {FELIXD_NAMESPACE}, so felixd isn't set up \
-                     there: run fx cluster init first",
-                    log.like
+                    "the cluster has no stream {like} in {namespace}, so felixd isn't set up \
+                     there: run fx cluster init first"
                 ));
             }
-            _ => return refused("the control plane didn't say how", status, &like),
+            _ => return refused("the control plane didn't say how", status, &said),
         }
-        let body = log_request(log, &like)?;
+        let body = stream_request(stream, like, &said)?;
         let (status, answer) = self.request("POST", &streams, &body)?;
         match status {
-            // There already: from a machine of this name, whose driver's epochs
-            // go on from it.
+            // There already.
             200..=299 | 409 => Ok(()),
             _ => refused(
-                &format!("the control plane didn't make {}", log.stream),
+                &format!("the control plane didn't make {stream}"),
                 status,
                 &answer,
             ),
         }
+    }
+}
+
+impl Grants for Https {
+    // One that is there already is from a machine of this name, whose driver's
+    // epochs go on from it.
+    fn make_log(&mut self, log: &DriverLog) -> Result<(), String> {
+        self.make_like(FELIXD_NAMESPACE, &log.stream, &log.like)
     }
 
     fn add_rule(&mut self, rule: &Policy) -> Result<(), String> {
@@ -965,6 +1031,10 @@ pub(crate) fn with_grant_json(json: &str) -> String {
 /// nothing the first did not, and removing a rule or a grouping removes
 /// every copy of it. A driver's logs come first, since that fails where
 /// felixd isn't set up.
+///
+/// A member of the control plane that isn't its leader answers once the leader
+/// has the rule, and may apply it itself a moment later. Until then it refuses the
+/// grouping, for the role has no rule there, so that is asked again.
 pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), String> {
     for log in &grant.logs {
         grants.make_log(log)?;
@@ -972,7 +1042,15 @@ pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), St
     for rule in &grant.rules {
         grants.add_rule(rule)?;
     }
-    grants.add_grouping(&grant.grouping).map_err(|e| {
+    let mut said = grants.add_grouping(&grant.grouping);
+    for _ in 0..GROUPING_TRIES {
+        if !said.as_ref().is_err_and(|e| e.contains(NO_RULES)) {
+            break;
+        }
+        std::thread::sleep(GROUPING_WAIT);
+        said = grants.add_grouping(&grant.grouping);
+    }
+    said.map_err(|e| {
         format!(
             "{e}; {} for {} was written and grants nothing without the grouping",
             grant.rights(),

@@ -109,7 +109,10 @@ console is the way in.
   its volumes, networks and streams are deleted, and its history stays on the log. `fx
   app keep` makes it an ordinary app with the full promise of room. It stays cut off
   until its networks are changed by hand.
-- **It may end sooner** when the machine needs the room (0035).
+- **It may end sooner** when the machine needs the room (0035). A copy ends whole, the
+  one with the least time left first, and then the room is looked at again. A copy is
+  made, or goes on after a pause, only with three times the line free. With less it
+  would be paused again a moment later.
 - **It isn't backed up,** and a backup policy that matches by name skips it.
 
 ### Requests
@@ -131,7 +134,7 @@ copy is the update that the real one gets, which is the point.
 |---|---|
 | A workload that starts from another's state at an offset, with empty inputs | felixd. It restores a snapshot already. New is a spec that names whose |
 | A pause that the driver ends by itself (built: `QemuHost::pause`), and a request that asks for it on every machine | vm-qemu's driver |
-| Clones with the mark, and the rule on room | `nl-storage-local`, after 0033 |
+| Clones with the mark, after 0033, and somebody who asks the rule on room (built: `tries::look`, `Store::end_try`) | `nl-storage-local` |
 | A range twice, for a network marked as a copy's | The address controller |
 | `apps` as a running program | 0025 |
 
@@ -250,7 +253,8 @@ name. The request is tried on a copy of it, so a refusal is shown before anyone 
 
 1. **Undo as a function and `fx undo --dry-run`.** Needs only the records that admission
    writes for typed requests (step 2 of the plan). Then sending.
-2. The room rule in storage-local, after 0033's partition.
+2. The room rule in storage-local. The rule and the mark are built. Making a clone and
+   looking at the room wait for 0033's partition.
 3. The pause with a limit, in the VM driver.
 4. Copies of VMs, once tunnels are there.
 5. Programs, once felixd starts a workload from another's state.
@@ -265,4 +269,6 @@ name. The request is tried on a copy of it, so a refusal is shown before anyone 
 - **Copying to another machine,** when the first has too little memory. It is a real
   copy over the network and takes the full room there. Close to moving a volume (0022).
 - **The line in 0035** and the 20,000 pieces come from one probe. Real disks will move
-  them.
+  them. Ending a copy empties its files and doesn't remove them, and that was faster on
+  a loop device: 0.15 s for 20,000 pieces and 0.8 s for 100,000, where the probe's
+  removal took about 0.16 ms for each. The rule still counts with the slower number.

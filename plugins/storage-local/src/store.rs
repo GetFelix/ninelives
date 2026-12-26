@@ -18,6 +18,7 @@ use nl_vm_images::ImageId;
 use crate::id::{Key, VolumeId};
 use crate::images::{ImageError, Images};
 use crate::state::{MAX_SNAPSHOTS, Record, RecordError};
+use crate::tries::{MAX_PIECES, Try};
 
 /// A volume's length must be a whole number of these, so QEMU can read and
 /// write it with `O_DIRECT` on any disk the data partition sits on.
@@ -133,6 +134,13 @@ pub enum StepError {
     NoSnapshot,
     /// A snapshot past [`MAX_SNAPSHOTS`].
     TooManySnapshots,
+    /// A snapshot or a grow of a volume of a try, which is promised no room
+    /// (0035).
+    OfTry,
+    /// The volume is not of a try, so it is never ended for room.
+    NotOfTry,
+    /// The try the volume was of has ended: only a delete is left.
+    Ended,
     /// A roll back to this snapshot did not finish, so the volume's file may
     /// be either one. Repeat it, or delete the volume.
     RollingBack(VolumeId),
@@ -165,6 +173,9 @@ impl fmt::Display for StepError {
             Self::Deleted => f.write_str("the volume was deleted"),
             Self::NoSnapshot => f.write_str("no such snapshot"),
             Self::TooManySnapshots => write!(f, "the volume has {MAX_SNAPSHOTS} snapshots"),
+            Self::OfTry => f.write_str("the volume is of a try, which is promised no room"),
+            Self::NotOfTry => f.write_str("the volume is not of a try"),
+            Self::Ended => f.write_str("the try has ended"),
             Self::RollingBack(name) => write!(f, "a roll back to {name} did not finish"),
             Self::Mismatch(what) => write!(f, "volume file: {what}"),
             Self::Image(e) => e.fmt(f),
@@ -206,7 +217,7 @@ pub struct Facts {
     /// Bytes the store may promise to volumes.
     pub capacity: u64,
     /// Bytes promised: the sum of live volumes' and their snapshots'
-    /// lengths.
+    /// lengths. A try's volumes are promised none (0035).
     pub allocated: u64,
     /// Bytes the volumes' files take on disk, which thin volumes keep below
     /// `allocated`.
@@ -484,6 +495,7 @@ impl Store {
             length,
             deleted: false,
             owner: Some(owner.clone()),
+            of_try: None,
             attach: 0,
             version: 0,
             attached: false,
@@ -506,6 +518,9 @@ impl Store {
             return Err(StepError::Deleted);
         }
         Self::settled(&r)?;
+        if r.of_try.is_some() {
+            return Err(StepError::OfTry);
+        }
         if length < r.length {
             return Err(StepError::Shrink { length: r.length });
         }
@@ -656,6 +671,9 @@ impl Store {
             let length = r.length;
             return self.commit(step, Some(r), length, false);
         }
+        if r.of_try.is_some() {
+            return Err(StepError::OfTry);
+        }
         if r.snapshots.len() >= MAX_SNAPSHOTS {
             return Err(StepError::TooManySnapshots);
         }
@@ -782,6 +800,7 @@ impl Store {
             length,
             deleted,
             owner: None,
+            of_try: None,
             attach: 0,
             version: 0,
             attached: false,
@@ -856,6 +875,9 @@ impl Store {
         direct: bool,
     ) -> Result<OwnedFd, StepError> {
         Self::settled(r)?;
+        if r.of_try.as_ref().is_some_and(|t| t.ended) {
+            return Err(StepError::Ended);
+        }
         let mut flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
         flags |= if read_only {
             OFlags::RDONLY
@@ -999,6 +1021,102 @@ impl Store {
         Ok(changed)
     }
 
+    /// The tries there are, each with its volumes, for [`crate::tries::look`].
+    /// `pieces` counts the pieces of a volume's file. An ended volume is not in
+    /// it once its file is empty. Until then, and while another volume of its
+    /// copy hasn't ended, the copy is there with its time over: the end was
+    /// interrupted, or a VM that isn't paused has written to the file since.
+    /// One volume that can't be read doesn't hide the others: a record that
+    /// doesn't parse has no mark, and a file whose pieces can't be counted has
+    /// as many as a try may have.
+    pub fn tries(
+        &self,
+        mut pieces: impl FnMut(&VolumeId, OwnedFd) -> io::Result<u64>,
+    ) -> Result<Vec<Try>, StepError> {
+        let mut out: Vec<Try> = Vec::new();
+        for name in Self::names(&self.state)? {
+            let Ok(id) = VolumeId::new(&name) else {
+                continue;
+            };
+            let Ok(Some(r)) = self.read_record(&id) else {
+                continue;
+            };
+            let Some(of) = r.of_try.filter(|_| !r.deleted) else {
+                continue;
+            };
+            let ends = if of.ended { 0 } else { of.ends };
+            let volume = match self.file_length(&id) {
+                Ok(None) => None,
+                Ok(Some((0, 0))) if of.ended => None,
+                _ => {
+                    let count = openat(
+                        &self.volumes,
+                        file_name(&id),
+                        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                        Mode::empty(),
+                    )
+                    .map_err(io::Error::from)
+                    .and_then(|fd| pieces(&id, fd))
+                    .unwrap_or(MAX_PIECES);
+                    Some((id.clone(), count))
+                }
+            };
+            let at = match out.iter().position(|t| t.copy == of.copy) {
+                Some(at) => at,
+                None => {
+                    out.push(Try {
+                        copy: of.copy,
+                        ends,
+                        volumes: Vec::new(),
+                    });
+                    out.len().saturating_sub(1)
+                }
+            };
+            if let Some(t) = out.get_mut(at) {
+                t.ends = t.ends.min(ends);
+                t.volumes.extend(volume);
+            }
+        }
+        out.retain(|t| !t.volumes.is_empty());
+        Ok(out)
+    }
+
+    /// Ends one volume of a try and gives its room back, while a QEMU may
+    /// still have the file. This is the one place where the store takes data
+    /// away with no step that asks for it, and it takes only a volume whose
+    /// record has the mark (0035).
+    ///
+    /// The file is emptied and not removed. Removing it would give nothing
+    /// back while it is open, and what a VM that isn't paused then writes
+    /// would be in a file with no name, where no later look finds it. So the
+    /// driver stops the VM and deletes the volume as it always does. The
+    /// record says so first: an emptied file is never opened as a disk.
+    /// Repeating it empties the file again.
+    pub fn end_try(&mut self, id: &VolumeId) -> Result<(), StepError> {
+        let mut r = Self::live(self.read_record(id)?)?;
+        let Some(of) = &mut r.of_try else {
+            return Err(StepError::NotOfTry);
+        };
+        if !of.ended {
+            of.ended = true;
+            self.write_record(id, &r)?;
+        }
+        let fd = match openat(
+            &self.volumes,
+            file_name(id),
+            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        regular_length(&fd).map_err(|e| StepError::Mismatch(format!("{id}: {e}")))?;
+        ftruncate(&fd, 0)?;
+        fsync(&fd)?;
+        Ok(())
+    }
+
     fn names(dir: impl AsFd) -> Result<Vec<String>, StepError> {
         let mut out = Vec::new();
         for entry in Dir::read_from(dir)? {
@@ -1082,7 +1200,9 @@ impl Store {
             if r.deleted {
                 continue;
             }
-            facts.allocated = facts.allocated.saturating_add(r.length);
+            if r.of_try.is_none() {
+                facts.allocated = facts.allocated.saturating_add(r.length);
+            }
             facts.volumes = facts.volumes.saturating_add(1);
             if let Some((_, blocks)) = self.file_length(&id)? {
                 facts.written = facts.written.saturating_add(blocks);

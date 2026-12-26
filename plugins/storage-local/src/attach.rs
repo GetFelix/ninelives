@@ -264,7 +264,7 @@ fn list(store: &Store, after: Option<&VolumeId>) -> Reply {
 /// The refusal a store error is sent as.
 pub fn reason(e: &StepError) -> Reason {
     match e {
-        StepError::Missing | StepError::Deleted => Reason::NoVolume,
+        StepError::Missing | StepError::Deleted | StepError::Ended => Reason::NoVolume,
         StepError::Owner => Reason::Owner,
         StepError::Fenced { .. } => Reason::Fenced,
         StepError::InUse => Reason::InUse,
@@ -275,6 +275,8 @@ pub fn reason(e: &StepError) -> Reason {
         | StepError::Shrink { .. }
         | StepError::NoSnapshot
         | StepError::TooManySnapshots
+        | StepError::OfTry
+        | StepError::NotOfTry
         | StepError::Record(_)
         | StepError::Io(_) => Reason::Failed,
         StepError::Image(e) => image_reason(e),

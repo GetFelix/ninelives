@@ -159,8 +159,8 @@ is cut keeps what needs attention.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Programs, Machines and each machine's page, Volumes and
-  each volume's page, Names,
+  cluster on Overview, Programs, Machines and each machine's page, Virtual
+  machines, Volumes, Networks and a page for each of those, Names,
   Requests, Why, Audit (one of its sources), the resource tree and the request
   strip, starts entries from the Library, runs a module of the person's own from
   Run and stops a program from Programs; every other page says "not available
@@ -230,7 +230,9 @@ and client certificate:
 | How far behind a workload is | its last output, latest snapshot or merge log, against the ends of its inputs |
 | Machines | the `nodes` and `drains` caches |
 | Requests | the last 50 on `sys.intake`, for workloads and for VMs, volumes, networks and the like, and admission's answers on `wl.admission.out`. The copies of rules and revocations that nodes write there are no requests, and are left out |
-| Volumes | `vm-placement`'s records of them on `wl.vm-placement.out`, in the namespace `system` |
+| Virtual machines | Where each is and what its machine refuses: `vm-placement`'s records on `wl.vm-placement.out`, in the namespace `system`. How it runs: `vm-placement`'s view in the `views` cache there, and the `observed` cache in the namespace the app is connected to |
+| Volumes | `vm-placement`'s records of them on the same stream |
+| Networks and leases | The address controller's records on `wl.ipam.out`, in `system` |
 
 It looks every two seconds, and every read is bounded, so a look costs the
 same however long the streams are. A record is read once: while a stream has
@@ -268,7 +270,8 @@ and how many it counts that it holds, which programs it claims, labels, the
 effects it performs, record level and determinism ABI, cores and memory, and a
 hash that changes when the machine reboots. It says whether the machine is
 marked to drain and whether it has read a drain mark. Below are the programs it
-holds, each linking to Programs, and the virtual machines last seen on it.
+holds, each linking to Programs, and the virtual machines last seen on it, each
+linking to its page.
 
 What a cluster does not show:
 
@@ -373,10 +376,9 @@ the page says it is not running and shows the rest.
 
 **Volumes and networks** (`/r/volume`, `/r/network`, and a page for each). Both
 are things of their own, with a path and a history, and stay when a VM goes
-([volumes-and-networks.md](volumes-and-networks.md)). A cluster shows its volumes,
-as "Volumes on a cluster" below says. Networks and virtual machines are on the sample
-only: on a cluster their addresses say "not available yet" and the sidebar does not
-list them. Nothing here makes, attaches or detaches anything yet.
+([volumes-and-networks.md](volumes-and-networks.md)). What a cluster shows of them,
+and of its virtual machines (`/r/vm`), is under "Virtual machines, volumes and
+networks on a cluster" below. Nothing here makes, attaches or detaches anything yet.
 
 On the sample, a volume's page starts with its state, what that means and the VM it is attached
 to. Under that are its size, the room set aside for it and what is used of it, its
@@ -404,15 +406,21 @@ The sample's volumes and networks are in `src/volumes.rs` and `src/networks.rs`,
 with the fields of the records they are read from. The pages are drawn from
 what the plugins declare, by `src/pages/resource.rs`.
 
-**Volumes on a cluster.** The list and each volume's page come from the records
-`vm-placement` keeps, and only read. The first look reads the records from the
-start, or the last 1,048,576 of them; each later look reads what is new. No program
-in an image writes these records yet, so today the list is empty.
+**Virtual machines, volumes and networks on a cluster.** The lists and the pages come
+from the records that `vm-placement` and the address controller keep, and only read.
+The first look reads each of the two streams from the start, or its last 1,048,576
+records; each later look reads what is new. A cluster has these records once its
+controllers run, which `fx cluster init --programs` starts
+([system/controllers](../../system/controllers/README.md)). Until then the lists are
+empty.
 
-The list has each volume's state, size, machine, VM and owner. Those that need a
-person come first: one whose machine cannot do what was asked, then one whose
-machine is down, then one whose record this build cannot read. The Problem column
-gives the machine's own reason, or why the record cannot be read. A volume's page
+What needs a person comes first in each list, and a Problem column says what it is,
+in the machine's own words where a machine gave a reason. When older records were
+not read, or a name cannot be shown, the page says that something may be missing.
+
+*Volumes.* The list has each volume's state, size, machine, VM and owner. First is one
+whose machine cannot do what was asked, then one whose
+machine is down, then one whose record this build cannot read. A volume's page
 adds what its state means, its image, its file and the decision that made it.
 
 - A volume's machine is down when Machines says that it stopped reporting. If the
@@ -421,15 +429,44 @@ adds what its state means, its image, its file and the decision that made it.
 - The decision is on admission's log in `system`. Its link opens Why when the app is
   connected to `system`. In another namespace the same offset is another record, so
   there the page gives the `fx why` command.
-- When older records were not read, or a volume's name cannot be shown, the page
-  says that volumes may be missing.
-- Reading needs `stream.read` on `wl.vm-placement.out` in `system`. Without it the
-  page names that grant, and the other pages work as before.
+- Reading needs `stream.subscribe` on `wl.vm-placement.out` in `system`. Without it
+  the page names that grant, and the other pages work as before.
 
 The records do not hold the room a volume uses, its snapshots, the VM it was made
 for or its history, so the pages leave these out and say so once. Nor do they
 say that a detach is under way: a volume reads as free while the VM it was detached
 from may still have it open.
+
+*Virtual machines.* What is known of one comes from two reads, each with a grant of
+its own: where it is, who owns it and what its machine refuses
+(`stream.subscribe` on `wl.vm-placement.out` in `system`), and what it should be and
+what its machine last said of it (`cache.read` on `views` in `system` and on
+`observed`). With only one of them the page shows what that one holds, and names the
+grant for the other.
+
+| State | What it means |
+|---|---|
+| running, starting, stopping, stopped | What its machine says. One that is wanted off and still runs is stopping |
+| waiting to start | It is wanted on, and its machine has not started it or said anything of it |
+| being made | `vm-placement` has placed it, and its disks are not all there yet |
+| paused | Its machine's disk is full, or has no room for a copy |
+| crashed, fenced | It ended without being asked to, or its machine lost the right to run it |
+| machine down | Its disks are on a machine that does not report |
+
+A VM's page has its machine, vCPUs, memory, owner and the decision that made it, its
+disks, each linking to its volume, and its network cards with their addresses, or
+why a card has none. When a VM was changed after it started, the page says that it takes the change at its
+next start. A disk that `vm-placement` gave it and that is not in its entry yet reads
+"not handed over yet".
+
+*Networks.* The list has each network's kind, range, how much of it is in use and its
+gateway. A network's page adds its DNS servers, the decision that made it and its
+leases: the address, VM, card, MAC and decision of each, or why the card got none.
+Reading needs `stream.subscribe` on `wl.ipam.out` in `system`.
+
+The records do not hold what a VM uses of its CPU and memory, its console, whether
+the machines hear each other on a network, or any history, so the pages leave these
+out and say so once.
 
 **Requests** (`/activity`) lists the last 50 requests with admission's answers.
 
@@ -481,7 +518,7 @@ hour, unless it was drained first. Mission control keeps nothing between
 starts, so after a start it finds only the lost machines a lease still names.
 
 The pages read a `Feed` (`src/feed.rs`): the machines, the workloads, the
-requests, the names, the virtual machines and the volumes, each with how much is known of
+requests, the names, the virtual machines, the volumes and the networks, each with how much is known of
 it: being read, current, out of date, refused or failed. `src/follow.rs` fills it from a cluster. A page that a
 cluster does not fill says "not available yet" and what it waits for (`waits`
 in `src/pages.rs`). To see this without a
@@ -832,12 +869,15 @@ T120). In short:
   its disks and networks lead to each other, and that every field a page declares
   is filled. `scripts/mission_control_pages.py` opens a volume in each state and
   each kind of network, and fails if a cluster's page shows one of the sample's.
-- Volumes on a cluster: tests in `src/volumes/read.rs` turn the reader's records
-  into the pages' volumes, and those in `src/volumes/kept.rs` hold each state and what
-  is said of records that were not read. Tests in `src/pages/resource/volumes.rs`
-  hold the order, the counts, a machine that is not known to be up, and where a
-  decision leads. One in `src/follow/tests.rs` checks that volumes that cannot be
-  read change nothing else. The page script opens both pages in every `?state=`.
+- Virtual machines, volumes and networks on a cluster: tests in `src/vms/read.rs`,
+  `src/volumes/read.rs` and `src/networks/read.rs` turn the reader's records into what
+  the pages show. Those in `src/vms/tests.rs`, `src/volumes/kept.rs` and
+  `src/networks/kept.rs` hold each state and what is said of records that were not
+  read, or of the one read that is missing. Tests in `src/pages/resource/` hold the
+  order, the counts, a machine that is not known to be up, a disk that is not handed
+  over, and where a decision leads. Those in `src/follow/tests.rs` check that one of
+  them that cannot be read changes nothing else. The page script opens every list and
+  page in every `?state=`.
 - Machines on a cluster: tests in `src/follow/tests.rs` turn a look into the
   pages' machines (draining, an entry that cannot be read, a lost machine and
   its leases). Tests in `src/pages/machines/found.rs` hold the order, the counts

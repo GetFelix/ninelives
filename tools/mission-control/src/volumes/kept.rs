@@ -126,14 +126,11 @@ pub(crate) fn sample() -> Kept {
             "ci-data",
             Record {
                 image: Some("getfelix/alpine-3.21".to_string()),
-                ..record(247, 20, Some("worker-2"), Some("ci-cache"))
+                ..record(247, 20, Some("worker-2"), Some("ci"))
             },
         ),
         entry("cold-store", record(392, 250, None, None)),
-        entry(
-            "ledger",
-            record(230, 200, Some("worker-3"), Some("pg-replica")),
-        ),
+        entry("ledger", record(230, 200, Some("worker-3"), Some("db"))),
         Entry {
             name: "mail".to_string(),
             record: Err("format 2, not 1, the volume records this build reads".to_string()),
@@ -142,7 +139,7 @@ pub(crate) fn sample() -> Kept {
             "photos",
             Record {
                 refused: Some("too little room: 120 GiB asked for, 64 GiB free".to_string()),
-                ..record(263, 120, Some("worker-1"), Some("win-test"))
+                ..record(263, 120, Some("worker-1"), Some("files"))
             },
         ),
         entry("reports", record(189, 50, Some("worker-3"), None)),

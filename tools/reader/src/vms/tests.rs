@@ -34,6 +34,41 @@ fn granted(request: u64, kind: &str, key: &str, body: Value) -> Vec<u8> {
     out("out", &format!("{resource}/{key}"), &decision)
 }
 
+#[test]
+fn what_is_wanted_is_the_entry_vm_placement_writes() {
+    use crate::testing::drivers::vm_entry;
+    let web = wanted(&vm_entry("on")).unwrap();
+    assert!(web.on);
+    assert_eq!((web.vcpus, web.memory_mib), (2, 256));
+    let disk = WantedDisk {
+        id: "web-1-boot".to_owned(),
+        serial: Some("boot".to_owned()),
+        boot: true,
+        read_only: false,
+    };
+    assert_eq!(web.disks, [disk]);
+    assert!(web.cards.is_empty());
+    assert!(!wanted(&vm_entry("off")).unwrap().on);
+    let cards = br#"{"format":1,"power":"on","spec":{"vcpus":1,"memory_mib":128,
+        "disks":[{"volume":"v1","read_only":true}],"nics":[{"mac":"02:4e:00:00:00:01","vlan":3}]}}"#;
+    let cards = wanted(cards).unwrap();
+    assert_eq!(cards.cards, ["02:4e:00:00:00:01"]);
+    assert!(cards.disks[0].read_only && cards.disks[0].serial.is_none());
+    for (bytes, why) in [
+        (&b"x"[..], "not JSON"),
+        (br#"{"format":2}"#, "not format 1"),
+        (br#"{"format":1,"power":"half"}"#, "power is neither"),
+        (br#"{"format":1,"power":"on"}"#, "no spec"),
+        (
+            br#"{"format":1,"power":"on","spec":{}}"#,
+            "no list of disks",
+        ),
+    ] {
+        let error = wanted(bytes).unwrap_err();
+        assert!(error.starts_with(why), "{error}");
+    }
+}
+
 fn description() -> Value {
     json!({"vcpus": 2, "memory_mib": 2048, "disks": [
         {"size_gib": 20, "image": "lib/debian-13", "boot": true},

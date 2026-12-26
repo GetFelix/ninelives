@@ -600,6 +600,8 @@ impl NodeGrant {
                 user: format!("group:{iss}#{CONSOLE}-node-{node}"),
                 role,
             },
+            // It makes its VMs' streams itself, by the seed's rule.
+            log: None,
         }
     }
 

@@ -94,3 +94,45 @@ fn printing_needs_no_felix() {
     .unwrap();
     assert!(config.felix.is_none());
 }
+
+/// A role variant of the image's service gives its ports by the environment,
+/// beside or in place of `--port`; a service named twice either way is refused.
+#[test]
+fn ports_from_the_environment() {
+    let with = |ports: &'static str, args: &[&str]| {
+        let env = |key: &str| match key {
+            "NL_FIGURES_PORTS" => Some(ports.to_owned()),
+            _ => ENV
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_owned()),
+        };
+        Config::from(args.iter().map(|a| (*a).to_owned()), env)
+    };
+    let config = with(
+        " broker=127.0.0.1:9100  controlplane=127.0.0.1:9101 ",
+        &["--data", "/d"],
+    )
+    .unwrap();
+    let names: Vec<_> = config.ports.keys().map(|s| s.name()).collect();
+    assert_eq!(names, ["broker", "controlplane"]);
+    let config = with(
+        "broker=127.0.0.1:9100",
+        &["--port", "vm-driver=127.0.0.1:9102"],
+    )
+    .unwrap();
+    assert_eq!(config.ports.len(), 2);
+    assert!(with("", &[]).unwrap().ports.is_empty());
+    for (ports, args) in [
+        ("broker=127.0.0.1:9100 broker=127.0.0.1:9101", &[][..]),
+        (
+            "broker=127.0.0.1:9100",
+            &["--port", "broker=127.0.0.1:9100"][..],
+        ),
+        ("broker=10.0.0.1:9100", &[][..]),
+        ("broker", &[][..]),
+        ("nobody=127.0.0.1:1", &[][..]),
+    ] {
+        assert!(with(ports, args).is_err(), "{ports}");
+    }
+}

@@ -36,8 +36,8 @@
 #   init-build.sh build --work DIR --plugins [NAME...]
 #                                      the programs that aren't in every image
 #                                      (image_common.PROGRAMS), or those named:
-#                                      nl-credentials and nl-links, for every
-#                                      profile's production image, and a profile's
+#                                      nl-credentials, nl-links and nl-figures, for
+#                                      every profile's production image, and a profile's
 #                                      nl-net-bridge, nl-guest-dhcp,
 #                                      nl-vm-driver, nl-storage-local,
 #                                      nl-storage-replicated, nl-disk-relay,

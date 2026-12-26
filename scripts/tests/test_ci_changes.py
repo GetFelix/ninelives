@@ -175,7 +175,7 @@ class Outputs(unittest.TestCase):
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
                   "tools/boot.sh", "rootfs/x", "join/src/renewd.rs", "network/src/client.rs",
-                  "system/credentials-service/Cargo.lock", "system/links/Cargo.lock", "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
+                  "system/credentials-service/Cargo.lock", "system/links/Cargo.lock", "system/figures-service/Cargo.lock", "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -199,7 +199,7 @@ class Outputs(unittest.TestCase):
         # templates with the compute image (#584), and the credential service's
         # lock with the service (#613).
         before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|"
-                  r"system/(credentials-service|links)/(Cargo\.lock|rust-toolchain\.toml)$|"
+                  r"system/(credentials-service|links|figures-service)/(Cargo\.lock|rust-toolchain\.toml)$|"
                   r"issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"

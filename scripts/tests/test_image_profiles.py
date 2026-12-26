@@ -100,7 +100,7 @@ class Profiles(unittest.TestCase):
 
     def test_every_profiles_production_image_has_what_a_joined_machine_runs(self):
         own = list(ic.PRODUCTION_PROGRAMS)
-        self.assertEqual(own, ["nl-credentials", "nl-links"])
+        self.assertEqual(own, ["nl-credentials", "nl-links", "nl-figures"])
         paths = [f"{ic.JOIN_DIR}/{name}" for name in own]
         for profile in (ic.BASE_PROFILE, ic.load_profile("compute")):
             for variant in ic.VARIANTS:

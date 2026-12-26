@@ -83,6 +83,7 @@ NETWORK_BINS = ("nl-network",)
 PROGRAMS = {
     "nl-credentials": "system/credentials-service",
     "nl-links": "system/links",
+    "nl-figures": "system/figures-service",
     "nl-net-bridge": "plugins/net-bridge",
     "nl-guest-dhcp": "plugins/guest-dhcp",
     "nl-vm-driver": "plugins/vm-driver",
@@ -97,7 +98,7 @@ PROGRAMS = {
 PROGRAM_FEATURES = {"nl-backup": "host"}
 # What a joined machine runs in every profile, and nothing else does: the
 # production variant's (images/production/), since only that one joins.
-PRODUCTION_PROGRAMS = ("nl-credentials", "nl-links")
+PRODUCTION_PROGRAMS = ("nl-credentials", "nl-links", "nl-figures")
 # The issuer's seccomp program: allow-all until nl-issuer has a profile of
 # its own in images/seccomp/ (#272). Its user, Landlock and its empty
 # capability set are what hold it until then.

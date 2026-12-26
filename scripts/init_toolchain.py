@@ -55,7 +55,7 @@ DIST = "https://static.rust-lang.org/dist"
 CRATES = ("init", "issuer", "join", "network")
 # The crates of the programs that aren't in every image, by directory
 # (image_common.PROGRAMS), vendored by `vendor`.
-PLUGINS = ("system/credentials-service", "system/links", "plugins/net-bridge", "plugins/guest-dhcp", "plugins/vm-driver",
+PLUGINS = ("system/credentials-service", "system/links", "system/figures-service", "plugins/net-bridge", "plugins/guest-dhcp", "plugins/vm-driver",
            "plugins/storage-local-driver", "plugins/storage-replicated-driver", "plugins/storage-box-driver", "plugins/vm-backup", "system/tunnel")
 VENDOR_PLUGINS = "vendor-plugins"
 

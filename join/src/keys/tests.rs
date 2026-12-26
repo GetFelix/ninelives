@@ -5,7 +5,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
 use super::*;
 
-const ALL: [Kind; 7] = Kind::ALL;
+const ALL: [Kind; 15] = Kind::ALL;
 const BROKER: [Kind; 2] = [Kind::BrokerTls, Kind::BrokerInternal];
 
 fn verifies(key: &Key, sig: &[u8], exporter: &[u8; 32], nonce: &[u8; 32], id: &[u8; 16]) -> bool {
@@ -33,7 +33,7 @@ fn one_key_per_kind_in_order() {
 }
 
 #[test]
-fn kinds_must_be_one_to_six_and_increasing() {
+fn kinds_must_be_some_and_increasing() {
     for bad in [
         &[][..],
         &[Kind::BrokerInternal, Kind::BrokerTls][..],
@@ -126,7 +126,7 @@ fn damaged_saved_files_are_refused() {
     assert_eq!(KeySet::decode(&empty).unwrap_err(), KeyError::BadFile);
     // An unknown kind, a repeated kind, a key that is not PKCS#8.
     let first = set.keys().first().unwrap();
-    for (kind, body) in [(9u8, None), (2, None), (3, Some(&[0u8; 40][..]))] {
+    for (kind, body) in [(16u8, None), (2, None), (3, Some(&[0u8; 40][..]))] {
         let mut bytes = Vec::new();
         records::push(&mut bytes, TAG_VERSION, &KEYS_VERSION.to_be_bytes()).unwrap();
         let mut c = vec![first.kind().wire()];

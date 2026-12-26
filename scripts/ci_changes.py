@@ -29,6 +29,9 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
   scripts, and boot-run.sh and the boot set it prepares qemu from.
+- `fx_cluster`: fx's volumes, networks and VMs on a broker
+  (scripts/fx_e2e.py): fx and what it reads with, the two controllers and
+  their crates, admission, the script, and the felix and felixd pins.
 
 Anything but a pull request runs everything. `lint` and `python` always
 run and are not listed.
@@ -53,9 +56,14 @@ IMAGE = re.compile(
 
 # The compute profile's own inputs, beyond what every image build reads: the
 # profile, the kernel options it adds, the volumes partition (its templates
-# and PID 1's side), and the scripts that make a profile's image differ.
+# and PID 1's side), the scripts that make a profile's image differ, and the
+# pins of the plugins' programs it installs (their locks and toolchains, and
+# the build that vendors them): a lock that names an unpinned source fails
+# only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
     r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$)|"
+    r"plugins/(net-bridge|guest-dhcp|vm-driver|storage-local-driver)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening)\.py$|"
     r"scripts/(image-build|kernel_build)\.sh$|tools/image\.sh$|\.github/workflows/ci\.yml$)")
@@ -127,6 +135,12 @@ GUEST_BOOT = re.compile(
     r"^(plugins/vm-qemu/|scripts/(guest_boot\.py|boot-run\.sh|bootstrap\.sh|image_lock\.py|fetch_image\.py)$|"
     r"tools/guest-boot\.sh$|images/(tools\.toml|debian\.lock)$)")
 
+# What the fx cluster test runs: fx, the controllers' workloads and the crates
+# they decide with, NineLives' admission, its script, and the pins it fetches.
+FX_CLUSTER = re.compile(
+    r"^(tools/(fx|reader|start)/|system/(controllers|admission)/|plugins/(ipam|vm-placement|vm-qemu)/|"
+    r"scripts/fx_e2e\.py$|images/(components|tools)\.toml$)")
+
 # The source archive's inputs, and what it is made with.
 SOURCES = re.compile(
     r"^(images/(components\.toml|debian[-a-z0-9]*\.lock)$|kernel/(VERSION$|resolved/)|"
@@ -146,7 +160,9 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     def touched(pattern: re.Pattern) -> bool:
         return everything or any(pattern.match(f) for f in files)
 
-    run = touched(IMAGE)
+    # A compute input that no other image reads (a plugin program's lock)
+    # still needs the init and the join, which the compute image waits for.
+    run = touched(IMAGE) or touched(COMPUTE)
     full = run and touched(FULL)
     out = {
         "run": run,
@@ -159,6 +175,7 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     out["compute"] = run and (full or touched(COMPUTE))
     out["sources"] = common or touched(SOURCES)
     out["guest_boot"] = common or touched(GUEST_BOOT)
+    out["fx_cluster"] = common or touched(FX_CLUSTER)
     return {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in out.items()}
 
 

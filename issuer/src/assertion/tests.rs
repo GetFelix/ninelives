@@ -2,6 +2,9 @@
 
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
+use ninelives_join::state::Role;
+use ninelives_join::wire::Kind;
+
 use super::*;
 use crate::entry::Entry;
 use crate::renew::tests::{HOUR_MS, Lab, Machine, NOW};
@@ -186,6 +189,72 @@ fn a_broker_is_in_its_node_group() {
     assert!(claims.contains(r#""groups":["broker","node-core-1"]"#));
 }
 
+/// The machine's own services are each a principal and a group of their own.
+#[test]
+fn a_machine_s_services_are_in_their_own_groups() {
+    let mut lab = Lab::new();
+    let core = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    for (kind, name) in [
+        (Kind::CredentialsClient, "credentials"),
+        (Kind::FiguresClient, "figures"),
+    ] {
+        let token = jwt(assert_as(&mut lab, &mut a, core.leaf(kind), NOW));
+        let (_, claims, signed) = open(&token, a.active());
+        assert!(signed);
+        let sub = subject(&core, kind);
+        assert!(sub.ends_with(&format!("/{name}")));
+        assert!(claims.contains(&format!(r#""sub":"{sub}""#)));
+        assert!(claims.contains(&format!(r#""groups":["{name}"]"#)));
+    }
+}
+
+/// A core machine's felixd for the system programs is a node of their
+/// namespaces (0019) and may run admission; its other felixd is neither.
+#[test]
+fn a_core_machine_s_system_felixd_is_a_node_of_the_system_programs() {
+    let mut lab = Lab::new();
+    let core = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    for (kind, groups) in [
+        (
+            Kind::FelixdSystemClient,
+            r#""groups":["felixd-system","felixd-core"]"#,
+        ),
+        (Kind::FelixdClient, r#""groups":["felixd"]"#),
+    ] {
+        let token = jwt(assert_as(&mut lab, &mut a, core.leaf(kind), NOW));
+        let (_, claims, _) = open(&token, a.active());
+        assert!(claims.contains(groups), "{claims}");
+    }
+}
+
+#[test]
+fn a_machine_s_drivers_are_also_in_the_group_that_may_claim_it() {
+    let mut lab = Lab::new();
+    lab.join(1, "core-1", NOW);
+    // A worker waits for a broker to reach.
+    lab.join_as(Role::Storage, 2, "s1", NOW);
+    let worker = lab.join_as(Role::Worker, 3, "w1", NOW);
+    let mut a = assertions(&lab);
+    for (kind, groups) in [
+        (Kind::TunnelClient, r#"["tunnel"]"#),
+        (Kind::VmQemuClient, r#"["vm-qemu","vm-qemu-node-w1"]"#),
+        (
+            Kind::StorageLocalClient,
+            r#"["storage-local","storage-local-node-w1"]"#,
+        ),
+        (Kind::GuestDhcpClient, r#"["guest-dhcp"]"#),
+    ] {
+        let token = jwt(assert_as(&mut lab, &mut a, worker.leaf(kind), NOW));
+        let (_, claims, _) = open(&token, a.active());
+        assert!(
+            claims.contains(&format!(r#""groups":{groups}"#)),
+            "{claims}"
+        );
+    }
+}
+
 #[test]
 fn only_felix_principals_get_one() {
     let mut lab = Lab::new();
@@ -196,6 +265,7 @@ fn only_felix_principals_get_one() {
         Kind::BrokerInternal,
         Kind::ControlPlaneApi,
         Kind::ControlPlaneRaft,
+        Kind::Credentials,
     ] {
         let answer = assert_as(&mut lab, &mut a, m.leaf(kind), NOW);
         assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Kind));

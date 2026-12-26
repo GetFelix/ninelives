@@ -55,12 +55,13 @@ const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name N
        nl-test-ceremony certify --state DIR --address IP:PORT... --out FILE";
 
 /// The files in the state directory.
-const KEY_FILES: [&str; 7] = [
+const KEY_FILES: [&str; 8] = [
     "issuer-root.key",
     "cluster-root.key",
     "internal-root.key",
     "raft-root.key",
     "storage-root.key",
+    "credentials-root.key",
     "people-root.key",
     "operator.key",
 ];
@@ -332,13 +333,23 @@ fn load_keys(state: &Path) -> Result<Keys, String> {
     let key = |name: &str| -> Result<Key, String> {
         Key::from_pkcs8(&read(&state.join(name), 4096)?).map_err(|e| format!("{name}: {e}"))
     };
-    let [issuer, cluster, internal, raft, storage, people, operator] = KEY_FILES;
+    let [
+        issuer,
+        cluster,
+        internal,
+        raft,
+        storage,
+        credentials,
+        people,
+        operator,
+    ] = KEY_FILES;
     Ok(Keys {
         issuer: key(issuer)?,
         cluster: key(cluster)?,
         internal: key(internal)?,
         raft: key(raft)?,
         storage: key(storage)?,
+        credentials: key(credentials)?,
         people: key(people)?,
         operator: key(operator)?,
     })
@@ -383,6 +394,7 @@ fn request(
         internal,
         raft,
         storage,
+        credentials,
         people,
         operator,
     ] = KEY_FILES;
@@ -392,6 +404,7 @@ fn request(
         (internal, &keys.internal),
         (raft, &keys.raft),
         (storage, &keys.storage),
+        (credentials, &keys.credentials),
         (people, &keys.people),
         (operator, &keys.operator),
     ] {

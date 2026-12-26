@@ -162,8 +162,10 @@ pub const TYPES: &[TypeRule] = &[
 
 /// The streams any workload may read though they are another's: the decisions
 /// here, which `vm-placement`, the address controller, `library` and `alerts`
-/// act on. Who may submit a request reads them anyway.
-const SHARED: &[&str] = &["wl.admission.out"];
+/// act on, and the two controllers' outputs, which each reads of the other. Who
+/// may submit a request reads them anyway. Neither controller could be started
+/// first otherwise: a workload that doesn't exist yet has no owner to share.
+const SHARED: &[&str] = &["wl.admission.out", "wl.ipam.out", "wl.vm-placement.out"];
 
 /// The policy this module is built with: felixd's own for workloads, and the
 /// decisions shared with the controllers. A workload reads its own streams and

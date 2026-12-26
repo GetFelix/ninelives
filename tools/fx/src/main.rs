@@ -27,6 +27,8 @@ mod render;
 mod replace;
 mod run;
 mod tokens;
+mod typed;
+mod vm;
 mod whatif;
 
 use std::io::Write;
@@ -69,20 +71,25 @@ fn run(command: Command) -> ExitCode {
             conn,
             control_plane,
         } => {
-            // A storage or core token's node grant, written before the
+            // What the new node may do that no other may, written before its
             // token: a grant with no token is no use to anyone, a token with
-            // no grant joins a machine whose broker cannot manage its node.
-            let node_grant = match &ask {
-                issuer::Ask::MakeToken { role, node, .. } if config::needs_grant(*role) => {
-                    Some(controlplane::NodeGrant::new(&conn.name, node))
+            // no grant joins a machine whose broker cannot manage its node,
+            // or whose drivers cannot claim it.
+            let node_grants = match &ask {
+                issuer::Ask::MakeToken { role, node, .. } => {
+                    let tenant = control_plane.as_deref().map(|c| c.tenant.as_str());
+                    match controlplane::NodeGrant::for_token(*role, &conn.name, tenant, node) {
+                        Ok(grants) => grants,
+                        Err(error) => return fail(&error),
+                    }
                 }
-                _ => None,
+                _ => Vec::new(),
             };
             if ask.writes() && !yes {
                 let mut text = issuer::preview(&ask, &conn);
-                if let Some(node_grant) = &node_grant {
+                if !node_grants.is_empty() {
                     text.push_str(&controlplane::preview_grant(
-                        node_grant,
+                        &node_grants,
                         control_plane.as_deref(),
                     ));
                 }
@@ -103,10 +110,10 @@ fn run(command: Command) -> ExitCode {
                 Err(error) => return fail(&error),
             };
             let mut granted = false;
-            if let Some(node_grant) = &node_grant {
+            if !node_grants.is_empty() {
                 let Some(cp) = control_plane.as_deref() else {
                     return fail(
-                        "a storage or core token needs its node's grant at the control plane: give \
+                        "a token needs its node's grant at the control plane: give \
                          --control-plane and its settings; no token was made",
                     );
                 };
@@ -114,10 +121,12 @@ fn run(command: Command) -> ExitCode {
                     Ok(grants) => grants,
                     Err(error) => return fail(&error),
                 };
-                match controlplane::grant(&mut grants, node_grant) {
-                    Ok(()) => granted = true,
-                    Err(error) => return fail(&format!("{error}; no token was made")),
+                for node_grant in &node_grants {
+                    if let Err(error) = controlplane::grant(&mut grants, node_grant) {
+                        return fail(&format!("{error}; no token was made"));
+                    }
                 }
+                granted = true;
             }
             match issuer::run(&mut link, &ask) {
                 Ok(got) => {
@@ -130,8 +139,8 @@ fn run(command: Command) -> ExitCode {
                         j
                     } else {
                         let mut t = String::new();
-                        if let (Some(node_grant), true) = (&node_grant, granted) {
-                            t.push_str(&controlplane::grant_text(node_grant));
+                        if granted {
+                            t.push_str(&controlplane::grant_text(&node_grants));
                         }
                         t.push_str(&issuer::text(&ask, &got));
                         t
@@ -599,6 +608,8 @@ fn run(command: Command) -> ExitCode {
             }
             library::Ask::Start(ask) => library_start(&ask),
         },
+        Command::Typed(given) => typed_request(&given),
+        Command::VmDescribe(ask) => vm_describe(&ask),
         Command::Run {
             module,
             path,
@@ -1021,6 +1032,86 @@ fn refused(wrong: &[String], code: ExitCode) -> ExitCode {
 /// with nothing settled, escaped, with exit status 1. `request` is the offset it asked
 /// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
 /// look for the decision rather than ask twice.
+/// `fx volume` and `fx network`: one typed request, decided and answered in
+/// `system`.
+fn typed_request(given: &typed::Given) -> ExitCode {
+    let command = given.ask.command();
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::send(&control, &intake, &given.ask, given.wait).await {
+            Ok(done) => {
+                let text = if given.json {
+                    typed::json(&done) + "\n"
+                } else {
+                    typed::text(&done)
+                };
+                out(&text, ExitCode::from(done.code()))
+            }
+            Err(typed::Stopped::Unasked(error)) => fail(&format!("fx {command}: {error:#}")),
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(asked_at), given.json)
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(request), given.json)
+            }
+        }
+    })
+}
+
+/// `fx vm describe`: a VM's description as a reconfigure names it, read in
+/// the namespace admission runs in.
+fn vm_describe(ask: &vm::Describe) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::describe(&control, &ask.name).await {
+            Ok((body, decision, seen)) => {
+                if !ask.json {
+                    let mut stderr = std::io::stderr().lock();
+                    let _ = writeln!(
+                        stderr,
+                        "{} as granted at wl.admission.out:{decision} in {}; send it back \
+                         changed with fx vm reconfigure {} -f <file> --if {seen}",
+                        ask.name,
+                        typed::CONTROL,
+                        ask.name
+                    );
+                }
+                let text = vm::described(&ask.name, &body, decision, seen, ask.json);
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
 fn request_stopped(command: &str, why: &str, request: Option<u64>, json: bool) -> ExitCode {
     if json {
         let mut j = render::run_stopped_json(why, request);

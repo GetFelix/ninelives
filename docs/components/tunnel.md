@@ -83,7 +83,8 @@ doesn't have the machine itself with the key of this boot. Such a list is from b
 the machine started, or from while it couldn't be heard, and then it can't say whom to cut
 off.
 
-It is started with `--incarnation` and felixd's own environment for reaching Felix.
+It is started with felixd's own environment for reaching Felix, and the join's
+`NINELIVES_INCARNATION`.
 
 ## Invariants
 

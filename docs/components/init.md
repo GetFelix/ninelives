@@ -97,13 +97,14 @@ design. Every one runs under its own non-zero uid from its first instruction
 | firewall | the init binary, `init firewall load` ([firewall.md](firewall.md)) | all | 0, run once, before the drop | Loads the S7 and S18 ruleset, compiled from this config at image build, before any interface is configured, so no packet arrives unfiltered, and before the drop, so no running service needs netfilter access. No `nft` or its libraries in the image. |
 | time | `chronyd` (Debian `chrony`) | all | 1 | Runs in the foreground (`-d`), starts non-root with only `CAP_SYS_TIME` (`-U`), ships its own seccomp filter (`-F 1`), opens no port (`port 0`, `cmdport 0`), and supports NTS. Its config, `images/chrony.conf`, has one source, the hypervisor's clock (`refclock PHC /dev/ptp0`), and no NTP or NTS server yet, so nothing on the network can move a qemu machine's clock. A physical machine has no hypervisor clock: until NTS servers are added for it, its clock is never synchronized and it cannot join ([#59](https://github.com/GetFelix/ninelives/issues/59)). The test image's qemu boot checks this: an NTP server on its network, at the gateway's address and an hour ahead, is never asked, its pushed packets are ignored, and the machine's wall clock stays with the host's, under KVM and under TCG (`boot_image.py --services --rogue-ntp`, CI's `boot-test` jobs). Two layers hold there, chronyd's config and the packet filter, which lets no service send to or receive on udp/123; the check does not say which. On the issuer image it runs on the issuer role. |
 | network, network-parse | `nl-network`, a small DHCPv4 client of our own in two services ([network.md](network.md)) | all | 1 | `network-parse` reads every frame from the network with no capability, no file and no socket but its listener at `/run/ninelives/network/parse`; `network`, the applier, holds `CAP_NET_ADMIN`, keeps one packet socket per NIC and drops `CAP_NET_RAW` once they are open, reads only the parser's typed answers, and applies a lease within fixed bounds by routing netlink, writing `/run/resolv/resolv.conf`. No hook script, so no shell is needed (S1). Every image runs both; the smoke test's machines lease their addresses from a DHCP server on the host's bridge, and the `--rogue-ntp` boot from qemu's (#265, #59). |
-| renew-felixd, renew-broker, renew-controlplane | `nl-renew` ([renew.md](renew.md)) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory; the broker's and felixd's also replace their service's dead Felix token chain ([felix-tokens.md](felix-tokens.md)). The init starts it like any other long-running service. It starts after the join, so the first certificate is already there. |
+| renew-felixd, renew-broker, renew-controlplane, renew-felixd-system | `nl-renew` ([renew.md](renew.md)) | the roles of the service it renews | 3 | Renews one service's certificate at that service's uid, writing only that service's credential directory; the broker's and both felixds' also look after their service's Felix tokens ([felix-tokens.md](felix-tokens.md)). The init starts it like any other long-running service. It starts after the join, so the first certificate is already there. |
 | join | the join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | all | 2, first boot only | The join's uid never runs again after it succeeds (T71). PID 1 starts it only when `$DATA/join/role` does not exist; the join writes that file last, after everything else it writes is synced. A machine with a broken join state is wiped and rejoins. |
 | nl-tpm | `nl-tpm` ([attested-join.md](attested-join.md#renewal)) | core | 3 | Signs renewals with the cluster key for the renewal helpers' uids; the only process that opens the TPM after the join. |
 | control-plane | Felix release | core | 3 | Raft over mutual TLS with the member's certificate, the API over TLS with the cluster's client CA, the bootstrap listener on loopback ([formation.md](formation.md)). |
 | form | `nl-form` ([formation.md](formation.md#the-cluster-tenant)) | core | 4, once each boot | Makes the cluster tenant through its own control plane's bootstrap listener, once, and records that it has; every later boot it reads the record and exits 0 at once. Its own uid, `form`, not the control plane's (below). |
 | broker, broker-storage | Felix release | core; storage | 4 | Needs the control plane. One program as two services, `broker` on core (internal-only) and its [role variant](#role-variants) `broker-storage` on storage (shards and clients), at one account; each advertises its machine's fixed address, which the issuer sends ([formation.md](formation.md#a-brokers-own-address)). |
 | felixd | felixd release | all | 5 | Needs Felix ([felixd-contract.md](../felixd-contract.md#starting)). |
+| felixd-system | felixd release | core | 5 | The felixd that runs the system programs, in the namespace `system` ([0019](../decisions/0019-system-programs-namespace.md)), at a uid of its own beside the other. |
 
 The Felix services are named for the directories the join writes their
 certificates into, `credentials/control-plane`, `credentials/broker` and
@@ -243,6 +244,17 @@ What each part is for:
   check` refuses 0, `init_gid`, `nl-stop`'s, `nl-inspect`'s, the service's
   own gid, one listed twice, more than four, and a gid no other service's
   `run_dir` has. A pool's slots get none.
+- `group_devices = ["/dev/net/tun"]`, on a service or its
+  `[service.children]`, lists devices the kernel makes `root:root 0600`
+  that the service, or each child of its pool, opens: `/dev/kvm` for the VM
+  driver's pool, so each QEMU opens it in its slot and the driver never
+  holds it (0017), and `/dev/net/tun` for net-bridge. PID 1 gives each to
+  the service's gid, or the pool's, `root` still the owner, 0660, at step
+  5. Only `/dev/kvm`, `/dev/net/tun`, `/dev/vhost-net` and
+  `/dev/vhost-vsock` can be given; `init check` refuses any other, one
+  listed twice, one the same sandbox's Landlock `devices` does not list,
+  a device given to two groups, and one whose group another service has in
+  its `groups`.
 - `volumes_dir = true` asks for `/var/lib/ninelives-volumes/<name>`, the
   service's own directory on the volumes partition, 0700 and the service's,
   made at step 5 once the partition is mounted and grown. An image with no
@@ -632,6 +644,14 @@ and reads only the kernel, the read-only root and directory entries on
    other source. It gets no launcher (its record says why), the clock is
    never marked synchronized, and the join waits, fail closed (S15,
    [#59](https://github.com/GetFelix/ninelives/issues/59)).
+   Each device a service or a pool lists in `group_devices` goes to its
+   group, with or without the data partition: opened `O_PATH` without
+   following a link, checked to be the character device with the number
+   the kernel gives it (KVM 10:232, tun 10:200, vhost-net 10:238,
+   vhost-vsock 10:241), its group set while its mode is still 0600, then
+   0660. Each is recorded (`device`, the path as `action`: `given` or
+   `absent`) and none stops boot or makes it `degraded`: a machine with no
+   KVM has no `/dev/kvm`, and a child whose sandbox names it fails to start.
 6. The cgroup tree, every limit written, ownership set
    ([cgroups](#cgroups)), and the init moved into `ninelives/init`. Before
    the limits, the init enables the iocost controller on the root's disk
@@ -3054,7 +3074,7 @@ an ordinary phase 3 service to the init
 proposed). The group write bit on the directory is for the helper; the
 service's own Landlock ruleset lists the directory as read-only.
 
-**Trust bundles.** The four roots live in `$DATA/trust/`, one file per
+**Trust bundles.** The roots live in `$DATA/trust/`, one file per
 root, written once by the join and writable by no service or helper
 afterwards, as [0008](../decisions/0008-ca-keys-and-machine-certificates.md)
 step 5 lays out. Each service's Landlock ruleset reads only the roots it

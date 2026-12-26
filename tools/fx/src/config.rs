@@ -387,10 +387,11 @@ logs every command with your name.
 grant lets a person, by the principal fx login prints, or a role assigned to
 people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
-volume.attach, volume.force, network.create, network.change, network.delete,
-network.attach, network.lan, network.vlan, image.read, image.upload,
-image.delete, node.reboot, node.poweroff, node.view, library.offer,
-app.start, app.stop, app.update, alert.set, alert.delete or workload.run,
+volume.attach, volume.force, volume.snapshot, volume.rollback, network.create,
+network.change, network.delete, network.attach, network.lan, network.vlan,
+image.read, image.upload, image.delete, node.reboot, node.poweroff,
+node.view, library.offer, app.start, app.stop, app.update,
+alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
 begins web-, and .* every one ('.' is any one character). An image is
 <namespace>_<name>, such as default_web-.*, and a program <namespace>.<id>.

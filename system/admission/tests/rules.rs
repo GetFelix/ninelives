@@ -175,6 +175,13 @@ fn every_type_needs_its_own_grant() {
         ("vm/delete", "db", json!({"volumes": "keep"})),
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
+        ("volume/snapshot", "pgdata", json!({"name": "monday"})),
+        ("volume/rollback", "pgdata", json!({"name": "monday"})),
+        (
+            "volume/delete-snapshot",
+            "pgdata",
+            json!({"name": "monday"}),
+        ),
         ("volume/delete", "pgdata", json!({})),
         (
             "volume/use-copy",
@@ -323,6 +330,23 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
     assert_eq!(admission.ask(BEN, "vm/create", "web-1", vm()), "no_grant");
 }
 
+/// What a volume held is as much a person's as the volume: another one made
+/// from it needs a grant there too.
+#[test]
+fn a_volume_from_a_snapshot_needs_a_grant_on_the_volume_it_is_of() {
+    let grants: &[&str] = &["volume.create=.*", "volume.snapshot=pgdata"];
+    let mut admission = Admission::new(&[(ANA, grants)]);
+    let from = |from: &str| json!({"size_gib": 20, "from": from});
+    let asked = admission.ask(ANA, "volume/create", "copy", from("pgdata/monday"));
+    assert_eq!(asked, "ok");
+    let asked = admission.all(ANA, "volume/create", "copy", from("mail/monday"));
+    assert_eq!(word(&asked[0]), "no_grant");
+    assert!(detail(&asked[0]).contains("volume.snapshot on mail"));
+    let name = json!({"name": "monday"});
+    let asked = admission.ask(ANA, "volume/rollback", "pgdata", name);
+    assert_eq!(asked, "no_grant");
+}
+
 /// Who may upload to one namespace may not to another, and what `images` or
 /// `nl-links` would not read is refused here.
 #[test]
@@ -390,10 +414,11 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
     let long = json!({"how": "clean", "within_s": 3601});
     assert_eq!(admission.ask(ANA, "vm/stop", "db", long), "invalid_body");
     let from = json!({"size_gib": 20, "from": "pgdata@monday"});
-    assert_eq!(
-        admission.ask(ANA, "volume/create", "v", from),
-        "not_supported"
-    );
+    let asked = admission.ask(ANA, "volume/create", "v", from);
+    assert_eq!(asked, "invalid_body");
+    let named = json!({"name": "Monday"});
+    let asked = admission.ask(ANA, "volume/snapshot", "pgdata", named);
+    assert_eq!(asked, "invalid_body");
     // Until a machine has the service that keeps the copies.
     let copies = json!({"size_gib": 20, "copies": 2});
     assert_eq!(

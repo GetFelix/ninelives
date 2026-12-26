@@ -134,7 +134,9 @@ const SERVICES: [(Service, &[Rule]); 7] = [
                 "cache.read",
             ),
             ("stream", "wl.vm-placement.out", "stream.subscribe"),
-            ("cache", "views/ipam/out/.*", "cache.read"),
+            // `*` is any run of bytes to a broker, and a dot is a dot: these
+            // keys go on with `lease/` and `network/`.
+            ("cache", "views/ipam/out/*", "cache.read"),
             ("stream", "wl.ipam.out", "stream.subscribe"),
         ],
     ),

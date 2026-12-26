@@ -16,6 +16,7 @@ mod cluster;
 mod computed;
 mod config;
 mod controlplane;
+mod grants;
 mod import;
 mod instance;
 mod intake;
@@ -156,6 +157,7 @@ fn run(command: Command) -> ExitCode {
             }
         }
         Command::Cluster(c) => cluster_command(&c),
+        Command::Grant(g) => grant_command(&g),
         Command::Why { record, json, conn } => {
             let (bare, offset) = record
                 .split_once('@')
@@ -1272,6 +1274,24 @@ fn remove_operator(
         text
     };
     out(&text, ExitCode::from(code))
+}
+
+/// `fx grant`, `fx grant list` and `fx revoke`: a preview without
+/// `--yes`, which reads and sends nothing; otherwise the tenant's rules read,
+/// and one added or removed.
+fn grant_command(g: &grants::Grants) -> ExitCode {
+    if !g.yes && !matches!(g.ask, grants::Ask::List(_)) {
+        return out(&grants::preview(g), ExitCode::SUCCESS);
+    }
+    let mut cp = match controlplane::Https::new(&g.control_plane) {
+        Ok(cp) => cp,
+        Err(error) => return fail(&error),
+    };
+    match grants::run(&mut cp, g) {
+        Ok((grants::Ended::Done, text)) => out(&text, ExitCode::SUCCESS),
+        Ok((grants::Ended::NotHeld, text)) => out(&text, ExitCode::from(1)),
+        Err(error) => fail(&error),
+    }
 }
 
 /// `fx cluster token` and `fx cluster init`.

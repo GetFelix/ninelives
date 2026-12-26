@@ -29,10 +29,12 @@ table bridge nl-guests {
 \t\tiifname \"nlt*\" drop
 \t\tiifname \"nld*\" drop
 \t\tiifname \"nlu*\" drop
+\t\tiifname \"nlx*\" drop
 \t}
 
 \tchain forward {
 \t\ttype filter hook forward priority filter; policy drop;
+\t\tiifname \"nlt*\" oifname \"nlx*\" meta mark set 0x00004e4c
 \t\tiifname \"nlt*\" oifname \"nld*\" ether type ip ip saddr 0.0.0.0 udp sport 68 udp dport 67 accept
 \t\tiifname \"nlt*\" ether type ip udp sport 67 drop
 \t\tiifname \"nlt*\" ether type arp arp htype 1 arp ptype ip arp hlen 6 arp plen 4 iifname . arp saddr ether . arp saddr ip @pins accept
@@ -46,6 +48,8 @@ table bridge nl-guests {
 \t\tiifname \"nld*\" oifname \"nlt*\" ether type arp accept
 \t\tiifname \"nlu*\" ether type ip udp sport 67 drop
 \t\tiifname \"nlu*\" oifname \"nlt*\" accept
+\t\tiifname \"nlx*\" ether type ip udp sport 67 drop
+\t\tiifname \"nlx*\" oifname \"nlt*\" accept
 \t}
 }
 ";
@@ -79,12 +83,39 @@ fn the_host_drops_guests_before_anything_else() {
              \t\tiifname \"nlt*\" drop\n\
              \t\tiifname \"nld*\" drop\n\
              \t\tiifname \"nlu*\" drop\n\
+             \t\tiifname \"nlx*\" drop\n\
              \t\tip saddr 10.20.0.0/16 drop\n\
              \t\tip saddr 172.16.0.0/12 drop\n\
+             \t\tiifname \"nlw*\" udp dport 4789 accept\n\
+             \t\tiifname \"nlw*\" drop\n\
              \t\tct state invalid drop\n"
         ),
         "{input}"
     );
+}
+
+/// WireGuard is reached from the machines' networks alone, and nothing but the
+/// kernel's own packets, marked, goes into the tunnel or to its port.
+#[test]
+fn the_tunnel_is_the_kernels() {
+    let text = render_all(&ruleset(WORKER));
+    let mut chains = text.split("policy drop;\n").skip(1);
+    let (input, output) = (chains.next().unwrap(), chains.nth(1).unwrap());
+    for net in ["10.77.0.0/20", "192.0.2.7"] {
+        let line = format!("\t\tip saddr {net} udp dport 51820 accept\n");
+        assert!(input.contains(&line), "{input}");
+    }
+    assert!(
+        output.starts_with(
+            "\t\toifname \"nlw*\" meta mark 0x00004e4c udp dport 4789 accept\n\
+             \t\toifname \"nlw*\" drop\n\
+             \t\tmeta mark 0x00004e4c ip daddr 10.77.0.0/20 udp dport 51820 accept\n\
+             \t\tmeta mark 0x00004e4c ip daddr 192.0.2.7 udp dport 51820 accept\n\
+             \t\tct state invalid drop\n"
+        ),
+        "{output}"
+    );
+    assert_eq!(text.matches("51820").count(), 4, "{text}");
 }
 
 #[test]

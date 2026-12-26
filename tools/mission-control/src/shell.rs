@@ -34,6 +34,19 @@ enum Strip {
 #[derive(Clone, Copy)]
 struct TreeOpen(Signal<bool>);
 
+/// The title of the page on screen. A link changes the page and leaves the
+/// focus where it was, so a screen reader is told the title.
+#[derive(Clone, Copy)]
+pub(crate) struct Opened(pub(crate) Signal<String>);
+
+#[component]
+fn Said() -> Element {
+    let Opened(title) = use_context();
+    rsx! {
+        p { class: "sr", role: "status", "{title}" }
+    }
+}
+
 fn icon(which: Item) -> Element {
     let attrs = |inner: Element| {
         rsx! {
@@ -247,6 +260,9 @@ pub(crate) fn Shell() -> Element {
     let mut strip = use_signal(|| Strip::Auto);
     let mut search_open = use_signal(|| false);
     use_context_provider(|| TreeOpen(tree_open));
+    let opened = use_signal(String::new);
+    use_context_provider(|| Opened(opened));
+    let mut page = use_signal(|| None::<std::rc::Rc<MountedData>>);
 
     // Keys: [ and ] step the timeline, L goes back to live, Ctrl K jumps to
     // the search box. They work wherever focus is, except while typing.
@@ -475,6 +491,20 @@ pub(crate) fn Shell() -> Element {
             },
             "data-search": if search_open() { "open" } else { "closed" },
             header { class: "top",
+                // The first stop of the Tab key, seen only then: past the top
+                // bar, the entries and the tree.
+                button {
+                    class: "btn skip",
+                    onclick: move |_| async move {
+                        let main = page.peek().clone();
+                        if let Some(main) = main {
+                            // Failing to focus leaves the focus where it was.
+                            let _ = main.set_focus(true).await;
+                        }
+                    },
+                    "Skip to the page"
+                }
+                Said {}
                 Link { class: "brand", to: Route::Overview {},
                     img {
                         class: "logo logo-dark",
@@ -960,7 +990,12 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
             }
-            main { class: "page",
+            main {
+                class: "page",
+                // Not a stop of the Tab key: only the button in the top bar
+                // brings the focus here.
+                tabindex: "-1",
+                onmounted: move |e| page.set(Some(e.data())),
                 if let Some(row) = tabs {
                     nav { class: "page-tabs", "aria-label": row.label,
                         div { class: "tabbar",

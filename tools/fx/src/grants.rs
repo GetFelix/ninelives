@@ -13,6 +13,13 @@
 //! whole cluster (decision 0036), and its copy of the rules is `system`'s, so
 //! every grant is on `system.sys`.
 //!
+//! `vm.console` is the one grant admission doesn't decide: opening a VM's
+//! console is Felix's own `stream.publish` on the VM's console `in` stream
+//! and `stream.subscribe` on its `out` stream, which Felix's brokers check
+//! with no admission between (vm-console.md, "Where it runs, and as whom").
+//! fx writes that grant as those two rules together and removes them
+//! together.
+//!
 //! fx writes and removes exactly those rules at the control plane, as an
 //! operator, and nothing else: no role, no assignment, no other action.
 
@@ -37,6 +44,16 @@ pub(crate) struct Action {
     many: &'static str,
     /// The key is `<namespace>.<id>`, which always holds a dot.
     namespaced: bool,
+    pub(crate) written: Written,
+}
+
+/// How a grant is written in the tenant's Felix rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Written {
+    /// One rule admission reads: `stream.publish` on an `ask.` name.
+    Ask,
+    /// Two rules Felix's brokers read, on a VM's console streams.
+    Console,
 }
 
 const fn action(name: &'static str, one: &'static str, many: &'static str) -> Action {
@@ -45,6 +62,7 @@ const fn action(name: &'static str, one: &'static str, many: &'static str) -> Ac
         one,
         many,
         namespaced: false,
+        written: Written::Ask,
     }
 }
 
@@ -54,6 +72,7 @@ const fn namespaced(name: &'static str, one: &'static str, many: &'static str) -
         one,
         many,
         namespaced: true,
+        written: Written::Ask,
     }
 }
 
@@ -91,6 +110,42 @@ pub(crate) const ACTIONS: &[Action] = &[
     namespaced("workload.run", "program", "programs"),
 ];
 
+/// `vm.console`: publish on a VM's console `in` stream and subscribe on its
+/// `out` stream, both or neither (vm-console.md). Not in [`ACTIONS`]:
+/// admission asks for no `ask.vm.console` rule, and one would grant nothing.
+pub(crate) const CONSOLE: Action = Action {
+    name: "vm.console",
+    one: "VM",
+    many: "VMs",
+    namespaced: false,
+    written: Written::Console,
+};
+
+/// The VM console's session streams, as docs/components/vm-console.md
+/// ("The session streams") names them, and nowhere else in fx's grants:
+/// `plg.vm.console.<vm>.in`, which a person publishes on to open and type
+/// into a console, and `plg.vm.console.<vm>.out`, which they subscribe to
+/// for what it shows, both in `system`. A VM's name is lowercase letters,
+/// digits and `-` (nl-vm-console's `wire::vm_ok`), never a `.`.
+///
+/// Felix's brokers match a rule's object to a stream with felix-authz's
+/// `wildcard_match`, not `keyMatch2`: `*` is any run of bytes and every
+/// other byte, `.` included, is itself. So the rules name the streams with
+/// a literal prefix and suffix around the VM part, which is the VM's name
+/// or a pattern of `*`s and name characters only.
+mod console {
+    /// The namespace the streams are in.
+    pub(super) const NAMESPACE: &str = "system";
+    /// What every console stream's name begins with.
+    pub(super) const PREFIX: &str = "plg.vm.console.";
+    /// The stream a person publishes on: `open`, `data`, `alive`, `close`.
+    pub(super) const IN: &str = ".in";
+    pub(super) const IN_ACTION: &str = "stream.publish";
+    /// The stream a person reads: `opened`, `data`, `closed`.
+    pub(super) const OUT: &str = ".out";
+    pub(super) const OUT_ACTION: &str = "stream.subscribe";
+}
+
 /// The longest pattern fx writes: a key is at most 128 bytes.
 const MAX_PATTERN: usize = 128;
 
@@ -100,7 +155,9 @@ pub(crate) struct Line {
     /// A person's principal, or `role:<name>`.
     pub(crate) who: String,
     pub(crate) action: Action,
-    /// A `keyMatch2` pattern over keys, as admission matches it.
+    /// A pattern over keys as fx takes it: `keyMatch2`, as admission
+    /// matches it. `vm.console` writes it as Felix's brokers match it
+    /// ([`to_glob`]).
     pub(crate) pattern: String,
 }
 
@@ -200,8 +257,18 @@ pub(crate) fn parse(
 
 /// One grant, checked.
 pub(crate) fn line(who: &str, grant: &str, pattern: &str) -> Result<Line, String> {
-    let who = subject(who)?;
     let action = action_named(grant)?;
+    if action.written == Written::Console && who.starts_with("group:") {
+        // Felix's brokers would count it, but taking it back would end
+        // every session in the tenant (`run`, revoke), so fx writes none.
+        return Err(format!(
+            "{} is an identity provider's group: fx grants vm.console to a person's principal \
+             or a role, since removing a group's rule makes Felix end every session in the \
+             tenant, the machines' too",
+            escape(who.as_bytes())
+        ));
+    }
+    let who = subject(who)?;
     let pattern = name_pattern(action, pattern)?;
     Ok(Line {
         who,
@@ -248,28 +315,24 @@ pub(crate) fn subject(who: &str) -> Result<String, String> {
 
 /// The grant called `name`, if admission's rules ask for it.
 pub(crate) fn action_named(name: &str) -> Result<Action, String> {
-    ACTIONS
-        .iter()
-        .find(|a| a.name == name)
-        .copied()
-        .ok_or_else(|| {
-            let prefix = name.split('.').next().unwrap_or_default();
-            let same: Vec<&str> = ACTIONS
-                .iter()
-                .filter(|a| a.name.split('.').next() == Some(prefix))
-                .map(|a| a.name)
-                .collect();
-            let known = if same.is_empty() {
-                ACTIONS.iter().map(|a| a.name).collect::<Vec<_>>()
-            } else {
-                same
-            };
-            format!(
-                "admission asks for no grant {:?}: give one of {}",
-                escape(name.as_bytes()),
-                known.join(", ")
-            )
-        })
+    let every = || ACTIONS.iter().chain(std::iter::once(&CONSOLE));
+    every().find(|a| a.name == name).copied().ok_or_else(|| {
+        let prefix = name.split('.').next().unwrap_or_default();
+        let same: Vec<&str> = every()
+            .filter(|a| a.name.split('.').next() == Some(prefix))
+            .map(|a| a.name)
+            .collect();
+        let known = if same.is_empty() {
+            every().map(|a| a.name).collect::<Vec<_>>()
+        } else {
+            same
+        };
+        format!(
+            "there is no grant {:?}: give one of {}",
+            escape(name.as_bytes()),
+            known.join(", ")
+        )
+    })
 }
 
 /// A name pattern admission reads as the person means it.
@@ -281,6 +344,10 @@ pub(crate) fn action_named(name: &str) -> Result<Action, String> {
 /// fx takes letters, digits, `-`, `_`, `.` and `*` only after a `.`, which
 /// Felix's own regular expression reads the same way. A `/`, `:` or any
 /// other syntax would be read differently by the two, or not reach a key.
+///
+/// `vm.console` takes the same patterns, less those Felix's brokers can't
+/// match as the person means: a `.` outside `.*`, and `_`, which no VM's
+/// name holds.
 pub(crate) fn name_pattern(action: Action, pattern: &str) -> Result<String, String> {
     let shown = escape(pattern.as_bytes());
     if pattern.is_empty() || pattern.len() > MAX_PATTERN {
@@ -316,7 +383,42 @@ pub(crate) fn name_pattern(action: Action, pattern: &str) -> Result<String, Stri
             action.name, action.one
         ));
     }
+    if action.written == Written::Console {
+        if pattern.contains('_') {
+            return Err(format!(
+                "{shown:?} holds '_', which no VM's name holds, so it would reach no VM's console"
+            ));
+        }
+        if pattern.split(".*").any(|part| part.contains('.')) {
+            return Err(format!(
+                "{shown:?}: Felix's brokers, which decide vm.console, read '.' as a dot, which no \
+                 VM's name holds, and match any run of characters with '.*' alone. Give the \
+                 VM's whole name, or '.*' for any run, such as web-.*"
+            ));
+        }
+    }
     Ok(pattern.to_owned())
+}
+
+/// A `vm.console` pattern, which [`name_pattern`] took, as Felix's brokers
+/// match it: each `.*` a `*`, and the rest as written. Every `.` in such a
+/// pattern is in a `.*`, so nothing else changes.
+fn to_glob(pattern: &str) -> String {
+    let mut glob = String::with_capacity(pattern.len());
+    for c in pattern.replace(".*", "*").chars() {
+        if !(c == '*' && glob.ends_with('*')) {
+            glob.push(c);
+        }
+    }
+    glob
+}
+
+/// The `vm.console` pattern fx would write as `glob`, if any: `None` for a
+/// rule fx doesn't write, such as one by hand with a `.` or `**` in it.
+fn from_glob(glob: &str) -> Option<String> {
+    let pattern = glob.replace('*', ".*");
+    let pattern = name_pattern(CONSOLE, &pattern).ok()?;
+    (to_glob(&pattern) == glob).then_some(pattern)
 }
 
 /// `pattern` with each `*` that doesn't follow a `.` made `.*`.
@@ -335,20 +437,40 @@ fn glob(pattern: &str) -> String {
     meant
 }
 
-/// The object a grant is written on, in `tenant`.
-pub(crate) fn object(tenant: &str, action: Action, pattern: &str) -> String {
-    format!(
-        "stream:{tenant}/{ADMISSION_NAMESPACE}.sys/ask.{}={pattern}",
-        action.name
-    )
-}
-
-/// The Felix rule that holds `line` in `tenant`.
-pub(crate) fn rule(tenant: &str, line: &Line) -> Policy {
-    Policy {
-        subject: line.who.clone(),
-        object: object(tenant, line.action, &line.pattern),
-        action: ASK.to_owned(),
+/// The Felix rules that hold `line` in `tenant`: one for a grant admission
+/// reads, and for `vm.console` the `in` rule and then the `out` rule.
+pub(crate) fn rules(tenant: &str, line: &Line) -> Vec<Policy> {
+    match line.action.written {
+        Written::Ask => vec![Policy {
+            subject: line.who.clone(),
+            object: format!(
+                "stream:{tenant}/{ADMISSION_NAMESPACE}.sys/ask.{}={}",
+                line.action.name, line.pattern
+            ),
+            action: ASK.to_owned(),
+        }],
+        Written::Console => {
+            let glob = to_glob(&line.pattern);
+            let stream = |end: &str| {
+                format!(
+                    "stream:{tenant}/{}/{}{glob}{end}",
+                    console::NAMESPACE,
+                    console::PREFIX
+                )
+            };
+            vec![
+                Policy {
+                    subject: line.who.clone(),
+                    object: stream(console::IN),
+                    action: console::IN_ACTION.to_owned(),
+                },
+                Policy {
+                    subject: line.who.clone(),
+                    object: stream(console::OUT),
+                    action: console::OUT_ACTION.to_owned(),
+                },
+            ]
+        }
     }
 }
 
@@ -367,20 +489,49 @@ pub(crate) fn reach(action: Action, pattern: &str) -> String {
     }
 }
 
-/// A rule of the tenant read as a grant: `None` for any other rule.
+/// A grant read from the tenant's rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Held {
     pub(crate) subject: String,
-    /// The grant's name, as written, and its pattern.
+    /// The grant's name, as written, and its pattern: for `vm.console`, as
+    /// fx takes it if fx would write that rule, or else the stream part as
+    /// written.
     pub(crate) grant: String,
     pub(crate) pattern: String,
-    /// Whether admission reads it as fx would write it: a grant it asks
-    /// for, a pattern fx takes, a subject that isn't a group.
+    /// Whether it is read as fx would write it: for a grant admission
+    /// reads, a grant it asks for, a pattern fx takes and a subject that
+    /// isn't a group; for `vm.console`, rules fx would write (Felix's
+    /// brokers count a group's).
     pub(crate) counted: bool,
+    /// Whether every rule of the grant is there.
+    pub(crate) part: Part,
 }
 
-/// `rule` as a grant, if it is written on an `ask.` name of `system.sys`.
-pub(crate) fn held(tenant: &str, rule: &Policy) -> Option<Held> {
+/// How much of a grant's rules are there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Part {
+    Whole,
+    /// `vm.console`'s `in` rule alone: it may open and type into a console
+    /// it can't read.
+    OnlyIn,
+    /// `vm.console`'s `out` rule alone: it reads what every session of the
+    /// console shows, and can't open one.
+    OnlyOut,
+}
+
+impl Part {
+    fn json(self) -> Option<&'static str> {
+        match self {
+            Part::Whole => None,
+            Part::OnlyIn => Some("in_only"),
+            Part::OnlyOut => Some("out_only"),
+        }
+    }
+}
+
+/// `rule` as a grant admission reads, if it is written on an `ask.` name of
+/// `system.sys`.
+fn held_ask(tenant: &str, rule: &Policy) -> Option<Held> {
     if rule.action != ASK {
         return None;
     }
@@ -388,14 +539,67 @@ pub(crate) fn held(tenant: &str, rule: &Policy) -> Option<Held> {
     let (grant, pattern) = rule.object.strip_prefix(&prefix)?.split_once('=')?;
     let counted = !rule.subject.starts_with("group:")
         && action_named(grant)
-            .and_then(|a| name_pattern(a, pattern))
-            .is_ok();
+            .ok()
+            .filter(|a| a.written == Written::Ask)
+            .is_some_and(|a| name_pattern(a, pattern).is_ok());
     Some(Held {
         subject: rule.subject.clone(),
         grant: grant.to_owned(),
         pattern: pattern.to_owned(),
         counted,
+        part: Part::Whole,
     })
+}
+
+/// `rule` as half of a `vm.console` grant: its subject, the VM part of the
+/// stream's name, and whether it is the `in` rule. The proxy's own rules,
+/// subscribe on `in` and publish on `out`, are neither.
+fn console_half(tenant: &str, rule: &Policy) -> Option<(String, String, bool)> {
+    let prefix = format!("stream:{tenant}/{}/{}", console::NAMESPACE, console::PREFIX);
+    let vm = rule.object.strip_prefix(&prefix)?;
+    let (vm, is_in) = if rule.action == console::IN_ACTION {
+        (vm.strip_suffix(console::IN)?, true)
+    } else if rule.action == console::OUT_ACTION {
+        (vm.strip_suffix(console::OUT)?, false)
+    } else {
+        return None;
+    };
+    (!vm.is_empty()).then(|| (rule.subject.clone(), vm.to_owned(), is_in))
+}
+
+/// Every grant in `rules`: one per rule admission reads, and one per
+/// subject and VM part for `vm.console`, whole or half.
+pub(crate) fn held_all(tenant: &str, rules: &[Policy]) -> Vec<Held> {
+    let mut all: Vec<Held> = rules.iter().filter_map(|r| held_ask(tenant, r)).collect();
+    let mut halves: std::collections::BTreeMap<(String, String), (bool, bool)> =
+        std::collections::BTreeMap::new();
+    for (subject, vm, is_in) in rules.iter().filter_map(|r| console_half(tenant, r)) {
+        let seen = halves.entry((subject, vm)).or_default();
+        if is_in {
+            seen.0 = true;
+        } else {
+            seen.1 = true;
+        }
+    }
+    for ((subject, glob), (has_in, has_out)) in halves {
+        let part = match (has_in, has_out) {
+            (true, false) => Part::OnlyIn,
+            (false, true) => Part::OnlyOut,
+            _ => Part::Whole,
+        };
+        let (pattern, counted) = match from_glob(&glob) {
+            Some(pattern) => (pattern, true),
+            None => (glob, false),
+        };
+        all.push(Held {
+            subject,
+            grant: CONSOLE.name.to_owned(),
+            pattern,
+            counted,
+            part,
+        });
+    }
+    all
 }
 
 /// The roles `subject` holds, through assignments, as admission follows
@@ -432,6 +636,37 @@ pub(crate) fn reached_by(groupings: &[Grouping], subject: &str) -> BTreeSet<Stri
     reached
 }
 
+/// A rule as fx shows it: subject, object, action.
+fn rule_text(r: &Policy) -> String {
+    format!(
+        "{}, {}, {}",
+        escape(r.subject.as_bytes()),
+        escape(r.object.as_bytes()),
+        r.action
+    )
+}
+
+fn rule_json(r: &Policy) -> serde_json::Value {
+    serde_json::json!({"subject": r.subject, "object": r.object, "action": r.action})
+}
+
+/// "the rule A", or "the rules A and B".
+fn the_rules(rules: &[Policy]) -> String {
+    match rules {
+        [one] => format!("the rule {}", rule_text(one)),
+        many => format!(
+            "the rules {}",
+            many.iter().map(rule_text).collect::<Vec<_>>().join(" and ")
+        ),
+    }
+}
+
+/// What `vm.console`'s two rules are, for a preview.
+const CONSOLE_RULES: &str = "vm.console is both rules, which Felix's brokers check with no \
+                             admission between: publish on the VM's console in stream opens a \
+                             session and types into it, and subscribe on its out stream reads \
+                             what every session of it shows (vm-console.md).";
+
 /// What would be done, with nothing sent.
 pub(crate) fn preview(g: &Grants) -> String {
     let cp = &g.control_plane;
@@ -440,17 +675,17 @@ pub(crate) fn preview(g: &Grants) -> String {
         escape(cp.address.as_bytes()),
         escape(cp.tenant.as_bytes())
     );
+    let (would, line) = match &g.ask {
+        Ask::Grant(line) => ("add", line),
+        Ask::Revoke(line) => ("remove", line),
+        Ask::List(_) => return String::new(),
+    };
+    let rs = rules(&cp.tenant, line);
     if g.json {
-        let (would, line) = match &g.ask {
-            Ask::Grant(line) => ("add", line),
-            Ask::Revoke(line) => ("remove", line),
-            Ask::List(_) => return String::new(),
-        };
-        let r = rule(&cp.tenant, line);
         let mut j = serde_json::json!({
             "done": "preview",
             "would": would,
-            "rule": {"subject": r.subject, "object": r.object, "action": r.action},
+            "rules": rs.iter().map(rule_json).collect::<Vec<_>>(),
             "who": line.who,
             "grant": line.action.name,
             "pattern": line.pattern,
@@ -460,39 +695,29 @@ pub(crate) fn preview(g: &Grants) -> String {
         return j;
     }
     let mut text = String::new();
-    match &g.ask {
-        Ask::Grant(line) => {
-            let r = rule(&cp.tenant, line);
-            let _ = writeln!(
-                text,
-                "fx grant would add {at} the rule {}, {}, {}: {} could then {} {}.",
-                r.subject,
-                escape(r.object.as_bytes()),
-                r.action,
-                line.who,
-                line.action.name,
-                reach(line.action, &line.pattern)
-            );
-        }
-        Ask::Revoke(line) => {
-            let r = rule(&cp.tenant, line);
-            let _ = writeln!(
-                text,
-                "fx revoke would remove {at} the rule {}, {}, {}: {} could then no longer {} {} \
-                 by it. Felix ends the sessions of {} and of whoever holds it through a role \
-                 assignment, who sign in again; fx first reads the assignments, and refuses if \
-                 an identity provider's group reaches it, since Felix would then end every \
-                 session in the tenant, the machines' too.",
-                r.subject,
-                escape(r.object.as_bytes()),
-                r.action,
-                line.who,
-                line.action.name,
-                reach(line.action, &line.pattern),
-                line.who
-            );
-        }
-        Ask::List(_) => {}
+    let what = format!("{} {}", line.action.name, reach(line.action, &line.pattern));
+    if matches!(g.ask, Ask::Grant(_)) {
+        let _ = writeln!(
+            text,
+            "fx grant would add {at} {}, those not there already: {} could then {what}.",
+            the_rules(&rs),
+            line.who
+        );
+    } else {
+        let _ = writeln!(
+            text,
+            "fx revoke would remove {at} {}, those there: {} could then no longer {what} by \
+             them. Felix ends the sessions of {} and of whoever holds it through a role \
+             assignment, who sign in again; fx first reads the assignments, and refuses if an \
+             identity provider's group reaches it, since Felix would then end every session in \
+             the tenant, the machines' too.",
+            the_rules(&rs),
+            line.who,
+            line.who
+        );
+    }
+    if line.action.written == Written::Console {
+        let _ = writeln!(text, "{CONSOLE_RULES}");
     }
     text.push_str("Nothing was sent. Run it again with --yes to do it.\n");
     text
@@ -503,8 +728,20 @@ pub(crate) fn preview(g: &Grants) -> String {
 pub(crate) enum Ended {
     /// Done, or shown.
     Done,
-    /// Nothing to revoke: the rule isn't there.
+    /// Nothing to revoke: none of the grant's rules is there.
     NotHeld,
+}
+
+/// A write that failed after others of the same grant went through.
+fn partly(error: String, verb: &str, done: &[Policy], again: &str) -> String {
+    if done.is_empty() {
+        return error;
+    }
+    format!(
+        "{error}. fx had already {verb} {}, so the grant is half there: run {again} again to \
+         finish",
+        the_rules(done)
+    )
 }
 
 /// Runs `g`, which has `--yes` or is a list, and says what is now held.
@@ -520,43 +757,47 @@ pub(crate) fn run(rbac: &mut dyn Rbac, g: &Grants) -> Result<(Ended, String), St
             ))
         }
         Ask::Grant(line) => {
-            let r = rule(tenant, line);
-            let rules = rbac.rules()?;
-            let already = rules.contains(&r);
-            if !already {
-                rbac.add(&r)?;
+            let want = rules(tenant, line);
+            let mut have = rbac.rules()?;
+            let mut added: Vec<Policy> = Vec::new();
+            for r in want.iter().filter(|r| !have.contains(r)) {
+                rbac.add(r)
+                    .map_err(|e| partly(e, "added", &added, "the same fx grant"))?;
+                added.push(r.clone());
             }
-            let mut rules = rules;
-            if !already {
-                rules.push(r.clone());
-            }
+            have.extend(added.iter().cloned());
             let groupings = rbac.groupings()?;
             Ok((
                 Ended::Done,
                 changed(
                     tenant,
-                    &r,
+                    &want,
                     line,
-                    &rules,
+                    &have,
                     &groupings,
-                    Change::Granted { already },
+                    Change::Granted { added },
                     g.json,
                 ),
             ))
         }
         Ask::Revoke(line) => {
-            let r = rule(tenant, line);
-            let mut rules = rbac.rules()?;
-            if !rules.contains(&r) {
-                let text = changed(tenant, &r, line, &rules, &[], Change::NotHeld, g.json);
+            let want = rules(tenant, line);
+            let mut have = rbac.rules()?;
+            let there: Vec<Policy> = want.iter().filter(|r| have.contains(r)).cloned().collect();
+            if there.is_empty() {
+                let text = changed(tenant, &want, line, &have, &[], Change::NotHeld, g.json);
                 return Ok((Ended::NotHeld, text));
             }
             let groupings = rbac.groupings()?;
             let reached = reached_by(&groupings, &line.who);
             if let Some(group) = reached.iter().find(|s| s.starts_with("group:")) {
+                let calls: Vec<String> = there
+                    .iter()
+                    .map(|r| escape(rule_json(r).to_string().as_bytes()))
+                    .collect();
                 return Err(format!(
                     "{} is reached by the identity provider's group {}, so Felix would end every \
-                     session in tenant {} when this rule goes, the machines' too, and every \
+                     session in tenant {} when this grant goes, the machines' too, and every \
                      machine would sign in again. Nothing was sent. Remove the group's \
                      assignment first, or, to do it anyway, DELETE /v1/tenants/{}/rbac/policies \
                      with {}",
@@ -564,28 +805,28 @@ pub(crate) fn run(rbac: &mut dyn Rbac, g: &Grants) -> Result<(Ended, String), St
                     escape(group.as_bytes()),
                     escape(tenant.as_bytes()),
                     escape(tenant.as_bytes()),
-                    escape(
-                        serde_json::json!({
-                            "subject": r.subject,
-                            "object": r.object,
-                            "action": r.action,
-                        })
-                        .to_string()
-                        .as_bytes()
-                    )
+                    calls.join(", then with ")
                 ));
             }
-            rbac.remove(&r)?;
-            rules.retain(|x| *x != r);
+            let mut removed: Vec<Policy> = Vec::new();
+            for r in &there {
+                rbac.remove(r)
+                    .map_err(|e| partly(e, "removed", &removed, "the same fx revoke"))?;
+                removed.push(r.clone());
+            }
+            have.retain(|x| !removed.contains(x));
             Ok((
                 Ended::Done,
                 changed(
                     tenant,
-                    &r,
+                    &want,
                     line,
-                    &rules,
+                    &have,
                     &groupings,
-                    Change::Revoked { ended: reached },
+                    Change::Revoked {
+                        ended: reached,
+                        removed,
+                    },
                     g.json,
                 ),
             ))
@@ -595,28 +836,35 @@ pub(crate) fn run(rbac: &mut dyn Rbac, g: &Grants) -> Result<(Ended, String), St
 
 /// What a grant or a revoke did.
 enum Change {
-    Granted { already: bool },
-    Revoked { ended: BTreeSet<String> },
+    /// The rules added; none if all were there.
+    Granted {
+        added: Vec<Policy>,
+    },
+    Revoked {
+        ended: BTreeSet<String>,
+        removed: Vec<Policy>,
+    },
     NotHeld,
 }
 
 /// The patterns on which `subject` holds `grant`, by its own rules and its
-/// roles', each with the role it comes through.
+/// roles', each with how much of it is there and the role it comes through.
 fn holds(
     tenant: &str,
     rules: &[Policy],
     groupings: &[Grouping],
     subject: &str,
     grant: &str,
-) -> Vec<(String, Option<String>)> {
+) -> Vec<(String, Part, Option<String>)> {
     let mut through: Vec<Option<String>> = vec![None];
     through.extend(roles_of(groupings, subject).into_iter().map(Some));
+    let all = held_all(tenant, rules);
     let mut found = Vec::new();
     for via in through {
         let who = via.as_deref().unwrap_or(subject);
-        for h in rules.iter().filter_map(|r| held(tenant, r)) {
+        for h in &all {
             if h.subject == who && h.grant == grant && h.counted {
-                found.push((h.pattern, via.clone()));
+                found.push((h.pattern.clone(), h.part, via.clone()));
             }
         }
     }
@@ -635,9 +883,22 @@ fn members(groupings: &[Grouping], role: &str) -> Vec<String> {
     all
 }
 
+/// When a new grant starts to count.
+fn counts_from(action: Action) -> &'static str {
+    match action.written {
+        Written::Ask => {
+            "Admission reads it once felixd copies the tenant's rules to it, within seconds."
+        }
+        Written::Console => {
+            "Felix's brokers read it from their token, which has it from its next refresh, \
+             within 15 minutes, or their next sign-in."
+        }
+    }
+}
+
 fn changed(
     tenant: &str,
-    r: &Policy,
+    want: &[Policy],
     line: &Line,
     rules: &[Policy],
     groupings: &[Grouping],
@@ -651,24 +912,36 @@ fn changed(
         None
     };
     if json {
-        let (done, ended) = match &change {
-            Change::Granted { already: true } => ("already", None),
-            Change::Granted { already: false } => ("granted", None),
-            Change::Revoked { ended } => ("revoked", Some(ended)),
-            Change::NotHeld => ("not_held", None),
+        let (done, ended, touched) = match &change {
+            Change::Granted { added } if added.is_empty() => ("already", None, None),
+            Change::Granted { added } => ("granted", None, Some(("added", added))),
+            Change::Revoked { ended, removed } => {
+                ("revoked", Some(ended), Some(("removed", removed)))
+            }
+            Change::NotHeld => ("not_held", None, None),
         };
         let mut j = serde_json::json!({
             "done": done,
-            "rule": {"subject": r.subject, "object": r.object, "action": r.action},
+            "rules": want.iter().map(rule_json).collect::<Vec<_>>(),
             "who": line.who,
             "grant": line.action.name,
             "pattern": line.pattern,
             "holds": now
                 .iter()
-                .map(|(p, via)| serde_json::json!({"pattern": p, "through": via}))
+                .map(|(p, part, via)| serde_json::json!({
+                    "pattern": p,
+                    "through": via,
+                    "half": part.json(),
+                }))
                 .collect::<Vec<_>>(),
         });
         if let Some(map) = j.as_object_mut() {
+            if let Some((key, touched)) = touched {
+                map.insert(
+                    key.to_owned(),
+                    serde_json::json!(touched.iter().map(rule_json).collect::<Vec<_>>()),
+                );
+            }
             if let Some(ended) = ended {
                 map.insert("sessions_ended".to_owned(), serde_json::json!(ended));
             }
@@ -681,35 +954,54 @@ fn changed(
         return text;
     }
     let mut text = String::new();
-    let rule_line = format!(
-        "{}, {}, {}",
-        r.subject,
-        escape(r.object.as_bytes()),
-        r.action
-    );
     let what = format!("{} {}", line.action.name, reach(line.action, &line.pattern));
     match &change {
-        Change::Granted { already: false } => {
+        Change::Granted { added } if !added.is_empty() => {
             let _ = writeln!(
                 text,
-                "granted: {} may {what}. Admission reads it once felixd copies the tenant's \
-                 rules to it, within seconds.\nrule: {rule_line}",
-                line.who
-            );
-        }
-        Change::Granted { already: true } => {
-            let _ = writeln!(
-                text,
-                "already held: {} may {what}; nothing was sent.\nrule: {rule_line}",
-                line.who
-            );
-        }
-        Change::Revoked { ended } => {
-            let _ = writeln!(
-                text,
-                "revoked: {} no longer holds {what} by this rule.\nremoved: {rule_line}\nFelix \
-                 ended the sessions of {}: they sign in again.",
+                "granted: {} may {what}. {}",
                 line.who,
+                counts_from(line.action)
+            );
+            for r in want {
+                if added.contains(r) {
+                    let _ = writeln!(text, "rule: {}", rule_text(r));
+                } else {
+                    let _ = writeln!(text, "rule: {} (there already)", rule_text(r));
+                }
+            }
+        }
+        Change::Granted { .. } => {
+            let _ = writeln!(
+                text,
+                "already held: {} may {what}; nothing was sent.",
+                line.who
+            );
+            for r in want {
+                let _ = writeln!(text, "rule: {}", rule_text(r));
+            }
+        }
+        Change::Revoked { ended, removed } => {
+            let by = if want.len() > 1 {
+                "these rules"
+            } else {
+                "this rule"
+            };
+            let _ = writeln!(
+                text,
+                "revoked: {} no longer holds {what} by {by}.",
+                line.who
+            );
+            for r in want {
+                if removed.contains(r) {
+                    let _ = writeln!(text, "removed: {}", rule_text(r));
+                } else {
+                    let _ = writeln!(text, "not there: {}", rule_text(r));
+                }
+            }
+            let _ = writeln!(
+                text,
+                "Felix ended the sessions of {}: they sign in again.",
                 ended
                     .iter()
                     .map(|s| escape(s.as_bytes()))
@@ -718,10 +1010,16 @@ fn changed(
             );
         }
         Change::NotHeld => {
+            let none = match want {
+                [one] => format!("no rule {}", rule_text(one)),
+                many => format!(
+                    "none of the rules {}",
+                    many.iter().map(rule_text).collect::<Vec<_>>().join(" and ")
+                ),
+            };
             let _ = writeln!(
                 text,
-                "{} holds no rule {rule_line}; nothing was sent. fx grant list {} shows what it \
-                 holds.",
+                "{} holds {none}; nothing was sent. fx grant list {} shows what it holds.",
                 line.who, line.who
             );
         }
@@ -736,9 +1034,17 @@ fn changed(
         } else {
             let shown: Vec<String> = now
                 .iter()
-                .map(|(p, via)| match via {
-                    Some(role) => format!("{p} (through {})", escape(role.as_bytes())),
-                    None => p.clone(),
+                .map(|(p, part, via)| {
+                    let mut s = escape(p.as_bytes());
+                    match part {
+                        Part::Whole => {}
+                        Part::OnlyIn => s.push_str(" (only its in rule)"),
+                        Part::OnlyOut => s.push_str(" (only its out rule)"),
+                    }
+                    if let Some(role) = via {
+                        let _ = write!(s, " (through {})", escape(role.as_bytes()));
+                    }
+                    s
                 })
                 .collect();
             let _ = writeln!(
@@ -751,31 +1057,37 @@ fn changed(
         }
     }
     if let Some(holders) = holders {
-        text.push_str(&held_by(&line.who, &holders));
+        let group = match line.action.written {
+            Written::Ask => Some(GROUP_ADMISSION),
+            Written::Console => None,
+        };
+        text.push_str(&held_by(&line.who, &holders, group));
     }
     text
 }
 
-/// Who holds `role`, in words, and which of them admission doesn't count.
-fn held_by(role: &str, holders: &[String]) -> String {
+/// Who holds `role`, in words, with `group` after each IdP group among
+/// them: what such a holder counts for.
+fn held_by(role: &str, holders: &[String], group: Option<&str>) -> String {
     if holders.is_empty() {
         return format!("Nobody is assigned {role} yet.\n");
     }
     let shown: Vec<String> = holders
         .iter()
-        .map(|h| {
-            if h.starts_with("group:") {
-                format!(
-                    "{} (a group: admission doesn't count it)",
-                    escape(h.as_bytes())
-                )
-            } else {
-                escape(h.as_bytes())
+        .map(|h| match group {
+            Some(note) if h.starts_with("group:") => {
+                format!("{} ({note})", escape(h.as_bytes()))
             }
+            _ => escape(h.as_bytes()),
         })
         .collect();
     format!("{role} is assigned to: {}\n", shown.join(", "))
 }
+
+/// What a group assigned a role counts for: nothing in admission, which
+/// can't tell who is in one; Felix's brokers count it for `vm.console`.
+const GROUP_ADMISSION: &str = "a group: admission doesn't count it";
+const GROUP_EITHER: &str = "a group: admission doesn't count it, Felix's brokers do for vm.console";
 
 /// `fx grant list`: every grant, or those that reach `who`.
 fn list(
@@ -786,7 +1098,7 @@ fn list(
     json: bool,
 ) -> String {
     let mut rows: Vec<(Held, Option<String>)> = Vec::new();
-    let all: Vec<Held> = rules.iter().filter_map(|r| held(tenant, r)).collect();
+    let all = held_all(tenant, rules);
     match who {
         None => rows.extend(all.into_iter().map(|h| (h, None))),
         Some(who) => {
@@ -801,7 +1113,8 @@ fn list(
         }
     }
     rows.sort_by(|(a, va), (b, vb)| {
-        (&a.subject, &a.grant, &a.pattern, va).cmp(&(&b.subject, &b.grant, &b.pattern, vb))
+        (&a.subject, &a.grant, &a.pattern, a.part, va)
+            .cmp(&(&b.subject, &b.grant, &b.pattern, b.part, vb))
     });
     rows.dedup();
     let holders = who
@@ -818,6 +1131,7 @@ fn list(
                     "pattern": h.pattern,
                     "through": via,
                     "counted": h.counted,
+                    "half": h.part.json(),
                 }))
                 .collect::<Vec<_>>(),
         });
@@ -832,13 +1146,9 @@ fn list(
     if rows.is_empty() {
         match who {
             Some(w) => {
-                let _ = writeln!(
-                    text,
-                    "{} holds no grant admission reads.",
-                    escape(w.as_bytes())
-                );
+                let _ = writeln!(text, "{} holds no grant fx writes.", escape(w.as_bytes()));
             }
-            None => text.push_str("Nobody holds a grant admission reads.\n"),
+            None => text.push_str("Nobody holds a grant fx writes.\n"),
         }
     }
     for (h, via) in &rows {
@@ -849,6 +1159,10 @@ fn list(
             Ok(a) if h.counted => {
                 format!("{subject} may {grant} {}", reach(a, &h.pattern))
             }
+            Ok(a) if a.written == Written::Console => format!(
+                "{subject} holds {grant} on the console streams {pattern}, which fx doesn't write, \
+                 so fx grant and fx revoke can't name it"
+            ),
             _ if h.subject.starts_with("group:") => format!(
                 "{subject} holds {grant} on {pattern}, which admission doesn't count: it is a group's"
             ),
@@ -857,13 +1171,24 @@ fn list(
                  a grant"
             ),
         };
+        match h.part {
+            Part::Whole => {}
+            Part::OnlyIn => row.push_str(
+                ", but only by its in rule: it may open and type into those consoles and can't \
+                 read them (fx grant adds the out rule; fx revoke removes this one)",
+            ),
+            Part::OnlyOut => row.push_str(
+                ", but only by its out rule: it reads what every session of those consoles \
+                 shows and can't open one (fx grant adds the in rule; fx revoke removes this one)",
+            ),
+        }
         if let Some(role) = via {
             let _ = write!(row, " (through {})", escape(role.as_bytes()));
         }
         let _ = writeln!(text, "{row}");
     }
     if let (Some(role), Some(holders)) = (who, holders) {
-        text.push_str(&held_by(role, &holders));
+        text.push_str(&held_by(role, &holders, Some(GROUP_EITHER)));
     }
     text
 }

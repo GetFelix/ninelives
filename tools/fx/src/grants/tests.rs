@@ -51,6 +51,22 @@ struct Fake {
     calls: Vec<String>,
     /// Refuse writes as Felix refuses a person's own token.
     refuse: bool,
+    /// Writes that go through before the next fails, as a dropped
+    /// connection would.
+    writes_left: Option<usize>,
+}
+
+impl Fake {
+    fn write(&mut self) -> Result<(), String> {
+        match &mut self.writes_left {
+            Some(0) => Err("the control plane went away".to_owned()),
+            Some(n) => {
+                *n = n.saturating_sub(1);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
 }
 
 impl Rbac for Fake {
@@ -68,6 +84,7 @@ impl Rbac for Fake {
         if self.refuse {
             return crate::controlplane::rbac_answer(403, b"", "add a rule").map(drop);
         }
+        self.write()?;
         self.calls.push(format!(
             "POST {} {} {}",
             rule.subject, rule.object, rule.action
@@ -80,6 +97,7 @@ impl Rbac for Fake {
         if self.refuse {
             return crate::controlplane::rbac_answer(403, b"", "remove a rule").map(drop);
         }
+        self.write()?;
         self.calls.push(format!(
             "DELETE {} {} {}",
             rule.subject, rule.object, rule.action
@@ -174,6 +192,13 @@ fn a_grant_on_a_pattern_is_one_rule_on_that_pattern() {
         rule("cluster", &program).object,
         "stream:cluster/system.sys/ask.workload.run=default.shop-.*"
     );
+}
+
+/// The one rule a grant admission reads is written as.
+fn rule(tenant: &str, line: &Line) -> Policy {
+    let mut all = rules(tenant, line);
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
 }
 
 fn line_of(who: &str, grant: &str, pattern: &str) -> Line {
@@ -290,7 +315,15 @@ fn every_grant_is_named_as_admission_asks_for_it() {
     // A7: no grant's rule on every key reaches another grant's.
     for a in ACTIONS {
         for b in ACTIONS.iter().filter(|b| b.name != a.name) {
-            let every = object("cluster", *a, ".*");
+            let every = rule(
+                "cluster",
+                &Line {
+                    who: ANA.to_owned(),
+                    action: *a,
+                    pattern: ".*".to_owned(),
+                },
+            )
+            .object;
             assert!(
                 !object_matches(asked(b.name, "k").as_bytes(), every.as_bytes()),
                 "{} reaches {}",
@@ -304,7 +337,7 @@ fn every_grant_is_named_as_admission_asks_for_it() {
 #[test]
 fn unknown_grants_are_refused_with_the_known_ones() {
     let no = action_named("vm.snapshot").unwrap_err();
-    assert!(no.contains("vm.create, vm.reconfigure, vm.start, vm.stop, vm.delete"));
+    assert!(no.contains("vm.create, vm.reconfigure, vm.start, vm.stop, vm.delete, vm.console"));
     assert!(!no.contains("volume.create"));
     let no = action_named("vm.*").unwrap_err();
     assert!(no.contains("vm.create"));
@@ -478,9 +511,10 @@ fn a_preview_names_the_rule_and_sends_nothing() {
     assert_eq!(j["done"], "preview");
     assert_eq!(j["would"], "remove");
     assert_eq!(
-        j["rule"]["object"],
+        j["rules"][0]["object"],
         "stream:cluster/system.sys/ask.vm.stop=web-1"
     );
+    assert_eq!(j["rules"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -794,6 +828,7 @@ fn a_list_for_one_shows_theirs_and_their_roles() {
             "pattern": "api-.*",
             "through": null,
             "counted": true,
+            "half": null,
         }])
     );
     assert_eq!(j["held_by"], serde_json::json!([ANA]));
@@ -801,7 +836,7 @@ fn a_list_for_one_shows_theirs_and_their_roles() {
     assert!(nobody.contains(&format!("{BEN} may vm.create")));
     let mut empty = Fake::default();
     let (_, none) = run(&mut empty, &grants(Ask::List(None), false)).unwrap();
-    assert_eq!(none, "Nobody holds a grant admission reads.\n");
+    assert_eq!(none, "Nobody holds a grant fx writes.\n");
 }
 
 #[test]
@@ -813,5 +848,423 @@ fn reach_says_what_a_pattern_is_on() {
     assert_eq!(
         reach(node, "core-.*"),
         "machines whose name matches core-.* ('.' is any one character)"
+    );
+}
+
+/// felix-authz's `wildcard_match` (felix `crates/server/felix-authz/src/
+/// matcher.rs`), which Felix's brokers match a token's stream grants with:
+/// `*` any run of bytes, every other byte itself. Kept as Felix has it.
+#[allow(clippy::arithmetic_side_effects)]
+fn wildcard_match(pattern: &str, value: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    let (mut p_idx, mut v_idx) = (0usize, 0usize);
+    let (mut star_idx, mut match_idx) = (None, 0usize);
+    let pattern_bytes = pattern.as_bytes();
+    let value_bytes = value.as_bytes();
+    while v_idx < value_bytes.len() {
+        if p_idx < pattern_bytes.len() && pattern_bytes[p_idx] == b'*' {
+            star_idx = Some(p_idx);
+            match_idx = v_idx;
+            p_idx += 1;
+            continue;
+        }
+        if p_idx < pattern_bytes.len() && pattern_bytes[p_idx] == value_bytes[v_idx] {
+            p_idx += 1;
+            v_idx += 1;
+            continue;
+        }
+        if let Some(star) = star_idx {
+            p_idx = star + 1;
+            match_idx += 1;
+            v_idx = match_idx;
+            continue;
+        }
+        return false;
+    }
+    while p_idx < pattern_bytes.len() && pattern_bytes[p_idx] == b'*' {
+        p_idx += 1;
+    }
+    p_idx == pattern_bytes.len()
+}
+
+/// A VM's console stream as a broker names it when someone publishes on or
+/// subscribes to it (felix-authz `stream_resource`), in tenant `cluster`.
+fn console_stream(vm: &str, end: &str) -> String {
+    format!("stream:cluster/system/plg.vm.console.{vm}.{end}")
+}
+
+#[test]
+fn a_console_grant_is_publish_on_in_and_subscribe_on_out() {
+    let line = line_of(ANA, "vm.console", "web-1");
+    assert_eq!(
+        rules("cluster", &line),
+        [
+            policy(
+                ANA,
+                "stream:cluster/system/plg.vm.console.web-1.in",
+                "stream.publish"
+            ),
+            policy(
+                ANA,
+                "stream:cluster/system/plg.vm.console.web-1.out",
+                "stream.subscribe"
+            ),
+        ]
+    );
+    let written = |pattern: &str| {
+        rules("cluster", &line_of("role:ops", "vm.console", pattern))
+            .iter()
+            .map(|r| r.object.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        written("web-.*"),
+        [
+            "stream:cluster/system/plg.vm.console.web-*.in",
+            "stream:cluster/system/plg.vm.console.web-*.out"
+        ]
+    );
+    assert_eq!(
+        written(".*"),
+        [
+            "stream:cluster/system/plg.vm.console.*.in",
+            "stream:cluster/system/plg.vm.console.*.out"
+        ]
+    );
+    assert_eq!(
+        written(".*.*")[0],
+        "stream:cluster/system/plg.vm.console.*.in"
+    );
+    assert_eq!(
+        written("web-.*-db")[1],
+        "stream:cluster/system/plg.vm.console.web-*-db.out"
+    );
+    // The subject is the grant's, on both.
+    let role = rules("cluster", &line_of("role:ops", "vm.console", ".*"));
+    assert!(role.iter().all(|r| r.subject == "role:ops"));
+}
+
+#[test]
+fn a_console_grant_reaches_its_vms_streams_and_no_other() {
+    // VM names, some of them made to look like the streams' other parts.
+    let vms = [
+        "web-1", "web-10", "web-", "xweb-1", "db-1", "web-in", "web-out", "in", "out", "sessions",
+        "in-1", "out-in", "web-1-in", "a",
+    ];
+    for pattern in [
+        "web-1",
+        "web-.*",
+        ".*",
+        "in",
+        "out",
+        "sessions",
+        ".*-in",
+        "web-.*-in",
+        "a",
+    ] {
+        let [on_in, on_out] = rules("cluster", &line_of(ANA, "vm.console", pattern))
+            .try_into()
+            .unwrap();
+        assert_eq!(on_in.action, "stream.publish");
+        assert_eq!(on_out.action, "stream.subscribe");
+        for vm in vms {
+            // The VMs admission would read the same pattern as reaching.
+            let meant = object_matches(vm.as_bytes(), pattern.as_bytes());
+            let reaches =
+                |r: &Policy, end: &str| wildcard_match(&r.object, &console_stream(vm, end));
+            assert_eq!(reaches(&on_in, "in"), meant, "{pattern} in {vm}");
+            assert_eq!(reaches(&on_out, "out"), meant, "{pattern} out {vm}");
+            // Never the other stream of any VM.
+            assert!(!reaches(&on_in, "out"), "{pattern} in on {vm}'s out");
+            assert!(!reaches(&on_out, "in"), "{pattern} out on {vm}'s in");
+        }
+        for other in [
+            "stream:cluster/system/plg.vm.console.sessions",
+            "stream:cluster/default/plg.vm.console.web-1.in",
+            "stream:cluster/default/plg.vm.console.web-1.out",
+            "stream:other/system/plg.vm.console.web-1.in",
+            "stream:cluster/system/plg.vm-console.web-1.in",
+            "stream:cluster/system/plgxvmxconsolexweb-1xin",
+            "stream:cluster/system/wl.vm-placement.out",
+            "stream:cluster/system.sys/ask.vm.console=web-1",
+            "group:cluster/system/plg.vm.console.web-1.out/g",
+        ] {
+            assert!(!wildcard_match(&on_in.object, other), "{pattern} {other}");
+            assert!(!wildcard_match(&on_out.object, other), "{pattern} {other}");
+        }
+    }
+}
+
+#[test]
+fn console_patterns_the_brokers_would_read_otherwise_are_refused() {
+    for (pattern, says) in [
+        ("web.1", "read '.' as a dot"),
+        ("..*", "read '.' as a dot"),
+        (".", "read '.' as a dot"),
+        ("web.*.1", "read '.' as a dot"),
+        ("web_1", "'_'"),
+        ("web-*", "'.*' is any run"),
+        ("web/1", "holds"),
+        ("Web-1", "holds"),
+        ("", "1 to 128"),
+    ] {
+        let no = line(ANA, "vm.console", pattern).unwrap_err();
+        assert!(no.contains(says), "{pattern}: {no}");
+    }
+    let no = line("group:https://idp.example#ops", "vm.console", "web-1").unwrap_err();
+    assert!(no.contains("end every session"), "{no}");
+    // What admission's grants take with a lone '.' stays theirs.
+    assert!(line(ANA, "vm.start", "web.1").is_ok());
+}
+
+#[test]
+fn a_console_grant_writes_both_rules_once_and_fills_a_half() {
+    let mut fake = Fake::default();
+    let g = grants(Ask::Grant(line_of(ANA, "vm.console", "web-.*")), false);
+    let (ended, text) = run(&mut fake, &g).unwrap();
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(
+        fake.calls,
+        [
+            "GET rules".to_owned(),
+            format!("POST {ANA} stream:cluster/system/plg.vm.console.web-*.in stream.publish"),
+            format!("POST {ANA} stream:cluster/system/plg.vm.console.web-*.out stream.subscribe"),
+            "GET groupings".to_owned(),
+        ]
+    );
+    assert!(text.starts_with(&format!(
+        "granted: {ANA} may vm.console VMs whose name matches web-.*"
+    )));
+    assert!(text.contains("Felix's brokers read it from their token"));
+    assert!(text.contains(&format!("{ANA} now holds vm.console on: web-.*\n")));
+    // Again: both are there.
+    fake.calls.clear();
+    let (_, text) = run(&mut fake, &g).unwrap();
+    assert_eq!(fake.calls, ["GET rules", "GET groupings"]);
+    assert!(text.starts_with("already held:"));
+    // A half: only the out rule is there, so only the in rule is written.
+    let mut half = Fake {
+        rules: vec![policy(
+            BEN,
+            "stream:cluster/system/plg.vm.console.db-1.out",
+            "stream.subscribe",
+        )],
+        ..Fake::default()
+    };
+    let g = grants(Ask::Grant(line_of(BEN, "vm.console", "db-1")), true);
+    let (_, j) = run(&mut half, &g).unwrap();
+    assert_eq!(
+        half.calls[1],
+        format!("POST {BEN} stream:cluster/system/plg.vm.console.db-1.in stream.publish")
+    );
+    assert_eq!(half.calls.len(), 3);
+    let j: serde_json::Value = serde_json::from_str(&j).unwrap();
+    assert_eq!(j["done"], "granted");
+    assert_eq!(j["rules"].as_array().unwrap().len(), 2);
+    assert_eq!(j["added"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        j["holds"],
+        serde_json::json!([{"pattern": "db-1", "through": null, "half": null}])
+    );
+    let mut half = Fake {
+        rules: vec![policy(
+            BEN,
+            "stream:cluster/system/plg.vm.console.db-1.out",
+            "stream.subscribe",
+        )],
+        ..Fake::default()
+    };
+    let g = grants(Ask::Grant(line_of(BEN, "vm.console", "db-1")), false);
+    let (_, text) = run(&mut half, &g).unwrap();
+    assert!(text.contains(&format!(
+        "rule: {BEN}, stream:cluster/system/plg.vm.console.db-1.out, stream.subscribe (there already)\n"
+    )));
+}
+
+#[test]
+fn a_console_grant_cut_short_says_it_is_half_there() {
+    let mut fake = Fake {
+        writes_left: Some(1),
+        ..Fake::default()
+    };
+    let g = grants(Ask::Grant(line_of(ANA, "vm.console", "web-1")), false);
+    let no = run(&mut fake, &g).unwrap_err();
+    assert!(no.contains("the control plane went away"), "{no}");
+    assert!(no.contains("half there"), "{no}");
+    assert!(no.contains("run the same fx grant again"), "{no}");
+    assert_eq!(fake.rules.len(), 1);
+    // Run again: the missing rule is written.
+    fake.writes_left = None;
+    run(&mut fake, &g).unwrap();
+    assert_eq!(fake.rules.len(), 2);
+}
+
+#[test]
+fn a_console_revoke_removes_both_rules_or_the_half_there() {
+    let pair = rules("cluster", &line_of(ANA, "vm.console", "web-1"));
+    let mut fake = Fake {
+        rules: [
+            pair.clone(),
+            vec![
+                // Not this grant: another VM, another person, the proxy's
+                // own rights.
+                policy(
+                    ANA,
+                    "stream:cluster/system/plg.vm.console.web-10.in",
+                    "stream.publish",
+                ),
+                policy(
+                    BEN,
+                    "stream:cluster/system/plg.vm.console.web-1.out",
+                    "stream.subscribe",
+                ),
+                policy(
+                    "role:ninelives.vm-console",
+                    "stream:cluster/system/plg.vm.console.*.in",
+                    "stream.subscribe",
+                ),
+            ],
+        ]
+        .concat(),
+        ..Fake::default()
+    };
+    let others: Vec<Policy> = fake.rules[2..].to_vec();
+    let g = grants(Ask::Revoke(line_of(ANA, "vm.console", "web-1")), false);
+    let (ended, text) = run(&mut fake, &g).unwrap();
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(
+        fake.calls,
+        [
+            "GET rules".to_owned(),
+            "GET groupings".to_owned(),
+            format!("DELETE {ANA} stream:cluster/system/plg.vm.console.web-1.in stream.publish"),
+            format!("DELETE {ANA} stream:cluster/system/plg.vm.console.web-1.out stream.subscribe"),
+        ]
+    );
+    assert_eq!(fake.rules, others);
+    assert!(text.starts_with(&format!(
+        "revoked: {ANA} no longer holds vm.console the VM web-1 by these rules."
+    )));
+    // Only the in rule left: it goes, and the out rule is said not there.
+    let mut half = Fake {
+        rules: vec![pair[0].clone()],
+        ..Fake::default()
+    };
+    let (_, text) = run(&mut half, &g).unwrap();
+    assert!(half.rules.is_empty());
+    assert!(text.contains("not there: "), "{text}");
+    // Neither: nothing sent.
+    let mut none = Fake::default();
+    let (ended, text) = run(&mut none, &g).unwrap();
+    assert_eq!(ended, Ended::NotHeld);
+    assert_eq!(none.calls, ["GET rules"]);
+    assert!(text.contains("holds none of the rules"), "{text}");
+    // A group reaches it: nothing sent, and both calls named.
+    let mut group = Fake {
+        rules: rules("cluster", &line_of("role:ops", "vm.console", "web-1")),
+        groupings: vec![grouping("group:https://idp.example#ops", "role:ops")],
+        ..Fake::default()
+    };
+    let g = grants(
+        Ask::Revoke(line_of("role:ops", "vm.console", "web-1")),
+        false,
+    );
+    let no = run(&mut group, &g).unwrap_err();
+    assert!(no.contains("Nothing was sent"), "{no}");
+    assert!(
+        no.contains(".in") && no.contains(".out") && no.contains("then with"),
+        "{no}"
+    );
+    assert!(!group.calls.iter().any(|c| c.starts_with("DELETE")));
+}
+
+#[test]
+fn a_list_shows_a_console_grant_as_one_and_a_half_as_half() {
+    let mut fake = Fake {
+        rules: [
+            rules("cluster", &line_of(ANA, "vm.console", "web-.*")),
+            vec![
+                policy(
+                    BEN,
+                    "stream:cluster/system/plg.vm.console.db-1.in",
+                    "stream.publish",
+                ),
+                policy(
+                    "role:audit",
+                    "stream:cluster/system/plg.vm.console.*.out",
+                    "stream.subscribe",
+                ),
+                // By hand, with a '.': not a pattern fx writes.
+                policy(
+                    BEN,
+                    "stream:cluster/system/plg.vm.console.web.1.in",
+                    "stream.publish",
+                ),
+                // The proxy's own rights: not a grant.
+                policy(
+                    "role:ninelives.vm-console",
+                    "stream:cluster/system/plg.vm.console.*.in",
+                    "stream.subscribe",
+                ),
+                policy(
+                    "role:ninelives.vm-console",
+                    "stream:cluster/system/plg.vm.console.*.out",
+                    "stream.publish",
+                ),
+                policy(
+                    "role:ninelives.vm-console",
+                    "stream:cluster/system/plg.vm.console.sessions",
+                    "stream.publish",
+                ),
+            ],
+        ]
+        .concat(),
+        ..Fake::default()
+    };
+    let (_, text) = run(&mut fake, &grants(Ask::List(None), false)).unwrap();
+    assert!(!text.contains("ninelives.vm-console"), "{text}");
+    assert!(text.contains(&format!(
+        "{ANA} may vm.console VMs whose name matches web-.* ('.' is any one character)\n"
+    )));
+    assert!(text.contains(&format!(
+        "{BEN} may vm.console the VM db-1, but only by its in rule"
+    )));
+    assert!(text.contains(
+        "role:audit may vm.console every VM, but only by its out rule: it reads what every session"
+    ));
+    assert!(text.contains(&format!(
+        "{BEN} holds vm.console on the console streams web.1, which fx doesn't write"
+    )));
+    assert_eq!(text.lines().count(), 4, "{text}");
+    let (_, j) = run(&mut fake, &grants(Ask::List(Some(BEN.to_owned())), true)).unwrap();
+    let j: serde_json::Value = serde_json::from_str(&j).unwrap();
+    assert_eq!(
+        j["grants"],
+        serde_json::json!([
+            {"subject": BEN, "grant": "vm.console", "pattern": "db-1", "through": null, "counted": true, "half": "in_only"},
+            {"subject": BEN, "grant": "vm.console", "pattern": "web.1", "through": null, "counted": false, "half": "in_only"},
+        ])
+    );
+}
+
+#[test]
+fn a_console_preview_names_both_rules() {
+    let mut g = grants(Ask::Grant(line_of(ANA, "vm.console", "web-1")), false);
+    g.yes = false;
+    let text = preview(&g);
+    assert!(text.contains(&format!(
+        "the rules {ANA}, stream:cluster/system/plg.vm.console.web-1.in, stream.publish and {ANA}, stream:cluster/system/plg.vm.console.web-1.out, stream.subscribe"
+    )));
+    assert!(text.contains("vm.console is both rules"));
+    assert!(text.ends_with("Nothing was sent. Run it again with --yes to do it.\n"));
+    let mut r = grants(Ask::Revoke(line_of(ANA, "vm.console", ".*")), true);
+    r.yes = false;
+    let j: serde_json::Value = serde_json::from_str(&preview(&r)).unwrap();
+    assert_eq!(j["would"], "remove");
+    assert_eq!(
+        j["rules"][1]["object"],
+        "stream:cluster/system/plg.vm.console.*.out"
     );
 }

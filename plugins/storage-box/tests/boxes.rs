@@ -107,6 +107,7 @@ impl Tgt {
             name: IQN.to_owned(),
             lun: 1,
             initiator: "iqn.2026-12.test.ninelives:a".to_owned(),
+            session: Some(Target::session_of(IQN, 1)),
         }
     }
 }
@@ -435,6 +436,33 @@ fn what_an_iscsi_box_refuses() {
     lock(&server.0).kill();
     let said = open(&target, Some(right));
     assert!(matches!(said, Err(Fail::Away(_))), "{said:?}");
+}
+
+/// The next session of a disk ends the one before, so that nothing the old
+/// one left in the box is written after it. A look with a number of its own
+/// ends none.
+#[test]
+fn a_new_session_ends_the_old_one() {
+    if !wanted() {
+        return;
+    }
+    let tgt = Tgt::new("tgt-session", 512, false);
+    let target = tgt.target();
+    let _server = Killed(Arc::new(Mutex::new(tgt)));
+    let mut old = Lun::open(&target, None).unwrap();
+    old.write(0, &[1; 512]).unwrap();
+    let look = Target {
+        session: None,
+        ..target.clone()
+    };
+    drop(Lun::open(&look, None).unwrap());
+    old.write(0, &[2; 512]).unwrap();
+    let mut new = Lun::open(&target, None).unwrap();
+    let said = old.write(0, &[3; 512]);
+    assert!(matches!(said, Err(Fail::Away(_))), "{said:?}");
+    let mut data = [0; 512];
+    new.read(0, &mut data).unwrap();
+    assert_eq!(data, [2; 512]);
 }
 
 #[test]

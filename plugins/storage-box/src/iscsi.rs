@@ -57,6 +57,26 @@ pub struct Target {
     pub lun: u16,
     /// Our own name, which a box may hold its list of who may ask against.
     pub initiator: String,
+    /// The session's own number, or a new one each time. A box ends the
+    /// session that has the same one, with every command that it still has
+    /// ([`Target::session_of`]).
+    pub session: Option<[u8; 5]>,
+}
+
+impl Target {
+    /// The number of the session that this machine writes the disk over, the
+    /// same each time. A connection that broke may leave a write in the box
+    /// that it hasn't done yet. With a number of its own, the next session
+    /// would write past it, and then the old write would be done over the new.
+    /// FNV-1a over the target's name and the disk's number.
+    pub fn session_of(name: &str, lun: u16) -> [u8; 5] {
+        let bytes = name.bytes().chain(lun.to_be_bytes());
+        let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let [.., a, b, c, d, e] = hash.to_be_bytes();
+        [a, b, c, d, e]
+    }
 }
 
 /// A user and a password. It is never written anywhere.
@@ -426,12 +446,12 @@ impl Disk {
     }
 
     fn sign_in(&mut self, target: &Target, who: Option<&SignIn>) -> Result<(), Fail> {
-        // A session of its own each time, so that a box never takes it for
-        // one that is open.
-        let mut random = [0u8; 5];
-        rustix::rand::getrandom(&mut random, rustix::rand::GetRandomFlags::empty())
-            .map_err(std::io::Error::from)?;
-        let [a, b, c, d, e] = random;
+        let mut number = target.session.unwrap_or_default();
+        if target.session.is_none() {
+            rustix::rand::getrandom(&mut number, rustix::rand::GetRandomFlags::empty())
+                .map_err(std::io::Error::from)?;
+        }
+        let [a, b, c, d, e] = number;
         let session = [0x80, a, b, c, d, e];
         let method = if who.is_some() { "CHAP" } else { "None" };
         let hello = text(&[

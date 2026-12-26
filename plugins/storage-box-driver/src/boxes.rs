@@ -91,7 +91,9 @@ enum Place<'a> {
 }
 
 impl<P: Passwords> Network<P> {
-    fn reach<'a>(&self, at: &'a Where) -> Result<Place<'a>, Fail> {
+    /// `writes` is whether a VM's disk is to be opened, in the disk's own
+    /// session. A step that only looks doesn't end that one.
+    fn reach<'a>(&self, at: &'a Where, writes: bool) -> Result<Place<'a>, Fail> {
         match at {
             Where::Nfs {
                 address,
@@ -122,6 +124,7 @@ impl<P: Passwords> Network<P> {
                     name: target.clone(),
                     lun: *lun,
                     initiator: initiator(&self.host),
+                    session: writes.then(|| Target::session_of(target, *lun)),
                 };
                 Ok(Place::Disk(Box::new(Disk::open(&target, who.as_ref())?)))
             }
@@ -150,21 +153,21 @@ impl<P: Passwords> Boxes for Network<P> {
     type Remote = Either;
 
     fn find(&self, at: &Where) -> Result<Option<u64>, Fail> {
-        match self.reach(at)? {
+        match self.reach(at, false)? {
             Place::File(mut share, file) => Ok(share.find(file)?.map(|(_, length)| length)),
             Place::Disk(disk) => Ok(Some(disk.length())),
         }
     }
 
     fn make(&self, at: &Where, length: u64) -> Result<u64, Fail> {
-        match self.reach(at)? {
+        match self.reach(at, false)? {
             Place::File(mut share, file) => share.make(file, length).map(|_| length),
             Place::Disk(disk) => long_enough(disk.length(), length),
         }
     }
 
     fn lengthen(&self, at: &Where, length: u64) -> Result<u64, Fail> {
-        match self.reach(at)? {
+        match self.reach(at, false)? {
             Place::File(mut share, file) => match share.find(file)? {
                 // Never shorter: a guest's data is there.
                 Some((_, is)) if is >= length => Ok(is),
@@ -177,7 +180,7 @@ impl<P: Passwords> Boxes for Network<P> {
 
     fn delete(&self, at: &Where) -> Result<(), Fail> {
         match at {
-            Where::Nfs { file, .. } => match self.reach(at)? {
+            Where::Nfs { file, .. } => match self.reach(at, false)? {
                 Place::File(mut share, _) => share.remove(file),
                 Place::Disk(_) => Ok(()),
             },
@@ -187,7 +190,7 @@ impl<P: Passwords> Boxes for Network<P> {
     }
 
     fn open(&self, at: &Where, length: u64) -> Result<Either, Fail> {
-        match self.reach(at)? {
+        match self.reach(at, true)? {
             Place::File(share, file) => Ok(Either::Nfs(Box::new(share.volume(file, length)?))),
             Place::Disk(disk) => {
                 long_enough(disk.length(), length)?;

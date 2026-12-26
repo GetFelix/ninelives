@@ -38,7 +38,8 @@ impl Watch {
         self.lock().clone()
     }
 
-    /// Ends every wait: the VM is gone, and nobody needs the answer.
+    /// Ends every wait, and nothing more is written: the VM is gone, or
+    /// another machine has the volume.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
     }
@@ -105,6 +106,11 @@ impl<C: Connect> Held<C> {
     ) -> Result<(), u32> {
         let (mut wait, most) = self.again;
         loop {
+            // Let go of, nothing more goes to the box, the kept writes
+            // neither: another machine may write the volume by now.
+            if self.watch.stopped() {
+                return Err(nbd::ESHUTDOWN);
+            }
             let fail = match self.connected().and_then(&mut act) {
                 Ok(()) => {
                     self.watch.say(None);
@@ -170,6 +176,9 @@ impl<C: Connect> Held<C> {
         while again {
             again = false;
             for k in &self.kept {
+                if self.watch.stopped() {
+                    return Err(Fail::Away("the disk is let go of".to_owned()));
+                }
                 match remote.write(k.offset, &k.data) {
                     Ok(()) => {}
                     // It restarted once more: from the first one again.

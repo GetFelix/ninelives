@@ -87,6 +87,11 @@ is open, and beside it what the last step or the disk waits for.
   memory only. The service keeps a copy of each such write, up to 32 MiB, and writes them
   again, in order, on every new connection and whenever the box says that it restarted.
   NFS says so with a number that it sends with every write, iSCSI with an attention.
+- **Nothing old is written late.** A write that was in a broken connection may still be in
+  the box. For iSCSI the disk's session has the same number each time, so a box ends the
+  one before, with what it still had to do, when the next signs in. NFS has no such thing:
+  a write that a box took 30 seconds to answer and does after all, over a newer one, is a
+  hazard there as with any NFS client.
 - **A no is an error.** Read-only, an error on the box's own disk, a file that is gone: the
   guest's QEMU stops the VM, as for a disk of two copies. No room is said as no room.
 

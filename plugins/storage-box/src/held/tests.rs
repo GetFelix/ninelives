@@ -208,6 +208,25 @@ fn a_disk_let_go_stops_waiting() {
     assert!(Held::open(to, 1).is_err());
 }
 
+/// A disk that is let go of writes nothing more: another machine may have the
+/// volume, and what is kept here is older than what that one writes.
+#[test]
+fn a_disk_let_go_writes_nothing_more() {
+    let to = a_box(9, 0);
+    let mut disk = Held::open(to.clone(), LENGTH as u64).unwrap();
+    assert_eq!(disk.write(0, b"ours"), Ok(()));
+    {
+        let mut b = to.0.lock().unwrap();
+        b.memory[..6].copy_from_slice(b"theirs");
+        b.disk = b.memory.clone();
+    }
+    disk.remote = None;
+    disk.watch().stop();
+    assert_eq!(disk.flush(), Err(nbd::ESHUTDOWN));
+    assert_eq!(disk.write(0, b"late"), Err(nbd::ESHUTDOWN));
+    assert_eq!(&to.0.lock().unwrap().memory[..6], b"theirs");
+}
+
 /// A service that ended without a word leaves writes that the next one has to
 /// flush, though it wrote nothing itself.
 #[test]

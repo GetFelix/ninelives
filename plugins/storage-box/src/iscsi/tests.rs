@@ -73,6 +73,14 @@ fn what_a_command_ends_with() {
     assert!(matches!(sense(3, 0x11, 0), Some(Fail::Refused(_))));
 }
 
+#[test]
+fn a_disks_session_is_its_own() {
+    let of = Target::session_of;
+    assert_eq!(of("iqn.x:y", 1), of("iqn.x:y", 1));
+    assert_ne!(of("iqn.x:y", 1), of("iqn.x:y", 2));
+    assert_ne!(of("iqn.x:y", 1), of("iqn.x:z", 1));
+}
+
 /// Whatever a box sends, a sign-in and a command end in a refusal.
 #[test]
 fn a_box_that_talks_nonsense() {
@@ -83,6 +91,7 @@ fn a_box_that_talks_nonsense() {
         name: "iqn.x:y".to_owned(),
         lun: 0,
         initiator: "iqn.x:z".to_owned(),
+        session: None,
     };
     let sent = 300u32;
     std::thread::spawn(move || {

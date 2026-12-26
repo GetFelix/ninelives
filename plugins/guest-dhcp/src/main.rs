@@ -151,11 +151,11 @@ mod run {
                 view: view.to_owned(),
             },
         };
-        let reader = Reader {
-            host: host.clone(),
-            placement: view("vm-placement", "desired"),
-            ipam: view("ipam", "out"),
-        };
+        let mut reader = Reader::new(
+            host.clone(),
+            view("vm-placement", "desired"),
+            view("ipam", "out"),
+        );
         let mut watch: Option<Watch> = None;
         let mut last: Option<Wanted> = None;
         loop {

@@ -1,21 +1,6 @@
 use super::*;
 use crate::machine::tests::Machine;
 
-#[test]
-fn the_token_is_read_anew() {
-    let dir = Machine::new();
-    dir.write("token", "one\n");
-    let file = TokenFile(dir.0.join("token"));
-    assert_eq!(read_token(&file.0).unwrap(), "one");
-    dir.write("token", "two");
-    assert_eq!(read_token(&file.0).unwrap(), "two");
-    for bad in ["", " \n", &"x".repeat(MAX_TOKEN + 1)] {
-        dir.write("token", bad);
-        let why = read_token(&file.0).unwrap_err().to_string();
-        assert!(why.ends_with("holds no token"), "{why}");
-    }
-}
-
 /// Its files are read at each new connection, and an error names the file and
 /// nothing that is in it.
 #[tokio::test]

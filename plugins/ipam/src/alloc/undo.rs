@@ -9,7 +9,7 @@ use std::fmt;
 use std::net::Ipv4Addr;
 
 use super::{Cause, Input, Ipam, NetworkAsk, NetworkRefusal, NetworkRequest, Outcome, Record};
-use crate::{Kind, Network};
+use crate::{Kind, Network, TUNNELS, VLANS};
 
 /// What an undo comes to. It has sent nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +28,8 @@ pub enum Undo {
         /// A create for a network that was deleted, else a change.
         request: NetworkRequest,
         changes: Vec<Change>,
-        /// Why the controller would refuse the request as things are now.
+        /// Why the controller would refuse the request as things are now, or
+        /// why the network can't be as it was.
         refused: Option<NetworkRefusal>,
     },
 }
@@ -74,6 +75,10 @@ impl fmt::Display for Change {
                     .join(", ")
             }
         };
+        let wire = |v: &u16| match VLANS.contains(v) {
+            true => format!("VLAN {v}"),
+            false => "the tunnel".to_owned(),
+        };
         match self {
             Self::Made => f.write_str("made again"),
             Self::Range { now, then } => {
@@ -84,7 +89,7 @@ impl fmt::Display for Change {
             }
             Self::Gateway { now, then } => write!(f, "gateway {} -> {}", one(now), one(then)),
             Self::Dns { now, then } => write!(f, "DNS {} -> {}", all(now), all(then)),
-            Self::Vlan { now, then } => write!(f, "VLAN {now} -> {then}"),
+            Self::Vlan { now, then } => write!(f, "{} -> {}", wire(now), wire(then)),
         }
     }
 }
@@ -99,6 +104,12 @@ fn asked(n: &Network, vlan: Option<u16>) -> NetworkAsk {
         dns: n.dns.clone(),
         vlan,
     }
+}
+
+/// Whether both are in the same VLAN, or both go through the tunnel. Nobody
+/// but the machines sees which number a network has there.
+fn same_wire(one: &Network, other: &Network) -> bool {
+    one.vlan == other.vlan || (TUNNELS.contains(&one.vlan) && TUNNELS.contains(&other.vlan))
 }
 
 fn changes(now: &Network, then: &Network) -> Vec<Change> {
@@ -129,7 +140,7 @@ fn changes(now: &Network, then: &Network) -> Vec<Change> {
             then: then.dns.clone(),
         });
     }
-    if now.vlan != then.vlan {
+    if !same_wire(now, then) {
         out.push(Change::Vlan {
             now: now.vlan,
             then: then.vlan,
@@ -161,16 +172,13 @@ pub fn undo(then: &Ipam, now: &Ipam, name: &str) -> Undo {
         None => NetworkRequest::Create(was.kind, asked(was, vlan)),
     };
     // Naming a VLAN takes a grant of its own, so it is named only when the
-    // network wouldn't get its old one without.
-    let plain = request(None);
-    let (request, refused) = match tried(now, name, &plain) {
-        Ok(n) if n.as_ref() == Some(was) => (plain, None),
-        _ if was.kind == Kind::Private => {
-            let named = request(Some(was.vlan));
-            let refused = tried(now, name, &named).err();
-            (named, refused)
-        }
-        other => (plain, other.err()),
+    // network doesn't have it.
+    let has = is.is_some_and(|n| n.vlan == was.vlan);
+    let named = (VLANS.contains(&was.vlan) && !has).then_some(was.vlan);
+    let request = request(named);
+    let refused = match tried(now, name, &request) {
+        Ok(Some(n)) if !same_wire(&n, was) => Some(NetworkRefusal::HasVlan),
+        other => other.err(),
     };
     Undo::Ask {
         request,

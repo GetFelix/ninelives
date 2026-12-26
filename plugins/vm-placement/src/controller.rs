@@ -383,7 +383,11 @@ fn cards(nics: &[NicOut]) -> Vec<u8> {
         .map(|n| {
             let [a, b, c, d, e, f] = n.mac;
             let mac = format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
-            json!({"nic": n.nic, "mac": mac, "network": n.network})
+            let mut card = json!({"nic": n.nic, "mac": mac, "network": n.network});
+            if let Some((address, card)) = n.address.zip(card.as_object_mut()) {
+                card.insert("address".to_owned(), json!(address));
+            }
+            card
         })
         .collect();
     bytes(&json!({"format": 1, "nics": nics}))

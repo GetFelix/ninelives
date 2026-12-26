@@ -1,0 +1,18 @@
+[package]
+name = "nl-tunnel-list"
+description = "Which machines guest networks go to: what each says of its key, and the list made of it (tunnel.md, #585)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Either, so that each lock file has one: 0.10 with felixd-core in the service, and
+# 0.11 with vm-placement in the workload.
+sha2 = { version = ">=0.10.9, <0.12", default-features = false }
+
+[lints]
+workspace = true

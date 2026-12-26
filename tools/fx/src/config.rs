@@ -124,14 +124,14 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
-       fx why /vm/<name>[/spec]|/vol/<id>[/spec] [--json] [settings]
+       fx why /vm/<name>[/spec]|/vol/<name>[/spec] [--json] [settings]
        fx ls <path> [--json] [settings]
        fx cat <path> [--last <n>] [--json] [settings]
        fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
        fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
-       fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
+       fx at <offset|time> /vm/<name>[/spec]|/vol/<name>[/spec]|/node/<id>[/log]
              [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--calls] [--max-inputs <n>] [--json]
@@ -180,15 +180,18 @@ shows its view and who bound it. fx's own paths answer with no read, and
 work with no name service running. It reads only.
 
 /vm, /vol and /node are computed: /vm/<name> is a VM vm-qemu's desired
-state holds, /vol/<id> a volume storage-local's does, /node/<id> a machine
-in felixd's nodes cache. Under each, state is what was last seen, spec what
-is wanted (VMs and volumes only) and log the records about it. ls lists
-them, cat shows one; at <offset|time> shows a spec as of an offset or time
-on vm-placement's output stream, or a machine's last fact on sys.facts; why
-walks back from the output that set a spec. A spec and its history are read
-in the system namespace, where vm-placement runs; the rest in the namespace
-connected to. A deleted VM or volume has no path, and at before its delete
-still shows it.
+state holds, /vol/<name> a volume vm-placement keeps a record of, /node/<id>
+a machine in felixd's nodes cache. Under each, state is what was last seen,
+spec what is wanted (VMs and volumes only) and log the records about it; a
+volume's are its file's, by the id its record names, and cat /vol/<name>
+shows the record itself: its size, owner, VM, machine, the decision that
+made it, its image, and whether it is being deleted. ls lists them, cat
+shows one; at <offset|time> shows a spec or a volume's record as of an
+offset or time on vm-placement's output stream, or a machine's last fact on
+sys.facts; why walks back from the output that set it. Specs, volumes'
+records and their history are read in the system namespace, where
+vm-placement runs; the rest in the namespace connected to. A deleted VM or
+volume has no path, and at before its delete still shows it.
 
 /lib and /app are computed too. /lib/<publisher>/<entry> is the newest
 version of a library entry, from the library program's view in system;

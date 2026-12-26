@@ -15,10 +15,6 @@ The host loop of a NineLives plugin's driver ([#264](https://github.com/GetFelix
 
 **Not yet:** a test against a broker, which felixd's own runtime has for the parts below this loop.
 
-**What a driver is started with.** Its machine's name and incarnation (from the node certificate); its own Felix token, as `nl/<machine>/<incarnation>/<plugin>`, since the controller takes nothing from another; a name for the run; a directory it keeps; and two namespaces. In `namespace`, the one that the machine's felixd agent is a node of, it holds its claims and writes its action log and observed entries (`felixd init --grant-driver <plugin>` there, and felixd's `driver_host_policies` for each machine's principal). In `control`, which is `system`, it reads the controller's view and output and publishes its events, and may do nothing else ([vm-placement.md](../../docs/components/vm-placement.md#a-machines-drivers)).
-
-**Not yet:** a test against a broker, which felixd's own runtime has for the parts below this loop.
-
 ```
 cargo test
 ```

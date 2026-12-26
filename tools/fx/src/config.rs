@@ -118,6 +118,8 @@ pub(crate) enum Command {
     QuotaList(Box<crate::quota::List>),
     /// `fx volume snapshots <volume>`: a volume's snapshots, read.
     VolumeSnapshots(Box<crate::typed::Snapshots>),
+    /// `fx backup list [<vm>]`: the backup controller's records, read.
+    BackupList(Box<crate::backup::List>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
@@ -176,7 +178,8 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
        fx volume create <name> --size <GiB> [--copies 1|2]
-             [--image <namespace>/<name>|--from <volume>/<snapshot>]
+             [--image <namespace>/<name>|--from <volume>/<snapshot>
+              |--from-backup <vm>/<backup>[/<disk>]]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
        fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
@@ -224,6 +227,12 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
              [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx backup now <vm> [--wait-secs <n>] [--json] [settings]
+       fx backup schedule <vm> --every <n>h|<n>d|<n>w [--keep-last <n>]
+             [--keep-daily <n>] [--keep-weekly <n>] [--keep-monthly <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx backup schedule <vm> --off [--wait-secs <n>] [--json] [settings]
+       fx backup list [<vm>] [--json] [settings]
        fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
              --dry-run [--max-inputs <n>] [--json] [settings]
        fx image upload <file> --name <name> [--kind disk|iso] [--sha256 <hex>]
@@ -622,6 +631,7 @@ pub(crate) fn parse(
         Some("image") => return crate::image::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
+        Some("backup") => return crate::backup::parse(args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);

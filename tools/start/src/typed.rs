@@ -8,10 +8,13 @@
 //! key and body, or `rejected` with a `reason`, a `detail` for people and,
 //! where a type's rule said no, a `word` for programs. A granted request
 //! about a VM or a volume is `vm-placement`'s to carry out, one about a
-//! network the address controller's; each answers on its own output stream
-//! under the name `answers`, keyed by the decision's offset
-//! (vm-placement.md and guest-leases.md, "Outputs"), with an `outcome` and,
-//! when it refused, a `word` and a `reason`.
+//! network the address controller's, one about a VM's backups the backup
+//! controller's; each answers on its own output stream under the name
+//! `answers`, keyed by the decision's offset (vm-placement.md and
+//! guest-leases.md, "Outputs"; vm-backup.md, "As built: the controller's
+//! workload"), with an `outcome` and, when it refused, a `word` and a
+//! `reason`. The backup controller says no by its outcome alone (`no_vm`,
+//! `too_many`, `invalid`), which is read here as a refusal with that word.
 //!
 //! Admission, `vm-placement` and the address controller all run in
 //! [`CONTROL`] (0019), so the request is published there and every record is
@@ -77,8 +80,8 @@ impl Request {
 }
 
 /// The controller that carries out a request of type `kind`, and answers it:
-/// `vm-placement` for VMs and volumes, `ipam` for networks, `images` for images.
-/// `None` for any other type.
+/// `vm-placement` for VMs and volumes, `ipam` for networks, `images` for images,
+/// `vm-backup` for a VM's backups. `None` for any other type.
 pub fn controller(kind: &str) -> Option<&'static str> {
     if kind == "ninelives:volume/use-copy@1" {
         return Some("volume-copies");
@@ -91,8 +94,45 @@ pub fn controller(kind: &str) -> Option<&'static str> {
         "vm" | "volume" | "quota" => Some("vm-placement"),
         "network" => Some("ipam"),
         "image" => Some("images"),
+        "backup" => Some(BACKUP),
         _ => None,
     }
+}
+
+/// The backup controller (vm-backup.md).
+const BACKUP: &str = "vm-backup";
+
+/// The backup controller's outcomes that mean it did nothing, and why, for
+/// people (`nl_vm_backup::workload`'s answers).
+const BACKUP_REFUSALS: [(&str, &str); 3] = [
+    (
+        "no_vm",
+        "the VM is on no machine, as vm-placement's records say, so there is nothing to back up",
+    ),
+    (
+        "too_many",
+        "the backup controller keeps at most 8,192 schedules, and this would be one more",
+    ),
+    (
+        "invalid",
+        "the backup controller does not read this request's key or body",
+    ),
+];
+
+/// `answer` as `controller` meant it: the backup controller's outcomes that
+/// mean no are a refusal with that word, as the other controllers' are. The
+/// answer whole stays as written.
+fn as_meant(controller: &str, mut answer: Answer) -> Answer {
+    if controller != BACKUP {
+        return answer;
+    }
+    let outcome = answer.outcome.as_str();
+    if let Some((word, reason)) = BACKUP_REFUSALS.iter().find(|(w, _)| *w == outcome) {
+        answer.word = Some((*word).to_owned());
+        answer.reason = Some((*reason).to_owned());
+        answer.outcome = "refused".to_owned();
+    }
+    answer
 }
 
 /// What a controller answered.
@@ -100,7 +140,9 @@ pub fn controller(kind: &str) -> Option<&'static str> {
 pub struct Answer {
     /// Its offset on the controller's output stream.
     pub at: u64,
-    /// Such as `made`, `changed`, `deleting`, `written` or `refused`.
+    /// Such as `made`, `changed`, `deleting`, `written`, `asked` or `refused`. The backup
+    /// controller's `no_vm`, `too_many` and `invalid` are `refused` here, with
+    /// that word; [`Answer::json`] keeps what it wrote.
     pub outcome: String,
     /// When it refused: the word a program compares, such as `attached`.
     pub word: Option<String>,
@@ -189,7 +231,7 @@ pub async fn send<L: Log, R: Requests>(
             decision,
             answer: found.map(|(mut answer, at)| {
                 answer.at = at;
-                answer
+                as_meant(controller, answer)
             }),
         },
     };

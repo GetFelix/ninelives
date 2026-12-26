@@ -1,14 +1,16 @@
-//! `fx volume`, `fx network` and `fx vm`'s requests: volumes and networks
-//! made by name, given to VMs and taken back (volumes-and-networks.md,
-//! decision 0032), and VMs made, started, stopped, changed and deleted
-//! (vm-placement.md).
+//! `fx volume`, `fx network`, `fx vm` and `fx backup`'s requests: volumes
+//! and networks made by name, given to VMs and taken back
+//! (volumes-and-networks.md, decision 0032), VMs made, started, stopped,
+//! changed and deleted (vm-placement.md), and VMs backed up now or on a
+//! schedule (vm-backup.md).
 //!
 //! Each sends one typed request through `ninelives-start`, on `sys.intake`
 //! of `system`, where admission and the controllers that carry the requests
 //! out run (0019, 0031), and waits for admission's decision and the
 //! controller's answer: `vm-placement`'s for volumes and VMs, the address
-//! controller's for networks. A refusal comes back as the word a program
-//! compares and the reason a person reads, from whichever said no.
+//! controller's for networks, the backup controller's for backups. A
+//! refusal comes back as the word a program compares and the reason a
+//! person reads, from whichever said no.
 //!
 //! There is no request to attach. `attach` and `detach` read the VM's
 //! description as admission last granted it, and `vm-placement`'s records of
@@ -40,6 +42,7 @@ use ninelives_start::typed::{self as sent, Request, Sent, Settled};
 use ninelives_start::vm;
 pub(crate) use ninelives_start::vm::Change;
 use ninelives_start::writes::Requests;
+use nl_vm_placement::body::{MAX_BACKUP_DISKS, backup_id_ok, vm_name_ok};
 
 pub(crate) use ninelives_start::Stopped;
 
@@ -76,6 +79,8 @@ pub(crate) enum Ask {
         /// `<volume>/<snapshot>`: a copy of another volume's snapshot, in
         /// place of an image.
         from: Option<String>,
+        /// One disk of a VM's backup, in place of either.
+        backup: Option<OfBackup>,
         /// The machine it goes to now, in place of the first VM that uses it.
         machine: Option<String>,
         /// Labels that machine carries.
@@ -174,6 +179,15 @@ pub(crate) enum Ask {
     QuotaDelete {
         who: String,
     },
+    /// `ninelives:backup/now@1` of VM `vm` ([`crate::backup`]).
+    BackupNow {
+        vm: String,
+    },
+    /// `ninelives:backup/schedule@1` of VM `vm`: a schedule, or none.
+    BackupSchedule {
+        vm: String,
+        schedule: crate::backup::Scheduled,
+    },
 }
 
 /// What happens to a deleted VM's volumes.
@@ -204,6 +218,15 @@ pub(crate) struct Snapshots {
     pub(crate) volume: String,
     pub(crate) json: bool,
     pub(crate) conn: Box<Conn>,
+}
+
+/// One disk of a VM's backup: `<vm>/<backup>[/<disk>]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OfBackup {
+    pub(crate) vm: String,
+    pub(crate) id: String,
+    /// Its place among the VM's disks, from 0.
+    pub(crate) disk: u8,
 }
 
 /// A request to send, as given.
@@ -245,6 +268,8 @@ impl Ask {
             Ask::VmDelete { .. } => "vm delete",
             Ask::QuotaSet { .. } => "quota set",
             Ask::QuotaDelete { .. } => "quota delete",
+            Ask::BackupNow { .. } => "backup now",
+            Ask::BackupSchedule { .. } => "backup schedule",
         }
     }
 
@@ -264,6 +289,7 @@ impl Ask {
                 copies,
                 image,
                 from,
+                backup,
                 machine,
                 labels,
             } => {
@@ -277,6 +303,12 @@ impl Ask {
                 }
                 if let Some(from) = from {
                     body.insert("from".to_owned(), from.as_str().into());
+                }
+                if let Some(OfBackup { vm, id, disk }) = backup {
+                    body.insert(
+                        "backup".to_owned(),
+                        json!({"vm": vm, "id": id, "disk": disk}),
+                    );
                 }
                 if machine.is_some() || !labels.is_empty() {
                     let mut on = Map::new();
@@ -342,6 +374,8 @@ impl Ask {
             }
             Ask::QuotaSet { who, quota } => request("quota/set", who, quota.body()),
             Ask::QuotaDelete { who } => request("quota/delete", who, json!({})),
+            Ask::BackupNow { vm } => request("backup/now", vm, json!({})),
+            Ask::BackupSchedule { vm, schedule } => request("backup/schedule", vm, schedule.body()),
             Ask::Vm { .. } | Ask::VmWhole { .. } | Ask::NetworkChange { .. } => return None,
         })
     }
@@ -827,6 +861,16 @@ fn meaning(done: &Done, answer: &Value) -> String {
              fx volume snapshots {key} says once it is"
         ),
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),
+        (Some("asked"), _) => format!(
+            ", its machine backs it up as soon as no collection of the repository runs; fx \
+             backup list {key} shows the step, and the backup once taken"
+        ),
+        (Some("scheduled"), _) => format!(
+            ", backed up on its machine as the schedule says; fx backup list {key} shows each"
+        ),
+        (Some("unscheduled"), _) => {
+            ", no more backups by schedule; those taken are kept".to_owned()
+        }
         _ => String::new(),
     }
 }
@@ -926,8 +970,8 @@ pub(crate) fn parse(
             "--label" if of == "volume" => labels.push(value("a label")?),
             "--dns" if of == "network" => dns.push(value("an address")?),
             "--machine-off" if of == "volume" || of == "node" => machine_off = true,
-            flag @ ("--size" | "--copies" | "--image" | "--from" | "--machine" | "--serial"
-            | "--wait-secs")
+            flag @ ("--size" | "--copies" | "--image" | "--from" | "--from-backup"
+            | "--machine" | "--serial" | "--wait-secs")
                 if of == "volume" || flag == "--wait-secs" =>
             {
                 let value = value("a value")?;
@@ -1069,14 +1113,19 @@ fn volume(
             }
             let from = take("--from");
             if let Some(from) = &from {
-                if image.is_some() {
-                    return Err(
-                        "a volume is filled from an image or from a snapshot: give --image or \
-                         --from, not both"
-                            .to_owned(),
-                    );
-                }
                 snapshot_of(from)?;
+            }
+            let backup = take("--from-backup")
+                .as_deref()
+                .map(of_backup)
+                .transpose()?;
+            let filled = [image.is_some(), from.is_some(), backup.is_some()];
+            if filled.into_iter().filter(|given| *given).count() > 1 {
+                return Err(
+                    "a volume is filled from an image, a snapshot or a backup: give one of \
+                     --image, --from and --from-backup"
+                        .to_owned(),
+                );
             }
             let machine = take("--machine");
             for name in machine.iter().chain(&labels) {
@@ -1093,6 +1142,7 @@ fn volume(
                 copies,
                 image,
                 from,
+                backup,
                 machine,
                 labels,
             }
@@ -1370,6 +1420,30 @@ fn snapshot_of(from: &str) -> Result<(), String> {
         false => Err(format!(
             "--from {} is not <volume>/<snapshot>, such as pgdata/monday",
             escape(from.as_bytes())
+        )),
+    }
+}
+
+/// `--from-backup <vm>/<backup>[/<disk>]`, checked as `vm-placement` checks it.
+fn of_backup(given: &str) -> Result<OfBackup, String> {
+    let mut parts = given.split('/');
+    let (vm, id) = (parts.next(), parts.next());
+    let disk = parts.next().map_or(Ok(0), str::parse::<u8>);
+    match (vm, id, disk, parts.next()) {
+        (Some(vm), Some(id), Ok(disk), None)
+            if vm_name_ok(vm) && backup_id_ok(id) && disk < MAX_BACKUP_DISKS =>
+        {
+            Ok(OfBackup {
+                vm: vm.to_owned(),
+                id: id.to_owned(),
+                disk,
+            })
+        }
+        _ => Err(format!(
+            "--from-backup {} is not <vm>/<backup>, as fx backup list shows them, and maybe \
+             /<disk>, from 0 to {}",
+            escape(given.as_bytes()),
+            MAX_BACKUP_DISKS.saturating_sub(1)
         )),
     }
 }

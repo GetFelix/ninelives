@@ -56,6 +56,10 @@ fn ask(of: &str, words: &[&str]) -> Ask {
     parsed(of, words).unwrap().ask
 }
 
+fn refused(of: &str, words: &[&str]) -> String {
+    parsed(of, words).unwrap_err()
+}
+
 fn body(of: &str, words: &[&str]) -> Value {
     ask(of, words).request().unwrap().body
 }
@@ -108,6 +112,39 @@ fn volume_requests_carry_the_bodies_vm_placement_reads() {
         (delete.kind.as_str(), delete.body),
         ("ninelives:volume/delete@1", json!({}))
     );
+}
+
+#[test]
+fn a_volume_of_a_backup_names_the_vm_the_backup_and_the_disk() {
+    let of = |given: &str| {
+        let words = ["create", "back", "--size", "20", "--from-backup", given];
+        let body = body("volume", &words);
+        nl_vm_placement::body::volume(body.to_string().as_bytes()).unwrap();
+        body
+    };
+    assert_eq!(
+        of("db/20261226T0300Z-7"),
+        json!({"size_gib": 20, "backup": {"vm": "db", "id": "20261226T0300Z-7", "disk": 0}})
+    );
+    assert_eq!(of("db/b_1.2/7")["backup"]["disk"], 7);
+    for bad in ["db", "db/", "DB/b", "db/b/8", "db/b/x", "db/b/1/2", "db/.."] {
+        let said = refused(
+            "volume",
+            &["create", "v", "--size", "1", "--from-backup", bad],
+        );
+        assert!(said.contains("fx backup list"), "{bad}: {said}");
+    }
+    let two = [
+        "create",
+        "v",
+        "--size",
+        "1",
+        "--from-backup",
+        "db/b",
+        "--from",
+        "a/b",
+    ];
+    assert!(refused("volume", &two).contains("give one of"));
 }
 
 #[test]

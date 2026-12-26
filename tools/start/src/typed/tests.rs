@@ -20,6 +20,7 @@ use crate::writes::{Published, WriteError};
 const DECIDED: &str = "wl.admission.out";
 const PLACEMENT: &str = "wl.vm-placement.out";
 const IPAM: &str = "wl.ipam.out";
+const BACKUPS: &str = "wl.vm-backup.out";
 
 /// What admission does with the next request.
 #[derive(Clone)]
@@ -80,6 +81,7 @@ impl Control {
         log.put(DECIDED, 0, out(0, "out", "vm/old", &json!({"format": 1})));
         log.put(PLACEMENT, 0, out(0, "answers", "0", &json!({"format": 1})));
         log.put(IPAM, 0, out(0, "answers", "0", &json!({"format": 1})));
+        log.put(BACKUPS, 0, out(0, "answers", "0", &json!({"format": 1})));
         Control {
             log: RefCell::new(log),
             intake: RefCell::default(),
@@ -132,6 +134,7 @@ impl Control {
         };
         let stream = match controller(&kind) {
             Some("ipam") => IPAM,
+            Some("vm-backup") => BACKUPS,
             _ => PLACEMENT,
         };
         let mut answer = json!({"format": 1, "request": offset, "outcome": outcome});
@@ -245,6 +248,8 @@ fn each_type_has_the_controller_that_carries_it_out() {
         Some("volume-copies")
     );
     assert_eq!(controller("ninelives:node/forget@1"), Some("vm-placement"));
+    assert_eq!(controller("ninelives:backup/now@1"), Some("vm-backup"));
+    assert_eq!(controller("ninelives:backup/schedule@1"), Some("vm-backup"));
     for none in [
         "ninelives:node/reboot@1",
         "ninelives:app/start@1",
@@ -427,4 +432,67 @@ fn a_type_no_controller_carries_out_is_not_sent() {
     };
     assert!(format!("{why}").contains("no controller"));
     assert!(control.intake.borrow().is_empty());
+}
+
+/// A backup now, as `fx backup now db` sends it: `{}` keyed by the VM
+/// (`nl_vm_backup::body::now`, on backup/workload).
+fn backup_now() -> Request {
+    Request {
+        kind: "ninelives:backup/now@1".to_owned(),
+        key: "db".to_owned(),
+        seen: None,
+        body: json!({}),
+    }
+}
+
+#[test]
+fn a_backup_is_answered_by_the_backup_controller() {
+    let control = Control::new(Admission::Grants, Controller::Answers("asked", None));
+    let sent = run(send(&control, &control, &backup_now(), wait())).unwrap();
+    assert_eq!(sent.controller, "vm-backup");
+    let Settled::Granted {
+        answer: Some(answer),
+        ..
+    } = sent.settled
+    else {
+        panic!("{:?}", sent.settled)
+    };
+    assert_eq!(answer.outcome, "asked");
+    assert_eq!((answer.word, answer.reason), (None, None));
+    // Read from the backup controller's own stream, past another's answer.
+    assert_eq!(answer.at, 3);
+}
+
+#[test]
+fn the_backup_controllers_no_is_a_refusal_with_its_outcome_as_the_word() {
+    for word in ["no_vm", "too_many", "invalid"] {
+        let control = Control::new(Admission::Grants, Controller::Answers(word, None));
+        let sent = run(send(&control, &control, &backup_now(), wait())).unwrap();
+        let Settled::Granted {
+            answer: Some(answer),
+            ..
+        } = sent.settled
+        else {
+            panic!()
+        };
+        assert_eq!(answer.outcome, "refused", "{word}");
+        assert_eq!(answer.word.as_deref(), Some(word));
+        assert!(answer.reason.is_some_and(|r| !r.is_empty()));
+        // What it wrote is kept whole.
+        assert_eq!(answer.json["outcome"], word);
+    }
+}
+
+#[test]
+fn another_controllers_outcome_of_the_same_word_is_left_as_it_is() {
+    let control = Control::new(Admission::Grants, Controller::Answers("invalid", None));
+    let sent = run(send(&control, &control, &create(), wait())).unwrap();
+    let Settled::Granted {
+        answer: Some(answer),
+        ..
+    } = sent.settled
+    else {
+        panic!()
+    };
+    assert_eq!((answer.outcome.as_str(), answer.word), ("invalid", None));
 }

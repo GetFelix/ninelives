@@ -114,6 +114,44 @@ fn a_listener_with_a_certificate_needs_its_client_ca() {
 }
 
 #[test]
+fn only_the_two_client_ca_settings_name_the_people_bundle() {
+    let bundle = "/var/lib/ninelives/trust/client-ca.pem";
+    // The API's client CA and a broker's client listener's: accepted.
+    let ok = config(
+        &CONTROLPLANE.replacen("/t/client.pem", bundle, 1),
+        &BROKER.replacen(
+            "FELIX_BROKER_METRICS_BIND",
+            &format!("FELIX_TLS_CLIENT_CA = \"{bundle}\", FELIX_BROKER_METRICS_BIND"),
+            1,
+        ),
+    );
+    if let Err(Problems(found)) = load(ok.as_bytes()) {
+        panic!("{found:#?}");
+    }
+    // Anywhere else, a listener or a client would trust a person.
+    for (name, at) in [
+        ("FELIX_INTERNAL_TLS_CA", "/t/peer.pem"),
+        ("FELIX_BOOTSTRAP_TLS_CLIENT_CA", "/t/boot.pem"),
+    ] {
+        refused(
+            &broker(at, bundle),
+            &format!("`{name}` names `trust/client-ca.pem`"),
+        );
+    }
+    refused(
+        &cp("/t/raft.pem", bundle),
+        "`FELIX_RAFT_TLS_CA` names `trust/client-ca.pem`",
+    );
+    refused(
+        &broker(
+            "FELIX_BROKER_METRICS_BIND",
+            &format!("SSL_CERT_FILE = \"{bundle}\", FELIX_BROKER_METRICS_BIND"),
+        ),
+        "`SSL_CERT_FILE` names `trust/client-ca.pem`",
+    );
+}
+
+#[test]
 fn a_control_plane_client_ca_binds_the_subject() {
     refused(
         &cp(

@@ -17,12 +17,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use felixd_core::admission::{Decision, FUEL_PER_CALL, Outcome, Owners, TypedRequest, step};
+use felixd_core::admission::{Decision, FUEL_PER_CALL, Outcome, Owners, TypedRequest};
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::revocations::Grant;
 use felixd_core::rules::Rules;
 use felixd_runtime::{Compiled, Emit, Input, Limits, Runtime, Stepped, Workload};
-use nl_admission::{TYPES, policy};
+use nl_admission::{TYPES, step};
 use serde_json::{Value, json};
 
 const ANA: &str = "p:ana";
@@ -107,15 +107,7 @@ fn run(module: &mut Workload, offset: u64, (who, payload): &Record) -> Vec<Decis
 
 fn native(owners: &mut Owners, offset: u64, (who, payload): &Record) -> Vec<Decision> {
     let copiers = [COPIER.to_owned()];
-    step(
-        &policy(),
-        owners,
-        offset,
-        at(offset),
-        Some(who),
-        payload,
-        &copiers,
-    )
+    step(owners, offset, at(offset), Some(who), payload, &copiers)
 }
 
 fn at(offset: u64) -> u64 {
@@ -153,7 +145,7 @@ fn app(name: &str, workloads: usize) -> Value {
     let workload = |i: usize| {
         let id = format!("{name}-{i}");
         let spec = json!({
-            "module": "ab".repeat(32), "input": "orders", "output": format!("wl.{id}.out"),
+            "module": "ab".repeat(32), "input": format!("wl.{id}.in"), "output": format!("wl.{id}.out"),
             "state": "running",
             "limits": {"fuel_per_call": 50_000_000, "max_memory_bytes": 1 << 26},
             "settings": {"above": "80", "for": "3m"},
@@ -183,16 +175,6 @@ fn day() -> Vec<Record> {
     });
     let offer = json!({"version": "1.0.0", "manifest": format!("sha256:{}", "c".repeat(64))});
     let alert = json!({"of": "vm/*", "figure": "cpu", "above": 900, "tell": "oncall"});
-    // As a person's device writes it, with a byte for the certificate and one for
-    // the signature, which the core machines check.
-    let signature = [
-        "00000006706572736f6e01",
-        "000000006b2ed400",
-        "00000001",
-        "0000000130",
-        "0000000130",
-    ];
-    let end = json!({"version": 1, "signature": signature.concat()});
     vec![
         ask("vm/create", "early", vm()),
         rules(0),
@@ -216,7 +198,6 @@ fn day() -> Vec<Record> {
             json!({"update": 15, "do": "change", "program": "shop-3"}),
         ),
         ("p:ben", ask("vm/create", "his", vm()).1),
-        ask("credential/end", "nas-login", end),
     ]
 }
 

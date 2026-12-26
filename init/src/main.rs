@@ -21,12 +21,14 @@ mod clock_watch;
 mod config;
 mod config_partition;
 mod data;
+mod devices;
 mod event_loop;
 #[cfg(feature = "test-image")]
 mod fault;
 mod filters;
 mod firewall;
 mod iocost;
+mod lan;
 mod launch;
 mod launcher;
 mod link;

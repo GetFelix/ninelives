@@ -88,6 +88,10 @@ pub struct CloudInit {
     /// OpenSSH public key lines: type, base64 and an optional comment.
     pub ssh_keys: Vec<String>,
     pub host_name: String,
+    /// Which VM cloud-init takes this to be: the VM's id if there is none. A
+    /// copy says its original's, so that its guest does nothing of a first boot
+    /// again, such as making other SSH host keys (copies-and-undo.md).
+    pub instance: Option<VmId>,
     /// One per NIC, in the spec's order.
     pub networks: Vec<Addressing>,
 }
@@ -233,12 +237,12 @@ impl CloudInit {
         Ok(())
     }
 
-    /// `meta-data`: the instance id, the VM's id, so cloud-init's
-    /// once-per-instance steps run once per VM, and the host name.
+    /// `meta-data`: the instance id, so cloud-init's once-per-instance steps run
+    /// once per VM, and the host name.
     pub fn meta_data(&self, id: &VmId) -> String {
         format!(
             "instance-id: \"{}\"\nlocal-hostname: \"{}\"\n",
-            id.as_str(),
+            self.instance.as_ref().unwrap_or(id).as_str(),
             self.host_name
         )
     }

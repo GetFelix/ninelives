@@ -37,7 +37,7 @@ mod linux {
     use ninelives_join::answer::{ATTESTED_ENV, ISSUER_NAME_ENV, ISSUERS_ENV};
     use ninelives_join::data::DataDir;
     use ninelives_join::felixtoken::{
-        self, Asserted, ControlPlane, Due, TokenService, Waits, Watch,
+        self, Asserted, ControlPlane, Due, Need, TokenService, Waits, Watch,
     };
     use ninelives_join::renewal::{
         self, Attempt, RETRY_SLOW, RETRY_SOON, RenewSession, Service, TpmSocket,
@@ -45,6 +45,7 @@ mod linux {
     use ninelives_join::tls;
     use ring::rand::{SecureRandom, SystemRandom};
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use zeroize::Zeroizing;
 
     /// `nl-tpm`'s socket (attested-join.md, "Its socket").
     const TPM_SOCKET: &str = "/run/ninelives/tpm/sign";
@@ -126,27 +127,22 @@ mod linux {
                 return ExitCode::from(1);
             }
         };
-        // The broker's and felixd's Felix tokens (felix-tokens.md), checked
+        // The service's Felix tokens (felix-tokens.md), checked
         // in the same loop as the certificates: one thread, so the seccomp
         // profile needs no thread calls.
-        let mut tokens =
-            TokenService::from_name(service.name()).and_then(
-                |token_service| match token_settings() {
-                    Ok((control_plane, tenant)) => Some(TokenLoop {
-                        service: token_service,
-                        control_plane,
-                        tenant,
-                        watch: Watch::default(),
-                        waits: Waits::default(),
-                        due: Due::default(),
-                        said: String::new(),
-                    }),
-                    Err(e) => {
-                        say(service, &format!("no Felix tokens: {e}"));
-                        None
-                    }
-                },
-            );
+        let mut tokens: Vec<_> = TokenService::from_name(service.name()).collect();
+        let mut tokens = match token_settings() {
+            Ok((control_plane, tenant)) => tokens
+                .drain(..)
+                .map(|service| TokenLoop::new(service, &control_plane, &tenant))
+                .collect(),
+            Err(e) => {
+                if !tokens.is_empty() {
+                    say(service, &format!("no Felix tokens: {e}"));
+                }
+                Vec::new()
+            }
+        };
         // Up to an hour, picked once per start (0008).
         let mut b = [0u8; 2];
         let jitter = if SystemRandom::new().fill(&mut b).is_ok() {
@@ -179,7 +175,7 @@ mod linux {
                 addresses: &addresses,
                 name: &issuer_name,
             };
-            if let Some(t) = tokens.as_mut().filter(|t| t.due.is(up())) {
+            for t in tokens.iter_mut().filter(|t| t.due.is(up())) {
                 let wait = t.step(&data, service, &issuer, unix_now());
                 t.due.after(up(), wait);
             }
@@ -188,9 +184,8 @@ mod linux {
                 certificates_due.after(up(), wait);
             }
             let now = up();
-            let wait = certificates_due.wait(now);
-            let wait = tokens.as_ref().map_or(wait, |t| wait.min(t.due.wait(now)));
-            sleep(wait);
+            let waits = tokens.iter().map(|t| t.due.wait(now));
+            sleep(waits.fold(certificates_due.wait(now), Duration::min));
         }
     }
 
@@ -310,11 +305,26 @@ mod linux {
         watch: Watch,
         waits: Waits,
         due: Due,
+        /// A new chain that no refresh has worked with yet.
+        unproven: bool,
         /// The last failure said, so one that lasts is said once.
         said: String,
     }
 
     impl TokenLoop {
+        fn new(service: TokenService, control_plane: &ControlPlane, tenant: &str) -> TokenLoop {
+            TokenLoop {
+                service,
+                control_plane: control_plane.clone(),
+                tenant: tenant.to_owned(),
+                watch: Watch::default(),
+                waits: Waits::default(),
+                due: Due::default(),
+                unproven: false,
+                said: String::new(),
+            }
+        }
+
         /// One check, and an exchange if the chain is dead; returns how long
         /// until the next check.
         fn step(
@@ -324,18 +334,47 @@ mod linux {
             issuer: &Issuer<'_>,
             now: u64,
         ) -> Duration {
-            match felixtoken::dead(
+            match felixtoken::need(
                 data,
                 self.service,
                 &mut self.watch,
                 Duration::from_secs(now),
             ) {
-                Ok(false) => {
+                Ok(Need::Nothing) => {
                     self.waits.done();
                     self.said.clear();
                     return felixtoken::CHECK_EVERY;
                 }
-                Ok(true) => {}
+                Ok(Need::Refresh(token)) => {
+                    match refresh(
+                        data,
+                        service,
+                        self.service,
+                        &self.control_plane,
+                        &self.tenant,
+                        &token,
+                    ) {
+                        Ok(()) => {
+                            self.unproven = false;
+                            self.waits.done();
+                            self.said.clear();
+                            return felixtoken::CHECK_EVERY;
+                        }
+                        // Not even once: a new chain at once would be refused
+                        // the same way, and each costs an assertion.
+                        Err((true, why)) if self.unproven => {
+                            self.unproven = false;
+                            return self.failed(service, None, why);
+                        }
+                        Err((true, why)) => say(service, &why),
+                        // It costs the issuer nothing to try again, and the
+                        // service has only minutes left.
+                        Err((false, why)) => {
+                            return self.failed(service, Some(felixtoken::CHECK_EVERY), why);
+                        }
+                    }
+                }
+                Ok(Need::Exchange) => {}
                 Err(e) => {
                     return self.failed(service, None, format!("reading the Felix tokens: {e}"));
                 }
@@ -351,9 +390,15 @@ mod linux {
             ) {
                 Ok(()) => {
                     say(service, "exchanged an assertion for new Felix tokens");
+                    self.watch = Watch::default();
+                    if !self.service.refreshes_itself() {
+                        // This token is good for as long as the assertion was,
+                        // a minute or two, so refresh it into a full one now.
+                        self.unproven = true;
+                        return Duration::ZERO;
+                    }
                     self.waits.done();
                     self.said.clear();
-                    self.watch = Watch::default();
                     felixtoken::CHECK_EVERY
                 }
                 Err((wait, why)) => self.failed(service, wait, why),
@@ -370,6 +415,62 @@ mod linux {
         }
     }
 
+    /// What a service's helper shows the issuer and the control plane.
+    struct Presents {
+        chain: Vec<Vec<u8>>,
+        pkcs8: Zeroizing<Vec<u8>>,
+        /// For the control plane.
+        config: Arc<rustls::ClientConfig>,
+    }
+
+    fn presents(
+        data: &DataDir,
+        service: Service,
+        token_service: TokenService,
+    ) -> Result<Presents, String> {
+        let (current, keys) = renewal::read_current(data, service)
+            .map_err(|e| format!("reading the installed certificates: {e}"))?;
+        let (chain, pkcs8) = renewal::identity_of(&current, &keys, token_service.presents())
+            .map_err(|e| format!("{e}"))?;
+        let roots = renewal::cluster_roots(data).map_err(|e| format!("the cluster root: {e}"))?;
+        let config = tls::control_plane_config(
+            &roots,
+            chain.iter().cloned().map(CertificateDer::from).collect(),
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec())),
+        )
+        .map_err(|_| {
+            "the client certificate or the cluster root is not one TLS can use".to_owned()
+        })?;
+        Ok(Presents {
+            chain,
+            pkcs8,
+            config: Arc::new(config),
+        })
+    }
+
+    /// Spends the refresh token for a new pair and writes it. A failure says
+    /// whether the chain has ended, and why.
+    fn refresh(
+        data: &DataDir,
+        service: Service,
+        token_service: TokenService,
+        control_plane: &ControlPlane,
+        tenant: &str,
+        token: &[u8],
+    ) -> Result<(), (bool, String)> {
+        let again = |why: String| (false, why);
+        let felix = |e: felixtoken::Error| (e.ends_the_chain(), format!("refreshing: {e}"));
+        let config = presents(data, service, token_service)
+            .map_err(again)?
+            .config;
+        let request =
+            felixtoken::refresh_request(&control_plane.host, tenant, token, token_service)
+                .map_err(felix)?;
+        let answer = http(control_plane, &config, &request).map_err(again)?;
+        let tokens = felixtoken::exchange_answer(&answer).map_err(felix)?;
+        felixtoken::save(data, token_service, &tokens).map_err(felix)
+    }
+
     /// One exchange: the tenant's keys, Assert, the exchange and the
     /// writes. A failure says how long to wait, when the issuer said, and
     /// why.
@@ -383,21 +484,11 @@ mod linux {
         tenant: &str,
     ) -> Result<(), (Option<Duration>, String)> {
         let fail = |why: String| (None, why);
-        let (current, keys) = renewal::read_current(data, service)
-            .map_err(|e| fail(format!("reading the installed certificates: {e}")))?;
-        let (chain, pkcs8) = renewal::identity_of(&current, &keys, token_service.presents())
-            .map_err(|e| fail(format!("{e}")))?;
-        let roots =
-            renewal::cluster_roots(data).map_err(|e| fail(format!("the cluster root: {e}")))?;
-        let config = tls::control_plane_config(
-            &roots,
-            chain.iter().cloned().map(CertificateDer::from).collect(),
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec())),
-        )
-        .map_err(|_| {
-            fail("the client certificate or the cluster root is not one TLS can use".to_owned())
-        })?;
-        let config = Arc::new(config);
+        let Presents {
+            chain,
+            pkcs8,
+            config,
+        } = presents(data, service, token_service).map_err(fail)?;
         // 1. Is the tenant there? Not yet: no assertion is spent, and it is
         // looked for again at the next check, so a machine that waited long
         // for its cluster to form still starts within a minute of it.

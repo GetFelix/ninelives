@@ -1,9 +1,11 @@
 //! Prints the records the reader is tested against, as written by this
-//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.5:
+//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.6:
 //! `cargo run --locked -p felixd-core --example fx_vectors`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use felixd_core::admission::{Decision, Outcome as Decided, Reason, TypedRequest};
+use felixd_core::alarm::{self, Alarm};
 use felixd_core::class::{ErrorClass, OperatorReason};
 use felixd_core::guest_names::GuestNames;
 use felixd_core::guest_settings::GuestSettings;
@@ -12,7 +14,7 @@ use felixd_core::merge::{self, Entry};
 use felixd_core::module;
 use felixd_core::output::{self, Addressed, EffectId, OutputHeader, Rejected, Requested};
 use felixd_core::response::{self, Outcome, Response};
-use felixd_core::snapshot;
+use felixd_core::snapshot::{self, ChunkRef, Manifest, SnapshotHeader, Taken};
 use felixd_core::spec::{Effects, Limits, SpecRecord, Upgrade, WorkloadSpec, WorkloadState};
 
 fn hex(bytes: &[u8]) -> String {
@@ -132,6 +134,15 @@ fn main() {
             )
             .unwrap(),
         ),
+        (
+            "effect-request-alarm",
+            output::encode_request(
+                h(34, 0),
+                6,
+                Requested { kind: alarm::KIND, credential: None, body: &1_700_000_060_000_000u64.to_be_bytes(), held: false, target: None, key: None },
+            )
+            .unwrap(),
+        ),
         ("host-trap", output::encode_host_trap(6, 17, 30, "node-c", "stack overflow")),
     ];
     let mut next = vec![0u64, 0];
@@ -150,6 +161,16 @@ fn main() {
         response::encode(7, &Response { request, outcome: Outcome::Error { code: 503, detail: "busy".to_owned() } }),
     ));
     v.push(("response-held", response::encode(7, &Response { request, outcome: Outcome::Held })));
+    v.push((
+        "response-fired",
+        response::encode(
+            7,
+            &Response {
+                request: EffectId { header: h(34, 0), epoch: 6 },
+                outcome: Outcome::Fired { at: 1_700_000_060_000_250 },
+            },
+        ),
+    ));
     v.push(("response-claim", response::encode_claim(7, "node-c")));
     v.push(("response-start", response::encode_started(7, &request)));
     v.push((
@@ -235,6 +256,53 @@ fn main() {
     archived.say_reads();
     v.push(("spec-record-archive", SpecRecord::new("archived", archived).encode()));
     v.push(("snapshot-stamp", snapshot::encode_stamp(7, 41, 1_700_000_000_000_000)));
+    let mut timed = spec(&["sensors.temp"], "wl.timed.out", vec![]);
+    timed.effects.kinds = BTreeSet::from([alarm::KIND.to_owned()]);
+    timed.say_reads();
+    v.push(("spec-record-alarm", SpecRecord::new("timed", timed).encode()));
+    let set = Alarm { request: h(34, 0), due: 1_700_000_060_000_000 };
+    for (name, keyed, alarm) in [
+        ("snapshot-manifest-keyed", true, None),
+        ("snapshot-manifest-alarm", false, Some(set)),
+        ("snapshot-manifest-keyed-alarm", true, Some(set)),
+    ] {
+        let header = SnapshotHeader { input_offset: 41, output_tail: 90, outstanding: 2, alarm };
+        let chunks = [b"one", b"two"].map(|bytes| snapshot::sha256(bytes));
+        let manifest = Manifest {
+            taken: Taken { header, epoch: 7 },
+            chunks: (0..).zip(chunks).map(|(n, sha256)| ChunkRef { sha256, offset: if keyed { 0 } else { 70 + n } }).collect(),
+            abi: None,
+            addresses: if keyed { vec![[1; 32], [2; 32]] } else { Vec::new() },
+        };
+        v.push((name, snapshot::encode_manifest(&manifest)));
+    }
+    let kind = "ninelives:vm/create@1";
+    let body = serde_json::json!({ "memory": 1024 });
+    let asked = TypedRequest::new(kind, "web-1", body.clone()).unless_changed_since(12);
+    v.push(("intake-typed", asked.encode()));
+    let decision = |outcome| Decision {
+        format: 1,
+        request: 31,
+        id: "vm/web-1".to_owned(),
+        requester: Some("user:sam".to_owned()),
+        reads: Some(felixd_core::node::READS),
+        owned_inputs: Vec::new(),
+        outcome,
+    };
+    let granted = Decided::Granted { kind: kind.to_owned(), key: "web-1".to_owned(), body };
+    v.push(("decision-granted", decision(granted).encode()));
+    let refused = Decided::Rejected {
+        reason: Reason::Refused,
+        detail: "there is a VM web-1".to_owned(),
+        word: Some("exists".to_owned()),
+    };
+    v.push(("decision-refused", decision(refused).encode()));
+    let stopped = Decided::Stopped {
+        principal: "user:sam".to_owned(),
+        seq: 7,
+        detail: "user:sam may no longer read sensors.temp".to_owned(),
+    };
+    v.push(("decision-stopped", decision(stopped).encode()));
     let large: Vec<u8> = b"\0asm".iter().copied().chain((0..module::MAX_WHOLE_BYTES).map(|i| i as u8)).collect();
     let keyed = module::split_keyed(&large, &Secret::new([7; 32])).head.into_owned();
     v.push(("module-head-keyed", keyed));
@@ -243,7 +311,7 @@ fn main() {
     v.push(("spec-record-several-inputs", several.encode()));
     v.push(("spec-record-effects", effects.encode()));
     v.push(("workloads-value", spec(&["sensors.temp"], "wl.stats.out", vec![]).encode()));
-    println!("# Records written by felixd-core v0.2.0-preview.5, for the reader's tests.");
+    println!("# Records written by felixd-core v0.2.0-preview.6, for the reader's tests.");
     println!("# Regenerate with tools/reader/tests/fixtures/fx_vectors.rs (see the README there).");
     for (name, bytes) in v {
         println!("{name} {}", hex(&bytes));

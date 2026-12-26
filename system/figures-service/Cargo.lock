@@ -617,8 +617,17 @@ dependencies = [
  "anyhow",
  "felix-client",
  "nl-figures",
+ "nl-machine-felix",
  "rustix",
  "tokio",
+]
+
+[[package]]
+name = "nl-machine-felix"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
 ]
 
 [[package]]

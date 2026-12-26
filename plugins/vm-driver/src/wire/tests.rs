@@ -42,7 +42,10 @@ fn a_vm_entry() {
         (Some("vm-7f3c-vars"), &Source::Volume("vm-7f3c-data".into()))
     );
     assert_eq!(d.spec.nics[1].mac.to_string(), "52:54:00:12:34:57");
-    assert_eq!((d.spec.nics[0].vlan, d.spec.nics[1].vlan), (120, 4094));
+    assert_eq!(
+        (d.spec.nics[0].vlan, d.spec.nics[1].vlan),
+        (Some(120), Some(4094))
+    );
     let c = d.spec.cloud_init.unwrap();
     assert_eq!(
         c.networks,
@@ -96,6 +99,15 @@ fn firmware_and_buses() {
     assert!(read(&v).is_err());
 }
 
+/// A card with its cable out says so.
+#[test]
+fn a_card_on_no_network() {
+    let mut v: serde_json::Value = serde_json::from_str(VM).unwrap();
+    v["spec"]["nics"][0]["vlan"] = serde_json::Value::Null;
+    let d = vm_desired(&id(), 1, v.to_string().as_bytes()).unwrap();
+    assert_eq!((d.spec.nics[0].vlan, d.spec.nics.len()), (None, 2));
+}
+
 #[test]
 fn refused_vm_entries() {
     let base: serde_json::Value = serde_json::from_str(VM).unwrap();
@@ -111,8 +123,8 @@ fn refused_vm_entries() {
     assert!(with(&|v| v["spec"]["vcpus"] = 0.into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "01:00:5e:00:00:01".into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "52:54:00:12:34".into()).is_err());
-    // Every NIC names its network: a VLAN from 1 to 4094, or a tunnel.
-    assert!(with(&|v| v["spec"]["nics"][0]["vlan"] = 0.into()).is_err());
+    // Every NIC names its network: the machines' own, a VLAN, or a tunnel.
+    assert!(with(&|v| v["spec"]["nics"][0]["vlan"] = 0.into()).is_ok());
     assert!(with(&|v| v["spec"]["nics"][1]["vlan"] = 4095.into()).is_err());
     assert!(
         with(&|v| v["spec"]["nics"][0]
@@ -183,24 +195,74 @@ fn keys() {
 #[test]
 fn statuses() {
     assert_eq!(
-        status(Qemu::Running { version: 3 }, true)["state"],
+        status(Qemu::Running { version: 3 }, true, false, false, false)["state"],
         "running"
     );
-    assert_eq!(status(Qemu::Running { version: 3 }, true)["version"], 3);
+    assert_eq!(
+        status(Qemu::Running { version: 3 }, true, false, false, false)["version"],
+        3
+    );
     assert_eq!(
         status(
             Qemu::Exited {
                 at: 1,
                 asked: false
             },
-            true
+            true,
+            false,
+            false,
+            false
         )["state"],
         "crashed"
     );
-    assert_eq!(status(Qemu::Fenced, true)["state"], "fenced");
+    assert_eq!(
+        status(Qemu::Fenced, true, false, false, false)["state"],
+        "fenced"
+    );
+    // A copy's VM that waits for room runs, and says why it does nothing.
+    let stands = status(Qemu::Running { version: 3 }, true, true, false, false);
+    assert_eq!(
+        (&stands["state"], &stands["paused"]),
+        (&"running".into(), &"room".into())
+    );
+    assert!(
+        status(Qemu::Fenced, true, false, false, false)
+            .get("paused")
+            .is_none()
+    );
+    // A guest that powered itself off is stopped, and says by whom.
+    let off = status(
+        Qemu::Exited { at: 1, asked: true },
+        true,
+        false,
+        false,
+        true,
+    );
+    assert_eq!(
+        (&off["state"], &off["by"]),
+        (&"stopped".into(), &"guest".into())
+    );
+    assert!(
+        status(Qemu::Absent, false, false, false, false)
+            .get("by")
+            .is_none()
+    );
+    // A guest QEMU holds still after a write found no room says so, and
+    // runs: it goes on once there is room.
+    let full = status(Qemu::Running { version: 3 }, true, false, true, false);
+    assert_eq!(
+        (&full["state"], &full["paused"]),
+        (&"running".into(), &"disk-full".into())
+    );
     // Whether anything of it is here, for the placement controller.
-    assert_eq!(status(Qemu::Absent, false)["here"], false);
-    assert_eq!(status(Qemu::Running { version: 3 }, true)["here"], true);
+    assert_eq!(
+        status(Qemu::Absent, false, false, false, false)["here"],
+        false
+    );
+    assert_eq!(
+        status(Qemu::Running { version: 3 }, true, false, false, false)["here"],
+        true
+    );
 }
 
 const APP_VM: &str = r#"{

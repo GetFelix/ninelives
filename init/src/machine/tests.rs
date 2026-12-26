@@ -684,7 +684,10 @@ mod with_services {
             name: "issuer-provision",
             kind: Kind::Once,
             run_timeout_s: Some(300),
-            provisions: Some("issuer"),
+            provisions: Some(crate::provisioning::Provisions {
+                dir: "issuer",
+                header: b"nl-issuer provisioning block v1",
+            }),
             ..spec(0, 5)
         }];
         let (mut m, _) = Machine::with_services(BootOutcome::Up, Phases::new(specs, 0), T0);
@@ -704,7 +707,10 @@ mod with_services {
         let actions = join_exits(&mut m, 75);
         let want = Action::ReadBlock {
             service: "issuer-provision",
-            dir: "issuer",
+            block: crate::provisioning::Provisions {
+                dir: "issuer",
+                header: b"nl-issuer provisioning block v1",
+            },
         };
         let read = actions.iter().position(|a| *a == want).unwrap();
         // After its exit's record, so the block follows the exit.
@@ -792,7 +798,8 @@ mod with_services {
             "nl-issuer provisioning block v1\n{}\nAAAA\nfingerprint 0a1b-2c3d-4e5f-6789-abcd-ef01-2345-6789\n",
             "A".repeat(64)
         );
-        let block = crate::provisioning::parse(text.as_bytes()).unwrap();
+        let block = crate::provisioning::parse(text.as_bytes(), b"nl-issuer provisioning block v1")
+            .unwrap();
         let mut shown = Vec::new();
         for line in block.lines() {
             shown.extend(m.handle(
@@ -891,6 +898,99 @@ mod with_services {
         assert_eq!(releases(&emptied), 1);
         assert!(emptied.contains(&Action::Service(0, service::Action::Release)));
         // And never again, through the stop either.
+        let mut rest = m.handle(secs(132), Event::Tick);
+        rest.extend(m.handle(secs(133), Event::Request(StopKind::PowerOff)));
+        assert_eq!(releases(&rest), 0);
+    }
+
+    /// An issuer's two provisioning services, each with its own block,
+    /// both in phase 0.
+    fn two_provisioning() -> Machine {
+        let people = crate::provisioning::Provisions {
+            dir: "people",
+            header: b"nl-people provisioning block v1",
+        };
+        let specs = vec![
+            Spec {
+                name: "issuer-provision",
+                kind: Kind::Once,
+                run_timeout_s: Some(300),
+                provisions: Some(crate::provisioning::Provisions {
+                    dir: "issuer",
+                    header: b"nl-issuer provisioning block v1",
+                }),
+                ..spec(0, 5)
+            },
+            Spec {
+                name: "people-provision",
+                kind: Kind::Once,
+                run_timeout_s: Some(300),
+                provisions: Some(people),
+                ..spec(0, 5)
+            },
+        ];
+        let (mut m, _) = Machine::with_services(BootOutcome::Up, Phases::new(specs, 0), T0);
+        m.handle(T0, Event::Service(0, service::Event::Ready));
+        m.handle(T0, Event::Service(1, service::Event::Ready));
+        m
+    }
+
+    /// Each provisioning service's 75 reads its own block, under its own
+    /// header; each one's exit 0 lets its own launcher go, once.
+    #[test]
+    fn two_provisioning_services_read_their_own_blocks_and_release_once_each() {
+        let mut m = two_provisioning();
+        let waiting = m.handle(
+            secs(1),
+            Event::Service(1, service::Event::Exited(Exit::Code(75))),
+        );
+        let reads: Vec<_> = waiting
+            .iter()
+            .filter_map(|a| match a {
+                Action::ReadBlock { service, block } => Some((*service, block.dir, block.header)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reads,
+            [(
+                "people-provision",
+                "people",
+                b"nl-people provisioning block v1".as_slice()
+            )]
+        );
+        // A 75 is a retry: its launcher is kept.
+        let emptied = m.handle(
+            secs(1),
+            Event::Service(1, service::Event::Emptied { random: 0 }),
+        );
+        assert_eq!(releases(&emptied), 0);
+        let mut released = Vec::new();
+        for index in [0, 1] {
+            if index == 1 {
+                for s in 2..120 {
+                    if m.handle(secs(s), Event::Tick)
+                        .contains(&Action::Service(1, service::Action::Start))
+                    {
+                        break;
+                    }
+                }
+                m.handle(secs(130), Event::Service(1, service::Event::Ready));
+            }
+            let mut actions = m.handle(
+                secs(131),
+                Event::Service(index, service::Event::Exited(Exit::Code(0))),
+            );
+            actions.extend(m.handle(
+                secs(131),
+                Event::Service(index, service::Event::Emptied { random: 0 }),
+            ));
+            released.extend(actions.into_iter().filter_map(|a| match a {
+                Action::Service(i, service::Action::Release) => Some(i),
+                _ => None,
+            }));
+        }
+        assert_eq!(released, [0, 1]);
         let mut rest = m.handle(secs(132), Event::Tick);
         rest.extend(m.handle(secs(133), Event::Request(StopKind::PowerOff)));
         assert_eq!(releases(&rest), 0);

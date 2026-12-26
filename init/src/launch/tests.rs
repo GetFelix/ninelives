@@ -373,6 +373,8 @@ mod faults {
             uid: [1901, 1902, 1903],
             gid: [1904, 1905, 1906],
             groups: 2,
+            // Not in the report: the launcher compared them itself.
+            group_ids: [0; crate::privilege::MAX_GROUPS],
             permitted: 1,
             effective: 2,
             inheritable: 3,

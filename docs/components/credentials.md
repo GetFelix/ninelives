@@ -2,7 +2,9 @@
 
 Status: **Design accepted, 2026-12-25**
 ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)). The library
-is built in [`system/credentials/`](../../system/credentials/), the service isn't.
+is built in [`system/credentials/`](../../system/credentials/), and `nl-credentials`, the
+service, in [`system/credentials-service/`](../../system/credentials-service/). It is in no
+image yet, and `fx` and Mission Control can't set a credential yet.
 Its first user is storage on another box
 ([#586](https://github.com/GetFelix/ninelives/issues/586)). The probe behind it is
 [storage-sign-in](../experiments/storage-sign-in/README.md).
@@ -45,8 +47,8 @@ flowchart LR
    credential too.
 3. **Ask.** A VM with a volume on that box is placed on machine 2. The storage service
    there asks for the credential and adds a public key it made for this question.
-4. **Give.** One of the core machines checks the ask against the log and its book, opens
-   the value, seals it to that key and records that it did.
+4. **Give.** One of the core machines checks the ask, the log and its book, opens the
+   value, seals it to that key and records that it did.
 
 ### Requests
 
@@ -57,8 +59,15 @@ flowchart LR
 | `ninelives:credential/end@1` | name | `credential.set` | `version`, `signature`. That version is never given again, used or not |
 | `ninelives:credential/delete@1` | name | `credential.delete` | `version`, the newest there is; `signature`. Ends every version up to that one, so an old `delete` that is shown again ends nothing newer. Refused while something names it, with the list |
 
+For a key of the cluster's own, `credential.cluster` is needed as well, which is for
+operators. A grant is written as admission has all of them
+([admission.md](admission.md)): `ask.credential.set=<name>`, or a pattern. One that a
+person holds only through a group of an identity provider doesn't count here, since who is
+in that group can't be told from the rules.
+
 A name is 1 to 64 bytes of `a-z`, `0-9` and `-`, as in 0013. Its full name is
-`{tenant}/{namespace}/<name>`, which is also the grant's object, after `credential:`.
+`{tenant}/{namespace}/<name>`, where the namespace is the one that its request was made
+in.
 Whoever names a credential in another request, such as `storage/add`, needs
 `credential.use` on it, the word felixd's [names in a
 spec](https://github.com/GetFelix/felixd/blob/main/docs/proposals/454-names-in-a-spec.md)
@@ -128,12 +137,13 @@ machine: for each full name and version the hash, the targets, who signed, and w
 it was ended. It writes a version only when all of this holds:
 
 1. the certificate chains to the People root and is valid now, and the signature fits;
-2. the control plane on its own machine says that this principal holds the grant. That
-   answer comes from the store that only core machines have, not from a stream;
+2. the control plane on its own machine says that this principal holds the grant, asked
+   for each request. That answer comes from the store that only core machines have, not
+   from a stream;
 3. the version is higher than every one in the book for that name, ended and deleted
    ones included, and at most 1,000 higher, so that one request can't use up the
    numbers;
-4. for a target of kind `cluster`, the principal is an operator of this cluster and the
+4. for a target of kind `cluster`, the principal holds `credential.cluster` and the
    request is a `make`.
 
 It publishes what it wrote, signed as a sealing key is (next section). **A version is
@@ -159,9 +169,19 @@ to a second one under the same version:
   puts beside what it states which books of the others it knows, so a third one that
   hears from it forgets too. These numbers are kept on the disk.
 
+**A new cluster's first books.** Nobody has a book that a machine could take over. A core
+machine begins an empty one when each of the others has said to it, under the number of
+its new book, that it has none either, or an empty one. Until more than half of them have
+a book, none takes a request in. So a storage machine that hides the others can delay a
+new cluster, and can't get a machine that lost its book to begin an empty one while
+others have something in theirs. A cluster with one core machine has nobody to ask.
+There, a lost book begins empty, and what was set before is out of use until it is set
+again.
+
 **A value that is made.** `make` has no hash in it, because nobody has drawn the value
 yet. The core machine that takes the request draws it, seals it as a device would and
-offers its hash in a signed `credential.drawn`. Two of them may do so. Each core machine
+offers its hash, signed, to the others. They take turns, 3 seconds apart, and the next one
+draws only if nobody has. Two of them may still do so. Each core machine
 books the first offer it sees and no other, so again at most one gets more than half. If
 none does, because they split, they say so and the version stays empty: `make` is sent
 again with the next number. Nothing is encrypted with a made key before that point.
@@ -171,14 +191,40 @@ again with the next number. Nothing is encrypted with a made key before that poi
 Each `nl-credentials` makes a P-256 key at its first start and keeps it in its own
 directory. To be believed, a key needs a signature: core machines get an eighth
 certificate kind, **credentials**, under a root of its own (DNS = node id, client only,
-24 hours), and publish `{node, incarnation, sealing key, time}` signed with it at each
-renewal. A client takes only statements that chain to that root and are under a day old.
+24 hours; `trust/credentials.pem` on every machine), and publish
+`{node, incarnation, sealing key, time}` signed with it at each renewal. A client takes only statements that chain to that root and are under a day old.
 A revoked core machine drops out by itself.
 
 **A core machine joins or is replaced:** another one opens each data key and seals it to
-the new machine's key too. The new one takes it only if what it opens fits the hash in
-its book. Nobody types anything. With one core machine that is replaced, the recovery
-key does it, and the operator signs the new book.
+the new machine's key too, within a second of hearing that one begins a book. The new one
+takes it only if what it opens fits the hash in its book. Nobody types anything. With one
+core machine that is replaced, the recovery key does it, and the operator signs the new
+book.
+
+### Which machines are core
+
+"More than half" needs a list that no storage machine can change, so it isn't on a
+stream. It is in the tenant's Felix rules, whose store only core machines have:
+
+| Rule, for `role:ninelives.machines` | Written by |
+|---|---|
+| `stream.publish` on `stream:<tenant>/system.sys/ask.machine.core=<node>` | The issuer's seed for each founder ([formation.md](formation.md#the-cluster-tenant)). For one that comes later, the step that adds it to the control plane's own members |
+| the same on `ask.machine.left=<node>` | `fx node replace`, in step 4 ([replace-compromised.md](replace-compromised.md)) |
+| the same on `ask.credential.recovery=<the recovery key's public half, in hex>` | An operator |
+
+The role has no members, so the rules allow nothing to anyone: they are a list that
+happens to be kept as rules. The core machines are those of the first kind without those
+of the second. A rule is added and none is taken away, because Felix signs everybody of
+the tenant out when one is. That a node's id is never used twice makes it right.
+
+`nl-credentials` reads the rules each minute and before each request, with a token for
+the control plane ([felix-tokens.md](felix-tokens.md#two-tokens-for-one-service)). It
+does nothing by rules that don't name its own machine as core. A machine that left gets
+nothing from the next reading on, also while its certificates still work.
+
+A core machine that is on the list and not there yet counts as one that is missing. So
+the rule for a later one is written when it becomes a member of the control plane, which
+needs more than half of its members in the same way.
 
 **The recovery key** is made on the operator's device by `fx cluster init`. The private
 half is shown once, to be kept off the cluster. Everything is sealed to it as well. It
@@ -187,22 +233,24 @@ asks for.
 
 ### An ask
 
-A record on `plg.credentials.ask`, with Felix's stamp of who sent it:
+A record on `plg.credentials.ask`:
 
 | Field | Value |
 |---|---|
 | ask | 16 random bytes |
+| asker | the service's subject at the issuer, `nl/<machine>/<incarnation>/<service>` ([0009](../decisions/0009-node-tokens-from-felix-exchange.md)) |
 | credential | its full name, `{tenant}/{namespace}/<name>`, and the version the asker's work names, or the newest |
 | target | the one it is about to connect to, whole |
 | work | what needs it, by full name: `volume:{tenant}/{namespace}/pgdata`, `workload:…`, or nothing for a service that always may |
 | key | a P-256 public key made for this ask only |
-| signature | over all of the above, with a certificate of the asking machine |
+| signature | over all of the above and the time, with the certificate that the service reaches Felix with |
 
 The core machines share the stream as one consumer group, so one of them takes it. It
 gives the value if:
 
-1. the stamp and the signature name the same machine and service, and the service is the
-   one that the target's kind names;
+1. the signature's certificate is the asker's: it names Felix's hash of that subject. The
+   ask is under 5 minutes old, the machine hasn't left, and the service is the one that
+   the target's kind names;
 2. the accepted records say that this machine has that work now, and that the work uses
    this credential. Work and credential are in the same tenant and namespace. For work
    on a storage box, the box is too. Another namespace's `nas-login` is never the
@@ -216,6 +264,14 @@ so anybody could seal an answer to it. The asker connects to that target and no 
 Asks and answers live for an hour. That one was given is `credential.given` on the
 plugin's output and stays: credential, version, machine, work.
 
+An ask doesn't rest on Felix's stamp of who sent it, which a broker could forge. Only
+`nl-links` can ask today: which box a volume is on and which credential a workload binds
+aren't on record yet, so those asks are refused.
+
+**When one core machine can't answer.** It may be a moment behind the others, or have no
+entry for its key yet. Then it hands the ask back for another one to take, and refuses
+it only after five rounds. One that has no book takes no asks.
+
 ### On the machine
 
 - **In memory only.** A service that restarts asks again. So does a machine that boots.
@@ -225,6 +281,26 @@ plugin's output and stays: credential, version, machine, work.
 - **A library does it** for our own services. For a service that reads a file, as
   `felixd-http` does, a helper under that service's own user writes it to
   `/run/credentials/<service>/`, which is memory.
+
+## On the log
+
+In the namespace `system`:
+
+| Name | What | Kept |
+|---|---|---|
+| stream `plg.credentials.says` | What the core machines state to each other, signed | 7 days |
+| stream `plg.credentials.out` | For people and pages, as JSON: `credential.version` when a version's state changes, `credential.refused` for a request that a core machine didn't take, `credential.given` | For good |
+| streams `plg.credentials.ask`, `plg.credentials.answer` | The asks and the answers | 1 hour |
+| cache `credentials` | `value/<hash>`: a sealed value. `entry/<hash>/<key id>`: its data key, sealed to one key. `key/<node>`: a core machine's sealing key, signed. `state/<full name>/<version>/<node>`: the newest `credential.version`, for a list | Until it is ended everywhere |
+
+A version's state is, on each core machine, `waits` (not in more than half of the books
+yet), `in_use`, `another` (this machine's hash isn't the one in use), `split` (no hash can
+get more than half any more), `ended` with the machines whose books don't say so yet, or
+`burnt`.
+
+Whoever sets a value puts it and its entries into the cache for a day. Once it is in a
+book, a core machine puts them there for good. Every 10 minutes each core machine looks
+for entries that are missing, and takes out what is ended in every book.
 
 ## The first user: a storage box
 
@@ -317,16 +393,17 @@ For a core machine the list is every credential.
 
 ## Security
 
-- **Runs as** its own user on core machines, no capability, no port. It reaches Felix
-  only.
+- **Runs as** its own user on core machines, no capability, no port. It reaches Felix and
+  the control plane on its own machine only. Its book and its sealing key are in a
+  directory of its own. The book is on the disk before anything that rests on it is said.
 - **A worker that is taken over** has what its work uses. It can ask for the credentials
   of work it is given later, and for nothing else.
 - **A storage machine that is taken over** (a broker) sees sealed values and can hold
   them back. It could also forge Felix's stamp, accepted requests and the records of who
   runs what. It can't put a value of its own in, or bring an ended one back: that takes
   a person's signature and the core machines' books. And an ask doesn't rest on the
-  stamp alone: the service signs it with a certificate of its machine, and
-  `nl-credentials` checks the chain, the node and the service. A broker holds no
+  stamp: the service signs it with the certificate it reaches Felix with, and
+  `nl-credentials` checks the chain, the machine and the service. A broker holds no
   worker's certificate. What is left is a broker and a worker taken over together, which
   get what any worker could be given.
 - **A person's device that is taken over** can set what that person may set, while they
@@ -342,10 +419,12 @@ For a core machine the list is every credential.
 | Check | Proves | Where |
 |---|---|---|
 | Seal and open; a changed name, target or hash, a key under another root, a statement a day old | C4, C6 | Unit |
-| Every rule of an ask, each failing alone; an ask for work that moved away a moment ago; the same name in two namespaces | C3, C11 | Unit |
+| Every rule of an ask, each failing alone; an ask for work that moved away a moment ago; the same name in two namespaces; another machine's certificate; a machine that left | C3, C11 | Unit |
 | Every rule of the book, each failing alone: no signature, another person's, a certificate that ran out, no grant, a version that is taken, `set` for a cluster's key | C7, C8 | Unit |
 | Two core machines draw for one `make`, in every order of arrival, with one of three down | C8 | Model, every order |
-| Three to five core machines lose their books and restart, while a storage machine shows each of them any request and statement, late, twice or never | C8 | Model, thousands of random runs, and the one case they don't reach |
+| Three core machines as the service runs them, over a log and a cache in memory: set, end, make, refusals, a machine away for a day, one that lost its disk | C5, C7, C9, C10 | Unit, `system/credentials-service` |
+| The same with three processes, certificates and tokens from `nl-issuer`, and a Felix 0.8.1 broker and control plane | The path of every part | By hand, 2026-12-26. Not in CI yet |
+| Three to five core machines begin a cluster's books, lose them and restart, while a storage machine shows each of them any request and statement, late, twice or never | C8 | Model, thousands of random runs, and the one case they don't reach |
 | A broker of ours writes an accepted `set` with its own value under the backups' key; puts an old value back after an end; answers an ask itself; shows a new core machine a statement from before an end | C7, C9, C10: none is ever used | qemu |
 | A marked value set, used for a volume and replaced; then a search of every stream, log line, metric, process list and disk of the test cluster | C1, C2 | qemu |
 | An iSCSI target that asks for a password: open, wrong password, a change while open, the box away for ten minutes | The table above | CI, with a real target |
@@ -356,21 +435,19 @@ For a core machine the list is every credential.
 
 1. The sealed value, the signature, the book's rules and the ask as a library, with
    tests. Built, but for the book that an operator signs.
-2. The certificate kind, in the issuer and the join.
-3. `nl-credentials`, and the requests (admission's typed requests).
-4. `nl-links` takes its keys from here, which lets backups leave a test cluster.
-5. The storage service and iSCSI (#586).
+2. The certificate kind, in the issuer, the join and the renewal. Built, with the
+   certificate and the token that the service reaches Felix with.
+3. `nl-credentials`. Built. Left: its place in the core image with its streams, and the
+   requests in admission (admission's typed requests).
+4. `fx credential`, with the recovery key.
+5. `nl-links` takes its keys from here, which lets backups leave a test cluster.
+6. The storage service and iSCSI (#586).
 
 ## Open questions
 
-- **Which certificate signs an ask.** Every machine has a felixd client certificate, so
-  that kind says nothing about the role. Workers alone hold the storage peer's (0029),
-  which is for one other service. The clean answer is one more kind for plugin services,
-  or a name in the felixd kind for each.
-
-- **Its own root, or the Raft root,** which only core machines have today and which
-  costs no new step in the ceremony. A leaf for this would then have to be refused by
-  every Raft listener.
+- **What still uses a key of the cluster's own.** Nothing records that images or backups
+  are encrypted with one, so `end` and `delete` are refused for all of them. With
+  `nl-links`.
 - **Programs that set credentials.** A pipeline has no person's certificate. It would
   need a kind of its own from `nl-people`, or an operator who does it.
 - **A password that containers of one app share** ([app-runner.md](app-runner.md)). A

@@ -120,7 +120,9 @@ impl Lab {
         let w = World::new();
         let disk = MemDisk::default();
         let reg = Registry::create(disk.clone(), w.start.clone()).unwrap();
-        let policy = Policy::new(approval, 7000, cluster_env()).unwrap();
+        let policy = Policy::new(approval, 7000, cluster_env())
+            .unwrap()
+            .with_lease_keys(crate::testutil::lease_keys());
         let mut lab = Self {
             w,
             disk,

@@ -15,10 +15,21 @@ release with typed requests before a cluster runs it. Decisions:
 Everything a person asks of the cluster is a record on `sys.intake`, and
 admission is the felixd workload that answers each one on `wl.admission.out`. A
 client, `fx` or Mission Control, holds no right of its own and calls nobody. What
-carries a request out, felixd, `vm-placement`, the address controller, `nl-ops`,
-`nl-credentials` or the `library` and `alerts` programs, reads accepted decisions and
-nothing else. The policy shares that stream with every workload, which felixd's own module does not.
+carries a request out, felixd, `vm-placement`, the address controller, `nl-ops` or
+the `library` and `alerts` programs, reads accepted decisions and nothing else. The
+policy shares that stream with every workload, which felixd's own module does not.
 It shows nobody more: who may submit a request may read the decisions.
+Apart from its own and its owner's workload streams, a workload that somebody
+asks for reads no other stream there: the rest of `system` is what the machines
+say of everybody's VMs, volumes and networks.
+
+The cluster's own programs do read it, and each other's outputs. felixd runs
+nothing in a namespace with admission but what admission accepted, so an operator
+starts them by a request too, and the policy has a table of them
+(`PROGRAMS`): the id each runs under, the streams it may read and the effects it
+may ask for. The id is what the rule goes by. Whoever asked first owns an id for
+good, and an operator asks for these when the cluster is set up, before anybody
+else holds a right in `system`. When that operator goes, the programs stay.
 
 felixd's own module decides requests about workloads. This one is built from the
 same code (`felixd_core::admission`), decides those the same way, and has a table
@@ -62,26 +73,30 @@ the other side takes.
 | `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
 | `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from | `nl-vm-placement` |
+| `image/create`, `image/finish`, `image/upload-links` | `image.upload` | | `nl-vm-images` |
+| `image/delete`, `image/delete-link` | `image.delete` | | `nl-vm-images` |
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
-| `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type | `nl-library` |
+| `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
 | `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
-| `credential/set`, `credential/make`, `credential/end` | `credential.set` | `credential.cluster` to make a key of the cluster's own | `nl-credentials` |
-| `credential/delete` | `credential.delete` | | `nl-credentials` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
 `ask.vm.create=.*` is every VM, and `ask.vm.create=web-.*` each whose name begins
-with `web-`. An image is written `<namespace>.<id>`. A grant on all machines is
+with `web-`. An image is written `<namespace>_<name>`, or
+`<namespace>_<id>` where it is asked for by its id, so `ask.image.read=public_.*` is all of
+`public`. A `.` in a pattern is any character: with one between the two, that grant would
+reach `public-2` too. A grant on all machines is
 one that reaches the key `_every`, which no machine can be called.
 
-For a stored credential the grant here is not enough, and is not what counts. Each core
-machine checks the person's signature and asks its own control plane for the same grants
-([credentials.md](credentials.md#whose-value-it-is-the-signature-and-the-book)), since a
-storage machine could write "granted" on the log. Admission refuses what they would
-refuse anyway, at once and where the person looks. It can't check a signature: the crypto
-library doesn't build for WebAssembly.
+`workload.run` is on `<namespace>.<id>`. A program that this admission accepts runs in
+its own namespace, `system`, so on core machines, beside the controllers. Only an
+operator holds `workload.run=system..*`, and anybody else's app has VMs alone. Decision
+0036, proposed, has one admission for every namespace, so that an app's programs run
+where people's programs do. A request for a workload by itself is felixd's own form and
+asks for no grant yet: that takes a change in felixd, and no cluster should run this
+admission before it.
 
 ### An app
 

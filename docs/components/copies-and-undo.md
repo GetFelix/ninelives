@@ -58,12 +58,36 @@ GiB of memory, node-2 has 5`. A person can then leave VMs out, or give them less
 An app's parts talk to each other. A database that already has an order and a shop that
 hasn't sent it yet would be a state that never was. So everything stops for a moment:
 
-1. `nl-storage-local` syncs the volumes, while everything still runs. Then `apps` asks
-   every VM's driver to pause its VM, and waits until all say so.
-2. Each machine clones the volumes it has. For programs, `apps` notes how far each has
-   got on the log.
-3. All go on. The copy counts only if every machine says that its clones were done before
-   its VMs went on.
+1. `nl-storage-local` syncs the volumes and prepares the clones, while everything still
+   runs. This is done on every machine before any VM stands still.
+2. The VM driver of each machine pauses the app's VMs there, has their volumes cloned at
+   once, and says so. It is a call each, on the machine itself.
+3. When all have said so, all go on. The copy counts only if every machine says that its
+   VMs stood still until then.
+
+That is one moment, though the clones aren't made at the same time. What a VM sends
+after it goes on can only be in another's clone if that VM was cloned later, and by then
+all were cloned. `vm-placement` asks for these steps, since it is the one that writes what
+the drivers are to do. An app on one machine needs no word from another, and its pause is
+a few milliseconds.
+
+A machine's part is an entry in `vm-placement`'s view, `vm-qemu.copy.<id>.<host>`,
+which the VM driver follows and claims as it does a VM's:
+
+```json
+{"format": 1, "copy": "c2f1", "ends": 1798300000, "do": "clone",
+ "vms": [{"vm": "shop-db", "as": "shop-try-db", "volumes": [["v1a-d1", "v2f1-c1"]]}]}
+```
+
+| `do` | The machine | Then says |
+|---|---|---|
+| `ready` | Checks and prepares each volume | `ready` |
+| `clone` | Pauses its VMs and has their volumes cloned | `cloned` |
+| `go-on` | Lets them go on | `done`, with the longest that one stood still, or `gave-up` if one didn't stand still all the time |
+| `whole` | All of it, for an app on one machine | `done` or `gave-up` |
+
+`gave-up` has the reason in it and is the end: `vm-placement` has the clones deleted. A
+VM that is off is cloned as it is, and it counts only if nobody started it meanwhile.
 
 What was on the way between two VMs is lost in the copy, as it is when a cable is
 pulled, and TCP sends it again or gives up. No part has seen something that another
@@ -137,8 +161,8 @@ copy is the update that the real one gets, which is the point.
 | Needs | From |
 |---|---|
 | A workload that starts from another's state at an offset, with empty inputs | felixd. It restores a snapshot already. New is a spec that names whose |
-| A pause that the driver ends by itself (built: `QemuHost::pause`), and a request that asks for it on every machine | vm-qemu's driver |
-| Clones with the mark, after 0033, and somebody who asks the rule on room (built: `tries::look`, `Store::end_try`) | `nl-storage-local` |
+| A pause that the driver ends by itself and a part of a copy to do, on every machine. Built, and `vm-placement` tells the machines ([a copy's life](vm-placement.md#a-copys-life)) | vm-qemu's driver |
+| Clones with the mark, and the look at the room (built: `ready`, `clone` and `low` on the [attach socket](storage-local.md#the-attach-socket)) | `nl-storage-local` |
 | A range twice, for a network marked as a copy's | The address controller |
 | `apps` as a running program | 0025 |
 
@@ -257,8 +281,7 @@ name. The request is tried on a copy of it, so a refusal is shown before anyone 
 
 1. **Undo as a function and `fx undo --dry-run`.** Needs only the records that admission
    writes for typed requests (step 2 of the plan). Then sending.
-2. The room rule in storage-local. The rule and the mark are built. Making a clone and
-   looking at the room wait for 0033's partition.
+2. The room rule and the clones in storage-local. Built.
 3. The pause with a limit, in the VM driver.
 4. Copies of VMs, once tunnels are there.
 5. Programs, once felixd starts a workload from another's state.

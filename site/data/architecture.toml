@@ -128,7 +128,7 @@ volume = { is = "decided", since = 2026-12-25, see = ["0032", "docs/components/v
 one-copy = { is = "built", since = 2026-12-23, see = ["plugins/storage-local/src", "0021"] }
 two-copies = { is = "built", since = 2026-12-25, see = ["plugins/storage-replicated/src", "0022"] }
 app-copy = { is = "decided", since = 2026-12-25, see = ["docs/components/copies-and-undo.md", "0035"] }
-password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "docs/components/credentials.md", "0034"] }
+password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "system/credentials-service", "docs/components/credentials.md", "0034"] }
 instant-snapshots = { is = "decided", since = 2026-12-25, see = ["0033", "docs/experiments/instant-snapshots"] }
 images = { is = "built", since = 2026-12-25, see = ["plugins/vm-images/src", "#526"] }
 backup-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/repo.rs", "#442"] }
@@ -140,7 +140,7 @@ ceph = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and
 vm-card = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/taps.rs", "docs/components/guest-network.md"] }
 bridge = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src", "#483"] }
 vlan = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/devices.rs", "#483"] }
-tunnel = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/private-tunnel"] }
+tunnel = { is = "built", since = 2026-12-26, see = ["plugins/net-bridge/src/devices/tunnel.rs", "system/tunnel", "docs/components/tunnel.md", "0032"] }
 home-lan = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/lan-bridge"] }
 address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "system/controllers/ipam", "#576"] }
 address-answer = { is = "built", since = 2026-12-24, see = ["plugins/guest-dhcp/src", "#489"] }
@@ -413,7 +413,7 @@ id = "deciders"
 at = "admission"
 lane = "decide"
 today = "Admission decides for programs today, and a scheduler can place them. For VMs, disks and addresses the rules are written and tested, and the programs that will run them aren’t."
-records = ["0018", "0019", "0031"]
+records = ["0018", "0019", "0031", "0036"]
 read = [
   { name = "VM placement", file = "docs/components/vm-placement.md" },
   { name = "Figures and alerts", file = "docs/components/figures.md" },
@@ -645,8 +645,8 @@ after = "Through one jailed QEMU storage process per volume. Nothing is mounted.
 id = "networks"
 at = "bridge"
 lane = "do"
-today = "The code for bridges, VLANs and guest addresses is written, and no cluster uses it yet. The tunnel, the home LAN and the guest rules are designed."
-records = ["0032"]
+today = "The code for bridges, VLANs, the tunnel, guest addresses and the guest rules is written, and no cluster uses it yet. The home LAN is designed."
+records = ["0023", "0032"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "What a guest may do", file = "docs/components/guest-network.md" },
@@ -803,7 +803,7 @@ steps = [
 ]
 [[parts.blocks]]
 title = "Kept offline"
-text = "Five root keys: cluster, internal, Raft, issuer and storage. Each does one job, so a worker can’t pass for a core machine. A sixth, for people, comes with sign-in."
+text = "Six root keys: cluster, internal, Raft, issuer, storage and credentials. Each does one job, so a worker can’t pass for a core machine. A seventh, for people, comes with sign-in."
 rows = [
   { boxes = [
     { id = "security-log", name = "Security log", text = "every join and change, signed by the issuer; not on the log yet" },

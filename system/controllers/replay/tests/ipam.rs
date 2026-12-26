@@ -15,11 +15,13 @@ mod runtime;
 
 use std::sync::OnceLock;
 
+use nl_ipam::alloc::MAX_NETWORKS;
 use nl_ipam::controller::{Controller, DECISIONS, NotTaken, PLACEMENT, Read, Settings, To};
 use runtime::{Limits, Module, Record, T, Taken, Workload, chance, run, step};
 use serde_json::{Value, json};
 
-const SET: &[(&str, &str)] = &[("lease-seconds", "600"), ("vlans", "3000-3999")];
+/// With the sixth network's range set aside on the machines' own.
+const SET: &[(&str, &str)] = &[("lease-seconds", "600"), ("lan-guests", "10.6.0.0/16")];
 
 fn module() -> &'static Module {
     static BUILT: OnceLock<Module> = OnceLock::new();
@@ -101,7 +103,13 @@ fn records() -> Vec<Record> {
         let name = format!("n{n}");
         all.push(match roll(12) {
             0 => asked(at, "delete", &name, json!({})),
-            1 => asked(at, "create", &name, network(n)),
+            1 => {
+                let mut body = network(n);
+                if n == 6 {
+                    body["kind"] = json!("lan");
+                }
+                asked(at, "create", &name, body)
+            }
             2 => {
                 let mut body = network(n);
                 let fields = body.as_object_mut().unwrap();
@@ -166,20 +174,30 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
 
 #[test]
 fn settings_are_checked_and_new_ones_hold_after_a_restart() {
-    for bad in [&[][..], &[("lease-seconds", "1")], &[("vlan", "7")]] {
+    for bad in [
+        &[][..],
+        &[("lease-seconds", "1")],
+        &[("vlans", "7-9")],
+        &[SET[0], ("lan-guests", "10.6.0.0")],
+    ] {
         assert!(module().load(bad).is_err(), "{bad:?}");
     }
     let mut workload = module().load(SET).unwrap();
     run(&mut workload, 0, &asked(1, "create", "n1", network(1))).unwrap();
-    let mut workload = module().restarted(
-        &mut workload,
-        &[("lease-seconds", "600"), ("vlans", "70-79")],
-    );
-    let out = run(&mut workload, 1, &asked(2, "create", "n2", network(2))).unwrap();
+    let mut lan = network(6);
+    lan["kind"] = json!("lan");
+    let mut body = lan.clone();
+    body.as_object_mut().unwrap().remove("kind");
+    run(&mut workload, 1, &asked(1, "create", "home", lan)).unwrap();
+    run(&mut workload, 2, &asked(1, "change", "home", body.clone())).unwrap();
+    let mut workload = module().restarted(&mut workload, &[("lease-seconds", "60")]);
+    let out = run(&mut workload, 3, &asked(1, "change", "home", body)).unwrap();
+    assert!(out.len() == 1 && out[0].2.contains("no_lan"), "{out:?}");
+    let out = run(&mut workload, 4, &asked(2, "create", "n2", network(2))).unwrap();
     let written: Value = serde_json::from_str(&out[1].2).unwrap();
     assert_eq!(
         (out[1].1.as_str(), &written["vlan"]),
-        ("network/n2", &json!(70))
+        ("network/n2", &json!(4097))
     );
 }
 
@@ -300,4 +318,54 @@ fn a_full_network_stays_far_below_the_limits() {
     assert_eq!(out.len(), 1, "{out:?}");
     let limit = Limits::default().fuel_per_call;
     assert!(most.0 < limit / 3, "{most:?} of {limit}");
+}
+
+/// As many networks as a cluster can have. Whoever may make networks would
+/// otherwise make them until a request can't be answered within the limit.
+#[test]
+fn no_more_networks_than_stay_within_the_limits() {
+    let mut workload = module().load(SET).unwrap();
+    let small = |n: u64| {
+        let (at, first) = (format!("10.{}.{}", n / 1024, n / 4 % 256), n % 4 * 64);
+        let host = |h: u64| format!("{at}.{}", first + h);
+        json!({"kind": "private", "subnet": format!("{at}.{first}/26"), "pool": [host(10), host(50)]})
+    };
+    let most = MAX_NETWORKS as u64;
+    for n in 0..most {
+        let out = run(
+            &mut workload,
+            n,
+            &asked(n, "create", &format!("n{n}"), small(n)),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2, "{out:?}");
+    }
+    let limit = Limits::default().fuel_per_call;
+    let fuel = workload.step_fuel();
+    assert!(fuel < limit / 3, "{fuel} of {limit}");
+    let out = run(
+        &mut workload,
+        most,
+        &asked(most, "create", "more", small(most)),
+    )
+    .unwrap();
+    assert!(
+        out.len() == 1 && out[0].2.contains("too_many_networks"),
+        "{out:?}"
+    );
+    // One that is there can still be changed, and one that goes makes room.
+    let mut body = small(most);
+    body.as_object_mut().unwrap().remove("kind");
+    for (n, record) in [
+        asked(most + 1, "change", "n0", body),
+        asked(most + 2, "delete", "n0", json!({})),
+        asked(most + 3, "create", "more", small(most)),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let out = run(&mut workload, most + 1 + n as u64, record).unwrap();
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(workload.step_fuel() < limit / 3);
+    }
 }

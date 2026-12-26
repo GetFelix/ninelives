@@ -15,6 +15,12 @@ costs:** a machine that is broken into still can't speak for another, but it can
 flood a stream that every machine's reports go to, where `nl-gather` could have
 taken less from it. Under Consequences is what that does.
 
+**Changed by [0036](0036-one-admission-for-every-namespace.md), 2026-12-25:**
+`system`'s admission decides every request in the cluster, for the programs of the
+other namespaces too, and those have no admission of their own. So whoever may ask
+for anything publishes on `system`'s intake, and admission's rules say what each may
+have. The text below says so where it didn't.
+
 ## Context
 
 NineLives is moving its control programs onto the log: the name service
@@ -45,9 +51,10 @@ trusts the issuer). Only core machines' system agents are nodes of it. Every oth
 decisions where their work needs them and write none of them.**
 
 - **The namespace.** `felixd init` creates `system` and `system.sys` in the
-  cluster tenant at cluster creation, with felixd's three roles. Its own
-  admission and scheduler run there like in any namespace; its workloads are
-  the system programs and nothing else. A plugin's controllers run in a
+  cluster tenant at cluster creation, with felixd's three roles. Its
+  admission decides for every namespace of the cluster tenant (0036), and its
+  scheduler places its own workloads, which are the system programs and nothing
+  else. A plugin's controllers run in a
   namespace of their own under the same rule (`plugin.<id>`, 0015), so a
   plugin's program cannot write the name service's decisions either.
 - **Nodes.** The node role of `system` (and of every `plugin.*` namespace) is
@@ -68,9 +75,10 @@ decisions where their work needs them and write none of them.**
   uid and token (S6). With `core_workloads = deny` the tenant agent claims
   only felixd's own system workloads (0018); the `system` agent claims
   anything in its namespace, since everything there is a system program.
-- **Submitting.** Only the operator role submits to `system`'s intake. A
-  system program is installed by an operator, or by admission on a plugin's
-  enable (0015), never by a tenant.
+- **Submitting.** Only an operator starts a program in `system`. Its intake takes
+  everybody's requests, for the other namespaces too, and admission refuses this one
+  from anyone else (0036). A system program is installed by an operator, or by
+  admission on a plugin's enable (0015), never by a tenant.
 - **Inputs.** A program's inputs are streams of its own namespace, so
   everything it folds has to be written there, and each kind of writer gets
   publish on its own streams only:
@@ -125,7 +133,7 @@ decisions where their work needs them and write none of them.**
 | Any machine's tenant felixd agent, core machines' included | Nothing |
 | A driver or executor service on any machine | `stream.subscribe` on the outputs its manifest's `[acts_on]` names, and `cache.read` on its plugin's keys in that program's view; `stream.publish` on `obs.<plugin>`. No claim: it holds those where its machine's agent is a node |
 | `nl-figures` and `nl-tunnel`, on every machine | `stream.publish` on `inputs.figures` and on `inputs.tunnel`; `nl-tunnel` also reads the list of machines that its program writes |
-| Operator | felixd's submitter role on `system`'s intake; `felixd init` once |
+| Operator | felixd's submitter role on `system`'s intake; `felixd init` once; to admission, the grant to run a program in `system` (0036) |
 | A person or workload making a request | `stream.publish` on `requests` with the request kind's grant (`vm.create` on `vm:<name>`) |
 | Tenants and their workloads otherwise | Nothing; a client resolves names with read on the name service's outputs only |
 

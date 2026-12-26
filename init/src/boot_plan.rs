@@ -5,7 +5,9 @@
 use crate::cgroups;
 use crate::config::{self, Config, Machine, Service};
 use crate::data;
+use crate::devices;
 use crate::iocost;
+use crate::lan;
 use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::ptp;
@@ -24,16 +26,16 @@ pub(crate) trait BootOps {
     fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure>;
     /// Whether the mounted data partition has no `file`, a path beneath
     /// `$DATA` looked up without links: `join/role` on a first boot, whose
-    /// join has not run, or the `config_partition` service's file. Only
+    /// join has not run, or a `config_partition` service's file. Only
     /// "no such file" is absent; anything else, an unreadable path or a
     /// link included, is not.
     fn absent(&mut self, file: &str) -> bool;
-    /// Opens the root disk's `ninelives-config` partition read and write,
+    /// Opens the root disk's partition named `label` read and write,
     /// checks the open fd (`config_partition::open`) and keeps it for the
-    /// launcher of the service that holds it, the join or the
+    /// launcher of the one service that holds that label, the join or a
     /// `config_partition` service. The failure is the check that failed;
-    /// nothing is kept then.
-    fn open_config_partition(&mut self) -> Result<(), Failure>;
+    /// nothing is kept for that label then.
+    fn open_config_partition(&mut self, label: &'static str) -> Result<(), Failure>;
     /// Step 5: makes or fixes one directory beneath `$DATA`, then sets its
     /// project and that project's quota; a failure says which.
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)>;
@@ -45,10 +47,14 @@ pub(crate) trait BootOps {
     fn event_log(&mut self, holder: tpm::Holder) -> Result<tpm::Log, i32>;
     /// Step 5: the volumes partition, if the root's disk has one: written
     /// from a template once, then mounted and grown (`volumes::run`).
-    fn volumes(&mut self) -> Result<volumes::Outcome, Failure>;
+    /// Then each service's directory on it (`volumes_dir`).
+    fn volumes(&mut self, dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure>;
     /// Step 5: gives `/dev/ptp0`, the hypervisor's clock, to the time
     /// service's group (`ptp`).
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32>;
+    /// Step 5: gives one device to the group of the service or pool that
+    /// lists it in `group_devices` (`devices`).
+    fn device(&mut self, give: devices::Give) -> Result<devices::Given, i32>;
     /// Step 5 on `/run`: makes or fixes one node beneath it.
     fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32>;
     /// One step of the cgroup tree, under `cgroups::MOUNT`.
@@ -60,6 +66,9 @@ pub(crate) trait BootOps {
     fn ctrl_alt_del_off(&mut self) -> Result<(), i32>;
     fn set_hostname(&mut self, name: &str) -> Result<(), i32>;
     fn loopback_up(&mut self) -> Result<(), i32>;
+    /// Makes `nll0` with the NIC as its port (`lan`), and returns the
+    /// NIC's name.
+    fn lan_bridge(&mut self) -> Result<String, Failure>;
     /// Soft and hard `RLIMIT_CORE` to 0.
     fn no_core_dumps(&mut self) -> Result<(), i32>;
     /// Raises the hard `RLIMIT_NOFILE` to at least `max`, never lowering it
@@ -176,25 +185,34 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     }
     // Step 4 on a first boot: the config partition, for the join, which
     // alone reads and writes it, as fd 3 (init.md, "The join's config
-    // partition fd"); on an issuer, for the `config_partition` service
-    // until its file exists (init.md, "The config partition for
+    // partition fd"); on an issuer, each provisioning partition for the
+    // one `config_partition` service that names its label, until that
+    // service's file exists (init.md, "The config partition for
     // provisioning"). Opened now, as root, while the data partition says
-    // whether that service has finished; never read here. A failure is
-    // recorded and boot goes on without it: the service, given no fd 3,
-    // fails closed, and its retries are the machine's.
-    let first_boot = emergency.is_none()
+    // whether each service has finished; never read here. A failure is
+    // recorded, naming the service the partition was for, and boot goes on
+    // without it: that service, given no fd 3, fails closed, and its
+    // retries are the machine's. Every other holder's partition is opened
+    // as if it were alone.
+    let mut first_boot = false;
+    if emergency.is_none()
         && degraded.is_none()
-        && config
-            .and_then(Config::config_partition_gate)
-            .is_some_and(|gate| ops.absent(gate));
-    if first_boot {
-        let opened = ops.open_config_partition();
-        ops.record(&Record {
-            step: Some(opened.err().map_or(CONFIG_PARTITION, |f| f.step)),
-            result: opened.is_ok().then_some("opened"),
-            error: opened.err().map(|f| f.errno),
-            ..Record::new(MachineState::Booting)
-        });
+        && let Some(c) = config
+    {
+        for gate in c.config_partition_gates() {
+            if !ops.absent(gate.file) {
+                continue;
+            }
+            first_boot |= gate.first_boot;
+            let opened = ops.open_config_partition(gate.label);
+            ops.record(&Record {
+                service: Some(gate.service),
+                step: Some(opened.err().map_or(CONFIG_PARTITION, |f| f.step)),
+                result: opened.is_ok().then_some("opened"),
+                error: opened.err().map(|f| f.errno),
+                ..Record::new(MachineState::Booting)
+            });
+        }
     }
     // Step 5, only on a mounted partition. A directory that cannot be made
     // as it should be leaves the services nowhere safe to keep state, so it
@@ -253,8 +271,10 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     // whose profile has no such partition has none on its disk and records
     // nothing. Anything else that goes wrong leaves the disk as it is and
     // is `degraded`; an earlier reason stays the reason.
-    if emergency.is_none() && config.is_some() {
-        match ops.volumes() {
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        match ops.volumes(&volumes::dirs(c)) {
             Ok(volumes::Outcome::Absent) => {}
             Ok(done) => ops.record(&Record {
                 step: Some(volumes::STEP),
@@ -284,6 +304,24 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             error: given.err(),
             ..Record::new(MachineState::Booting)
         });
+    }
+    // Step 5, with or without the data partition: the devices services and
+    // pools are given (`devices`), each recorded with its path. It never
+    // stops boot or makes it `degraded`: a service or child whose sandbox
+    // names a device that was not given fails to start on its own.
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        for give in devices::gives(c) {
+            let given = ops.device(give);
+            ops.record(&Record {
+                step: Some(devices::STEP),
+                action: Some(give.path),
+                result: given.ok().map(devices::Given::result),
+                error: given.err(),
+                ..Record::new(MachineState::Booting)
+            });
+        }
     }
     // Step 5 on `/run`, with or without the data partition: the request
     // FIFO and the network service's `resolv.conf` are needed on a degraded
@@ -359,6 +397,28 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 step: "loopback up",
                 errno,
             });
+        }
+    }
+    // Step 7 on a machine whose guests may be on the machines' own network:
+    // `nll0`, with the NIC as its port, before the network service leases on
+    // it. Without it the NIC is left as it was and keeps the machine's
+    // address, so only guests on the LAN are lost: `degraded`, and an
+    // earlier reason stays the reason.
+    if emergency.is_none()
+        && let Some(c) = config
+        && lan::wanted(c)
+    {
+        match ops.lan_bridge() {
+            Ok(port) => ops.record(&Record {
+                step: Some(lan::STEP),
+                action: Some(String::leak(port)),
+                result: Some("made"),
+                ..Record::new(MachineState::Booting)
+            }),
+            Err(f) => {
+                ops.record(&booting(f.step, f.errno));
+                degraded.get_or_insert(f);
+            }
         }
     }
 

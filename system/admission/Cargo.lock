@@ -396,8 +396,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-core"
-version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=9d2855a181eff3b1836d3be53f43a8ce13ee9532#9d2855a181eff3b1836d3be53f43a8ce13ee9532"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "serde",
  "serde_json",
@@ -408,8 +408,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-runtime"
-version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=9d2855a181eff3b1836d3be53f43a8ce13ee9532#9d2855a181eff3b1836d3be53f43a8ce13ee9532"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "anyhow",
  "felixd-core",
@@ -664,22 +664,15 @@ version = "0.1.0"
 dependencies = [
  "felixd-core",
  "felixd-runtime",
- "nl-credentials",
  "nl-figures",
  "nl-ipam",
  "nl-library",
  "nl-ops",
+ "nl-vm-images",
  "nl-vm-placement",
  "serde_json",
  "wit-bindgen",
  "wit-component 0.262.0",
-]
-
-[[package]]
-name = "nl-credentials"
-version = "0.1.0"
-dependencies = [
- "serde_json",
 ]
 
 [[package]]
@@ -714,6 +707,14 @@ name = "nl-ops"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "nl-vm-images"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

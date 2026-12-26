@@ -326,13 +326,15 @@ fn Buttons(vm: Vm, opening: Opening) -> Element {
     }
 }
 
-/// The volumes that `vm` can be given: those that no VM has, on its machine or
-/// on none yet.
+/// The volumes that `vm` can be given: those of its owner that no VM has, on its
+/// machine or on none yet.
 fn free(vm: &Vm, volumes: &Kept) -> Vec<String> {
     let near = |host: Option<&str>| host.is_none() || vm.host().is_none() || host == vm.host();
     let can = volumes.volumes.iter().filter(|e| {
         let record = e.record.as_ref();
-        record.is_ok_and(|r| r.vm.is_none() && !r.deleting && near(r.host.as_deref()))
+        record.is_ok_and(|r| {
+            r.vm.is_none() && !r.deleting && near(r.host.as_deref()) && vm.may_have(&r.owner)
+        })
     });
     can.map(|e| e.name.clone()).collect()
 }
@@ -345,6 +347,15 @@ fn has(vm: &Vm, volumes: &Kept) -> Vec<String> {
         record.is_ok_and(|r| r.vm.as_deref() == Some(vm.name.as_str()) && !boots(&r.id))
     });
     its.map(|e| e.name.clone()).collect()
+}
+
+/// The volumes that `vm` has and is not handed yet: a start before it is leaves
+/// them out.
+fn late(vm: &Vm, volumes: &Kept) -> Vec<String> {
+    let rows = disks(vm, Some(volumes)).into_iter();
+    rows.filter(|r| r.says == NOT_YET)
+        .filter_map(|r| r.volume)
+        .collect()
 }
 
 #[component]
@@ -363,7 +374,7 @@ fn Changes(vm: Vm, opening: Opening) -> Element {
     let on = wants(&vm).is_some_and(|w| w.on);
     let running: Vec<String> = on.then(|| vm.name.clone()).into_iter().collect();
     rsx! {
-        Opened { opening, noun: Noun::Vm, picks, running }
+        Opened { opening, noun: Noun::Vm, picks, running, late: late(&vm, &kept) }
     }
 }
 
@@ -439,6 +450,9 @@ fn Found(vm: Vm, stand: Stand, stale: bool, unlisted: bool) -> Element {
     }
 }
 
+/// What is said of a disk that it is given and that is not in its entry yet.
+const NOT_YET: &str = "not handed over yet";
+
 /// A disk of the VM, as the volumes and the VM's own entry say.
 #[derive(Clone, PartialEq, Debug)]
 struct Row {
@@ -463,7 +477,7 @@ fn disks(vm: &Vm, volumes: Option<&Kept>) -> Vec<Row> {
             words.join(", ")
         }
         None if wants(vm).is_none() => "being made ready".to_string(),
-        None => "not handed over yet".to_string(),
+        None => NOT_YET.to_string(),
     };
     let mut rows = Vec::new();
     for e in volumes.map_or(&[][..], |k| k.volumes.as_slice()) {
@@ -744,6 +758,33 @@ mod tests {
         // It boots from its only one.
         assert_eq!(has(&named("db"), &kept), [""; 0]);
         assert_eq!(has(&named("files"), &kept), ["photos"]);
+    }
+
+    #[test]
+    fn a_vm_is_not_offered_the_volumes_of_somebody_else() {
+        let mut kept = kept::sample();
+        for e in &mut kept.volumes {
+            if e.name == "reports" {
+                e.record.as_mut().unwrap().owner = "bob".to_string();
+            }
+        }
+        assert_eq!(free(&named("db"), &kept), ["cold-store"]);
+    }
+
+    #[test]
+    fn a_volume_that_is_not_handed_over_is_named_before_a_start() {
+        let mut kept = kept::sample();
+        let mut db = named("db");
+        assert_eq!(late(&db, &kept), [""; 0]);
+        for e in &mut kept.volumes {
+            if e.name == "reports" {
+                e.record.as_mut().unwrap().vm = Some("db".to_string());
+            }
+        }
+        assert_eq!(late(&db, &kept), ["reports"]);
+        // Before its entry is written there is nothing to compare with.
+        db.run = None;
+        assert_eq!(late(&db, &kept), [""; 0]);
     }
 
     #[test]

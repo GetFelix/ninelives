@@ -12,6 +12,7 @@ pub(crate) mod said;
 mod sample;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use dioxus::prelude::*;
 
@@ -97,6 +98,15 @@ impl Ask {
     /// Whether it makes one of these, for the list of them.
     pub(crate) fn makes(&self, noun: Noun) -> bool {
         matches!(self, Ask::Make(form) if form.noun == noun)
+    }
+
+    /// The VM whose description the request is made from, for one that is made
+    /// from what the cluster keeps.
+    pub(crate) fn reads(&self) -> Option<&str> {
+        match self {
+            Ask::Attach { vm, .. } | Ask::Detach { vm, .. } => Some(vm),
+            Ask::Make(_) | Ask::Start { .. } | Ask::Stop { .. } => None,
+        }
     }
 
     /// The `fx` commands that send the same, in order.
@@ -300,40 +310,49 @@ pub(crate) enum Look {
     Cannot(String),
 }
 
-/// What is to be sent for `ask`, read from the cluster once each time `ask`
-/// changes. It is not read again by itself: the request names what was read as
-/// its `if`, and has to be the one the person sees.
-pub(crate) fn use_plan(ask: ReadSignal<Option<Ask>>) -> Look {
+/// What is to be sent for `ask`, and the turn, which reads the cluster again
+/// when it is raised. What the request is made from is read once for each VM,
+/// and not again as the rest is filled in: it can be a million records. The
+/// request names what was read as its `if`, so an old one is refused.
+pub(crate) fn use_plan(ask: ReadSignal<Option<Ask>>) -> (Look, Signal<u32>) {
     let on = use_context::<connect::First>().cluster;
+    let turn = use_signal(|| 0_u32);
+    let mut kept = use_signal(|| None::<Rc<Known>>);
+    let vm = use_memo(move || {
+        let ask = ask()?;
+        let vm = ask.reads()?.to_string();
+        (!faults(&ask).contains_key(form::VM)).then_some(vm)
+    });
     let read = use_resource(move || {
-        let (ask, on) = (ask(), on.peek().clone());
+        let (vm, turn, on) = (vm(), turn(), on.peek().clone());
         async move {
-            let of = ask?;
-            let found = match on {
-                Some(on) => look(on, of.clone()).await,
-                None => Ok(sample::plan(&of)?),
-            };
-            Some((of, found))
+            let vm = vm?;
+            let had = kept.peek().clone();
+            let found = look(on?, vm.clone(), had).await;
+            if let Ok(known) = &found {
+                kept.set(Some(known.clone()));
+            }
+            Some((vm, turn, found))
         }
     });
-    let Some(now) = ask() else {
-        return Look::Nothing;
-    };
-    // Nothing is read for this, so there is nothing to wait for.
-    if let Some(plan) = made(&now) {
-        return Look::Found(Box::new(plan));
-    }
-    let read = read.read();
-    match &*read {
-        // The answer to what was asked before says nothing of this.
-        Some(Some((of, found))) if *of == now => match found {
-            Ok(plan) => Look::Found(Box::new(plan.clone())),
-            Err(why) => Look::Cannot(why.clone()),
+    let found = |plan| Look::Found(Box::new(plan));
+    let look = match ask().filter(|ask| faults(ask).is_empty()) {
+        None => Look::Nothing,
+        // Nothing is read for these, or there is only the sample.
+        Some(ask) if ask.reads().is_none() => made(&ask).map_or(Look::Nothing, found),
+        Some(ask) if on.peek().is_none() => sample::plan(&ask).map_or(Look::Nothing, found),
+        Some(ask) => match &*read.read() {
+            Some(Some((of, at, known))) if Some(of.as_str()) == ask.reads() && *at == turn() => {
+                let plan = known.as_ref().map_err(Clone::clone);
+                match plan.and_then(|known| planned(known, &ask)) {
+                    Ok(plan) => found(plan),
+                    Err(why) => Look::Cannot(why),
+                }
+            }
+            _ => Look::Looking,
         },
-        // The sample shows no request for this.
-        Some(None) if on.peek().is_none() => Look::Nothing,
-        _ => Look::Looking,
-    }
+    };
+    (look, turn)
 }
 
 /// What the page check asks the sample to have open, and filled in.
@@ -358,13 +377,15 @@ pub(crate) fn begun(noun: Noun, last: Option<&Last>, shown: Option<&str>) -> For
 }
 
 #[cfg(all(feature = "desktop", unix))]
-pub(crate) use crate::changing::{Ready, faults, made};
+use crate::changing::{Known, look, planned, send};
 #[cfg(all(feature = "desktop", unix))]
-use crate::changing::{look, send};
+pub(crate) use crate::changing::{Ready, faults, made};
 
 /// Only the desktop build has something to send.
 #[cfg(not(all(feature = "desktop", unix)))]
 pub(crate) type Ready = ();
+#[cfg(not(all(feature = "desktop", unix)))]
+type Known = ();
 
 /// What is wrong with what was filled in is said by the code that sends it,
 /// which this build has not got.
@@ -379,7 +400,12 @@ pub(crate) fn made(ask: &Ask) -> Option<Plan> {
 }
 
 #[cfg(not(all(feature = "desktop", unix)))]
-async fn look(_: connect::Form, _: Ask) -> Result<Plan, String> {
+async fn look(_: connect::Form, _: String, _: Option<Rc<Known>>) -> Result<Rc<Known>, String> {
+    Err("This build reads no cluster.".to_string())
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+fn planned(_: &Known, _: &Ask) -> Result<Plan, String> {
     Err("This build reads no cluster.".to_string())
 }
 

@@ -487,7 +487,7 @@ has room, is the cluster's to say.
 
 Pressing the button sends one request to `sys.intake` in `system`, as you. That takes
 `stream.publish` there and, from admission, the grant for the thing itself, such as
-`vm.create` on `vm:<name>`. The page then waits up to 30 seconds for each of two answers:
+`vm.create` on `vm:<name>`. The page then waits up to 30 seconds in all for two answers:
 admission's, and that of the controller which carries it out, `vm-placement` or the
 address controller. Each has a link to Why, or the `fx why` command when the app is not
 connected to `system`. A refusal names who refused, the reason and the word for it,
@@ -497,6 +497,13 @@ answers at a time. The answer is kept when you go to another page.
 An answer is not yet the thing done. After it the machine makes the disk or starts the
 VM, and its page shows what the machine says of it, also when it cannot.
 
+What an attach or a detach is made from is read once, when its form opens, and for each VM
+that is picked. Filling in the rest reads nothing. "Read again" reads what is new.
+
+A disk shows as "not handed over yet" under Disks on the VM's page until its machine has it
+ready for the VM. A VM that is started before that runs without the disk, so the form that
+starts it names the disks that would be left out, and the answer to an attach says to wait.
+
 A VM takes a changed disk at its next start. So when you attach a volume to one that runs,
 you choose:
 
@@ -505,15 +512,26 @@ you choose:
   seen:
 
   1. The app looks first at what would refuse the attach, since a refusal after the stop
-     leaves the VM off. Then it sends the stop, and waits up to three minutes until
-     the VM's machine says that it is off.
+     leaves the VM off: a volume that is somebody else's, on another machine or being
+     deleted, one that its last VM still has open, more disks than a VM takes, a serial that
+     is used already, and a disk of the VM that its machine refuses something of. Then it
+     sends the stop, and waits up to three minutes until the VM's machine says that it is
+     off, or that it crashed.
   2. It sends the attach, only if nobody else asked for something about the VM meanwhile. Then
      it waits up to three minutes until the VM's entry has the new disk. A start before
      that would boot the VM without it.
   3. It sends the start.
 
+  Each request carries `if`, the request that it follows. If somebody else asks for something
+  about the VM meanwhile, such as a stop, admission refuses the next step as `changed_since`,
+  so the app does not start a VM that a colleague stopped. Start and Stop by themselves carry
+  no `if`, as with `fx`.
+
+  Whether the machine has room for a volume that is on no machine yet is known only when
+  `vm-placement` answers, so that refusal still comes after the stop.
+
   If a step is refused, not answered or not seen in time, it ends there. The page says which
-  step it was, how the VM is left and what to press next. Nothing is undone or sent again,
+  step it was, how the VM was last seen and what to press next. Nothing is undone or sent again,
   so the VM can stay off. The same happens if the app is closed before the start.
 
 Detaching leaves what is on the volume. A VM that runs keeps the volume open until it
@@ -819,8 +837,9 @@ until the reader can check who may read a file there.
 - **`vm-placement` or the address controller does not run.** Admission accepts the request
   and nobody carries it out. The page says who did not answer, and to see whether it runs.
 - **A restart to attach a volume stops part way.** The page names the step and says how the
-  VM is left: running as before, off without the volume, or off with it. If somebody else starts
-  the VM or changes it meanwhile, nothing more is sent.
+  VM was last seen. Nobody looks at it after a refusal, so the page then says to look, and does not
+  claim that it is off. If somebody else starts, stops or changes the VM meanwhile, nothing
+  more is done.
 - **The app is closed during a restart.** Nothing more is sent, so the VM can stay off. The
   form says so before it is sent. The VM's page shows its state when the app is open
   again, and Start starts it.
@@ -877,8 +896,8 @@ T120). In short:
   volumes to choose from. It is shown as text with control and direction characters replaced,
   and a name that cannot be shown as it is cannot be chosen.
 - **A change made on what is no longer so.** Attaching and detaching send the VM's description
-  whole. The request carries `if`, the decision it was made from, so `vm-placement`
-  refuses it if somebody changed the VM since.
+  whole. The request carries `if`, the latest request about the VM when it was made, so
+  admission refuses it if somebody asked for something about the VM since.
 - **A private key pasted into a form** is refused at its field and is not part of the
   request that is shown. The log keeps every request.
 - **A bulk action as a weapon**: twenty drains are twenty requests, each

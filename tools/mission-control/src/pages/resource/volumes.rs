@@ -239,7 +239,7 @@ fn hand(name: &str, record: &Record) -> Option<(Ask, &'static str)> {
     }
 }
 
-/// The VMs that can have a volume that is on `host`, and those wanted on.
+/// The VMs that can have a volume with this record, and those wanted on.
 #[component]
 fn Changes(record: Record, opening: Opening) -> Element {
     let feed = use_context::<Feed>();
@@ -247,7 +247,7 @@ fn Changes(record: Record, opening: Opening) -> Element {
     let all = vms::joined(placed.value(), runs.value());
     let near = |vm: &&Vm| {
         let host = record.host.as_deref();
-        host.is_none() || vm.host().is_none() || vm.host() == host
+        (host.is_none() || vm.host().is_none() || vm.host() == host) && vm.may_have(&record.owner)
     };
     let on = |vm: &&Vm| {
         let wants = vm.run.as_ref().and_then(vms::Run::wants);

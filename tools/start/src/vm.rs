@@ -151,7 +151,7 @@ pub fn reconfigure(
 /// The `reconfigure` of VM `vm` that makes `change`, from what admission
 /// last granted of it, read in `control`.
 pub async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<Request, String> {
-    Known::read(control, vm).await?.changed(vm, change)
+    Known::read(control, vm, None).await?.changed(vm, change)
 }
 
 /// What a change of a VM is made from. A form reads it once, and makes the
@@ -163,10 +163,22 @@ pub struct Known {
 }
 
 impl Known {
-    /// Reads it of `vm`, in `control`.
-    pub async fn read<L: Log>(control: &L, vm: &str) -> Result<Known, String> {
+    /// Reads it of `vm`, in `control`. Of volumes that were read before, only
+    /// what is new.
+    pub async fn read<L: Log>(
+        control: &L,
+        vm: &str,
+        volumes: Option<Volumes>,
+    ) -> Result<Known, String> {
+        // First, so that the volumes that it made are among those read after it.
         let described = description(control, vm).await?;
-        let volumes = Volumes::read(control).await.map_err(read)?;
+        let volumes = match volumes {
+            Some(mut volumes) => {
+                volumes.more(control).await.map_err(read)?;
+                volumes
+            }
+            None => Volumes::read(control).await.map_err(read)?,
+        };
         Ok(Known { described, volumes })
     }
 

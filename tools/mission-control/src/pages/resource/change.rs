@@ -18,9 +18,19 @@ use crate::pages::start::Input;
 pub(super) struct Opening {
     open: Signal<Option<Ask>>,
     opener: Signal<Option<Rc<MountedData>>>,
+    /// How many times one was opened. A form that is opened again is a new
+    /// one: what was typed into the old one is no part of its request.
+    turn: Signal<u32>,
 }
 
 impl Opening {
+    fn open(mut self, ask: Ask, by: Option<Rc<MountedData>>) {
+        self.opener.set(by);
+        let turn = self.turn.peek().wrapping_add(1);
+        self.turn.set(turn);
+        self.open.set(Some(ask));
+    }
+
     /// Closes it, and gives the button the focus back.
     fn close(mut self) {
         self.open.set(None);
@@ -48,24 +58,23 @@ pub(super) fn use_opening(noun: Noun, name: &str) -> Opening {
         let open = changes::opened(shown.peek().as_deref());
         open.filter(|ask| ask.is_of(noun, name))
     });
-    let opener = use_signal(|| None);
-    Opening { open, opener }
+    Opening {
+        open,
+        opener: use_signal(|| None),
+        turn: use_signal(|| 0),
+    }
 }
 
 /// A button that opens `ask`.
 #[component]
 pub(super) fn Opens(opening: Opening, ask: Ask, label: String) -> Element {
     let mut at = use_signal(|| None::<Rc<MountedData>>);
-    let mut opening = opening;
     rsx! {
         button {
             class: "btn",
             r#type: "button",
             onmounted: move |e| at.set(Some(e.data())),
-            onclick: move |_| {
-                opening.opener.set(at.peek().clone());
-                opening.change(ask.clone());
-            },
+            onclick: move |_| opening.open(ask.clone(), at.peek().clone()),
             {label}
         }
     }
@@ -80,16 +89,48 @@ pub(super) struct Picks {
 }
 
 /// What is open, below the heading of a page. `running` are the virtual
-/// machines that are wanted on.
+/// machines that are wanted on, and `late` the volumes that the one of the page
+/// has and is not handed yet.
 #[component]
-pub(super) fn Opened(opening: Opening, noun: Noun, picks: Picks, running: Vec<String>) -> Element {
-    match opening.open.read().clone() {
-        Some(ask) => rsx! {
-            // What is asked for keeps its fields while they change.
-            Open { opening, noun, picks, running, ask }
-        },
-        None => rsx! {},
+pub(super) fn Opened(
+    opening: Opening,
+    noun: Noun,
+    picks: Picks,
+    running: Vec<String>,
+    #[props(default)] late: Vec<String>,
+) -> Element {
+    let open = opening.open.read().clone();
+    rsx! {
+        // At most one. A key counts only in a list, and what is asked for keeps
+        // its fields while they change.
+        for ask in open {
+            Open {
+                key: "{opening.turn}",
+                opening,
+                noun,
+                picks: picks.clone(),
+                running: running.clone(),
+                late: late.clone(),
+                ask,
+            }
+        }
     }
+}
+
+/// What a start leaves out, if it is sent now.
+fn early(ask: &Ask, late: &[String]) -> Option<String> {
+    let Ask::Start { vm } = ask else {
+        return None;
+    };
+    let (are, them) = match late {
+        [] => return None,
+        [_] => ("is", "it"),
+        _ => ("are", "them"),
+    };
+    Some(format!(
+        "{} {are} not handed over to {vm} yet. If you start it now, it runs without {them}. Wait until Disks below no longer says so.",
+        late.join(", ")
+    ))
 }
 
 /// What it is called, and what it does.
@@ -100,7 +141,7 @@ fn told(ask: &Ask) -> (String, String) {
         Ask::Start { vm } => (
             format!("Start {vm}"),
             format!(
-                "{vm}'s machine starts it, with every change that was made to it since it last started."
+                "{vm}'s machine starts it, with the changes that were made to it since it last started. A disk that is not handed over yet is left out."
             ),
         ),
         Ask::Stop { vm } => (
@@ -171,15 +212,17 @@ fn held(sample: bool, asking: bool, look: &Look) -> Option<&'static str> {
 }
 
 #[component]
-fn Open(opening: Opening, noun: Noun, picks: Picks, running: Vec<String>, ask: Ask) -> Element {
+fn Open(
+    opening: Opening,
+    noun: Noun,
+    picks: Picks,
+    running: Vec<String>,
+    late: Vec<String>,
+    ask: Ask,
+) -> Element {
     let changer = use_context::<Changer>();
     let sample = use_context::<Place>().sample();
-    let open = opening.open;
-    let ready = use_memo(move || {
-        let ask = open.read().clone();
-        ask.filter(|ask| changes::faults(ask).is_empty())
-    });
-    let look = use_plan(ready.into());
+    let (look, mut turn) = use_plan(opening.open.into());
     let why = held(sample, changer.asking(), &look);
     let (title, does) = told(&ask);
     let sends = button(&ask);
@@ -204,6 +247,9 @@ fn Open(opening: Opening, noun: Noun, picks: Picks, running: Vec<String>, ask: A
             },
             h2 { class: "panel-title", "{title}" }
             p { "{does}" }
+            if let Some(why) = early(&ask, &late) {
+                div { class: "callout", role: "alert", "{why}" }
+            }
             Fields { opening, noun, picks, running, ask: ask.clone() }
             match &look {
                 Look::Nothing => rsx! {},
@@ -230,6 +276,17 @@ fn Open(opening: Opening, noun: Noun, picks: Picks, running: Vec<String>, ask: A
                     },
                     "{sends}"
                 }
+                if ask.reads().is_some() && !sample {
+                    button {
+                        class: "btn",
+                        r#type: "button",
+                        onclick: move |_| {
+                            let next = turn.peek().wrapping_add(1);
+                            turn.set(next);
+                        },
+                        "Read again"
+                    }
+                }
                 button { class: "btn", r#type: "button", onclick: move |_| opening.close(), "Cancel" }
                 span { id: "change-said", class: "xs muted", role: "status", {why.unwrap_or_default()} }
             }
@@ -245,7 +302,7 @@ pub(super) fn Requests(plan: changes::Plan) -> Element {
     rsx! {
         if several {
             p { class: "muted",
-                "Three requests to admission, sent as you, each once and only after the one before it is seen to be done. The second also says, as its “if”, where the first one is, which is known once that is sent:"
+                "Three requests to admission, sent as you, each once and only after the one before it is seen to be done. Each says, as its “if”, which request it was made after, so admission refuses it if somebody else asked for something about this virtual machine since. The second and the third get theirs once the one before is sent:"
             }
         } else {
             p { class: "muted", "One request to admission, sent as you:" }
@@ -255,7 +312,7 @@ pub(super) fn Requests(plan: changes::Plan) -> Element {
         }
         p { class: "muted",
             if several {
-                "These commands do the same. Wait until it is off before the second, and until it has the volume before the third:"
+                "These commands do the same, but fx does not look whether somebody else changed it before it stops or starts it. Wait until it is off before the second, and until it has the volume before the third:"
             } else {
                 "This command sends the same:"
             }
@@ -547,6 +604,26 @@ mod tests {
         ] {
             assert!(held(false, false, &look).is_some(), "{look:?}");
         }
+    }
+
+    #[test]
+    fn a_start_says_which_disks_it_would_leave_out() {
+        let start = Ask::Start {
+            vm: "db".to_string(),
+        };
+        let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(early(&start, &[]), None);
+        let one = early(&start, &names(&["logs"])).unwrap();
+        assert!(
+            one.starts_with("logs is not handed over to db yet."),
+            "{one}"
+        );
+        let two = early(&start, &names(&["logs", "mail"])).unwrap();
+        assert!(two.starts_with("logs, mail are not"), "{two}");
+        let stop = Ask::Stop {
+            vm: "db".to_string(),
+        };
+        assert_eq!(early(&stop, &names(&["logs"])), None);
     }
 
     #[test]

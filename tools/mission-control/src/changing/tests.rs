@@ -253,8 +253,9 @@ fn keyed(key: &str, payload: &[u8]) -> Vec<u8> {
 fn an_attach_and_a_detach_are_the_vm_whole_on_what_was_read() {
     let log = system();
     let (volume, vm) = ("logs".to_string(), "db".to_string());
+    let known = run(Known::read(&log, "db", None)).unwrap();
     let one = |ask: &Ask| {
-        let plan = run(planned(&log, ask)).unwrap();
+        let plan = planned(&known, ask).unwrap();
         let Some(Ready::One(request)) = &plan.ready else {
             panic!("one request");
         };
@@ -279,15 +280,25 @@ fn an_attach_and_a_detach_are_the_vm_whole_on_what_was_read() {
         one(&detach("pgdata")),
         r#"{"body":{"disks":[{"boot":true,"volume":"db-disk0"}],"memory_mib":512,"vcpus":1},"format":2,"if":6,"key":"db","type":"ninelives:vm/reconfigure@1"}"#
     );
-    let boot = run(planned(&log, &detach("db-disk0"))).unwrap_err();
+    let boot = planned(&known, &detach("db-disk0")).unwrap_err();
     assert!(boot.contains("boot disk"), "{boot}");
 
-    // With a restart the attach is shown without the `if` it will have.
-    let plan = run(planned(&log, &attach(true))).unwrap();
+    // What would be refused after the stop is said before anything is sent.
+    let none = planned(&known, &attach(true)).unwrap_err();
+    assert!(none.contains("No record of the volume logs"), "{none}");
+
+    // With a restart each request is shown with the `if` that is known, and is
+    // made from what was read since.
+    let mut log = log;
+    let logs = br#"{"format":1,"id":"v9","length":1,"owner":"ann","made":0}"#;
+    log.put("wl.vm-placement.out", 2, keyed("volume/logs", logs));
+    let known = run(Known::read(&log, "db", Some(known.volumes))).unwrap();
+    let plan = planned(&known, &attach(true)).unwrap();
     let [stop, change, start] = plan.requests.as_slice() else {
         panic!("{:?}", plan.requests);
     };
-    assert!(stop.contains("vm/stop@1") && start.contains("vm/start@1"));
+    assert!(stop.contains("vm/stop@1") && stop.contains(r#""if": 6"#));
+    assert!(start.contains("vm/start@1") && !start.contains(r#""if""#));
     assert!(change.contains("vm/reconfigure@1") && !change.contains(r#""if""#));
     let Some(Ready::Restart(asked)) = plan.ready else {
         panic!("a restart");
@@ -334,6 +345,10 @@ fn the_samples_requests_are_what_would_be_sent() {
         // One is sent on what was read, and one on the stop before it.
         let named = attaches.unwrap().contains(r#""if""#);
         assert_eq!(named, state == "attach");
+        // So is the stop of a restart. A stop by itself is sent as fx sends it.
+        let stops = shown.requests.iter().filter(|r| r.contains("vm/stop@1"));
+        assert!(stops.clone().all(|r| r.contains(r#""if""#)));
+        assert_eq!(stops.count(), usize::from(state == "restart"));
     }
 }
 

@@ -4,15 +4,16 @@
 //! checked and what is sent is that crate's, as it is for `fx vm`, `fx volume`
 //! and `fx network`.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use ninelives_reader::felix::Felix;
-use ninelives_reader::walk::Log;
 use ninelives_start::describe::{self, Flags};
 use ninelives_start::given;
 use ninelives_start::restart::{self, Halted, Restart, Waits};
 use ninelives_start::typed::{self, CONTROL, Request, Settled};
-use ninelives_start::vm::{self, Change};
+use ninelives_start::vm::Change;
+pub(crate) use ninelives_start::vm::Known;
 use ninelives_start::{Stopped, connect as as_writer};
 
 use crate::changes::form::{self, Form, Part};
@@ -325,23 +326,28 @@ fn one(ask: &Ask, request: Request) -> Plan {
     }
 }
 
-/// The plan of `ask`, from what the cluster keeps now. It reads only.
-pub(crate) async fn look(on: connect::Form, ask: Ask) -> Result<Plan, String> {
+/// What a change of `vm` is made from. What was read before is not read again.
+/// It reads only.
+pub(crate) async fn look(
+    on: connect::Form,
+    vm: String,
+    had: Option<Rc<Known>>,
+) -> Result<Rc<Known>, String> {
     tokio::time::sleep(PAUSE).await;
-    if let Some(plan) = made(&ask) {
-        return Ok(plan);
-    }
     let conn = crate::live::conn(&on)
         .map_err(|_| "The connection's settings are not complete.".to_string())?;
     let reader = Felix::connect(&conn)
         .await
         .map_err(|why| sentence(&format!("{why:#}")))?;
-    planned(&reader.beside(CONTROL), &ask).await
+    let volumes = had.map(|had| had.volumes.clone());
+    let known = Known::read(&reader.beside(CONTROL), &vm, volumes).await;
+    known.map(Rc::new).map_err(|why| sentence(&why))
 }
 
 /// An attach or a detach is the VM's description whole, with one disk more or
-/// less, so it is made from the one admission granted last.
-async fn planned<L: Log>(control: &L, ask: &Ask) -> Result<Plan, String> {
+/// less, so it is made from the one admission granted last. It reads nothing,
+/// so it can be made anew at each key.
+pub(crate) fn planned(known: &Known, ask: &Ask) -> Result<Plan, String> {
     let (vm, change) = match ask {
         Ask::Attach {
             volume, vm, serial, ..
@@ -355,9 +361,6 @@ async fn planned<L: Log>(control: &L, ask: &Ask) -> Result<Plan, String> {
         Ask::Detach { volume, vm } => (vm, Change::DetachVolume(volume.clone())),
         _ => return Err("There is nothing to look at for this.".to_string()),
     };
-    let request = vm::changed(control, vm, &change)
-        .await
-        .map_err(|why| sentence(&why))?;
     let Ask::Attach {
         volume,
         serial,
@@ -365,24 +368,28 @@ async fn planned<L: Log>(control: &L, ask: &Ask) -> Result<Plan, String> {
         ..
     } = ask
     else {
-        return Ok(one(ask, request));
+        let request = known.changed(vm, &change);
+        return request
+            .map(|request| one(ask, request))
+            .map_err(|why| sentence(&why));
     };
-    // Its `if` is the stop's own place, which is known once that is sent.
-    let attach = Request {
-        seen: None,
-        ..request.clone()
-    };
+    let serial = Some(serial.clone()).filter(|s| !s.is_empty());
+    let request =
+        restart::shown(vm, volume, serial.as_deref(), known).map_err(|why| sentence(&why))?;
+    let on = |request: Request, seen| Request { seen, ..request };
     Ok(Plan {
         ask: ask.clone(),
         requests: vec![
-            laid(&given::vm_stop(vm)),
-            laid(&attach),
+            laid(&on(given::vm_stop(vm), request.seen)),
+            // The `if` of these is the place of the one before, which is known
+            // once that is sent.
+            laid(&on(request.clone(), None)),
             laid(&given::vm_start(vm)),
         ],
         ready: Some(Ready::Restart(Restart {
             vm: vm.clone(),
             volume: volume.clone(),
-            serial: Some(serial.clone()).filter(|s| !s.is_empty()),
+            serial,
             shown: request,
         })),
     })

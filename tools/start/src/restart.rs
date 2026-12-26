@@ -287,7 +287,7 @@ async fn look<L: Log, D: Log>(
     if !wants(vm, found.as_ref())?.on {
         return Err(format!("{vm} is off already, or going off"));
     }
-    let known = Known::read(control, vm).await?;
+    let known = Known::read(control, vm, None).await?;
     let now = shown(vm, volume, asked.serial.as_deref(), &known)?;
     if now != asked.shown {
         return Err(format!("{vm} was changed since this was shown"));

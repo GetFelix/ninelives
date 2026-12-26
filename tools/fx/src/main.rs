@@ -19,6 +19,7 @@ mod config;
 mod controlplane;
 mod idp;
 mod import;
+mod instance;
 mod intake;
 mod issuer;
 // The login keychain's store runs on macOS; its rules are tested everywhere.

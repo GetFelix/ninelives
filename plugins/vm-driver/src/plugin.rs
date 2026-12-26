@@ -18,6 +18,7 @@ use felixd_driver::desired;
 use felixd_driver::reconcile::{Next, Plugin};
 use nl_vm_qemu::{Claim, History, Qemu, Step, VmId, VmSpec, next};
 
+use crate::copy;
 use crate::machine::Machine;
 use crate::wire;
 
@@ -32,8 +33,18 @@ pub struct Seen {
     pub disks_open: Option<u64>,
     /// The spec the QEMU there is was started with, if the host knows it.
     pub spec: Option<VmSpec>,
+    /// It is a copy's VM and stands still, since the machine has little room
+    /// left (0035).
+    pub stands: bool,
     /// The host's monotonic clock in ms, the one `qemu`'s times are on.
     pub now: u64,
+}
+
+/// What the host sees of one resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sees {
+    Vm(Box<Seen>),
+    Copy(copy::Seen),
 }
 
 /// The host's side of a VM's steps. Each step carries the step's key and
@@ -93,6 +104,26 @@ pub trait Hypervisor: Send + Sync {
         intent: &Intent,
         key: &ActionKey,
     ) -> impl Future<Output = Result<Verdict>> + Send;
+    /// How far the host is with its part of a copy, by the copy's key. A host
+    /// that makes none says nothing.
+    fn see_copy(&self, _key: &str) -> copy::Seen {
+        copy::Seen::default()
+    }
+    /// Every copy it knows of.
+    fn copies(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Lets a copy's VMs go on, and forgets it.
+    fn let_go(&self, _key: &str) {}
+    /// Takes `step` of a copy. How it went is what is seen next.
+    fn copy(
+        &self,
+        _key: &str,
+        _step: &str,
+        _ask: &copy::Ask,
+    ) -> impl Future<Output = Verdict> + Send {
+        async { Verdict::Failed }
+    }
 }
 
 /// The VM plugin over a host.
@@ -200,26 +231,35 @@ pub fn decide(
 }
 
 impl<H: Hypervisor> Plugin for VmPlugin<H> {
-    type Seen = Seen;
+    type Seen = Sees;
 
-    async fn see(&self, resource: &str) -> Result<Seen> {
-        self.host.see(&vm(resource)?).await
+    async fn see(&self, resource: &str) -> Result<Sees> {
+        if copy::is(resource) {
+            return Ok(Sees::Copy(self.host.see_copy(resource)));
+        }
+        Ok(Sees::Vm(Box::new(self.host.see(&vm(resource)?).await?)))
     }
 
-    fn status(&self, seen: &Seen) -> serde_json::Value {
-        wire::status(seen.qemu, crate::host::runs_here(seen))
+    fn status(&self, seen: &Sees) -> serde_json::Value {
+        match seen {
+            Sees::Vm(seen) => wire::status(seen.qemu, crate::host::runs_here(seen), seen.stands),
+            Sees::Copy(seen) => copy::status(seen),
+        }
     }
 
     fn next(
         &self,
         resource: &str,
         desired: Option<&desired::Desired>,
-        seen: &Seen,
+        seen: &Sees,
         claim: &State,
         acted_on: u64,
         placed: bool,
     ) -> Next {
-        decide(resource, desired, seen, claim, acted_on, placed).1
+        match seen {
+            Sees::Vm(seen) => decide(resource, desired, seen, claim, acted_on, placed).1,
+            Sees::Copy(seen) => copy::decide(desired, seen, claim, placed),
+        }
     }
 
     /// Stopping a VM can't be taken back for its guest, so the loop reads
@@ -240,6 +280,16 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
         epoch: u64,
         key: &ActionKey,
     ) -> Result<Verdict> {
+        if copy::is(resource) {
+            if step == "let-go" {
+                self.host.let_go(resource);
+                return Ok(Verdict::Done);
+            }
+            let Some(desired::Desired::Set { value, .. }) = desired else {
+                bail!("{resource}: {step} with no desired entry");
+            };
+            return Ok(self.host.copy(resource, step, &copy::read(value)?).await);
+        }
         let id = vm(resource)?;
         match step {
             // Both take the spec of the entry `next` saw, at the intent's
@@ -267,6 +317,10 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
     }
 
     async fn probe(&self, intent: &Intent, key: &ActionKey) -> Result<Verdict> {
+        if copy::is(&intent.resource) {
+            // Its driver ended in the middle, and with it the pause.
+            return Ok(Verdict::Failed);
+        }
         self.host.probe(&vm(&intent.resource)?, intent, key).await
     }
 }

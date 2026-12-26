@@ -11,9 +11,8 @@ check 1 to 10 and does not repeat them.
 ## What it does
 
 `nl-issuer` is a long-running Rust service on an issuer machine, and on a
-development machine's single core. It holds the five machine intermediates
-(cluster, internal, Raft, storage, credentials; [0029](../decisions/0029-storage-peer-certificates.md),
-[0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)) and the assertion-signing key. It keeps a registry
+development machine's single core. It holds the four machine intermediates
+(cluster, internal, Raft, storage; [0029](../decisions/0029-storage-peer-certificates.md)) and the assertion-signing key. It keeps a registry
 of tokens, nodes, incarnations and current serials in one append-only file
 on its data partition. It serves one TLS port, with five kinds of request on
 it:
@@ -34,7 +33,7 @@ group comes from the registry and the node's role.
 
 ## What it does not do
 
-- **No offline keys.** The roots stay at the ceremony. The issuer holds
+- **No offline keys.** The four roots stay at the ceremony. The issuer holds
   only intermediates and one assertion key, and nothing on the machine can
   make a second issuer: the issuer root has no online intermediate (0008).
 - **No Felix calls.** The issuer holds no Felix token and never connects to
@@ -72,9 +71,9 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `credentials.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
-| `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft, storage, credentials), `people.pem` (the People root alone, from 2026-12-25), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
-| `$DATA/trust/` | 0755, read-only | The roots, as on every machine |
+| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key`, `storage.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
+| `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft, storage), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
+| `$DATA/trust/` | 0755, read-only | The four roots, as on every machine |
 
 Decided: the issuer port is **TCP 7443**, on S7's list for the `issuer` role
 and, on development images, for `core-dev`. Felix's ports are 7000 and 8443,
@@ -98,9 +97,7 @@ what is required:
 
 rustls checks only that a client certificate chains to the cluster, internal,
 Raft or storage root and is valid now, or that it is a lone self-signed P-256
-certificate whose signature its own key made, as an operator's is. A
-certificate under the credentials root completes no handshake here: its service
-connects with its Felix one. The
+certificate whose signature its own key made, as an operator's is. The
 issuer then checks every certificate against the registry before acting on
 anything: an Admin's key against the operator list, everything else against
 the issuer's own CAs.
@@ -258,8 +255,6 @@ Decided, for the issuer's side:
   (`tenant.manage`, `node.view`, `node.manage`, and since 2026-12-25
   `rbac.policy.manage` and `rbac.assignment.manage`, for node grants after
   formation: [formation](formation.md#a-storage-machine-joined-after-formation)).
-  Each of the machine's own services has a role too, with all it does and
-  nothing else ([formation](formation.md#the-cluster-tenant)).
 
 ### Renewal
 
@@ -272,9 +267,8 @@ plus up to an hour of jitter from issue (0008), it does three things:
    save is so that a lost answer can be retried with the same keys (below).
 2. It connects with the service's client certificate. That is the felixd
    client for felixd, the broker internal certificate for a broker, the
-   Raft certificate for a control plane, the storage peer certificate
-   for storage-replicated, and the Felix client certificate for the
-   machine's other services. Each has the client EKU.
+   Raft certificate for a control plane, and the storage peer certificate
+   for storage-replicated. Each has the client EKU.
 3. It sends one Renew for every kind the service holds.
 
 Each entry's two signatures are made over the same 158 bytes: the 18-byte
@@ -376,16 +370,14 @@ renewed under the new intermediate at its next renewal.
 refresh chain ([join design](join.md#felix-tokens-after-the-join)). It sends
 Assert over a connection with the service's `felix:principal:` client
 certificate: the felixd client for felixd, the broker control-plane client
-for a broker, and the one client certificate that each of `credentials`,
-`figures`, `tunnel`, `vm-qemu`, `storage-local` and `guest-dhcp` has. The control plane and storage-replicated ask for
-none.
+for a broker. The control plane asks for none.
 
 An operator asks for one too, over a connection with their operator
 certificate, as for Admin ([formation](formation.md#operators-felix-access)):
 it is how an operator gets a Felix token, since the issuer is the only
 identity provider the cluster tenant trusts.
 
-The issuer answers only for a current certificate of one of those kinds,
+The issuer answers only for a current certificate of one of those two kinds,
 or for a listed operator. It answers with an ES256 JWT, signed by the active
 assertion key, with:
 
@@ -395,7 +387,7 @@ assertion key, with:
 | `iss` | The cluster's issuer name, the one on `server.pem` |
 | `sub` | `nl/<node id>/<incarnation>/<service>`, the incarnation as 32 lowercase hex. `op/<operator name>` for an operator |
 | `aud` | The cluster's control-plane name, from `config` |
-| `groups` | The service's name: `["felixd"]`, `["figures"]`, `["tunnel"]`, `["guest-dhcp"]` or `["credentials"]`. `["broker", "node-<node id>"]` for a broker, `["vm-qemu", "vm-qemu-node-<node id>"]` for the driver of a machine's VMs, and the same with `storage-local` for that of its disks ([join.md](join.md#felix-tokens-after-the-join)). `["operators"]` for an operator, which the cluster tenant makes tenant admin ([formation](formation.md#the-cluster-tenant)) |
+| `groups` | `["felixd"]` for felixd. `["broker", "node-<node id>"]` for a broker. `["operators"]` for an operator, which the cluster tenant makes tenant admin ([formation](formation.md#the-cluster-tenant)) |
 | `iat`, `exp` | The issuer's time in seconds, and that plus exactly 60 |
 | `jti` | 16 random bytes, base64url |
 
@@ -549,7 +541,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 
 | Entry | Type | Fields |
 |---|---|---|
-| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the six roots' fingerprints, the storage ([0029](../decisions/0029-storage-peer-certificates.md)) and credentials ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)) roots' last; the log key's public key (tag 8, absent in registries provisioned before it); the People root's fingerprint (tag 9, absent in registries provisioned before it: [The People root](#the-people-root)). Written once, at provisioning |
+| Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the five roots' fingerprints, the storage root's last ([0029](../decisions/0029-storage-peer-certificates.md)); the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
 | TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)); for a core or storage token, the machine's address, tag 11, 4 or 16 bytes, absent in core tokens made before it and storage tokens made before storage machines had one, never on a worker's ([formation](formation.md)) |
 | TokenRevoked | 3 | Token id; operator; time |
 | Held | 4 | Token id; the proven kinds and public keys; time; for an attested join, the cluster key |
@@ -619,7 +611,6 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
 | Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
 | Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md)) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, when two nodes share an address, since Form cannot be sent again, or for a node without an unrevoked core token, with one of another role too, or whose tokens disagree on its address |
-| Trust IdP, Keys, Untrust, IdPs | 19 to 22 | `nl-people`'s identity provider registry ([below](#nl-people-beside-the-issuer)) | The issuer serves none of them: `bad_request` |
 
 Decided, for the Admin wire:
 
@@ -641,7 +632,7 @@ Decided, for the Admin wire:
   `done` answer carries it.
 - An operator list on the wire is 1 to 16 KiB, read by the issuer.
 - List's table is tag 3, 1 byte: `1` tokens by token id, `2` nodes by node
-  id, `3` intermediates (cluster, internal, Raft, storage, credentials). Tag 4, optional, is the
+  id, `3` intermediates (cluster, internal, Raft, storage). Tag 4, optional, is the
   cursor: the key of the last row read, 1 to 63 bytes. A page is
   AdminAnswer tag 4, the rows, each a record whose tag is the table's code
   and whose fields are records from tag 1; and tag 5, only when more rows
@@ -890,16 +881,16 @@ custody rule: an intermediate's key is online only on its issuer.
 
 1. The issuer image boots with its config partition holding a
    **provisioning request** from the ceremony tool: the cluster's names,
-   the roots' fingerprints, and a one-time code. It is the same raw
+   the four roots' fingerprints, and a one-time code. It is the same raw
    layout as the join config, with magic `NLISSU01`.
-2. `nl-issuer provision` generates the server key, the five intermediate
+2. `nl-issuer provision` generates the server key, the three intermediate
    keys and the first assertion key. It writes them, and prints on the
    console one block holding the public keys, the one-time code and a
    fingerprint of the whole block.
 3. At the ceremony, `nl-ceremony` reads that block from a photo, a typed
    copy or the hypervisor's serial log. The operator checks the fingerprint
    against the console. The tool then signs the server leaf under the issuer
-   root, and the five intermediates under their roots, with 0008's
+   root, and the three intermediates under their roots, with 0008's
    lifetimes. It also signs the first operator list.
 4. The signed certificates go back to the issuer the same way the request
    came: written to the config partition as a **provisioning answer**. The
@@ -913,7 +904,7 @@ Decided, for provisioning:
   version `1`, 2 bytes of flags `0`, 4-byte body length, the body, the
   SHA-256 of all before it, zeros to the 1 MiB end), with their own magic
   and limit: the request is `NLISSU01` with a body of at most 4 KiB, the
-  answer `NLISSA01` with a body of at most 64 KiB, room for fourteen
+  answer `NLISSA01` with a body of at most 64 KiB, room for ten
   certificates and a 16 KiB operator list. A flipped byte anywhere,
   padding included, refuses the whole partition.
 - The request's records: tag 1 the issuer name, 2 the broker name, 3 the
@@ -923,15 +914,12 @@ Decided, for provisioning:
   repeated, `NAME=value` for the env every machine gets, by the join
   policy's rules; 12, repeated one to four times, the addresses machines
   reach the issuer at, written and checked as a join config's; 13 the
-  storage root's SHA-256 fingerprint ([0029](../decisions/0029-storage-peer-certificates.md));
-  14 the People root's (2026-12-25: [The People root](#the-people-root)); 15 the
-  credentials root's ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)). These are
+  storage root's SHA-256 fingerprint ([0029](../decisions/0029-storage-peer-certificates.md)). These are
   what `config` holds, so the ceremony sets them and nothing on the
   machine can.
 - The block's records: tag 1 the code, then the SubjectPublicKeyInfos of
   the server key (2), the cluster, internal and Raft intermediate keys (3
-  to 5), the first assertion key (6), and the storage (7) and credentials (8)
-  intermediate keys. The console shows a first line,
+  to 5), the first assertion key (6) and the storage intermediate key (7). The console shows a first line,
   `nl-issuer provisioning block v1`, the records in base64url at 64
   characters to a line, and `fingerprint` with the first 16 bytes of the
   records' SHA-256 in eight groups of four hex digits. The fingerprint
@@ -939,8 +927,7 @@ Decided, for provisioning:
 - The answer's records: tag 1 the code; 2 the server leaf; 3 the issuer
   root's certificate; 4 and 5 the cluster intermediate and root; 6 and 7
   the internal pair; 8 and 9 the Raft pair; 10 the first operator list;
-  11 and 12 the storage pair; 13 the People root, alone (2026-12-25); 14 and 15
-  the credentials pair.
+  11 and 12 the storage pair.
 - The issuer refuses an answer whose code is not the request's, any
   certificate that is not for a key it made, a root whose key is not the
   fingerprint the request pins, an issuer certificate not valid now or
@@ -948,8 +935,7 @@ Decided, for provisioning:
   ceremony), a server leaf that is not a server certificate for the
   issuer's name under the issuer root, and an operator list that is not
   this cluster's or not valid now. The intermediates go through the same
-  check the issuer makes at every start. The People root is checked as the
-  issuer root is: a CA that names itself, with the pinned key.
+  check the issuer makes at every start.
 
 - On the issuer, provisioning is one step run over whatever the
   partition holds. A request makes the keys once, writes them, then keeps
@@ -957,7 +943,7 @@ Decided, for provisioning:
   all there; the same request again shows the same block, and another one
   is refused until `$DATA` is emptied. A zeroed partition while a request
   is kept shows the block again. The answer, checked, writes `server.pem`,
-  `ca.pem`, `people.pem` and `config`, then the registry with its Start and its first
+  `ca.pem` and `config`, then the registry with its Start and its first
   Operators entry (operator `ceremony`) under a new name, renamed into
   place, so the registry never exists without its operator list. Then the
   request goes and the partition is zeroed. A registry on disk means
@@ -1021,7 +1007,7 @@ Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
 - `answer` reads the block exactly as the issuer wrote it
   (`$DATA/issuer/block`, or the console's copy), refusing anything whose
   fingerprint or line breaks are not the issuer's, and writes the 1 MiB
-  answer: the server leaf, the five intermediates and the seven roots,
+  answer: the server leaf, the four intermediates and the five roots,
   valid from a day back for 365 days, and an operator list naming its one
   operator, `test`, for 300 days.
 - `make-token` is that operator's Make token over the issuer's port,
@@ -1082,7 +1068,6 @@ keys. It is a second program, `nl-people`, with the same two commands.
 | `people/server.pem` | Its server leaf, then the issuer root |
 | `people/ca.pem` | The People intermediate, then the People root |
 | `people/roster` | Its copy of the operator list and the removals made under it |
-| `people/idps` | The identity provider registry: Trust IdP, Keys and Untrust as an append-only chained file, written whole in one rename for each change, replayed under the same rules at every start |
 | `people/request`, `people/block` | While a provisioning waits for its answer |
 | `people/config` | The issuer's name and the two root pins; written last, so its presence means provisioned |
 
@@ -1100,43 +1085,19 @@ Decided, for `nl-people`:
   check of the issuer.
 - **Its port, 7444,** takes no client certificate but a lone self-signed
   P-256 one, and trusts no CA for its clients. Certify and Admin (Operators
-  and Remove operator, by the issuer's rules; Trust IdP, Keys, Untrust and
-  IdPs from a listed operator under a list that has not run out) read the
-  roster under one lock, so a removal holds from the next connection.
-  Person takes no client certificate and reads none; it finds its provider
-  in the registry under the registry's lock, so an Untrust holds from the
-  next connection too. Every other message and command is `bad_request`. A
-  refusal of the client's own, a Person's included, counts against its
-  source, 10 a minute, as at the issuer.
-- **Person on the wire** is message 20: tag 2 the tenant, tag 3 the ID
-  token (at most 16 KiB of visible ASCII: Entra ID's ID token with its
-  200 groups is about 10 KB), tag 4 the 32-byte salt, tag 5 the
-  PKCS#10 request (at most 1 KiB). The answer is Certified, as for
-  Certify, or NotCertified, message 21, whose tag 2 is one byte naming the
-  check that failed (1 the tenant does not trust the issuer, then
-  malformed, cluster issuer, key, signature, audience, time, nonce, request,
-  two-factor, `auth_time` and subject, 2 to 12), so a client can say what to
-  do: an unknown key means an operator must run `fx idp keys`.
-- **The registry's commands** are Admin 19 to 22: Trust IdP (tag 3 the
-  tenant, 4 the issuer, 5 the client id, 6 the key set as JSON, 7 the
-  lifetime bound in seconds as 4 bytes, 8 the two-factor rule: records, tag
-  1 the kind, `amr`, `acr` or enforced by the IdP, then tag 2 once per
-  value), Keys (tags 3, 4 and 6), Untrust (tags 3 and 4), and IdPs (none),
-  whose answer is one page of every provider: tenant, issuer, client id,
-  bound, rule, each key's RFC 7638 thumbprint and `kid`, and the operator
-  and time of the last change. Trust IdP repeated as it is answers done
-  and writes nothing; any other change to a trusted provider is Keys, or
-  Untrust then Trust IdP. At most 16 providers, 16 keys each. An issuer is
-  an `https` URL in RFC 3986's characters with no fragment, never the
-  cluster issuer's name.
+  and Remove operator only, by the issuer's rules) read the roster under
+  one lock, so a removal holds from the next connection. Every other
+  message and command is `bad_request`. A refusal of the client's own
+  counts against its source, 10 a minute, as at the issuer.
 - **What it signs** is one profile, read back and checked, chain included,
   before it leaves: sign-in.md's, for an operator one hour and for a person
   12, never past the intermediate.
 - **Built:** the formats and the provisioning step, the roster, Certify,
-  the certificate profile, Person's checks of an ID token, Person on the
+  the certificate profile, Person's checks of an ID token as a pure
+  function, the port, the `nl-people` program, the test ceremony's side,
+  and the issuer image's entries (below). **Not built:** Person on the
   wire, the identity provider registry and its Admin commands (Trust IdP,
-  Keys, Untrust, IdPs), the port, the `nl-people` program, the test
-  ceremony's side, and the issuer image's entries (below).
+  Keys, Untrust).
 
 **How `nl-people`'s provisioning reaches it.** Its keys must be made where
 they are used, so `nl-issuer` never holds the People key, and its block on
@@ -1203,36 +1164,6 @@ no fd 3 and is retried, and since both provisioning services are in phase
 2, the issuer would stop serving until it was reinstalled: the M3 updater
 ([#8](https://github.com/GetFelix/ninelives/issues/8)) must refuse such an
 image for such a disk.
-
-### The People root
-
-Amended 2026-12-25; Gabriel accepted this change to the accepted design on
-that date: machines learn the People root through the join
-([join design](join.md#the-people-root)), so the issuer carries it, and
-only carries it.
-
-- The ceremony pins it in the provisioning request (tag 14) and puts the
-  certificate in the answer (tag 13), beside the five CAs' pairs; it is the
-  same root `nl-people`'s answer carries, and its intermediate is
-  `nl-people`'s, never the issuer's. Provisioning checks it against the pin,
-  writes it alone to `issuer/people.pem` (0600), and Start keeps its
-  fingerprint (tag 9).
-- At every start, `load` reads `issuer/people.pem` only when Start pins a
-  People root, and refuses a file that holds anything but that one root.
-  The root sits beside the CAs for the join to send, and is never one of
-  the issuer's client roots: those stay the cluster, internal, Raft and
-  storage roots, so a People certificate completes no handshake on 7443,
-  for Renew or anything else (sign-in.md, I7). The issuer holds no key
-  under it and signs nothing with it.
-- Make token pins it in each join config (config tag 10) and every Issued
-  carries it (tag 13).
-
-An issuer provisioned before this change has no tag 9 in Start and no
-`issuer/people.pem`: it loads and serves as before, its configs carry no
-tag 10 and its Issued no tag 13, and the machines that join it trust the
-cluster root alone for clients ([join design](join.md#the-people-root)).
-Provisioning happens once, so such an issuer gets the People root only by a
-new install and ceremony, as for `nl-people` itself (above).
 
 ### Changes this design needs elsewhere
 
@@ -1375,8 +1306,6 @@ admin commands.
 | Search the registry, output and data partition for a planted token secret and every private key | qemu | I12, S8 |
 | Fuzz every message the issuer parses (the shared frame and record parser, Renew, Admin, the operator list, the break-glass authorization) | CI and scheduled fuzzing: `join/fuzz` covers the frames, Renew and Admin; the operator list and the break-glass authorization (`Authorization::read`) have no target yet | Hostile input |
 | Provisioning: a request and answer through the config partition give a serving issuer; an answer with a certificate for a key the issuer did not make is refused | unit and qemu | Provisioning |
-| The People root: the request's tag 14 and the answer's tag 13 are required and read back; a root of another key, the cluster root or an intermediate in its place is refused; provisioning writes it alone and Start keeps its pin; `load` gives it to the CAs and never to the client roots, refuses another root in its file, and loads a Start without it; Make token pins it and Issued carries it, and neither does for a Start without it; a People chain fails the issuer's client verification | unit | [The People root](#the-people-root), sign-in.md I7 |
-| An operator's People certificate is refused in the handshake at 7443 and at `nl-people`'s 7444 | qemu (`scripts/formation_test.py`) | sign-in.md I7 |
 | Replacing an intermediate: the steps out of order, a certificate for another key or root, a reused key, a retire before the taint ends; a leaf under the superseded intermediate renews under the new one; a restart loads what the registry says | unit | 0008's rotation |
 | The issuer's process holds no capability, makes no outbound connection, and cannot open a file outside its directories | qemu (test image) | Security |
 

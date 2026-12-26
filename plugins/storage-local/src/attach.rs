@@ -246,7 +246,12 @@ pub fn answer(store: &mut Store, request: &Request) -> (Reply, Option<OwnedFd>) 
         Request::List { after } => (list(store, after.as_ref()), None),
         Request::Ready(part) => (done(store.ready(part)), None),
         Request::Clone(part) => (done(store.clone_ready(part)), None),
-        Request::Low => (Reply::Stand(store.low().to_vec()), None),
+        Request::Low => (
+            store
+                .standing()
+                .map_or_else(|e| Reply::Refused(reason(&e)), Reply::Stand),
+            None,
+        ),
         Request::OpenImage {
             image, namespace, ..
         } => match store.images().open(namespace, image) {
@@ -295,7 +300,9 @@ fn list(store: &Store, after: Option<&VolumeId>) -> Reply {
 /// The refusal a store error is sent as.
 pub fn reason(e: &StepError) -> Reason {
     match e {
-        StepError::Missing | StepError::Deleted | StepError::Ended => Reason::NoVolume,
+        StepError::Missing | StepError::Unrecorded | StepError::Deleted | StepError::Ended => {
+            Reason::NoVolume
+        }
         StepError::Owner => Reason::Owner,
         StepError::Fenced { .. } => Reason::Fenced,
         StepError::InUse => Reason::InUse,
@@ -313,6 +320,7 @@ pub fn reason(e: &StepError) -> Reason {
         StepError::Try(No::Pieces { .. }) => Reason::Pieces,
         StepError::Try(No::Room { .. }) => Reason::Room,
         StepError::NoClones => Reason::NoClones,
+        StepError::Unwatched => Reason::Unwatched,
         StepError::Image(e) => image_reason(e),
     }
 }

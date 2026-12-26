@@ -3,14 +3,10 @@
 Status: **Accepted**, 2026-12-25, with the picks under [Choices](#choices)
 (choice 5: by person); amended 2026-12-25: operators' certificates.
 Partly built: `nl-people`'s provisioning, roster, Certify, certificate
-profile, port and program, Person on the wire and the registry with its
-Admin commands, and the issuer image's `nl-people` on its own provisioning
-partition, `ninelives-people`, with 7444 open on the issuer
-([issuer design](issuer.md#nl-people-beside-the-issuer)); `fx idp`, and
-`fx login --idp` through the People certificate and the person's Felix
-exchange and session for the brokers, which fx's other commands present
-(steps 1 to 5 of the flow; [fx](fx.md#fx-idp-and-fx-login)). Not built:
-mission control's side. Answers
+profile, port and program, and Person's checks as a pure function, and the
+issuer image's `nl-people` on its own provisioning partition,
+`ninelives-people`, with 7444 open on the issuer
+([issuer design](issuer.md#nl-people-beside-the-issuer)). Answers
 [#338](https://github.com/GetFelix/ninelives/issues/338) and the "Sign-in" and
 "Access" paragraphs of [mission control](mission-control.md#interfaces), under
 [0016](../decisions/0016-mission-control-for-teams.md) and
@@ -112,13 +108,7 @@ API trust it, as a second certificate in their client CA bundles (Felix loads
 all of them, [`client_ca.rs`](https://github.com/GetFelix/felix/blob/v0.8.1/crates/server/felix-common/src/tls/client_ca.rs)),
 so every other listener refuses a person in the handshake. Decided over an
 intermediate under the cluster root, which every listener would have to
-refuse by name. Machines learn it through the join (2026-12-25): the issuer's
-provisioning answer carries it, Issued carries it to each joining machine,
-and the join writes it after the cluster root into `trust/client-ca.pem`,
-the one file those two settings read and no other does
-([join design](join.md#the-people-root)). A machine joined before then, or
-under an issuer provisioned before then, trusts the cluster root alone for
-clients until it joins again.
+refuse by name.
 
 **Person** is answered only if all hold, else `refused` with the reason:
 the tenant and `iss` are in its registry; the signature verifies with an

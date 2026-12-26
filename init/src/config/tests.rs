@@ -346,20 +346,22 @@ fn a_run_dir_is_held_to_its_modes_groups_and_names() {
 fn supplementary_groups() {
     let text = DIR_SERVICES.replacen(
         "volumes_dir = true",
-        "volumes_dir = true\ngroups = [950]",
+        "volumes_dir = true\ngroups = [951]",
         1,
     );
     let c = plus(&text).unwrap_or_else(|p| panic!("{p:#?}"));
     let store = c.services.iter().find(|s| s.name == "store").unwrap();
-    assert_eq!(store.groups, [950]);
+    assert_eq!(store.groups, [951]);
     let bridge = c.services.iter().find(|s| s.name == "bridge").unwrap();
     assert!(bridge.groups.is_empty());
     for (groups, why) in [
         ("[0]", "root's"),
         ("[900]", "the init's"),
         ("[901]", "the init's"),
-        ("[950, 950]", "twice"),
-        ("[951]", "no service's gid"),
+        ("[951, 951]", "twice"),
+        // bridge's own gid, not its run_dir's group
+        ("[950]", "no other service's `run_dir`"),
+        ("[953]", "no other service's `run_dir`"),
         ("[952]", "own gid"),
         ("[951, 953, 954, 955, 956]", "more than 4"),
         ("[-1]", "list of gids"),
@@ -2092,6 +2094,8 @@ fn a_partition_label_is_a_provisioning_partition_s_and_only_with_one() {
         "ninelives-root-a",
         "ninelives-verity-b",
         "esp",
+        "ninelives-volumes",
+        "ninelives-volumes-sums",
         "",
         "ninelives-people2",
         "NINELIVES-PEOPLE",

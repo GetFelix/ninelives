@@ -85,6 +85,8 @@ pub struct Told {
     pub targets: Option<Value>,
     /// The principal that set it.
     pub set_by: Option<String>,
+    /// The SHA-256 of its sealed value, in hex.
+    pub sealed: Option<String>,
 }
 
 impl Told {
@@ -99,15 +101,14 @@ impl Told {
             let list = list.into_iter().flatten().filter_map(Value::as_str);
             list.map(str::to_owned).collect()
         };
+        let text = |field: &str| Some(record.get(field)?.as_str()?.to_owned());
         Some(Told {
             state: State::read(record.get("state")?.as_str()?),
             held_by: names("in"),
             missing: names("missing"),
             targets: record.get("for").cloned(),
-            set_by: record
-                .get("set_by")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            set_by: text("set_by"),
+            sealed: text("sealed"),
         })
     }
 }

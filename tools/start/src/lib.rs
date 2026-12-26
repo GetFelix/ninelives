@@ -40,3 +40,7 @@ pub use ask::{
 pub use ready::{Ready, Reason, Stored, reads, ready, stored};
 pub use start::{NotStarted, Read, Start, Started, start, start_checked};
 pub use writes::connect;
+
+// The tests make certificates as the credentials' library does.
+#[cfg(test)]
+use nl_credentials::cert;

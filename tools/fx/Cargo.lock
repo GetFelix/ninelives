@@ -609,20 +609,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-core"
-version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=50901bb54e54ecee8d7be153c66dbe38dabd14a9#50901bb54e54ecee8d7be153c66dbe38dabd14a9"
-dependencies = [
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror",
- "wasmparser 0.262.0",
-]
-
-[[package]]
-name = "felixd-core"
-version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e#cadef78e70eac6259a4e3e287daf0e386d4c4a3e"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "serde",
  "serde_json",
@@ -633,11 +621,11 @@ dependencies = [
 
 [[package]]
 name = "felixd-runtime"
-version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e#cadef78e70eac6259a4e3e287daf0e386d4c4a3e"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "anyhow",
- "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e)",
+ "felixd-core",
  "landlock",
  "libc",
  "rustix",
@@ -1055,7 +1043,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
- "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e)",
+ "felixd-core",
  "felixd-runtime",
  "flate2",
  "libc",
@@ -1099,7 +1087,7 @@ dependencies = [
  "anyhow",
  "base64",
  "felix-client",
- "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e)",
+ "felixd-core",
  "futures-util",
  "nl-names",
  "rustix",
@@ -1114,7 +1102,7 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "felix-client",
- "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e)",
+ "felixd-core",
  "ninelives-reader",
  "nl-credentials",
  "nl-credentials-service",
@@ -1143,7 +1131,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "felix-client",
- "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=50901bb54e54ecee8d7be153c66dbe38dabd14a9)",
+ "felixd-core",
  "nl-credentials",
  "nl-machine-felix",
  "rustix",

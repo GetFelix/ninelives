@@ -8,8 +8,10 @@
 //! listed until it is gone (vm-placement.md). The store's side of each step
 //! is a [`Volumes`], so the rules are tested without a state directory.
 
+use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
@@ -53,10 +55,8 @@ pub trait Volumes: Send + Sync {
 pub struct StoreVolumes(pub Arc<Mutex<Store>>);
 
 impl StoreVolumes {
-    fn store(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -66,15 +66,9 @@ impl Volumes for StoreVolumes {
     }
 
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
-        let all = self.store().probe().map_err(|e| anyhow!("probe: {e}"))?;
-        Ok(all
-            .into_iter()
-            .find(|o| o.volume == *volume)
-            .unwrap_or(Observed {
-                volume: volume.clone(),
-                record: None,
-                file_length: None,
-            }))
+        // Only this one, so a volume whose record can't be read holds up
+        // nobody else's.
+        self.store().see(volume).map_err(|e| anyhow!("{e}"))
     }
 
     async fn step(&self, step: Step) -> Result<Result<(), StepError>> {
@@ -116,6 +110,26 @@ impl<S: ImageSource> Volumes for ImageVolumes<S> {
 pub struct VolumePlugin<V> {
     pub volumes: V,
     pub host: String,
+    /// The volumes that were made here and aren't here now. Only `next` is told
+    /// what was acted on, and only `status` reports it.
+    lost: Mutex<BTreeSet<VolumeId>>,
+}
+
+/// How soon a round that found a volume lost is followed by one that says so.
+const SAY_LOST: Duration = Duration::from_millis(100);
+
+impl<V> VolumePlugin<V> {
+    pub fn new(volumes: V, host: String) -> Self {
+        Self {
+            volumes,
+            host,
+            lost: Mutex::default(),
+        }
+    }
+
+    fn lost(&self) -> MutexGuard<'_, BTreeSet<VolumeId>> {
+        self.lost.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn volume(resource: &str) -> Result<VolumeId> {
@@ -147,7 +161,24 @@ pub fn store_key(key: &ActionKey) -> Result<Key> {
     Key::new(&bytes).map_err(|e| anyhow!("{e}"))
 }
 
-/// What to do next for `resource`. Pure: the plugin's `next` is this.
+/// Whether the volume was made on this machine and nothing of it is here now.
+/// `acted_on` is the desired version of its last step that was done. It is on the
+/// log, so it outlives the machine's disk, and a volume's first step is its
+/// create: past 0 with nothing here, the machine was installed anew, or its
+/// volumes partition was. A try's volume is made by no step, so nothing is
+/// known of it.
+pub fn is_lost(desired: Option<&Desired>, seen: &Observed, host: &str, acted_on: u64) -> bool {
+    let Some(Desired::Set { value, .. }) = desired else {
+        return false;
+    };
+    seen.record.is_none()
+        && seen.file_length.is_none()
+        && acted_on > 0
+        && wire::volume_wanted(value).is_ok_and(|w| w.host == host && w.of_try.is_none())
+}
+
+/// What to do next for `resource`. Pure: the plugin's `next` is this, but for a
+/// volume that [`is_lost`], which is left alone.
 pub fn decide(
     resource: &str,
     desired: Option<&Desired>,
@@ -168,6 +199,8 @@ pub fn decide(
         None => Next::Wait,
         Some(Desired::Deleted { .. }) => match record {
             Some(r) if !r.deleted => Next::Step("delete".to_owned()),
+            // A file whose record was lost, or that a crash kept.
+            _ if seen.file_length.is_some() => Next::Step("delete".to_owned()),
             // Gone, or never made: reported so, and the controller takes it
             // off the list.
             _ => Next::Wait,
@@ -190,9 +223,14 @@ pub fn decide(
                 // A try's volume is made and ended elsewhere, and takes no
                 // other step.
                 _ if wanted.of_try.is_some() => Next::Settled,
+                // Somebody's disk, whose record was lost. The store makes no
+                // other in its place.
+                None if seen.file_length.is_some() => Next::Wait,
                 None => Next::Step("create".to_owned()),
                 // A deleted id is never made again: the status says so.
                 Some(r) if r.deleted => Next::Wait,
+                // Its record without its file: there is nothing to grow.
+                Some(_) if seen.file_length.is_none() => Next::Wait,
                 // What was a try's is to stay.
                 Some(r) if r.of_try.is_some() => Next::Step("keep".to_owned()),
                 // Attached to another VM now (0032). The store refuses it
@@ -216,7 +254,13 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
     }
 
     fn status(&self, seen: &Observed) -> serde_json::Value {
-        wire::status(seen, &self.host)
+        let mut status = wire::status(seen, &self.host);
+        if let Some(state) = status.get_mut("state")
+            && self.lost().contains(&seen.volume)
+        {
+            *state = "lost".into();
+        }
+        status
     }
 
     fn next(
@@ -225,9 +269,21 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
         desired: Option<&Desired>,
         seen: &Observed,
         claim: &State,
-        _acted_on: u64,
+        acted_on: u64,
         placed: bool,
     ) -> Next {
+        // Never an empty disk in place of one that was made before: a guest
+        // would start on it, and the next backup would be of nothing. A person
+        // decides, by deleting it or by making another from a backup.
+        if placed && *claim == State::Held && is_lost(desired, seen, &self.host, acted_on) {
+            // This round has reported already, so the first time another follows.
+            return if self.lost().insert(seen.volume.clone()) {
+                Next::WaitFor(SAY_LOST)
+            } else {
+                Next::Wait
+            };
+        }
+        self.lost().remove(&seen.volume);
         decide(resource, desired, seen, claim, &self.host, placed)
     }
 

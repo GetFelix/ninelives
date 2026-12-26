@@ -130,14 +130,17 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
     })
 }
 
-/// What a volume is on this machine, for its observed entry.
+/// What a volume is on this machine, for its observed entry. `lost` is a volume
+/// that was made here and isn't here now: its file is gone, or its record is.
 pub fn state(seen: &Observed) -> &'static str {
     match &seen.record {
         Some(r) if r.deleted => "deleted",
         Some(r) if r.of_try.as_ref().is_some_and(|t| t.ended) => "ended",
         // A clone whose moment never came: no disk.
         Some(r) if r.of_try.is_some() && seen.file_length != Some(r.length) => "unmade",
+        Some(_) if seen.file_length.is_none() => "lost",
         Some(_) => "present",
+        None if seen.file_length.is_some() => "lost",
         None => "absent",
     }
 }
@@ -146,6 +149,8 @@ pub fn state(seen: &Observed) -> &'static str {
 /// is, its length, its owner, the epoch it is attached at, and the machine.
 /// `absent` and `deleted` are both gone to the placement controller. A volume of
 /// a try names its copy, and may be `ended`, emptied for the room, or `unmade`.
+/// A `lost` one of which a file or a record is `left` isn't gone until its delete
+/// has removed that.
 pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
     match &seen.record {
         Some(r) if !r.deleted => {
@@ -159,7 +164,16 @@ pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
             if let (Some(of), Some(map)) = (&r.of_try, status.as_object_mut()) {
                 map.insert("try".to_owned(), json!(of.copy.as_str()));
             }
+            if seen.file_length.is_none()
+                && r.of_try.is_none()
+                && let Some(map) = status.as_object_mut()
+            {
+                map.insert("left".to_owned(), json!("record"));
+            }
             status
+        }
+        None if seen.file_length.is_some() => {
+            json!({"state": state(seen), "left": "file", "hosts": [host]})
         }
         _ => json!({"state": state(seen), "hosts": [host]}),
     }

@@ -93,7 +93,12 @@ pub fn input(e: &Event) -> Option<Input> {
     if let Some(id) = e.resource.strip_prefix(VOLUME) {
         let length = match e.status.get("state")?.as_str()? {
             "present" => Some(e.status.get("length")?.as_u64()?),
-            "absent" | "deleted" => None,
+            // Its file or its record is still there: nothing a VM can use, and
+            // listed until its delete has removed that too.
+            "lost" if e.status.get("left").is_some() => Some(0),
+            // `lost` was made there and is gone with the machine's disk. There is
+            // nothing left of it, so a delete of it is done.
+            "absent" | "deleted" | "lost" => None,
             _ => return None,
         };
         let owner = e

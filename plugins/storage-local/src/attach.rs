@@ -300,7 +300,9 @@ fn list(store: &Store, after: Option<&VolumeId>) -> Reply {
 /// The refusal a store error is sent as.
 pub fn reason(e: &StepError) -> Reason {
     match e {
-        StepError::Missing | StepError::Deleted | StepError::Ended => Reason::NoVolume,
+        StepError::Missing | StepError::Unrecorded | StepError::Deleted | StepError::Ended => {
+            Reason::NoVolume
+        }
         StepError::Owner => Reason::Owner,
         StepError::Fenced { .. } => Reason::Fenced,
         StepError::InUse => Reason::InUse,

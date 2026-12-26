@@ -46,16 +46,35 @@ fn a_vm_and_a_volume_from_their_events() {
             ..
         }) if o == "web-1"
     ));
-    let gone = event(&bytes(
-        "storage-local.volume.v1a-d0",
-        2,
-        json!({"state": "deleted", "hosts": ["pve-2"]}),
-    ))
-    .unwrap();
-    assert!(matches!(
-        input(&gone),
-        Some(Input::Volume { length: None, .. })
-    ));
+    // `lost` was made there, and there is no file of it any more.
+    for state in ["deleted", "absent", "lost"] {
+        let gone = event(&bytes(
+            "storage-local.volume.v1a-d0",
+            2,
+            json!({"state": state, "hosts": ["pve-2"]}),
+        ))
+        .unwrap();
+        assert!(matches!(
+            input(&gone),
+            Some(Input::Volume { length: None, .. })
+        ));
+    }
+    // Half of it is still there: not gone, and too short for any VM.
+    for left in ["file", "record"] {
+        let half = event(&bytes(
+            "storage-local.volume.v1a-d0",
+            2,
+            json!({"state": "lost", "left": left, "hosts": ["pve-2"]}),
+        ))
+        .unwrap();
+        assert!(matches!(
+            input(&half),
+            Some(Input::Volume {
+                length: Some(0),
+                ..
+            })
+        ));
+    }
     assert_eq!(
         input(&event(&bytes("net-bridge.port.x", 1, json!({}))).unwrap()),
         None

@@ -770,6 +770,7 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --features call -- -D warnings
+          cargo clippy --locked --features upload -- -D warnings
           cargo clippy --locked --features host -- -D warnings
           cargo clippy --locked --all-targets --features standin -- -D warnings
       - name: test

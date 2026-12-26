@@ -159,6 +159,7 @@ mod tests {
                 "run.rs",
                 "stop.rs",
                 "library.rs",
+                "image.rs",
                 "intake.rs",
                 "main.rs",
                 "typed.rs",
@@ -186,6 +187,9 @@ mod tests {
         // And for fx volume, fx network and fx vm, whose one write is a typed request.
         assert!(part("fntyped_request(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("typed_request(").count(), 2);
+        // fx image's too, each about one image.
+        assert!(part("fnimage_library(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("image_library(").count(), 2);
         // Defined once, and called once: by the library command that starts.
         assert_eq!(main.matches("library_start(").count(), 2);
         assert!(part("Command::Library(", "Command::").contains("Ask::Start(ask)=>library_start("));

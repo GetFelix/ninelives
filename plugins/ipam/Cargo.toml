@@ -7,9 +7,10 @@ license = "MIT"
 description = "NineLives' IPAM controller: guest address leases as a deterministic step over networks and VM entries (#331)"
 publish = false
 
-# No dependencies: the step is a pure function of its inputs (guest-leases.md,
-# I3), and the workload around it comes with felixd's.
+# The step is a pure function of its inputs (guest-leases.md, I3), and the
+# workload around it comes with felixd's. serde_json reads the requests.
 [dependencies]
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

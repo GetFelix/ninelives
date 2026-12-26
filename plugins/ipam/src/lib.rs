@@ -3,6 +3,8 @@
 //! entries, read in log order, so a replay gives the same leases (I3).
 //!
 //! - [`Network`]: a network's subnet, pool and addresses, checked.
+//! - [`body`]: the bodies of the requests about networks, which admission
+//!   checks before the controller reads them.
 //! - [`alloc::Ipam`]: the controller's state and its step: an input record
 //!   in, the lease, refusal and release records it causes out.
 //!
@@ -12,6 +14,7 @@
 #![deny(unsafe_code)]
 
 pub mod alloc;
+pub mod body;
 
 use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;

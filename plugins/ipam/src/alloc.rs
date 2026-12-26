@@ -79,6 +79,40 @@ pub struct NetworkAsk {
     pub vlan: Option<u16>,
 }
 
+impl NetworkAsk {
+    /// The network this describes under the number `vlan`, checked whole.
+    pub fn network(&self, kind: Kind, vlan: u16) -> Result<Network, NetworkError> {
+        let (first, last) = self.pool;
+        if u32::from(first) >= u32::from(last) {
+            return Err(NetworkError::Pool);
+        }
+        let network = Network {
+            kind,
+            vlan,
+            subnet: self.subnet,
+            prefix: self.prefix,
+            gateway: self.gateway,
+            dns: self.dns.clone(),
+            pool: (first, Ipv4Addr::from(u32::from(last).saturating_sub(1))),
+            responder: last,
+            copy: None,
+        };
+        network.check()?;
+        Ok(network)
+    }
+}
+
+/// Whether `name` may be a network's: 1 to 32 of a-z, 0-9 and -, with no - at
+/// either end.
+pub fn name_ok(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+}
+
 /// One input, with the log's time of it and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
@@ -324,13 +358,7 @@ impl Ipam {
 
     /// The entry a network request writes, or why it is refused.
     fn request(&self, name: &str, ask: &NetworkRequest) -> Result<Option<Network>, NetworkRefusal> {
-        let name_ok = (1..=32).contains(&name.len())
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !name.starts_with('-')
-            && !name.ends_with('-');
-        if !name_ok {
+        if !name_ok(name) {
             return Err(NetworkRefusal::Name);
         }
         let in_use = self
@@ -373,22 +401,7 @@ impl Ipam {
                 .find(|v| !others().any(|(_, o)| o.vlan == *v))
                 .ok_or(NetworkRefusal::NoVlan)?,
         };
-        let (first, last) = ask.pool;
-        let n = Network {
-            kind,
-            vlan,
-            subnet: ask.subnet,
-            prefix: ask.prefix,
-            gateway: ask.gateway,
-            dns: ask.dns.clone(),
-            pool: (first, Ipv4Addr::from(u32::from(last).saturating_sub(1))),
-            responder: last,
-            copy: None,
-        };
-        if u32::from(first) >= u32::from(last) {
-            return Err(NetworkRefusal::Check(NetworkError::Pool));
-        }
-        n.check().map_err(NetworkRefusal::Check)?;
+        let n = ask.network(kind, vlan).map_err(NetworkRefusal::Check)?;
         if let Some((other, _)) = others().find(|(_, o)| o.kind == Kind::Lan && n.kind == Kind::Lan)
         {
             return Err(NetworkRefusal::LanTaken {

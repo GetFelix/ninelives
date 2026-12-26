@@ -18,9 +18,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Answer, Cause, File, Need, Of, Outcome, Output, Phase, Placement, Refusal, Step, Vol, Whose,
+    Answer, Cause, File, Need, Of, Outcome, Output, Phase, Placement, RareVol, Refusal, Step, Vol,
+    Whose,
 };
 use crate::body::{self, OnAsk};
+use crate::rare::{Few, Rare};
 
 /// How many snapshots a person may keep of a volume. storage-local has room for
 /// one more, for a backup to take its own.
@@ -38,6 +40,14 @@ pub struct Has {
     pub snapshots: Vec<String>,
     /// The number of the last roll back that was done.
     pub rolled: u64,
+}
+
+impl Few for Has {
+    const NONE: &'static Self = &Self {
+        open: false,
+        snapshots: Vec::new(),
+        rolled: 0,
+    };
 }
 
 /// A snapshot, for the programs that list volumes.
@@ -83,6 +93,15 @@ pub(super) struct Past {
     /// The backup's disk that it was made from: its machine writes the disk
     /// into its file before it is the volume.
     pub(super) backup: Option<crate::body::BackupAsk>,
+}
+
+impl Past {
+    pub(super) const NEW: Self = Self {
+        snaps: Vec::new(),
+        back: None,
+        from: None,
+        backup: None,
+    };
 }
 
 /// A snapshot. It takes its whole length of its machine's room until it is gone.
@@ -143,8 +162,7 @@ pub(super) struct Told {
     owner: Option<String>,
     bytes: u64,
     of_try: bool,
-    #[serde(with = "crate::rare")]
-    past: ToldPast,
+    past: Rare<ToldPast>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,15 +174,22 @@ struct ToldPast {
     back: u64,
 }
 
+impl Few for ToldPast {
+    const NONE: &'static Self = &Self {
+        snapshots: None,
+        back: 0,
+    };
+}
+
 impl Vol {
     /// A snapshot is being taken of it or put in its place.
     pub(super) fn busy(&self) -> bool {
         let taking = |s: &Snap| matches!(s.stage, Stage::Taking(_));
-        self.restoring().is_some() || self.past.snaps.iter().any(taking)
+        self.restoring().is_some() || self.rare.past.snaps.iter().any(taking)
     }
 
     pub(super) fn restoring(&self) -> Option<String> {
-        let back = self.past.back.as_ref().filter(|b| b.asked.is_some())?;
+        let back = self.rare.past.back.as_ref().filter(|b| b.asked.is_some())?;
         Some(back.name.clone())
     }
 
@@ -173,31 +198,38 @@ impl Vol {
         let told = self.written.as_ref();
         let had = told.is_some_and(|w| w.past.snapshots.is_some());
         let stays = |s: &&Snap| !matches!(s.stage, Stage::Going(_));
-        let ids = self.past.snaps.iter().filter(stays).map(|s| s.id.clone());
+        let ids = self
+            .rare
+            .past
+            .snaps
+            .iter()
+            .filter(stays)
+            .map(|s| s.id.clone());
         Told {
             owner: self.owner.clone(),
             bytes: self.bytes,
-            of_try: self.of_try.is_some(),
+            of_try: self.rare.of_try.is_some(),
             past: ToldPast {
-                snapshots: (had || !self.past.snaps.is_empty()).then(|| ids.collect()),
-                back: self.past.back.as_ref().map_or(0, |b| b.number),
-            },
+                snapshots: (had || !self.rare.past.snaps.is_empty()).then(|| ids.collect()),
+                back: self.rare.past.back.as_ref().map_or(0, |b| b.number),
+            }
+            .into(),
         }
     }
 
     /// Adds to its entry what it is made from, its snapshots and its roll back.
     pub(super) fn tell_snapshots(&self, told: &Told, entry: &mut Map<String, Value>) {
-        if let Some(from) = &self.past.from {
+        if let Some(from) = &self.rare.past.from {
             let of = json!({"volume": from.volume, "snapshot": from.snapshot});
             entry.insert("from".to_owned(), of);
         }
-        if let Some(b) = &self.past.backup {
+        if let Some(b) = &self.rare.past.backup {
             entry.insert("backup".to_owned(), json!(b));
         }
         if let Some(ids) = &told.past.snapshots {
             entry.insert("snapshots".to_owned(), json!(ids));
         }
-        if let Some(back) = &self.past.back {
+        if let Some(back) = &self.rare.past.back {
             let back = json!({"to": back.id, "number": back.number});
             entry.insert("roll_back".to_owned(), back);
         }
@@ -221,16 +253,16 @@ impl Placement {
         step: &mut Step,
     ) -> Result<Outcome, Refusal> {
         let (v, host) = self.still(volume)?;
-        if v.past.snaps.iter().any(|s| s.name == name) {
+        if v.rare.past.snaps.iter().any(|s| s.name == name) {
             return Err(Refusal::SnapshotExists(name));
         }
-        if v.past.snaps.len() >= MAX_SNAPSHOTS {
+        if v.rare.past.snaps.len() >= MAX_SNAPSHOTS {
             return Err(Refusal::TooManySnapshots);
         }
         let need = Need::volume(v.bytes);
         self.fits_on(host, Need::default(), need, &BTreeSet::new())?;
         if let Some(v) = self.vol_mut(step, volume) {
-            v.past.snaps.push(Snap {
+            v.rare.past.snaps.push(Snap {
                 name,
                 id: format!("{ID}{:x}", cause.offset),
                 bytes: v.bytes,
@@ -250,7 +282,7 @@ impl Placement {
         step: &mut Step,
     ) -> Result<Outcome, Refusal> {
         let (v, host) = self.still(volume)?;
-        let snap = v.past.snaps.iter().find(|s| s.name == name);
+        let snap = v.rare.past.snaps.iter().find(|s| s.name == name);
         let snap = snap.filter(|s| s.stage == Stage::Kept);
         let snap = snap.ok_or_else(|| Refusal::NoSnapshot(name.to_owned()))?;
         // It is as long as it was then, which may be more than it is.
@@ -266,7 +298,7 @@ impl Placement {
         let (id, bytes) = (snap.id.clone(), snap.bytes);
         if let Some(v) = self.vol_mut(step, volume) {
             v.bytes = bytes;
-            v.past.back = Some(Back {
+            v.rare.past.back = Some(Back {
                 name: name.to_owned(),
                 id,
                 number: cause.offset,
@@ -288,10 +320,10 @@ impl Placement {
         let v = self
             .vols
             .get(volume)
-            .filter(|v| v.deleting.is_none())
+            .filter(|v| v.rare.deleting.is_none())
             .ok_or_else(|| Refusal::NoVolume(volume.to_owned()))?;
-        let at = v.past.snaps.iter().position(|s| s.name == name);
-        let snap = at.and_then(|at| v.past.snaps.get(at));
+        let at = v.rare.past.snaps.iter().position(|s| s.name == name);
+        let snap = at.and_then(|at| v.rare.past.snaps.get(at));
         let snap = snap.ok_or_else(|| Refusal::NoSnapshot(name.to_owned()))?;
         if matches!(snap.stage, Stage::Going(_)) {
             return Err(Refusal::Deleting);
@@ -299,14 +331,15 @@ impl Placement {
         if let Some(copy) = snap.copies.first() {
             return Err(Refusal::NotReady(self.name_of(copy)));
         }
-        if v.past
+        if v.rare
+            .past
             .back
             .as_ref()
             .is_some_and(|b| b.asked.is_some() && b.id == snap.id)
         {
             return Err(Refusal::NotReady(volume.to_owned()));
         }
-        let snaps = self.vol_mut(step, volume).map(|v| &mut v.past.snaps);
+        let snaps = self.vol_mut(step, volume).map(|v| &mut v.rare.past.snaps);
         if let Some(snap) = snaps.zip(at).and_then(|(snaps, at)| snaps.get_mut(at)) {
             let was = mem::replace(&mut snap.stage, Stage::Going(cause.clone()));
             if let Stage::Taking(asked) = was {
@@ -332,9 +365,9 @@ impl Placement {
     ) -> Result<Outcome, Refusal> {
         let none = || Refusal::NoSnapshot(from.to_owned());
         let (volume, snapshot) = body::snapshot_of(from).ok_or_else(none)?;
-        let v = self.vols.get(volume).filter(|v| v.deleting.is_none());
+        let v = self.vols.get(volume).filter(|v| v.rare.deleting.is_none());
         let v = v.ok_or_else(|| Refusal::NoVolume(volume.to_owned()))?;
-        let snap = v.past.snaps.iter().find(|s| s.name == snapshot);
+        let snap = v.rare.past.snaps.iter().find(|s| s.name == snapshot);
         let snap = snap.ok_or_else(none)?;
         match snap.stage {
             Stage::Kept => {}
@@ -366,7 +399,7 @@ impl Placement {
             waits: true,
         };
         if let Some(v) = self.vol_mut(step, volume)
-            && let Some(snap) = v.past.snaps.iter_mut().find(|s| s.id == from.snapshot)
+            && let Some(snap) = v.rare.past.snaps.iter_mut().find(|s| s.id == from.snapshot)
         {
             snap.copies.insert(id.clone());
         }
@@ -383,14 +416,16 @@ impl Placement {
                 made_for: None,
                 attached: None,
                 owner: None,
-                deleting: None,
                 written: None,
-                past: Past {
-                    from: Some(from),
-                    ..Past::default()
-                },
                 file: File::default(),
-                of_try: None,
+                rare: RareVol {
+                    past: Past {
+                        from: Some(from),
+                        ..Past::default()
+                    },
+                    ..RareVol::default()
+                }
+                .into(),
             },
         );
         Ok(Outcome::Made { host: Some(host) })
@@ -402,10 +437,13 @@ impl Placement {
         let v = self
             .vols
             .get(name)
-            .filter(|v| v.deleting.is_none())
+            .filter(|v| v.rare.deleting.is_none())
             .ok_or_else(|| Refusal::NoVolume(name.to_owned()))?;
-        if v.of_try.is_some() {
+        if v.rare.of_try.is_some() {
             return Err(Refusal::NotOffered("a snapshot of a volume in a copy"));
+        }
+        if v.rare.two.is_some() {
+            return Err(Refusal::NotOffered("a snapshot of a volume of two copies"));
         }
         let host = v.host.as_deref().filter(|_| v.filed());
         let host = host.ok_or_else(|| Refusal::NoDisk(name.to_owned()))?;
@@ -444,7 +482,7 @@ impl Placement {
         let disks = self.vms.get(name)?.disks.iter();
         let vols = disks.filter_map(|disk| self.vols.get(disk));
         let mut goes = vols.filter(|v| v.made_for.as_deref() == Some(name));
-        let copy = goes.find_map(|v| v.past.snaps.iter().find_map(|s| s.copies.first()))?;
+        let copy = goes.find_map(|v| v.rare.past.snaps.iter().find_map(|s| s.copies.first()))?;
         Some(self.name_of(copy))
     }
 
@@ -461,14 +499,18 @@ impl Placement {
     pub(super) fn settle_snapshots(&mut self, step: &mut Step) {
         let touched: Vec<String> = step.vols.keys().cloned().collect();
         for name in touched {
-            let Some(v) = self.vols.get_mut(&name).filter(|v| v.deleting.is_none()) else {
+            let Some(v) = self
+                .vols
+                .get_mut(&name)
+                .filter(|v| v.rare.deleting.is_none())
+            else {
                 continue;
             };
             if !v.file.there.as_ref().is_some_and(|(length, _)| *length > 0) {
                 continue;
             }
             let has = &v.file.has;
-            v.past.snaps.retain_mut(|snap| {
+            v.rare.past.snaps.retain_mut(|snap| {
                 let there = has.snapshots.contains(&snap.id);
                 match (&snap.stage, there) {
                     (Stage::Taking(cause), true) => {
@@ -483,7 +525,7 @@ impl Placement {
                 }
                 true
             });
-            if let Some(back) = v.past.back.as_mut().filter(|b| has.rolled >= b.number)
+            if let Some(back) = v.rare.past.back.as_mut().filter(|b| has.rolled >= b.number)
                 && let Some(cause) = back.asked.take()
             {
                 tell(step, &name, cause, Outcome::Restored);
@@ -497,14 +539,14 @@ impl Placement {
         let Some(v) = self.vols.get_mut(name) else {
             return;
         };
-        let Some(from) = v.past.from.as_mut().filter(|from| from.waits) else {
+        let Some(from) = v.rare.past.from.as_mut().filter(|from| from.waits) else {
             return;
         };
         from.waits = false;
         let (id, volume, snapshot) = (v.id.clone(), from.volume.clone(), from.snapshot.clone());
         let of = self.name_of(&volume);
         if let Some(of) = self.vol_mut(step, &of)
-            && let Some(snap) = of.past.snaps.iter_mut().find(|s| s.id == snapshot)
+            && let Some(snap) = of.rare.past.snaps.iter_mut().find(|s| s.id == snapshot)
         {
             snap.copies.remove(&id);
         }
@@ -516,14 +558,14 @@ impl Placement {
         let Some(v) = self.vols.get_mut(name) else {
             return;
         };
-        for snap in &mut v.past.snaps {
+        for snap in &mut v.rare.past.snaps {
             if let Stage::Taking(cause) | Stage::Going(cause) =
                 mem::replace(&mut snap.stage, Stage::Kept)
             {
                 tell(step, name, cause, Outcome::Deleted);
             }
         }
-        if let Some(cause) = v.past.back.as_mut().and_then(|b| b.asked.take()) {
+        if let Some(cause) = v.rare.past.back.as_mut().and_then(|b| b.asked.take()) {
             tell(step, name, cause, Outcome::Deleted);
         }
         self.let_go(name, step);

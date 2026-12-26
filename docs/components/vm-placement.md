@@ -21,9 +21,10 @@ under another rule.
 ## What it does not do
 
 - **Move a VM because its machine went quiet.** A machine that stops
-  reporting keeps its VMs. Restarting a VM elsewhere needs proof that the
-  machine is off ([#333](https://github.com/GetFelix/ninelives/issues/333),
-  `vm-ha`).
+  reporting keeps its VMs. `vm-ha` restarts one elsewhere when every disk of
+  it is of two copies, whose provider fences the old holder
+  ([#333](https://github.com/GetFelix/ninelives/issues/333), vm-ha.md), and
+  vm-placement takes that start as its own.
 - **Retry.** No room is an answer with a reason. The person asks again.
 - **Check grants or quotas.** Admission does, before the decision exists.
 - **Pick addresses.** It hands each VM's NICs to the IPAM controller
@@ -45,6 +46,8 @@ All read in the workload's merge order.
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
 | storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`). `absent` and `lost` are none of these: nothing that a VM can use, and its delete not yet taken |
 | vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), why it isn't as asked (`why`), and how far the machine is with its part of a copy |
+| volume-copies' volumes (`volume/<id>` on `wl.volume-copies.out`) | For each volume of two copies, the machines its copies are placed on and those whose copy is current (`hosts`), storage-replicated.md |
+| vm-ha's moves (`moved/<vm>` on `wl.vm-ha.out`) | A VM started on another machine under a newer start, since its own was lost: `{"format": 1, "number", "machine"}`. Taken only for a VM all of whose disks are of two copies, and only if newer than its start |
 
 Its one setting is `issuer`, the name of the cluster's issuer as its assertions
 have it.
@@ -123,7 +126,10 @@ Other workloads can read `out` and nothing else of it.
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
 | `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made", "refused"?}`: the machine a VM is on, who asked for it (the decision's `requester`), the offset of the decision that made it, and [what its machine refuses](#what-a-machine-refuses). Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
-| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "from"? or "backup"?, "host"?, "vm"?, "deleting"?, "snapshots"?, "restoring"?, "refused"?}`: a volume, whose it is, the machine it is on once it is on one, the VM that has it, and its snapshots, the oldest first, each `{"name", "length", "made", "state"?}` with the state `taking` or `deleting` until that is done. Empty when it is gone |
+| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "from"? or "backup"?, "host"?, "vm"?, "deleting"?, "snapshots"?, "restoring"?, "refused"?, "copies"?}`: a volume, whose it is, the machine it is on once it is on one, the VM that has it, and its snapshots, the oldest first, each `{"name", "length", "made", "state"?}` with the state `taking` or `deleting` until that is done; `copies` is 2 for one kept on two machines, which has no `host`. Empty when it is gone |
+| `out` | `copies/<id>` | `{"format": 1, "length", "labels", "name"}`: a volume of two copies for volume-copies to place and keep, and the name an operator's `use-copy` names it by. Empty once it is deleted, when volume-copies has its files deleted |
+| `out` | `start/<id>` | `{"format": 1, "number", "machine"}`: the start a volume of two copies may be opened for, the VM's, on its machine (storage-replicated.md, `start`) |
+| `out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks"}`: what vm-ha is told of each VM, its disks by volume id. Empty when the VM is deleted |
 | `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused`. A snapshot is `taking`, then `taken`, and a roll back `restoring`, then `restored` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
@@ -164,6 +170,30 @@ machine that does not fit is listed with its first reason: a missing
 plugin, a missing label, memory, vCPUs, pool or volumes, in that order. For one
 that is quiet, that is the reason.
 
+### Where a VM goes
+
+Two fields of `vm/create@1` and `vm/reconfigure@1` narrow the choice:
+
+- **`machine`** names the one machine it runs on. It goes there, or is refused with
+  that machine's reason: `no_room_on`, or `machine_down` when it has no facts, is
+  quiet or is about to stop. A VM whose volumes are on another machine is refused as
+  `not_named`. Labels in `on` still have to be there.
+- **`spread`**, a name of 1 to 32 of `a-z`, `0-9` and `-`, keeps a group apart: no
+  two VMs of one owner with the same `spread` run on one machine, so losing a
+  machine takes one of them at most. Each machine that runs one is passed over with
+  `runs another VM of spread <name>`. Another owner's `spread` of the same name is
+  their own. An app's copy doesn't count, since it runs beside its original.
+
+Both hold where a VM is placed. Nothing moves a VM yet, so a reconfigure that names
+another machine than its own is refused as `moves`, and one that puts it in a
+`spread` that its owner already has on its machine is refused as `no_room_here`.
+
+A VM whose disks all have two copies is the exception: vm-ha starts it on the other
+machine when its own is lost ([vm-ha.md](vm-ha.md)). One that names its `machine`
+isn't: its `ha/<vm>` record gives it a grace of a hundred years. A `spread` doesn't
+hold there, since a VM that runs beside another of its group is better than one that
+doesn't run.
+
 **A machine that is off is quiet.** After five minutes without a word from either
 driver nothing new goes there, no VM and no volume. What is there stays: it can be
 changed, stopped and deleted, and the drivers do that when they are back. The time
@@ -196,7 +226,8 @@ waits for the drivers to say that nothing of it runs.
 - **What was on it goes at once.** Every VM there is deleted with every volume on the
   machine: those made with it, those only attached to it, those its own delete was to
   keep and those attached to nothing. A delete that was waiting for the drivers ends
-  then, with its own answer. The entries are written empty, the VMs' cards are given
+  then, with its own answer. A volume of two copies stays, detached, since its other copy
+  is on another machine. The entries are written empty, the VMs' cards are given
   back to the address controller, and the names are free.
 - **The answer** is of `machine`, `outcome: "forgotten"`, and lists the VMs and the
   volumes that went (`vms`, `volumes`), so that the request's record says what was lost.
@@ -215,9 +246,11 @@ lost this way is restored as a new VM.
    person chose (`on`, a machine or labels), whose room is then promised.
    Nothing is written yet, since storage-local's file always has a VM
    (storage-local.md, L2): it is made with the first VM that uses it.
-   `copies: 2` is refused as `not_supported`. No more than 4,096
+   No more than 4,096
    volumes are on no machine, since no machine's room holds those back; one more
-   is refused as `too_many_volumes`.
+   is refused as `too_many_volumes`. With `copies: 2` it is kept on two
+   machines that volume-copies chooses, by `on`'s labels, and nothing of it
+   is promised here: [below](#a-volume-of-two-copies).
    **From one disk of a backup** (`"backup": {"vm", "id", "disk"}`, in place of
    `image` or `from`): placed at once, where the person said or where there is
    room, and its entry is written at once with that `backup`, without an owner.
@@ -396,11 +429,40 @@ what differs is what was listed, and no volume is made, lost or taken from anoth
 ipam has the same for networks. `fx undo` around both, and the guard against a change in
 between (`if`), come next.
 
+### A volume of two copies
+
+A volume made with `copies: 2` (0022) is written as `copies/<id>` for
+volume-copies, which places its copies on two machines and writes back which
+are current. It has no machine of its own here and no file of storage-local's.
+
+- **A VM goes where a copy is.** One that uses it is placed only on a machine
+  with a current copy of each such disk, or, before any copy is made, on one
+  its copies go to. Until volume-copies has placed it, a VM with it is refused
+  as `not_ready`; a machine with no copy of it is refused as
+  `not_with_copies`.
+- **Its start.** Every VM gets a start, a number higher than any before it,
+  when it is made and when it gets a disk of two copies that it didn't have.
+  Each such disk is told the start as `start/<id>`, and the VM's entry carries
+  it on the disk with `"provider": "storage-replicated"`: its machine's service
+  opens the volume for that start alone, so a VM that was replaced can't take
+  it back.
+- **Its entry waits** until the machine's copy is current, as a disk of
+  storage-local's waits for its file.
+- **vm-ha.** Every VM is written as `ha/<vm>`. When vm-ha starts one on
+  another machine (`moved/<vm>`), the VM goes there under that start if every
+  disk of it is of two copies and the start is newer than its own: its
+  firmware settings' file is made anew on that machine, since the old one was
+  on the machine that was lost, and its entry follows once that is there.
+- **Not offered for it yet:** a fill from an image, a machine chosen for it, a
+  grow, or a copy of its VM for a try. A delete takes it at once, when no VM
+  has it; volume-copies has its files deleted.
+
 ## Not yet
 
 - **Snapshots while a VM runs**, once 0033 has measured them with real guests, and of all
-  a VM's volumes at one moment (`vm/snapshot@1`). **Two copies** (0022), and a volume from a
-  backup.
+  a VM's volumes at one moment (`vm/snapshot@1`), a volume from a backup, and
+  snapshots of a volume of two copies, which are placed and moved and wait for
+  storage-replicated's service on the machines and vm-driver's part of it.
 - **A volume made at once on the machine chosen with `on`.** Its room is
   promised then, and its file is made with the first VM that uses it, since
   storage-local's file always belongs to a VM.

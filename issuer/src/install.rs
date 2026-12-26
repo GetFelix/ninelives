@@ -4,10 +4,11 @@
 //!
 //! | Path | Holds |
 //! |---|---|
-//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
+//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `credentials.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
 //! | `issuer/keys/server.pem` | The server leaf, then the issuer root |
 //! | `issuer/request` | A provisioning request's body, while its answer is awaited |
-//! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft, storage |
+//! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft, storage, credentials |
+//! | `issuer/people.pem` | The People root alone, for Issued; absent on an issuer provisioned before it |
 //! | `issuer/config` | What the request set: [`Config`] |
 //! | `issuer/registry` | The registry, made last: its presence means provisioned |
 //!
@@ -22,6 +23,7 @@ use std::io;
 use std::net::SocketAddr;
 
 use ninelives_join::config::PARTITION_SIZE;
+use ninelives_join::leasekeys::LeaseKeys;
 use ninelives_join::partition::{self, Device};
 use ninelives_join::pem;
 use ninelives_join::records;
@@ -30,6 +32,7 @@ use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::entry::{Entry, OperatorChange};
+use crate::people;
 use crate::provision::{
     ANSWER_MAGIC, Answer, Block, MAX_REQUEST, Made, ProvisionError, REQUEST_MAGIC, Request, frame,
     unframe,
@@ -55,6 +58,9 @@ pub const BLOCK: &str = "issuer/block";
 pub const MAX_BLOCK: usize = 1024;
 const REQUEST: &str = "issuer/request";
 const CA_PEM: &str = "issuer/ca.pem";
+/// The People root (sign-in.md), which Issued carries to joining machines
+/// for their client CA bundle. Never among the issuer's own client roots.
+const PEOPLE_PEM: &str = "issuer/people.pem";
 const CONFIG: &str = "issuer/config";
 const SERVER_PEM: &str = "issuer/keys/server.pem";
 const SERVER_KEY: &str = "issuer/keys/server.key";
@@ -62,9 +68,13 @@ const CLUSTER_KEY: &str = "issuer/keys/cluster.key";
 const INTERNAL_KEY: &str = "issuer/keys/internal.key";
 const RAFT_KEY: &str = "issuer/keys/raft.key";
 const STORAGE_KEY: &str = "issuer/keys/storage.key";
+const CREDENTIALS_KEY: &str = "issuer/keys/credentials.key";
 /// The log key (security-log.md). An issuer provisioned before it has none.
 const LOG_KEY: &str = "issuer/keys/log.key";
+/// The brokers' lease keys, the signing one first.
+const LEASE_KEYS: &str = "issuer/keys/lease.keys";
 const KEY_LABEL: &str = "PRIVATE KEY";
+const LEASE_LABEL: &str = "LEASE KEYS";
 const CERT_LABEL: &str = "CERTIFICATE";
 const DIR_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
@@ -194,6 +204,9 @@ pub enum InstallError {
     OtherRequest,
     /// An answer, but no request was made on this machine.
     NoPending,
+    /// The partition holds `nl-people`'s request or answer: the ceremony
+    /// wrote the two provisioning partitions the wrong way round.
+    Swapped,
     /// The request or answer was refused.
     Provision(ProvisionError),
     /// A file the issuer wrote does not read back.
@@ -214,6 +227,10 @@ impl fmt::Display for InstallError {
                 "the config partition holds another provisioning request than the one under way",
             ),
             Self::NoPending => f.write_str("a provisioning answer, but no request under way here"),
+            Self::Swapped => f.write_str(
+                "the config partition holds nl-people's provisioning, not the issuer's: \
+                 the issuer's is on ninelives-config, nl-people's on ninelives-people",
+            ),
             Self::Provision(e) => write!(f, "{e}"),
             Self::Config => f.write_str("an issuer file does not read"),
             Self::Partition(e) => write!(f, "the config partition: {e}"),
@@ -291,6 +308,14 @@ pub fn step<D: Disk>(
         data.remove(BLOCK)?;
         return Ok(Step::Provisioned);
     }
+    // nl-people's partition handed here would be refused below as no
+    // request; named, so the console's crash loop has its reason, and
+    // never read or zeroed.
+    if magic == Some(people::provision::REQUEST_MAGIC.as_slice())
+        || magic == Some(people::provision::ANSWER_MAGIC.as_slice())
+    {
+        return Err(InstallError::Swapped);
+    }
     let pending = pending(data)?;
     if magic == Some(REQUEST_MAGIC.as_slice()) {
         let request = Request::read(&part)?;
@@ -334,11 +359,15 @@ pub fn step<D: Disk>(
         &answer.internal,
         &answer.raft,
         &answer.storage,
+        &answer.credentials,
     ] {
         pem::push(&mut ca, CERT_LABEL, intermediate);
         pem::push(&mut ca, CERT_LABEL, root);
     }
     data.write(CA_PEM, &ca, FILE_MODE)?;
+    let mut people = Vec::new();
+    pem::push(&mut people, CERT_LABEL, &answer.people_root);
+    data.write(PEOPLE_PEM, &people, FILE_MODE)?;
     let kid = made_kid(&made)?;
     let config = Config {
         broker_port: request.broker_port,
@@ -407,6 +436,7 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
         (INTERNAL_KEY, &made.internal),
         (RAFT_KEY, &made.raft),
         (STORAGE_KEY, &made.storage),
+        (CREDENTIALS_KEY, &made.credentials),
         (assertion.as_str(), &made.assertion),
         (LOG_KEY, &made.log),
     ] {
@@ -414,6 +444,10 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
         pem::push(&mut text, KEY_LABEL, der);
         data.write(path, &text, FILE_MODE)?;
     }
+    let seeds = made.lease.seeds();
+    let mut text = Zeroizing::new(Vec::with_capacity(pem::capacity(seeds.len())));
+    pem::push(&mut text, LEASE_LABEL, seeds);
+    data.write(LEASE_KEYS, &text, FILE_MODE)?;
     data.sync()?;
     Ok(())
 }
@@ -421,6 +455,13 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
 fn read_key(data: &impl Data, path: &str) -> Result<Zeroizing<Vec<u8>>, InstallError> {
     let text = data.read(path, MAX_FILE)?;
     pem::decode(KEY_LABEL, &text).ok_or(InstallError::Config)
+}
+
+fn read_lease_keys(data: &impl Data) -> Result<LeaseKeys, InstallError> {
+    let text = data.read(LEASE_KEYS, MAX_FILE)?;
+    pem::decode(LEASE_LABEL, &text)
+        .and_then(|seeds| LeaseKeys::new(&seeds))
+        .ok_or(InstallError::Config)
 }
 
 /// The request and keys of a provisioning under way, if one is.
@@ -438,8 +479,10 @@ fn pending(data: &impl Data) -> Result<Option<(Request, Made)>, InstallError> {
         internal: read_key(data, INTERNAL_KEY)?,
         raft: read_key(data, RAFT_KEY)?,
         storage: read_key(data, STORAGE_KEY)?,
+        credentials: read_key(data, CREDENTIALS_KEY)?,
         assertion: read_key(data, &assertion)?,
         log: read_key(data, LOG_KEY)?,
+        lease: read_lease_keys(data)?,
     };
     Ok(Some((request, made)))
 }
@@ -488,7 +531,8 @@ pub struct Loaded {
     /// The four CAs.
     pub cas: crate::cert::Cas,
     /// The cluster, internal, Raft and storage roots, for client
-    /// certificates.
+    /// certificates. Never the People root: a person's or an operator's
+    /// People certificate completes no handshake here (sign-in.md, I7).
     pub client_roots: Vec<Vec<u8>>,
     /// What the ceremony set.
     pub config: Config,
@@ -496,6 +540,9 @@ pub struct Loaded {
     pub assertion_keys: Vec<Zeroizing<Vec<u8>>>,
     /// The log key, PKCS#8, when Start names one.
     pub log_key: Option<Zeroizing<Vec<u8>>>,
+    /// The brokers' lease keys. A new one in place of a lost file would
+    /// split the cluster's brokers, so a missing file is an error.
+    pub lease_keys: LeaseKeys,
 }
 
 impl fmt::Debug for Loaded {
@@ -518,7 +565,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         return Err(InstallError::Config);
     }
     let ca = certificates(&data.read(CA_PEM, MAX_FILE)?)?;
-    let [ci, cr, ii, ir, ri, rr, si, sr] = ca.as_slice() else {
+    let [ci, cr, ii, ir, ri, rr, si, sr, pi, pr] = ca.as_slice() else {
         return Err(InstallError::Config);
     };
     let provisioned = |intermediate: &Vec<u8>, root: &Vec<u8>| Provisioned {
@@ -534,6 +581,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
             provisioned(ii, ir),
             provisioned(ri, rr),
             provisioned(si, sr),
+            provisioned(pi, pr),
         ],
     )
     .map_err(|e| match e {
@@ -561,6 +609,21 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
             Some(key)
         }
     };
+    // Only the root Start pins, and only when it pins one: an issuer
+    // provisioned before the People root sends none.
+    let people_root = match &start.people_root {
+        None => None,
+        Some(pin) => {
+            let [root] = <[Vec<u8>; 1]>::try_from(certificates(&data.read(PEOPLE_PEM, MAX_FILE)?)?)
+                .map_err(|_| InstallError::Config)?;
+            crate::provision::check_root(&root, pin, 0).map_err(|_| InstallError::Config)?;
+            Some(root)
+        }
+    };
+    let cas = match people_root {
+        Some(root) => cas.with_people_root(root),
+        None => cas,
+    };
     Ok(Loaded {
         server_chain,
         server_key: read_key(data, SERVER_KEY)?,
@@ -569,6 +632,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         config,
         assertion_keys,
         log_key,
+        lease_keys: read_lease_keys(data)?,
     })
 }
 

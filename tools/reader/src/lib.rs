@@ -16,6 +16,7 @@
 //! - [`resources`]: plugins' resources, from the `desired` and `observed` caches.
 //! - [`library`]: the workload library's entries, from the `library` program's view.
 //! - [`apps`]: apps, folded from admission's decisions about them.
+//! - [`by_call`]: a what-if over a workload, put together call by call.
 //! - [`names`]: the name service's tree, and what a path names in it.
 //! - [`requests`]: the latest requests, and what admission answered.
 //! - [`path`]: the paths people type, and the streams they name.
@@ -30,6 +31,7 @@
 #![deny(unsafe_code)]
 
 pub mod apps;
+pub mod by_call;
 pub mod check;
 pub mod cluster;
 pub mod conn;

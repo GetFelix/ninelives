@@ -14,7 +14,8 @@ service's tree, and `fx bind` and `fx unbind`, which change it, are built
 `/vm`, `/vol`, `/node`, `/lib` and `/app` ([#505](https://github.com/GetFelix/ninelives/issues/505)),
 which `fx ls`, `fx cat`, `fx at` and `fx why` take, are built
 too ([Computed paths](#computed-paths)), and so is `fx vm import --dry-run`,
-which reads a Proxmox backup ([vm-import.md](vm-import.md)). So are
+which reads a Proxmox backup or an export from ESXi or VirtualBox
+([vm-import.md](vm-import.md)). So are
 `fx library list`, `show` and `start` ([`fx library`](#fx-library)). Four of
 the eight entries can be started: felixd's releases ship their modules.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
@@ -107,14 +108,14 @@ refused. A path names exactly one stream.
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx library list`, `fx library show <publisher>/<name>` | Nothing: the entries fx was built with | Nothing | [`fx library`](#fx-library) |
 | `fx library start <publisher>/<name> --as <app>` | `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
-| `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
+| `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
 | `fx issuer remove-operator <name>` | The issuer's answer | With `--yes`, Remove operator at the issuer, then `refresh-tokens/revoke` for `op/<name>` at the control plane | [`fx cluster`](#fx-cluster) |
 | `fx cluster token --audience controlplane\|broker` | An assertion from the issuer, Felix's exchange or refresh | The operator's own token files, on their computer | [`fx cluster`](#fx-cluster) |
 | `fx cluster init` | What `fx cluster token` reads, for both audiences | Nothing itself: with `--yes`, it runs `felixd init`, which creates the namespace, its caches and grants and admission's spec | [`fx cluster`](#fx-cluster) |
 | `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
-| `fx vm import <backup> --dry-run` | A Proxmox backup on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
+| `fx vm import <backup or export> --dry-run` | A Proxmox backup, or an `.ova` or `.ovf`, on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 
@@ -505,7 +506,7 @@ a usage, configuration or connection error before it started.
 ### `fx what-if`
 
 `fx what-if <module> /proc/<id> [--from <offset|time>] [--to <offset|time>]
-[--max-inputs n]` runs `<module>`, a changed scheduler, policy or workload,
+[--calls] [--max-inputs n]` runs `<module>`, a changed scheduler, policy or workload,
 over workload `<id>`'s recorded inputs and lists every decision it makes
 otherwise: outputs, rejections and effect requests, decoded both ways and
 counted by output name. `<module>` is the path of a component file on the
@@ -551,6 +552,12 @@ The comparison, the record-only answering and the report are felixd-core's
 (`whatif::Decisions`, `Tracker`, `WhatIf`), so fx and felixd find the same
 changes. fx ports only the reading, as `fx at` does: felixd-agent's
 `what_if` finds stream ends with a write.
+
+**By call.** `--calls` puts the inputs together into the calls they belong to
+([trying-updates.md](trying-updates.md#from-inputs-to-calls)), for a workload that
+takes felixd's calls (felixd#457). In place of the changed inputs it tells how many
+calls the module decides the same, differently, can't be told or fails, and for each
+that isn't the same its inputs and its answer both ways. `--json` has both.
 
 **Output.** Text: the workload, the module's hash and the name given, where
 the state began and how many inputs ran, then felixd's summary (inputs
@@ -845,18 +852,26 @@ Decided:
   was lost, a token may exist with its config gone, and it runs out within
   its lifetime.
 - **A storage or core token's grant.** Such a machine's broker manages its
-  own node, through `node.manage` over `node:<id>` granted to
+  own node, through `node.manage` over `node:<id>` for `role:node-<id>`,
+  a role of that node's alone, and that role's grouping for
   `group:<iss>#node-<id>`, which the operator's tool writes and the issuer
-  does not (issuer.md, Make token). `fx issuer make-token core|storage`
-  writes it at the control plane before it asks for the token, with
-  `--control-plane host:port` and the tenant, token file and CA it already
-  takes for Felix: it reads the tenant's policies first and adds the rule
-  only if it is missing, since Felix keeps every rule it is given. A grant
-  that fails stops the command with no token made: a grant without a token
-  is of use to no one, and a token without its grant joins a machine whose
-  broker cannot manage its node. Without the control plane settings, the
-  preview names the grant and a run refuses. The operator needs `rbac.view`
-  and `rbac.policy.manage` over the node.
+  does not (issuer.md, Make token): the same rule and grouping the seed
+  writes for a founder, and nothing else. `fx issuer make-token
+  core|storage` writes them at the control plane before it asks for the
+  token, the rule first, since Felix assigns only a role that has rules,
+  with `--control-plane host:port` and the tenant, token file and CA it
+  already takes for Felix. It does not read the tenant first: an
+  operator's `rbac.view` is over the tenant, and Felix lists a rule over a
+  node only to a caller who can view a scope holding it. So a second run
+  writes both again; Felix keeps every copy, a copy grants nothing more,
+  and removing a rule or grouping removes every copy. A grant that fails
+  stops the command with no token made: a grant without a token is of use
+  to no one, and a token without its grant joins a machine whose broker
+  cannot manage its node. Without the control plane settings, the preview
+  names the grant and a run refuses. The operator needs
+  `rbac.policy.manage` and `rbac.assignment.manage` over a scope holding
+  the node, which the seed gives the operator role over `cluster:*`
+  ([formation](formation.md#a-storage-machine-joined-after-formation)).
 - **Approve** takes the fingerprint exactly as the held machine's console
   shows it, eight groups of four hex digits, as eight words or one quoted
   line, either case: the first 16 bytes of the key set's SHA-256, which the

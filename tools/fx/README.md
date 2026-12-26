@@ -50,6 +50,7 @@ holds.
 ```sh
 fx what-if policy.wasm /proc/scheduler
 fx what-if policy.wasm /proc/scheduler --from 2026-12-01T00:00:00Z --json
+fx what-if desk.wasm /proc/receipts-desk --calls
 ```
 
 runs `policy.wasm`, a component file on this computer (or the sha256 of a
@@ -192,8 +193,8 @@ nothing issues an operator one yet.
 fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
 ```
 
-says what of a Proxmox backup would come over to a cluster, what would differ
-and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
+says what of a Proxmox backup, or of an `.ova` or `.ovf` from ESXi or
+VirtualBox, would come over to a cluster, what would differ and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
 needs no cluster and no settings, and sends nothing: moving the VM isn't built
 yet.
 

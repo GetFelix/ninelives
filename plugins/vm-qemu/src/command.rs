@@ -1,10 +1,14 @@
 //! The command line, and the order of the fds it names.
 
-use crate::spec::{SpecError, VmSpec};
+use crate::spec::{Bus, Firmware, SpecError, VmSpec};
 
 /// OVMF's code from Debian's `ovmf` package, read-only under `/usr`. The 4M
-/// build without Secure Boot, which needs SMM (see [`VmSpec`]).
+/// build without Secure Boot, which needs SMM (see [`Firmware`]).
 pub const FIRMWARE_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
+
+/// SeaBIOS from Debian's `seabios` package, which QEMU's own depends on.
+/// Read-only under `/usr`, like OVMF, and run in the guest.
+pub const FIRMWARE_BIOS: &str = "/usr/share/seabios/bios-256k.bin";
 
 /// The child pool's `args_max` for the VM driver's pool (0017), which its
 /// config in the compute image sets to this. 0017's example has 128; the
@@ -23,7 +27,8 @@ pub enum Fd {
     /// A listening Unix socket for the guest's serial console, the same
     /// way.
     Console,
-    /// The VM's UEFI variable store, a file opened read-write.
+    /// The VM's UEFI variable store, a file opened read-write. Not for a VM
+    /// with BIOS.
     FirmwareVars,
     /// A listening Unix socket for the app's channel (app-runner.md), the
     /// other end of the virtio serial port `ninelives.app.0`. Only for a VM
@@ -46,7 +51,10 @@ pub enum Fd {
 /// The fds a start passes for `spec`, in order. The pool puts the first on
 /// fd 0 and the rest on 3 upward.
 pub fn fd_order(spec: &VmSpec) -> Vec<Fd> {
-    let mut out = vec![Fd::Control, Fd::Console, Fd::FirmwareVars];
+    let mut out = vec![Fd::Control, Fd::Console];
+    if spec.firmware.vars().is_some() {
+        out.push(Fd::FirmwareVars);
+    }
     if spec.app.is_some() {
         out.push(Fd::AppChannel);
     }
@@ -101,13 +109,28 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     push(&["-nodefaults", "-no-user-config", "-display", "none"]);
     // The screen (vm-console.md): QEMU's VNC server with no listener, so a
     // client reaches it only through QMP's add_client with a descriptor the
-    // driver passes, and a display device OVMF drives.
-    push(&["-vnc", "none", "-device", "bochs-display"]);
+    // driver passes, and a display device the firmware drives. With BIOS
+    // that is a VGA card: a system started that way writes its text to VGA's
+    // memory, which bochs-display hasn't got, and its screen would stand
+    // still at the boot loader's last line.
+    let display = match spec.firmware {
+        Firmware::Uefi { .. } => "bochs-display",
+        Firmware::Bios => "VGA",
+    };
+    push(&["-vnc", "none", "-device", display]);
     // The compute kernel has no in-kernel I/O APIC (KVM_IOAPIC, #347), so
     // the local APICs are KVM's and the rest is QEMU's.
+    let uefi = spec.firmware.vars().is_some();
+    let flash = if uefi {
+        ",pflash0=fw-code,pflash1=fw-vars"
+    } else {
+        ""
+    };
     push(&[
         "-machine",
-        "q35,accel=kvm,kernel-irqchip=split,smm=off,usb=off,dump-guest-core=off,mem-merge=off,pflash0=fw-code,pflash1=fw-vars",
+        &format!(
+            "q35,accel=kvm,kernel-irqchip=split,smm=off,usb=off,dump-guest-core=off,mem-merge=off{flash}"
+        ),
     ]);
     push(&["-cpu", "host"]);
     // An option ROM QEMU loads to patch 32-bit guests' TPR accesses.
@@ -137,24 +160,38 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     ]);
     push(&["-serial", "chardev:console"]);
 
-    push(&[
-        "-blockdev",
-        &format!("driver=file,node-name=fw-code-file,filename={FIRMWARE_CODE},read-only=on"),
-    ]);
-    push(&[
-        "-blockdev",
-        "driver=raw,node-name=fw-code,file=fw-code-file,read-only=on",
-    ]);
-    let vars = n(Fd::FirmwareVars);
-    push(&["-add-fd", &format!("fd={vars},set={vars}")]);
-    push(&[
-        "-blockdev",
-        &format!("driver=file,node-name=fw-vars-file,filename=/dev/fdset/{vars}"),
-    ]);
-    push(&[
-        "-blockdev",
-        "driver=raw,node-name=fw-vars,file=fw-vars-file",
-    ]);
+    match spec.firmware {
+        Firmware::Uefi { .. } => {
+            push(&[
+                "-blockdev",
+                &format!(
+                    "driver=file,node-name=fw-code-file,filename={FIRMWARE_CODE},read-only=on"
+                ),
+            ]);
+            push(&[
+                "-blockdev",
+                "driver=raw,node-name=fw-code,file=fw-code-file,read-only=on",
+            ]);
+            let vars = n(Fd::FirmwareVars);
+            push(&["-add-fd", &format!("fd={vars},set={vars}")]);
+            push(&[
+                "-blockdev",
+                &format!("driver=file,node-name=fw-vars-file,filename=/dev/fdset/{vars}"),
+            ]);
+            push(&[
+                "-blockdev",
+                "driver=raw,node-name=fw-vars,file=fw-vars-file",
+            ]);
+        }
+        // Only the boot disk: SeaBIOS would go on to the others, and a guest
+        // would then start from a data disk that happens to hold a loader.
+        Firmware::Bios => push(&["-bios", FIRMWARE_BIOS, "-boot", "strict=on"]),
+    }
+
+    if spec.disks.iter().any(|d| d.bus == Bus::Scsi) {
+        push(&["-device", "virtio-scsi-pci,id=scsi"]);
+    }
+    let mut port: usize = 0;
 
     for (i, disk) in spec.disks.iter().enumerate() {
         let fd = n(Fd::Disk(i));
@@ -173,9 +210,18 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
             &format!("driver=raw,node-name=disk{i},file=disk{i}-file,read-only={ro},discard=unmap"),
         ]);
         let boot = if disk.boot { ",bootindex=0" } else { "" };
+        let device = match disk.bus {
+            Bus::Virtio => "virtio-blk-pci".to_owned(),
+            Bus::Scsi => format!("scsi-hd,bus=scsi.0,scsi-id={i}"),
+            Bus::Sata => {
+                let here = port;
+                port = port.saturating_add(1);
+                format!("ide-hd,bus=ide.{here}")
+            }
+        };
         push(&[
             "-device",
-            &format!("virtio-blk-pci,drive=disk{i},serial={}{boot}", disk.serial),
+            &format!("{device},drive=disk{i},serial={}{boot}", disk.serial),
         ]);
     }
     if spec.cloud_init.is_some() {

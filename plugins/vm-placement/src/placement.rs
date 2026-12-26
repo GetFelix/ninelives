@@ -4,11 +4,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nl_vm_qemu::{Addressing, CloudInit, Disk, Mac, Nic, Source, VmId, VmSpec};
+use nl_vm_qemu::{Addressing, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, VmId, VmSpec};
 use serde_json::json;
 
 use crate::body::{self, BodyError, Need, StopAsk, VmAsk, VolumeAsk, Volumes};
 use crate::pick::{self, Machine, Promised, Reason};
+
+pub mod undo;
 
 /// Where an input came from: the stream and the offset, which `fx why`
 /// follows back to the request.
@@ -1371,6 +1373,7 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
             .iter()
             .zip(&vm.ask.disks)
             .map(|((volume, id), d)| Disk {
+                bus: Bus::Virtio,
                 source: Source::Volume(id.clone()),
                 serial: serial(d.serial.as_deref(), volume, id),
                 read_only: d.read_only,
@@ -1378,7 +1381,10 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
             })
             .collect(),
         nics,
-        vars: vm.vars.clone(),
+        // The request has no field for either yet (#341, piece 3).
+        firmware: Firmware::Uefi {
+            vars: vm.vars.clone(),
+        },
         cloud_init: vm.ask.cloud_init.as_ref().map(|c| CloudInit {
             user: c.user.clone(),
             ssh_keys: c.ssh_keys.clone(),
@@ -1417,7 +1423,7 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<Vec<u8>, 
     let mut spec = json!({
         "vcpus": s.vcpus,
         "memory_mib": s.memory_mib,
-        "vars": s.vars,
+        "vars": s.firmware.vars(),
         "disks": disks,
         "nics": nics,
     });

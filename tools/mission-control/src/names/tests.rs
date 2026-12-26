@@ -145,7 +145,7 @@ fn what_is_not_there_is_not_shown_as_empty() {
         ("/svc", "names"),
         ("/node", "machines"),
         ("/vm/x", "virtual machines"),
-        ("/proc", "workloads"),
+        ("/proc", "programs"),
     ] {
         let found = show(&parts(path).unwrap(), &NONE);
         assert_eq!(found, Err(Nothing::Unread(what)), "{path}");
@@ -195,8 +195,8 @@ fn the_tree_opens_what_is_small_and_what_a_person_opened() {
             " temperature/ 3",
             "proc/ 13",
             "svc/ 2",
-            " billing workload",
-            " orders workload",
+            " billing program",
+            " orders program",
         ]
     );
     let turned = drawn(
@@ -210,7 +210,7 @@ fn the_tree_opens_what_is_small_and_what_a_person_opened() {
             "plant/ 2",
             " line-4/ 2",
             "  frames stream",
-            "  vision workload",
+            "  vision program",
             " temperature/ 3",
             "proc/ 13",
             "svc/ 2",

@@ -81,10 +81,12 @@ pub(crate) fn read_back() -> Result<State, Errno> {
         }
     }
     let io = |e: std::io::Error| Errno::from_io_error(&e).unwrap_or(Errno::IO);
+    let groups = getgroups()?;
     Ok(State {
         uid: sys::getresuid().map_err(io)?,
         gid: sys::getresgid().map_err(io)?,
-        groups: getgroups()?.len(),
+        groups: groups.len(),
+        group_ids: super::group_ids(groups.iter().map(|g| g.as_raw())),
         permitted: caps.permitted.bits(),
         effective: caps.effective.bits(),
         inheritable: caps.inheritable.bits(),

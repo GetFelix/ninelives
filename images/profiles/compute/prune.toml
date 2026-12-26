@@ -1,0 +1,71 @@
+# Files of the compute root's packages that nothing there uses, in
+# rootfs/prune.toml's format. vm-qemu's command line
+# (plugins/vm-qemu/src/command.rs) names its devices: q35, virtio disks and
+# NICs, bochs-display under UEFI or VGA under BIOS, a VNC server with no
+# listener. Everything below is for devices, machines or helpers it never
+# asks for.
+
+[[prune]]
+paths = ["/usr/lib/{triplet}/qemu"]
+reason = "QEMU's loadable modules: sound, host and redirected USB, smartcards, Braille, a terminal display, virtio-gpu, s390 and the UEFI variable device. vm-qemu's devices are all built into qemu-system-x86_64, so it loads none, and the libraries the USB, smartcard and sound modules link are removed (removals.toml)"
+
+[[prune]]
+paths = [
+  "/usr/bin/qemu-system-i386",
+  "/usr/bin/qemu-system-x86_64-microvm",
+  "/usr/bin/qemu-system-amd64",
+  "/usr/bin/kvm",
+  "/usr/bin/qemu-pr-helper",
+  "/usr/bin/qemu-vmsr-helper",
+]
+reason = "QEMU's other programs: the VM driver's pool runs /usr/bin/qemu-system-x86_64 by that path and nothing else; the persistent-reservation and MSR helpers are daemons no VM here asks for"
+
+[[prune]]
+paths = [
+  "/usr/share/qemu/QEMU,cgthree.bin", "/usr/share/qemu/QEMU,tcx.bin", "/usr/share/qemu/bamboo.dtb",
+  "/usr/share/qemu/canyonlands.dtb", "/usr/share/qemu/hppa-firmware.img", "/usr/share/qemu/hppa-firmware64.img",
+  "/usr/share/qemu/linux-user-vdso.tar.gz", "/usr/share/qemu/npcm7xx_bootrom.bin", "/usr/share/qemu/npcm8xx_bootrom.bin",
+  "/usr/share/qemu/openbios-ppc", "/usr/share/qemu/openbios-sparc32", "/usr/share/qemu/openbios-sparc64",
+  "/usr/share/qemu/palcode-clipper", "/usr/share/qemu/s390-ccw.img", "/usr/share/qemu/skiboot.lid",
+  "/usr/share/qemu/slof.bin", "/usr/share/qemu/u-boot-sam460-20100605.bin", "/usr/share/qemu/u-boot.e500",
+  "/usr/share/qemu/vof.bin",
+]
+reason = "firmware and device trees of other machines (SPARC, PowerPC, PA-RISC, Alpha, s390, Arm boards) in Debian's one QEMU data package; a VM here is x86_64"
+
+[[prune]]
+paths = [
+  "/usr/share/qemu/OVMF.fd", "/usr/share/ovmf",
+  "/usr/share/OVMF/OVMF_CODE_4M.ms.fd", "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd",
+  "/usr/share/OVMF/OVMF_CODE_4M.secboot.strictnx.fd", "/usr/share/OVMF/OVMF_CODE_4M.snakeoil.fd",
+  "/usr/share/OVMF/OVMF_VARS_4M.ms.fd", "/usr/share/OVMF/OVMF_VARS_4M.snakeoil.fd",
+  "/usr/share/qemu/firmware/40-edk2-x86_64-secure-enrolled.json", "/usr/share/qemu/firmware/50-edk2-x86_64-secure.json",
+]
+reason = "OVMF builds other than the one vm-qemu names (OVMF_CODE_4M.fd, OVMF_VARS_4M.fd), and descriptors that point to them; Secure Boot inside a VM is not offered yet"
+
+[[prune]]
+paths = ["/etc/qemu-ifup", "/etc/qemu-ifdown", "/usr/lib/qemu"]
+reason = "shell scripts and the setuid-style bridge helper QEMU runs for a tap it opens itself; vm-qemu hands QEMU an open tap (fd=), so QEMU runs no helper"
+
+[[prune]]
+paths = [
+  "/usr/lib/{triplet}/vdeplug", "/usr/lib/{triplet}/libvdeplug_mod.so.2", "/usr/lib/{triplet}/libvdeplug_mod.so.4.0.0",
+  "/usr/lib/{triplet}/rsocket", "/usr/lib/{triplet}/liburing-ffi.so.2", "/usr/lib/{triplet}/liburing-ffi.so.2.9",
+]
+reason = "VDE's plugins, RDMA's socket preload and liburing's FFI build: QEMU links libvdeplug, librdmacm and liburing themselves, and loads none of these"
+
+[[prune]]
+paths = [
+  "/usr/share/seabios/bios.bin", "/usr/share/seabios/bios-microvm.bin", "/usr/share/seabios/vgabios.bin",
+  "/usr/share/seabios/vgabios-ati.bin", "/usr/share/seabios/vgabios-cirrus.bin", "/usr/share/seabios/vgabios-isavga.bin",
+  "/usr/share/seabios/vgabios-qxl.bin", "/usr/share/seabios/vgabios-ramfb.bin", "/usr/share/seabios/vgabios-virtio.bin",
+  "/usr/share/seabios/vgabios-vmware.bin",
+]
+reason = "SeaBIOS builds for other machines and display cards: q35 loads bios-256k.bin, and vm-qemu's two display devices need only vgabios-stdvga.bin and vgabios-bochs-display.bin"
+
+[[prune]]
+paths = [
+  "/usr/lib/{triplet}/libssl.so.3", "/usr/lib/{triplet}/engines-3",
+  "/usr/lib/{triplet}/libgthread-2.0.so.0", "/usr/lib/{triplet}/libgthread-2.0.so.0.8400.4",
+  "/usr/lib/{triplet}/glib-2.0",
+]
+reason = "parts of the libraries' packages nothing here links or runs: OpenSSL's TLS library and engines (QEMU's closure links libcrypto alone), GLib's thread shim and its helper programs (schema compiler, module cache, desktop launcher)"

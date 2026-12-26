@@ -31,6 +31,11 @@ async fn a_machines_volumes_and_nothing_acted_on_without_a_claim() {
             "storage-local.volume.v1a-vars"
         ]
     );
+    // The machine's room is the store's, whatever is in it.
+    assert_eq!(
+        serde_json::Value::from(plugin.has().await.unwrap()),
+        serde_json::json!({"pool_bytes": 1 << 20})
+    );
     let on = plugin.on_host(&keys[0]).await.unwrap();
     assert!(!on.here && !on.fenced);
     assert!(plugin.here().await.unwrap().is_empty());

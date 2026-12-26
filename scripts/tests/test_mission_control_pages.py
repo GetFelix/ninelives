@@ -103,6 +103,8 @@ class Tabs(unittest.TestCase):
         for route, address, _ in mp.PAGES:
             mp.entry_due(route, address)  # Raises for a route no list has.
         self.assertEqual(mp.entry_due("/r/:noun/:name", "/r/vm/a"), "Virtual machines")
+        # A cluster has no entry for what the sample's plugins keep.
+        self.assertIsNone(mp.entry_due("/r/:noun", "/r/volume?state=ready"))
         self.assertIn("sidebar marks ['Run']", mp.nav_problems("/stats", "/stats", self.look(["Run"], []))[0])
         self.assertIn("not []", mp.nav_problems("/names/:..path", "/names", self.look(["Programs"], []))[0])
         self.assertEqual(mp.nav_problems("/", "/?state=connect", self.look([], [])), [])
@@ -123,6 +125,7 @@ class States(unittest.TestCase):
         self.assertEqual(mp.state_problems("/?state=ready", "temp-alerts", "LIVE"), [])
         self.assertIn("14:05:00", mp.state_problems("/?state=ready", "14:05:00", "LIVE")[0])
         self.assertIn("temp-alerts", mp.state_problems("/?state=refused", "temp-alerts", "NOT LIVE")[0])
+        self.assertIn("pgdata", mp.state_problems("/r/volume?state=ready", "pgdata 200 GiB", "LIVE")[0])
 
     def test_only_a_current_page_is_live_and_the_word_can_be_seen(self):
         for state in ("ready", "empty"):
@@ -137,6 +140,11 @@ class States(unittest.TestCase):
         sample = (ROUTER.parent / "data.rs").read_text(encoding="utf-8")
         for name in mp.SAMPLE_WORKLOADS:
             self.assertIn(f'"{name}"', sample)
+        volumes = (ROUTER.parent / "volumes.rs").read_text(encoding="utf-8")
+        for route, address, _ in mp.PAGES:
+            if route == "/r/:noun/:name" and address.startswith("/r/volume/"):
+                name = address.removeprefix("/r/volume/").split("?")[0]
+                self.assertIn(f'"{name}"', volumes)
 
 
 class Report(unittest.TestCase):

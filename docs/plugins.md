@@ -480,7 +480,8 @@ those of one group together.
 
 The widget set is mission control's, versioned, and small, because it is
 what lets any plugin have screens without running code in the client:
-`fields`, `table`, `timeline`, `chart` (from metrics the plugin's services
+`fields`, `table` (the resources of another kind that are attached to this one),
+`rows` (a short list of its own, such as a volume's snapshots), `timeline`, `chart` (from metrics the plugin's services
 export), `history` and `why` (first-party, for every resource), `console`
 (a terminal stream through a proxy the plugin declares), `log` (text lines
 from a stream the plugin names), and `form` (generated from a request
@@ -575,8 +576,9 @@ as open descriptors ([0021](decisions/0021-vm-disks-are-files.md)). No
 device-mapper, so no `CAP_SYS_ADMIN`. Volumes are thin (unwritten blocks
 cost nothing, nothing is overcommitted) and not shared; snapshots start as
 copies of a stopped volume. The fence is the driver's own per-volume epoch,
-checked with the step. Room and use go in node facts
-(`facts.plg.storage-local.pool`), which `vm-placement` and Capacity read.
+checked with the step. Its driver tells `vm-placement` how much the machine may
+promise ([vm-placement.md](components/vm-placement.md#a-machines-drivers)); room
+and use go in node facts (`facts.plg.storage-local.pool`), which Capacity reads.
 Once S16 lands (M4) the files sit inside the data partition's dm-crypt
 device; until then they are plaintext, as the data partition is, and the
 threat model says so. This is #327's first step.

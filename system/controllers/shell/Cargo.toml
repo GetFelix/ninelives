@@ -1,0 +1,16 @@
+[package]
+name = "nl-controller-shell"
+description = "What a felixd workload is around a controller: its bindings, settings and snapshots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
+serde = { workspace = true }
+wit-bindgen = { workspace = true }
+
+[lints]
+workspace = true

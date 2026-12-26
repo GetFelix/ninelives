@@ -1,7 +1,10 @@
 # 0025: An app is a directory of programs, not a new kind of thing
 
 **Status:** Accepted, 2026-12-25. Extends [0024](0024-workload-library.md), whose entries
-start one workload each. Nothing in it is built.
+start one workload each. Nothing in it is built. In which namespace each of an app's
+programs runs is in [0036](0036-one-admission-for-every-namespace.md): its Wasm
+programs in `default`, unless an operator names another, and its VMs under
+`vm-placement`, by the one decision of `system`'s admission.
 
 ## Context
 

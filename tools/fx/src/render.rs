@@ -13,7 +13,7 @@ use crate::at::Replayed;
 use crate::run::{Settled, Submitted};
 use crate::whatif::Compared;
 use felixd_core::check::Produced;
-use felixd_core::guest_names::{Given, GuestNames};
+use felixd_core::guest_names::{Bound, Given, GuestNames};
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::whatif::{ChangeKind, Tally, decision_json, show};
 use ninelives_reader::by_call::{self, ByCall, Verdict};
@@ -567,6 +567,19 @@ fn names_line(names: &GuestNames) -> String {
     format!("names {}", each.join(", "))
 }
 
+/// What a name is bound to, as a spec writes it.
+fn bound_json(to: &Bound) -> Value {
+    let text = |text: &String| escape(text.as_bytes());
+    match to {
+        Bound::Read(stream) => json!({ "read": text(stream) }),
+        Bound::Ask(ask) => json!({ "ask": {
+            "kind": text(&ask.kind),
+            "target": ask.target.as_ref().map(text),
+            "credential": ask.credential.as_ref().map(text),
+        }}),
+    }
+}
+
 /// Settings on one line. A spec holds no secret, so the values are shown.
 fn settings_line(settings: &GuestSettings) -> String {
     if settings.is_empty() {
@@ -592,10 +605,7 @@ pub(crate) fn at_json(r: &Replayed) -> String {
         .map(|(from, names)| {
             let each = names.iter();
             let each: serde_json::Map<String, Value> = each
-                .map(|(name, bound)| {
-                    let bound = bound.to.to_string();
-                    (name.to_owned(), json!(escape(bound.as_bytes())))
-                })
+                .map(|(name, binding)| (name.to_owned(), bound_json(&binding.to)))
                 .collect();
             json!({ "from": from, "names": each })
         })

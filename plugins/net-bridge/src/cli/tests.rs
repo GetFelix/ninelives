@@ -56,6 +56,7 @@ fn refused() {
         "--taps /a --epochs /b --driver 1 --responder 2 --other 3",
         "--taps /a --epochs /b --driver 1 --responder 2 --uplink",
         "--taps /a --epochs /b --driver 1 --responder 2 --uplink eth0",
+        "--taps /a --epochs /b --driver 1 --responder 2 --uplink only:eth0",
         "--taps /a --epochs /b --driver 1 --responder 2 --uplink name:",
         "--taps /a --epochs /b --driver 1 --responder 2 --uplink name:a/b",
         "--taps /a --epochs /b --driver 1 --responder 2 --uplink name:averyveryverylongname",
@@ -93,15 +94,15 @@ fn a_mac_names_the_one_nic_with_it_and_not_its_vlans() {
     nic(&dir, "nlu5", "52:54:00:12:34:56", false);
     nic(&dir, "nll0", "52:54:00:12:34:56", false);
     let mac = Uplink::Mac([0x52, 0x54, 0, 0x12, 0x34, 0x56]);
-    assert_eq!(uplink_name(&mac, &dir).unwrap(), Some("enp1s0".into()));
+    assert_eq!(uplink_name(&mac, &dir, &[]).unwrap(), Some("enp1s0".into()));
     let none = Uplink::Mac([0x52, 0x54, 0, 0x12, 0x34, 0x99]);
-    assert_eq!(uplink_name(&none, &dir).unwrap(), None);
+    assert_eq!(uplink_name(&none, &dir, &[]).unwrap(), None);
     assert_eq!(
-        uplink_name(&Uplink::Name("eth7".into()), &dir).unwrap(),
+        uplink_name(&Uplink::Name("eth7".into()), &dir, &[]).unwrap(),
         Some("eth7".into())
     );
     nic(&dir, "enp3s0", "52:54:00:12:34:56", true);
-    assert!(uplink_name(&mac, &dir).is_err());
+    assert!(uplink_name(&mac, &dir, &[]).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -118,4 +119,21 @@ fn macs() {
     ] {
         assert_eq!(parse_mac(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn the_only_card_is_the_uplink_and_one_of_several_is_not_guessed() {
+    let a = Args::parse(&args(&format!("{BASE} --uplink only"))).unwrap();
+    assert_eq!(a.uplink, Some(Uplink::Only));
+    let of = |cards: &[&str]| {
+        let cards: Vec<String> = cards.iter().map(|c| (*c).to_owned()).collect();
+        uplink_name(&Uplink::Only, Path::new("/nowhere"), &cards)
+    };
+    assert_eq!(of(&["eth0"]), Ok(Some("eth0".to_owned())));
+    assert_eq!(of(&[]), Ok(None));
+    let refused = of(&["eth0", "eth1"]).unwrap_err().to_string();
+    assert!(
+        refused.contains("2 network cards (eth0, eth1)"),
+        "{refused}"
+    );
 }

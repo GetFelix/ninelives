@@ -108,7 +108,8 @@ python3 ../../scripts/mission_control_pages.py --site target/dx/mission-control/
   --csp csp.txt --axe axe.min.js --out pages
 ```
 
-A new route needs a line in that script's `PAGES`.
+A new route needs a line in that script's `PAGES`. `?state=big` on the web build
+shows the sample with 500 machines and 5,000 programs, which the script times.
 
 The web build is static files; the router needs every unknown path to serve
 `index.html`. Send the one line in `csp.txt` as the `Content-Security-Policy`

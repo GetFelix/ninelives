@@ -440,8 +440,9 @@ pub(crate) struct Row {
     pub(crate) open: Option<bool>,
 }
 
-/// The most rows of one directory the tree shows. The page has them all.
-const MOST: usize = 50;
+/// The most rows of one directory or heading the tree shows. The page has them
+/// all.
+pub(crate) const MOST: usize = 50;
 /// A directory at `/` with no more than this is open to begin with.
 const FEW: usize = 12;
 
@@ -543,16 +544,21 @@ fn branch(
 
 /// Says how many of a directory's rows were left out.
 fn more(out: &mut Vec<Row>, depth: usize, path: &str, all: usize) {
-    if let Some(left) = all.checked_sub(MOST).filter(|n| *n > 0) {
+    if let Some(name) = left_out(all.saturating_sub(MOST)) {
         out.push(Row {
             depth,
             path: path.to_string(),
-            name: format!("{left} more"),
+            name,
             word: String::new(),
             dot: "",
             open: None,
         });
     }
+}
+
+/// The line for `left` rows that the tree does not show.
+pub(crate) fn left_out(left: usize) -> Option<String> {
+    (left > 0).then(|| format!("{left} more"))
 }
 
 /// The sample's names: a plant's lines, its services, and one name a person

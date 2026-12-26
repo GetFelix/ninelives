@@ -11,7 +11,7 @@ logs what the policy refuses as an error, so that fails the page. Each page in P
 Then the parts that reach outside Dioxus are used as a person would: the keys,
 a press on Cluster's timeline, the tabs above a page with the way back, a
 redirect, and an export saved from Audit. On a phone, the button that opens the
-drawer.
+drawer. Last, the sample at a large cluster's size (`?state=big`) is timed.
 
 Written to --out: a screenshot of what a person sees first, a second one of
 the whole page when it scrolls, report.json, and report.md, which also goes to
@@ -28,7 +28,9 @@ A page fails when it:
 - is the whole sample, wider than a phone, and has an entry of the sidebar
   outside the window;
 - is shown in one state of its reads (`?state=`) and still has text only the
-  whole sample may show, or says it is live when that state is not.
+  whole sample may show, or says it is live when that state is not;
+- at a large cluster's size, holds too many elements or is slow to show or to
+  answer a press (MAX_ELEMENTS, MAX_READY_MS, MAX_PRESS_MS).
 
 axe-core's WCAG 2.2 A and AA rules run on every page too. A rule that breaks
 fails the run unless KNOWN_RULES lists it. Both lists name the issue that will
@@ -191,6 +193,14 @@ AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 
 # Tallest screenshot Chrome will reliably make.
 MAX_HEIGHT = 12000
+
+# At 500 machines and 5,000 programs.
+# Lists are cut, so the document stays this small; a list drawn whole does not.
+MAX_ELEMENTS = 4000
+# A runner downloads nothing over a network, so more than this is the app's own work.
+MAX_READY_MS = 5000
+# Longer than this and a press feels stuck.
+MAX_PRESS_MS = 500
 
 # What a page has to show before it counts as drawn.
 READY = """
@@ -652,6 +662,114 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
             "problems": bad, "wide": "", "axe": []}
 
 
+# When the page is drawn, in milliseconds since it was asked for, or null after
+# arguments[0] of them.
+READY_MS = """
+const done = arguments[arguments.length - 1];
+const limit = arguments[0];
+const poll = () => {
+  const h = document.querySelector('h1');
+  if (h && h.textContent.trim() && document.fonts.status === 'loaded' && [...document.images].every((i) => i.complete)) {
+    done(performance.now());
+  } else if (performance.now() > limit) {
+    done(null);
+  } else {
+    requestAnimationFrame(poll);
+  }
+};
+poll();
+"""
+# Presses a sidebar entry or a grouping of the tree, or types into a filter, and
+# gives the milliseconds until the page shows it, or null after 10 s. The
+# arguments are the kind, the entry's, button's or filter's name, and for a
+# filter what to type and its table's name.
+TIMED = """
+const done = arguments[arguments.length - 1];
+const [kind, name, text, list] = arguments;
+const named = (found) => [...document.querySelectorAll(found)].find((e) => e.textContent.trim() === name);
+const target = kind === 'entry' ? named('.tree .nav a')
+  : kind === 'grouping' ? named('.tree-by button')
+  : document.querySelector(`input[aria-label="${name}"]`);
+const shown = () => {
+  if (kind === 'entry') return document.querySelector('h1')?.textContent.trim() === name;
+  if (kind === 'grouping') return document.querySelector('.tree-by button.on')?.textContent.trim() === name;
+  const rows = [...document.querySelectorAll(`.scroll[aria-label="${list}"] tbody tr`)];
+  return rows.length > 0 && rows.every((r) => r.textContent.includes(text));
+};
+if (!target) {
+  done(null);
+} else {
+  const start = performance.now();
+  if (kind === 'filter') {
+    target.value = text;
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+  } else {
+    target.click();
+  }
+  const check = () => {
+    if (shown()) {
+      requestAnimationFrame(() => requestAnimationFrame(() => done(performance.now() - start)));
+    } else if (performance.now() - start > 10000) {
+      done(null);
+    } else {
+      requestAnimationFrame(check);
+    }
+  };
+  requestAnimationFrame(check);
+}
+"""
+ELEMENTS = "return document.getElementsByTagName('*').length;"
+
+# Each page at a large cluster's size: its address, its screenshot, and what is
+# pressed on it, as TIMED takes it.
+AT_SIZE = [
+    ("/?state=big", "big-overview", [("grouping", "Machine"), ("grouping", "State"), ("entry", "Programs")]),
+    ("/programs?state=big", "big-programs",
+     [("filter", "Filter programs", "vision", "All programs"), ("entry", "Machines")]),
+    ("/machines?state=big", "big-machines",
+     [("filter", "Filter machines", "birch", "Machines"), ("entry", "Programs")]),
+]
+
+
+def size_problems(measured: list[dict]) -> list[str]:
+    """What is too large or too slow in what was measured at size."""
+    out = []
+    for m in measured:
+        limit = MAX_READY_MS if m["kind"] == "ready" else MAX_PRESS_MS
+        if m["ms"] is None:
+            out.append(f"{m['what']}: never shown")
+        elif m["ms"] > limit:
+            out.append(f"{m['what']}: {m['ms']:.0f} ms, over {limit}")
+        if m["elements"] > MAX_ELEMENTS:
+            out.append(f"{m['what']}: {m['elements']} elements, over {MAX_ELEMENTS}")
+    return out
+
+
+def at_size(browser: Browser, base: str, out: pathlib.Path) -> dict:
+    """Times the pages with 500 machines and 5,000 programs."""
+    width, height = SIZES[0]
+    folder = out / str(width)
+    folder.mkdir(parents=True, exist_ok=True)
+    browser.size(width, height)
+    browser.errors()
+    measured = []
+
+    def note(what: str, kind: str, ms: float | None):
+        measured.append({"what": what, "kind": kind, "ms": ms, "elements": browser.run(ELEMENTS)})
+
+    for address, name, presses in AT_SIZE:
+        browser.call("POST", "/url", {"url": base + address})
+        note(address, "ready", browser.run(READY_MS, 20000, wait=True))
+        time.sleep(0.3)  # for transitions to end
+        browser.shot(folder / f"{name}.png")
+        for press in presses:
+            ms = browser.run(TIMED, *press, wait=True)
+            note(f"{address}: {press[0]} {press[1]}", "press", ms)
+    bad = size_problems(measured) + [f"console: {e[:400]}" for e in browser.errors()]
+    return {"page": "at size", "address": "?state=big", "width": width, "heading": "", "problems": bad,
+            "wide": "", "axe": [], "measured": measured}
+
+
 def by_rule(results: list[dict]) -> dict[str, dict]:
     """The axe violations grouped by rule: how many elements, on which pages, and examples."""
     rules: dict[str, dict] = {}
@@ -684,6 +802,11 @@ def report(results: list[dict], known_rules: dict, known_wide: dict) -> tuple[st
     lines = ["## Mission control pages", "",
              f"{len(results)} views of {len({r['page'] for r in results})} pages: {len(problems)} problems and "
              f"{len(rules)} broken accessibility rules, {new} of them new."]
+    measured = [m for r in results for m in r.get("measured", [])]
+    if measured:
+        lines += ["", "| At 500 machines and 5,000 programs | Ready or press, ms | Elements |", "|---|---|---|"]
+        lines += [f"| {cell(m['what'])} | {'never' if m['ms'] is None else round(m['ms'])} | {m['elements']} |"
+                  for m in measured]
     if problems:
         lines += ["", "| Page | Width | Problem | Known |", "|---|---|---|---|"]
         lines += [f"| {page} | {width} | {cell(text)} | {known} |" for page, width, text, known in problems]
@@ -717,9 +840,11 @@ def main() -> int:
                 result = visit(browser, base, axe, page, size, args.out)
                 results.append(result)
                 print(f"{size[0]:>5} {result['address']:<28} {'; '.join(filter(None, [*result['problems'], result['wide']])) or 'ok'}", flush=True)
-        for used in (drawer(browser, base, args.out), use(browser, base, args.out)):
+        for used in (drawer(browser, base, args.out), use(browser, base, args.out), at_size(browser, base, args.out)):
             results.append(used)
             print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
+            for m in used.get("measured", []):
+                print(f"      {m['what']:<48} {m['ms']} ms, {m['elements']} elements", flush=True)
     text, ok = report(results, KNOWN_RULES, KNOWN_WIDE)
     (args.out / "report.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     (args.out / "report.md").write_text(text, encoding="utf-8")

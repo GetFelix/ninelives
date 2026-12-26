@@ -141,6 +141,20 @@ Access page lists each enabled plugin's grants and which roles hold them,
 and a tenant admin adds them to a role like any other line. Installing a
 plugin never changes a role by itself.
 
+### Size
+
+It is made for a cluster of 500 machines and 5,000 programs, and checked at that
+size. A long list draws its first 100 rows. Below them is "Show 100 more" and how
+many are shown, such as "100 of 5,000 shown". This holds for All programs,
+Machines on a cluster, the programs a machine holds and Overview's "Needs you".
+Changing a filter goes back to 100 rows. These lists put what needs a person
+first, so it is in the first rows. A program picked from outside the drawn rows
+still opens below the table.
+
+The tree shows at most 50 rows under one heading, then a line such as "450 more"
+that opens a page with the whole list. Under Machine and Tenant, a heading that
+is cut keeps what needs attention.
+
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
@@ -626,6 +640,11 @@ not cover yet:
   temp-stats holder at each moment, needs-operator first) and in the pages
   (the lose-a-machine simulator, the presets' admission verdicts, the
   heatmap's timeouts).
+- Size: `?state=big` on the web build is the sample with 500 machines and 5,000
+  programs (`src/feed/big.rs`). The page script opens Overview, Programs and
+  Machines with it at 1440 px, presses the tree's groupings and two sidebar
+  entries and types into both filters. It fails at more than 4,000 elements,
+  5 s to draw a page or 500 ms to answer a press.
 - Chart geometry is tested in `src/chart.rs` without a renderer.
 - I6, I7: unit tests in `src/access.rs`: each role template allows what its
   table row says and nothing it does not; Felix's wildcard and implication

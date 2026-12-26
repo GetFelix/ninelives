@@ -86,7 +86,7 @@ pub async fn wanted<C: Log>(
 
 /// One volume, as `vm-placement`'s record, format 1, says:
 /// `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?,
-/// "vm"?, "deleting"?}` (`nl_vm_placement::VolumeOut::write`).
+/// "vm"?, "deleting"?, "refused"?}` (`nl_vm_placement::VolumeOut::write`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volume {
     /// Its file's name, which no other volume ever has.
@@ -105,6 +105,8 @@ pub struct Volume {
     pub vm: Option<String>,
     /// Its delete is under way: it goes once its machine reports so.
     pub deleting: bool,
+    /// What its machine refuses to do for it now, and why. It is tried again.
+    pub refused: Option<String>,
 }
 
 /// Decodes a record. Fields this build does not know are passed over, so a
@@ -136,6 +138,7 @@ pub fn decode(bytes: &[u8]) -> Result<Volume, String> {
             Some(Value::Bool(deleting)) => *deleting,
             Some(_) => return Err("deleting is not true or false".to_owned()),
         },
+        refused: maybe_text(&map, "refused")?,
     })
 }
 

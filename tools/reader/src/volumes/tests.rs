@@ -79,6 +79,7 @@ fn a_record_from_vm_placement_decodes() {
             host: None,
             vm: None,
             deleting: false,
+            refused: None,
         }
     );
     let disk = decode(DISK.as_bytes()).unwrap();
@@ -92,6 +93,11 @@ fn a_record_from_vm_placement_decodes() {
     );
     assert!(!disk.deleting);
     assert!(decode(DELETING.as_bytes()).unwrap().deleting);
+    let waits = MADE.replace("}", r#","refused":"no room"}"#);
+    assert_eq!(
+        decode(waits.as_bytes()).unwrap().refused.as_deref(),
+        Some("no room")
+    );
 }
 
 #[test]

@@ -26,7 +26,8 @@ fn a_vm_and_a_volume_from_their_events() {
         Some(Input::Vm {
             host: "pve-2".to_owned(),
             name: "web-1".to_owned(),
-            here: false
+            here: false,
+            why: None,
         })
     );
     // A status that does not say whether anything is here says nothing.
@@ -46,6 +47,22 @@ fn a_vm_and_a_volume_from_their_events() {
             ..
         }) if o == "web-1"
     ));
+    // Why it isn't as it was asked to be, on one line and not too long.
+    let why = "no\nroom".to_owned() + &"x".repeat(900);
+    for (key, status) in [
+        ("vm-qemu.vm.web-1", json!({"here": true, "why": why})),
+        (
+            "storage-local.volume.v1a-d0",
+            json!({"state": "absent", "why": why}),
+        ),
+    ] {
+        let said = input(&event(&bytes(key, 2, status)).unwrap());
+        let Some(Input::Vm { why, .. } | Input::Volume { why, .. }) = said else {
+            panic!("{said:?}");
+        };
+        let why = why.unwrap();
+        assert!(why.starts_with("no room") && why.len() == MAX_WHY, "{why}");
+    }
     let input_of = |state: &str| {
         let bytes = bytes(
             "storage-local.volume.v1a-d0",
@@ -64,8 +81,9 @@ fn a_vm_and_a_volume_from_their_events() {
             input_of(state),
             Some(Input::Volume {
                 length: Some(0),
+                why,
                 ..
-            })
+            }) if why.is_some() == (state == "lost")
         ));
     }
     assert_eq!(

@@ -42,7 +42,7 @@ All read in the workload's merge order.
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A VM keeps the VLAN its NICs were given until it is reconfigured |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
 | storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`). `absent` and `lost` are none of these: nothing that a VM can use, and its delete not yet taken |
-| vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), and how far the machine is with its part of a copy |
+| vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), why it isn't as asked (`why`), and how far the machine is with its part of a copy |
 
 Its one setting is `issuer`, the name of the cluster's issuer as its assertions
 have it.
@@ -113,9 +113,9 @@ Other workloads can read `out` and nothing else of it.
 | `desired` | `vm-qemu.copy.<id>.<host>` | A machine's part of a copy that is being made ([copies-and-undo.md](copies-and-undo.md#one-moment)). Deleted once the copy is made or given up |
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...], "copies"?: [...]}`: the VMs whose entry is written, by name, and the parts of copies, `<id>.<host>` |
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
-| `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made"}`: the machine a VM is on, who asked for it (the decision's `requester`), and the offset of the decision that made it. Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
+| `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made", "refused"?}`: the machine a VM is on, who asked for it (the decision's `requester`), the offset of the decision that made it, and [what its machine refuses](#what-a-machine-refuses). Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
-| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it. Empty when it is gone |
+| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?, "refused"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it. Empty when it is gone |
 | `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume" or "copy", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
@@ -230,6 +230,18 @@ the volumes made for it; the rest are detached.
    other volume is detached and stays, still taking its room. It is
    `deleted` once storage-local reports each of those gone after its delete
    was asked for, and the name may be used again.
+
+## What a machine refuses
+
+An answer is about the request: `placed` says that a machine was found, not that the VM
+runs. What a machine then can't do for it is in the VM's record, as `refused`: the reason
+that a disk of it isn't there (`its disk web-disk0: ...`), or, with its disks there, why
+vm-qemu doesn't start it. A volume's own record has it too. The drivers give the reason in
+their observed entries, at most 200 characters, and it goes when the step is taken or
+nobody asks for it any more. Nothing here decides on it: the drivers try again by
+themselves, and a person changes or deletes what can't be done. A volume that is `lost`
+([storage-local.md](storage-local.md#steps-and-observed-entries)) says that it was made
+there and is gone, since no try will bring it back.
 
 ## A copy's life
 

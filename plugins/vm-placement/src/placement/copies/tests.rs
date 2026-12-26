@@ -171,7 +171,7 @@ impl Run {
         for (host, id, length, owner) in there {
             let (length, owner) = (Some(length), Some(owner));
             #[rustfmt::skip]
-            self.step(Input::Volume { host, id, length, owner });
+            self.step(Input::Volume { host, id, length, owner, why: None });
             out.append(&mut self.out);
         }
         self.out = out;
@@ -264,7 +264,7 @@ impl Run {
         for (host, id) in gone {
             let (length, owner) = (None, None);
             #[rustfmt::skip]
-            self.step(Input::Volume { host, id, length, owner });
+            self.step(Input::Volume { host, id, length, owner, why: None });
             assert_eq!(self.answers(), []);
         }
     }
@@ -478,6 +478,7 @@ fn a_copy_ends_as_one() {
                 host: host.to_owned(),
                 name: name.to_owned(),
                 here: false,
+                why: None,
             });
         }
         run.deleted();
@@ -528,7 +529,10 @@ fn a_copy_that_is_kept_is_promised_its_room() {
     // what somebody has kept with it.
     let id = run.p.vols["shop-try-db-disk1"].id.clone();
     let host = "pve-1".to_owned();
-    assert_eq!(run.step(Input::Ended { host, id }), []);
+    run.step(Input::Ended { host, id });
+    assert_eq!(run.desired(), []);
+    let why = run.p.vms["shop-try-db"].says.clone().unwrap();
+    assert!(why.starts_with("its disk shop-try-db-disk1: "), "{why}");
     assert!(run.p.vms.values().all(|vm| vm.phase == Phase::Live));
     // It is as any app now: its disks grow, and stay without their VM.
     run.volumes_there();
@@ -543,6 +547,7 @@ fn a_copy_that_is_kept_is_promised_its_room() {
         host: "pve-1".to_owned(),
         name: "shop-try-db".to_owned(),
         here: false,
+        why: None,
     });
     let deletes = run.desired();
     assert_eq!(deletes.len(), 1, "its variable store alone: {deletes:?}");
@@ -598,6 +603,7 @@ fn what_is_a_copys_stays_in_it() {
         host: "pve-2".to_owned(),
         name: "shop-try-web".to_owned(),
         here: false,
+        why: None,
     });
     assert_eq!(run.desired().len(), 2);
     assert_eq!(run.p.copies["shop-try"].vms.len(), 2);

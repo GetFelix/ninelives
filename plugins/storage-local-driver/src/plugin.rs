@@ -18,6 +18,7 @@ use felixd_driver::actions::{ActionKey, Intent, Verdict};
 use felixd_driver::claim::State;
 use felixd_driver::desired::Desired;
 use felixd_driver::reconcile::{Next, Plugin};
+use nl_driver_host::Reasons;
 use nl_storage_local::images::ImageError;
 use nl_storage_local::{Action, Key, MAX_KEYS, Observed, Step, StepError, Store, VolumeId};
 use nl_vm_images::ImageId;
@@ -113,6 +114,7 @@ pub struct VolumePlugin<V> {
     /// The volumes that were made here and aren't here now. Only `next` is told
     /// what was acted on, and only `status` reports it.
     lost: Mutex<BTreeSet<VolumeId>>,
+    reasons: Reasons,
 }
 
 /// How soon a round that found a volume lost is followed by one that says so.
@@ -124,6 +126,7 @@ impl<V> VolumePlugin<V> {
             volumes,
             host,
             lost: Mutex::default(),
+            reasons: Reasons::default(),
         }
     }
 
@@ -250,6 +253,81 @@ pub fn decide(
     }
 }
 
+impl<V: Volumes> VolumePlugin<V> {
+    /// Takes `step`: `Ok(Err(_))` for a refusal, with why.
+    async fn take(
+        &self,
+        id: &VolumeId,
+        step: &str,
+        desired: Option<&Desired>,
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> Result<Result<(), String>> {
+        let action = match step {
+            "create" | "grow" | "hand" => {
+                let wanted = match desired {
+                    Some(Desired::Set { version: v, value }) if *v == version => {
+                        wire::volume_wanted(value)?
+                    }
+                    _ => bail!("{id}: {step} with no desired entry at version {version}"),
+                };
+                if step == "create" {
+                    match wanted.image.as_deref().map(wire::image_of) {
+                        None => Action::Create {
+                            length: wanted.length,
+                            owner: wanted.owner,
+                        },
+                        Some(Some((namespace, image))) => Action::CreateFromImage {
+                            length: wanted.length,
+                            owner: wanted.owner,
+                            image,
+                            namespace,
+                        },
+                        Some(None) => bail!("{id}: an image that does not read"),
+                    }
+                } else if step == "hand" {
+                    Action::Hand {
+                        owner: wanted.owner,
+                    }
+                } else {
+                    // Never below what it has: the store refuses a shrink.
+                    let has = self.volumes.see(id).await?.record.map_or(0, |r| r.length);
+                    Action::Grow {
+                        length: wanted.length.max(has),
+                    }
+                }
+            }
+            "keep" => Action::Keep,
+            "delete" => Action::Delete,
+            other => bail!("{id}: no step {other}"),
+        };
+        let step = Step {
+            volume: id.clone(),
+            epoch,
+            key: store_key(key)?,
+            action,
+        };
+        let mut result = self.volumes.step(step.clone()).await?;
+        // An image the cache lacks for the namespace: fetched, then the
+        // same step again. A fetch that fails leaves the step refused, and
+        // the next round tries again.
+        if let (
+            Err(StepError::Image(ImageError::Missing | ImageError::Namespace)),
+            Action::CreateFromImage {
+                image, namespace, ..
+            },
+        ) = (&result, &step.action)
+        {
+            match self.volumes.fetch(image, namespace).await {
+                Ok(()) => result = self.volumes.step(step).await?,
+                Err(e) => return Ok(Err(format!("its image: {e}"))),
+            }
+        }
+        Ok(result.map_err(|e| e.to_string()))
+    }
+}
+
 impl<V: Volumes> Plugin for VolumePlugin<V> {
     type Seen = Observed;
 
@@ -264,7 +342,7 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
         {
             *state = "lost".into();
         }
-        status
+        self.reasons.with(seen.volume.as_str(), status)
     }
 
     fn next(
@@ -288,7 +366,11 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
             };
         }
         self.lost().remove(&seen.volume);
-        decide(resource, desired, seen, claim, &self.host, placed)
+        let next = decide(resource, desired, seen, claim, &self.host, placed);
+        if matches!(next, Next::Settled | Next::Release) {
+            self.reasons.clear(seen.volume.as_str());
+        }
+        next
     }
 
     /// A delete can't be taken back, so the loop reads the desired entry
@@ -307,69 +389,15 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
         key: &ActionKey,
     ) -> Result<Verdict> {
         let id = volume(resource)?;
-        let action = match step {
-            "create" | "grow" | "hand" => {
-                let wanted = match desired {
-                    Some(Desired::Set { version: v, value }) if *v == version => {
-                        wire::volume_wanted(value)?
-                    }
-                    _ => bail!("{resource}: {step} with no desired entry at version {version}"),
-                };
-                if step == "create" {
-                    match wanted.image.as_deref().map(wire::image_of) {
-                        None => Action::Create {
-                            length: wanted.length,
-                            owner: wanted.owner,
-                        },
-                        Some(Some((namespace, image))) => Action::CreateFromImage {
-                            length: wanted.length,
-                            owner: wanted.owner,
-                            image,
-                            namespace,
-                        },
-                        Some(None) => bail!("{resource}: an image that does not read"),
-                    }
-                } else if step == "hand" {
-                    Action::Hand {
-                        owner: wanted.owner,
-                    }
-                } else {
-                    // Never below what it has: the store refuses a shrink.
-                    let has = self.volumes.see(&id).await?.record.map_or(0, |r| r.length);
-                    Action::Grow {
-                        length: wanted.length.max(has),
-                    }
-                }
-            }
-            "keep" => Action::Keep,
-            "delete" => Action::Delete,
-            other => bail!("{resource}: no step {other}"),
-        };
-        let step = Step {
-            volume: id,
-            epoch,
-            key: store_key(key)?,
-            action,
-        };
-        let mut result = self.volumes.step(step.clone()).await?;
-        // An image the cache lacks for the namespace: fetched, then the
-        // same step again. A fetch that fails leaves the step refused, and
-        // the next round tries again.
-        if let (
-            Err(StepError::Image(ImageError::Missing | ImageError::Namespace)),
-            Action::CreateFromImage {
-                image, namespace, ..
-            },
-        ) = (&result, &step.action)
-            && self.volumes.fetch(image, namespace).await.is_ok()
-        {
-            result = self.volumes.step(step).await?;
-        }
-        Ok(match result {
-            Ok(()) => Verdict::Done,
+        let took = self.take(&id, step, desired, version, epoch, key).await;
+        let (how, why) = match took {
+            Ok(Ok(())) => (Ok(Verdict::Done), None),
             // A refusal is the volume's state, which its status reports.
-            Err(_) => Verdict::Failed,
-        })
+            Ok(Err(why)) => (Ok(Verdict::Failed), Some(why)),
+            Err(e) => (Err(e), None),
+        };
+        self.reasons.took(id.as_str(), step, &how, || why);
+        how
     }
 
     async fn probe(&self, intent: &Intent, key: &ActionKey) -> Result<Verdict> {

@@ -259,6 +259,8 @@ pub struct QemuHost<L, V, T> {
     /// Crashes in a row, per VM, across its starts.
     crashes: Mutex<BTreeMap<String, u32>>,
     fenced: Mutex<BTreeMap<String, bool>>,
+    /// Why the pool refused a VM's start, until the plugin asks.
+    refused: Mutex<BTreeMap<String, String>>,
     /// The VM each slot was last started for. A slot is used again as soon
     /// as its child is gone, so a kill looks here first, with the lock held.
     owners: Arc<Mutex<BTreeMap<u16, String>>>,
@@ -472,6 +474,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             vms: Mutex::new(BTreeMap::new()),
             crashes: Mutex::new(BTreeMap::new()),
             fenced: Mutex::new(BTreeMap::new()),
+            refused: Mutex::new(BTreeMap::new()),
             owners: Arc::new(Mutex::new(BTreeMap::new())),
             pins: Arc::new(Mutex::new(BTreeMap::new())),
             pauses: Arc::new(Mutex::new(BTreeSet::new())),
@@ -489,6 +492,12 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         let host = Self::new(launcher, volumes, taps, run);
         let found = host.adopt().await?;
         Ok((host, found))
+    }
+
+    /// The pool refused to start `vm`.
+    fn refuse(&self, vm: &VmId, why: &PoolError) {
+        tracing::warn!(vm = vm.as_str(), error = %why, "start refused");
+        Self::lock(&self.refused).insert(vm.as_str().to_owned(), why.to_string());
     }
 
     /// After a start its slot refused because the slot is out of use until
@@ -998,6 +1007,10 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         Ok(keys.iter().filter_map(|k| VmId::new(k).ok()).collect())
     }
 
+    fn why(&self, vm: &VmId) -> Option<String> {
+        Self::lock(&self.refused).remove(vm.as_str())
+    }
+
     async fn open_disks(
         &self,
         spec: &VmSpec,
@@ -1152,11 +1165,11 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             // next driver.
             Err(PoolError::Closed) => bail!("the pool socket closed"),
             Err(refused @ PoolError::Refused(Reason::Lost | Reason::Reset, _)) => {
-                tracing::warn!(vm = id.as_str(), error = %refused, "start refused");
+                self.refuse(id, &refused);
                 return self.slot_lost(spec, version, epoch, pinned.is_none());
             }
             Err(refused) => {
-                tracing::warn!(vm = id.as_str(), error = %refused, "start refused");
+                self.refuse(id, &refused);
                 match std::fs::remove_file(dir.join("record")) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                         return Err(e).with_context(|| format!("{}", dir.display()));

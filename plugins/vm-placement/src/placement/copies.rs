@@ -277,6 +277,7 @@ impl Placement {
                 copy: Some(of_copy),
                 refused: None,
                 guest_off: false,
+                stop: None,
                 says: None,
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();
@@ -327,6 +328,7 @@ impl Placement {
                     serial: Some(serial(disk.serial.as_deref(), name, id)),
                     boot: disk.boot,
                     read_only: disk.read_only,
+                    bus: disk.bus,
                 }
             })
             .collect();

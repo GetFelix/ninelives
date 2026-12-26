@@ -35,6 +35,8 @@ pub(super) struct Qemus {
     channels: Mutex<Vec<OwnedFd>>,
     /// Every QMP command, by name, in order.
     pub(super) commands: Mutex<Vec<String>>,
+    /// Each start's limits, in order.
+    limits: Mutex<Vec<Limits>>,
     /// Slots whose cgroup still holds a process with no launcher to say
     /// so: left out of `busy` (#473).
     orphans: Mutex<Vec<u16>>,
@@ -134,6 +136,11 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                         });
                         serde_json::json!({"return": {}, "id": id})
                     }
+                    "query-blockstats" => serde_json::json!({"return": [
+                        {"qdev": "/machine/system.flash0", "stats": {"rd_bytes": 4096, "wr_bytes": 0}},
+                        {"qdev": "/machine/peripheral-anon/device[0]/virtio-backend",
+                         "stats": {"rd_bytes": 1000 + u64::from(slot), "wr_bytes": 200}},
+                    ], "id": id}),
                     _ => serde_json::json!({"return": {}, "id": id}),
                 };
                 if writeln!(stream, "{reply}").is_err() {
@@ -149,9 +156,11 @@ impl Launcher for FakeLauncher {
         &self,
         args: Vec<String>,
         mut fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
+        self.0.limits.lock().unwrap().push(limits);
         let busy = self.0.busy.lock().unwrap().clone();
         let slot = match &pick {
             Pick::Slot(s) if busy.contains(s) => return Err(PoolError::Full),
@@ -1226,4 +1235,115 @@ async fn a_guest_the_driver_holds_is_not_let_go_on_for_a_full_disk() {
     assert!(!conts.iter().any(|c| c == "cont"), "{conts:?}");
     h.stands.lock().unwrap().clear();
     assert!(!h.see(&id).await.unwrap().full);
+}
+
+/// A forced stop kills QEMU at once, and its exit was asked for: no crash,
+/// no power button, and nothing starts it again.
+#[tokio::test]
+async fn a_forced_stop_is_no_crash() {
+    let (h, launcher) = host("force-off");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    assert_eq!(
+        h.force_off(&id, &key("force-off")).await.unwrap(),
+        Verdict::Done
+    );
+    assert_eq!(*launcher.0.powerdowns.lock().unwrap(), 0);
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: true, .. })).await;
+    assert_eq!(seen.crashes, 0);
+}
+
+/// 0017: each start sets its slot's limits from the spec, and the live
+/// launcher writes them into the slot's group before the start is sent.
+#[tokio::test]
+async fn each_start_limits_its_slot_from_the_spec() {
+    let (h, launcher) = host("limits");
+    let mut s = spec();
+    s.vcpus = 4;
+    s.memory_mib = 2048;
+    h.start(&s, 1, 1, &key("start")).await.unwrap();
+    let limits = launcher.0.limits.lock().unwrap().clone();
+    // 2048 + 512 + 128 MiB, 5 CPUs' worth of each period, 256 + 4 threads.
+    assert_eq!(
+        limits,
+        [Limits {
+            memory: 2688 << 20,
+            cpu_quota_us: 500_000,
+            pids: 260
+        }]
+    );
+    let dir = std::env::temp_dir().join(format!("nl-vm-driver-limits-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("7")).unwrap();
+    limits[0].write(&dir, 7).unwrap();
+    let read = |f: &str| std::fs::read_to_string(dir.join("7").join(f)).unwrap();
+    assert_eq!(read("memory.max"), (2688u64 << 20).to_string());
+    assert_eq!(read("cpu.max"), "500000 100000");
+    assert_eq!(read("pids.max"), "260");
+    // A slot with no group: the error names the file.
+    let e = limits[0].write(&dir, 8).unwrap_err();
+    assert!(e.to_string().contains("8/memory.max"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A small guest's memory still gets QEMU's own beside it, rounded up.
+    s.memory_mib = 130;
+    s.vcpus = 1;
+    assert_eq!(Limits::of(&s).memory, (130 + 512 + 9) << 20);
+}
+
+/// figures.md: a running VM's slot and vCPUs, its disks' bytes from QMP and
+/// its taps' from their counters; a stopping one has none.
+#[tokio::test]
+async fn a_running_vms_figures() {
+    let (h, _launcher) = host("figures");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let net = h.run.join("net");
+    for (tap, tx, rx) in [("nlt1a2b", "300\n", "40\n"), ("nlt3c", "5\n", "6\n")] {
+        std::fs::create_dir_all(net.join(tap).join("statistics")).unwrap();
+        std::fs::write(net.join(tap).join("statistics/tx_bytes"), tx).unwrap();
+        std::fs::write(net.join(tap).join("statistics/rx_bytes"), rx).unwrap();
+    }
+    // The fake's taps are no tun devices, so the start knows no names and
+    // the VM has no network figures; the file here names two.
+    assert!(!h.dir(&id).join("taps").exists());
+    assert_eq!(h.figures(&net).await[0].network, None);
+    std::fs::write(h.dir(&id).join("taps"), "nlt1a2b\nnlt3c").unwrap();
+    let figures = h.figures(&net).await;
+    let slot = figures[0].slot;
+    assert_eq!(
+        figures,
+        [Figures {
+            vm: id.as_str().to_owned(),
+            slot,
+            vcpus: Some(spec().vcpus),
+            disks: Some((1000 + u64::from(slot), 200)),
+            network: Some((305, 46)),
+        }]
+    );
+    // A name that isn't a tap's, or a counter that can't be read: no
+    // network figures, never a short sum or a path out of the directory.
+    for names in ["../etc\n", "nlt1a2b\nnlt9"] {
+        std::fs::write(h.dir(&id).join("taps"), names).unwrap();
+        assert_eq!(h.figures(&net).await[0].network, None, "{names}");
+    }
+    h.power_down(&id, &key("power-down")).await.unwrap();
+    assert!(h.figures(&net).await.is_empty());
+}
+
+#[test]
+fn a_taps_name_is_net_bridges() {
+    for good in ["nlt0", "nlt0123456789ab"] {
+        assert!(is_tap_name(good), "{good}");
+    }
+    for bad in [
+        "nlt",
+        "eth0",
+        "nlt../x",
+        "nltg",
+        "nlt0123456789abc",
+        "nlb120",
+    ] {
+        assert!(!is_tap_name(bad), "{bad}");
+    }
 }

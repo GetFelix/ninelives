@@ -119,6 +119,7 @@ refused. A path names exactly one stream.
 | `fx volume attach\|detach <volume> <vm>`, `fx network attach\|detach <network> <vm>`, `fx vm reconfigure <name>` | The same, and first admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes | One `ninelives:vm/reconfigure@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network), [`fx vm`](#fx-vm) |
 | `fx network change <name>` | The same, and first `wl.ipam.out` for the network's record and admission's last 65,536 records for the latest request about it | One `ninelives:network/change@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx vm describe <name>` | Admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes, in `system` | Nothing | [`fx vm`](#fx-vm) |
+| `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
@@ -737,7 +738,7 @@ before writing, or a write Felix refused.
 `fx stop /proc/<id> [--wait-secs n]` asks admission to stop workload `<id>`,
 and waits for its decision as `fx run` does. To admission a stop is a request
 like any other, with the workload's spec and the state `stopped` (felixd's
-[`Request`](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.5/crates/core/src/admission.rs)).
+[`Request`](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.6/crates/core/src/admission.rs)).
 
 1. Read the workload's entry in `workloads`. One that says `stopped` is done:
    nothing is asked, and the exit status is 0.
@@ -760,7 +761,7 @@ and a workload whose latest spec record names no decision. An operator wrote
 that one past admission, as `felixd run --upgrade-at` does. Admission refuses a
 request that has upgrades or skips, also to stop, and leaving them out would
 lose what the workload's history ran under. An operator stops it, as felixd's
-[operating guide](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.5/docs/operating.md) says.
+[operating guide](https://github.com/GetFelix/felixd/blob/v0.2.0-preview.6/docs/operating.md) says.
 
 **A change at the same time.** If admission accepts another change between
 steps 2 and 3, the stop wins and that change is lost: the workload is stopped
@@ -1096,6 +1097,66 @@ standard error where it was granted and the `--if` to send it back with;
 TOML for `-f` would need `toml` as fx's own dependency; JSON is what the
 request carries and what `describe` prints.
 
+### `fx undo`
+
+What putting a VM, a network or a volume back as it was at a moment would
+change, and what it can't ([copies-and-undo.md](copies-and-undo.md#putting-back),
+step 1 of its order of building). It reads only.
+
+```
+fx undo /vm/db --to 2026-12-26T14:00:00Z --dry-run
+fx undo /net/lab --to 4711 --dry-run
+fx undo /vol/pgdata --to last --dry-run [--json] [--max-inputs <n>]
+```
+
+`--to` takes a time (RFC 3339), a request's number on `sys.intake` (the state
+once its decision was stepped), or `last` (the state before the latest granted
+request about the path's VM, network or volume).
+
+**Where the two descriptions come from.** The design has them from the
+controller that decided them, replayed up to each moment, not from the
+requests: the controller knows what was accepted and still refused for want of
+room, what each new disk was named, and whether a volume is the same one or
+another of its name. So fx rebuilds the controller's workload in `system`,
+`vm-placement` for `/vm` and `/vol`, `ipam` for `/net`, with `fx at`'s replay
+(felixd's own code), once up to the moment and once up to its latest step,
+and takes its state as its module's snapshot holds it. It reads that state
+only when the module declares the layout this build reads
+(`ninelives.vm-placement/1`, `ninelives.ipam/1`), with the controllers' own
+crates and postcard, as their shell writes it. A time is the replay's own
+stopping point (every step appended before it). A request's number or `last`
+is found among admission's last 65,536 decisions, and then its step on the
+controller's merge log, the entry that names that decision.
+
+**The comparison** is the controller's own function: `nl_vm_placement::undo`
+for a VM, `nl_ipam::alloc::undo::undo` for a network. Each says what the
+request changes, what isn't as it was after it (a volume deleted, grown,
+taken by another VM or on another machine; a network deleted; a new MAC
+address; the firmware's boot entries), and tries the request on a copy of the
+state of now, so a refusal is shown before anyone sends. A volume says only
+whether it is there as it was: a deleted one can't come back from the log, and
+what is on a disk is its snapshots' and backups' business.
+
+**Output.** Text: the path, the controller's step that is now, the moment;
+each change, "Not put back" with each thing that isn't, the one request with
+its type, key, the `if` it would name (the latest granted request about it)
+and its body, whether the controller would refuse it now, and "Nothing was
+sent". `--json`: one object with `path`, `controller`, `namespace`, `to`,
+`decision`, `step`, `now`, `nothing`, `changes`, `left`, `request` (`type`,
+`key`, `if`, `body`), `refused` (`word`, `reason`) and `sent`, always false.
+Everything from the log is escaped. Exit status: 0 when it compared; 1 when
+the controller, the moment or a replay can't be read; 2 for a usage or
+connection error.
+
+**Not yet: sending.** The design's undo is an ordinary request that says what
+it undoes, `undo: {"to": 4711}`, so history reads who put what back and an
+undo can be undone in turn. No request has a place for that: felixd's typed
+request is `{"format", "type", "key", "if", "body"}`, and `vm-placement`'s and
+the address controller's bodies refuse a field they don't know. So without
+`--dry-run` fx says so and sends nothing. Once the place is decided, the send
+is the request shown here through `fx vm`'s typed-request sending, with `if`.
+`/app/<name>` waits for `apps`' own going back.
+
 ### The `why` walk
 
 For a record at offset `o` on workload `W`'s output stream:
@@ -1218,6 +1279,15 @@ Decided:
   whose claim it holds, so this is what keeps one machine from speaking for
   another. Every worker's token has it, also where the image runs no VMs: the
   issuer doesn't know the image, and there the grant gives nobody anything.
+  Before the grant fx makes each driver's action log, the stream
+  `drv.<id>.<plugin>.actions` in `default`, where the driver writes what it
+  means to do before it does it. The driver may write it, by its claim's lease,
+  and may not make it. It has the shards, replicas and retention of
+  `obs.<plugin>`, which `felixd init` made, so there is no second place to say
+  how a cluster keeps its data; where that stream is missing, felixd isn't set
+  up there yet, and fx says so and makes no token. A log that is there stays: a
+  machine that joins again under its name goes on from it. This needs
+  `stream.manage` over the namespace, which an operator has as tenant admin.
 - **Approve** takes the fingerprint exactly as the held machine's console
   shows it, eight groups of four hex digits, as eight words or one quoted
   line, either case: the first 16 bytes of the key set's SHA-256, which the
@@ -1243,7 +1313,7 @@ certificate, which `nl-people` signs for their listed key
 | Command | What it does |
 |---|---|
 | `fx cluster token --audience controlplane\|broker` | Makes the operator's client certificate and their token for that audience good for 10 more minutes and prints the token's file, to give as `--token-file`; the certificate's file and the key to give as `--cert-file` and `--key-file` go to standard error, or into `--json`'s object |
-| `fx cluster init` | Gets both tokens, then runs `felixd init` once with them; without `--yes` it prints what it would run and the SHA-256 of felixd and of the admission module, and sends nothing |
+| `fx cluster init` | Gets both tokens, turns on Felix's `publisher_principal`, then runs `felixd init` once with them; in `system`, with `--programs`, it then starts NineLives' programs there. Without `--yes` it prints what it would run and the SHA-256 of felixd and of each module, and sends nothing |
 | `fx issuer remove-operator <name>` | Remove operator at the issuer, then at `nl-people`, then revokes `op/<name>`'s Felix principal, so their refresh chains end too |
 
 Settings: the issuer settings, which carry the operator certificate the
@@ -1252,9 +1322,10 @@ assertion and the client certificate are for, and `--people` (`FX_PEOPLE`,
 7444; the control plane settings less `--token-file`, `--cert-file` and
 `--key-file`, which are refused, and `FX_CERT_FILE` and `FX_KEY_FILE` are
 not read; and `--token-dir` (`FX_TOKEN_DIR`). `fx cluster init` adds `--felixd`,
-`--admission`, `--brokers`, `--server-name`, `--namespace` (default
-`default`, the namespace the seed groups felixd's machines into) and
-`--replication-factor`.
+`--admission`, `--programs` (`FX_PROGRAMS`), `--brokers`, `--server-name`,
+`--namespace` (default `default`, the namespace the seed groups felixd's
+machines into) and `--replication-factor`. A cluster needs it twice, for
+`system` and for `default`.
 
 Decided:
 
@@ -1293,8 +1364,26 @@ Decided:
 - **Which felixd and admission.** The operator gives both files, whose whole
   paths fx works out first, so a bare name is never looked for on `PATH`. fx prints
   their SHA-256 in the preview, to compare with felixd's release at the
-  version the image pins, since admission's module decides what runs on
+  version the image pins and with NineLives' own, since admission's module decides what runs on
   every machine.
+- **The namespace `system`.** NineLives' own programs and the one intake are
+  there (0019, 0031), and it needs three things more of `fx cluster init`:
+  - *The publishers.* Admission decides by who published a request, which a
+    cluster of brokers stores only with the fleet feature `publisher_principal`
+    on. Felix leaves it to an operator, since nobody can turn it off again, so
+    the preview says so. It is turned on for any namespace; once on, that does
+    nothing.
+  - *The copiers.* Admission takes the tenant's rules only from the principals
+    it was told of. fx asks the issuer which core machines have joined and
+    names `felixd-system` on each, `nl/<node>/<incarnation>/felixd-system`. A
+    machine that joins again is another principal, so the list goes out of
+    date: with a copier that outlives a machine (felixd, `copiers` by role)
+    this list is only for the first copy.
+  - *The programs.* `--programs` is a directory with `admission.wasm` and one
+    module for each program in fx's table (`cluster/programs.rs`): `ipam`,
+    `vm-placement` and `images`. fx asks for each with `felixd run`, with the inputs,
+    settings and views in that table, and waits for admission's answer. A run
+    that failed part way is repeated as it was.
 - **Removing an operator.** Issuer first, so no new assertion is signed, then
   `nl-people`, so no new client certificate is, then Felix, whose revocation
   cutoff also refuses an assertion signed before it (as [replacing a
@@ -1637,10 +1726,11 @@ answered by I2.
 | Computed paths | Against two in-memory logs, the namespace connected to and `system`: `/vm` and `/node` listed from the records vm-placement, the drivers and felixd write, in the shapes the drivers on felixd's driver runtime write them (the reader's `testing::drivers`: vm-placement's view in `views`, events on `obs.<plugin>` in `system`), and the same resources from the reader's `resources::list`; what each name points at; `cat` of a value, of a spec too large for the cache and of the records about one resource, which leave out the machine's own word and other resources'; `at` before and after a delete, by offset and time, and trimmed history; `why` from the output the view names; a view entry in the namespace connected to, the old `desired` cache, or no `system`, lists nothing; every kind in a reserved directory; text and JSON, escaped | unit |
 | `fx bind`, `fx unbind` | Against an in-memory log whose name service is the program's own `decide`: the request bytes exact for each target and view; accepted, rejected (`not_operator`, `not_bound`) and not decided before the wait; a built-in path and the program's other caller-free rejections refused before publishing, with its reason; no name service; a refused write retried at the new tail; a lost answer not retried; target parsing; text and JSON, escaped. In the program's crate: every request the client check refuses, the program rejects with the same reason and words, from any requester | unit |
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
-| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
+| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; `system`'s names each live core machine's felixd as a copier and starts the programs, and stops at the first that fails; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs`, `stop.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; `network attach --address` adds the card with its address, and the forms `vm-placement` refuses are refused before connecting; an answer to a description with a fixed address says where its lease is; a grant `vm-placement` refused is not what the VM has (a refused attach, then another; the same one again; a refused detach and delete; a second create), `if` is still the latest grant, and one it has not answered yet, or whose answer is further back than read, sends nothing. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; a card's fixed address by `--network <network>=<address>` equal to `vm-placement`'s body test of fixed addresses, the addresses that test refuses refused, null taken, one address asked twice on one network refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe, and what it prints of a card with a fixed address taken back as it is by `reconfigure -f` with its `--if`; size, describe and `-f` without `--if` start from the latest grant `vm-placement` did not refuse | unit |
+| `fx undo` | Paths, moments and flags, and no send without `--dry-run`; a VM compared by `vm-placement`'s own `undo` on states stepped as its workload steps them, its request's body one that `vm-placement` and `fx vm` read, a card's fixed address kept; a volume deleted, grown or as it was; a network by the address controller's own `undo`, its body read back by its `body::change` and `body::create`; the controllers' states read from postcard as their shell writes them, more bytes or others refused; a request's number and `last` found on a merge log, a refused request still a moment, one not stepped yet said, the first step of all the state it starts with; `fx at`'s held state the same bytes as a snapshot of the stepped workload; text and JSON escaped, `sent` false | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

@@ -222,7 +222,7 @@ fn net_bridge_holds_a_capability_but_needs_the_data_partition() {
          landlock = {{ write = [\"/run/ninelives/net-bridge\"] }}\nstop_timeout_s = 10\n\
          cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", memory_max = \"64M\", \
          io_weight = 100, pids_max = 8 }}\n",
-        crate::config::tests::VALID
+        crate::config::tests::guest_config()
     );
     let config = crate::config::load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
     let config: &'static Config = Box::leak(Box::new(config));

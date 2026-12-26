@@ -104,6 +104,9 @@ pub(crate) enum Command {
     Typed(Box<crate::typed::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx undo --dry-run`: what putting a VM, a network or a volume back
+    /// would do. It reads only.
+    Undo(Box<crate::undo::Given>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -190,6 +193,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
              [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
+             --dry-run [--max-inputs <n>] [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -483,6 +488,7 @@ pub(crate) fn parse(
                 .map(|c| Command::Cluster(Box::new(c)));
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("undo") => return crate::undo::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {

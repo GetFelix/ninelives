@@ -51,6 +51,7 @@ impl Cluster {
             name: name.to_owned(),
             vlan,
             copy: None,
+            addr: None,
         });
     }
 

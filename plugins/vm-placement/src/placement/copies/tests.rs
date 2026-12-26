@@ -171,7 +171,7 @@ impl Run {
         for (host, id, length, owner) in there {
             let (length, owner) = (Some(length), Some(owner));
             #[rustfmt::skip]
-            self.step(Input::Volume { host, id, length, owner, why: None });
+            self.step(Input::Volume { host, id, length, owner, has: Has::default(), why: None });
             out.append(&mut self.out);
         }
         self.out = out;
@@ -265,7 +265,7 @@ impl Run {
         for (host, id) in gone {
             let (length, owner) = (None, None);
             #[rustfmt::skip]
-            self.step(Input::Volume { host, id, length, owner, why: None });
+            self.step(Input::Volume { host, id, length, owner, has: Has::default(), why: None });
             assert_eq!(self.answers(), []);
         }
     }

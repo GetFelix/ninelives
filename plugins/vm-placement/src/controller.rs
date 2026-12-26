@@ -481,6 +481,10 @@ fn answer(a: &Answer) -> Vec<u8> {
         }
         Outcome::Deleting => "deleting",
         Outcome::Deleted => "deleted",
+        Outcome::Taking => "taking",
+        Outcome::Taken => "taken",
+        Outcome::Restoring => "restoring",
+        Outcome::Restored => "restored",
         Outcome::Refused(why) => {
             said.insert("word".to_owned(), why.word().into());
             said.insert("reason".to_owned(), why.to_string().into());

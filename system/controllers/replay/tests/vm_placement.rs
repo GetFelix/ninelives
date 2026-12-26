@@ -127,7 +127,8 @@ impl Drivers {
                 (None, _) if key.starts_with(COPY) => json!({"state": "new", "here": false}),
                 (v, true) => json!({"state": "running", "here": v.is_some()}),
                 (Some(v), false) => {
-                    json!({"state": "present", "length": v["length"], "owner": v["owner"]})
+                    json!({"state": "present", "length": v["length"], "owner": v["owner"],
+                        "snapshots": v["snapshots"], "rolled": v["roll_back"]["number"]})
                 }
                 (None, false) => json!({"state": "deleted"}),
             };
@@ -176,7 +177,7 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
         nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
     }
     let bus = ["virtio", "scsi", "sata"][at as usize % 3];
-    match roll(14) {
+    match roll(17) {
         0..=2 => {
             let mut body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
                 "disks": [{"size_gib": 1, "boot": true}, {"size_gib": 2}],
@@ -223,6 +224,17 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
             let body = json!({"ends": 9, "vms": vms, "networks": {}});
             asked(at, by, "vm/copy", "try", body)
         }
+        13..=15 => {
+            let of = [volume, format!("{vm}-disk1")][at as usize % 2].clone();
+            let name = json!({"name": format!("s{}", roll(2))});
+            let from = json!({"size_gib": 4, "from": format!("{of}/s{}", roll(2))});
+            match roll(7) {
+                0..=2 => asked(at, by, "volume/snapshot", &of, name),
+                3 | 4 => asked(at, by, "volume/rollback", &of, name),
+                5 => asked(at, by, "volume/delete-snapshot", &of, name),
+                _ => asked(at, by, "volume/create", &format!("d{}", roll(6)), from),
+            }
+        }
         _ if roll(3) == 0 => asked(at, by, "vm/keep", "try", json!({})),
         _ => {
             let vm = format!("try-{}", 1 + roll(2));
@@ -244,7 +256,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         first.extend(machine(host, 16, 16_384));
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
-    let (mut quiet, mut stops, mut copied) = (0, 0, 0);
+    let (mut quiet, mut stops, mut copied, mut taken) = (0, 0, 0, 0);
     for n in 0..1_200 {
         let mut record = match first.pop_front() {
             Some(first) => first,
@@ -274,6 +286,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                 running += out.iter().filter(|(.., v)| v.contains("\"spec\":")).count();
                 quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
                 copied += out.iter().filter(|(.., v)| v.contains("copied")).count();
+                taken += out.iter().filter(|(.., v)| v.contains("\"taken\"")).count();
                 stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
                 drivers.told(&out);
             }
@@ -281,8 +294,14 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         }
     }
     assert!(
-        answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 3 && copied > 2,
-        "{answers} {running} {rejected} {quiet} {stops} {copied}"
+        answers > 300
+            && running > 30
+            && rejected > 20
+            && quiet > 5
+            && stops > 3
+            && copied > 2
+            && taken > 3,
+        "{answers} {running} {rejected} {quiet} {stops} {copied} {taken}"
     );
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
@@ -482,6 +501,37 @@ fn a_network_and_a_vm_by_request() {
         json!({"volumes": "delete"}),
     ));
     system.put(asked(9, "p:ann", "network/delete", "try-prod", json!({})));
+
+    // Its volume at a moment, back to it, and another volume from it.
+    system.put(asked(
+        10,
+        "p:ann",
+        "vm/stop",
+        "web",
+        json!({"how": "clean"}),
+    ));
+    let before = json!({"name": "before"});
+    let ask = |kind, body: &Value| asked(11, "p:ann", kind, "data", body.clone());
+    system.put(ask("volume/snapshot", &before));
+    system.put(ask("volume/rollback", &before));
+    let from = json!({"size_gib": 6, "from": "data/before"});
+    system.put(asked(12, "p:ann", "volume/create", "more", from));
+    system.put(ask("volume/delete-snapshot", &before));
+    let done = |outcome: &str| {
+        let is = format!("\"outcome\":\"{outcome}\"");
+        let mut answers = system
+            .seen
+            .iter()
+            .filter(|((o, _), _)| o.ends_with("answers"));
+        answers.any(|(_, v)| v.contains(&is) && v.contains("\"volume\":\"data\""))
+    };
+    assert!(done("taken") && done("restored") && done("deleted"));
+    let more = system.get("vm-placement out", "volume/more").unwrap();
+    assert_eq!(
+        (&more["from"], &more["host"]),
+        (&json!("data/before"), &json!("a"))
+    );
+    system.put(asked(13, "p:ann", "volume/delete", "more", json!({})));
 
     let body = json!({"volumes": "delete"});
     system.put(asked(5, "p:ann", "vm/delete", "web", body));

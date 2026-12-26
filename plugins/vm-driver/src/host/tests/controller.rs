@@ -399,6 +399,111 @@ async fn what_a_machine_refuses_is_in_the_vms_record() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A volume is snapshotted, put back and copied while its VM is off, on a real
+/// store, and never while the VM has it open.
+#[tokio::test]
+async fn a_volumes_snapshots_come_and_go_by_request() {
+    use std::os::unix::fs::FileExt as _;
+
+    let dir = std::env::temp_dir().join(format!("nl-vm-snapshots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(Mutex::new(Store::open(&dir, 8 << 30).unwrap()));
+    let volumes = VolumePlugin::new(StoreVolumes(store.clone()), "a".to_owned());
+    let vms = VmPlugin::new(Vms::default(), machine());
+    let mut c = Cluster::default();
+    c.has(&vms).await;
+    c.has(&volumes).await;
+    let id = |c: &Cluster, volume: &str| {
+        let key = format!("volume/{volume}");
+        c.out[&key]["id"].as_str().unwrap().to_owned()
+    };
+    let file = |id: &str| {
+        let path = dir.join("volumes").join(format!("{id}.raw"));
+        let file = std::fs::File::options().read(true).write(true).open(path);
+        file.unwrap()
+    };
+    let holds = |id: &str| {
+        let mut buf = [0; 3];
+        file(id).read_exact_at(&mut buf, 0).unwrap();
+        buf
+    };
+    let said = |c: &mut Cluster| -> Vec<String> {
+        let said = c.answers.drain(..);
+        let word = |a: &Value| {
+            a.get("word")
+                .unwrap_or(&a["outcome"])
+                .as_str()
+                .map(str::to_owned)
+        };
+        said.map(|a| word(&a).unwrap()).collect()
+    };
+
+    let db = json!({"vcpus": 1, "memory_mib": 512,
+        "disks": [{"size_gib": 1, "boot": true, "name": "data"}]});
+    c.asked("vm/create", "db", db);
+    c.driver(&volumes).await;
+    c.driver(&vms).await;
+    let data = id(&c, "data");
+    let volume = VolumeId::new(&data).unwrap();
+    let vm = VolumeId::new("db").unwrap();
+    let qemu = store
+        .lock()
+        .unwrap()
+        .attach(&volume, &vm, 2, 1, false, false)
+        .unwrap();
+    file(&data).write_all_at(b"one", 0).unwrap();
+    c.driver(&volumes).await;
+    assert_eq!(said(&mut c), ["placed"]);
+
+    // Running, then told to stop and still at it.
+    let name = json!({"name": "before"});
+    c.asked("volume/snapshot", "data", name.clone());
+    c.asked("vm/stop", "db", json!({"how": "clean"}));
+    c.asked("volume/snapshot", "data", name.clone());
+    assert_eq!(said(&mut c), ["running", "changed", "running"]);
+    c.driver(&vms).await;
+    drop(qemu);
+    store.lock().unwrap().detach(&vm, 2).unwrap();
+    c.driver(&volumes).await;
+
+    c.asked("volume/snapshot", "data", name.clone());
+    c.driver(&volumes).await;
+    assert_eq!(said(&mut c), ["taking", "taken"]);
+    file(&data).write_all_at(b"two", 0).unwrap();
+    // Started again before the roll back is done: the VM waits for it.
+    c.asked("volume/rollback", "data", name.clone());
+    c.asked("vm/start", "db", json!({}));
+    c.driver(&vms).await;
+    assert_eq!(vms.host.spec("db"), None);
+    c.driver(&volumes).await;
+    assert_eq!(holds(&data), *b"one");
+    c.driver(&vms).await;
+    assert!(vms.host.spec("db").is_some());
+    assert_eq!(said(&mut c), ["restoring", "changed", "restored"]);
+
+    // Another volume from it, for which the VM needn't stop.
+    let from = json!({"size_gib": 2, "from": "data/before"});
+    c.asked("volume/create", "copy", from);
+    c.driver(&volumes).await;
+    let copy = id(&c, "copy");
+    assert_eq!(holds(&copy), *b"one");
+    assert_eq!(file(&copy).metadata().unwrap().len(), 2 << 30);
+    c.asked("volume/delete-snapshot", "data", name);
+    c.driver(&volumes).await;
+    assert_eq!(said(&mut c), ["made", "deleting", "deleted"]);
+    assert_eq!(c.out["volume/data"].get("snapshots"), None);
+    let web = json!({"vcpus": 1, "memory_mib": 512,
+        "disks": [{"volume": "copy", "boot": true}]});
+    c.asked("vm/create", "web", web);
+    c.driver(&volumes).await;
+    c.driver(&vms).await;
+    assert!(vms.host.spec("web").is_some());
+    let facts = store.lock().unwrap().facts().unwrap();
+    assert_eq!((facts.volumes, facts.snapshots), (4, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An XFS on a sparse file, unmounted at the end. Mounting one takes root and
 /// mkfs.xfs.
 struct Xfs(PathBuf);

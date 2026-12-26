@@ -121,6 +121,7 @@ fn volume(host: &str, id: &str, length: Option<u64>, owner: &str) -> Input {
         id: id.to_owned(),
         length,
         owner: length.map(|_| owner.to_owned()),
+        has: Has::default(),
         why: None,
     }
 }
@@ -693,10 +694,10 @@ fn where_a_volume_is_decides_where_its_vm_goes() {
         made(&mut p, 3, "c", json!({"size_gib": 1, "copies": 2})),
         Outcome::Refused(Refusal::NotOffered("two copies"))
     );
-    assert!(matches!(
-        made(&mut p, 3, "c", json!({"size_gib": 1, "from": "a@before"})),
-        Outcome::Refused(Refusal::NotOffered(_))
-    ));
+    assert_eq!(
+        made(&mut p, 3, "c", json!({"size_gib": 1, "from": "a/before"})),
+        Outcome::Refused(Refusal::NoSnapshot("a/before".to_owned()))
+    );
     assert_eq!(
         made(
             &mut p,
@@ -921,12 +922,13 @@ pub(super) fn whole(p: &Placement) {
         };
         let e = promised.entry(host.clone()).or_default();
         e.need = e.need.plus(v.need());
-        if v.owner.is_some() && !v.file.gone {
+        if v.filed() && !v.file.gone {
             let l = lists.entry(host.clone()).or_default();
             l.volumes.insert(v.id.clone());
         }
     }
     copies::tests::whole(p, &mut lists);
+    snapshots::tests::whole(p);
     assert_eq!(p.promised, promised);
     let unplaced = p.vols.values().filter(|v| v.host.is_none()).count();
     assert_eq!(p.unplaced as usize, unplaced);
@@ -960,7 +962,7 @@ fn no_step_leaves_anything_out() {
     let mut told: Vec<(String, Option<serde_json::Value>)> = Vec::new();
     let mut hosts: BTreeMap<String, String> = BTreeMap::new();
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for offset in 0..12_000 {
+    for offset in 0..16_000 {
         let mut some = || match roll(6) {
             0 => format!("try{}-a", roll(2)),
             n => format!("vm{n}"),
@@ -978,7 +980,7 @@ fn no_step_leaves_anything_out() {
         };
         let plain =
             json!({"vcpus": 1, "memory_mib": 256, "disks": [{"size_gib": 2, "boot": true}]});
-        let out = match roll(26) {
+        let out = match roll(32) {
             0 | 1 => p.step(decision(offset, &name, "ninelives:vm/create@1", vm(""))),
             2 => p.step(decision(offset, &name, "ninelives:vm/create@1", plain)),
             3 => {
@@ -1036,6 +1038,24 @@ fn no_step_leaves_anything_out() {
                 let body = json!({"volumes": "keep"});
                 p.step(decision(offset, &name, "ninelives:vm/delete@1", body))
             }
+            14..=18 => {
+                let of = [volume, format!("{name}-disk0")];
+                let of = &of[usize::try_from(roll(2)).unwrap()];
+                let snap = format!("s{}", roll(3));
+                let named = json!({"name": snap});
+                let (kind, key, body) = match roll(8) {
+                    0..=2 => ("snapshot", of.clone(), named),
+                    3 | 4 => ("rollback", of.clone(), named),
+                    5 => ("delete-snapshot", of.clone(), named),
+                    _ => {
+                        let from = format!("{of}/{snap}");
+                        let body = json!({"size_gib": 1 + roll(3), "from": from});
+                        ("create", format!("d{}", roll(5)), body)
+                    }
+                };
+                let kind = format!("ninelives:volume/{kind}@1");
+                p.step(decision(offset, &key, &kind, body))
+            }
             // A driver does one thing it was told, not always the oldest.
             _ if told.is_empty() => continue,
             _ => {
@@ -1055,7 +1075,10 @@ fn no_step_leaves_anything_out() {
                         json!({"state": "ended"})
                     }
                     (Some(v), false) => {
-                        json!({"state": "present", "length": v["length"], "owner": v["owner"]})
+                        json!({"state": "present", "length": v["length"], "owner": v["owner"],
+                               "attached": (roll(8) == 0).then_some(1),
+                               "snapshots": v.get("snapshots").unwrap_or(&json!([])),
+                               "rolled": v.get("roll_back").map_or(&json!(0), |b| &b["number"])})
                     }
                     (None, false) => json!({"state": "deleted"}),
                 };
@@ -1118,6 +1141,14 @@ fn no_step_leaves_anything_out() {
         "copying",
         "copied",
         "given_up",
+        "Taking",
+        "Taken",
+        "Restoring",
+        "Restored",
+        "running",
+        "not_ready",
+        "no_snapshot",
+        "snapshot_exists",
     ] {
         assert!(
             counts.get(what).is_some_and(|n| *n >= 10),

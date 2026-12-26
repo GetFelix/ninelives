@@ -166,6 +166,7 @@ impl Placed {
                 id: id.to_owned(),
                 length: v["length"].as_u64(),
                 owner: v["owner"].as_str().map(str::to_owned),
+                has: nl_vm_placement::placement::Has::default(),
                 why: None,
             });
         }

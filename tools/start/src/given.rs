@@ -128,10 +128,16 @@ pub fn vm_start(name: &str) -> Request {
     request("vm/start", name, json!({}))
 }
 
-/// `ninelives:vm/stop@1` of VM `name`: a clean stop, the only one admission
-/// takes.
+/// `ninelives:vm/stop@1` of VM `name`: a clean stop, which its machine ends
+/// after two minutes, as the request names no time of its own.
 pub fn vm_stop(name: &str) -> Request {
     request("vm/stop", name, json!({"how": "clean"}))
+}
+
+/// `ninelives:vm/restart@1` of VM `name`: such a stop, and a start with what
+/// was changed since the last one. A VM that is off is started.
+pub fn vm_restart(name: &str) -> Request {
+    request("vm/restart", name, json!({"how": "clean"}))
 }
 
 /// The addresses a network hands out, `<first>-<last>`.

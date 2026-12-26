@@ -288,8 +288,8 @@ pub(super) fn One(name: String) -> Element {
     }
 }
 
-/// What to ask of its power: the other of what is wanted, or either when that
-/// is not known.
+/// What to ask of its power: a stop or a restart if it is wanted on, a start if
+/// not, and a stop or a start when that is not known.
 fn powers(vm: &Vm) -> Vec<(Ask, &'static str)> {
     let on = wants(vm).map(|w| w.on);
     let vm = || vm.name.clone();
@@ -297,9 +297,10 @@ fn powers(vm: &Vm) -> Vec<(Ask, &'static str)> {
     if on != Some(false) {
         out.push((Ask::Stop { vm: vm() }, "Stop"));
     }
-    if on != Some(true) {
-        out.push((Ask::Start { vm: vm() }, "Start"));
-    }
+    out.push(match on {
+        Some(true) => (Ask::Restart { vm: vm() }, "Restart"),
+        _ => (Ask::Start { vm: vm() }, "Start"),
+    });
     out
 }
 
@@ -416,7 +417,7 @@ fn Found(vm: Vm, stand: Stand, stale: bool, unlisted: bool) -> Element {
                         p { style: "margin:0", "{stand.means}" }
                     }
                     if changed {
-                        p { style: "margin:0", "It was changed after it started. It takes the change at its next start." }
+                        p { style: "margin:0", "What is wanted of it changed after it started, such as its disks, its size or an address. It takes that at its next start, if not sooner." }
                     }
                 }
                 dt { "Machine" }
@@ -743,7 +744,7 @@ mod tests {
             let all = powers(&named(name)).into_iter();
             all.map(|(_, label)| label).collect::<Vec<_>>()
         };
-        assert_eq!(labels("db"), ["Stop"]);
+        assert_eq!(labels("db"), ["Stop", "Restart"]);
         assert_eq!(labels("batch"), ["Start"]);
         // What is wanted of it was not read.
         assert_eq!(labels("files"), ["Stop", "Start"]);

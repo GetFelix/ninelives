@@ -1,4 +1,4 @@
-//! Starting and stopping a virtual machine, and attaching and detaching a
+//! Starting, stopping and restarting a virtual machine, and attaching and detaching a
 //! volume: what is opened from its page, and what came of the last request.
 //! What is sent, and by whom, is in src/changes.rs.
 
@@ -117,18 +117,36 @@ pub(super) fn Opened(
     }
 }
 
-/// What a start leaves out, if it is sent now.
-fn early(ask: &Ask, late: &[String]) -> Option<String> {
-    let Ask::Start { vm } = ask else {
-        return None;
+/// What to know before it is sent now: which disks a start would leave out or
+/// a restart waits for, or that a restart may start a VM that is off. `running`
+/// are those that are wanted on.
+fn early(ask: &Ask, late: &[String], running: &[String]) -> Option<String> {
+    let (vm, restart) = match ask {
+        Ask::Start { vm } => (vm, false),
+        Ask::Restart { vm }
+        | Ask::Attach {
+            vm, restart: true, ..
+        } => (vm, true),
+        _ => return None,
     };
+    if ask.restarts_after() && !running.contains(vm) {
+        return Some(format!(
+            "{vm} is not known to run now. If it is off, the restart starts it."
+        ));
+    }
     let (are, them) = match late {
         [] => return None,
         [_] => ("is", "it"),
         _ => ("are", "them"),
     };
+    let then = match restart {
+        true => format!("If you restart it now, it runs on and restarts once it has {them}."),
+        false => format!(
+            "If you start it now, it runs without {them}. Wait until Disks below no longer says so."
+        ),
+    };
     Some(format!(
-        "{} {are} not handed over to {vm} yet. If you start it now, it runs without {them}. Wait until Disks below no longer says so.",
+        "{} {are} not handed over to {vm} yet. {then}",
         late.join(", ")
     ))
 }
@@ -148,6 +166,12 @@ fn told(ask: &Ask) -> (String, String) {
             format!("Stop {vm}"),
             format!(
                 "{vm} is asked to power down. Its machine ends it after two minutes if it does not go. Its volumes and addresses stay."
+            ),
+        ),
+        Ask::Restart { vm } => (
+            format!("Restart {vm}"),
+            format!(
+                "{vm}'s machine powers it down, ends it after two minutes if it does not go, and starts it again with the changes that were made to it. It is off for a short while. If it is off already, it is started."
             ),
         ),
         Ask::Attach {
@@ -189,6 +213,7 @@ fn button(ask: &Ask) -> String {
         Ask::Make(_) => "Make".to_string(),
         Ask::Start { vm } => format!("Start {vm}"),
         Ask::Stop { vm } => format!("Stop {vm}"),
+        Ask::Restart { vm } => format!("Restart {vm}"),
         Ask::Attach { restart: true, .. } => "Attach and restart".to_string(),
         Ask::Attach { .. } => "Attach".to_string(),
         Ask::Detach { .. } => "Detach".to_string(),
@@ -247,7 +272,7 @@ fn Open(
             },
             h2 { class: "panel-title", "{title}" }
             p { "{does}" }
-            if let Some(why) = early(&ask, &late) {
+            if let Some(why) = early(&ask, &late, &running) {
                 div { class: "callout", role: "alert", "{why}" }
             }
             Fields { opening, noun, picks, running, ask: ask.clone() }
@@ -294,28 +319,31 @@ fn Open(
     }
 }
 
-/// The commands that send the same, and the requests as they are sent. Those are
-/// long, so they are closed at first and leave the button in sight.
+/// The command that sends the same, and the requests as they are sent. Those are
+/// long, so they are closed at first and leave the button in sight, unless there
+/// is no command to read.
 #[component]
 pub(super) fn Requests(plan: changes::Plan) -> Element {
     let several = plan.requests.len() > 1;
-    let commands = plan.ask.commands().join("\n");
+    let command = plan.ask.command();
     rsx! {
         p { class: "muted",
-            if several {
-                "Three requests to admission, sent as you, each once and only after the one before it is seen to be done. These commands do the same, but fx does not look whether somebody else changed it before it stops or starts it. Wait until it is off before the second, and until it has the volume before the third:"
-            } else {
-                "One request to admission, sent as you. This command sends the same:"
+            match (&command, several) {
+                (_, true) => "Two requests to admission, sent as you, each once: the attach, and the restart only once the attach is done. fx has this command for the first, and none for the restart:",
+                (Some(_), _) => "One request to admission, sent as you. This command sends the same:",
+                (None, _) => "One request to admission, sent as you. fx has no command for it.",
             }
         }
-        pre { class: "code", "{commands}" }
-        details {
+        if let Some(command) = &command {
+            pre { class: "code", "{command}" }
+        }
+        details { open: command.is_none(),
             summary {
                 if several { "The exact requests" } else { "The exact request" }
             }
             if several {
                 p { class: "muted",
-                    "Each says, as its “if”, which request it was made after, so admission refuses it if somebody else asked for something about this virtual machine since. The second and the third get theirs once the one before is sent."
+                    "The second also gets an “if” that names the first, once that is sent. So admission refuses the restart if somebody else asked for something about this virtual machine in between."
                 }
             }
             for (i , request) in plan.requests.iter().enumerate() {
@@ -342,7 +370,9 @@ fn Fields(opening: Opening, noun: Noun, picks: Picks, running: Vec<String>, ask:
             _,
         ) => {
             let (with_serial, with_restart) = (ask.clone(), ask.clone());
-            let on = running.contains(&vm);
+            // Also once it is off, so that a restart that was chosen can be
+            // taken back.
+            let on = running.contains(&vm) || restart;
             rsx! {
                 if noun == Noun::Volume {
                     Pick {
@@ -435,7 +465,7 @@ fn Fields(opening: Opening, noun: Noun, picks: Picks, running: Vec<String>, ask:
 fn When(vm: String, restart: bool, onpick: EventHandler<bool>) -> Element {
     rsx! {
         fieldset { class: "choice",
-            legend { "{vm} runs. When does it get the volume?" }
+            legend { "When does {vm} get the volume?" }
             label {
                 input {
                     r#type: "radio",
@@ -445,7 +475,7 @@ fn When(vm: String, restart: bool, onpick: EventHandler<bool>) -> Element {
                 }
                 span {
                     "At its next start"
-                    span { class: "hint", "{vm} runs on as it is. It sees the volume once somebody has stopped and started it." }
+                    span { class: "hint", "{vm} runs on. It has the volume once somebody restarts it, or sooner if its machine can give it to a virtual machine that runs." }
                 }
             }
             label {
@@ -458,7 +488,7 @@ fn When(vm: String, restart: bool, onpick: EventHandler<bool>) -> Element {
                 span {
                     "Attach and restart"
                     span { class: "hint",
-                        "{vm} is stopped, given the volume once it is off, and then started. It is off for a few minutes. If a step fails, {vm} can stay off, and this page says what to press next. Keep this app open until it is done: closing it sends nothing more, and {vm} stays off."
+                        "{vm} is given the volume and then restarted, so it is off for a short while. If the attach is refused, {vm} runs on as it is. The second request follows as soon as the first is answered. Closing this app after that changes nothing."
                     }
                 }
             }
@@ -616,18 +646,41 @@ mod tests {
             vm: "db".to_string(),
         };
         let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        assert_eq!(early(&start, &[]), None);
-        let one = early(&start, &names(&["logs"])).unwrap();
+        assert_eq!(early(&start, &[], &[]), None);
+        let one = early(&start, &names(&["logs"]), &[]).unwrap();
         assert!(
             one.starts_with("logs is not handed over to db yet."),
             "{one}"
         );
-        let two = early(&start, &names(&["logs", "mail"])).unwrap();
+        let two = early(&start, &names(&["logs", "mail"]), &[]).unwrap();
         assert!(two.starts_with("logs, mail are not"), "{two}");
         let stop = Ask::Stop {
             vm: "db".to_string(),
         };
-        assert_eq!(early(&stop, &names(&["logs"])), None);
+        assert_eq!(early(&stop, &names(&["logs"]), &[]), None);
+    }
+
+    #[test]
+    fn a_restart_says_what_it_waits_for_and_that_it_can_start_a_vm() {
+        let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let db = || "db".to_string();
+        let attach = |restart| Ask::Attach {
+            volume: "logs".to_string(),
+            vm: db(),
+            serial: String::new(),
+            restart,
+        };
+        for ask in [Ask::Restart { vm: db() }, attach(true)] {
+            assert_eq!(early(&ask, &[], &names(&["db"])), None);
+            let waits = early(&ask, &names(&["mail"]), &names(&["db"])).unwrap();
+            assert!(
+                waits.ends_with("it runs on and restarts once it has it."),
+                "{waits}"
+            );
+        }
+        let off = early(&attach(true), &[], &names(&["web"])).unwrap();
+        assert!(off.contains("the restart starts it"), "{off}");
+        assert_eq!(early(&attach(false), &[], &[]), None);
     }
 
     #[test]
@@ -648,5 +701,15 @@ mod tests {
             vm: "db".to_string(),
         };
         assert!(told(&stop).1.contains("two minutes"));
+        let restart = Ask::Restart {
+            vm: "db".to_string(),
+        };
+        assert_eq!(told(&restart).0, "Restart db");
+        assert_eq!(button(&restart), "Restart db");
+        assert!(
+            told(&restart)
+                .1
+                .contains("If it is off already, it is started")
+        );
     }
 }

@@ -267,6 +267,21 @@ fn each_disk_is_named_by_its_volume() {
     );
 }
 
+/// An imported guest may have no driver for another bus.
+#[test]
+fn a_disk_keeps_the_bus_it_was_asked_for_on() {
+    let described = Described {
+        body: json!({"disks": [{"volume": "old-pc", "boot": true, "bus": "sata"}]}),
+        decision: 26,
+        seen: 30,
+    };
+    let disks = disks(&described, &placement(&[])).unwrap();
+    assert_eq!(
+        disks[0].json(),
+        json!({"volume": "old-pc", "boot": true, "bus": "sata"})
+    );
+}
+
 #[test]
 fn a_disk_with_no_volume_is_said() {
     let described = Described {

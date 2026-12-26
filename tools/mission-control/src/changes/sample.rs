@@ -53,8 +53,9 @@ pub(super) fn opened(shown: &str) -> Option<Ask> {
     let vm = "db".to_string();
     Some(match shown {
         "attach" => attach(false),
-        "restart" => attach(true),
+        "attach-restart" => attach(true),
         "stop" => Ask::Stop { vm },
+        "restart" => Ask::Restart { vm },
         "start" => Ask::Start {
             vm: "batch".to_string(),
         },
@@ -76,12 +77,12 @@ pub(crate) fn plan(ask: &Ask) -> Option<Plan> {
             Noun::Vm => &[include_str!("sample/vm.json")],
         },
         Ask::Stop { vm } if vm == "db" => &[include_str!("sample/stop.json")],
+        Ask::Restart { vm } if vm == "db" => &[include_str!("sample/restart.json")],
         Ask::Start { vm } if vm == "batch" => &[include_str!("sample/start.json")],
         ask if *ask == attach(false) => &[include_str!("sample/attach.json")],
         ask if *ask == attach(true) => &[
-            include_str!("sample/stop-first.json"),
+            include_str!("sample/attach.json"),
             include_str!("sample/restart.json"),
-            include_str!("sample/start-db.json"),
         ],
         _ => return None,
     };
@@ -129,18 +130,18 @@ pub(super) fn last(shown: &str) -> Option<Last> {
         "volume-asking" => (make(Noun::Volume), Vec::new(), false),
         "volume-made" => (
             make(Noun::Volume),
-            vec![(Step::Only, did(placed, "made", None))],
+            vec![(Step::First, did(placed, "made", None))],
             true,
         ),
         "network-made" => (
             make(Noun::Network),
-            vec![(Step::Only, did("the address controller", "made", None))],
+            vec![(Step::First, did("the address controller", "made", None))],
             true,
         ),
         "network-refused" => (
             make(Noun::Network),
             vec![(
-                Step::Only,
+                Step::First,
                 refused(
                     "admission",
                     "no_grant",
@@ -153,7 +154,7 @@ pub(super) fn last(shown: &str) -> Option<Last> {
         "vm-refused" => (
             make(Noun::Vm),
             vec![(
-                Step::Only,
+                Step::First,
                 refused(
                     placed,
                     "no_room",
@@ -169,31 +170,35 @@ pub(super) fn last(shown: &str) -> Option<Last> {
         "vm-maybe" => (
             make(Noun::Vm),
             vec![(
-                Step::Only,
+                Step::First,
                 Sent::Maybe("No answer within 5 seconds.".to_string()),
             )],
             true,
         ),
         "vm-made" => (
             make(Noun::Vm),
-            vec![(Step::Only, did(placed, "placed", Some("worker-3")))],
+            vec![(Step::First, did(placed, "placed", Some("worker-3")))],
             true,
         ),
-        "attached" => (attach(false), vec![(Step::Only, changed())], true),
-        "restarting" => (
+        "attached" => (attach(false), vec![(Step::First, changed())], true),
+        "restarting" => (attach(true), vec![(Step::First, changed())], false),
+        "restarted" => (
             attach(true),
-            vec![(Step::Look, Sent::Seen), (Step::Stop, changed())],
-            false,
+            vec![(Step::First, changed()), (Step::Restart, changed())],
+            true,
         ),
-        "halted" => (
+        "not-restarted" => (
             attach(true),
             vec![
-                (Step::Look, Sent::Seen),
-                (Step::Stop, changed()),
-                (Step::Off, Sent::Seen),
+                (Step::First, changed()),
                 (
-                    Step::Attach,
-                    refused(placed, "attached", "reports is attached to web.", &[]),
+                    Step::Restart,
+                    refused(
+                        "admission",
+                        "no_grant",
+                        "You have no vm.stop on vm:db.",
+                        &[],
+                    ),
                 ),
             ],
             true,

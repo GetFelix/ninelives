@@ -20,9 +20,7 @@ fn form(noun: Noun, fields: &[(&str, &str)]) -> Form {
 /// What is published for `ask`, without the spaces it is shown with.
 fn sent(ask: &Ask) -> String {
     let plan = made(ask).unwrap_or_else(|| panic!("{:?}", faults(ask)));
-    let Some(Ready::One(request)) = &plan.ready else {
-        panic!("one request");
-    };
+    let request = plan.ready.unwrap();
     assert_eq!(plan.requests, [request.shown()]);
     String::from_utf8(request.encode()).unwrap()
 }
@@ -218,15 +216,19 @@ fn a_private_key_is_never_part_of_a_request() {
 }
 
 #[test]
-fn a_start_and_a_stop_are_fxs() {
+fn a_start_and_a_stop_are_fxs_and_a_restart_is_a_stops_body() {
     let vm = "db".to_string();
     assert_eq!(
         sent(&Ask::Start { vm: vm.clone() }),
         r#"{"body":{},"format":2,"key":"db","type":"ninelives:vm/start@1"}"#
     );
     assert_eq!(
-        sent(&Ask::Stop { vm }),
+        sent(&Ask::Stop { vm: vm.clone() }),
         r#"{"body":{"how":"clean"},"format":2,"key":"db","type":"ninelives:vm/stop@1"}"#
+    );
+    assert_eq!(
+        sent(&Ask::Restart { vm }),
+        r#"{"body":{"how":"clean"},"format":2,"key":"db","type":"ninelives:vm/restart@1"}"#
     );
 }
 
@@ -256,9 +258,7 @@ fn an_attach_and_a_detach_are_the_vm_whole_on_what_was_read() {
     let known = run(Known::read(&log, "db", None)).unwrap();
     let one = |ask: &Ask| {
         let plan = planned(&known, ask).unwrap();
-        let Some(Ready::One(request)) = &plan.ready else {
-            panic!("one request");
-        };
+        let request = plan.ready.unwrap();
         assert_eq!(plan.requests, [request.shown()]);
         String::from_utf8(request.encode()).unwrap()
     };
@@ -283,29 +283,15 @@ fn an_attach_and_a_detach_are_the_vm_whole_on_what_was_read() {
     let boot = planned(&known, &detach("db-disk0")).unwrap_err();
     assert!(boot.contains("boot disk"), "{boot}");
 
-    // What would be refused after the stop is said before anything is sent.
-    let none = planned(&known, &attach(true)).unwrap_err();
-    assert!(none.contains("No record of the volume logs"), "{none}");
-
-    // With a restart each request is shown with the `if` that is known, and is
-    // made from what was read since.
-    let mut log = log;
-    let logs = br#"{"format":1,"id":"v9","length":1,"owner":"ann","made":0}"#;
-    log.put("wl.vm-placement.out", 2, keyed("volume/logs", logs));
-    let known = run(Known::read(&log, "db", Some(known.volumes))).unwrap();
+    // With a restart it is the same attach, and what follows it.
     let plan = planned(&known, &attach(true)).unwrap();
-    let [stop, change, start] = plan.requests.as_slice() else {
+    let alone = planned(&known, &attach(false)).unwrap();
+    assert_eq!(plan.ready, alone.ready);
+    let [first, second] = plan.requests.as_slice() else {
         panic!("{:?}", plan.requests);
     };
-    assert!(stop.contains("vm/stop@1") && stop.contains(r#""if": 6"#));
-    assert!(start.contains("vm/start@1") && !start.contains(r#""if""#));
-    assert!(change.contains("vm/reconfigure@1") && !change.contains(r#""if""#));
-    let Some(Ready::Restart(asked)) = plan.ready else {
-        panic!("a restart");
-    };
-    assert_eq!(asked.shown.seen, Some(6));
-    assert_eq!((asked.vm, asked.volume), (vm.clone(), volume.clone()));
-    assert_eq!(asked.serial.as_deref(), Some("logs"));
+    assert_eq!(*first, alone.requests[0]);
+    assert!(second.contains("vm/restart@1") && !second.contains(r#""if""#));
 }
 
 #[test]
@@ -327,28 +313,24 @@ fn the_samples_requests_are_what_would_be_sent() {
         let shown = crate::changes::sample_plan(&ask).unwrap();
         assert_eq!(shown.requests, real.requests);
     }
-    for state in ["stop", "start"] {
+    for state in ["stop", "start", "restart"] {
         let ask = opened(Some(state)).unwrap();
         let shown = crate::changes::sample_plan(&ask).unwrap();
         assert_eq!(shown.requests, made(&ask).unwrap().requests, "{state}");
     }
-    for state in ["attach", "restart"] {
+    for (state, requests) in [("attach", 1), ("attach-restart", 2)] {
         let ask = opened(Some(state)).unwrap();
         let shown = crate::changes::sample_plan(&ask).unwrap();
         assert!(faults(&ask).is_empty(), "{state}");
-        let commands = ask.commands().len();
-        assert_eq!(shown.requests.len(), commands, "{state}");
-        let attaches = shown
-            .requests
-            .iter()
-            .find(|r| r.contains("vm/reconfigure@1"));
-        // One is sent on what was read, and one on the stop before it.
-        let named = attaches.unwrap().contains(r#""if""#);
-        assert_eq!(named, state == "attach");
-        // So is the stop of a restart. A stop by itself is sent as fx sends it.
-        let stops = shown.requests.iter().filter(|r| r.contains("vm/stop@1"));
-        assert!(stops.clone().all(|r| r.contains(r#""if""#)));
-        assert_eq!(stops.count(), usize::from(state == "restart"));
+        assert_eq!(shown.requests.len(), requests, "{state}");
+        let attach = &shown.requests[0];
+        assert!(attach.contains("vm/reconfigure@1") && attach.contains(r#""if""#));
+        let restart = made(&opened(Some("restart")).unwrap()).unwrap();
+        assert!(
+            shown.requests[1..]
+                .iter()
+                .all(|r| *r == restart.requests[0])
+        );
     }
 }
 
@@ -453,13 +435,6 @@ fn an_answer_that_was_lost_is_never_said_to_be_nothing() {
     assert_eq!(stopped(unsettled), Sent::Unsettled(why.clone()));
     assert_eq!(stopped(Stopped::Unasked(lost())), Sent::Kept(why.clone()));
 
-    // A step whose answer was told is not told again.
-    let at = restart::Step::Attach;
-    assert_eq!(halted(Halted::Settled(at)), (Step::Attach, None));
-    let not = Halted::Stopped(at, Stopped::Unasked(lost()));
-    assert_eq!(halted(not), (Step::Attach, Some(Sent::Kept(why.clone()))));
-    let seen = Halted::Seen(restart::Step::Off, "no answer".to_string());
-    assert_eq!(halted(seen), (Step::Off, Some(Sent::Waited(why))));
-    let taken = Halted::Started(restart::Step::Disk);
-    assert_eq!(halted(taken), (Step::Disk, Some(Sent::Taken)));
+    assert_eq!(at(restart::Step::Attach), Step::First);
+    assert_eq!(at(restart::Step::Restart), Step::Restart);
 }

@@ -73,7 +73,7 @@ fn named(noun: Noun, name: &str) -> Ask {
 
 /// The title and the rest of how `sent` is told of.
 fn told(ask: Ask, sent: Sent) -> (bool, String, String) {
-    let said = said(&last(ask, vec![(Step::Only, sent)], true)).unwrap();
+    let said = said(&last(ask, vec![(Step::First, sent)], true)).unwrap();
     (said.fine, said.title, said.detail)
 }
 
@@ -85,7 +85,7 @@ fn a_request_waits_until_the_one_before_it_is_over() {
     assert!(!begin(&mut now, Place::Sample, attach(false)));
     assert_eq!(now, first);
     // Between two steps it is not over either.
-    now.as_mut().unwrap().steps.push((Step::Stop, silent()));
+    now.as_mut().unwrap().steps.push((Step::First, silent()));
     assert!(!begin(&mut now, Place::Sample, attach(false)));
     now.as_mut().unwrap().over = true;
     assert!(begin(&mut now, Place::Sample, attach(false)));
@@ -109,15 +109,15 @@ fn an_answer_is_shown_on_the_pages_of_what_it_is_about() {
 }
 
 #[test]
-fn a_restart_is_three_commands_and_the_rest_are_one() {
-    assert_eq!(
-        attach(true).commands(),
-        [
-            "fx vm stop db",
-            "fx volume attach logs db",
-            "fx vm start db"
-        ]
-    );
+fn a_command_is_shown_only_where_fx_has_one() {
+    let restart = Ask::Restart {
+        vm: "db".to_string(),
+    };
+    assert_eq!(restart.command(), None);
+    let attaches = Some("fx volume attach logs db".to_string());
+    assert_eq!(attach(false).command(), attaches);
+    // fx has none for its second request.
+    assert_eq!(attach(true).command(), attaches);
     let with_serial = Ask::Attach {
         volume: "logs".to_string(),
         vm: "db".to_string(),
@@ -125,14 +125,17 @@ fn a_restart_is_three_commands_and_the_rest_are_one() {
         restart: false,
     };
     assert_eq!(
-        with_serial.commands(),
-        ["fx volume attach logs db --serial l1"]
+        with_serial.command().as_deref(),
+        Some("fx volume attach logs db --serial l1")
     );
     let detach = Ask::Detach {
         volume: "logs".to_string(),
         vm: "db".to_string(),
     };
-    assert_eq!(detach.commands(), ["fx volume detach logs db"]);
+    assert_eq!(
+        detach.command().as_deref(),
+        Some("fx volume detach logs db")
+    );
 }
 
 #[test]
@@ -161,9 +164,16 @@ fn what_was_done_says_what_comes_next() {
     let (_, title, rest) = told(stop(), did(placement, "changed", None));
     assert_eq!(title, "db is asked to stop.");
     assert!(rest.contains("two minutes"));
+    let restart = Ask::Restart {
+        vm: "db".to_string(),
+    };
+    let (fine, title, rest) = told(restart, did(placement, "changed", None));
+    assert!(fine);
+    assert_eq!(title, "db is asked to restart.");
+    assert!(rest.contains("two minutes") && rest.contains("runs on until that is"));
     let (_, title, rest) = told(attach(false), did(placement, "changed", None));
     assert_eq!(title, "logs is attached to db.");
-    assert!(rest.starts_with("db sees it from its next start."));
+    assert!(rest.starts_with("db has logs from its next start, or sooner if"));
     // An outcome of a later release is told as it is.
     let (_, title, _) = told(stop(), did(placement, "queued", None));
     assert_eq!(title, "vm-placement answered: queued.");
@@ -185,7 +195,7 @@ fn a_vm_with_an_address_of_its_own_says_where_to_see_whether_it_has_it() {
 
 #[test]
 fn a_refusal_says_who_refused_its_word_and_its_reason() {
-    let last = last(stop(), vec![(Step::Only, refused())], true);
+    let last = last(stop(), vec![(Step::First, refused())], true);
     let said = said(&last).unwrap();
     assert!(!said.fine);
     assert_eq!(said.title, "vm-placement refused to stop db: attached.");
@@ -238,9 +248,15 @@ fn a_request_whose_answer_is_lost_may_have_been_sent() {
     assert_eq!(rest, WHY);
 }
 
-/// How a restart that ended at `step` with `sent` is told of.
+/// How an attach with a restart that ended with `sent` for its first request, or
+/// for its second, is told of.
 fn ended(step: Step, sent: Sent) -> String {
-    let said = said(&last(attach(true), vec![(step, sent)], true)).unwrap();
+    let mut steps = vec![(Step::First, did("vm-placement", "changed", None))];
+    if step == Step::First {
+        steps.clear();
+    }
+    steps.push((step, sent));
+    let said = said(&last(attach(true), steps, true)).unwrap();
     assert!(!said.fine, "{step:?}");
     format!("{} {}", said.title, said.detail)
 }
@@ -257,97 +273,88 @@ fn changed_since() -> Sent {
     }
 }
 
-/// Where the page says that a disk is handed over.
-const HANDED: &str = "Disks on db's page lists it without “not handed over yet”";
-
-/// At each step: which it was, how the VM is left, and what to press next.
+/// The VM was not asked for anything then, so it is as it was.
 #[test]
-fn a_restart_that_stops_says_where_and_what_to_press() {
-    let waited = || Sent::Waited(WHY.to_string());
-    let kept = || Sent::Kept(WHY.to_string());
-
-    for sent in [waited(), kept()] {
-        let text = ended(Step::Look, sent);
-        assert!(text.starts_with("db was not restarted. Why. Nothing was sent."));
-        assert!(text.contains("db is as it was"));
-    }
-
-    for sent in [refused(), kept()] {
-        let text = ended(Step::Stop, sent);
-        assert!(text.contains("step 1 of 3. It changed nothing: logs is not attached"));
-        assert!(text.contains("for the next start"));
-    }
-    for sent in unknown() {
-        let text = ended(Step::Stop, sent);
-        assert!(!text.contains("changed nothing"), "{text}");
-        assert!(text.contains("If it goes off, attach logs"), "{text}");
-        assert!(text.contains(HANDED), "{text}");
-    }
-
-    let text = ended(Step::Off, waited());
-    assert!(text.starts_with("db was asked to stop, and was not seen to be off. Why."));
-    assert!(text.contains("Once it is off, attach logs") && text.contains(HANDED));
-    let text = ended(Step::Off, Sent::Taken);
-    assert!(text.starts_with("Somebody else started db."));
-    assert!(text.contains("logs is not attached"));
-
-    for sent in [refused(), kept(), waited()] {
-        let text = ended(Step::Attach, sent);
-        assert!(text.contains("step 2 of 3. db was off before it, and logs is not attached"));
+fn an_attach_that_fails_says_that_the_vm_was_not_restarted() {
+    for sent in [refused(), changed_since()] {
+        let text = ended(Step::First, sent);
         assert!(
-            text.contains("press Start to run it without logs"),
+            text.contains("Nothing was changed.") && text.ends_with("db was not asked to restart."),
             "{text}"
         );
-        assert!(text.contains(HANDED), "{text}");
     }
+    let text = ended(Step::First, Sent::Kept(WHY.to_string()));
+    assert_eq!(
+        text,
+        "The request to attach logs to db was not sent. Why. db was not asked to restart."
+    );
     for sent in unknown() {
-        let text = ended(Step::Attach, sent);
-        assert!(!text.contains("logs is not attached"), "{text}");
-        assert!(text.contains(HANDED), "{text}");
+        let text = ended(Step::First, sent);
+        assert!(!text.contains("Nothing was changed"), "{text}");
+        assert!(text.contains("Look at db's page before you ask again"));
+        assert!(
+            text.ends_with(
+                "db was not asked to restart. If logs is under Disks there, press Restart to give it to db now."
+            ),
+            "{text}"
+        );
     }
-
-    let text = ended(Step::Disk, waited());
-    assert!(text.starts_with("logs is attached, and db does not have it ready. Why."));
-    assert!(text.contains("db was last seen off") && text.contains(HANDED));
-    let text = ended(Step::Disk, Sent::Taken);
-    assert!(text.contains("logs is attached, and db sees it from its next start"));
-
-    for sent in [refused(), kept()] {
-        let text = ended(Step::Start, sent);
-        assert!(text.contains("step 3 of 3. db was off before it, with logs attached"));
-        assert!(text.contains("press Start"));
-    }
-    for sent in unknown() {
-        let text = ended(Step::Start, sent);
-        assert!(text.contains("If it stays off, press Start"));
-    }
+    // An outcome of a later release is not taken for a yes.
+    let text = ended(Step::First, did("vm-placement", "queued", None));
+    assert!(text.starts_with("vm-placement answered: queued."));
+    assert!(text.contains("db was not asked to restart"));
 }
 
-/// Nobody looked after such a refusal, and the VM may have been started by it.
 #[test]
-fn no_state_is_claimed_that_was_not_seen_after_the_refusal() {
-    for step in [Step::Stop, Step::Attach, Step::Start] {
+fn a_restart_that_fails_says_that_the_attach_was_done() {
+    let next = "db has logs from its next start, or sooner if its machine can give it";
+    let no_grant = Sent::Refused {
+        by: "admission".to_string(),
+        word: "no_grant".to_string(),
+        reason: WHY.to_string(),
+        decision: "/proc/admission@8".to_string(),
+        answer: None,
+        passed: Vec::new(),
+    };
+    let text = ended(Step::Restart, no_grant);
+    assert!(
+        text.starts_with(
+            "logs is attached to db, and admission refused to restart it: no_grant. Why. The restart changed nothing."
+        ),
+        "{text}"
+    );
+    assert!(text.contains(next), "{text}");
+    let text = ended(Step::Restart, Sent::Kept(WHY.to_string()));
+    assert!(text.starts_with("logs is attached to db, and the restart was not sent. Why."));
+    assert!(text.contains(next) && text.contains("press Restart"));
+
+    // It may have been stopped, or the volume taken from it.
+    let text = ended(Step::Restart, changed_since());
+    assert!(text.contains("somebody else asked for something about db meanwhile"));
+    assert!(text.contains("what is wanted of it now") && !text.contains(next));
+
+    for sent in unknown() {
+        let text = ended(Step::Restart, sent);
+        assert!(text.starts_with("logs is attached to db, and the restart "));
+        assert!(!text.contains("changed nothing"), "{text}");
+        assert!(text.contains("The restart may still come."), "{text}");
+        assert!(text.contains("would restart it once more"), "{text}");
+    }
+    let text = ended(Step::Restart, did("vm-placement", "queued", None));
+    assert!(text.contains("vm-placement answered the restart: queued."));
+}
+
+/// Nobody looked at the VM after its attach.
+#[test]
+fn no_state_is_claimed_that_was_not_seen() {
+    for step in [Step::First, Step::Restart] {
         let all = [refused(), changed_since(), Sent::Kept(WHY.to_string())];
         for sent in all.into_iter().chain(unknown()) {
             let text = ended(step, sent);
-            for claim in ["db is off", "db runs", "as before"] {
+            for claim in ["db is off", "db runs", "is stopped"] {
                 assert!(!text.contains(claim), "{step:?}: {text}");
             }
-            assert!(text.contains("on its page"), "{step:?}: {text}");
         }
-    }
-}
-
-#[test]
-fn a_request_of_somebody_else_is_said_to_be_the_reason() {
-    for (step, not) in [
-        (Step::Stop, "it was not stopped"),
-        (Step::Attach, "logs was not attached"),
-        (Step::Start, "it was not started"),
-    ] {
-        let text = ended(step, changed_since());
-        let title = format!("Somebody else asked for something about db meanwhile, so {not}.");
-        assert!(text.starts_with(&title), "{text}");
     }
     // By itself, the form that is opened again is made of what is there now.
     let (_, _, rest) = told(attach(false), changed_since());
@@ -358,56 +365,37 @@ fn a_request_of_somebody_else_is_said_to_be_the_reason() {
 #[test]
 fn an_attach_says_when_the_vm_can_be_started() {
     let (_, _, rest) = told(attach(false), did("vm-placement", "changed", None));
-    assert!(rest.contains("sees it from its next start"));
-    assert!(rest.contains(HANDED), "{rest}");
+    assert!(rest.contains("Disks on db's page lists it without “not handed over yet”"));
 }
 
 #[test]
-fn a_restart_that_is_done_shows_every_answer() {
+fn an_attach_and_a_restart_that_are_done_show_every_answer() {
     let changed = || did("vm-placement", "changed", None);
-    let steps = vec![
-        (Step::Look, Sent::Seen),
-        (Step::Stop, changed()),
-        (Step::Off, Sent::Seen),
-        (Step::Attach, changed()),
-        (Step::Disk, Sent::Seen),
-        (Step::Start, changed()),
-    ];
     let mut now = last(attach(true), Vec::new(), false);
-    let mut heard = vec![going(&now).unwrap()];
-    for step in &steps {
-        now.steps.push(step.clone());
-        assert_eq!(said(&now), None);
-        heard.push(going(&now).unwrap());
-    }
-    heard.dedup();
-    let steps: Vec<&str> = heard.iter().filter_map(|h| h.get(..11)).collect();
-    assert_eq!(
-        steps,
-        [
-            "Looking at ",
-            "Step 1 of 3",
-            "Step 1 of 3",
-            "Step 2 of 3",
-            "Step 2 of 3",
-            "Step 3 of 3"
-        ]
-    );
+    assert!(going(&now).unwrap().starts_with("Step 1 of 2: attaching"));
+    now.steps.push((Step::First, changed()));
+    assert_eq!(said(&now), None);
+    assert!(going(&now).unwrap().starts_with("Step 2 of 2: logs is"));
+    now.steps.push((Step::Restart, changed()));
     now.over = true;
     assert_eq!(going(&now), None);
     let said = said(&now).unwrap();
     assert!(said.fine);
-    assert_eq!(said.title, "db is asked to start, with logs.");
+    assert_eq!(
+        said.title,
+        "logs is attached to db, and db is asked to restart."
+    );
+    // `vm-placement` holds the restart back for as long as the disk is not there.
+    assert!(said.detail.contains("Until then db runs on"));
+    assert!(said.detail.contains("at the top of db's page"));
     let whose: Vec<&str> = said.answers.iter().map(|(w, _)| w.as_str()).collect();
     assert_eq!(
         whose,
         [
-            "Admission's answer to the stop",
-            "vm-placement's answer to the stop",
             "Admission's answer to the attach",
             "vm-placement's answer to the attach",
-            "Admission's answer to the start",
-            "vm-placement's answer to the start",
+            "Admission's answer to the restart",
+            "vm-placement's answer to the restart",
         ]
     );
 }
@@ -418,7 +406,7 @@ fn a_restart_that_is_done_shows_every_answer() {
 fn a_form_that_was_refused_need_not_be_typed_again() {
     let ask = named(Noun::Volume, "logs");
     let again = |noun, sent| {
-        let last = last(ask.clone(), vec![(Step::Only, sent)], true);
+        let last = last(ask.clone(), vec![(Step::First, sent)], true);
         begun(noun, Some(&last), None).name().to_string()
     };
     assert_eq!(again(Noun::Volume, refused()), "logs");

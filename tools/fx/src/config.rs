@@ -323,7 +323,8 @@ Control plane settings, for fx issuer make-token core|storage, which grants
 the new node's group node.manage over it before making the token, for fx
 issuer remove-operator --yes, which then revokes the operator's Felix
 principal, and for fx node replace --yes: --control-plane <host:port>
-(FX_CONTROL_PLANE), whose host is the name on its certificate, with
+(FX_CONTROL_PLANE), whose host is a name or an address on its certificate
+(an IPv6 address in brackets), checked against it either way, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
 when it asks for a certificate.
 

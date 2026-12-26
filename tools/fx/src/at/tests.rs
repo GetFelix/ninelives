@@ -10,6 +10,8 @@ use felixd_core::merge::{self, Entry};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use felixd_core::class::ErrorClass;
+use felixd_core::guest_names::GuestNames;
+use felixd_core::guest_settings::GuestSettings;
 use felixd_core::keyed::Secret;
 use felixd_core::node;
 use felixd_core::output::{self, Addressed, EffectId, OutputHeader};
@@ -29,6 +31,8 @@ pub(crate) const WINDOW: &[u8] = include_bytes!("../../tests/fixtures/components
 /// On workload contract 0.5: its limits are settings.
 pub(crate) const THRESHOLD: &[u8] =
     include_bytes!("../../tests/fixtures/components/threshold.wasm");
+/// On workload contract 0.6: it tells its two streams apart by name.
+pub(crate) const JOIN: &[u8] = include_bytes!("../../tests/fixtures/components/join.wasm");
 pub(crate) const FAULTY: &[u8] = include_bytes!("../../tests/fixtures/components/faulty.wasm");
 /// Its state is everything each step was given (tests/fixtures/witness).
 const WITNESS: &[u8] = include_bytes!("../../tests/fixtures/components/witness.wasm");
@@ -50,6 +54,7 @@ pub(crate) fn spec(module: &[u8], inputs: &[&str]) -> WorkloadSpec {
         restart_intensity: None,
         upgrades: Vec::new(),
         settings: GuestSettings::default(),
+        names: GuestNames::default(),
         state: WorkloadState::Running,
         group: None,
         limits: Limits::default(),
@@ -75,6 +80,7 @@ pub(crate) fn upgrade(at: u64, module: &[u8]) -> Upgrade {
         provisional: false,
         from_start: false,
         settings: None,
+        names: None,
     }
 }
 
@@ -82,6 +88,12 @@ pub(crate) fn upgrade(at: u64, module: &[u8]) -> Upgrade {
 pub(crate) fn set(each: &[(&str, &str)]) -> GuestSettings {
     let each = each.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned()));
     each.collect::<BTreeMap<_, _>>().try_into().unwrap()
+}
+
+/// What a workload with only settings is given.
+pub(crate) fn told(settings: GuestSettings) -> Told {
+    let names = GuestNames::default();
+    Told { settings, names }
 }
 
 /// `threshold` over `in`, told of what is above 80 from the first input on, and
@@ -410,6 +422,104 @@ fn merged_inputs_run_in_merge_log_order() {
         expected.step(step).unwrap();
     }
     assert_eq!(replayed.state, expected.inspect().unwrap());
+}
+
+/// The steps of [`named_log`]: which of `a` and `b` each is from, and its
+/// offset there.
+const NAMED: [(u16, u64); 6] = [(1, 0), (0, 0), (1, 1), (0, 1), (1, 2), (0, 2)];
+
+/// `join` over `a`, its records, and `b`, what it adds to them, until step 3
+/// swaps what its two names are bound to. The module and its settings stay.
+pub(crate) fn named_spec() -> WorkloadSpec {
+    let names = |input: &str, reference: &str| -> GuestNames {
+        let json = serde_json::json!({"in": {"read": input}, "reference": {"read": reference}});
+        serde_json::from_value(json).unwrap()
+    };
+    let mut spec = spec(JOIN, &["a", "b"]);
+    spec.settings = set(&[("key", "/id")]);
+    spec.names = names("a", "b");
+    let mut swapped = upgrade(3, JOIN);
+    swapped.names = Some(names("b", "a"));
+    spec.upgrades = vec![swapped];
+    spec.say_reads();
+    spec
+}
+
+pub(crate) fn named_log() -> MemLog {
+    let mut log = log_with(&named_spec(), &[JOIN]);
+    for stream in ["a", "b"] {
+        put_inputs(&mut log, stream, &named_records(stream));
+    }
+    let merge = names::merge_stream(ID);
+    let mut next = vec![0u64; 2];
+    for (n, (input, offset)) in NAMED.into_iter().enumerate() {
+        let entry = Entry {
+            input,
+            offset,
+            timestamp_micros: BASE + n as u64,
+        };
+        let entry = merge::encode_entry(1, entry, &mut next);
+        log.put(&merge, n as u64, entry);
+    }
+    log
+}
+
+/// Three records about one thing, each saying where it is from.
+fn named_records(stream: &str) -> Vec<Vec<u8>> {
+    let record = |n| format!(r#"{{"id":1,"of":"{stream}{n}"}}"#).into_bytes();
+    (0..3).map(record).collect()
+}
+
+/// Runs [`named_log`] as its owner did, handing each step to `each`.
+pub(crate) fn as_named(mut each: impl FnMut(u64, &mut Workload, Input<'_>)) {
+    let spec = named_spec();
+    let runtime = Runtime::new().unwrap();
+    let load = |at| runtime.load_with(JOIN, Limits::default(), &spec.given_at(at));
+    let mut owner = load(0).unwrap();
+    for (n, (input, offset)) in NAMED.into_iter().enumerate() {
+        let at = n as u64;
+        if at == 3 {
+            let mut next = load(at).unwrap();
+            hand_over(&mut owner, &mut next, at).unwrap();
+            owner = next;
+        }
+        let stream = ["a", "b"][usize::from(input)];
+        let records = named_records(stream);
+        let publisher = format!("{stream}-writer");
+        let mut step = input_of(stream, offset, &records[offset as usize], &publisher);
+        step.timestamp_micros = BASE + at;
+        each(at, &mut owner, step);
+    }
+}
+
+#[test]
+fn a_workload_that_goes_by_names_is_replayed_under_the_ones_in_force() {
+    let log = named_log();
+    let mut states = Vec::new();
+    as_named(|_, owner, input| {
+        owner.step(input).unwrap();
+        states.push(owner.inspect().unwrap());
+    });
+    // `b` was added to the one record of `a` among the first three, and each
+    // of `a` to the record of `b` after it from then on.
+    assert_eq!(states[2], r#"{"held":1,"joined":1,"missed":0}"#);
+    for (at, state) in states.iter().enumerate() {
+        let replayed = at_offset(&log, at as u64).unwrap();
+        assert_eq!(replayed.state, *state, "step {at}");
+    }
+    let replayed = at_offset(&log, 5).unwrap();
+    let text = render::at_text(&replayed);
+    let said = "settings key=\"/id\" from input 0\n\
+                names in reads a, reference reads b from input 0\n\
+                names in reads b, reference reads a from input 3\n";
+    assert!(text.contains(said), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&render::at_json(&replayed)).unwrap();
+    assert_eq!(
+        json["names"][1],
+        serde_json::json!({"from": 3, "names": {"in": "reads b", "reference": "reads a"}})
+    );
+    // They are said once, though the names changed.
+    assert_eq!(json["settings"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -914,8 +1024,8 @@ fn i10_each_input_runs_under_the_settings_in_force() {
 
     // Both are said, each from where it began.
     let replayed = at_offset(&log, 4).unwrap();
-    let (first, then) = (set(&[("above", "80")]), set(&[("above", "90")]));
-    assert_eq!(replayed.settings, [(0, first.clone()), (3, then.clone())]);
+    let (first, then) = (told(set(&[("above", "80")])), told(set(&[("above", "90")])));
+    assert_eq!(replayed.given, [(0, first.clone()), (3, then.clone())]);
     let text = render::at_text(&replayed);
     assert!(
         text.contains("settings above=\"80\" from input 0\nsettings above=\"90\" from input 3\n"),
@@ -927,7 +1037,7 @@ fn i10_each_input_runs_under_the_settings_in_force() {
         serde_json::json!({"from": 3, "settings": {"above": "90"}})
     );
     // The state after input 2 has not seen the change.
-    assert_eq!(at_offset(&log, 2).unwrap().settings, [(0, first)]);
+    assert_eq!(at_offset(&log, 2).unwrap().given, [(0, first)]);
 }
 
 #[test]
@@ -940,16 +1050,16 @@ fn i10_a_snapshot_is_restored_under_the_settings_of_its_input() {
     put_inputs(&mut log, "in", &inputs);
     let runtime = Runtime::new().unwrap();
     let mut owner = runtime
-        .load_with(THRESHOLD, Limits::default(), &set(&[("above", "90")]))
+        .load_with(THRESHOLD, Limits::default(), &told(set(&[("above", "90")])))
         .unwrap();
     put_chunked(&mut log, 0, 3, &mut owner);
     let replayed = at_offset(&log, 4).unwrap();
     assert_eq!(replayed.start.snapshot().map(|h| h.input_offset), Some(3));
     assert_eq!(replayed.state, alerts(0, 0));
-    assert_eq!(replayed.settings, [(4, set(&[("above", "90")]))]);
+    assert_eq!(replayed.given, [(4, told(set(&[("above", "90")])))]);
     // With nothing to run, the settings are still those of the snapshot.
     let held = at_offset(&log, 3).unwrap();
-    assert_eq!((held.steps, held.settings), (0, replayed.settings));
+    assert_eq!((held.steps, held.given), (0, replayed.given));
 }
 
 #[test]
@@ -959,13 +1069,13 @@ fn settings_no_input_ran_under_are_not_said() {
     spec.skips = BTreeSet::from([3]);
     let mut log = log_with(&spec, &[THRESHOLD]);
     put_inputs(&mut log, "in", &readings(&[85, 70, 85, 85, 85]));
-    let (first, then) = (set(&[("above", "80")]), set(&[("above", "90")]));
+    let (first, then) = (told(set(&[("above", "80")])), told(set(&[("above", "90")])));
     let replayed = at_offset(&log, 3).unwrap();
     assert_eq!(replayed.state, alerts(1, 2));
-    assert_eq!(replayed.settings, [(0, first.clone())]);
+    assert_eq!(replayed.given, [(0, first.clone())]);
     assert_eq!(replayed.modules.len(), 1);
     let replayed = at_offset(&log, 4).unwrap();
-    assert_eq!(replayed.settings, [(0, first), (3, then)]);
+    assert_eq!(replayed.given, [(0, first), (3, then)]);
 }
 
 #[test]
@@ -990,7 +1100,7 @@ fn an_upgrade_with_no_settings_of_its_own_keeps_the_ones_before() {
     let replayed = at_offset(&log, 3).unwrap();
     assert_eq!(replayed.state, alerts(0, 0));
     assert_eq!(replayed.modules.last(), Some(&(3, module::hash(&other))));
-    assert_eq!(replayed.settings.len(), 2);
+    assert_eq!(replayed.given.len(), 2);
 }
 
 #[test]
@@ -1100,9 +1210,9 @@ fn may_ship(pinned: &str) -> bool {
 #[test]
 fn i9_the_images_are_at_most_one_felixd_behind_fx() {
     assert!(may_ship(LINKED));
-    assert!(may_ship("0.2.0-preview.3"));
-    assert!(!may_ship("0.2.0-preview.2"));
-    assert!(!may_ship("0.2.0-preview.5"));
+    assert!(may_ship("0.2.0-preview.4"));
+    assert!(!may_ship("0.2.0-preview.3"));
+    assert!(!may_ship("0.2.0-preview.6"));
 }
 
 #[test]
@@ -1542,6 +1652,7 @@ fn the_components_are_those_their_sums_name() {
         ("counter.wasm", COUNTER),
         ("counter-changed.wasm", COUNTER_CHANGED),
         ("faulty.wasm", FAULTY),
+        ("join.wasm", JOIN),
         ("threshold.wasm", THRESHOLD),
         ("window.wasm", WINDOW),
         ("witness.wasm", WITNESS),

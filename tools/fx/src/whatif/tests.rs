@@ -11,9 +11,9 @@ use felixd_runtime::{Input, Runtime, Workload};
 
 use super::*;
 use crate::at::tests::{
-    BASE, COUNTER, COUNTER_CHANGED, FAULTY, ID, THRESHOLD, WINDOW, effects_log, input_of, log_with,
-    padded, put_archived, put_chunked, put_inputs, put_whole, raised_at, readings, set, spec,
-    stepped,
+    BASE, COUNTER, COUNTER_CHANGED, FAULTY, ID, JOIN, THRESHOLD, WINDOW, as_named, effects_log,
+    input_of, log_with, named_log, padded, put_archived, put_chunked, put_inputs, put_whole,
+    raised_at, readings, set, spec, stepped, told,
 };
 use crate::render;
 use ninelives_reader::by_call::Verdict;
@@ -348,7 +348,7 @@ fn threshold_log() -> MemLog {
     put_inputs(&mut log, "in", &inputs);
     let runtime = Runtime::new().unwrap();
     let under = |limit| {
-        let settings = set(&[("above", limit)]);
+        let settings = told(set(&[("above", limit)]));
         runtime.load_with(THRESHOLD, Limits::default(), &settings)
     };
     let mut owner = under("80").unwrap();
@@ -389,6 +389,23 @@ fn i12_another_module_is_compared_under_the_recorded_settings() {
         assert!(c.report.changed.is_empty(), "{:?}", c.report.changed);
         assert_eq!(c.report.end, 7);
     }
+}
+
+#[test]
+fn i12_another_module_is_compared_under_the_recorded_names() {
+    let mut log = named_log();
+    let mut offset = 0;
+    let recorded = &mut log;
+    as_named(|at, owner, input| offset = record_step(recorded, owner, at, input, offset));
+    // One record of `a` had something to add, and so had one of `b`.
+    assert_eq!(offset, 2);
+    let c = compare(&log, &padded(JOIN, JOIN.len() + 64), options()).unwrap();
+    assert!(c.report.changed.is_empty(), "{:?}", c.report.changed);
+    // The last step only adds what `a` said, so the last decision is of step 4.
+    assert_eq!(c.report.end, 5);
+    // A module that takes no names can't tell its streams apart.
+    let error = compare(&log, THRESHOLD, options()).unwrap_err();
+    assert!(error.to_string().contains("which takes none"), "{error}");
 }
 
 #[test]

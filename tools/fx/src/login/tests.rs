@@ -158,6 +158,9 @@ fn only_an_id_token_is_taken_from_the_token_endpoint() {
     assert!(id_token(200, b"<html>").is_err());
     let long = format!(r#"{{"id_token":"{}"}}"#, "a".repeat(MAX_ID_TOKEN + 1));
     assert!(id_token(200, long.as_bytes()).is_err());
+    // An Entra ID token with its 200 groups is about 10 KB.
+    let entra = format!(r#"{{"id_token":"{}"}}"#, "a".repeat(10_500));
+    assert_eq!(id_token(200, entra.as_bytes()).unwrap().len(), 10_500);
 }
 
 /// Reads one DER TLV: its tag, its content and what follows.

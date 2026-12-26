@@ -1098,7 +1098,8 @@ Decided, for `nl-people`:
   refusal of the client's own, a Person's included, counts against its
   source, 10 a minute, as at the issuer.
 - **Person on the wire** is message 20: tag 2 the tenant, tag 3 the ID
-  token (at most 8 KiB of visible ASCII), tag 4 the 32-byte salt, tag 5 the
+  token (at most 16 KiB of visible ASCII: Entra ID's ID token with its
+  200 groups is about 10 KB), tag 4 the 32-byte salt, tag 5 the
   PKCS#10 request (at most 1 KiB). The answer is Certified, as for
   Certify, or NotCertified, message 21, whose tag 2 is one byte naming the
   check that failed (1 the tenant does not trust the issuer, then

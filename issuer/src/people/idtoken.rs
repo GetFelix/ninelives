@@ -48,8 +48,10 @@ pub const MAX_AGE: u64 = 10 * 60;
 pub const SKEW: u64 = 60;
 /// How old `auth_time` may be, in seconds: the session (choice 2).
 pub const MAX_AUTH_AGE: u64 = 12 * 3600;
-/// The longest token read.
-pub const MAX_TOKEN: usize = 8 * 1024;
+/// The longest token read: the longest a Person carries
+/// ([`ninelives_join::wire::MAX_ID_TOKEN`], 16 KiB), which holds an Entra ID
+/// token with its 200 groups.
+pub const MAX_TOKEN: usize = ninelives_join::wire::MAX_ID_TOKEN;
 /// The fewest bits an RSA key may have.
 const MIN_RSA_BITS: usize = 2048;
 

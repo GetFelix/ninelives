@@ -24,8 +24,8 @@ use felixd_core::names;
 use serde_json::{Value, json};
 
 use ninelives_reader::path::{At, StreamRef, valid_id};
-use ninelives_reader::resources::{Wanted, event_about, view_key};
-use ninelives_reader::volumes::{self as kept, NAMESPACE, OUTPUT, One, Volume, Volumes};
+use ninelives_reader::resources::{self, Wanted, event_about, view_key};
+use ninelives_reader::volumes::{self as kept, Copies, NAMESPACE, OUTPUT, One, Volume, Volumes};
 use ninelives_reader::walk::{self, Bytes, Log, Meta, Rec};
 
 use super::{
@@ -96,7 +96,7 @@ fn stream() -> StreamRef {
 /// What a volume's record says, in a few words: whether it is attached,
 /// detached or being deleted, its size, whose it is, where it is, the
 /// decision that made it, its image, its id, and what its machine refuses.
-fn says(found: &kept::Found) -> String {
+fn says(found: &kept::Found, copies: &Kept) -> String {
     let volume = match &found.volume {
         Ok(volume) => volume,
         Err(why) => {
@@ -108,7 +108,12 @@ fn says(found: &kept::Found) -> String {
             );
         }
     };
+    let vm = volume.vm.as_ref().map_or_else(
+        || "in no VM".to_owned(),
+        |vm| format!("in VM {}", escape(vm.as_bytes())),
+    );
     let place = match (&volume.vm, &volume.host) {
+        _ if volume.copies > 1 => format!("{vm}, {}", copies.says(volume.copies)),
         (Some(vm), Some(host)) => format!(
             "in VM {} on {}",
             escape(vm.as_bytes()),
@@ -134,6 +139,64 @@ fn says(found: &kept::Found) -> String {
     )
 }
 
+/// What is known of a volume's copies: nothing for a volume of one.
+struct Kept(Option<Result<Copies, String>>);
+
+impl Kept {
+    async fn of<C: Log>(control: &C, found: &kept::Found) -> Result<Kept, String> {
+        match &found.volume {
+            Ok(volume) if volume.copies > 1 => kept::copies(control, &volume.id)
+                .await
+                .map(Kept)
+                .map_err(|e| read_error(names::VIEWS, e)),
+            _ => Ok(Kept(None)),
+        }
+    }
+
+    /// Where the copies are and which of them have every write. A machine that
+    /// is lost keeps the word its copy had, until the other one goes on
+    /// without it.
+    fn says(&self, wanted: u64) -> String {
+        let copies = match &self.0 {
+            None => return format!("{wanted} copies, on no machine yet"),
+            Some(Err(why)) => {
+                return format!(
+                    "{wanted} copies, whose record is unreadable: {}",
+                    escape(why.as_bytes())
+                );
+            }
+            Some(Ok(copies)) => copies,
+        };
+        let on: Vec<String> = copies
+            .on
+            .iter()
+            .map(|(machine, current)| {
+                let holder = copies.holder.as_ref() == Some(machine);
+                format!(
+                    "{} ({}{})",
+                    escape(machine.as_bytes()),
+                    if holder { "in use, " } else { "" },
+                    if *current { "up to date" } else { "behind" }
+                )
+            })
+            .collect();
+        format!("{wanted} copies: {}", on.join(", "))
+    }
+
+    fn json(&self) -> Value {
+        match &self.0 {
+            None => Value::Null,
+            Some(Err(why)) => json!({"error": why}),
+            Some(Ok(copies)) => json!({
+                "holder": copies.holder,
+                "on": copies.on.iter().map(|(machine, current)| json!({
+                    "machine": machine, "current": current,
+                })).collect::<Vec<Value>>(),
+            }),
+        }
+    }
+}
+
 /// A volume's state, from its record: `deleting` once its delete was asked
 /// for, else `attached` while a VM has it and `detached` while none does.
 fn state(volume: &Volume) -> &'static str {
@@ -147,7 +210,7 @@ fn state(volume: &Volume) -> &'static str {
 }
 
 /// The record's fields, for `--json`, with where it is.
-fn record(found: &kept::Found) -> Value {
+fn record(found: &kept::Found, copies: &Kept) -> Value {
     match &found.volume {
         Ok(v) => json!({
             "state": state(v),
@@ -160,6 +223,8 @@ fn record(found: &kept::Found) -> Value {
             "vm": v.vm,
             "deleting": v.deleting,
             "refused": v.refused,
+            "copies": v.copies,
+            "kept": copies.json(),
             "stream": kept::stream(),
             "offset": found.at,
         }),
@@ -215,13 +280,33 @@ async fn files<L: Log, C: Log>(
     control: &C,
     volume: &Volume,
 ) -> Result<(Vec<Item>, Option<Wanted>), String> {
-    let key = kept::file_key(&volume.id);
+    let copies = match volume.copies {
+        0 | 1 => None,
+        _ => kept::copies(control, &volume.id)
+            .await
+            .map_err(|e| read_error(names::VIEWS, e))?
+            .and_then(Result::ok),
+    };
+    // Of two copies, the one that the VM writes: each machine's driver
+    // reports its own.
+    let holder = copies.as_ref().and_then(|copies| copies.holder.as_deref());
+    let (plugin, by, spec, key) = match volume.copies {
+        0 | 1 => {
+            let key = kept::file_key(&volume.id);
+            (kept::PLUGIN, kept::WORKLOAD, key.clone(), key)
+        }
+        _ => {
+            let spec = kept::copies_key(&volume.id);
+            let key = holder.map_or_else(|| spec.clone(), |on| format!("{spec}.{on}"));
+            (kept::COPIES_PLUGIN, kept::COPIES_WORKLOAD, spec, key)
+        }
+    };
     let observed = log
         .cache_get(names::OBSERVED, &key)
         .await
         .map_err(|e| read_error(names::OBSERVED, e))?
         .filter(|v| !v.is_empty());
-    let wanted = kept::wanted(control, &volume.id)
+    let wanted = resources::wanted(control, by, &spec)
         .await
         .map_err(|e| read_error(names::VIEWS, e))?;
     let items = FILES
@@ -232,19 +317,16 @@ async fn files<L: Log, C: Log>(
                     cache: names::OBSERVED,
                     key: key.clone(),
                     there: observed.is_some(),
-                    by: format!("what {}'s driver last saw", kept::PLUGIN),
+                    by: format!("what {plugin}'s driver last saw"),
                 },
                 File::Spec => Points::Cache {
                     cache: names::VIEWS,
-                    key: view_key(kept::WORKLOAD, &key),
+                    key: view_key(by, &spec),
                     there: wanted.is_some(),
-                    by: format!(
-                        "what {} wants, from its {DESIRED_OUTPUT} outputs",
-                        kept::WORKLOAD
-                    ),
+                    by: format!("what {by} wants, from its {DESIRED_OUTPUT} outputs"),
                 },
                 File::Log => Points::Stream {
-                    stream: Some(kept::events()),
+                    stream: Some(resources::events(plugin)),
                     namespace: Some(NAMESPACE),
                     about: key.clone(),
                 },
@@ -283,7 +365,10 @@ pub(crate) async fn ls<L: Log, C: Log>(
             path.text.clone()
         },
         directory,
-        heading: format!("computed: volume {name}, {}", says(&found)),
+        heading: format!(
+            "computed: volume {name}, {}",
+            says(&found, &Kept::of(control, &found).await?)
+        ),
         items,
         from: format!(
             "/{TOP}: computed from vm-placement's {OUTPUT} output {} at {}@{} in {NAMESPACE}, \
@@ -305,15 +390,15 @@ async fn list<C: Log>(control: &C) -> Result<Listing, String> {
             ninelives_reader::error::said(e)
         )
     })?;
-    let items: Vec<Item> = volumes
-        .volumes
-        .iter()
-        .map(|(name, found)| Item::Described {
+    let mut items: Vec<Item> = Vec::with_capacity(volumes.volumes.len());
+    for (name, found) in &volumes.volumes {
+        let copies = Kept::of(control, found).await?;
+        items.push(Item::Described {
             name: name.clone(),
-            says: says(found),
-            record: record(found),
-        })
-        .collect();
+            says: says(found, &copies),
+            record: record(found, &copies),
+        });
+    }
     let mut from = format!(
         "/{TOP}: {} from vm-placement's {OUTPUT} outputs {}* on {stream} in {NAMESPACE}, offsets {} \
          to {}",
@@ -386,7 +471,10 @@ pub(crate) async fn cat<L: Log, C: Log>(
                     kept::WORKLOAD
                 ));
             };
-            let stream = kept::stream();
+            let stream = names::output_stream(match volume.copies {
+                0 | 1 => kept::WORKLOAD,
+                _ => kept::COPIES_WORKLOAD,
+            });
             if wanted.value.is_empty() {
                 return Err(format!("volume {name}: {}", too_large(&stream, wanted.at)));
             }
@@ -466,7 +554,7 @@ async fn the_record<C: Log>(
         kept::key(name),
         escape(stream.name.as_bytes()),
         found.at,
-        says(found)
+        says(found, &Kept::of(control, found).await?)
     );
     Ok(Catted {
         path: path.text.clone(),

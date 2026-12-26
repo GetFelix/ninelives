@@ -80,6 +80,7 @@ fn a_record_from_vm_placement_decodes() {
             vm: None,
             deleting: false,
             refused: None,
+            copies: 1,
         }
     );
     let disk = decode(DISK.as_bytes()).unwrap();

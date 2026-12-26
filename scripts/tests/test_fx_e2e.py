@@ -60,14 +60,14 @@ class Grants(unittest.TestCase):
     def test_each_grant_is_one_of_admissions(self):
         rules = "".join(p.read_text() for p in (REPO / "system" / "admission" / "src").glob("*.rs"))
         doc = (REPO / "docs" / "components" / "admission.md").read_text()
-        for grant in e2e.GRANTS:
+        for grant in e2e.GRANTS + e2e.IMAGE_GRANTS:
             self.assertIn(f'"{grant}"', rules, grant)
             self.assertIn(f"`{grant}`", doc, grant)
 
     def test_grants_reach_only_names_that_begin_with_the_prefix(self):
         for policy in e2e.grant_policies("p:dev"):
             self.assertEqual(policy["action"], "stream.publish")
-            self.assertRegex(policy["object"], r"^stream:dev/system\.sys/ask\.[a-z.]+=e2e-\.\*$")
+            self.assertRegex(policy["object"], r"^stream:dev/system\.sys/ask\.[a-z.]+=e2e[-_]\.\*$")
         init = e2e.tenant_init(e2e.ISSUER)
         self.assertTrue(all(p in init["policies"] for p in e2e.grant_policies("p:dev")))
         self.assertTrue(all(g in init["groupings"] for g in e2e.driver_groupings(e2e.ISSUER)))
@@ -76,14 +76,17 @@ class Grants(unittest.TestCase):
 class Specs(unittest.TestCase):
     def test_the_controllers_specs_are_the_readmes(self):
         readme = (REPO / "system" / "controllers" / "README.md").read_text()
-        row = lambda name: re.search(rf"^\| {name} \|(.*)\|(.*)\|$", readme, re.M)  # noqa: E731
-        inputs = [re.findall(r"`([^`]+)`", c) for c in row("Inputs").groups()]
-        views = [re.findall(r"`([^`]+)`", c) for c in row("View").groups()]
-        for (argv, ins, view) in zip(e2e.specs(pathlib.Path("/w")), inputs, views):
+        cells = lambda name: re.search(rf"^\| {name}\| (.*) \|$", readme, re.M).group(1).split(" | ")  # noqa: E731
+        quoted = lambda cell: re.findall(r"`([^`]+)`", cell)  # noqa: E731
+        names = [quoted(cell)[0] for cell in cells("")]
+        inputs, views = ([quoted(cell) for cell in cells(name)] for name in ("Inputs ", "View "))
+        for argv in e2e.specs(pathlib.Path("/w")):
+            at = names.index(argv[1])
+            ins, view = inputs[at], views[at]
             given = [argv[i + 1] for i, a in enumerate(argv) if a == "--input"]
             self.assertEqual(given, ins, argv[1])
             self.assertEqual([argv[argv.index("--view") + 1]], view, argv[1])
-        self.assertEqual([a[1] for a in e2e.specs(pathlib.Path("/w"))], ["ipam", "vm-placement"])
+        self.assertEqual([a[1] for a in e2e.specs(pathlib.Path("/w"))], ["ipam", "images", "vm-placement"])
 
 
 if __name__ == "__main__":

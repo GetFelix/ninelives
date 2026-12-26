@@ -55,6 +55,8 @@ const SAY_AGAIN: Duration = Duration::from_secs(60);
 struct Setup {
     conn: Conn,
     drivers: Vec<DriverSetup>,
+    /// The programs of the image path, when they are to run too.
+    services: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -106,6 +108,7 @@ fn setup() -> Option<Setup> {
     Some(Setup {
         conn: conn(&env("FX_TOKEN_FILE")),
         drivers,
+        services: given.get("services").cloned(),
     })
 }
 
@@ -479,6 +482,10 @@ fn a_network_a_volume_and_a_vm_through_fx_on_a_broker() {
         );
         return;
     };
+    if setup.services.is_some() {
+        eprintln!("skipped: this cluster is for the images' test");
+        return;
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let machine = setup.drivers[0].host.clone();
     for d in &setup.drivers {
@@ -723,4 +730,300 @@ fn a_network_a_volume_and_a_vm_through_fx_on_a_broker() {
     stop.store(true, Ordering::Relaxed);
     drivers.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- images -----------------------------------------------------------------
+
+/// A disk image from this computer to a VM's disk, by its name (vm-images.md):
+/// `fx image upload` to a bucket, by links that `nl-links` signs, and onto the
+/// machine by `nl-storage-local` and `nl-backup serve`, the programs
+/// themselves. The bucket is a stand-in in this process, and so is QEMU.
+#[cfg(target_os = "linux")]
+mod images {
+    use std::fs::{self, File};
+    use std::io::Write as _;
+    use std::os::unix::fs::{FileExt as _, MetadataExt as _};
+    use std::path::{Path, PathBuf};
+    use std::process::Child;
+
+    use nl_vm_backup::standin::Bucket;
+
+    use super::*;
+
+    const MIB: usize = 1 << 20;
+
+    /// The programs, stopped when the test ends, however it does.
+    struct Programs(Vec<Child>);
+
+    impl Drop for Programs {
+        fn drop(&mut self) {
+            for child in &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    struct Machine {
+        dir: PathBuf,
+        programs: PathBuf,
+        out: PathBuf,
+        host: String,
+        incarnation: String,
+    }
+
+    impl Machine {
+        fn start(&self, name: &str, token_file: &str, args: &[&str]) -> Child {
+            let log = File::create(self.out.join(format!("{name}.log"))).unwrap();
+            Command::new(self.programs.join(name))
+                .args(args)
+                .env_clear()
+                .env("FELIX_BROKERS", env("FX_BROKERS"))
+                .env("FELIX_SERVER_NAME", env("FX_SERVER_NAME"))
+                .env("FELIX_AUTH_TENANT", env("FX_TENANT"))
+                .env("FELIX_CA_FILE", env("FX_CA_FILE"))
+                .env("FELIX_AUTH_TOKEN_FILE", token_file)
+                .env("FELIXD_NODE_ID", &self.host)
+                .env("NINELIVES_INCARNATION", &self.incarnation)
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap()
+        }
+
+        fn file(&self, name: &str, text: &str) -> String {
+            let path = self.dir.join(name);
+            fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_owned()
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.dir.join(name).to_str().unwrap().to_owned()
+        }
+    }
+
+    /// 21 MiB: bytes, zeroes and bytes, and an end that is no whole block.
+    fn disk(path: &Path) -> Vec<u8> {
+        let mut bytes: Vec<u8> = (0..9 * MIB).map(|n| (n % 251) as u8 | 1).collect();
+        bytes.resize(17 * MIB, 0);
+        bytes.extend((0..4 * MIB + 4096).map(|n| (n % 241) as u8 | 2));
+        File::create(path).unwrap().write_all(&bytes).unwrap();
+        bytes
+    }
+
+    /// The volume's file under the store, by its id.
+    fn volume(root: &Path, id: &str) -> Option<PathBuf> {
+        let mut look = vec![root.to_owned()];
+        while let Some(dir) = look.pop() {
+            for entry in fs::read_dir(dir).ok()?.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    look.push(path);
+                } else if entry.metadata().is_ok_and(|m| m.len() >= 1 << 30)
+                    && path.to_string_lossy().contains(id)
+                {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
+    /// The file has the image's bytes at its start, and zeroes after them.
+    fn filled(path: &Path, image: &[u8]) {
+        let file = File::open(path).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), 1 << 30);
+        let mut start = vec![0; image.len()];
+        file.read_exact_at(&mut start, 0).unwrap();
+        assert!(start == image, "{path:?} isn't the image");
+        let mut rest = vec![1; 2 * MIB];
+        file.read_exact_at(&mut rest, image.len() as u64).unwrap();
+        assert!(rest.iter().all(|b| *b == 0), "{path:?} has more");
+        // What the image has no bytes for takes no room.
+        assert!(file.metadata().unwrap().blocks() * 512 < 16 << 20);
+    }
+
+    #[test]
+    fn an_image_from_a_file_to_a_vm_by_its_name() {
+        let Some(setup) = setup() else {
+            eprintln!("skipped: NL_FX_E2E is not set");
+            return;
+        };
+        let Some(services) = setup.services.clone() else {
+            eprintln!("skipped: scripts/fx_e2e.py was run without --services");
+            return;
+        };
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let of = |plugin: &str| {
+            let found = setup.drivers.iter().find(|d| d.plugin == plugin);
+            found.unwrap().clone()
+        };
+        let (vms, volumes) = (of("vm-qemu"), of("storage-local"));
+        let out = PathBuf::from(text(&services["out"]));
+        let machine = Machine {
+            dir: out.join("machine"),
+            programs: text(&services["dir"]).into(),
+            out,
+            host: volumes.host.clone(),
+            incarnation: volumes.incarnation.clone(),
+        };
+        let root = machine.dir.join("volumes");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(machine.dir.join("state")).unwrap();
+
+        // The bucket, whose key only nl-links has.
+        let bucket = Bucket::start("fx-e2e").unwrap();
+        let at = &bucket.endpoint;
+        let access = machine.file("access", "AKIDEXAMPLE\n");
+        let secret = machine.file("secret", "not-a-secret\n");
+        let key = machine.file("images-key", &format!("{}\n", "07".repeat(32)));
+        let links = format!(
+            "endpoint {}\nport {}\nregion {}\nbucket {}\nprefix c\naccess-key-file {access}\n\
+             secret-key-file {secret}\nimages-key-file {key}\n",
+            at.host,
+            at.port.unwrap(),
+            at.region,
+            at.bucket
+        );
+        let links = machine.file("links", &links);
+        let backup = machine.file("backup", &bucket.config());
+        let (steps, attach) = (machine.path("steps"), machine.path("attach"));
+        let uid = fs::metadata("/proc/self").unwrap().uid().to_string();
+        let links_token = text(&services["links_token_file"]);
+        let token = volumes.conn.token_file.to_str().unwrap();
+        let _programs = Programs(vec![
+            machine.start("nl-links", &links_token, &["--bucket", &links]),
+            machine.start(
+                "nl-backup",
+                "",
+                &[
+                    "serve", "--config", &backup, "--socket", &steps, "--peer", &uid,
+                ],
+            ),
+            machine.start(
+                "nl-storage-local",
+                token,
+                &[
+                    "--state",
+                    &machine.path("state"),
+                    "--vm-driver",
+                    "65534",
+                    "--root",
+                    root.to_str().unwrap(),
+                    "--attach",
+                    &attach,
+                    "--namespace",
+                    SYSTEM,
+                    "--backup",
+                    &steps,
+                ],
+            ),
+        ]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let qemu = drivers(vec![vms], setup.conn.clone(), stop.clone());
+        let rt = runtime();
+        let records = Records {
+            felix: rt.block_on(Felix::connect(&setup.conn)).unwrap(),
+        };
+        let r = &records;
+
+        // Uploaded, by somebody with a grant on `e2e/`.
+        let file = machine.dir.join("disk.raw");
+        let bytes = disk(&file);
+        let ca = bucket.ca();
+        let (file, ca) = (file.to_str().unwrap(), ca.to_str().unwrap());
+        let upload = format!("image upload {file} --name e2e/disk --store-ca {ca}");
+        let up = fx_json(&upload, 0);
+        let entry = rt
+            .block_on(r.latest("wl.images.out", "out", "image/e2e/disk"))
+            .expect("the image's record");
+        assert_eq!(entry["state"], "uploaded", "{up} {entry}");
+        assert_eq!(entry["length"], bytes.len(), "{entry}");
+        let id = text(&entry["id"]);
+        assert_eq!(bucket.objects(), [format!("c/images/e2e/{id}")]);
+        let list = fx_json("image list", 0).to_string();
+        assert!(list.contains("e2e/disk") || list.contains("disk"), "{list}");
+        // Again: it's there, and nothing is sent.
+        let sent = bucket.log().len();
+        fx_json(&upload, 0);
+        assert_eq!(bucket.log().len(), sent, "{:?}", bucket.log());
+        // Nobody without a grant.
+        let stranger = upload.replace("e2e/disk", "other/disk");
+        let said = fx_json(&stranger, 1).to_string();
+        assert!(said.contains("no_grant"), "{said}");
+
+        // A volume made from it by itself, on the machine. Its file comes with
+        // the VM that has it.
+        let host = &machine.host;
+        done(
+            &format!("volume create e2e-root --size 1GiB --image e2e/disk --machine {host}"),
+            "made",
+        );
+        let made = rt
+            .block_on(r.latest("wl.vm-placement.out", "out", "volume/e2e-root"))
+            .unwrap();
+        done(
+            "vm create e2e-vm --vcpus 1 --memory 512MiB --disk e2e-root",
+            "placed",
+        );
+        let there = |id: String| {
+            let resource = format!("storage-local.volume.{id}");
+            async move {
+                let bytes = r.felix.cache_get("observed", &resource).await.unwrap()?;
+                let seen: Value = serde_json::from_slice(&bytes).unwrap();
+                (seen["value"]["status"]["state"] == "present").then_some(seen)
+            }
+        };
+        let volume_id = text(&made["id"]);
+        rt.block_on(r.until("e2e-root filled", || there(volume_id.clone())));
+        let on_disk = volume(&root, &volume_id).expect("the volume's file");
+        filled(&on_disk, &bytes);
+        let fetched = bucket.log().len();
+        assert!(fetched > sent, "nothing was fetched");
+
+        // A VM from it in one request, whose disk comes from what the machine
+        // has now.
+        done(
+            "vm create e2e-vm2 --vcpus 1 --memory 512MiB --disk new:1GiB --image e2e/disk",
+            "placed",
+        );
+        let running = format!("running on {host}");
+        rt.block_on(r.until("both VMs run", || async {
+            let vms = fx_json("ls /vm", 0).to_string();
+            (vms.matches(&running).count() == 2).then_some(())
+        }));
+        let boot = rt
+            .block_on(r.latest("wl.vm-placement.out", "out", "volume/e2e-vm2-disk0"))
+            .unwrap();
+        filled(&volume(&root, &text(&boot["id"])).unwrap(), &bytes);
+        assert_eq!(bucket.log().len(), fetched, "fetched again");
+
+        // Deleted from the library: gone from the bucket, no new disk is made
+        // from it, and those made stay.
+        fx_json(&format!("image delete e2e/disk --store-ca {ca}"), 0);
+        assert!(bucket.objects().is_empty(), "{:?}", bucket.objects());
+        refused(
+            "volume create e2e-late --size 1GiB --image e2e/disk",
+            "vm-placement",
+            "no_image",
+        );
+        filled(&on_disk, &bytes);
+
+        for vm in ["e2e-vm", "e2e-vm2"] {
+            done(&format!("vm delete {vm} --volumes delete"), "deleting");
+        }
+        // It was made by itself, so it stays until it is deleted itself.
+        rt.block_on(r.until("e2e-root detached", || async {
+            r.latest("wl.vm-placement.out", "out", "volume/e2e-root")
+                .await
+                .filter(|v| v["vm"].is_null())
+        }));
+        done("volume delete e2e-root", "deleting");
+        rt.block_on(r.until("the volume gone", || async {
+            fs::metadata(&on_disk).is_err().then_some(())
+        }));
+
+        stop.store(true, Ordering::Relaxed);
+        qemu.join().unwrap();
+    }
 }

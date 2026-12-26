@@ -299,18 +299,28 @@ jobs:
           curl -fsSLo wasm-tools.tgz "https://github.com/bytecodealliance/wasm-tools/releases/download/v$v/wasm-tools-$v-x86_64-linux.tar.gz"
           echo "$WASM_TOOLS_SHA256  wasm-tools.tgz" | sha256sum -c -
           tar -xzf wasm-tools.tgz --strip-components=1 --wildcards '*/wasm-tools'
-      - name: admission, ipam and vm-placement, as components
+      - name: admission, ipam, images and vm-placement, as components
         if: steps.fetch.outputs.skip != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/wasm"
           (cd system/controllers && rustup toolchain install &&
-            cargo build --release --locked --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload)
+            cargo build --release --locked --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-images-workload -p nl-vm-placement-workload)
           (cd system/admission && rustup toolchain install &&
             cargo build --release --locked --target wasm32-unknown-unknown --lib)
           new() { "$RUNNER_TEMP/wasm-tools" component new "$1" -o "$RUNNER_TEMP/wasm/$2.wasm"; }
           new system/controllers/target/wasm32-unknown-unknown/release/nl_ipam_workload.wasm ipam
+          new system/controllers/target/wasm32-unknown-unknown/release/nl_images_workload.wasm images
           new system/controllers/target/wasm32-unknown-unknown/release/nl_vm_placement_workload.wasm vm-placement
           new system/admission/target/wasm32-unknown-unknown/release/nl_admission.wasm admission
+      - name: The programs of the image path
+        if: steps.fetch.outputs.skip != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/services"
+          (cd system/links && rustup toolchain install && cargo build --locked)
+          (cd plugins/vm-backup && rustup toolchain install && cargo build --locked --features host)
+          (cd plugins/storage-local-driver && rustup toolchain install && cargo build --locked)
+          cp system/links/target/debug/nl-links plugins/vm-backup/target/debug/nl-backup \
+            plugins/storage-local-driver/target/debug/nl-storage-local "$RUNNER_TEMP/services/"
       - name: fx and the test
         if: steps.fetch.outputs.skip != 'true'
         working-directory: tools/fx
@@ -321,7 +331,14 @@ jobs:
         run: |
           python3 -I ../../scripts/fx_e2e.py run --felix "$RUNNER_TEMP/bin/felix" --felixd "$RUNNER_TEMP/bin/felixd" \
             --wasm "$RUNNER_TEMP/wasm" --out "$RUNNER_TEMP/fx-cluster" -- \
-            cargo test --locked --test cluster -- --nocapture
+            cargo test --locked --test cluster a_network -- --nocapture
+      - name: An image to a VM's disk, on another
+        if: steps.fetch.outputs.skip != 'true'
+        working-directory: tools/fx
+        run: |
+          python3 -I ../../scripts/fx_e2e.py run --felix "$RUNNER_TEMP/bin/felix" --felixd "$RUNNER_TEMP/bin/felixd" \
+            --wasm "$RUNNER_TEMP/wasm" --services "$RUNNER_TEMP/services" --out "$RUNNER_TEMP/fx-images" -- \
+            cargo test --locked --test cluster an_image -- --nocapture
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure() && steps.fetch.outputs.skip != 'true'
         with:
@@ -330,6 +347,7 @@ jobs:
           path: |
             ${{ runner.temp }}/fx-cluster/*.log
             ${{ runner.temp }}/fx-cluster/drivers.json
+            ${{ runner.temp }}/fx-images/*.log
           retention-days: 14
 
   mission-control:

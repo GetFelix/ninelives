@@ -30,8 +30,9 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
   scripts, and boot-run.sh and the boot set it prepares qemu from.
 - `fx_cluster`: fx's volumes, networks and VMs on a broker
-  (scripts/fx_e2e.py): fx and what it reads with, the two controllers and
-  their crates, admission, the script, and the felix and felixd pins.
+  (scripts/fx_e2e.py): fx and what it reads with, the three controllers and
+  their crates, admission, the programs that take an image to a machine, the
+  script, and the felix and felixd pins.
 
 Anything but a pull request runs everything. `lint` and `python` always
 run and are not listed.
@@ -138,7 +139,8 @@ GUEST_BOOT = re.compile(
 # What the fx cluster test runs: fx, the controllers' workloads and the crates
 # they decide with, NineLives' admission, its script, and the pins it fetches.
 FX_CLUSTER = re.compile(
-    r"^(tools/(fx|reader|start)/|system/(controllers|admission)/|plugins/(ipam|vm-placement|vm-qemu)/|"
+    r"^(tools/(fx|reader|start)/|system/(controllers|admission|links|machine-felix|views)/|"
+    r"plugins/(driver-host|ipam|storage-local(-driver)?|vm-backup|vm-images|vm-placement|vm-qemu)/|"
     r"scripts/fx_e2e\.py$|images/(components|tools)\.toml$)")
 
 # The source archive's inputs, and what it is made with.

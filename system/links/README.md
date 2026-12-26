@@ -36,7 +36,8 @@ cargo test
 ```
 
 The tests play an upload, a read and a delete with the workload's own functions, up to the
-links that come out. It has not been run against a broker or a store.
+links that come out. `scripts/fx_e2e.py --services` runs the program on a broker, with a
+bucket that stands in for a store. It has not been run against a real store.
 
 **Not yet:** its keys from [`nl-credentials`](../../docs/components/credentials.md) in place
 of files; a certificate and a token of its own; its place in the image; and `nl-links check`.

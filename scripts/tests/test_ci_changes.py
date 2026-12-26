@@ -39,20 +39,20 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "tools/reader/src/walk.rs"), {"fx", "mission_control", "fx_cluster"})
         self.assertEqual(ran("pull_request", "tools/start/src/ready.rs"), {"fx", "mission_control", "fx_cluster"})
         self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
-        self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver", "fx_cluster"})
         # nl-backup fetches images with its record and checks; storage-local
         # keeps them, and the VM driver and storage-local's driver link it.
-        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver", "controllers", "admission", "links", "fx"})
+        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver", "controllers", "admission", "links", "fx", "fx_cluster"})
         # fx reads backups with it.
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops", "admission"})
-        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup", "links", "storage_local_driver", "vm_driver", "fx"})
+        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup", "links", "storage_local_driver", "vm_driver", "fx", "fx_cluster"})
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
-        self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"figures_service", "links", "tunnel", "fx"})
+        self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"figures_service", "links", "tunnel", "fx", "fx_cluster"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
@@ -75,8 +75,8 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
-        self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links", "fx"})
-        self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"links", "storage_local_driver", "vm_driver", "fx"})
+        self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links", "fx", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"links", "storage_local_driver", "vm_driver", "fx", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
@@ -84,10 +84,10 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The VM driver runs on the shared host loop.
-        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp"})
-        self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver", "vm_driver"})
+        self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver", "vm_driver", "fx_cluster"})
         # The driver links storage-local's attach socket messages.
-        self.assertEqual(ran("pull_request", "plugins/storage-local/src/attach/wire.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
+        self.assertEqual(ran("pull_request", "plugins/storage-local/src/attach/wire.rs"), {"storage_local", "vm_driver", "storage_local_driver", "fx_cluster"})
         # nl-issuer is in the issuer image, which the formation test boots.
         self.assertEqual(ran("pull_request", "issuer/src/lib.rs") - {"run"}, {"issuer", "security_relay"})
         self.assertIn("run", ran("pull_request", "issuer/src/lib.rs"))
@@ -259,11 +259,13 @@ class FxCluster(unittest.TestCase):
         for f in ("tools/fx/src/typed.rs", "tools/fx/tests/cluster.rs", "tools/reader/src/volumes.rs",
                   "tools/start/src/ready.rs", "system/controllers/ipam/src/lib.rs", "system/admission/src/vms.rs",
                   "plugins/ipam/src/alloc.rs", "plugins/vm-placement/src/pick.rs", "plugins/vm-qemu/src/lib.rs",
+                  "system/links/src/answer.rs", "plugins/vm-backup/src/serve.rs", "plugins/driver-host/src/lib.rs",
+                  "plugins/storage-local/src/store.rs", "plugins/storage-local-driver/src/source.rs",
                   "scripts/fx_e2e.py", "images/components.toml", "images/tools.toml", ".github/workflows/ci.yml"):
             self.assertIn("fx_cluster", ran("pull_request", f), f)
 
     def test_others_do_not(self):
-        for f in ("init/src/main.rs", "plugins/vm-driver/src/lib.rs", "plugins/storage-local/src/lib.rs",
+        for f in ("init/src/main.rs", "plugins/vm-driver/src/lib.rs",
                   "tools/mission-control/src/main.rs", "docs/components/fx.md", "scripts/tests/test_fx_e2e.py"):
             self.assertNotIn("fx_cluster", ran("pull_request", f), f)
 

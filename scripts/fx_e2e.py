@@ -2,7 +2,8 @@
 """A network, a volume and a VM made through fx on a real broker (#582, #506).
 
   fx_e2e.py fetch --out DIR
-  fx_e2e.py run --felix DIR --felixd BIN --wasm DIR --out DIR -- COMMAND...
+  fx_e2e.py run --felix DIR --felixd BIN --wasm DIR --out DIR [--services DIR]
+      -- COMMAND...
 
 `fetch` downloads Felix and felixd as images/components.toml pins them,
 checked by sha256, into DIR/felix/ and DIR/felixd. The test needs a felixd
@@ -17,20 +18,29 @@ says it is older.
     does: development tokens from the loopback bootstrap listener, durable
     streams, publishers recorded and a lease key;
   - `felixd init` in namespace `system` with NineLives' admission (WASM DIR
-    holds admission.wasm, ipam.wasm and vm-placement.wasm, each a
+    holds admission.wasm, ipam.wasm, vm-placement.wasm and images.wasm, each a
     component), and the drivers of vm-qemu and storage-local following
     vm-placement's view;
   - one felixd agent, which holds admission and copies the tenant's rules to
     it;
-  - `ipam` and `vm-placement`, submitted through admission with
-    `felixd run`, as system/controllers/README.md has their specs.
+  - `ipam`, `images` and `vm-placement`, submitted through admission with
+    `felixd run`, as system/controllers/README.md has their specs;
+  - the two streams on which links to the image bucket are asked for and
+    answered.
 
 One principal, `p:dev`, is the operator, the agent and the person: the
 grants it is given for typed requests are on names that begin with `e2e-`,
-so a request about any other name has none. Each of the stand-in machine's
+so a request about any other name has none (an image's key begins with its
+namespace, so theirs are on the namespace `e2e`). Each of the stand-in machine's
 two drivers gets a token of its own, as the principal vm-placement takes
 its word from (`nl/<machine>/<incarnation>/<plugin>` at the test issuer),
 holding the plugin's driver role that `felixd init --grant-driver` writes.
+A fourth principal, for `nl-links`, holds what system/links/README.md says it
+needs, and storage-local's driver what it needs to ask it.
+
+With --services, a DIR with the programs `nl-links`, `nl-backup` and
+`nl-storage-local`, the file has their directory and `nl-links`' token too.
+The command starts them itself, since the bucket is its own.
 
 Then COMMAND runs, with fx's settings (FX_*) in its environment and
 NL_FX_E2E naming a JSON file with the drivers' machine, incarnation, token
@@ -80,6 +90,12 @@ GRANTS = (
     "network.create", "network.change", "network.delete", "network.attach",
 )
 PREFIX = "e2e-"
+# An image's key is `<namespace>_<name>` (docs/components/vm-images.md).
+IMAGE_GRANTS = ("image.upload", "image.delete", "image.read")
+IMAGE_PREFIX = "e2e_"
+# Who asks for a link to an image's bytes, and the answers (vm-images.md, "Signed links").
+LINKS, LINKS_READ, LINKS_REPLY = "links", "plg.vm.images.links.read", "plg.vm.images.links.reply"
+SERVICES = ("nl-links", "nl-backup", "nl-storage-local")
 # DEVELOPMENT ONLY, as felixd's test stack: tokens anyone on this machine
 # could mint while it runs, and a lease key that is no secret.
 BOOTSTRAP_TOKEN = "fx-e2e-development-only"
@@ -141,7 +157,7 @@ def tenant_init(issuer: str) -> dict:
             {"subject": "role:dev", "object": f"tenant:{TENANT}", "action": "rbac.view"},
             {"subject": "role:dev", "object": f"tenant:{TENANT}", "action": "rbac.policy.manage"},
             {"subject": "role:dev", "object": "cluster:*", "action": "node.view"},
-            *grant_policies("p:dev"),
+            *grant_policies("p:dev"), *image_policies(issuer), *host_policies(issuer),
         ],
         "groupings": [{"user": "p:broker", "role": "role:broker"}, {"user": "p:dev", "role": "role:dev"},
                       *driver_groupings(issuer)],
@@ -151,7 +167,33 @@ def tenant_init(issuer: str) -> dict:
 def grant_policies(principal: str) -> list[dict]:
     """A grant is publish on `<namespace>.sys/ask.<grant>=<key>` (admission.md)."""
     return [{"subject": principal, "action": "stream.publish",
-             "object": f"stream:{TENANT}/{NAMESPACE}.sys/ask.{g}={PREFIX}.*"} for g in GRANTS]
+             "object": f"stream:{TENANT}/{NAMESPACE}.sys/ask.{g}={prefix}.*"}
+            for grants, prefix in ((GRANTS, PREFIX), (IMAGE_GRANTS, IMAGE_PREFIX)) for g in grants]
+
+
+def image_policies(issuer: str) -> list[dict]:
+    """What nl-links reads and writes, and what storage-local's driver needs
+    beside its role to fetch an image."""
+    links, storage = (driver_principal(issuer, MACHINE, INCARNATION, who) for who in (LINKS, "storage-local"))
+    stream, view = f"stream:{TENANT}/{NAMESPACE}/", f"cache:{TENANT}/{NAMESPACE}/views/images/out/"
+    rules = [(links, "stream.subscribe", stream + "wl.admission.out"),
+             (links, "stream.subscribe", stream + "wl.images.out"),
+             (links, "stream.subscribe", stream + LINKS_READ),
+             (links, "stream.publish", stream + LINKS_REPLY),
+             (links, "cache.read", view + "*"),
+             (storage, "stream.publish", stream + LINKS_READ),
+             (storage, "stream.subscribe", stream + LINKS_REPLY),
+             (storage, "stream.subscribe", stream + "wl.images.out"),
+             (storage, "cache.read", view + "entry/*")]
+    return [{"subject": who, "action": action, "object": what} for who, action, what in rules]
+
+
+def host_policies(issuer: str) -> list[dict]:
+    """Each driver's own claim on the machine (felixd's driver_host_policies)."""
+    return [{"subject": driver_principal(issuer, MACHINE, INCARNATION, p), "action": action,
+             "object": f"cache:{TENANT}/{NAMESPACE}/{cache}/{MACHINE}.{p}"}
+            for p in PLUGINS for cache in ("driver-hosts", "driver-host-epochs")
+            for action in ("cache.read", "cache.write")]
 
 
 def driver_groupings(issuer: str) -> list[dict]:
@@ -165,7 +207,9 @@ def specs(wasm: pathlib.Path) -> list[list[str]]:
     return [
         ["--id", "ipam", "--input", "wl.admission.out", "--input", "wl.vm-placement.out",
          "--set", "lease-seconds=3600", "--view", "out", str(wasm / "ipam.wasm")],
+        ["--id", "images", "--input", "wl.admission.out", "--view", "out", str(wasm / "images.wasm")],
         ["--id", "vm-placement", "--input", "wl.admission.out", "--input", "wl.ipam.out",
+         "--input", "wl.images.out",
          "--input", "obs.vm-qemu", "--input", "obs.storage-local",
          "--set", f"issuer={ISSUER}", "--view", "desired", str(wasm / "vm-placement.wasm")],
     ]
@@ -347,6 +391,11 @@ class Cluster:
         drivers = [f"--grant-driver={p}=vm-placement" for p in PLUGINS]
         self.felixd("init", "init", "--replication-factor", "1", "--copier", "p:dev", *drivers,
                     str(self.args.wasm / "admission.wasm"))
+        # As `fx cluster init` makes them: a driver only writes its action log.
+        for plugin in PLUGINS:
+            self.stream(f"drv.{MACHINE}.{plugin}.actions", durable=True, seconds=None)
+        self.stream(LINKS_READ, durable=True)
+        self.stream(LINKS_REPLY, durable=False)
         drivers_file = []
         for plugin in PLUGINS:
             principal = driver_principal(ISSUER, MACHINE, INCARNATION, plugin)
@@ -354,15 +403,32 @@ class Cluster:
                                                    "requested": DRIVER_ACTIONS})
             drivers_file.append({"host": MACHINE, "incarnation": INCARNATION, "plugin": plugin,
                                  "principal": principal, "token_file": str(token), "has": FACTS[plugin]})
-        (self.out / "drivers.json").write_text(json.dumps({"issuer": ISSUER, "drivers": drivers_file}, indent=1))
+        given = {"issuer": ISSUER, "drivers": drivers_file}
+        if self.args.services:
+            token = self.mint(LINKS, {"principal": driver_principal(ISSUER, MACHINE, INCARNATION, LINKS),
+                                      "audience": "felix-broker", "requested": DRIVER_ACTIONS})
+            given["services"] = {"dir": str(self.args.services), "links_token_file": str(token), "out": str(self.out)}
+        (self.out / "drivers.json").write_text(json.dumps(given, indent=1))
         env = self.felix_env()
         self.start("agent", [str(self.args.felixd), "agent", "--node-id", "e2e-node-1",
                              "--admission-token-file", env["FELIX_AUTH_TOKEN_FILE"], "--claim-delay-ms", "0",
                              "--metrics-bind", f"127.0.0.1:{self.agent_metrics}"], env)
         for spec in specs(self.args.wasm):
             self.felixd(f"run-{spec[1]}", "run", "--replication-factor", "1", "--wait-secs", str(RUN_WAIT_S), *spec)
-        log(f"up: broker 127.0.0.1:{self.quic}, control plane 127.0.0.1:{self.api}, admission, ipam and "
-            "vm-placement submitted")
+        log(f"up: broker 127.0.0.1:{self.quic}, control plane 127.0.0.1:{self.api}, admission, ipam, "
+            "images and vm-placement submitted")
+
+    def stream(self, name: str, durable: bool, seconds: int | None = 60) -> None:
+        """A stream that keeps its records for `seconds`."""
+        token = (self.tokens / "controlplane.jwt").read_text()
+        status, body = http(
+            "POST", f"http://127.0.0.1:{self.api}/v1/tenants/{TENANT}/namespaces/{NAMESPACE}/streams",
+            {"stream": name, "kind": "Stream", "shards": 1, "replication_factor": 1,
+             "retention": {"max_age_seconds": seconds, "max_size_bytes": None},
+             "consistency": "Leader", "delivery": "AtLeastOnce", "durable": durable},
+            {"Authorization": f"Bearer {token}"})
+        if status not in (200, 201):
+            raise SystemExit(f"fx-e2e: making {name}: {status} {body}")
 
     def test_env(self) -> dict[str, str]:
         env = dict(os.environ)
@@ -387,9 +453,13 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if not args.command:
         raise SystemExit("fx-e2e: run needs a command after --")
+    missing = [n for n in SERVICES if args.services and not (args.services / n).is_file()]
+    if missing:
+        raise SystemExit(f"fx-e2e: {args.services} has no {', '.join(missing)}")
     if args.out.exists() and any(args.out.iterdir()):
         raise SystemExit(f"fx-e2e: {args.out} is not empty")
     args.out.mkdir(parents=True, exist_ok=True)
+    args.out, args.services = args.out.resolve(), args.services and args.services.resolve()
     cluster = Cluster(args)
     # A run that is stopped stops what it started.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
@@ -420,7 +490,8 @@ def main() -> int:
     r = sub.add_parser("run")
     r.add_argument("--felix", type=pathlib.Path, required=True, help="holds felix-broker and felix-controlplane")
     r.add_argument("--felixd", type=pathlib.Path, required=True)
-    r.add_argument("--wasm", type=pathlib.Path, required=True, help="admission.wasm, ipam.wasm, vm-placement.wasm")
+    r.add_argument("--wasm", type=pathlib.Path, required=True, help="admission.wasm, ipam.wasm, images.wasm, vm-placement.wasm")
+    r.add_argument("--services", type=pathlib.Path, help=f"holds {', '.join(SERVICES)}")
     r.add_argument("--out", type=pathlib.Path, required=True)
     r.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()

@@ -387,6 +387,7 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 | A VM boots from an uploaded ISO and from a cloud image, each named by id | The test image, with the driver, storage-local and an S3-compatible store |
 | A fetch that stops part way leaves no cached file; the next fetch completes | Integration |
 | An image goes up through fx, `images` and `nl-links` into a bucket and comes back with the same bytes; an upload that stopped goes on; a delete leaves nothing; `nl-backup serve` brings one into the cache | Integration, against a bucket on the same machine (`nl_vm_backup::standin`) |
+| An image goes up through fx on a real broker, with admission, `images`, `vm-placement`, `nl-links`, `nl-backup serve` and storage-local's driver as they run: two volumes have its bytes, the second with nothing fetched again; deleted, it makes no new disk and those made stay | `scripts/fx_e2e.py --services` (CI's `fx-cluster`), with the same bucket |
 | A 4 GiB image uploaded and fetched onto two machines at once, timed | The test cluster |
 
 ## Open questions

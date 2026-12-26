@@ -346,6 +346,10 @@ run(init, "firewall", "load", d, "worker")
 if os.path.exists("/proc/sys/net/bridge"):
     open("/proc/sys/net/bridge/bridge-nf-call-iptables", "w").write("0")
     open("/proc/sys/net/bridge/bridge-nf-call-arptables", "w").write("0")
+# The host answers an ARP from a network it has no route to only when this is
+# off, and the namespace takes it from the machine, where a distribution sets it.
+for conf in ("all", "default"):
+    open(f"/proc/sys/net/ipv4/conf/{conf}/rp_filter", "w").write("0")
 A, B, R, N, HOST = "nlt00000000000a", "nlt00000000000b", "nld120", "nlu120", "eth0"
 a, b, r, n = (bytes.fromhex("024e000000" + x) for x in ("0a", "0b", "01", "99"))
 run("ip", "link", "add", "nlb120", "type", "bridge", "mcast_snooping", "0")

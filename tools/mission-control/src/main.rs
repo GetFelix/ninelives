@@ -20,6 +20,7 @@ mod library;
 mod live;
 mod names;
 mod nav;
+mod networks;
 mod nodeops;
 mod page;
 mod pages;
@@ -39,6 +40,7 @@ mod teams;
 mod trail;
 mod ui;
 mod view;
+mod volumes;
 #[cfg(all(feature = "desktop", unix))]
 mod walk;
 mod wizard;

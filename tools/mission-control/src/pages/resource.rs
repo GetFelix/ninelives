@@ -3,6 +3,10 @@
 //! knows no kind ahead of time: its columns, sections, widgets and actions
 //! are what the declaration lists. An action is previewed as its request and
 //! admission's grant check; nothing is sent in this build.
+//!
+//! These draw the sample. A cluster's volumes have pages of their own.
+
+mod volumes;
 
 use dioxus::prelude::*;
 
@@ -10,21 +14,68 @@ use super::PageHead;
 use crate::Route;
 use crate::access::Act;
 use crate::data;
-use crate::plugins::{self, Kind, Object, Plugin, Verb, Widget};
+use crate::feed::Feed;
+use crate::plugins::{self, Kind, Object, Plugin, Ref, Verb, Widget, dot};
 use crate::teams::Session;
 use crate::ui::{Panel, Scroll, capitalize};
 use crate::view::View;
 
-/// A column's text for `o`: its name, state or host, or a field.
-fn cell(o: &Object, column: &str) -> String {
-    match column {
-        "name" => o.name.to_string(),
-        "state" => o.state.to_string(),
-        "host" => o.host.unwrap_or("–").to_string(),
-        "disks" => plugins::under(&plugins::sample(), &plugins::objects(), o)
-            .len()
-            .to_string(),
-        other => o.field(other).unwrap_or("–").to_string(),
+/// What `o`, of the kind with this `noun`, has in `column`: its name, state,
+/// host or what it is attached to, or a field.
+fn cell(o: &Object, noun: &str, column: &str) -> Element {
+    let text = match column {
+        "name" => {
+            return rsx! {
+                Link { class: "mono strong", to: link(noun, &o.name), "{o.name}" }
+            };
+        }
+        "state" => {
+            return rsx! {
+                span { class: "t-dot {dot(o.state)}" }
+                " {o.state}"
+            };
+        }
+        "attached" => return links(&o.attached),
+        "host" => o.host.as_deref().unwrap_or("–"),
+        other => o.field(other).unwrap_or("–"),
+    };
+    rsx! {
+        span { class: "mono", "{text}" }
+    }
+}
+
+/// The page of `to`, when the plugin that keeps it is enabled.
+fn page(to: &Ref) -> Option<Route> {
+    let all = plugins::sample();
+    plugins::by_kind(&all, to.kind).map(|(_, k)| link(k.noun, &to.name))
+}
+
+/// `text`, as a link to `to` when that has a page.
+fn leads(text: &str, to: Option<&Ref>) -> Element {
+    match to.and_then(page) {
+        Some(to) => rsx! {
+            Link { class: "mono", to, "{text}" }
+        },
+        None => rsx! {
+            span { class: "mono", "{text}" }
+        },
+    }
+}
+
+/// A link to each of `all`, with commas between them.
+fn links(all: &[Ref]) -> Element {
+    if all.is_empty() {
+        return rsx! {
+            span { class: "muted", "nothing" }
+        };
+    }
+    rsx! {
+        for (i , to) in all.iter().enumerate() {
+            if i > 0 {
+                ", "
+            }
+            {leads(&to.name, Some(to))}
+        }
     }
 }
 
@@ -33,16 +84,10 @@ fn label(field: &str) -> String {
     match field {
         "vcpus" => "vCPUs".to_string(),
         "cpu_type" => "CPU type".to_string(),
-        "cidr" | "ip" | "mac" | "vlan" => field.to_ascii_uppercase(),
+        "vlan_or_tunnel" => "VLAN or tunnel".to_string(),
+        "attached" => "Attached to".to_string(),
+        "dns" => field.to_ascii_uppercase(),
         other => capitalize(&other.replace('_', " ")),
-    }
-}
-
-fn dot(state: &str) -> &'static str {
-    match state {
-        "running" | "ready" => "ok",
-        "stopped" => "dim",
-        _ => "bad",
     }
 }
 
@@ -71,8 +116,34 @@ fn unknown(noun: &str) -> Element {
     }
 }
 
+/// Whether a cluster's resources of this noun have pages.
+pub(super) fn live(noun: &str) -> bool {
+    plugins::live()
+        .iter()
+        .any(|p| p.kinds.iter().any(|k| k.noun == noun))
+}
+
 #[component]
 pub(crate) fn Resources(noun: String) -> Element {
+    if use_context::<Feed>().whole {
+        rsx! { SampleList { noun } }
+    } else {
+        // A cluster's shell opens these pages for volumes alone.
+        rsx! { volumes::Volumes {} }
+    }
+}
+
+#[component]
+pub(crate) fn Resource(noun: String, name: String) -> Element {
+    if use_context::<Feed>().whole {
+        rsx! { SampleOne { noun, name } }
+    } else {
+        rsx! { volumes::Volume { name } }
+    }
+}
+
+#[component]
+fn SampleList(noun: String) -> Element {
     let all = plugins::sample();
     let Some((plugin, kind)) = plugins::by_noun(&all, &noun) else {
         return unknown(&noun);
@@ -105,16 +176,7 @@ pub(crate) fn Resources(noun: String) -> Element {
                         for o in rows {
                             tr { key: "{o.name}",
                                 for c in kind.columns {
-                                    td { key: "{c}",
-                                        if *c == "name" {
-                                            Link { class: "mono strong", to: link(kind.noun, o.name), "{o.name}" }
-                                        } else if *c == "state" {
-                                            span { class: "t-dot {dot(o.state)}" }
-                                            " {o.state}"
-                                        } else {
-                                            span { class: "mono", {cell(o, c)} }
-                                        }
-                                    }
+                                    td { key: "{c}", {cell(o, kind.noun, c)} }
                                 }
                             }
                         }
@@ -139,7 +201,7 @@ fn Served(plugin: Plugin) -> Element {
 }
 
 #[component]
-pub(crate) fn Resource(noun: String, name: String) -> Element {
+fn SampleOne(noun: String, name: String) -> Element {
     let session = use_context::<Signal<Session>>();
     let mut picked = use_signal(|| None::<(String, &'static str)>);
     let all = plugins::sample();
@@ -170,7 +232,9 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
     let chosen = picked()
         .filter(|(on, _)| *on == here)
         .and_then(|(_, id)| offered.iter().find(|a| a.id == id).cloned());
-    let host = o.host.map(|h| h.to_string());
+    let host = o.host.clone();
+    // Only a kind that lists what it is attached to can be attached.
+    let attaches = kind.columns.contains(&"attached");
 
     rsx! {
         PageHead {
@@ -205,6 +269,18 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
                     to: Route::Machines { view: View { filter: h.clone(), ..View::default() } },
                     "{h}"
                 }
+            }
+            if !o.means.is_empty() {
+                p { style: "margin:var(--space-2) 0 0", "{o.means}" }
+            }
+            if attaches {
+                p { style: "margin:var(--space-2) 0 0",
+                    "Attached to "
+                    {links(&o.attached)}
+                }
+            }
+            for note in o.notes.iter() {
+                p { key: "{note}", class: "note", "{note}" }
             }
         }
         if let Some(a) = chosen {
@@ -275,28 +351,30 @@ fn SectionView(
                 },
                 Widget::Table => {
                     let child = fields.first().and_then(|k| plugins::by_kind(&all, k));
-                    let rows: Vec<Object> = plugins::under(&all, &objects, &o).into_iter().cloned().collect();
                     match child {
                         None => rsx! { p { class: "note", "The plugin that keeps these is not enabled." } },
-                        Some((_, ck)) => rsx! {
-                            Scroll { label: ck.plural.to_string(),
-                                table { class: "table dense",
-                                    thead {
-                                        tr {
-                                            for c in ck.columns {
-                                                th { key: "{c}", {label(c)} }
+                        Some((_, ck)) => {
+                            let rows = plugins::attached(&objects, ck.kind, &o);
+                            // Each row is attached to this page's resource.
+                            let columns: Vec<&'static str> = ck.columns.iter().copied().filter(|c| *c != "attached").collect();
+                            if rows.is_empty() {
+                                rsx! { p { class: "note", "Nothing is attached to it." } }
+                            } else {
+                                rsx! {
+                                    Scroll { label: title.clone(),
+                                        table { class: "table dense",
+                                            thead {
+                                                tr {
+                                                    for c in columns.iter().copied() {
+                                                        th { key: "{c}", {label(c)} }
+                                                    }
+                                                }
                                             }
-                                        }
-                                    }
-                                    tbody {
-                                        for r in rows {
-                                            tr { key: "{r.name}",
-                                                for c in ck.columns {
-                                                    td { key: "{c}",
-                                                        if *c == "name" {
-                                                            Link { class: "mono", to: link(ck.noun, r.name), "{r.name}" }
-                                                        } else {
-                                                            span { class: "mono", {cell(&r, c)} }
+                                            tbody {
+                                                for r in rows {
+                                                    tr { key: "{r.name}",
+                                                        for c in columns.iter().copied() {
+                                                            td { key: "{c}", {cell(r, ck.noun, c)} }
                                                         }
                                                     }
                                                 }
@@ -305,14 +383,40 @@ fn SectionView(
                                     }
                                 }
                             }
-                        },
+                        }
                     }
                 }
+                Widget::Rows => match o.rows.iter().find(|r| r.title == title) {
+                    Some(list) if !list.rows.is_empty() => rsx! {
+                        Scroll { label: title.clone(),
+                            table { class: "table dense",
+                                thead {
+                                    tr {
+                                        for c in list.columns.iter().copied() {
+                                            th { key: "{c}", "{c}" }
+                                        }
+                                    }
+                                }
+                                tbody {
+                                    for (i , row) in list.rows.iter().enumerate() {
+                                        tr { key: "{i}",
+                                            for (n , c) in row.iter().enumerate() {
+                                                td { key: "{n}", {leads(&c.text, c.to.as_ref())} }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    Some(list) => rsx! { p { class: "note", "{list.empty}" } },
+                    None => rsx! { p { class: "note", "Nothing to list." } },
+                },
                 Widget::History => rsx! {
                     Scroll { label: "History",
                         table { class: "table dense",
                             tbody {
-                                for (at , what) in o.history.iter().copied() {
+                                for (at , what) in o.history.iter().cloned() {
                                     tr { key: "{at}",
                                         td { class: "mono", "{at}" }
                                         td { "{what}" }
@@ -345,7 +449,15 @@ mod tests {
     #[test]
     fn a_field_reads_as_people_write_it() {
         assert_eq!(label("cpu_type"), "CPU type");
-        assert_eq!(label("mac"), "MAC");
+        assert_eq!(label("dns"), "DNS");
+        assert_eq!(label("vlan_or_tunnel"), "VLAN or tunnel");
         assert_eq!(label("snapshot_every"), "Snapshot every");
+    }
+
+    #[test]
+    fn a_resource_leads_to_its_page_while_its_plugin_is_enabled() {
+        let volume = Ref::new(plugins::VOLUME, "pgdata");
+        assert_eq!(page(&volume), Some(link("volume", "pgdata")));
+        assert_eq!(page(&Ref::new("acme:dns/record@1", "db")), None);
     }
 }

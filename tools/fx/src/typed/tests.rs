@@ -397,9 +397,14 @@ struct System {
 
 impl System {
     fn new(answer: Value) -> System {
-        let mut log = MemLog::default();
         let db = json!({"vcpus": 2, "memory_mib": 2048,
             "disks": [{"size_gib": 20, "boot": true}, {"volume": "pgdata"}]});
+        System::with(db, answer)
+    }
+
+    /// As [`System::new`], with `db` made by the description `db`.
+    fn with(db: Value, answer: Value) -> System {
+        let mut log = MemLog::default();
         let made = json!({"format": 1, "request": 0, "id": "vm/db", "outcome": "granted",
             "type": "ninelives:vm/create@1", "key": "db", "body": db});
         log.put(DECIDED, 0, out("out", "vm/db", &made));
@@ -1037,4 +1042,53 @@ fn size_whole_and_describe_start_from_what_vm_placement_did_not_refuse() {
     let sent = system.intake.borrow().len();
     assert!(run(send(&system, &system, &whole, wait)).is_err());
     assert_eq!(system.intake.borrow().len(), sent);
+}
+
+#[test]
+fn describe_of_a_card_with_a_fixed_address_goes_back_through_reconfigure_f() {
+    let db = json!({"vcpus": 2, "memory_mib": 2048,
+        "disks": [{"size_gib": 20, "boot": true}, {"volume": "pgdata"}],
+        "nics": [{"network": "office", "address": "10.0.0.9"}, {"network": "lab"}]});
+    let system = System::with(db, vm_changed());
+    let (body, decision, seen) = run(describe(&system, "db")).unwrap();
+    assert_eq!(
+        body["nics"][0],
+        json!({"network": "office", "address": "10.0.0.9"})
+    );
+    // What `fx vm describe` prints, as `fx vm reconfigure -f` reads it.
+    let printed = crate::vm::described("db", &body, decision, seen, false);
+    let dir = std::env::temp_dir().join(format!("fx-typed-tests-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("db.json");
+    std::fs::write(&path, printed).unwrap();
+    let mut args: Vec<String> = ["reconfigure", "db", "-f", path.to_str().unwrap(), "--if"]
+        .map(str::to_owned)
+        .to_vec();
+    args.push(seen.to_string());
+    args.extend(settings());
+    let Command::Typed(given) = crate::vm::parse(&args, &env).unwrap() else {
+        panic!()
+    };
+    let Ask::VmWhole {
+        body: back,
+        seen: Some(back_seen),
+        ..
+    } = &given.ask
+    else {
+        panic!("{:?}", given.ask)
+    };
+    assert_eq!((back, *back_seen), (&body, seen));
+    let done = run(send(
+        &system,
+        &system,
+        &given.ask,
+        Duration::from_millis(300),
+    ))
+    .unwrap();
+    assert_eq!(done.code(), 0);
+    let sent = system.intake.borrow().last().cloned().unwrap();
+    assert_eq!(
+        (sent["body"].clone(), sent["if"].clone()),
+        (body, json!(seen))
+    );
 }

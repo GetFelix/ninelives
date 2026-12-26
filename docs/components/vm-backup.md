@@ -304,6 +304,9 @@ restore that stopped with the program goes at its next start. Not yet: the
 backup's record does not carry each disk's length, so a client sizing the
 volume reads the error or the backup's manifest.
 
+It needs `volume.create` on each new volume and `vm.backup` on the backed-up
+VM (vm-placement.md, "A volume's life").
+
 ## Invariants
 
 - **B1.** Nothing reaches the bucket unencrypted except `config`.

@@ -16,8 +16,16 @@
 //! | `/vm/<name>/state` | `observed`, key `vm-qemu.vm.<name>`: what vm-qemu's driver last saw |
 //! | `/vm/<name>/spec` | `views`, key `vm-placement/desired/vm-qemu.vm.<name>`: what `vm-placement` wants, its latest `desired` output for that key |
 //! | `/vm/<name>/log` | `obs.vm-qemu`, the events about that key, which every machine's vm-qemu driver writes to |
+//! | `/vm/<name>` | `fx cat` shows `vm-placement`'s record of it, `out` key `vm/<name>` on `wl.vm-placement.out`: its machine, whose it is, and what its machine refuses |
 //! | `/node/<id>/state` | `nodes`, key `<id>`, with its mark in `drains` |
 //! | `/node/<id>/log` | `sys.facts`, the facts that node wrote |
+//!
+//! A VM is listed once `vm-placement` has written its `desired` entry, and
+//! also before: a VM placed on a machine whose disk that machine refuses
+//! has no entry until the disk is there, so `/vm` lists it from
+//! `vm-placement`'s record of it, with the machine's reason
+//! ([`ninelives_reader::placed`]). A listed VM whose machine refuses
+//! something for it says so too.
 //!
 //! A kind's view, its controller's output stream and the drivers' event
 //! stream are read in the kind's control namespace (`system`, 0019), through
@@ -26,6 +34,7 @@
 //! mission control's machines and resources are read from, through
 //! [`ninelives_reader::cluster::machines`] and [`resources::list`].
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow, bail};
@@ -38,6 +47,7 @@ use ninelives_reader::cluster::{self, Caches, Node};
 use ninelives_reader::error::{failed, said};
 use ninelives_reader::names::NODE;
 use ninelives_reader::path::{At, StreamRef, parse_path};
+use ninelives_reader::placed;
 use ninelives_reader::resources::{self, DESIRED_OUTPUT, Kind, event_about, observed};
 use ninelives_reader::walk::{self, Bytes, Log, Meta, ReadError, Rec};
 
@@ -498,7 +508,7 @@ fn wants(desired: &[u8]) -> Option<String> {
 }
 
 /// A length in GiB when it is a whole number of them, else in bytes.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     const GIB: u64 = 1 << 30;
     match (bytes.checked_rem(GIB), bytes.checked_div(GIB)) {
         (Some(0), Some(gib)) if gib > 0 => format!("{gib} GiB"),
@@ -515,8 +525,13 @@ fn says(resource: &resources::Resource) -> String {
         Some(Err(why)) => format!("observed entry unreadable: {}", escape(why.as_bytes())),
         Some(Ok(o)) => {
             let state = o.state().unwrap_or("no state");
+            let lost = if resource.silent {
+                ", which is lost or off: this is what it said last"
+            } else {
+                ""
+            };
             format!(
-                "{} on {} (acted on desired version {})",
+                "{} on {} (acted on desired version {}){lost}",
                 escape(state.as_bytes()),
                 escape(o.host.as_bytes()),
                 o.acted_on
@@ -598,6 +613,101 @@ fn files(dir: Dir, name: &str, there: (bool, bool)) -> Vec<Item> {
         .collect()
 }
 
+/// Whether `dir` holds `vm-placement`'s VMs, whose records it keeps
+/// ([`placed`]).
+fn placed_by_vm_placement(dir: Dir) -> bool {
+    matches!(dir, Dir::Kind(kind) if kind.desired_by == ninelives_reader::volumes::WORKLOAD)
+}
+
+/// `vm-placement`'s latest record of VM `name`, read back in `control`, if
+/// `dir` holds its VMs and it has one: `None` for none, and for a VM it
+/// deleted.
+async fn placed_of<C: Log>(
+    control: &C,
+    dir: Dir,
+    name: &str,
+) -> Result<Option<placed::Found>, String> {
+    if !placed_by_vm_placement(dir) {
+        return Ok(None);
+    }
+    match placed::one(control, name).await {
+        Ok(placed::One::There(found)) => Ok(Some(found)),
+        Ok(_) => Ok(None),
+        Err(e) => Err(format!(
+            "read {} in {}: {:#}",
+            ninelives_reader::volumes::stream(),
+            ninelives_reader::volumes::NAMESPACE,
+            said(e)
+        )),
+    }
+}
+
+/// What its machine refuses to do for a VM, as its record says, after a
+/// listed VM's line.
+fn refuses(found: &placed::Found) -> String {
+    match &found.vm {
+        Ok(placed::Vm {
+            refused: Some(why), ..
+        }) => format!("; its machine refuses: {}", escape(why.as_bytes())),
+        _ => String::new(),
+    }
+}
+
+/// A VM's state by its record alone, while it has no `desired` entry:
+/// `refused` while its machine refuses something for it, else `waiting`
+/// for its disks.
+fn placed_state(vm: &placed::Vm) -> &'static str {
+    if vm.refused.is_some() {
+        "refused"
+    } else {
+        "waiting"
+    }
+}
+
+/// What `vm-placement`'s record says of a VM that has no `desired` entry
+/// yet: placed, and why it isn't on its machine's list.
+fn placed_says(found: &placed::Found) -> String {
+    let vm = match &found.vm {
+        Ok(vm) => vm,
+        Err(why) => {
+            return format!(
+                "vm-placement's record unreadable: {} ({}@{})",
+                escape(why.as_bytes()),
+                ninelives_reader::volumes::stream(),
+                found.at
+            );
+        }
+    };
+    let why = match &vm.refused {
+        Some(why) => format!("its machine refuses: {}", escape(why.as_bytes())),
+        None => "it waits for its disks to be there".to_owned(),
+    };
+    format!(
+        "{}: placed on {}, of {}, made by decision {}, and not on its machine's list yet: {why}",
+        placed_state(vm),
+        escape(vm.host.as_bytes()),
+        escape(vm.owner.as_bytes()),
+        vm.made
+    )
+}
+
+/// The record's fields, for `--json`, with where it is.
+fn placed_record(found: &placed::Found) -> Value {
+    let stream = ninelives_reader::volumes::stream();
+    match &found.vm {
+        Ok(vm) => json!({
+            "state": placed_state(vm),
+            "host": vm.host,
+            "owner": vm.owner,
+            "made": vm.made,
+            "refused": vm.refused,
+            "stream": stream,
+            "offset": found.at,
+        }),
+        Err(why) => json!({"error": why, "stream": stream, "offset": found.at}),
+    }
+}
+
 /// A resource that is not there.
 fn missing(dir: Dir, name: &str) -> String {
     match dir {
@@ -618,6 +728,45 @@ fn missing(dir: Dir, name: &str) -> String {
     }
 }
 
+/// Every VM `vm-placement` keeps a record of, if `dir` holds its VMs, and
+/// where they were read from, after a listing's own sources. A record that
+/// can't be read is said there and lists nothing: the view's VMs are listed
+/// all the same.
+async fn placed_all<C: Log>(control: &C, dir: Dir) -> (BTreeMap<String, placed::Found>, String) {
+    if !placed_by_vm_placement(dir) {
+        return Default::default();
+    }
+    let stream = ninelives_reader::volumes::stream();
+    let namespace = ninelives_reader::volumes::NAMESPACE;
+    match placed::Placed::read(control).await {
+        Ok(read) => {
+            let mut from = format!(
+                ", and vm-placement's {}* records on {stream} in {namespace}, offsets {} to {}",
+                placed::PREFIX,
+                read.from,
+                read.next
+            );
+            if !read.whole {
+                let _ = write!(
+                    from,
+                    " (what is below {} is not read, so a VM placed there and on no list is \
+                     not shown)",
+                    read.from
+                );
+            }
+            (read.vms, from)
+        }
+        Err(e) => (
+            Default::default(),
+            format!(
+                "; vm-placement's records on {stream} in {namespace} were not read ({:#}), so a \
+                 VM on no machine's list yet is not shown",
+                said(e)
+            ),
+        ),
+    }
+}
+
 /// `fx ls` on a computed path. `control` reads the kind's control
 /// namespace ([`Path::control`]); `log` the namespace connected to.
 pub(crate) async fn ls<L: Log + Caches, C: Log + Caches>(
@@ -629,10 +778,31 @@ pub(crate) async fn ls<L: Log + Caches, C: Log + Caches>(
     let Some(name) = &path.name else {
         return list_dir(log, control, path).await;
     };
+    let mut heading = format!("computed: {} {name}", path.dir.what());
+    let mut placed_from = String::new();
     let there = match path.dir {
         Dir::Kind(kind) => match resources::one(control, log, kind, name).await {
-            Ok(Some(r)) => (r.observed.is_some(), true),
-            Ok(None) => return Err(missing(path.dir, name)),
+            Ok(Some(r)) => {
+                // Best read: the VM is there whether or not its record reads.
+                if let Ok(Some(found)) = placed_of(control, path.dir, name).await {
+                    heading.push_str(&refuses(&found));
+                }
+                (r.observed.is_some(), true)
+            }
+            Ok(None) => match placed_of(control, path.dir, name).await? {
+                Some(found) => {
+                    let _ = write!(heading, ", {}", placed_says(&found));
+                    placed_from = format!(
+                        ", and vm-placement's {} output {} at {}@{}",
+                        ninelives_reader::volumes::OUTPUT,
+                        placed::key(name),
+                        ninelives_reader::volumes::stream(),
+                        found.at
+                    );
+                    (false, false)
+                }
+                None => return Err(missing(path.dir, name)),
+            },
             Err(e) => return Err(read_error("views and observed", e)),
         },
         Dir::Node => match log.cache_get(names::NODES, name).await {
@@ -653,12 +823,12 @@ pub(crate) async fn ls<L: Log + Caches, C: Log + Caches>(
             path.text.clone()
         },
         directory,
-        heading: format!("computed: {} {name}", path.dir.what()),
+        heading,
         items,
         from: match path.dir {
             Dir::Kind(kind) => format!(
                 "/{top}: computed from {}'s view {DESIRED_OUTPUT} in the {} cache in {} and the \
-                 {} cache here",
+                 {} cache here{placed_from}",
                 kind.desired_by,
                 names::VIEWS,
                 kind.control,
@@ -680,23 +850,45 @@ async fn list_dir<L: Caches, C: Log + Caches>(
             let listed = resources::list(control, log, kind)
                 .await
                 .map_err(|e| read_error("views and observed", e))?;
-            let items = listed
+            let (placed, placed_from) = placed_all(control, path.dir).await;
+            let mut by_name: BTreeMap<&str, Item> = listed
                 .resources
                 .iter()
-                .map(|(name, r)| Item::Resource {
-                    name: name.clone(),
-                    says: says(r),
+                .map(|(name, r)| {
+                    let refused = placed.get(name).map(refuses).unwrap_or_default();
+                    let item = Item::Resource {
+                        name: name.clone(),
+                        says: says(r) + &refused,
+                    };
+                    (name.as_str(), item)
                 })
-                .collect::<Vec<_>>();
+                .collect();
+            let listed_count = by_name.len();
+            for (name, found) in &placed {
+                by_name.entry(name).or_insert_with(|| Item::Described {
+                    name: name.clone(),
+                    says: placed_says(found),
+                    record: placed_record(found),
+                });
+            }
+            let waiting = by_name.len().saturating_sub(listed_count);
+            let items: Vec<Item> = by_name.into_values().collect();
             let heading = format!("computed: {}'s {}s", kind.plugin, kind.noun);
             let from = format!(
-                "{top}: {} from {} keys {}* in {}, each with its {} entry here",
-                items.len(),
+                "{top}: {listed_count} from {} keys {}* in {}, each with its {} entry \
+                 here{placed_from}",
                 names::VIEWS,
                 kind.view_key(""),
                 kind.control,
                 names::OBSERVED
             );
+            let from = match waiting {
+                0 => from,
+                n => format!(
+                    "{from}; {n} more placed by vm-placement and not on a machine's list yet, \
+                     from its records"
+                ),
+            };
             (items, listed.unnamed, heading, from)
         }
         Dir::Node => {
@@ -844,6 +1036,11 @@ pub(crate) async fn cat<L: Log, C: Log>(
     path: &Path,
     last: u64,
 ) -> Result<Catted, String> {
+    if let (Some(name), None) = (&path.name, path.file)
+        && let Some(found) = placed_of(control, path.dir, name).await?
+    {
+        return placed_record_shown(control, path, name, &found).await;
+    }
     let (Some(name), Some(file)) = (&path.name, path.file) else {
         let dir = path
             .name
@@ -860,7 +1057,21 @@ pub(crate) async fn cat<L: Log, C: Log>(
                 let there = (r.observed.is_some(), true);
                 (Some((r.desired, r.at)), there)
             }
-            Ok(None) => return Err(missing(path.dir, name)),
+            Ok(None) => match placed_of(control, path.dir, name).await? {
+                // Placed, and not on its machine's list: no driver has its
+                // entry, so it has no spec or state, and its record says why.
+                Some(found) if file != File::Log => {
+                    return Err(format!(
+                        "{} {name} has no {} yet: {}; fx cat {} shows vm-placement's record of it",
+                        path.dir.what(),
+                        file.word(),
+                        placed_says(&found),
+                        path.resource_dir(name).trim_end_matches('/')
+                    ));
+                }
+                Some(_) => (None, (false, false)),
+                None => return Err(missing(path.dir, name)),
+            },
             Err(e) => return Err(read_error("views and observed", e)),
         },
         Dir::Node => (None, (true, false)),
@@ -945,6 +1156,41 @@ pub(crate) async fn cat<L: Log, C: Log>(
         through,
         shown,
     })
+}
+
+/// `fx cat /vm/<name>`: `vm-placement`'s latest record of the VM, the one
+/// output record, as `fx cat /vol/<name>` shows a volume's.
+async fn placed_record_shown<C: Log>(
+    control: &C,
+    path: &Path,
+    name: &str,
+    found: &placed::Found,
+) -> Result<Catted, String> {
+    let says = match &found.vm {
+        Ok(vm) if vm.refused.is_none() => format!(
+            "on {}, of {}, made by decision {}; its machine refuses nothing for it now",
+            escape(vm.host.as_bytes()),
+            escape(vm.owner.as_bytes()),
+            vm.made
+        ),
+        Ok(vm) => format!(
+            "on {}, of {}, made by decision {}; its machine refuses: {}",
+            escape(vm.host.as_bytes()),
+            escape(vm.owner.as_bytes()),
+            vm.made,
+            escape(vm.refused.as_deref().unwrap_or_default().as_bytes())
+        ),
+        Err(why) => format!("unreadable: {}", escape(why.as_bytes())),
+    };
+    let points = format!(
+        "vm-placement's {} output {} in {}, {}@{}: {says}",
+        ninelives_reader::volumes::OUTPUT,
+        placed::key(name),
+        ninelives_reader::volumes::NAMESPACE,
+        escape(ninelives_reader::volumes::stream().as_bytes()),
+        found.at
+    );
+    volumes::one_record(control, &path.text, found.at, points).await
 }
 
 /// Why a spec can't be shown: its controller's output was too large for the

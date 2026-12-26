@@ -101,11 +101,12 @@ fn a_vm_says_what_is_wanted_until_its_driver_has_seen_it() {
             r#"{{"format":1,"value":{{"status":{{"state":"{state}"}},"acted_on":4,"epoch":1,"host":"h1"}}}}"#
         )
     };
-    let says = |desired: &str, observed: Option<String>| {
+    let says_of = |desired: &str, observed: Option<String>, silent| {
         let of = Resource {
             desired: desired.as_bytes().to_vec(),
             at: 5,
             observed: observed.map(String::into_bytes),
+            silent,
         };
         let resources = BTreeMap::from([("db".to_string(), of)]);
         let all = vms(&Listed {
@@ -122,6 +123,7 @@ fn a_vm_says_what_is_wanted_until_its_driver_has_seen_it() {
         assert!(host.is_none_or(|h| h == "h1"), "{host:?}");
         (all[0].says.clone(), all[0].dot)
     };
+    let says = |desired: &str, observed| says_of(desired, observed, false);
     let said = |s: &str, dot| (s.to_string(), dot);
     let (on, off) = (r#"{"power":"on"}"#, r#"{"power":"off"}"#);
     assert_eq!(says(on, None), said("wanted on, not seen yet", "warn"));
@@ -133,6 +135,10 @@ fn a_vm_says_what_is_wanted_until_its_driver_has_seen_it() {
     assert_eq!(
         says(off, Some(seen("stopped"))),
         said("stopped on h1", "dim")
+    );
+    assert_eq!(
+        says_of(on, Some(seen("running")), true),
+        said("h1 is lost or off, running when last seen", "bad")
     );
     let (why, dot) = says(on, Some("{}".to_string()));
     assert!(

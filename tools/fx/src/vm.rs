@@ -48,7 +48,18 @@ const MAX_VOLUME_NAME: usize = 64;
 const MAX_FILE: u64 = 64 << 10;
 
 /// The fields of a description, and of one of its disks.
-const FIELDS: [&str; 6] = ["vcpus", "memory_mib", "disks", "nics", "cloud_init", "on"];
+const FIELDS: [&str; 8] = [
+    "vcpus",
+    "memory_mib",
+    "disks",
+    "nics",
+    "cloud_init",
+    "on",
+    "machine",
+    "spread",
+];
+/// Longest `spread`, as `vm-placement` takes it.
+const MAX_SPREAD: usize = 32;
 const DISK_FIELDS: [&str; 7] = [
     "size_gib",
     "volume",
@@ -82,6 +93,8 @@ struct Flags {
     wait: Option<String>,
     within: Option<String>,
     force: bool,
+    machine: Option<String>,
+    spread: Option<String>,
     disks: Vec<String>,
     networks: Vec<String>,
     labels: Vec<String>,
@@ -102,6 +115,8 @@ impl Flags {
             ("--if", self.seen.is_some()),
             ("--within", self.within.is_some()),
             ("--force", self.force),
+            ("--machine", self.machine.is_some()),
+            ("--spread", self.spread.is_some()),
             ("--disk", !self.disks.is_empty()),
             ("--network", !self.networks.is_empty()),
             ("--label", !self.labels.is_empty()),
@@ -150,6 +165,8 @@ pub(crate) fn parse(
             "--within" => once(&mut flags.within, value()?)?,
             "--force" if flags.force => return Err("--force given twice".to_owned()),
             "--force" => flags.force = true,
+            "--machine" => once(&mut flags.machine, value()?)?,
+            "--spread" => once(&mut flags.spread, value()?)?,
             "--disk" => flags.disks.push(value()?),
             "--network" => flags.networks.push(value()?),
             "--label" => flags.labels.push(value()?),
@@ -189,8 +206,10 @@ pub(crate) fn parse(
             "--network",
             "--label",
             "--ssh-key",
+            "--machine",
+            "--spread",
         ],
-        "reconfigure" => &["-f", "--vcpus", "--memory", "--if"],
+        "reconfigure" => &["-f", "--vcpus", "--memory", "--if", "--machine", "--spread"],
         "delete" => &["--volumes"],
         "stop" | "restart" => &["--force", "--within"],
         "start" | "describe" => &[],
@@ -310,11 +329,12 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
                 .map_err(|_| "--if is a request's offset on sys.intake, as fx vm describe says")
         })
         .transpose()?;
+    let place = flags.machine.is_some() || flags.spread.is_some();
     if let Some(path) = &flags.file {
-        if flags.vcpus.is_some() || flags.memory.is_some() {
+        if flags.vcpus.is_some() || flags.memory.is_some() || place {
             return Err(
-                "give the description whole with -f, or another size with --vcpus and \
-                 --memory, not both"
+                "give the description whole with -f, or what changes with --vcpus, --memory, \
+                 --machine or --spread, not both"
                     .to_owned(),
             );
         }
@@ -328,6 +348,22 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
     }
     if seen.is_some() {
         return Err("--if goes with -f".to_owned());
+    }
+    if place {
+        if flags.vcpus.is_some() || flags.memory.is_some() {
+            return Err(
+                "change its size or where it runs, one at a time: --vcpus and --memory, or \
+                 --machine and --spread"
+                    .to_owned(),
+            );
+        }
+        return Ok(Ask::Vm {
+            vm: name,
+            change: Change::Place {
+                machine: flags.machine.as_deref().map(machine).transpose()?,
+                spread: flags.spread.as_deref().map(spread).transpose()?,
+            },
+        });
     }
     // Both are within their limits, so they fit.
     let vcpus = flags
@@ -344,8 +380,8 @@ fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {
         .and_then(|m| u32::try_from(m).ok());
     if vcpus.is_none() && memory_mib.is_none() {
         return Err(
-            "say what changes: --vcpus, --memory, or the description whole with -f, as fx vm \
-             describe prints it"
+            "say what changes: --vcpus, --memory, --machine, --spread, or the description \
+             whole with -f, as fx vm describe prints it"
                 .to_owned(),
         );
     }
@@ -458,6 +494,12 @@ fn from_flags(name: &str, flags: &Flags) -> Result<Value, String> {
     }
     if !flags.labels.is_empty() {
         body.insert("on".to_owned(), json!(flags.labels));
+    }
+    if let Some(m) = &flags.machine {
+        body.insert("machine".to_owned(), machine(m)?.into());
+    }
+    if let Some(s) = &flags.spread {
+        body.insert("spread".to_owned(), spread(s)?.into());
     }
     match &flags.user {
         Some(user) => {
@@ -638,6 +680,32 @@ fn gib(text: &str) -> Result<u64, String> {
         })
 }
 
+/// `--machine`: a machine's name, as `vm-placement` takes one.
+fn machine(name: &str) -> Result<String, String> {
+    match valid_id(name) {
+        true => Ok(name.to_owned()),
+        false => Err(format!(
+            "--machine {} is not a machine's name: 1 to 64 of a-z, 0-9 and '-'",
+            escape(name.as_bytes())
+        )),
+    }
+}
+
+/// `--spread`: a group's name, shorter than a machine's.
+fn spread(name: &str) -> Result<String, String> {
+    match spread_ok(name) {
+        true => Ok(name.to_owned()),
+        false => Err(format!(
+            "--spread {} is not 1 to {MAX_SPREAD} of a-z, 0-9 and '-'",
+            escape(name.as_bytes())
+        )),
+    }
+}
+
+fn spread_ok(name: &str) -> bool {
+    name.len() <= MAX_SPREAD && valid_id(name)
+}
+
 fn vm_name(name: &str) -> Result<String, String> {
     match valid_id(name) {
         true => Ok(name.to_owned()),
@@ -806,6 +874,19 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                  and '-'"
             ));
         }
+    }
+    // Null is none, as vm-placement reads it.
+    if let Some(m) = fields.get("machine").filter(|m| !m.is_null())
+        && !m.as_str().is_some_and(valid_id)
+    {
+        return Err("machine is not a name: 1 to 64 of a-z, 0-9 and '-'".to_owned());
+    }
+    if let Some(s) = fields.get("spread").filter(|s| !s.is_null())
+        && !s.as_str().is_some_and(spread_ok)
+    {
+        return Err(format!(
+            "spread is not 1 to {MAX_SPREAD} of a-z, 0-9 and '-'"
+        ));
     }
     if let Some(c) = cloud_init {
         if !c.get("user").is_some_and(Value::is_string) {

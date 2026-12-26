@@ -609,6 +609,11 @@ until the reader can check who may read a file there.
   already signed in keep working until their Felix token expires, then are
   asked to sign in again. Nothing is cached that would let a page work
   signed out.
+- **The cluster is newer than the app.** When a machine runs a felixd whose
+  records this app was not built to read, Overview says so, with both versions,
+  and that a newer app reads them. A record in a form the app does not know is
+  shown as not readable, never guessed at, and the rest goes on working. An
+  older cluster needs no message: the app reads what every earlier felixd wrote.
 - **A token expires mid-action** (planned). The request is refused by Felix,
   the page says so and offers to sign in again; a bulk action stops at the
   first refusal and shows which requests went and which did not.

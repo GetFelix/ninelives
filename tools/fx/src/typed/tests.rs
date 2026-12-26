@@ -119,7 +119,7 @@ fn a_volume_of_a_backup_names_the_vm_the_backup_and_the_disk() {
     let of = |given: &str| {
         let words = ["create", "back", "--size", "20", "--from-backup", given];
         let body = body("volume", &words);
-        nl_vm_placement::body::volume(body.to_string().as_bytes()).unwrap();
+        nl_vm_placement::body::volume(&body).unwrap();
         body
     };
     assert_eq!(

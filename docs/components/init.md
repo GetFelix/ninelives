@@ -347,7 +347,10 @@ What each part is for:
   metadata addresses only the join may reach. The firewall service builds
   its ruleset from them ([firewall.md](firewall.md)), and from `[guest]` and `[lan]` what
   a VM's network card may send
-  ([guest-network.md](guest-network.md#the-rules)). `listen_local` lists
+  ([guest-network.md](guest-network.md#the-rules)). `init check` refuses
+  a config with net-bridge (by its name, or by a service whose program is
+  `nl-net-bridge`) and no `[guest]`: the devices it makes carry guests'
+  frames, and only those rules hold them. `listen_local` lists
   ports a service binds for this machine alone, such as a metrics
   listener on `127.0.0.1`: the packet filter opens nothing for them, since
   it accepts loopback already. `connect_local` lists TCP ports a service

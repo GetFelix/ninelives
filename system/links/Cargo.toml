@@ -1,0 +1,60 @@
+[package]
+name = "nl-links"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "nl-links, the service on the storage machines that signs links to the bucket for images (vm-images.md, #328)"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+felix-client = "0.8.1"
+# What a workload's view and its output hold, and admission's decisions, at the
+# commit of felixd's tag v0.2.0-preview.6, as fx pins it.
+felixd-core = { version = "=0.2.0-preview.6", git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+# The connection to Felix, as the machine's other services have it.
+nl-machine-felix = { path = "../machine-felix", features = ["credentials"] }
+# Where a stored password may go.
+nl-credentials = { path = "../credentials" }
+# Who may have which link, and S3's signatures.
+nl-vm-backup = { path = "../../plugins/vm-backup", features = ["host"] }
+# What is asked, the images' records, and the sealed answers.
+nl-vm-images = { path = "../../plugins/vm-images", features = ["library"] }
+ring = { version = "0.17.14", default-features = false }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+tokio = { version = "1.54.1", features = ["test-util"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

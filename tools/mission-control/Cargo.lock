@@ -3576,6 +3576,7 @@ dependencies = [
  "nl-library",
  "serde_json",
  "tokio",
+ "wasmparser",
 ]
 
 [[package]]

@@ -1117,6 +1117,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "tokio",
+ "wasmparser 0.262.0",
 ]
 
 [[package]]

@@ -637,14 +637,9 @@ fn run(command: Command) -> ExitCode {
             };
             let mut streams = Vec::new();
             for input in &inputs {
-                match path::parse_path(input) {
-                    Ok(stream) if stream.space == path::Space::Workload => {
-                        streams.push(stream.name)
-                    }
-                    Ok(_) => {
-                        return fail(&format!("--in {input}: a workload reads no system stream"));
-                    }
-                    Err(error) => return fail(&format!("--in {input}: {error}")),
+                match run::input_stream(input) {
+                    Ok(stream) => streams.push(stream),
+                    Err(why) => return fail(&format!("--in {input}: {why}")),
                 }
             }
             // Read, compiled and run on its settings before connecting, so
@@ -668,13 +663,7 @@ fn run(command: Command) -> ExitCode {
                     Ok(connected) => connected,
                     Err(error) => return fail(&format!("{error:#}")),
                 };
-                let ask = run::Ask {
-                    id,
-                    inputs: streams,
-                    settings,
-                    reads,
-                    wait,
-                };
+                let ask = run::Ask::new(id, streams, settings, reads, wait);
                 match run::run(&felix, &intake, &ask, &file).await {
                     Ok(submitted) => {
                         let text = if json {

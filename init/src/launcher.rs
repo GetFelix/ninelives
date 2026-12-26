@@ -109,6 +109,10 @@ pub(crate) const SANDBOX: [Step; 2] = [Step::BuildSandbox, Step::OwnSandbox];
 pub(crate) struct Ids {
     pub(crate) uid: u32,
     pub(crate) gid: u32,
+    /// The service's `groups`, sorted, then zeros ([`crate::privilege::group_ids`]).
+    pub(crate) groups: crate::privilege::GroupIds,
+    /// How many of `groups` are its.
+    pub(crate) ngroups: usize,
     /// The service's `ambient` list as a capability mask.
     pub(crate) capabilities: u64,
 }
@@ -128,9 +132,21 @@ pub(crate) fn ids(service: &Service) -> Result<Ids, &'static str> {
             .ok_or("launcher: unknown capability")?;
         capabilities |= 1u64 << bit;
     }
+    // As `init check` holds them: few, none root's, and none twice.
+    let mut groups = service.groups.clone();
+    groups.sort_unstable();
+    groups.dedup();
+    if groups.len() != service.groups.len()
+        || groups.len() > crate::privilege::MAX_GROUPS
+        || groups.contains(&0)
+    {
+        return Err("launcher: groups");
+    }
     Ok(Ids {
         uid: service.uid,
         gid: service.gid,
+        ngroups: groups.len(),
+        groups: crate::privilege::group_ids(groups),
         capabilities,
     })
 }
@@ -150,6 +166,8 @@ pub(crate) fn slot_ids(pool: &Pool, slot: u32) -> Result<Ids, &'static str> {
     Ok(Ids {
         uid,
         gid: pool.gid,
+        groups: [0; crate::privilege::MAX_GROUPS],
+        ngroups: 0,
         capabilities: 0,
     })
 }
@@ -167,7 +185,7 @@ pub(crate) fn check(ids: Ids, state: &State) -> Result<(), &'static str> {
     if state.fsuid != ids.uid || state.fsgid != ids.gid {
         return Err("launcher: verify fsuid");
     }
-    if state.groups != 0 {
+    if state.groups != ids.ngroups || state.group_ids != ids.groups {
         return Err("launcher: verify groups");
     }
     if state.permitted != ids.capabilities {

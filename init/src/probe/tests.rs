@@ -476,3 +476,20 @@ fn daemon_takes_nothing() {
     assert_eq!(parse(&args(&["writer"])), Some(Probe::Writer));
     assert_eq!(parse(&args(&["writer", "1"])), None);
 }
+
+#[test]
+fn lan_takes_one_link_name() {
+    assert_eq!(
+        parse(&args(&["lan", "veth-nic"])),
+        Some(Probe::Lan("veth-nic".into()))
+    );
+    for bad in [
+        &["lan"][..],
+        &["lan", ""],
+        &["lan", "a/b"],
+        &["lan", "sixteen-chars-xx"],
+        &["lan", "a", "b"],
+    ] {
+        assert_eq!(parse(&args(bad)), None, "{bad:?}");
+    }
+}

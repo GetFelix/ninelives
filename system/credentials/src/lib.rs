@@ -9,6 +9,8 @@
 //!   it, and which version is in use by the books of all.
 //! - [`says`]: what a core machine states: its sealing key, its book, a value
 //!   that it drew.
+//! - [`machine`]: one core machine, with its book, what it heard of the
+//!   others' and what it answers them. A cluster's first books begin here too.
 //! - [`ask`]: a service's question for a value, the rules for giving it, and
 //!   the answer.
 //! - [`cert`], [`name`], [`target`]: what these are made of.
@@ -22,6 +24,7 @@ pub mod ask;
 pub mod book;
 pub mod cert;
 mod codec;
+pub mod machine;
 pub mod name;
 pub mod request;
 pub mod says;

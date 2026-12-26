@@ -3,14 +3,14 @@
 The `fx` command: asks a NineLives cluster's log why a record exists, what a
 workload's state was after an input, and what a changed module would have
 decided over its history, and what a name in the name service's tree names
-and holds; asks the cluster's admission to run a module or start an
+and holds; asks the cluster's admission to run or stop a module or start an
 entry of the workload library, and its name service to bind a name. It is a
 client a person runs on their own computer, with their own Felix credentials
 ([decision 0011](../../docs/decisions/0011-fx-is-a-client.md)); it is never
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
-`fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
+`fx why`, `fx at`, `fx what-if`, `fx run` and `fx stop` are built, and `fx issuer`'s
 commands but Log. So are `fx library list`, `show` and `start`, `fx ls`, `fx cat`, `fx bind` and `fx unbind`, and the
 computed paths `/vm` and `/node`.
 
@@ -88,6 +88,14 @@ as a spec conflict), or if its spec sets anything fx run would send as the
 default.
 
 ```sh
+fx stop /proc/stats
+```
+
+asks admission to stop workload `stats`, and waits as `fx run` does. Its owner
+or an operator may. Its streams stay, so `fx run` with the same module, inputs
+and settings goes on from where it stopped.
+
+```sh
 fx library list
 fx library show getfelix/threshold-alert
 fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3m
@@ -135,7 +143,7 @@ fx ls /node
 fx cat /node/node-a/log
 ```
 
-list the VMs in vm-qemu's desired state and the machines in felixd's `nodes`
+list the VMs in vm-placement's view of what is wanted and the machines in felixd's `nodes`
 cache, and show one's `state`, `spec` or `log`; show a VM's spec as it was at
 a time, from `vm-placement`'s outputs, also for a VM deleted since; and walk
 back from the output that set it to the request (fx.md, [Computed
@@ -175,6 +183,8 @@ read; the file holds the token's secret, so fx prints only the token's id.
 
 ```sh
 fx cluster token --audience controlplane
+fx cluster init --namespace system --felixd ./felixd --programs ./programs \
+  --brokers 10.0.0.21:5000 --server-name broker.issuer.example --yes
 fx cluster init --felixd ./felixd --admission ./admission.wasm \
   --brokers 10.0.0.21:5000 --server-name broker.issuer.example --yes
 fx issuer remove-operator bo --yes
@@ -186,7 +196,9 @@ certificate, exchanges it at the control plane with your client
 certificate, keeps the refresh token, and prints the access token's file for
 `--token-file`; later runs use or refresh it. `init` gets a control plane and
 a broker token and runs `felixd init` with them once, after formation;
-without `--yes` it prints what it would run and both files' SHA-256.
+without `--yes` it prints what it would run and each file's SHA-256. In
+`system`, `--programs` is the directory of NineLives' own modules: its
+admission, and the programs `init` starts once admission is there.
 `remove-operator` removes an operator at the issuer, then revokes them in
 Felix. They take the issuer settings and the control plane settings, with
 `--cert-file` and `--key-file` required and `--token-dir` in place of
@@ -228,7 +240,7 @@ and CA file are required.
 - It refuses token and key files others can read, and starts only with a CA
   file (I7).
 - It reads the records of felixd 0.1.0, 0.1.1 and 0.2.0-preview.1 to
-  preview.5 with felixd's own decoders, tested against bytes each release
+  preview.6 with felixd's own decoders, tested against bytes each release
   wrote ([tools/reader](../reader/)), and a
   test fails if `images/components.toml` pins a felixd it does not list (I9).
   `fx version` names them.

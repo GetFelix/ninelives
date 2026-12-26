@@ -3,6 +3,9 @@
 # The image without a profile is `base` and has no file here.
 profile = "compute"
 
+# Built for x86_64 first, the architecture its kernel and QEMU are tried on.
+arch = ["x86_64"]
+
 # The kernel is built from kernel/resolved/qemu-compute-<arch>.config, which
 # kernel/profiles/compute.toml changes from the base policy: KVM, taps,
 # bridges, VLANs, the bridge family's rules and XFS.
@@ -13,3 +16,12 @@ kernel = "compute"
 # dm-integrity's checksums later. The root gains the templates PID 1 writes
 # the XFS from at first boot (docs/components/volumes-partition.md).
 volumes = true
+
+# images/profiles/compute/ holds what it adds to the image's lists: QEMU and
+# its libraries in packages.toml, and their files in executables.toml.
+
+# The plugins' programs it installs in /usr/lib/ninelives, built from this
+# commit with the init's pins (scripts/init-build.sh build --plugins): the
+# bridge helper, the guest DHCP responder, and the two drivers. init.toml
+# here runs each as a service.
+programs = ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local"]

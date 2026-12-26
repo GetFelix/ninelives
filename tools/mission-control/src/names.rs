@@ -266,9 +266,12 @@ fn vm(name: &str) -> Vec<(&'static str, String)> {
         ),
         (
             "spec",
-            format!("cache desired key {key}: what is wanted of it"),
+            format!("cache views key vm-placement/desired/{key} in system: what is wanted of it"),
         ),
-        ("log", "its host's stream: what its driver did".to_string()),
+        (
+            "log",
+            format!("stream obs.vm-qemu in system: what its driver did, about {key}"),
+        ),
     ]
 }
 

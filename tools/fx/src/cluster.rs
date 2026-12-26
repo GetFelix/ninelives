@@ -10,13 +10,23 @@
 //! with the operator's own credentials. It never passes `--grant-trim`
 //! (threat model T28), nor any other grant flag.
 //!
+//! In `system`, where NineLives' own programs run, it also names the machines
+//! that copy the tenant's rules for admission, and starts the programs
+//! ([`programs`]).
+//!
 //! This is the one module that starts a process (I13).
+
+pub(crate) mod programs;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::controlplane::{ControlPlane, CpConn, Revoked};
+use ninelives_join::renewal::Service;
+use ninelives_join::state::Role;
+use ninelives_join::wire::admin::{Row, Table};
+
+use crate::controlplane::{ControlPlane, CpConn, Features, Revoked};
 use crate::issuer::{Fail, IssuerConn, Link};
 use crate::render::escape;
 use crate::tokens::Audience;
@@ -25,12 +35,21 @@ use crate::tokens::Audience;
 /// groups felixd's machines into (formation.md, "The cluster tenant").
 pub(crate) const NAMESPACE: &str = "default";
 
+/// The namespace of NineLives' own programs and of the one intake (decisions
+/// 0019 and 0031), whose felixd runs on core machines.
+pub(crate) const SYSTEM: &str = "system";
+
+/// Felix's fleet feature that stores who published each record. Admission
+/// decides by it, and refuses every request without it.
+const PUBLISHERS: &str = "publisher_principal";
+
 /// fx's own settings for `fx cluster`, beside the issuer's and the control
 /// plane's.
-pub(crate) const SETTINGS: [(&str, &str); 6] = [
+pub(crate) const SETTINGS: [(&str, &str); 7] = [
     ("--token-dir", "FX_TOKEN_DIR"),
     ("--felixd", "FX_FELIXD"),
     ("--admission", "FX_ADMISSION"),
+    ("--programs", "FX_PROGRAMS"),
     ("--brokers", "FX_BROKERS"),
     ("--server-name", "FX_SERVER_NAME"),
     ("--namespace", "FX_NAMESPACE"),
@@ -50,8 +69,10 @@ pub(crate) enum Ask {
 pub(crate) struct Init {
     /// The felixd program, at the release the image pins.
     pub(crate) felixd: PathBuf,
-    /// The admission workload felixd's release builds.
+    /// The admission workload: NineLives' own in `system`.
     pub(crate) admission: PathBuf,
+    /// The directory of NineLives' programs, to start them in `system`.
+    pub(crate) programs: Option<PathBuf>,
     /// The brokers, `host:port`, comma separated, as felixd takes them.
     pub(crate) brokers: String,
     /// The name on the brokers' certificate.
@@ -164,6 +185,7 @@ pub(crate) fn parse(
     let init_flags = [
         "--felixd",
         "--admission",
+        "--programs",
         "--brokers",
         "--server-name",
         "--namespace",
@@ -189,9 +211,23 @@ pub(crate) fn parse(
             {
                 return Err("--namespace is 1 to 64 of a-z, 0-9 and -".to_owned());
             }
+            let programs = get("--programs")
+                .map(|dir| absolute("--programs", &dir))
+                .transpose()?;
+            if programs.is_some() && namespace != SYSTEM {
+                return Err(format!(
+                    "--programs is for --namespace {SYSTEM}, where NineLives' programs run"
+                ));
+            }
+            let admission = match (get("--admission"), &programs) {
+                (Some(file), _) => absolute("--admission", &file)?,
+                (None, Some(dir)) => dir.join("admission.wasm"),
+                (None, None) => return Err("--admission is required".to_owned()),
+            };
             Ask::Init(Box::new(Init {
                 felixd: absolute("--felixd", &need("--felixd")?)?,
-                admission: absolute("--admission", &need("--admission")?)?,
+                admission,
+                programs,
                 brokers: brokers(&need("--brokers")?)?,
                 server_name: server_name(&need("--server-name")?)?,
                 namespace,
@@ -287,12 +323,12 @@ pub(crate) struct Tokens {
     pub(crate) broker: PathBuf,
 }
 
-/// `felixd init`'s arguments, after the program: every connection setting
-/// as a flag, so nothing in the person's environment changes them, and
+/// The arguments of any `felixd` command, the command first: every connection
+/// setting as a flag, so nothing in the person's environment changes them, and
 /// token files only, never a token.
-pub(crate) fn init_args(c: &Cluster, init: &Init, tokens: &Tokens) -> Vec<OsString> {
+fn connected(command: &str, c: &Cluster, init: &Init, tokens: &Tokens) -> Vec<OsString> {
     let cp = &c.control_plane;
-    let mut args: Vec<OsString> = Vec::new();
+    let mut args: Vec<OsString> = vec![command.into()];
     let mut pair = |flag: &str, value: OsString| {
         args.push(flag.into());
         args.push(value);
@@ -323,10 +359,63 @@ pub(crate) fn init_args(c: &Cluster, init: &Init, tokens: &Tokens) -> Vec<OsStri
     if let Some(n) = init.replication {
         pair("--replication-factor", n.to_string().into());
     }
-    let mut out: Vec<OsString> = vec!["init".into()];
-    out.append(&mut args);
-    out.push(init.admission.clone().into());
-    out
+    args
+}
+
+/// `felixd init`'s arguments, after the program. `copiers` are the principals
+/// whose copies of the tenant's rules admission takes.
+pub(crate) fn init_args(
+    c: &Cluster,
+    init: &Init,
+    tokens: &Tokens,
+    copiers: &[String],
+) -> Vec<OsString> {
+    let mut args = connected("init", c, init, tokens);
+    for plugin in crate::controlplane::DRIVERS {
+        args.extend(["--grant-driver".into(), plugin.into()]);
+    }
+    for copier in copiers {
+        args.extend(["--copier".into(), copier.into()]);
+    }
+    args.push(init.admission.clone().into());
+    args
+}
+
+/// The principals that `felixd-system` has on the core machines that joined,
+/// as Felix names them: the one that holds admission copies the tenant's rules
+/// to it. A machine that joins again is another principal.
+pub(crate) fn copiers(link: &mut dyn Link, issuer_name: &str) -> Result<Vec<String>, String> {
+    let ask = crate::issuer::Ask::List(Table::Nodes);
+    let got = crate::issuer::run(link, &ask).map_err(|fail| match fail {
+        Fail::Answered(outcome) => crate::issuer::answered(&ask, outcome),
+        Fail::Error(e) => e,
+    })?;
+    if got.cut {
+        return Err("the issuer's node table is longer than fx reads".to_owned());
+    }
+    let service = Service::FelixdSystem.name();
+    let principals: Vec<String> = got
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Node {
+                node,
+                role: Role::Core,
+                incarnation,
+                revoked: false,
+                ..
+            } => {
+                let sub = format!("nl/{node}/{}/{service}", crate::issuer::hex(incarnation));
+                let id = crate::controlplane::principal_id(issuer_name, &sub);
+                Some(id)
+            }
+            _ => None,
+        })
+        .collect();
+    if principals.is_empty() {
+        return Err("no core machine has joined: admission would have nowhere to run".to_owned());
+    }
+    Ok(principals)
 }
 
 /// The SHA-256 of a file, for the operator to compare with the release's.
@@ -355,20 +444,51 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
     );
     let _ = writeln!(
         text,
-        "then run {} init for namespace {}, with admission {}, which creates the namespace and \
-         its system namespace, felixd's caches and system streams, its roles' policies and \
-         admission's spec. No grant flag is passed: never --grant-trim.",
+        "then turn on Felix's fleet feature {PUBLISHERS}, which stores who published each \
+         record and which nobody can turn off, and run {} init for namespace {}, with admission \
+         {}, which creates the namespace and \
+         its system namespace, felixd's caches and system streams, its roles' policies, \
+         those of the drivers {} included, and admission's spec. No other grant flag is passed: \
+         never --grant-trim.",
         shown(&init.felixd),
         escape(init.namespace.as_bytes()),
         shown(&init.admission),
+        crate::controlplane::DRIVERS.join(" and "),
     );
+    if init.namespace == SYSTEM {
+        let _ = writeln!(
+            text,
+            "Admission takes the tenant's rules from felixd-system on each core machine that has \
+             joined, which fx asks the issuer for."
+        );
+    }
+    if init.programs.is_some() {
+        let ids: Vec<&str> = programs::PROGRAMS.iter().map(|p| p.id).collect();
+        let _ = writeln!(
+            text,
+            "Then it asks admission for {}, by {} run, in your name. The first answer can \
+             take ten minutes on a new cluster.",
+            ids.join(", "),
+            shown(&init.felixd)
+        );
+    }
     let _ = writeln!(
         text,
-        "felixd sha256 {}\nadmission sha256 {}\n\
-         Compare both with felixd's release before you run it again with --yes.",
+        "felixd sha256 {}\nadmission sha256 {}",
         file_sha256(&init.felixd)?,
         file_sha256(&init.admission)?,
     );
+    if let Some(dir) = &init.programs {
+        for program in &programs::PROGRAMS {
+            let _ = writeln!(
+                text,
+                "{} sha256 {}",
+                program.id,
+                file_sha256(&program.file(dir))?
+            );
+        }
+    }
+    text.push_str("Compare them with their release before you run it again with --yes.\n");
     Ok(text)
 }
 
@@ -401,30 +521,74 @@ impl Runner for Process {
     }
 }
 
-/// `fx cluster init --yes`: both tokens, then `felixd init` once. The
-/// tokens are made good for [`crate::tokens::MARGIN`] first, which
-/// `felixd init` reads as it goes.
-pub(crate) fn init(
+/// How `fx cluster init` ended: the command of felixd's that ran last, and how
+/// that ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub(crate) last: String,
+    pub(crate) exit: Exit,
+}
+
+/// Where the operator's tokens are kept, and the time they are good by.
+pub(crate) struct Kept<'a> {
+    pub(crate) store: &'a crate::tokens::Store,
+    pub(crate) now: &'a dyn Fn() -> u64,
+}
+
+/// Opens the control plane as the operator, with the token in a file.
+pub(crate) type Open<'a> = &'a mut dyn FnMut(&Path) -> Result<Box<dyn Features>, String>;
+
+/// `fx cluster init --yes`: both tokens, the publishers' feature, `felixd
+/// init` once and then a `felixd run` for each program, until one fails. Each
+/// step can be repeated, so the whole can. The tokens are made good for
+/// [`crate::tokens::MARGIN`] before each of felixd's runs, which read them as
+/// they go.
+pub(crate) fn init<L: Link + crate::tokens::Issuer>(
     c: &Cluster,
     init: &Init,
-    store: &crate::tokens::Store,
-    issuer: &mut dyn crate::tokens::Issuer,
+    kept: &Kept,
+    link: &mut L,
     felix: &mut dyn crate::tokens::Felix,
+    open: Open,
     runner: &mut dyn Runner,
-    now: u64,
-) -> Result<Exit, String> {
-    let (controlplane, _) =
-        crate::tokens::ensure(store, Audience::ControlPlane, issuer, felix, now)?;
-    let (broker, _) = crate::tokens::ensure(store, Audience::Broker, issuer, felix, now)?;
-    let args = init_args(
-        c,
-        init,
-        &Tokens {
-            controlplane,
-            broker,
-        },
-    );
-    runner.run(&init.felixd, &args)
+) -> Result<Ended, String> {
+    let mut tokens = |link: &mut L| -> Result<Tokens, String> {
+        let now = (kept.now)();
+        let mut good = |audience| crate::tokens::ensure(kept.store, audience, link, felix, now);
+        Ok(Tokens {
+            controlplane: good(Audience::ControlPlane)?.0,
+            broker: good(Audience::Broker)?.0,
+        })
+    };
+    // Asked for before anything is changed, so a cluster with no core machine
+    // is left as it is.
+    let copiers = if init.namespace == SYSTEM {
+        copiers(link, &c.issuer.name)?
+    } else {
+        Vec::new()
+    };
+    let held = tokens(link)?;
+    open(&held.controlplane)?.finalize(PUBLISHERS)?;
+    let exit = runner.run(&init.felixd, &init_args(c, init, &held, &copiers))?;
+    let mut ended = Ended {
+        last: "felixd init".to_owned(),
+        exit,
+    };
+    let Some(dir) = &init.programs else {
+        return Ok(ended);
+    };
+    for program in &programs::PROGRAMS {
+        if ended.exit != Exit::Code(0) {
+            break;
+        }
+        let held = tokens(link)?;
+        let args = programs::run_args(c, init, dir, &held, program);
+        ended = Ended {
+            last: format!("felixd run for {}", program.id),
+            exit: runner.run(&init.felixd, &args)?,
+        };
+    }
+    Ok(ended)
 }
 
 /// The Felix principal an operator's assertions name: `op/<name>` under

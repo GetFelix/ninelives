@@ -511,3 +511,194 @@ fn before_the_first_open_a_copy_made_again_takes_the_old_ones_place() {
     assert_eq!(record(&c).current, two);
     assert!(record(&c).copy_on("b").is_none());
 }
+
+fn make(c: &mut Controller, volume: &str, length: u64) -> Vec<Output> {
+    c.step(Input::Make {
+        volume: volume.into(),
+        length,
+        labels: BTreeSet::new(),
+    })
+}
+
+/// An empty machine that is gone has the most room, and is still no place
+/// for a copy; a volume that waits for want of machines is placed once one
+/// is back.
+#[test]
+fn a_new_volume_goes_only_to_machines_with_their_lease() {
+    let mut c = three();
+    c.machines.get_mut("c").unwrap().room_bytes = 1000 * GIB;
+    lease(&mut c, "c", false, 10);
+    let out = make(&mut c, "w", GIB);
+    assert!(
+        matches!(&out[0], Output::Placed { machines, .. } if !machines.contains(&"c".to_owned()))
+    );
+    lease(&mut c, "b", false, 20);
+    let out = make(&mut c, "x", GIB);
+    assert!(matches!(&out[..], [Output::Unplaced { .. }]));
+    assert!(c.unplaced.contains_key("x"));
+    // Tried again by itself once c is back.
+    let out = lease(&mut c, "c", true, 30);
+    assert!(out.iter().any(|o| matches!(o,
+        Output::Placed { volume, machines } if volume == "x" && machines.contains(&"c".to_owned()))));
+    assert!(c.unplaced.is_empty() && c.volumes.contains_key("x"));
+}
+
+/// A volume that fits nowhere waits, and is tried again when a machine's
+/// facts change or a volume goes; deleted while it waits, it is forgotten.
+#[test]
+fn a_waiting_volume_is_placed_once_there_is_room() {
+    let mut c = running();
+    make(&mut c, "w", 95 * GIB);
+    // The same facts again try nothing, and say nothing new.
+    let out = c.step(Input::Machine {
+        name: "a".into(),
+        facts: machine(),
+    });
+    assert!(out.is_empty());
+    assert!(c.unplaced.contains_key("w"));
+    // v goes: the 10 GiB promised on each are free.
+    let out = c.step(Input::Delete { volume: "v".into() });
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Placed { volume, .. } if volume == "w"))
+    );
+    // One more that waits, then is deleted while it waits.
+    make(&mut c, "y", 95 * GIB);
+    let out = c.step(Input::Delete { volume: "y".into() });
+    assert_eq!(
+        out,
+        [Output::Deleted {
+            volume: "y".into(),
+            machines: BTreeSet::new()
+        }]
+    );
+    assert!(c.unplaced.is_empty());
+    assert!(c.step(Input::Delete { volume: "y".into() }).is_empty());
+}
+
+/// Hundreds of copies on a machine that is gone are made again a few a step,
+/// and every step after takes the next few.
+#[test]
+fn copies_are_made_again_a_few_at_a_time() {
+    let mut c = Controller::default();
+    for name in ["a", "b", "c"] {
+        c.step(Input::Machine {
+            name: name.into(),
+            facts: Machine {
+                room_bytes: 1000 * GIB,
+                ..machine()
+            },
+        });
+        lease(&mut c, name, true, 0);
+    }
+    for n in 0..250 {
+        make(&mut c, &format!("v{n:03}"), GIB);
+    }
+    // Every one is on a and b or a and c; b goes.
+    let on_b = c
+        .volumes
+        .values()
+        .filter(|r| r.placed.contains("b"))
+        .count();
+    assert!(on_b > 100, "{on_b}");
+    lease(&mut c, "b", false, 0);
+    let rebuilt = |out: Vec<Output>| {
+        out.iter()
+            .filter(|o| matches!(o, Output::Rebuild { .. }))
+            .count()
+    };
+    assert_eq!(rebuilt(c.step(Input::Tick { at: AWAY - 1 })), 0);
+    let mut made = 0;
+    for step in 0.. {
+        let n = rebuilt(c.step(Input::Tick { at: AWAY + step }));
+        assert!(n <= MOST_MOVES);
+        made += n;
+        if n == 0 {
+            break;
+        }
+    }
+    // Only c is left to take them, and it can't take what is on it already.
+    let on_c_and_b = c
+        .volumes
+        .values()
+        .filter(|r| r.placed.contains("b") && r.replacing.is_empty())
+        .count();
+    assert_eq!(made + on_c_and_b, on_b);
+    assert!(made > 0);
+}
+
+/// Waiting volumes are tried a few hundred at a time, from where the last
+/// try stopped, so every one is tried and no step tries them all.
+#[test]
+fn waiting_volumes_are_tried_a_few_at_a_time() {
+    let mut c = running();
+    for n in 0..600 {
+        make(&mut c, &format!("w{n:03}"), 95 * GIB);
+    }
+    // Room for every one of them, on two more machines.
+    let mut placed = 0;
+    let mut steps = 0;
+    for name in ["c", "d"] {
+        c.step(Input::Machine {
+            name: name.into(),
+            facts: Machine {
+                room_bytes: 100_000 * GIB,
+                ..machine()
+            },
+        });
+        let out = lease(&mut c, name, true, 0);
+        placed += out
+            .iter()
+            .filter(|o| matches!(o, Output::Placed { .. }))
+            .count();
+    }
+    while c.retry.is_some() {
+        steps += 1;
+        let out = c.step(Input::Tick { at: 0 });
+        let n = out
+            .iter()
+            .filter(|o| matches!(o, Output::Placed { .. }))
+            .count();
+        assert!(n <= MOST_MOVES);
+        placed += n;
+    }
+    assert_eq!(placed, 600);
+    assert!(c.unplaced.is_empty());
+    assert!(steps >= 4, "{steps}");
+}
+
+/// What is kept of the bytes promised on each machine is what the volumes
+/// say, through placing, making again, a machine back, a copy that takes
+/// another's place, and deletes.
+#[test]
+fn the_promised_bytes_kept_are_the_volumes_own() {
+    let check = |c: &mut Controller| {
+        let walked = c.promised();
+        assert_eq!(*c.counted(), walked);
+    };
+    let mut c = three();
+    check(&mut c);
+    make(&mut c, "w", GIB);
+    check(&mut c);
+    lease(&mut c, "b", false, 0);
+    c.step(Input::Tick { at: AWAY });
+    assert!(record(&c).replacing.contains_key("b"));
+    check(&mut c);
+    // b is back: the copy being made on c leaves.
+    lease(&mut c, "b", true, AWAY + 1);
+    check(&mut c);
+    lease(&mut c, "b", false, AWAY + 2);
+    c.step(Input::Tick { at: 2 * AWAY + 2 });
+    check(&mut c);
+    asked(&mut c, "c", Ask::Made { copy: "cc".into() }).unwrap();
+    check(&mut c);
+    // A snapshot keeps no count; it is counted again.
+    let kept: Controller = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+    let mut kept = kept;
+    check(&mut kept);
+    for v in ["v", "w"] {
+        c.step(Input::Delete { volume: v.into() });
+        check(&mut c);
+    }
+    assert!(c.counted().is_empty());
+}

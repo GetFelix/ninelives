@@ -35,6 +35,8 @@ pub(super) struct Qemus {
     channels: Mutex<Vec<OwnedFd>>,
     /// Every QMP command, by name, in order.
     pub(super) commands: Mutex<Vec<String>>,
+    /// Each start's limits, in order.
+    limits: Mutex<Vec<Limits>>,
     /// Slots whose cgroup still holds a process with no launcher to say
     /// so: left out of `busy` (#473).
     orphans: Mutex<Vec<u16>>,
@@ -43,12 +45,17 @@ pub(super) struct Qemus {
     /// Slots out of use until the next boot, and whether a start in one
     /// leaves a QEMU there all the same.
     lost: Mutex<BTreeMap<u16, bool>>,
-    /// The guest stands still, since QMP's `stop`.
-    pub(super) paused: Mutex<bool>,
+    /// The slots whose guest stands still, since QMP's `stop`.
+    pub(super) paused: Mutex<BTreeSet<u16>>,
     /// How long a `stop` flushes before QEMU answers it.
     pub(super) flush: Mutex<Duration>,
     /// QEMU hangs up in place of its next answers to these commands.
     pub(super) hang_up: Mutex<Vec<String>>,
+    /// Slots whose guest a write with no room on the host stopped
+    /// (`io-error`), each with how many more `cont`s still find none.
+    pub(super) full: Mutex<BTreeMap<u16, u32>>,
+    /// Commands QEMU answers with an error.
+    pub(super) refused: Mutex<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -84,12 +91,21 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                 let command = v["execute"].as_str().unwrap();
                 match command {
                     "stop" => {
-                        *qemus.paused.lock().unwrap() = true;
+                        qemus.paused.lock().unwrap().insert(slot);
                         let flush = *qemus.flush.lock().unwrap();
                         std::thread::sleep(flush);
                     }
+                    "cont" if qemus.full.lock().unwrap().contains_key(&slot) => {
+                        let mut full = qemus.full.lock().unwrap();
+                        let left = full.get_mut(&slot).unwrap();
+                        if *left == 0 {
+                            full.remove(&slot);
+                        } else {
+                            *left -= 1;
+                        }
+                    }
                     "cont" if !qemus.hang_up.lock().unwrap().iter().any(|c| c == "cont") => {
-                        *qemus.paused.lock().unwrap() = false;
+                        qemus.paused.lock().unwrap().remove(&slot);
                     }
                     _ => {}
                 }
@@ -101,9 +117,18 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                     }
                 }
                 let reply = match command {
+                    _ if qemus.refused.lock().unwrap().iter().any(|c| c == command) => {
+                        serde_json::json!({"error": {"class": "GenericError", "desc": "no"}, "id": id})
+                    }
                     "query-status" => {
-                        let paused = *qemus.paused.lock().unwrap();
-                        let status = if paused { "paused" } else { "running" };
+                        let paused = qemus.paused.lock().unwrap().contains(&slot);
+                        let full = qemus.full.lock().unwrap().contains_key(&slot);
+                        let status = match (full, paused) {
+                            (true, _) => "io-error",
+                            (_, true) => "paused",
+                            _ => "running",
+                        };
+                        let paused = paused || full;
                         serde_json::json!({"return": {"status": status, "running": !paused}, "id": id})
                     }
                     "system_powerdown" => {
@@ -116,6 +141,11 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                         });
                         serde_json::json!({"return": {}, "id": id})
                     }
+                    "query-blockstats" => serde_json::json!({"return": [
+                        {"qdev": "/machine/system.flash0", "stats": {"rd_bytes": 4096, "wr_bytes": 0}},
+                        {"qdev": "/machine/peripheral-anon/device[0]/virtio-backend",
+                         "stats": {"rd_bytes": 1000 + u64::from(slot), "wr_bytes": 200}},
+                    ], "id": id}),
                     _ => serde_json::json!({"return": {}, "id": id}),
                 };
                 if writeln!(stream, "{reply}").is_err() {
@@ -131,9 +161,11 @@ impl Launcher for FakeLauncher {
         &self,
         args: Vec<String>,
         mut fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
+        self.0.limits.lock().unwrap().push(limits);
         let busy = self.0.busy.lock().unwrap().clone();
         let slot = match &pick {
             Pick::Slot(s) if busy.contains(s) => return Err(PoolError::Full),
@@ -210,6 +242,15 @@ pub(super) struct FakeVolumes {
     /// The highest epoch seen: lower ones are refused, as storage-local
     /// refuses them.
     fence: Mutex<u64>,
+    /// What was asked for copies, in order: `ready` or `clone`, and the VM with
+    /// its epoch.
+    pub(super) copied: Mutex<Vec<String>>,
+    /// What is refused of that, and why.
+    pub(super) no: Mutex<Option<(String, Refusal)>>,
+    /// Called at each clone.
+    pub(super) at_clone: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// The VMs that have to stand still for want of room.
+    pub(super) low: Mutex<Vec<VmId>>,
 }
 
 fn null() -> OwnedFd {
@@ -217,6 +258,13 @@ fn null() -> OwnedFd {
 }
 
 impl FakeVolumes {
+    fn copy(&self, what: &str, part: &Clones) -> Option<Refusal> {
+        let asked = format!("{what} {}@{}", part.vm, part.epoch);
+        let no = self.no.lock().unwrap().clone();
+        self.copied.lock().unwrap().push(asked.clone());
+        no.filter(|(of, _)| asked.starts_with(of))
+            .map(|(_, why)| why)
+    }
     fn check(&self, epoch: u64) -> Result<()> {
         let mut fence = self.fence.lock().unwrap();
         if epoch < *fence {
@@ -239,6 +287,10 @@ impl Volumes for FakeVolumes {
     async fn opened(&self, vm: &VmId) -> Result<Option<u64>> {
         Ok(self.open.lock().unwrap().get(vm.as_str()).copied())
     }
+    async fn disk(&self, _: &VmId, _: &nl_vm_qemu::Disk, _: u64, e: u64) -> Result<OwnedFd> {
+        self.check(e)?;
+        Ok(null())
+    }
     async fn fds(&self, spec: &VmSpec, _: u64, e: u64) -> Result<(Option<OwnedFd>, Vec<OwnedFd>)> {
         self.check(e)?;
         let vars = spec.firmware.vars().map(|_| null());
@@ -252,6 +304,22 @@ impl Volumes for FakeVolumes {
         }
         self.open.lock().unwrap().remove(vm.as_str());
         Ok(Verdict::Done)
+    }
+    async fn epoch(&self, vm: &VmId) -> Result<u64> {
+        let open = self.open.lock().unwrap().contains_key(vm.as_str());
+        Ok(if open { *self.fence.lock().unwrap() } else { 0 })
+    }
+    async fn ready(&self, part: &Clones) -> Result<Option<Refusal>> {
+        Ok(self.copy("ready", part))
+    }
+    async fn clone_ready(&self, part: &Clones) -> Result<Option<Refusal>> {
+        if let Some(at) = &*self.at_clone.lock().unwrap() {
+            at();
+        }
+        Ok(self.copy("clone", part))
+    }
+    async fn standing(&self) -> Result<Vec<VmId>> {
+        Ok(self.low.lock().unwrap().clone())
     }
     async fn open_vms(&self) -> Result<Vec<VmId>> {
         Ok(self
@@ -289,7 +357,7 @@ pub(super) fn spec() -> VmSpec {
         }],
         nics: vec![Nic {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, 1]).unwrap(),
-            vlan: 120,
+            vlan: Some(120),
         }],
         firmware: nl_vm_qemu::Firmware::Uefi {
             vars: "web-1-vars".into(),
@@ -298,6 +366,7 @@ pub(super) fn spec() -> VmSpec {
             user: "nl".into(),
             ssh_keys: vec![],
             host_name: "web-1".into(),
+            instance: None,
             networks: vec![Addressing::Dhcp],
         }),
         app: None,
@@ -839,11 +908,88 @@ async fn a_restarted_driver_knows_the_spec_its_qemu_runs() {
     h2.adopt().await.unwrap();
     let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 3 })).await;
     assert_eq!(seen.spec, Some(kept.clone()));
+    // And the restarts of that entry (vm/restart@1), none here: so a restart
+    // asked before it ran is still carried out after the driver's restart.
+    assert_eq!(seen.restarted, Some(0));
+    assert_eq!(h.see(&spec().id).await.unwrap().restarted, Some(0));
     // An entry kept for another version than the record's tells nothing.
     std::fs::write(h.dir(&spec().id).join("entry"), entry_text(9, entry)).unwrap();
     let h3 = again(&launcher, &h.run);
     h3.adopt().await.unwrap();
-    assert_eq!(h3.see(&spec().id).await.unwrap().spec, None);
+    let seen = h3.see(&spec().id).await.unwrap();
+    assert_eq!((seen.spec, seen.restarted), (None, None));
+}
+
+/// volumes-and-networks.md, "Attaching while a VM runs": the added disk goes
+/// to the running QEMU, which then counts as running the newer entry, also
+/// for a driver that restarts; one QEMU won't take is left for the next start.
+#[tokio::test]
+async fn an_added_disk_is_given_to_the_running_qemu() {
+    let (h, launcher) = host("attach");
+    let entry = |disks: &str| {
+        format!(
+            r#"{{"format":1,"power":"on","spec":{{"vcpus":2,"memory_mib":256,"vars":"web-1-vars","disks":[{{"volume":"web-1-boot","serial":"boot","boot":true}}{disks}]}}}}"#
+        )
+        .into_bytes()
+    };
+    let spec_of = |version, entry: &[u8]| {
+        crate::wire::vm_desired(&spec().id, version, entry)
+            .unwrap()
+            .spec
+    };
+    let (three, four) = (
+        entry(""),
+        entry(r#",{"volume":"web-1-data","serial":"data"}"#),
+    );
+    h.start_entry(&spec_of(3, &three), &three, 3, 5, &key("start"))
+        .await
+        .unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    launcher.0.commands.lock().unwrap().clear();
+    let wanted = spec_of(4, &four);
+    assert_eq!(
+        h.attach(&wanted, &four, 4, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let asked = launcher.0.commands.lock().unwrap().clone();
+    for step in ["add-fd", "blockdev-add", "device_add"] {
+        assert!(asked.iter().any(|c| c == step), "{asked:?}");
+    }
+    let seen = h.see(&spec().id).await.unwrap();
+    assert_eq!(seen.qemu, Qemu::Running { version: 4 });
+    assert_eq!(seen.spec, Some(wanted.clone()));
+    // The same step again went through already.
+    assert_eq!(
+        h.attach(&wanted, &four, 4, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let h2 = again(&launcher, &h.run);
+    h2.adopt().await.unwrap();
+    let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 4 })).await;
+    assert_eq!(seen.spec, Some(wanted));
+    // QEMU refuses the next one: it waits, and is not asked again.
+    launcher
+        .0
+        .refused
+        .lock()
+        .unwrap()
+        .push("device_add".to_owned());
+    let five = entry(
+        r#",{"volume":"web-1-data","serial":"data"},{"volume":"web-1-logs","serial":"logs"}"#,
+    );
+    assert_eq!(
+        h2.attach(&spec_of(5, &five), &five, 5, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Failed
+    );
+    let seen = h2.see(&spec().id).await.unwrap();
+    assert_eq!(seen.qemu, Qemu::Running { version: 4 });
+    assert_eq!(seen.attach_refused, Some(5));
 }
 
 #[tokio::test]
@@ -1047,4 +1193,243 @@ async fn a_vm_without_an_app_has_no_channel() {
     eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
     assert!(AppHost(&h).running().is_empty());
     assert!(launcher.0.channels.lock().unwrap().is_empty());
+}
+
+/// A guest that QEMU held still since a write found no room on the machine
+/// (F4): it reads as such, not as one that simply runs, and the driver lets
+/// it go on to try the write again every FULL_AGAIN, not at each look. Once
+/// there is room it goes on, and reads as running again.
+#[tokio::test]
+async fn a_guest_held_for_a_full_disk_goes_on_once_there_is_room() {
+    let (h, launcher) = host("full");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let conts = || {
+        launcher
+            .0
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| *c == "cont")
+            .count()
+    };
+    // The disk fills, and the first two tries find no room either.
+    launcher.0.full.lock().unwrap().insert(0, 2);
+    let seen = h.see(&id).await.unwrap();
+    assert!(seen.full);
+    assert!(matches!(seen.qemu, Qemu::Running { .. }), "{:?}", seen.qemu);
+    assert_eq!(conts(), 1);
+    // Not again until FULL_AGAIN has passed since that try.
+    assert!(h.see(&id).await.unwrap().full);
+    assert_eq!(conts(), 1);
+    // FULL_AGAIN later, and still no room: held again.
+    h.full.lock().unwrap().clear();
+    assert!(h.see(&id).await.unwrap().full);
+    assert_eq!(conts(), 2);
+    // There is room by the next try: it goes on, and nothing was killed.
+    h.full.lock().unwrap().clear();
+    let seen = h.see(&id).await.unwrap();
+    assert!(!seen.full);
+    assert_eq!(conts(), 3);
+    assert!(launcher.0.full.lock().unwrap().is_empty());
+    assert!(!h.see(&id).await.unwrap().full);
+    assert_eq!(conts(), 3);
+    assert!(launcher.0.killed.lock().unwrap().is_empty());
+}
+
+/// A planned reboot of the machine (F7): the init's `SIGTERM` reaches the
+/// driver, and every guest gets the power button, not the slots' kill at
+/// the deadline. Their exits are asked for, not crashes, and nothing starts
+/// again while the machine goes down, whatever asks.
+#[tokio::test]
+async fn at_shutdown_every_guest_gets_the_power_button_and_nothing_starts() {
+    let (h, launcher) = host("shutdown");
+    let mut other = spec();
+    other.id = VmId::new("web-2").unwrap();
+    for s in [spec(), other.clone()] {
+        assert_eq!(
+            h.start(&s, 3, 5, &key("start")).await.unwrap(),
+            Verdict::Done
+        );
+    }
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let mut asked = h.shut_down().await;
+    asked.sort();
+    assert_eq!(asked, ["web-1", "web-2"]);
+    assert_eq!(*launcher.0.powerdowns.lock().unwrap(), 2);
+    assert!(launcher.0.killed.lock().unwrap().is_empty());
+    for _ in 0..200 {
+        if h.left().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(h.left().await.is_empty());
+    let seen = h.see(&spec().id).await.unwrap();
+    assert!(
+        matches!(seen.qemu, Qemu::Exited { asked: true, .. }),
+        "{:?}",
+        seen.qemu
+    );
+    assert_eq!(seen.crashes, 0);
+    // The host loop's own restart, or a late step, starts nothing.
+    let again = h.start(&spec(), 3, 5, &key("start")).await;
+    assert!(again.is_err(), "{again:?}");
+    assert_eq!(launcher.0.starts.lock().unwrap().len(), 2);
+    // A second press has nobody left to ask.
+    assert!(h.shut_down().await.is_empty());
+}
+
+/// F6: QEMU that exits 0 with nobody asking had its guest power off. It is
+/// no crash, and reads as stopped by its guest.
+#[tokio::test]
+async fn a_guest_that_powers_itself_off_is_no_crash() {
+    let (h, launcher) = host("guest-off");
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    launcher.exit(0, Exit::Code(0));
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { .. })).await;
+    assert!(
+        matches!(seen.qemu, Qemu::Exited { asked: true, .. }),
+        "{:?}",
+        seen.qemu
+    );
+    assert!(seen.by_guest);
+    assert_eq!(seen.crashes, 0);
+    // Started again later, then a crash: that one counts, and isn't the guest's.
+    h.start(&spec(), 4, 5, &key("start")).await.unwrap();
+    launcher.exit(0, Exit::Code(1));
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: false, .. })).await;
+    assert!(!seen.by_guest);
+    assert_eq!(seen.crashes, 1);
+}
+
+/// A stop leaves QEMU's state as it is, so a guest that the driver holds still
+/// reads as held for a full disk. It isn't let go on.
+#[tokio::test]
+async fn a_guest_the_driver_holds_is_not_let_go_on_for_a_full_disk() {
+    let (h, launcher) = host("full-held");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    launcher.0.full.lock().unwrap().insert(0, 0);
+    h.stands.lock().unwrap().insert(id.as_str().to_owned());
+    assert!(h.see(&id).await.unwrap().full);
+    let conts = launcher.0.commands.lock().unwrap().clone();
+    assert!(!conts.iter().any(|c| c == "cont"), "{conts:?}");
+    h.stands.lock().unwrap().clear();
+    assert!(!h.see(&id).await.unwrap().full);
+}
+
+/// A forced stop kills QEMU at once, and its exit was asked for: no crash,
+/// no power button, and nothing starts it again.
+#[tokio::test]
+async fn a_forced_stop_is_no_crash() {
+    let (h, launcher) = host("force-off");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    assert_eq!(
+        h.force_off(&id, &key("force-off")).await.unwrap(),
+        Verdict::Done
+    );
+    assert_eq!(*launcher.0.powerdowns.lock().unwrap(), 0);
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: true, .. })).await;
+    assert_eq!(seen.crashes, 0);
+}
+
+/// 0017: each start sets its slot's limits from the spec, and the live
+/// launcher writes them into the slot's group before the start is sent.
+#[tokio::test]
+async fn each_start_limits_its_slot_from_the_spec() {
+    let (h, launcher) = host("limits");
+    let mut s = spec();
+    s.vcpus = 4;
+    s.memory_mib = 2048;
+    h.start(&s, 1, 1, &key("start")).await.unwrap();
+    let limits = launcher.0.limits.lock().unwrap().clone();
+    // 2048 + 512 + 128 MiB, 5 CPUs' worth of each period, 256 + 4 threads.
+    assert_eq!(
+        limits,
+        [Limits {
+            memory: 2688 << 20,
+            cpu_quota_us: 500_000,
+            pids: 260
+        }]
+    );
+    let dir = std::env::temp_dir().join(format!("nl-vm-driver-limits-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("7")).unwrap();
+    limits[0].write(&dir, 7).unwrap();
+    let read = |f: &str| std::fs::read_to_string(dir.join("7").join(f)).unwrap();
+    assert_eq!(read("memory.max"), (2688u64 << 20).to_string());
+    assert_eq!(read("cpu.max"), "500000 100000");
+    assert_eq!(read("pids.max"), "260");
+    // A slot with no group: the error names the file.
+    let e = limits[0].write(&dir, 8).unwrap_err();
+    assert!(e.to_string().contains("8/memory.max"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A small guest's memory still gets QEMU's own beside it, rounded up.
+    s.memory_mib = 130;
+    s.vcpus = 1;
+    assert_eq!(Limits::of(&s).memory, (130 + 512 + 9) << 20);
+}
+
+/// figures.md: a running VM's slot and vCPUs, its disks' bytes from QMP and
+/// its taps' from their counters; a stopping one has none.
+#[tokio::test]
+async fn a_running_vms_figures() {
+    let (h, _launcher) = host("figures");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let net = h.run.join("net");
+    for (tap, tx, rx) in [("nlt1a2b", "300\n", "40\n"), ("nlt3c", "5\n", "6\n")] {
+        std::fs::create_dir_all(net.join(tap).join("statistics")).unwrap();
+        std::fs::write(net.join(tap).join("statistics/tx_bytes"), tx).unwrap();
+        std::fs::write(net.join(tap).join("statistics/rx_bytes"), rx).unwrap();
+    }
+    // The fake's taps are no tun devices, so the start knows no names and
+    // the VM has no network figures; the file here names two.
+    assert!(!h.dir(&id).join("taps").exists());
+    assert_eq!(h.figures(&net).await[0].network, None);
+    std::fs::write(h.dir(&id).join("taps"), "nlt1a2b\nnlt3c").unwrap();
+    let figures = h.figures(&net).await;
+    let slot = figures[0].slot;
+    assert_eq!(
+        figures,
+        [Figures {
+            vm: id.as_str().to_owned(),
+            slot,
+            vcpus: Some(spec().vcpus),
+            disks: Some((1000 + u64::from(slot), 200)),
+            network: Some((305, 46)),
+        }]
+    );
+    // A name that isn't a tap's, or a counter that can't be read: no
+    // network figures, never a short sum or a path out of the directory.
+    for names in ["../etc\n", "nlt1a2b\nnlt9"] {
+        std::fs::write(h.dir(&id).join("taps"), names).unwrap();
+        assert_eq!(h.figures(&net).await[0].network, None, "{names}");
+    }
+    h.power_down(&id, &key("power-down")).await.unwrap();
+    assert!(h.figures(&net).await.is_empty());
+}
+
+#[test]
+fn a_taps_name_is_net_bridges() {
+    for good in ["nlt0", "nlt0123456789ab"] {
+        assert!(is_tap_name(good), "{good}");
+    }
+    for bad in [
+        "nlt",
+        "eth0",
+        "nlt../x",
+        "nltg",
+        "nlt0123456789abc",
+        "nlb120",
+    ] {
+        assert!(!is_tap_name(bad), "{bad}");
+    }
 }

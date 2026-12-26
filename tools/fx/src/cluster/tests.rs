@@ -247,6 +247,7 @@ fn an_init(dir: &Path) -> Init {
     Init {
         felixd,
         admission,
+        programs: None,
         brokers: "10.0.0.21:5000,10.0.0.22:5000".to_owned(),
         server_name: "broker.issuer.cluster.example".to_owned(),
         namespace: "default".to_owned(),
@@ -268,6 +269,275 @@ impl Runner for FakeRunner {
     }
 }
 
+/// The issuer as both its callers see it: who signs assertions, and who
+/// answers Admin commands.
+struct Both(FakeIssuer, Script);
+
+/// An issuer that signs, and answers the Admin commands with `answers`.
+fn both(answers: Vec<Result<Answer, String>>) -> Both {
+    Both(FakeIssuer::default(), script(answers))
+}
+
+impl crate::tokens::Issuer for Both {
+    fn assertion(&mut self) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+        self.0.assertion()
+    }
+}
+
+impl Link for Both {
+    fn ask(&mut self, command: &Command) -> Result<Answer, String> {
+        self.1.ask(command)
+    }
+}
+
+/// What was turned on, and with which token file.
+type Finalized = std::rc::Rc<std::cell::RefCell<Vec<(PathBuf, String)>>>;
+
+struct FakeFeatures(PathBuf, Finalized);
+
+impl Features for FakeFeatures {
+    fn finalize(&mut self, feature: &str) -> Result<(), String> {
+        let turned_on = (self.0.clone(), feature.to_owned());
+        self.1.borrow_mut().push(turned_on);
+        Ok(())
+    }
+}
+
+fn two_tokens() -> FakeFelix {
+    FakeFelix::default()
+        .then(Ok(tokens(&jwt(NOW + 900, "cp"), "id.cp")))
+        .then(Ok(tokens(&jwt(NOW + 900, "broker"), "id.broker")))
+}
+
+fn run_init(
+    c: &Cluster,
+    init: &Init,
+    store: &crate::tokens::Store,
+    issuer: &mut Both,
+    felix: &mut FakeFelix,
+    runner: &mut FakeRunner,
+) -> (Result<Ended, String>, Vec<(PathBuf, String)>) {
+    let finalized = Finalized::default();
+    let mut open = |token: &Path| {
+        let features = FakeFeatures(token.to_owned(), finalized.clone());
+        Ok(Box::new(features) as Box<dyn Features>)
+    };
+    let kept = Kept {
+        store,
+        now: &|| NOW,
+    };
+    let ended = super::init(c, init, &kept, issuer, felix, &mut open, runner);
+    let turned_on = finalized.borrow().clone();
+    (ended, turned_on)
+}
+
+fn node(name: &str, role: Role, incarnation: u8, revoked: bool) -> Row {
+    Row::Node {
+        node: name.to_owned(),
+        role,
+        incarnation: [incarnation; 16],
+        not_after: 1_900_000_000_000,
+        revoked,
+    }
+}
+
+fn nodes(rows: Vec<Row>) -> Result<Answer, String> {
+    Ok(Answer {
+        page: Some(ninelives_join::wire::admin::Page { rows, next: None }),
+        ..Answer::bare(Outcome::Done)
+    })
+}
+
+/// `system`'s init, with the programs' files there.
+fn a_system_init(dir: &Path) -> Init {
+    let programs = dir.join("programs");
+    std::fs::create_dir_all(&programs).unwrap();
+    for file in [
+        "admission.wasm",
+        "ipam.wasm",
+        "vm-placement.wasm",
+        "images.wasm",
+    ] {
+        std::fs::write(programs.join(file), file).unwrap();
+    }
+    Init {
+        admission: programs.join("admission.wasm"),
+        programs: Some(programs),
+        namespace: "system".to_owned(),
+        ..an_init(dir)
+    }
+}
+
+/// The values of `flag` in what a run was given.
+fn values(args: &[OsString], flag: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|pair| pair[0] == flag)
+        .map(|pair| pair[1].to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_system_init_names_the_copiers_and_starts_the_programs() {
+    let dir = scratch("init-system");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c, init) = cluster(a_system_init(&dir));
+    let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
+    let mut issuer = both(vec![nodes(vec![
+        node("core-1", Role::Core, 1, false),
+        node("core-1", Role::Core, 2, true),
+        node("core-2", Role::Core, 3, false),
+        node("storage-1", Role::Storage, 4, false),
+    ])]);
+    let mut felix = two_tokens();
+    let mut runner = FakeRunner::default();
+    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let ended = ended.unwrap();
+    assert_eq!(ended.exit, Exit::Code(0));
+    assert_eq!(ended.last, "felixd run for images");
+    assert_eq!(finalized.len(), 1);
+    let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
+    assert_eq!(commands, ["init", "run", "run", "run"]);
+
+    // The live core machines' principals, as Felix has them: bare hashes.
+    let of = |node: &str, incarnation: &str| {
+        let sub = format!("nl/{node}/{}/felixd-system", incarnation.repeat(16));
+        crate::controlplane::principal_id(ISS, &sub)
+    };
+    let started = &runner.ran[0].1;
+    assert_eq!(
+        values(started, "--copier"),
+        [of("core-1", "01"), of("core-2", "03")]
+    );
+    assert_eq!(values(started, "--namespace"), ["system"]);
+
+    let ipam = &runner.ran[1].1;
+    assert_eq!(values(ipam, "--id"), ["ipam"]);
+    assert_eq!(
+        values(ipam, "--input"),
+        ["wl.admission.out", "wl.vm-placement.out"]
+    );
+    assert_eq!(values(ipam, "--set"), ["lease-seconds=3600"]);
+    assert_eq!(values(ipam, "--view"), ["out"]);
+    assert_eq!(values(ipam, "--namespace"), ["system"]);
+    assert_eq!(values(ipam, "--replication-factor"), ["1"]);
+    let placement = &runner.ran[2].1;
+    assert_eq!(values(placement, "--id"), ["vm-placement"]);
+    assert_eq!(values(placement, "--set"), [format!("issuer={ISS}")]);
+    assert_eq!(values(placement, "--view"), ["desired"]);
+    assert_eq!(
+        placement.last().unwrap(),
+        &dir.join("programs/vm-placement.wasm").into_os_string()
+    );
+}
+
+/// The programs' specs are those that system/controllers/README.md gives.
+#[test]
+fn the_programs_are_started_as_their_readme_says() {
+    let readme = include_str!("../../../../system/controllers/README.md");
+    let row = |name: &str| -> Vec<Vec<String>> {
+        let start = format!("| {name}");
+        let line = readme.lines().find(|l| l.starts_with(&start)).unwrap();
+        let cells = line.trim_matches('|').split('|').skip(1);
+        cells
+            .map(|c| c.split('`').skip(1).step_by(2).map(str::to_owned).collect())
+            .collect()
+    };
+    let (ids, inputs, views) = (row("| `ipam`"), row("Inputs |"), row("View |"));
+    let dir = scratch("programs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c, init) = cluster(a_system_init(&dir));
+    let tokens = Tokens {
+        controlplane: PathBuf::from("/t/controlplane"),
+        broker: PathBuf::from("/t/broker"),
+    };
+    for program in &programs::PROGRAMS {
+        let at = ids.iter().position(|id| id == &[program.id]).unwrap();
+        let args = programs::run_args(&c, &init, &dir, &tokens, program);
+        assert_eq!(values(&args, "--input"), inputs[at], "{}", program.id);
+        assert_eq!(values(&args, "--view"), views[at], "{}", program.id);
+    }
+}
+
+#[test]
+fn a_system_init_stops_at_what_fails_and_needs_a_core_machine() {
+    let dir = scratch("init-system-fails");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c, init) = cluster(a_system_init(&dir));
+    let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
+    let mut issuer = both(vec![
+        nodes(vec![node("storage-1", Role::Storage, 4, false)]),
+        nodes(vec![node("core-1", Role::Core, 1, false)]),
+    ]);
+    let mut felix = two_tokens();
+    let mut runner = FakeRunner {
+        exit: Some(Exit::Code(1)),
+        ..FakeRunner::default()
+    };
+    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    assert!(ended.unwrap_err().contains("no core machine"));
+    assert_eq!(finalized, []);
+    assert!(runner.ran.is_empty());
+    let (ended, _) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let ended = ended.unwrap();
+    assert_eq!(
+        (ended.last.as_str(), ended.exit),
+        ("felixd init", Exit::Code(1))
+    );
+    assert_eq!(runner.ran.len(), 1);
+}
+
+#[test]
+fn programs_are_for_system_and_bring_admission() {
+    let words = |extra: &[&'static str]| {
+        let mut words = vec![
+            "init",
+            "--felixd",
+            "/opt/felixd",
+            "--brokers",
+            "10.0.0.21:5000",
+            "--server-name",
+            "broker.issuer.cluster.example",
+            "--programs",
+            "/opt/programs",
+        ];
+        words.extend(extra);
+        parse_words(&words)
+    };
+    let error = words(&[]).unwrap_err();
+    assert!(error.contains("--namespace system"), "{error}");
+    let init = |c: Cluster| match c.ask {
+        Ask::Init(init) => *init,
+        Ask::Token(_) => panic!("not init"),
+    };
+    let theirs = init(words(&["--namespace", "system"]).unwrap());
+    assert_eq!(theirs.programs, Some(PathBuf::from("/opt/programs")));
+    assert_eq!(
+        theirs.admission,
+        PathBuf::from("/opt/programs/admission.wasm")
+    );
+    let given = ["--namespace", "system", "--admission", "/opt/mine.wasm"];
+    let given = init(words(&given).unwrap());
+    assert_eq!(given.admission, PathBuf::from("/opt/mine.wasm"));
+}
+
+#[test]
+fn a_system_preview_names_each_program_and_its_hash() {
+    let dir = scratch("preview-system");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c, init) = cluster(a_system_init(&dir));
+    let text = preview(&c, &init).unwrap();
+    assert!(text.contains("publisher_principal"), "{text}");
+    assert!(text.contains("felixd-system"), "{text}");
+    for program in ["ipam", "vm-placement", "images"] {
+        let file = format!("{program}.wasm");
+        let hash = crate::issuer::sha256_hex(file.as_bytes());
+        let line = format!("{program} sha256 {hash}");
+        assert!(text.contains(&line), "{text}");
+    }
+    std::fs::remove_file(dir.join("programs/ipam.wasm")).unwrap();
+    assert!(preview(&c, &init).unwrap_err().contains("ipam.wasm"));
+}
+
 #[test]
 fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
     let dir = scratch("init");
@@ -278,14 +548,21 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
         ..c
     };
     let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
-    let mut issuer = FakeIssuer::default();
-    let mut felix = FakeFelix::default()
-        .then(Ok(tokens(&jwt(NOW + 900, "cp"), "id.cp")))
-        .then(Ok(tokens(&jwt(NOW + 900, "broker"), "id.broker")));
+    let mut issuer = both(Vec::new());
+    let mut felix = two_tokens();
     let mut runner = FakeRunner::default();
-    let exit = super::init(&c, &init, &store, &mut issuer, &mut felix, &mut runner, NOW).unwrap();
-    assert_eq!(exit, Exit::Code(0));
-    assert_eq!(issuer.asked, 2);
+    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    let ended = ended.unwrap();
+    assert_eq!(ended.exit, Exit::Code(0));
+    assert_eq!(ended.last, "felixd init");
+    assert_eq!(issuer.0.asked, 2);
+    // Only `system`'s admission is told of copiers.
+    assert_eq!(issuer.1.asked, []);
+    let turned_on = (
+        dir.join("tokens/cluster/controlplane.jwt"),
+        "publisher_principal".to_owned(),
+    );
+    assert_eq!(finalized, [turned_on]);
     let audiences: Vec<Audience> = felix.exchanges.iter().map(|(_, a)| *a).collect();
     assert_eq!(audiences, [Audience::ControlPlane, Audience::Broker]);
     assert_eq!(runner.ran.len(), 1);
@@ -326,12 +603,20 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
         tokens.join("controlplane.jwt").display().to_string(),
         "--replication-factor".to_owned(),
         "1".to_owned(),
+        "--grant-driver".to_owned(),
+        "vm-qemu".to_owned(),
+        "--grant-driver".to_owned(),
+        "storage-local".to_owned(),
         init.admission.display().to_string(),
     ];
     assert_eq!(given, expected);
-    // No token on the command line, and never a grant flag.
+    // No token on the command line, and no grant but the drivers'.
     assert!(!given.iter().any(|a| a.contains(&jwt(NOW + 900, "cp"))));
-    assert!(!given.iter().any(|a| a.starts_with("--grant")));
+    assert!(
+        !given
+            .iter()
+            .any(|a| a.starts_with("--grant") && a != "--grant-driver")
+    );
 }
 
 #[test]
@@ -340,13 +625,13 @@ fn init_runs_nothing_when_a_token_cannot_be_had() {
     std::fs::create_dir_all(&dir).unwrap();
     let (c, init) = cluster(an_init(&dir));
     let store = crate::tokens::Store::open(&dir.join("tokens"), "cluster").unwrap();
-    let mut issuer = FakeIssuer {
-        refuse: true,
-        ..FakeIssuer::default()
-    };
+    let mut issuer = both(Vec::new());
+    issuer.0.refuse = true;
     let mut felix = FakeFelix::default();
     let mut runner = FakeRunner::default();
-    assert!(super::init(&c, &init, &store, &mut issuer, &mut felix, &mut runner, NOW).is_err());
+    let (ended, finalized) = run_init(&c, &init, &store, &mut issuer, &mut felix, &mut runner);
+    assert!(ended.is_err());
+    assert_eq!(finalized, []);
     assert!(runner.ran.is_empty());
 }
 
@@ -457,6 +742,10 @@ impl ControlPlane for FakeControlPlane {
     fn revoke(&mut self, principal: &str) -> Result<Revoked, String> {
         self.revoked.push(principal.to_owned());
         self.answer.clone().unwrap_or(Ok(Revoked::Ended(2)))
+    }
+
+    fn left(&mut self, node: &str) -> Result<(), String> {
+        panic!("{node} is no operator");
     }
 }
 

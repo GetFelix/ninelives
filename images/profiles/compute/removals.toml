@@ -1,0 +1,24 @@
+# Packages QEMU's own packages pull in that the compute root doesn't keep, in
+# rootfs/removals.toml's format: each serves a QEMU module that
+# images/profiles/compute/prune.toml takes out, or a plugin loaded at run
+# time that a VM here never asks for.
+
+[[remove]]
+reason = "Sound for a guest (audio-alsa.so, pruned): a VM here has no sound card."
+names = ["libasound2-data", "libasound2t64"]
+
+[[remove]]
+reason = "USB from the host, USB redirection and smartcards for a guest (hw-usb-host.so, hw-usb-redirect.so, hw-usb-smartcard.so, pruned): no host device is passed to a VM."
+names = ["libusb-1.0-0", "libusbredirparser1t64", "libcacard0", "libnss3", "libnspr4", "libpcsclite1"]
+
+[[remove]]
+reason = "Braille displays on a guest's serial line (chardev-baum.so, pruned)."
+names = ["libbrlapi0.8", "libexecs1"]
+
+[[remove]]
+reason = "SASL's plugin list, read at run time for VNC's SASL sign-in, which no VM here has."
+names = ["libsasl2-modules-db"]
+
+[[remove]]
+reason = "iPXE's network boot ROMs: vm-qemu gives each NIC an empty romfile, and a VM boots from its disk."
+names = ["ipxe-qemu"]

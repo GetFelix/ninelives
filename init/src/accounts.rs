@@ -251,6 +251,23 @@ pub(crate) fn compare(c: &Config, a: &Accounts) -> Problems {
             ),
             Some(_) => {}
         }
+        for g in &s.groups {
+            if a.group(*g).is_none() {
+                p.add(&at, format!("group has no gid {g} for its `groups`"));
+            }
+        }
+        // A `run_dir`'s group is the service's own gid or a group of its
+        // own that peers enter through their `groups`: in /etc/group, and
+        // a group some service needs.
+        if let Some(dir) = s.run_dir {
+            gids.insert(dir.gid);
+            if a.group(dir.gid).is_none() {
+                p.add(
+                    &at,
+                    format!("group has no gid {} for its `run_dir`", dir.gid),
+                );
+            }
+        }
         match a.group(s.gid) {
             None => p.add(&at, format!("group has no gid {}", s.gid)),
             Some(g) if g.name != owner && g.name != STOP && g.name != INSPECT => p.add(

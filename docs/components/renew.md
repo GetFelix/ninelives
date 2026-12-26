@@ -27,6 +27,13 @@ a long-running service at that service's uid and gid
 | broker | `renew-broker` | broker client listener, broker internal, broker control-plane client | broker internal (`internal.pem`) |
 | control plane | `renew-controlplane` | control-plane API, control-plane Raft | control-plane Raft (`raft.pem`) |
 | storage-replicated | `renew-storage-replicated` | storage peer | storage peer (`peer.pem`), [0029](../decisions/0029-storage-peer-certificates.md) |
+| credentials | `renew-credentials` | credentials, credentials client | credentials client (`client.pem`), [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md) |
+| figures | `renew-figures` | figures client | figures client (`client.pem`) |
+| tunnel | `renew-tunnel` | tunnel client | tunnel client (`client.pem`) |
+| vm-qemu | `renew-vm-qemu` | VM driver client | the same (`client.pem`) |
+| storage-local | `renew-storage-local` | disk driver client | the same (`client.pem`) |
+| guest-dhcp | `renew-guest-dhcp` | guest DHCP client | the same (`client.pem`) |
+| felixd-system | `renew-felixd-system` | system felixd client | the same (`client.pem`) |
 
 `nl-renew <service> --data PATH`. The service name picks the row; nothing
 else on the command line or in the environment changes what it renews.
@@ -37,9 +44,10 @@ It holds nothing its service does not already hold: the same uid, the same
 credential directory. What it adds is the connection to the issuer and,
 on an attested core machine, `nl-tpm`'s socket.
 
-The broker's and felixd's helpers also keep their service's Felix token
-chain alive: once a minute they check it and, only when it is dead,
-exchange an issuer assertion for a new one
+The helper of a service that reaches Felix also keeps its token chain alive:
+once a minute it checks it and, only when it is dead, exchanges an issuer
+assertion for a new one. The broker and felixd refresh their own tokens; for
+the others the helper does that too
 ([Felix tokens for machine services](felix-tokens.md)). That needs
 `FELIX_CONTROLPLANE_URL` and `FELIX_AUTH_TENANT` from the join; without
 them the helper says so once and renews certificates only. The token
@@ -79,7 +87,8 @@ addresses in Renewed; that is an open question below.
 
 The join writes a third value, `NINELIVES_ATTESTED`, `1` or `0`: whether
 this machine joined with attestation
-([below](#the-cluster-keys-signature)). All three are the join's own. It
+([below](#the-cluster-keys-signature)). These are the join's own, as is
+`NINELIVES_INCARNATION`, which no helper needs. It
 refuses an Issued whose env names any of them, since the image's `join_env`
 now lists names the issuer has no business setting.
 
@@ -119,6 +128,12 @@ same schedule back up with nothing else saved.
   records that and goes on trying once an hour: the window is the
   issuer's, and a helper that stopped would leave the operator to restart
   every machine to use it. With no window the machine is re-enrolled.
+
+- **The service has a directory and no certificate:** the machine joined with
+  an image that had no such service, so the join installed none and there is
+  nothing to renew. The helper says so, in words that name the service, and
+  looks again in an hour. The machine has to
+  [join again](join.md#wipe-and-rejoin-s25).
 
 The clock is the machine's wall clock, read as the join reads it: no
 renewal is attempted while it is unsynchronized, since neither the
@@ -224,6 +239,27 @@ the half life, by its member's place among the control-plane members. With
 the jitter, the last renews at most 17 hours into its 24. How the helper
 learns the place is open, below; the stagger lands with the restart.
 
+## The brokers
+
+A service that is a client of the storage brokers starts from
+`FELIX_BROKERS` in `join/env`, written once at the join. Its helper asks the
+issuer for the list as it is now ([issuer.md](issuer.md#fetch-the-storage-brokers)):
+at its start, each minute while there is no storage broker yet, and else
+every hour. It keeps the answer in the service's credential directory, as
+`credentials/<service>/brokers`, replaced whole, and only when it differs.
+The service's launcher puts it in the place of the join's value at the next
+start ([init.md](init.md#launchers)), so a service that runs isn't disturbed:
+it learns of new brokers from the ones it is connected to.
+
+This is what starts the first core machine's programs. Its felixd exits
+without a broker and is started again within 30 seconds, and one of those
+starts, after the first storage machine has joined, finds the list.
+
+The helper takes only addresses with ports, and so does the launcher. A
+refusal, or an issuer that is away, leaves the list as it is. Nothing
+depends on the answer being right: a broker has to show a certificate of the
+cluster's.
+
 ## Privileges
 
 | | |
@@ -249,7 +285,7 @@ learns the place is open, below; the stagger lands with the restart.
 5. The image: `nl-renew` installed, its seccomp profile, a qemu test that
    renews felixd's certificate.
 6. The control plane's restart, with the stagger by member.
-7. Assert and Fetch, and the trust inbox.
+7. Assert and Fetch, and the trust inbox. Fetch for the storage brokers is built.
 
 ## Open questions
 

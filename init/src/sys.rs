@@ -106,6 +106,78 @@ pub(crate) fn block_size(fd: impl AsFd) -> io::Result<u64> {
     Ok(bytes)
 }
 
+/// `struct blkpg_ioctl_arg`: what to do with a partition, and which.
+#[repr(C)]
+struct BlkpgArg {
+    op: libc::c_int,
+    flags: libc::c_int,
+    datalen: libc::c_int,
+    data: *mut BlkpgPartition,
+}
+
+/// `struct blkpg_partition`: bytes, the partition's number, and two names
+/// that the kernel ignores.
+#[repr(C)]
+struct BlkpgPartition {
+    start: i64,
+    length: i64,
+    number: libc::c_int,
+    names: [u8; 128],
+}
+
+/// `BLKPG`, `_IO(0x12, 105)`, and its operations.
+const BLKPG: libc::Ioctl = 0x1269;
+const BLKPG_DEL_PARTITION: libc::c_int = 2;
+const BLKPG_RESIZE_PARTITION: libc::c_int = 3;
+
+// Checked against <linux/blkpg.h> on x86_64 and aarch64.
+const _: () = {
+    assert!(size_of::<BlkpgArg>() == 24);
+    assert!(size_of::<BlkpgPartition>() == 152);
+};
+
+fn blkpg(disk: impl AsFd, op: libc::c_int, number: u32, start: u64, length: u64) -> io::Result<()> {
+    let too_large = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    let mut partition = BlkpgPartition {
+        start: i64::try_from(start).map_err(too_large)?,
+        length: i64::try_from(length).map_err(too_large)?,
+        number: libc::c_int::try_from(number).map_err(too_large)?,
+        names: [0; 128],
+    };
+    let mut arg = BlkpgArg {
+        op,
+        flags: 0,
+        datalen: 152,
+        data: &raw mut partition,
+    };
+    // SAFETY: the request reads one `struct blkpg_ioctl_arg` and the
+    // `struct blkpg_partition` it points to, whose layouts these types have
+    // (their sizes are checked above), and both live until the call returns.
+    // The descriptor is borrowed for the call.
+    let rc = unsafe { libc::ioctl(disk.as_fd().as_raw_fd(), BLKPG, &raw mut arg) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Has the kernel forget partition `number` of `disk`. The disk isn't
+/// written, and a partition that is open or mounted is refused.
+pub(crate) fn partition_gone(disk: impl AsFd, number: u32) -> io::Result<()> {
+    blkpg(disk, BLKPG_DEL_PARTITION, number, 0, 0)
+}
+
+/// Tells the kernel that partition `number` of `disk`, which starts at byte
+/// `start`, is `length` bytes long. The disk isn't written.
+pub(crate) fn partition_resized(
+    disk: impl AsFd,
+    number: u32,
+    start: u64,
+    length: u64,
+) -> io::Result<()> {
+    blkpg(disk, BLKPG_RESIZE_PARTITION, number, start, length)
+}
+
 /// The `struct input_id` of an input device; the bus type is first.
 pub(crate) fn input_id(fd: impl AsFd) -> io::Result<[u8; power::INPUT_ID_LEN]> {
     let mut id = [0u8; power::INPUT_ID_LEN];
@@ -314,6 +386,112 @@ struct Fsxattr {
     projid: u32,
     cowextsize: u32,
     pad: [u8; 8],
+}
+
+/// `struct xfs_fsop_geom_v1`, what `XFS_IOC_FSGEOMETRY_V1` fills: eight
+/// `u32`s (block size to `imaxpct`), then the data blocks, then fields
+/// the volumes partition doesn't read.
+#[repr(C)]
+#[derive(Default)]
+struct XfsGeomV1 {
+    blocksize: u32,
+    rtextsize: u32,
+    agblocks: u32,
+    agcount: u32,
+    logblocks: u32,
+    sectsize: u32,
+    inodesize: u32,
+    imaxpct: u32,
+    datablocks: u64,
+    rest: [u64; 9],
+}
+
+/// `struct xfs_growfs_data`: the new size in blocks and the share of space
+/// inodes may take, padded to 16 bytes.
+#[repr(C)]
+struct XfsGrowfsData {
+    newblocks: u64,
+    imaxpct: u32,
+}
+
+/// `_IOR('X', 100, struct xfs_fsop_geom_v1)` and
+/// `_IOW('X', 110, struct xfs_growfs_data)`, in the generic encoding.
+#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
+const XFS_IOC_FSGEOMETRY_V1: libc::Ioctl = (2 << 30)
+    | ((size_of::<XfsGeomV1>() as libc::Ioctl) << 16)
+    | ((b'X' as libc::Ioctl) << 8)
+    | 100;
+#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
+const XFS_IOC_FSGROWFSDATA: libc::Ioctl = (1 << 30)
+    | ((size_of::<XfsGrowfsData>() as libc::Ioctl) << 16)
+    | ((b'X' as libc::Ioctl) << 8)
+    | 110;
+
+// Checked against <xfs/xfs_fs.h> on x86_64.
+const _: () = {
+    assert!(size_of::<XfsGeomV1>() == 112);
+    assert!(size_of::<XfsGrowfsData>() == 16);
+    assert!(XFS_IOC_FSGEOMETRY_V1 == 0x8070_5864);
+    assert!(XFS_IOC_FSGROWFSDATA == 0x4010_586e);
+};
+
+/// The XFS file system open on `fd` (any file or directory in it): its data
+/// blocks and the share of space inodes may take, in percent.
+pub(crate) fn xfs_size(fd: impl AsFd) -> io::Result<(u64, u32)> {
+    let mut geom = XfsGeomV1::default();
+    // SAFETY: the request writes one `struct xfs_fsop_geom_v1`, whose layout
+    // `XfsGeomV1` has (checked above), to the pointer, which is valid for
+    // the call. The descriptor is borrowed for the call.
+    let rc = unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), XFS_IOC_FSGEOMETRY_V1, &raw mut geom) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((geom.datablocks, geom.imaxpct))
+}
+
+/// Grows the XFS file system open on `fd` to `blocks`, keeping `imaxpct`.
+/// The kernel journals it, so a power cut leaves the old size or the new.
+pub(crate) fn xfs_grow(fd: impl AsFd, blocks: u64, imaxpct: u32) -> io::Result<()> {
+    let grow = XfsGrowfsData {
+        newblocks: blocks,
+        imaxpct,
+    };
+    // SAFETY: the request reads one `struct xfs_growfs_data`, whose layout
+    // `XfsGrowfsData` has (checked above), from the pointer, which is valid
+    // for the call. The descriptor is borrowed for the call.
+    let rc = unsafe {
+        libc::ioctl(
+            fd.as_fd().as_raw_fd(),
+            XFS_IOC_FSGROWFSDATA,
+            &raw const grow,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `EXT4_IOC_RESIZE_FS`, `_IOW('f', 16, __u64)` in the generic encoding.
+const EXT4_IOC_RESIZE_FS: libc::Ioctl = 0x4008_6610;
+
+/// Grows the ext4 file system open on `fd` to `blocks`; one that has them
+/// already is left as it is. The kernel journals each group it adds, so a
+/// power cut leaves a file system between the old size and the new.
+pub(crate) fn ext4_grow(fd: impl AsFd, blocks: u64) -> io::Result<()> {
+    // SAFETY: the request reads one `__u64` from the pointer, which is valid
+    // for the call. The descriptor is borrowed for the call.
+    let rc = unsafe {
+        libc::ioctl(
+            fd.as_fd().as_raw_fd(),
+            EXT4_IOC_RESIZE_FS,
+            &raw const blocks,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `FS_XFLAG_PROJINHERIT`: what is created in the directory takes its

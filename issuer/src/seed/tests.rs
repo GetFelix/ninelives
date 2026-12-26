@@ -23,6 +23,7 @@ fn founders() -> Vec<Founder> {
 fn inputs<'a>(keys: &'a [SeedKey], founders: &'a [Founder]) -> Inputs<'a> {
     Inputs {
         display_name: "lab",
+        tenant: "cluster",
         issuer: "issuer.lab.example",
         audience: "cp.lab.example",
         keys,
@@ -50,12 +51,49 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.policy.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.assignment.manage"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.says","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.says","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.ask","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.answer","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"stream:cluster/system/plg.credentials.out","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"cache:cluster/system/credentials","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"cache:cluster/system/credentials","action":"cache.write"},"#,
+    r#"{"subject":"role:ninelives.figures","object":"stream:cluster/system/inputs.figures","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.tunnel","object":"stream:cluster/system/inputs.tunnel","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.tunnel","object":"stream:cluster/system/wl.tunnel.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.tunnel","object":"cache:cluster/system/views/tunnel/out/machines","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.vm-qemu","object":"cache:cluster/system/views/vm-placement/desired/vm-qemu.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.vm-qemu","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.vm-qemu","object":"stream:cluster/system/obs.vm-qemu","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"cache:cluster/system/views/vm-placement/desired/storage-local.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/obs.storage-local","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/vm-placement/desired/vm-qemu.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/ipam/out/*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.ipam.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.felixd-system","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.credentials","object":"tenant:cluster","action":"rbac.view"},"#,
     r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
-    r#"{"subject":"role:node-core-b","object":"node:core-b","action":"node.manage"}],"#,
+    r#"{"subject":"role:ninelives.machines","object":"stream:cluster/system.sys/ask.machine.core=core-a","action":"stream.publish"},"#,
+    r#"{"subject":"role:node-core-b","object":"node:core-b","action":"node.manage"},"#,
+    r#"{"subject":"role:ninelives.machines","object":"stream:cluster/system.sys/ask.machine.core=core-b","action":"stream.publish"}],"#,
     r#""groupings":["#,
     r#"{"user":"group:issuer.lab.example#felixd","role":"role:felixd.default.node"},"#,
     r#"{"user":"group:issuer.lab.example#broker","role":"role:ninelives.broker"},"#,
     r#"{"user":"group:issuer.lab.example#operators","role":"role:ninelives.operator"},"#,
+    r#"{"user":"group:issuer.lab.example#felixd-core","role":"role:felixd.system.node"},"#,
+    r#"{"user":"group:issuer.lab.example#felixd-system","role":"role:felixd.system.admission"},"#,
+    r#"{"user":"group:issuer.lab.example#credentials","role":"role:ninelives.credentials"},"#,
+    r#"{"user":"group:issuer.lab.example#figures","role":"role:ninelives.figures"},"#,
+    r#"{"user":"group:issuer.lab.example#tunnel","role":"role:ninelives.tunnel"},"#,
+    r#"{"user":"group:issuer.lab.example#vm-qemu","role":"role:ninelives.vm-qemu"},"#,
+    r#"{"user":"group:issuer.lab.example#vm-qemu","role":"role:felixd.default.driver-vm-qemu"},"#,
+    r#"{"user":"group:issuer.lab.example#storage-local","role":"role:ninelives.storage-local"},"#,
+    r#"{"user":"group:issuer.lab.example#storage-local","role":"role:felixd.default.driver-storage-local"},"#,
+    r#"{"user":"group:issuer.lab.example#guest-dhcp","role":"role:ninelives.guest-dhcp"},"#,
+    r#"{"user":"group:issuer.lab.example#felixd-system","role":"role:ninelives.felixd-system"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-a","role":"role:node-core-a"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-b","role":"role:node-core-b"}]}"#,
 );
@@ -90,6 +128,12 @@ fn a_value_that_would_need_escaping_is_refused() {
         assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
         let mut i = inputs(&keys, &founders);
         i.audience = bad;
+        assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
+    }
+    // A wildcard or another level would widen every rule.
+    for bad in ["", "*", "a/b", "A", "a\"b"] {
+        let mut i = inputs(&keys, &founders);
+        i.tenant = bad;
         assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
     }
     let odd = vec![founder("Core\"A", 1, "10.0.0.11")];
@@ -196,6 +240,19 @@ fn held(rules: &[Rule], groupings: &[Assignment], group: &str) -> Vec<(String, S
         .collect()
 }
 
+/// The rules that name the core machines allow nobody anything.
+#[test]
+fn the_machines_role_has_no_members() {
+    let (keys, founders) = ([seed_key(1)], founders());
+    let seed = String::from_utf8(build(&inputs(&keys, &founders)).unwrap()).unwrap();
+    let (rules, groupings) = role_table(&seed);
+    assert!(groupings.iter().all(|(_, role)| role != MACHINES_ROLE));
+    let of = rules
+        .iter()
+        .filter(|(subject, _, _)| subject == MACHINES_ROLE);
+    assert_eq!(of.count(), founders.len());
+}
+
 #[test]
 fn only_operators_may_write_rules_or_groupings() {
     let keys = [seed_key(1)];
@@ -248,14 +305,74 @@ fn only_operators_may_write_rules_or_groupings() {
         );
     }
 
-    // And no rule in the seed gives an RBAC right to any role but the
-    // operators'.
+    // And no rule in the seed lets any role but the operators' change an RBAC
+    // rule. `nl-credentials` reads them.
     for (subject, object, action) in &rules {
-        if action.starts_with("rbac.") || action == "tenant.manage" {
+        if action == "rbac.view" {
+            assert_eq!(
+                (subject.as_str(), object.as_str()),
+                ("role:ninelives.credentials", "tenant:cluster")
+            );
+        } else if action.starts_with("rbac.") || action == "tenant.manage" {
             assert_eq!(
                 (subject.as_str(), object.as_str()),
                 (OPERATOR_ROLE, "cluster:*")
             );
         }
+    }
+}
+
+/// Felix's `wildcard_match`, which a broker holds a token's rules to: `*` is
+/// any run of bytes, and every other byte is itself.
+fn broker_matches(pattern: &str, value: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == value,
+        Some((start, rest)) => value.strip_prefix(start).is_some_and(|left| {
+            (0..=left.len()).any(|n| left.get(n..).is_some_and(|v| broker_matches(rest, v)))
+        }),
+    }
+}
+
+/// The keys each of a machine's services reads from the views in `system`, as
+/// the program itself writes them: nl-guest-dhcp's `source`, and nl-driver-host's
+/// `placement` for the drivers.
+#[test]
+fn a_service_may_read_the_view_keys_it_asks_for() {
+    let keys = [seed_key(1)];
+    let founders = founders();
+    let seed = build(&inputs(&keys, &founders)).unwrap();
+    let (rules, _) = role_table(std::str::from_utf8(&seed).unwrap());
+    let may = |service: &str, key: &str| {
+        let object = format!("cache:cluster/system/views/{key}");
+        rules.iter().any(|(subject, pattern, action)| {
+            *subject == format!("role:ninelives.{service}")
+                && action == "cache.read"
+                && broker_matches(pattern, &object)
+        })
+    };
+    for (service, key) in [
+        ("guest-dhcp", "vm-placement/desired/vm-qemu.host.w1"),
+        ("guest-dhcp", "vm-placement/desired/vm-qemu.vm.web"),
+        ("guest-dhcp", "ipam/out/lease/web/0"),
+        ("guest-dhcp", "ipam/out/network/office"),
+        ("vm-qemu", "vm-placement/desired/vm-qemu.host.w1"),
+        ("vm-qemu", "vm-placement/desired/vm-qemu.vm.web"),
+        (
+            "storage-local",
+            "vm-placement/desired/storage-local.host.w1",
+        ),
+        (
+            "storage-local",
+            "vm-placement/desired/storage-local.volume.v8",
+        ),
+    ] {
+        assert!(may(service, key), "{service} may not read {key}");
+    }
+    for (service, key) in [
+        ("guest-dhcp", "vm-placement/desired/storage-local.host.w1"),
+        ("storage-local", "ipam/out/lease/web/0"),
+        ("vm-qemu", "vm-placement/desired/storage-local.volume.v8"),
+    ] {
+        assert!(!may(service, key), "{service} may read {key}");
     }
 }

@@ -11,8 +11,9 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::answer::kinds_for;
 use crate::exchange::Channel;
-use crate::state::{CREDENTIALS, Data, MODE_CREDENTIAL};
+use crate::state::{CREDENTIALS, Data, MODE_CREDENTIAL, Role};
 use crate::wire::{Kind, Message, Refusal};
 
 /// The control plane's API URL (`FELIX_CONTROLPLANE_URL`).
@@ -23,6 +24,11 @@ pub const TENANT_ENV: &str = "FELIX_AUTH_TENANT";
 /// How often the helper checks the chain (felix-tokens.md, "When it
 /// exchanges").
 pub const CHECK_EVERY: Duration = Duration::from_secs(60);
+
+/// How long before its `exp` the helper refreshes a token of a service that
+/// doesn't refresh its own: a third of the 900 seconds Felix gives one, so
+/// there is time for several tries.
+pub const REFRESH_BEFORE: Duration = Duration::from_secs(300);
 
 /// How long past its `exp` a token must be, with its refresh file unchanged
 /// all that time, before the helper calls the chain dead (felix-tokens.md,
@@ -38,6 +44,36 @@ const HEAD_MAX: usize = 8 * 1024;
 /// How deep a JSON value may nest before it is refused.
 const DEPTH_MAX: usize = 8;
 
+/// The role whose rules say which machines are core and which have left, for
+/// `nl-credentials` (credentials.md, "Which machines are core"). It has no
+/// members, so its rules allow nothing to anyone.
+pub const MACHINES_ROLE: &str = "role:ninelives.machines";
+/// The action of its rules.
+pub const MACHINES_ACTION: &str = "stream.publish";
+
+/// What a machine is, by a rule of [`MACHINES_ROLE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineIs {
+    /// One of the control plane's own members.
+    Core,
+    /// Taken out of the cluster, for good. A node's id isn't used twice.
+    Gone,
+}
+
+impl MachineIs {
+    /// The object of the rule that says so of `node`. It is written as a grant
+    /// to ask for something is (admission.md), in the system programs'
+    /// namespace (0019).
+    #[must_use]
+    pub fn object(self, tenant: &str, node: &str) -> String {
+        let is = match self {
+            Self::Core => "core",
+            Self::Gone => "left",
+        };
+        format!("stream:{tenant}/system.sys/ask.machine.{is}={node}")
+    }
+}
+
 /// A service whose Felix tokens a helper looks after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenService {
@@ -45,17 +81,57 @@ pub enum TokenService {
     Broker,
     /// felixd's broker token.
     Felixd,
+    /// The broker token of what keeps credentials (0034).
+    Credentials,
+    /// The same service's token for the control plane, where it reads the
+    /// tenant's rules.
+    CredentialsControl,
+    /// The broker token of what reports a machine's figures.
+    Figures,
+    /// The broker token of what keeps the tunnel's peers.
+    Tunnel,
+    /// The broker token of the driver of a machine's VMs.
+    VmQemu,
+    /// The broker token of the driver of a machine's disks for VMs.
+    StorageLocal,
+    /// The broker token of what answers VMs' DHCP.
+    GuestDhcp,
+    /// The broker token of felixd for the system programs (0019).
+    FelixdSystem,
+    /// The control plane token of the same felixd: whichever core machine
+    /// runs admission makes the streams of what it accepts.
+    FelixdSystemControlPlane,
 }
 
 impl TokenService {
-    /// The service named on the command line, if it holds Felix tokens.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "broker" => Some(Self::Broker),
-            "felixd" => Some(Self::Felixd),
-            _ => None,
-        }
+    /// Every one of them.
+    pub const ALL: [Self; 11] = [
+        Self::Felixd,
+        Self::Broker,
+        Self::Credentials,
+        Self::CredentialsControl,
+        Self::Figures,
+        Self::Tunnel,
+        Self::VmQemu,
+        Self::StorageLocal,
+        Self::GuestDhcp,
+        Self::FelixdSystem,
+        Self::FelixdSystemControlPlane,
+    ];
+
+    /// Those that a machine of `role` may hold tokens for, whether or not its
+    /// image runs them.
+    pub fn of(role: Role) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(move |s| kinds_for(role).contains(&s.presents()))
+    }
+
+    /// The Felix tokens of the service named on the command line: none, one, or
+    /// two, since a refresh token is for one audience and `credentials` and
+    /// `felixd-system` reach both.
+    pub fn from_name(name: &str) -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(move |s| s.dir() == name)
     }
 
     /// Its credential directory.
@@ -64,6 +140,13 @@ impl TokenService {
         match self {
             Self::Broker => "broker",
             Self::Felixd => "felixd",
+            Self::Credentials | Self::CredentialsControl => "credentials",
+            Self::Figures => "figures",
+            Self::Tunnel => "tunnel",
+            Self::VmQemu => "vm-qemu",
+            Self::StorageLocal => "storage-local",
+            Self::GuestDhcp => "guest-dhcp",
+            Self::FelixdSystem | Self::FelixdSystemControlPlane => "felixd-system",
         }
     }
 
@@ -72,7 +155,9 @@ impl TokenService {
     pub fn token_file(self) -> &'static str {
         match self {
             Self::Broker => "node.jwt",
-            Self::Felixd => "token.jwt",
+            Self::FelixdSystemControlPlane => "controlplane.jwt",
+            Self::CredentialsControl => "control.jwt",
+            _ => "token.jwt",
         }
     }
 
@@ -81,7 +166,9 @@ impl TokenService {
     pub fn refresh_file(self) -> &'static str {
         match self {
             Self::Broker => "node-refresh.jwt",
-            Self::Felixd => "refresh.jwt",
+            Self::FelixdSystemControlPlane => "controlplane-refresh.jwt",
+            Self::CredentialsControl => "control-refresh.jwt",
+            _ => "refresh.jwt",
         }
     }
 
@@ -89,8 +176,10 @@ impl TokenService {
     #[must_use]
     pub fn audience(self) -> &'static str {
         match self {
-            Self::Broker => "felix-controlplane",
-            Self::Felixd => "felix-broker",
+            Self::Broker | Self::CredentialsControl | Self::FelixdSystemControlPlane => {
+                "felix-controlplane"
+            }
+            _ => "felix-broker",
         }
     }
 
@@ -101,7 +190,22 @@ impl TokenService {
         match self {
             Self::Broker => Kind::BrokerControlPlaneClient,
             Self::Felixd => Kind::FelixdClient,
+            Self::Credentials | Self::CredentialsControl => Kind::CredentialsClient,
+            Self::Figures => Kind::FiguresClient,
+            Self::Tunnel => Kind::TunnelClient,
+            Self::VmQemu => Kind::VmQemuClient,
+            Self::StorageLocal => Kind::StorageLocalClient,
+            Self::GuestDhcp => Kind::GuestDhcpClient,
+            Self::FelixdSystem | Self::FelixdSystemControlPlane => Kind::FelixdSystemClient,
         }
+    }
+
+    /// Whether the service refreshes its own tokens once it has a pair. The
+    /// helper refreshes for the others, which only read the token file: one
+    /// of the two does, since a refresh token is spent by its first use.
+    #[must_use]
+    pub fn refreshes_itself(self) -> bool {
+        matches!(self, Self::Broker | Self::Felixd)
     }
 
     fn path(self, file: &str) -> String {
@@ -136,6 +240,15 @@ impl fmt::Display for Error {
             Self::BadToken(why) => write!(f, "a token in the answer is refused: {why}"),
             Self::BadRequest(why) => write!(f, "nothing sent: {why}"),
         }
+    }
+}
+
+impl Error {
+    /// Whether Felix refused a refresh token for good: it was spent, ran out,
+    /// or its chain or principal was revoked. A new chain is the way on.
+    #[must_use]
+    pub fn ends_the_chain(&self) -> bool {
+        matches!(self, Self::Status(400 | 401 | 403, _))
     }
 }
 
@@ -186,6 +299,63 @@ pub fn dead(
     let past = now.saturating_sub(exp) > DEAD_AFTER;
     let still = now.saturating_sub(since) > DEAD_AFTER;
     Ok(past && still)
+}
+
+/// What the helper has to do for a service's tokens.
+#[derive(PartialEq, Eq)]
+pub enum Need {
+    /// Nothing: the token is good, or its service sees to it.
+    Nothing,
+    /// Spend this refresh token for a new pair.
+    Refresh(Vec<u8>),
+    /// A new chain, from an assertion.
+    Exchange,
+}
+
+impl fmt::Debug for Need {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Nothing => "Nothing",
+            Self::Refresh(_) => "Refresh(..)",
+            Self::Exchange => "Exchange",
+        })
+    }
+}
+
+/// What the service's tokens need at `now`, the time since the epoch. For a
+/// service that refreshes its own, a new chain once [`dead`]. For the others,
+/// a refresh from [`REFRESH_BEFORE`] the token's `exp` on, and a new chain
+/// when a file is missing or there is no refresh token in it.
+///
+/// # Errors
+///
+/// A file that exists but cannot be read.
+pub fn need(
+    data: &impl Data,
+    service: TokenService,
+    watch: &mut Watch,
+    now: Duration,
+) -> Result<Need, Error> {
+    if service.refreshes_itself() {
+        return Ok(match dead(data, service, watch, now)? {
+            true => Need::Exchange,
+            false => Need::Nothing,
+        });
+    }
+    let token = read_optional(data, &service.path(service.token_file()))?;
+    let refresh = read_optional(data, &service.path(service.refresh_file()))?;
+    let (Some(token), Some(refresh)) = (token, refresh) else {
+        return Ok(Need::Exchange);
+    };
+    let exp = Duration::from_secs(jwt_exp(&token).unwrap_or(0));
+    if exp.saturating_sub(now) > REFRESH_BEFORE {
+        return Ok(Need::Nothing);
+    }
+    let refresh = trim(&refresh);
+    Ok(match is_refresh(refresh) {
+        true => Need::Refresh(refresh.to_vec()),
+        false => Need::Exchange,
+    })
 }
 
 fn read_optional(data: &impl Data, path: &str) -> Result<Option<Vec<u8>>, Error> {
@@ -272,6 +442,36 @@ pub fn exchange_request(
     request.extend_from_slice(assertion);
     request.extend_from_slice(b"\r\n\r\n");
     request.extend_from_slice(body.as_bytes());
+    Ok(request)
+}
+
+/// The refresh of a pair by its refresh token, whose answer
+/// [`exchange_answer`] reads too.
+///
+/// # Errors
+///
+/// A tenant, host or refresh token this does not send.
+pub fn refresh_request(
+    host: &str,
+    tenant: &str,
+    refresh: &[u8],
+    service: TokenService,
+) -> Result<Vec<u8>, Error> {
+    check_host(host)?;
+    check_tenant(tenant)?;
+    // Two base64url parts and a dot, so it needs no escape in the JSON.
+    if !is_refresh(refresh) {
+        return Err(Error::BadRequest("the refresh token is not <id>.<secret>"));
+    }
+    let mut body = b"{\"refresh_token\":\"".to_vec();
+    body.extend_from_slice(refresh);
+    body.extend_from_slice(format!("\",\"audience\":\"{}\"}}", service.audience()).as_bytes());
+    let mut request = format!(
+        "POST /v1/tenants/{tenant}/token/refresh HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(&body);
     Ok(request)
 }
 
@@ -521,7 +721,12 @@ fn check_host(host: &str) -> Result<(), Error> {
     }
 }
 
-pub(crate) fn check_tenant(tenant: &str) -> Result<(), Error> {
+/// A tenant's name, as Felix takes one: 1 to 63 of `a-z`, `0-9`, `-` and `_`.
+///
+/// # Errors
+///
+/// [`Error::BadRequest`].
+pub fn check_tenant(tenant: &str) -> Result<(), Error> {
     let ok = !tenant.is_empty()
         && tenant.len() <= 63
         && tenant

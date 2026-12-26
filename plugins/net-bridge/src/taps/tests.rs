@@ -151,7 +151,7 @@ fn messages_round_trip_and_hold_their_layout() {
         Request::decode(&over),
         Err(LayoutError("too many machines"))
     );
-    assert_eq!(Reply::decode(&[4, 9]), Err(LayoutError("unknown refusal")));
+    assert_eq!(Reply::decode(&[4, 10]), Err(LayoutError("unknown refusal")));
     assert!(Reply::decode(&[3, 16, b'x']).is_err());
 }
 
@@ -257,7 +257,21 @@ fn the_driver_gets_taps_and_the_fence_holds() {
             ask(&tap("db-1", 120, 1, 1)).0,
             Reply::Refused(Reason::MacInUse)
         );
-        assert_eq!(ask(&tap("db-1", 0, 2, 1)).0, Reply::Refused(Reason::Vlan));
+        assert_eq!(
+            ask(&tap("db-1", 4095, 2, 1)).0,
+            Reply::Refused(Reason::Vlan)
+        );
+        // On this machine's own network: not a guest's MAC, and with one, no
+        // bridge that takes guests.
+        assert_eq!(ask(&tap("db-1", 0, 2, 1)).0, Reply::Refused(Reason::Mac));
+        let on_the_lan = Request::Tap {
+            vm: vm("db-1"),
+            nic: 0,
+            vlan: 0,
+            mac: [0x02, 0x4e, 0, 0, 0, 2],
+            epoch: 1,
+        };
+        assert_eq!(ask(&on_the_lan).0, Reply::Refused(Reason::NoLan));
         let multicast = Request::Tap {
             vm: vm("db-1"),
             nic: 0,

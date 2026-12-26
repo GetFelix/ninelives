@@ -1,0 +1,130 @@
+#![allow(clippy::arithmetic_side_effects)]
+
+use felixd_core::output::{Addressed, OutputHeader};
+use serde_json::json;
+
+use super::*;
+use crate::testing::{MemLog, claim, run};
+
+const STREAM: &str = "wl.ipam.out";
+
+/// The controller's records, as `network_value` and the lease outputs of
+/// `nl_ipam::controller` write them (plugins/ipam/src/controller.rs on
+/// `drivers/controller-view`).
+fn office() -> Value {
+    json!({"format": 1, "kind": "lan", "vlan": 0, "subnet": "192.168.1.0/24",
+        "gateway": "192.168.1.1", "dns": ["192.168.1.1"],
+        "pool": ["192.168.1.200", "192.168.1.239"], "responder": "192.168.1.240",
+        "cause": {"stream": "wl.admission.out", "offset": 4}})
+}
+
+fn out(key: &str, value: &[u8]) -> Vec<u8> {
+    let header = OutputHeader {
+        input_offset: 1,
+        index: 0,
+    };
+    let addressed = Addressed {
+        name: "out",
+        key: Some(key.as_bytes()),
+        payload: value,
+    };
+    output::encode_addressed(header, 2, addressed).unwrap()
+}
+
+fn records() -> MemLog {
+    let mut log = MemLog::default();
+    let mut at = 0;
+    let mut put = |log: &mut MemLog, payload: Vec<u8>| {
+        log.put(STREAM, at, payload);
+        at += 1;
+    };
+    put(&mut log, claim(1, None, "node-a"));
+    put(
+        &mut log,
+        out("network/office", office().to_string().as_bytes()),
+    );
+    let lab = json!({"format": 1, "kind": "private", "vlan": 3000, "subnet": "10.20.0.0/24",
+        "gateway": null, "dns": [], "pool": ["10.20.0.10", "10.20.0.99"], "responder": null,
+        "cause": {"stream": "wl.admission.out", "offset": 5}, "copy": "shop-test"});
+    put(&mut log, out("network/lab", lab.to_string().as_bytes()));
+    put(&mut log, out("network/gone", lab.to_string().as_bytes()));
+    put(&mut log, out("network/gone", b""));
+    let leased = json!({"format": 1, "network": "office", "mac": "02:4e:00:00:00:01",
+        "address": "192.168.1.201", "cause": {"stream": "wl.vm-placement.out", "offset": 9}});
+    put(&mut log, out("lease/db/0", leased.to_string().as_bytes()));
+    let refused = json!({"format": 1, "network": "office",
+        "refused": {"word": "pool_full", "reason": "no address of the pool is free"},
+        "cause": {"stream": "wl.vm-placement.out", "offset": 10}});
+    put(&mut log, out("lease/web/1", refused.to_string().as_bytes()));
+    put(&mut log, out("lease/old/0", leased.to_string().as_bytes()));
+    put(&mut log, out("lease/old/0", b""));
+    // Not this build's, and keys that are no name.
+    put(&mut log, out("network/bad", br#"{"format":2}"#));
+    put(&mut log, out("network/-x", office().to_string().as_bytes()));
+    put(&mut log, out("lease/db/01", leased.to_string().as_bytes()));
+    put(&mut log, out("nics/db", b"{}"));
+    log
+}
+
+#[test]
+fn networks_and_leases_are_folded_by_key() {
+    let log = records();
+    let read = run(Networks::read(&log)).unwrap();
+    assert!(read.whole);
+    assert_eq!((read.from, read.next), (0, 13));
+    let names: Vec<&str> = read.networks.keys().map(String::as_str).collect();
+    assert_eq!(names, ["bad", "lab", "office"]);
+    let office = read.networks["office"].value.clone().unwrap();
+    assert_eq!(read.networks["office"].at, 1);
+    assert_eq!((office.kind.as_str(), office.vlan), ("lan", 0));
+    assert_eq!(office.gateway, Some(Ipv4Addr::new(192, 168, 1, 1)));
+    assert_eq!(office.pool.1, Ipv4Addr::new(192, 168, 1, 239));
+    assert_eq!(office.cause.offset, 4);
+    let lab = read.networks["lab"].value.clone().unwrap();
+    assert_eq!(
+        (lab.gateway, lab.copy.as_deref()),
+        (None, Some("shop-test"))
+    );
+    assert!(
+        read.networks["bad"]
+            .value
+            .as_ref()
+            .unwrap_err()
+            .contains("format 2")
+    );
+    let on: Vec<_> = read.leases_on("office").map(|(k, _)| k.clone()).collect();
+    assert_eq!(on, [("db".to_owned(), 0), ("web".to_owned(), 1)]);
+    let db = read.leases[&("db".to_owned(), 0)].value.clone().unwrap();
+    assert_eq!(
+        db.leased,
+        Some((
+            "02:4e:00:00:00:01".to_owned(),
+            Ipv4Addr::new(192, 168, 1, 201)
+        ))
+    );
+    let web = read.leases[&("web".to_owned(), 1)].value.clone().unwrap();
+    assert_eq!(web.refused.unwrap().0, "pool_full");
+    assert_eq!(read.leases_on("lab").count(), 0);
+}
+
+#[test]
+fn a_controller_with_no_stream_has_no_networks_and_trimmed_records_are_said() {
+    let read = run(Networks::read(&MemLog::default())).unwrap();
+    assert!(read.whole && read.networks.is_empty());
+    let mut log = records();
+    log.floors.insert(STREAM.to_owned(), 2);
+    let read = run(Networks::read(&log)).unwrap();
+    assert!(!read.whole);
+    assert_eq!(read.from, 2);
+    assert!(!read.networks.contains_key("office"));
+}
+
+#[test]
+fn names_are_the_controllers() {
+    for good in ["office", "a", "lab-2", &"a".repeat(32)] {
+        assert!(valid_name(good), "{good}");
+    }
+    for bad in ["", "-a", "a-", "Lab", "a_b", &"a".repeat(33)] {
+        assert!(!valid_name(bad), "{bad}");
+    }
+}

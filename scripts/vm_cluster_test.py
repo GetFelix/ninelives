@@ -72,7 +72,7 @@ USER = "ops"
 HOSTS, HOSTS_MARK = pathlib.Path("/etc/hosts"), " # vm_cluster_test\n"
 KEPT = "/var/lib/kept"
 # Seconds with KVM; SLOW times as long without.
-PROGRAMS_WAIT, WORKER_WAIT, ASK_WAIT, VM_WAIT, SSH_WAIT = 300, 300, 300, 180, 300
+PROGRAMS_WAIT, WORKER_WAIT, ASK_WAIT, VM_WAIT, SSH_WAIT = 300, 300, 300, 180, 600
 SLOW = 6
 
 

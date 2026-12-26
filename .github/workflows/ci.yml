@@ -1184,6 +1184,9 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: clippy, as admission has it
+        # No crypto library: a request's form alone.
+        run: cargo clippy --locked --no-default-features -- -D warnings
       - name: test
         run: cargo test --locked
       - name: Install cargo-deny

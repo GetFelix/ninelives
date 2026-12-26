@@ -125,10 +125,17 @@ pub const TYPES: &[TypeRule] = &[
     ),
 ];
 
-/// The policy this module is built with: felixd's own for workloads.
+/// The streams any workload may read though they are another's: the decisions
+/// here, which `vm-placement`, the address controller, `library` and `alerts`
+/// act on. Who may submit a request reads them anyway.
+const SHARED: &[&str] = &["wl.admission.out"];
+
+/// The policy this module is built with: felixd's own for workloads, and the
+/// decisions shared with the controllers.
 pub fn policy() -> Policy {
     Policy {
         types: TYPES,
+        shared_inputs: SHARED,
         ..Policy::default()
     }
 }

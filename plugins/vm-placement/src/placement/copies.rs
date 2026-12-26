@@ -279,6 +279,7 @@ impl Placement {
                 guest_off: false,
                 stop: None,
                 says: None,
+                leases: BTreeMap::new(),
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();
             self.spec_with(new, &vm, &disks).map_err(Refusal::Spec)?;
@@ -328,6 +329,7 @@ impl Placement {
                     serial: Some(serial(disk.serial.as_deref(), name, id)),
                     boot: disk.boot,
                     read_only: disk.read_only,
+                    bus: disk.bus,
                 }
             })
             .collect();

@@ -466,8 +466,9 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
         let ids: Vec<&str> = programs::PROGRAMS.iter().map(|p| p.id).collect();
         let _ = writeln!(
             text,
-            "Then it asks admission for {}, by {} run, in your name.",
-            ids.join(" and "),
+            "Then it asks admission for {}, by {} run, in your name. The first answer can \
+             take ten minutes on a new cluster.",
+            ids.join(", "),
             shown(&init.felixd)
         );
     }

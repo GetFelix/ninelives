@@ -539,6 +539,10 @@ and reads only the kernel, the read-only root and directory entries on
    that fd for the life of the machine, for the shutdown `syncfs`
    ([Ordered shutdown](#ordered-shutdown)). Nothing on the data partition is executed: workload modules
    live in Felix.
+   Where it is the disk's last partition and there is room behind it, the
+   init then grows it and its filesystem to the disk
+   ([Growing](data.md#growing)): `data partition: grow` `grown`. A failure is
+   recorded and boot goes on.
    On a first boot, when the config has a `first_boot` service, the data
    partition is mounted and `$DATA/join/role` is absent, the init also opens
    the config partition for the join ([join design](join.md#reading-it-without-root)),
@@ -620,7 +624,10 @@ and reads only the kernel, the read-only root and directory entries on
    compute image): the partition named `ninelives-volumes` on the root's
    disk, opened with `O_EXCL`. Its first block and `$DATA/init/volumes-made`
    decide ([volumes-partition.md](volumes-partition.md#on-the-machine)):
-   the marker with no `made` is written over from the largest template in
+   with the marker and no `made`, the partition and the one behind it are
+   first grown to the end of the disk, if there is room
+   (`volumes: partition table` if that fails); then the marker is written
+   over from the largest template in
    `/usr/lib/ninelives/volumes` that fits, in V2's order, then `made` is
    written and synced; a good XFS superblock gets `made` if it lacks it.
    Then it is mounted at `/var/lib/ninelives-volumes` (`xfs`, `nosuid`,

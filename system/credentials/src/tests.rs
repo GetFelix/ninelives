@@ -11,6 +11,7 @@ use crate::target::{Target, Targets};
 mod ask;
 mod book;
 mod certs;
+mod machine;
 mod model;
 mod request;
 mod says;

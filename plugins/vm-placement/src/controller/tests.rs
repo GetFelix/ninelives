@@ -581,3 +581,81 @@ fn a_card_with_an_address_of_its_own() {
         {"nic": 1, "mac": "02:4e:00:00:00:01", "network": "prod"}]});
     assert!(on(&out, To::Out).contains(&("nics/web", &cards)));
 }
+
+/// A machine forgotten as gone for good: its answer says what went with it,
+/// and nothing its drivers say counts again. One that joins again under the
+/// name has another incarnation, and so other drivers, and is a new machine.
+#[test]
+fn a_forgotten_machines_drivers_are_not_heard_again() {
+    let mut run = cluster();
+    assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "b");
+    let refused = answer(&mut run, "node/forget", "b", json!({}));
+    assert_eq!(refused["word"], "not_quiet");
+    for ms in [120_000, 120_000, 60_001] {
+        run.at_ms += ms;
+        PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    }
+    let gone = answer(&mut run, "node/forget", "b", json!({}));
+    assert_eq!(
+        gone,
+        json!({"format": 1, "request": gone["request"], "machine": "b", "outcome": "forgotten",
+            "vms": ["old"], "volumes": ["old-disk0"]})
+    );
+    // Its drivers, as they were, count for nothing; their reports aren't taken.
+    let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 8192, "labels": ["ssd"],
+        "pool_bytes": 1u64 << 40});
+    let who = principal(ISSUER, "b", INC, "vm-qemu").unwrap();
+    let old = event("b", "vm-qemu.host.b", 3, has.clone());
+    assert_eq!(
+        run.take(VMS, "vm-qemu.host.b", &old, Some(&who)),
+        Err(NotTaken::Unreadable("its machine is gone for good"))
+    );
+    assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "a");
+    // Joined again: another incarnation is heard as a new machine.
+    let again = "fedcba9876543210fedcba9876543210";
+    let mut has = has;
+    has["incarnation"] = json!(again);
+    for plugin in PLUGINS {
+        let who = principal(ISSUER, "b", again, plugin).unwrap();
+        let resource = format!("{plugin}.host.b");
+        let new = event("b", &resource, 1, has.clone());
+        run.take(&format!("obs.{plugin}"), &resource, &new, Some(&who))
+            .unwrap();
+    }
+    assert_eq!(answer(&mut run, "vm/create", "new", web())["host"], "b");
+}
+
+/// ipam's lease records: a key that names no card is unreadable; a refused
+/// card, or one whose record doesn't read, has no lease.
+#[test]
+fn leases_are_read_by_their_card() {
+    let mut run = cluster();
+    let unreadable = |r: Result<Out, NotTaken>| matches!(r, Err(NotTaken::Unreadable(_)));
+    for key in ["lease/web", "lease/web/x", "lease/web/300"] {
+        assert!(
+            unreadable(run.take(NETWORKS, key, &json!({}), None)),
+            "{key}"
+        );
+    }
+    let leased = json!({"format": 1, "network": "prod", "mac": "02:4e:00:00:00:00",
+        "address": "10.0.0.7", "cause": {"stream": DECISIONS, "offset": 1}});
+    assert_eq!(run.take(NETWORKS, "lease/web/0", &leased, None), Ok(vec![]));
+    let refused = json!({"format": 1, "network": "prod",
+        "refused": {"word": "full", "reason": "no address is free"}});
+    assert_eq!(
+        run.take(NETWORKS, "lease/web/0", &refused, None),
+        Ok(vec![])
+    );
+    assert_eq!(
+        mac_bytes("02:4e:00:0a:ff:01"),
+        Some([2, 0x4e, 0, 10, 0xff, 1])
+    );
+    for bad in [
+        "02:4e:00:0a:ff",
+        "02:4e:00:0a:ff:01:02",
+        "2:4e:00:0a:ff:01",
+        "zz:4e:00:0a:ff:01",
+    ] {
+        assert_eq!(mac_bytes(bad), None, "{bad}");
+    }
+}

@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use crate::machine::Keep;
 
-pub const USAGE: &str = "usage: nl-vm-driver --state DIR --slots N --children DIR [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH] [--console-proxy UID] [--app-peer UID] [--keep-vcpus N] [--keep-memory-mib N] [--label L]... [--namespace NS]
+pub const USAGE: &str = "usage: nl-vm-driver --state DIR --slots N --children DIR [--run DIR] [--storage SOCKET] [--taps SOCKET] [--vars-template PATH] [--console-proxy UID] [--app-peer UID] [--keep-vcpus N] [--keep-memory-mib N] [--label L]... [--namespace NS] [--metrics ADDR]
 The pool socket is stdin. From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The run directory: one directory per VM, and the console and app sockets.
@@ -42,6 +42,8 @@ pub struct Args {
     pub keep: Keep,
     pub labels: BTreeSet<String>,
     pub namespace: String,
+    /// The metrics port's address on loopback (figures.md); none without it.
+    pub metrics: Option<std::net::SocketAddr>,
 }
 
 impl Args {
@@ -51,7 +53,7 @@ impl Args {
         let mut it = argv.iter();
         while let Some(flag) = it.next() {
             let value = it.next().ok_or(format!("{flag} needs a value"))?;
-            const ONCE: [&str; 13] = [
+            const ONCE: [&str; 14] = [
                 "--state",
                 "--run",
                 "--slots",
@@ -65,6 +67,7 @@ impl Args {
                 "--keep-memory-mib",
                 "--namespace",
                 "--label",
+                "--metrics",
             ];
             let Some(name) = ONCE.iter().find(|f| **f == flag.as_str()) else {
                 return Err(format!("{flag}: not a flag"));
@@ -119,6 +122,17 @@ impl Args {
         if namespace.is_empty() || namespace.len() > 128 || !namespace.bytes().all(ok) {
             return Err(format!("--namespace {namespace}: not a namespace"));
         }
+        // Only nl-figures reads it, and from this machine (S18).
+        let metrics = get("--metrics")
+            .map(|v| {
+                v.parse::<std::net::SocketAddr>()
+                    .ok()
+                    .filter(|a| a.ip().is_loopback())
+                    .ok_or(format!(
+                        "--metrics {v}: an address on loopback, with its port"
+                    ))
+            })
+            .transpose()?;
         Ok(Self {
             state: path("--state", None)?,
             run: path("--run", Some(RUN))?,
@@ -135,6 +149,7 @@ impl Args {
             },
             labels,
             namespace,
+            metrics,
         })
     }
 }

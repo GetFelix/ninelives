@@ -3,23 +3,19 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use felix_client::{AckMode, Client, ClusterSubscription, StartPosition};
-use felixd_core::names::VIEWS;
 use felixd_core::output;
-use felixd_core::views::{self, Value};
 use nl_machine_felix::Felix;
-use nl_vm_images::library::controller::{DECISIONS, LIBRARY};
+use nl_views::View;
+use nl_vm_images::library::controller::DECISIONS;
+use nl_vm_images::library::{IMAGES, OUT};
+use nl_vm_images::links::{READ, REPLY};
 
 use crate::records::Records;
-use crate::streams::{READ, REPLY};
 
 /// A request older than this is nobody's any more.
 pub const OLDEST: Duration = Duration::from_secs(120);
-
-/// The workload that keeps the images' records, and the view of them.
-const IMAGES: &str = "images";
-const OUT: &str = "out";
 
 /// One connection.
 pub struct Bus {
@@ -80,44 +76,21 @@ pub fn decision_in(record: &[u8]) -> Option<Vec<u8>> {
 
 impl Records for Bus {
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let Felix {
-            tenant, namespace, ..
-        } = &self.felix;
-        let at = views::entry_key(IMAGES, OUT, key);
-        let raw = self.client.cache_get(tenant, namespace, VIEWS, &at).await;
-        let Some(raw) = raw.with_context(|| format!("read {at}"))? else {
-            return Ok(None);
+        let view = View {
+            client: self.client.clone(),
+            tenant: self.felix.tenant.clone(),
+            namespace: self.felix.namespace.clone(),
+            workload: IMAGES.to_owned(),
+            output: OUT.to_owned(),
         };
-        let entry = views::Entry::decode(&raw).with_context(|| format!("read {at}"))?;
-        match entry.value {
-            Value::Payload(payload) => Ok(Some(payload)),
-            Value::Deleted => Ok(None),
-            // Too large for the view.
-            Value::Elsewhere => {
-                let end = entry.at.checked_add(1);
-                let page = self
-                    .client
-                    .read(tenant, namespace, LIBRARY, 0, entry.at, end, 1)
-                    .await
-                    .with_context(|| format!("read {LIBRARY}"))?;
-                let record = page.records.first().filter(|r| r.offset == entry.at);
-                let written = record.and_then(|r| {
-                    let (_, out) = output::decode(&r.payload).ok()?.output()?;
-                    let is = out.name == OUT && out.key == Some(key.as_bytes());
-                    is.then(|| out.payload.to_vec())
-                });
-                match written {
-                    Some(payload) => Ok(Some(payload)),
-                    None => bail!("{at} is not where the view says"),
-                }
-            }
-        }
+        view.get(key).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use felixd_core::names::{ADMISSION, output_stream};
+    use nl_vm_images::library::controller::LIBRARY;
 
     use super::*;
 

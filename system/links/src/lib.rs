@@ -25,11 +25,3 @@ pub mod config;
 pub mod felix;
 pub mod keys;
 pub mod records;
-
-/// The namespace's streams that `nl-links` reads and writes, beside admission's.
-pub mod streams {
-    /// Machines' requests to read an image, `links::Request` each.
-    pub const READ: &str = "plg.vm.images.links.read";
-    /// The answers, `links::reply` each. In memory, and gone after a minute.
-    pub const REPLY: &str = "plg.vm.images.links.reply";
-}

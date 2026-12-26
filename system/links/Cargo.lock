@@ -648,6 +648,7 @@ dependencies = [
  "felixd-core",
  "nl-credentials",
  "nl-machine-felix",
+ "nl-views",
  "nl-vm-backup",
  "nl-vm-images",
  "ring",
@@ -665,6 +666,15 @@ dependencies = [
  "rustls-pki-types",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nl-views"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
 ]
 
 [[package]]

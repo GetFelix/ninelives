@@ -1,6 +1,6 @@
 # VM image library
 
-Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. **Also decided 2026-12-25:** `nl-links`, on the storage machines, alone holds the bucket's key and signs links for images and backups alike, so no machine that runs VMs holds one; a link reaches the machine that asked over Felix, sealed so only it can read it, on a stream kept in memory for a minute; and images are encrypted in the bucket, as backups are. Everything else on this page is proposed, the encryption scheme below included. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service in [`system/links/`](../../system/links/). fx's commands and the fetch over Felix are not.
+Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. **Also decided 2026-12-25:** `nl-links`, on the storage machines, alone holds the bucket's key and signs links for images and backups alike, so no machine that runs VMs holds one; a link reaches the machine that asked over Felix, sealed so only it can read it, on a stream kept in memory for a minute; and images are encrypted in the bucket, as backups are. Everything else on this page is proposed, the encryption scheme below included. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service in [`system/links/`](../../system/links/). and the fetch onto a machine in [`storage-local-driver`](../../plugins/storage-local-driver/) and [`vm-backup`](../../plugins/vm-backup/). fx's commands are not.
 
 ## What it does
 
@@ -259,14 +259,16 @@ for an image it does not hold:
 
 1. storage-local makes a temporary file of the image's length and hands
    its descriptor, with the record, to `nl-backup`'s `image-fetch` step,
-   the machine's one process that reaches the bucket (vm-backup.md). For a
+   the machine's one process that reaches the bucket
+   ([vm-backup.md](vm-backup.md#nl-backups-socket)). For a
    volume from an image, storage-local's driver does this when the store
    refuses `create-from-image` because the cache lacks the image for the
-   namespace, then takes the step again (built:
-   `plugins/storage-local-driver/src/fetch.rs`, with the record, the read
-   over Felix and the step's child as its source).
-2. `nl-backup` asks `nl-links` for a read link and the image's key, and
-   reads the object 8 blocks at a time. Each block is opened, which checks
+   namespace, then takes the step again. The driver reads the record from
+   the library's view, and asks `nl-links` for the read link and the image's
+   key, for 30 seconds: with no answer it tries again later.
+2. `nl-backup` reads the object 8 blocks at a time, in one GET, so a large
+   image may take longer than its link is good for. If the connection breaks
+   it goes on over another, while the link still is. Each block is opened, which checks
    it, and written at its place in the image; a range with a block that
    does not open is read once more, then the fetch fails. Absent blocks
    are left as holes, so a sparse image stays sparse. Each object part's

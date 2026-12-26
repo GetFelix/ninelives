@@ -98,9 +98,9 @@ CRATES = {
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
-    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|vm-placement|storage-local|storage-local-driver|vm-images|net-bridge|driver-host|vm-console)/"),
+    "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|driver-host|vm-console)|system/views)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
-    "storage_local_driver": re.compile(r"^plugins/(storage-local|storage-local-driver|driver-host|vm-images)/"),
+    "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
     # NineLives' admission checks each request with the crate that acts on it.
     "admission": re.compile(
@@ -113,7 +113,7 @@ CRATES = {
     "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix)/"),
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
-    "links": re.compile(r"^(system/(credentials|links|machine-felix)|plugins/(vm-images|vm-backup))/"),
+    "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
     "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|vm-images|vm-placement|vm-qemu))/"),
     "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),

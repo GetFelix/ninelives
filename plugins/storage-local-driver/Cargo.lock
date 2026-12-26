@@ -677,10 +677,13 @@ name = "nl-storage-local-driver"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "felix-client",
  "felixd-core",
  "felixd-driver",
  "nl-driver-host",
  "nl-storage-local",
+ "nl-views",
+ "nl-vm-backup",
  "nl-vm-images",
  "ring",
  "rustix",
@@ -691,11 +694,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-views"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+]
+
+[[package]]
+name = "nl-vm-backup"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "nl-vm-images",
+ "ring",
+ "rustix",
+ "rustls",
+]
+
+[[package]]
 name = "nl-vm-images"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
  "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -906,6 +931,7 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

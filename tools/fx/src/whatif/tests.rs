@@ -2,9 +2,14 @@
 //! decisions the recorded module made, written with felixd-core's encoders
 //! from what felixd-runtime stepped, with real components (tests/fixtures).
 
+use std::collections::BTreeSet;
+
+use felixd_core::alarm::{self, Alarm};
+use felixd_core::merge::{self, Entry};
 use felixd_core::module;
 use felixd_core::names;
-use felixd_core::output::{OutputHeader, Rejected, Requested};
+use felixd_core::output::{EffectId, OutputHeader, Rejected, Requested};
+use felixd_core::response::{self, Outcome, Response};
 use felixd_core::spec::{Limits, SpecRecord, WorkloadSpec};
 use felixd_core::whatif::ChangeKind;
 use felixd_runtime::{Input, Runtime, Workload};
@@ -12,8 +17,8 @@ use felixd_runtime::{Input, Runtime, Workload};
 use super::*;
 use crate::at::tests::{
     BASE, COUNTER, COUNTER_CHANGED, FAULTY, ID, JOIN, THRESHOLD, WINDOW, as_named, effects_log,
-    input_of, log_with, named_log, padded, put_archived, put_chunked, put_inputs, put_whole,
-    raised_at, readings, set, spec, stepped, told,
+    input_of, log_with, named_log, padded, put_alarmed, put_archived, put_chunked, put_inputs,
+    put_whole, raised_at, readings, set, spec, stepped, told,
 };
 use crate::render;
 use ninelives_reader::by_call::Verdict;
@@ -637,6 +642,105 @@ fn a_long_report_lists_the_first_inputs_and_counts_the_rest() {
     assert_eq!(json["not_listed"]["changes"], 25);
 }
 
+/// The payload that has the fixture ask to be woken at `due`.
+fn wake_at(due: u64) -> Vec<u8> {
+    let mut payload = format!("request:{}::", alarm::KIND).into_bytes();
+    payload.extend(due.to_be_bytes());
+    payload
+}
+
+/// A log whose owner set an alarm, replaced it, and read the firing of each.
+/// The first had crossed the step that replaced it, so it was given to no
+/// step.
+fn alarm_log() -> (MemLog, Workload) {
+    let mut spec = spec(FAULTY, &["in"]);
+    spec.effects.kinds = BTreeSet::from([alarm::KIND.to_owned()]);
+    let mut log = log_with(&spec, &[FAULTY]);
+    let inputs = [b"chunks:1".to_vec(), wake_at(BASE), wake_at(BASE + 1)];
+    put_inputs(&mut log, "in", &inputs);
+    let set = |input_offset| EffectId {
+        header: OutputHeader {
+            input_offset,
+            index: 0,
+        },
+        epoch: 1,
+    };
+    let firings = [1, 2].map(|input_offset| Response {
+        request: set(input_offset),
+        outcome: Outcome::Fired { at: BASE + 5 },
+    });
+    let responses = names::response_stream(ID);
+    for (offset, firing) in (0..).zip(&firings) {
+        log.put(&responses, offset, response::encode(1, firing));
+    }
+    let mut next = vec![0u64; 2];
+    let order = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)];
+    for (at, (input, offset)) in (0..).zip(order) {
+        let entry = Entry {
+            input,
+            offset,
+            timestamp_micros: BASE + at,
+        };
+        let entry = merge::encode_entry(1, entry, &mut next);
+        log.put(&names::merge_stream(ID), at, entry);
+    }
+    let runtime = Runtime::new().unwrap();
+    let mut owner = runtime.load(FAULTY, Limits::default()).unwrap();
+    owner.set_effects(spec.effects.clone());
+    let input = |stream, at: u64, payload, response| Input {
+        stream,
+        incarnation: 0,
+        offset: at,
+        timestamp_micros: BASE + at,
+        key: None,
+        payload,
+        publisher: Some("in-writer"),
+        response,
+    };
+    let mut written = 0;
+    for (at, payload) in (0..).zip(&inputs) {
+        let step = input("in", at, payload, None);
+        written = record_step(&mut log, &mut owner, at, step, written);
+    }
+    let step = input(&responses, 1, b"", Some(&firings[1]));
+    let fired = Input {
+        publisher: None,
+        timestamp_micros: BASE + 4,
+        ..step
+    };
+    record_step(&mut log, &mut owner, 4, fired, written);
+    (log, owner)
+}
+
+#[test]
+fn i10_a_firing_that_crossed_its_replacement_is_not_stepped() {
+    let (log, _) = alarm_log();
+    let c = compare(&log, FAULTY, options()).unwrap();
+    assert!(c.report.changed.is_empty(), "{:?}", c.report.changed);
+    assert_eq!((c.steps, c.report.end), (5, 5));
+}
+
+#[test]
+fn i10_a_restored_snapshot_carries_its_alarm() {
+    let (mut log, mut owner) = alarm_log();
+    let set = Alarm {
+        request: OutputHeader {
+            input_offset: 2,
+            index: 0,
+        },
+        due: BASE + 1,
+    };
+    // Neither the alarms nor the firings change the fixture's state.
+    put_alarmed(&mut log, 0, 2, &mut owner, set);
+    let late = Options {
+        from: Target::Offset(3),
+        ..options()
+    };
+    let c = compare(&log, FAULTY, late).unwrap();
+    assert_eq!(c.start.snapshot().and_then(|h| h.alarm), Some(set));
+    assert!(c.report.changed.is_empty(), "{:?}", c.report.changed);
+}
+
 #[test]
 fn a_restored_snapshot_carries_its_outstanding_requests() {
     // At a bound of one outstanding request, a snapshot taken with one
@@ -699,11 +803,13 @@ fn a_restored_snapshot_carries_its_outstanding_requests() {
         input_offset: 0,
         output_tail: next,
         outstanding: 1,
+        alarm: None,
     };
     let manifest = felixd_core::snapshot::Manifest {
         taken: felixd_core::snapshot::Taken { header, epoch: 1 },
         chunks: refs,
         abi: None,
+        addresses: Vec::new(),
     };
     log.put(
         &stream,

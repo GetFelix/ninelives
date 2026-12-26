@@ -83,6 +83,23 @@ connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
+[[service]]
+name = "renew-storage-replicated"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "storage-replicated"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "storage-replicated", "--data", "/var/lib/ninelives"]
+uid = 1311
+gid = 1311
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/storage-replicated"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
 # net-bridge's helper (net-bridge.md): the bridges, the VLANs, the tunnel's
 # port and each VM's taps, on its socket in /run/ninelives/net-bridge,
 # whose group lets in the VM driver, the responder and the tunnel's list; it
@@ -113,9 +130,10 @@ name = "storage-local"
 roles = ["worker"]
 phase = 5
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-storage-local", "--state", "/var/lib/ninelives/storage-local", "--vm-driver", "1304", "--attach", "/run/ninelives/storage-local/attach"]
+exec = ["/usr/lib/ninelives/nl-storage-local", "--state", "/var/lib/ninelives/storage-local", "--vm-driver", "1304", "--attach", "/run/ninelives/storage-local/attach", "--promised", "/run/ninelives/storage-local/promised", "--beside", "/run/ninelives/storage-replicated/promised"]
 uid = 1306
 gid = 1306
+groups = [1312]
 state_dir = "storage-local"
 quota = "64M"
 volumes_dir = true
@@ -124,11 +142,62 @@ env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
 brokers_file = "/var/lib/ninelives/credentials/storage-local/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/storage-local.bpf"
-landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/storage-local"], write = ["/var/lib/ninelives/storage-local", "/var/lib/ninelives-volumes/storage-local", "/run/ninelives/storage-local"] }
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/storage-local", "/run/ninelives/storage-replicated"], write = ["/var/lib/ninelives/storage-local", "/var/lib/ninelives-volumes/storage-local", "/run/ninelives/storage-local"] }
 connect = ["udp/5000"]
 stop_timeout_s = 30
 rlimits = { nofile = 4096 }
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "64M", memory_max = "512M", io_weight = 100, pids_max = 64 }
+
+# storage-replicated's service (storage-replicated.md): this machine's copies
+# of the volumes that are on two machines, beside storage-local's on the
+# volumes partition. The holder of a volume's other copy reaches it on 7439,
+# where it takes only a machine that the volume's record names. Each of the
+# two services says in its run_dir what it has promised of the partition, and
+# reads the other's.
+[[service]]
+name = "storage-replicated"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-storage-replicated", "--state", "/var/lib/ninelives/storage-replicated", "--promised", "/run/ninelives/storage-replicated/promised", "--beside", "/run/ninelives/storage-local/promised", "--advertise", "own", "--vm-driver", "1313"]
+uid = 1311
+gid = 1311
+groups = [1307]
+state_dir = "storage-replicated"
+quota = "64M"
+volumes_dir = true
+run_dir = { mode = 0o750, gid = 1312 }
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/storage-replicated/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/storage-replicated/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/storage-replicated/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/storage-replicated/brokers"
+seccomp = "/usr/lib/ninelives/seccomp/storage-replicated.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/storage-replicated", "/run/ninelives/storage-local"], write = ["/var/lib/ninelives/storage-replicated", "/var/lib/ninelives-volumes/storage-replicated", "/run/ninelives/storage-replicated"] }
+listen = ["tcp/7439"]
+connect = ["udp/5000", "tcp/7439"]
+stop_timeout_s = 30
+rlimits = { nofile = 8192 }
+cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "64M", memory_max = "1G", io_weight = 100, pids_max = 2048 }
+
+# The disk relay (storage-replicated.md, "The disk relay"): holds each VM's
+# connection to its disk of two copies while the service above restarts, so
+# the guest sees nothing of it. It takes requests from the VM driver's uid
+# alone, and the service from the relay's.
+[[service]]
+name = "disk-relay"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-disk-relay", "--vm-driver", "1304", "--attach", "/run/ninelives/disk-relay/attach", "--disks", "/run/ninelives/disk-relay/disks", "--service", "/run/ninelives/storage-replicated/attach"]
+uid = 1313
+gid = 1313
+groups = [1312]
+run_dir = { mode = 0o750, gid = 1314 }
+env = { RUST_LOG = "info" }
+seccomp = "/usr/lib/ninelives/seccomp/disk-relay.bpf"
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache"], write = ["/run/ninelives/disk-relay"] }
+stop_timeout_s = 10
+rlimits = { nofile = 8192 }
+cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "16M", memory_max = "512M", io_weight = 100, pids_max = 2048 }
 
 # The guest DHCP responder (guest-network.md): leases from vm-placement's
 # and ipam's views, served on one tap per VLAN that net-bridge makes it.
@@ -186,7 +255,7 @@ kind = "long-running"
 exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps"]
 uid = 1304
 gid = 1304
-groups = [1302, 1307]
+groups = [1302, 1307, 1314]
 state_dir = "vm-qemu"
 quota = "256M"
 run_dir = { mode = 0o700, gid = 1304 }

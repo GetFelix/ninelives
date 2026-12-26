@@ -25,4 +25,5 @@ volumes = true
 # bridge helper, the guest DHCP responder, the two drivers, and the service
 # that says who is in the machines' tunnel. init.toml here runs each as a
 # service.
-programs = ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local", "nl-tunnel"]
+programs = ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local", "nl-storage-replicated",
+            "nl-disk-relay", "nl-tunnel"]

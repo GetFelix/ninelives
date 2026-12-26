@@ -5,20 +5,23 @@ use nl_vm_placement::body;
 
 use crate::{IMAGE_READ, invalid, known, not_supported, reads};
 
-pub(crate) const ALSO: &[&str] = &[IMAGE_READ];
+/// A grant to take and delete a volume's snapshots, and to make a volume from
+/// one.
+pub(crate) const SNAPSHOT: &str = "volume.snapshot";
+
+pub(crate) const ALSO: &[&str] = &[IMAGE_READ, SNAPSHOT];
 
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     let ask = body::volume(&asked.request.body).map_err(invalid)?;
-    if ask.from.is_some() {
-        // It needs a grant on what it copies, whose name has no form yet.
-        return Err(not_supported("a volume from a snapshot or a backup"));
-    }
     if ask.copies != 1 {
         return Err(not_supported("a volume with two copies"));
     }
     if let Some(image) = &ask.image {
         reads(asked, image)?;
+    }
+    if let Some((volume, _)) = ask.from.as_deref().and_then(body::snapshot_of) {
+        asked.holds(SNAPSHOT, volume)?;
     }
     known()
 }
@@ -26,6 +29,13 @@ pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
 pub(crate) fn grow(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::grow(&asked.request.body).map_err(invalid)?;
+    known()
+}
+
+/// Taking a snapshot, deleting one, and putting the volume back to one.
+pub(crate) fn snapshot(asked: &Asked) -> Result<Allowed, Refusal> {
+    named(asked)?;
+    body::snapshot(&asked.request.body).map_err(invalid)?;
     known()
 }
 
@@ -41,7 +51,7 @@ fn named(asked: &Asked) -> Result<(), Refusal> {
     } else {
         Err(Refusal::new(
             "invalid_key",
-            "a volume's name is 1 to 80 of a-z, 0-9 and -",
+            "a volume's name is 1 to 64 of a-z, 0-9 and -",
         ))
     }
 }

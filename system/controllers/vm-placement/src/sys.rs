@@ -10,7 +10,7 @@ use crate::VmPlacement;
 // module, which nothing executes; felixd reads it as JSON.
 #[used]
 #[unsafe(link_section = "felixd.snapshot")]
-static SNAPSHOT_LAYOUT: [u8; 48] = *br#"{"format":"ninelives.vm-placement/2","reads":[]}"#;
+static SNAPSHOT_LAYOUT: [u8; 48] = *br#"{"format":"ninelives.vm-placement/3","reads":[]}"#;
 
 type Component = Shell<VmPlacement>;
 

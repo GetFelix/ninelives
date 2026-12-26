@@ -50,6 +50,7 @@ pub mod error;
 pub mod felix;
 pub mod follow;
 pub mod formats;
+pub mod labels;
 pub mod library;
 pub mod names;
 pub mod networks;

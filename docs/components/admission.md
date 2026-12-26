@@ -82,6 +82,7 @@ the other side takes.
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `node/forget` | `node.forget` | | Here: an empty body. `nl-vm-placement` refuses a machine it has heard from lately ([vm-placement.md](vm-placement.md#a-machine-gone-for-good)) |
+| `machine/labels` | `machine.labels`, on the machine's name | | `nl-vm-placement`: `{"labels": {"<label>": true, false or null}}`, 1 to 64 labels. `vm-placement` carries it out and says whether the machine is there ([vm-placement.md](vm-placement.md#labels-an-operator-sets)). It decides where VMs may go, so it is an operator's grant |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
 | `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
 | `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |

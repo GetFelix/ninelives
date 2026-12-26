@@ -174,6 +174,7 @@ pub const TYPES: &[TypeRule] = &[
         &[],
         machines::stop,
     ),
+    rule(machines::LABELS, "machine.labels", &[], machines::labels),
     rule(
         "ninelives:node/forget@1",
         "node.forget",

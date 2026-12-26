@@ -769,3 +769,65 @@ fn a_volume_of_two_copies_through_the_other_controllers() {
         []
     );
 }
+
+/// A machine's labels on the output: its image's when it is first heard, and
+/// those an operator set over them, which the answer gives too. A VM that asks
+/// for a label goes where it is set.
+#[test]
+fn labels_an_operator_sets_are_on_the_output_and_place_vms() {
+    let mut run = Run {
+        c: Controller::default(),
+        offset: 0,
+        at_ms: 1_800_000_000_000,
+    };
+    let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 4096, "labels": ["ssd"]});
+    let out = run.said(VMS, "a", "vm-qemu.host.a", has);
+    assert_eq!(
+        on(&out, To::Out),
+        [(
+            "labels/a",
+            &json!({"format": 1, "image": ["ssd"], "set": {}, "labels": ["ssd"]})
+        )]
+    );
+    let has = json!({"incarnation": INC, "pool_bytes": 1u64 << 40});
+    // storage-local's word doesn't change them.
+    let out = run.said(VOLUMES, "a", "storage-local.host.a", has);
+    assert_eq!(on(&out, To::Out), []);
+
+    let gpu = json!({"vcpus": 1, "memory_mib": 1024, "disks": [{"size_gib": 1, "boot": true}],
+        "on": ["gpu"]});
+    assert_eq!(
+        answer(&mut run, "vm/create", "x", gpu.clone())["word"],
+        "no_room"
+    );
+    let out = run.asked(
+        "machine/labels",
+        "a",
+        json!({"labels": {"gpu": true, "ssd": false}}),
+    );
+    let said = on(&out, To::Answers)[0].1;
+    assert_eq!(
+        said,
+        &json!({"format": 1, "request": said["request"], "machine": "a",
+            "outcome": "changed", "labels": ["gpu"]})
+    );
+    assert_eq!(
+        on(&out, To::Out),
+        [(
+            "labels/a",
+            &json!({"format": 1, "image": ["ssd"], "set": {"gpu": true, "ssd": false},
+                "labels": ["gpu"]})
+        )]
+    );
+    assert_eq!(answer(&mut run, "vm/create", "x", gpu)["host"], "a");
+    let nobody = answer(
+        &mut run,
+        "machine/labels",
+        "z",
+        json!({"labels": {"gpu": true}}),
+    );
+    assert_eq!(nobody["word"], "no_machine");
+    assert_eq!(nobody["machine"], "z");
+    let bad = answer(&mut run, "machine/labels", "a", json!({"labels": {}}));
+    assert_eq!(bad["word"], "body");
+}

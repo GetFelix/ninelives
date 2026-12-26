@@ -62,12 +62,20 @@ fn create(offset: u64, name: &str, memory_mib: u32, size_gib: u32) -> Input {
 fn cluster() -> Placement {
     let mut p = Placement::new();
     for (host, mem) in [("pve-1", 8192), ("pve-2", 16_384)] {
+        // Nothing but its labels, the first time it is heard.
+        let out = p.step(Input::Machine {
+            host: host.to_owned(),
+            facts: Some(machine(mem)),
+        });
         assert!(
-            p.step(Input::Machine {
-                host: host.to_owned(),
-                facts: Some(machine(mem)),
-            })
-            .is_empty()
+            matches!(
+                &out[..],
+                [Output::Labels {
+                    labels: Some(_),
+                    ..
+                }]
+            ),
+            "{out:?}"
         );
     }
     p.step(Input::Network {
@@ -2230,7 +2238,16 @@ fn a_machine_gone_for_good_takes_what_it_had_with_it() {
     quiet(&mut p, 300_000);
     assert_eq!(refused(outcome(&mut p, forget(5))), "not_quiet");
     quiet(&mut p, 450_000);
+    let gpu = json!({"labels": {"gpu": true}});
+    p.step(decision(0x31, "pve-2", LABELS, gpu));
     let out = p.step(forget(6));
+    // Its labels go with it: another machine of its name starts from its image's.
+    let labels = out.iter().find_map(|o| match o {
+        Output::Labels { host, labels } => Some((host.as_str(), labels.is_some())),
+        _ => None,
+    });
+    assert_eq!(labels, Some(("pve-2", false)));
+    assert!(p.labels.is_empty());
     let all = answers(&out);
     // The forget says what went, and web-2's own delete ends.
     assert_eq!(all.len(), 2, "{all:?}");
@@ -2441,4 +2458,148 @@ fn a_volume_of_two_copies_outlives_a_forgotten_machine() {
     );
     assert_eq!(of_two(&out), ["ha db gone"]);
     assert_eq!(p.volume("data").unwrap().attached, None);
+}
+
+/// vm-placement.md, "Labels an operator sets": a label set on a machine wins
+/// over its image's, `false` takes an image's away, `null` gives the image's
+/// word back, and a VM that asks for a label goes only where it is now.
+#[test]
+fn labels_an_operator_sets_win_over_the_images() {
+    let mut p = cluster();
+    let image = |p: &mut Placement, labels: &[&str]| {
+        let mut m = machine(8192);
+        m.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+        p.step(Input::Machine {
+            host: "pve-1".to_owned(),
+            facts: Some(m),
+        })
+    };
+    let said = |out: &[Output]| -> Vec<(String, Option<serde_json::Value>)> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Labels { host, labels } => Some((
+                    host.clone(),
+                    labels
+                        .as_ref()
+                        .map(|l| serde_json::from_slice(&l.write()).unwrap()),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    // The image's labels are written when they change, and not again.
+    let out = image(&mut p, &["ssd"]);
+    let ssd = json!({"format": 1, "image": ["ssd"], "set": {}, "labels": ["ssd"]});
+    assert_eq!(said(&out), [("pve-1".to_owned(), Some(ssd))]);
+    assert_eq!(said(&image(&mut p, &["ssd"])), []);
+
+    let set = |offset, host: &str, labels: serde_json::Value| {
+        decision(offset, host, LABELS, json!({ "labels": labels }))
+    };
+    let on = |offset, name: &str, labels: &[&str]| {
+        decision(
+            offset,
+            name,
+            "ninelives:vm/create@1",
+            json!({"vcpus": 1, "memory_mib": 1024,
+                   "disks": [{"size_gib": 1, "boot": true}], "on": labels}),
+        )
+    };
+    let placed = |o: Outcome| match o {
+        Outcome::Placed { host } => host,
+        o => panic!("{o:?}"),
+    };
+    // No machine has a gpu yet.
+    let out = p.step(on(1, "a", &["gpu"]));
+    let a = answers(&out)[0];
+    assert_eq!(a.outcome, Outcome::Refused(Refusal::NoRoom));
+    assert!(
+        (a.passed.iter()).all(|(_, r)| *r == Reason::NoLabel("gpu".to_owned())),
+        "{a:?}"
+    );
+    // Set on pve-1, it goes there, though pve-2 has more room.
+    let out = p.step(set(2, "pve-1", json!({"gpu": true})));
+    let both = ["gpu", "ssd"].map(str::to_owned).into();
+    assert_eq!(answers(&out)[0].outcome, Outcome::Labelled { labels: both });
+    let gpu = json!({"format": 1, "image": ["ssd"], "set": {"gpu": true},
+                     "labels": ["gpu", "ssd"]});
+    assert_eq!(said(&out), [("pve-1".to_owned(), Some(gpu.clone()))]);
+    assert_eq!(placed(outcome(&mut p, on(3, "b", &["gpu"]))), "pve-1");
+    // A label set wins over a new word of the image's.
+    let out = image(&mut p, &["ssd", "nvme"]);
+    let nvme = json!({"format": 1, "image": ["nvme", "ssd"], "set": {"gpu": true},
+                      "labels": ["gpu", "nvme", "ssd"]});
+    assert_eq!(said(&out), [("pve-1".to_owned(), Some(nvme))]);
+    image(&mut p, &["ssd"]);
+
+    // false takes the image's ssd away; null gives it back.
+    p.step(set(4, "pve-1", json!({"ssd": false})));
+    let out = p.step(on(5, "c", &["ssd"]));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Refused(Refusal::NoRoom));
+    let out = p.step(set(6, "pve-1", json!({"ssd": null})));
+    assert_eq!(said(&out), [("pve-1".to_owned(), Some(gpu))]);
+    assert_eq!(placed(outcome(&mut p, on(7, "c", &["ssd"]))), "pve-1");
+
+    // b stays where it is without its gpu, but can't grow there.
+    p.step(set(8, "pve-1", json!({"gpu": null})));
+    let grown = json!({"vcpus": 2, "memory_mib": 1024,
+        "disks": [{"volume": "b-disk0", "boot": true}], "on": ["gpu"]});
+    let out = p.step(decision(
+        9,
+        "b",
+        "ninelives:vm/reconfigure@1",
+        grown.clone(),
+    ));
+    assert!(
+        matches!(&answers(&out)[0].outcome,
+            Outcome::Refused(Refusal::NoRoomHere(Reason::NoLabel(l))) if l == "gpu"),
+        "{out:?}"
+    );
+    p.step(set(10, "pve-1", json!({"gpu": true})));
+    let out = p.step(decision(11, "b", "ninelives:vm/reconfigure@1", grown));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed, "{out:?}");
+    // With every one taken back, nothing is kept.
+    p.step(set(12, "pve-1", json!({"gpu": null})));
+    assert!(p.labels.is_empty());
+
+    // A machine that was never heard from, and too many.
+    let refused = |o: Outcome| match o {
+        Outcome::Refused(r) => r.word(),
+        o => panic!("{o:?}"),
+    };
+    let out = p.step(set(13, "pve-9", json!({"gpu": true})));
+    assert_eq!(refused(answers(&out)[0].outcome.clone()), "no_machine");
+    assert_eq!(said(&out), []);
+    let many: serde_json::Map<String, serde_json::Value> =
+        (0..64).map(|n| (format!("l{n}"), json!(true))).collect();
+    let out = p.step(set(14, "pve-2", serde_json::Value::Object(many)));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Labelled { .. }));
+    let out = p.step(set(15, "pve-2", json!({"one-more": true})));
+    assert_eq!(refused(answers(&out)[0].outcome.clone()), "too_many_labels");
+    assert_eq!(said(&out), []);
+    // Taking one back and setting another is fine.
+    let out = p.step(set(16, "pve-2", json!({"l0": null, "one-more": false})));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Labelled { .. }));
+}
+
+/// What a `machine/labels@1` body may hold.
+#[test]
+fn a_labels_body_names_one_to_64_labels() {
+    let read = |body| action(LABELS, &body).unwrap();
+    assert!(read(json!({"labels": {"gpu": true, "ssd": false, "rack-a": null}})).is_ok());
+    let many: serde_json::Map<String, serde_json::Value> =
+        (0..65).map(|n| (format!("l{n}"), json!(true))).collect();
+    for bad in [
+        json!({"labels": {}}),
+        json!({"labels": {"GPU": true}}),
+        json!({"labels": {"a b": true}}),
+        json!({"labels": {"gpu": "yes"}}),
+        json!({"labels": ["gpu"]}),
+        json!({"labels": {"gpu": true}, "why": "new card"}),
+        json!({"gpu": true}),
+        json!({"labels": serde_json::Value::Object(many)}),
+    ] {
+        assert!(read(bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(Of::kind(LABELS), Of::Machine);
 }

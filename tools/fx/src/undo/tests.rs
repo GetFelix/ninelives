@@ -491,3 +491,19 @@ fn what_it_shows_is_escaped_and_says_nothing_was_sent() {
         text(&refused).contains("vm-placement would refuse it now: no_room: no machine fits\n")
     );
 }
+
+/// The controllers' modules say how they lay their state out, and a field added
+/// there is a new layout. fx reads the state with the same crates, so it has to
+/// name the same one, or it refuses every cluster's.
+#[test]
+fn the_layouts_are_the_ones_the_modules_declare() {
+    for (id, layout) in [(VM_PLACEMENT, VM_PLACEMENT_LAYOUT), (IPAM, IPAM_LAYOUT)] {
+        let module = format!(
+            "{}/../../system/controllers/{id}/src/sys.rs",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let source = std::fs::read_to_string(module).unwrap();
+        let declared = format!(r#"{{"format":"{layout}","reads":[]}}"#);
+        assert!(source.contains(&declared), "{id}: {layout}");
+    }
+}

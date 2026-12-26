@@ -43,7 +43,7 @@ pub(crate) const IPAM: &str = "ipam";
 
 /// The layouts of their snapshots that this build reads: the ones their
 /// modules declare (system/controllers/*/src/sys.rs).
-const VM_PLACEMENT_LAYOUT: &str = "ninelives.vm-placement/1";
+const VM_PLACEMENT_LAYOUT: &str = "ninelives.vm-placement/3";
 const IPAM_LAYOUT: &str = "ninelives.ipam/1";
 
 /// Admission's decisions read back, at most, looking for one.

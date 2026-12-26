@@ -17,13 +17,15 @@ use super::{
     Verdict, attr, begins, cmp, cstr, expr, listed, meta, nested, payload, payload_to, set_mark,
     verdict, within,
 };
-use crate::config::{Guest, Net, Port, Proto};
+use crate::config::{Guest, Lan, Net, Port, Proto};
 
 pub(super) const TABLE: In = In(NFPROTO_BRIDGE, "nl-guests");
 const PINS: &str = "pins";
 
 /// A VM's tap.
 const PORT: &str = "nlt";
+/// The same, of a VM on the machines' own network.
+const LAN_PORT: &str = "nla";
 /// The guest DHCP responder's tap.
 const RESPONDER: &str = "nld";
 /// A VLAN's way to the other machines.
@@ -32,7 +34,11 @@ const UPLINK: &str = "nlu";
 const VXLANS: &str = "nlx";
 const BRIDGE: &str = "nlb";
 /// Every device that carries guests' frames, by how its name begins.
-pub(super) const DEVICES: [&str; 5] = [BRIDGE, PORT, RESPONDER, UPLINK, VXLANS];
+/// The bridge of the machines' own network, `nll0`, is the host's too and not here.
+pub(super) const DEVICES: [&str; 6] = [BRIDGE, PORT, LAN_PORT, RESPONDER, UPLINK, VXLANS];
+
+/// What every guest's MAC begins with, and no machine's (vm-placement.md).
+const MACS: [u8; 2] = [0x02, 0x4e];
 
 /// WireGuard's interface, which carries the VXLAN packets of every tunnelled
 /// network between the machines (net-bridge.md, "The tunnel").
@@ -83,6 +89,8 @@ enum Match {
     Whole,
     UdpFrom(u16),
     Udp(u16, u16),
+    /// The frame's source is no guest's MAC, by [`MACS`].
+    NoGuestMac,
     /// The IPv4 source is this one address.
     Source(Ipv4Addr),
     Daddr(Net),
@@ -131,68 +139,109 @@ fn rule(matches: &[Match], verdict: Verdict) -> Rule {
     }
 }
 
-pub(super) fn compile(guest: &Guest) -> Table {
-    use Match::{
-        Ack, ArpOfIpv4, ArpPinned, Daddr, Ether, From, NotBroadcast, Pinned, Source, To, Udp,
-        UdpFrom, Whole,
-    };
+/// What a guest's port may send: `machines` are the networks it is kept from.
+fn from_guest(port: &'static str, machines: &[Net]) -> Vec<Rule> {
+    use Match::{ArpOfIpv4, ArpPinned, Daddr, Ether, From, Pinned, Source, To, Udp, UdpFrom};
     use Verdict::{Accept, Drop};
 
-    // What a bridge would hand to the host itself, ARP for the host's addresses
-    // too, which the `inet` table never sees (G4).
-    let input = [PORT, RESPONDER, UPLINK, VXLANS]
-        .map(|from| rule(&[From(from)], Drop))
-        .to_vec();
-
-    // From a guest. It asks for an address with none; from then on it sends
-    // from the one it was given and no other (G2).
-    let any = Source(Ipv4Addr::UNSPECIFIED);
-    let mut forward = vec![
-        Rule {
-            matches: vec![From(PORT), To(VXLANS)],
-            then: Then::Mark,
-        },
-        rule(
-            &[
-                From(PORT),
-                To(RESPONDER),
-                Ether(ETH_IP),
-                any,
-                Udp(DHCP_CLIENT, DHCP_SERVER),
-            ],
-            Accept,
-        ),
-        // G6: no guest answers another's DHCP.
-        rule(&[From(PORT), Ether(ETH_IP), UdpFrom(DHCP_SERVER)], Drop),
-        rule(&[From(PORT), Ether(ETH_ARP), ArpOfIpv4, ArpPinned], Accept),
+    // It asks for an address with none; from then on it sends from the one it was
+    // given and no other (G2).
+    let ask = [
+        From(port),
+        To(RESPONDER),
+        Ether(ETH_IP),
+        Source(Ipv4Addr::UNSPECIFIED),
+        Udp(DHCP_CLIENT, DHCP_SERVER),
     ];
-    for &net in std::iter::once(&LINK_LOCAL).chain(&guest.machines) {
-        forward.push(rule(&[From(PORT), Ether(ETH_IP), Daddr(net)], Drop));
+    let mut out = vec![
+        rule(&ask, Accept),
+        // G6: no guest answers another's DHCP.
+        rule(&[From(port), Ether(ETH_IP), UdpFrom(DHCP_SERVER)], Drop),
+        rule(&[From(port), Ether(ETH_ARP), ArpOfIpv4, ArpPinned], Accept),
+    ];
+    for &net in std::iter::once(&LINK_LOCAL).chain(machines) {
+        out.push(rule(&[From(port), Ether(ETH_IP), Daddr(net)], Drop));
     }
-    forward.extend([
-        rule(&[From(PORT), Ether(ETH_IP), Whole, Pinned], Accept),
-        rule(&[From(PORT)], Drop),
+    out.extend([
+        rule(&[From(port), Ether(ETH_IP), Match::Whole, Pinned], Accept),
+        rule(&[From(port)], Drop),
     ]);
+    out
+}
 
-    // From the responder, to guests alone: another machine's guests have their
-    // own. Only an ACK pins (G3).
-    let to_guest = [From(RESPONDER), To(PORT)];
+/// What the responder may send, to this machine's guests alone: another
+/// machine's have their own. Only an ACK pins (G3).
+fn from_responder(port: &'static str) -> [Rule; 3] {
+    use Match::{Ack, Ether, From, NotBroadcast, To, Udp};
+    let to_guest = [From(RESPONDER), To(port)];
     let reply = [Ether(ETH_IP), Udp(DHCP_SERVER, DHCP_CLIENT)];
-    forward.extend([
+    [
         Rule {
             matches: [&to_guest[..], &reply, &[NotBroadcast, Ack]].concat(),
             then: Then::Pin,
         },
-        rule(&[&to_guest[..], &reply].concat(), Accept),
-        rule(&[&to_guest[..], &[Ether(ETH_ARP)]].concat(), Accept),
-    ]);
+        rule(&[&to_guest[..], &reply].concat(), Verdict::Accept),
+        rule(
+            &[&to_guest[..], &[Ether(ETH_ARP)]].concat(),
+            Verdict::Accept,
+        ),
+    ]
+}
 
+/// `nll0`: guests' ports, the responder and the machine's own card, which is the
+/// only one of them whose name isn't ours. The network behind it is the one the
+/// machines are on, so a guest can't be kept from it. What keeps it from the
+/// machines is that each takes nothing from a guest's MAC or range.
+fn on_the_lan(lan: &Lan, machines: &[Net]) -> Vec<Rule> {
+    use Match::{Ether, From, NoGuestMac, To, UdpFrom, Whole};
+    use Verdict::{Accept, Drop};
+
+    // Their other networks are still none of a guest's business.
+    let others: Vec<Net> = machines
+        .iter()
+        .copied()
+        .filter(|m| !lan.guests.iter().any(|range| m.holds(*range)))
+        .collect();
+    let mut out = vec![rule(&[From(LAN_PORT), NoGuestMac], Drop)];
+    out.extend(from_guest(LAN_PORT, &others));
+    out.extend(from_responder(LAN_PORT));
+    // From here on what is for a guest comes from the network, where anybody can
+    // send anything.
+    let ip = [To(LAN_PORT), Ether(ETH_IP)];
+    out.extend([
+        rule(&[From(RESPONDER)], Drop),
+        rule(&[&ip[..], &[UdpFrom(DHCP_SERVER)]].concat(), Drop),
+        rule(&[&ip[..], &[Whole]].concat(), Accept),
+        rule(&[To(LAN_PORT), Ether(ETH_ARP)], Accept),
+    ]);
+    out
+}
+
+pub(super) fn compile(guest: &Guest, lan: Option<&Lan>) -> Table {
+    use Match::{Ether, From, To, UdpFrom};
+    use Verdict::{Accept, Drop};
+
+    // What a bridge would hand to the host itself, ARP for the host's addresses
+    // too, which the `inet` table never sees (G4).
+    let input = [PORT, LAN_PORT, RESPONDER, UPLINK, VXLANS]
+        .map(|from| rule(&[From(from)], Drop))
+        .to_vec();
+
+    let mut forward = vec![Rule {
+        matches: vec![From(PORT), To(VXLANS)],
+        then: Then::Mark,
+    }];
+    forward.extend(from_guest(PORT, &guest.machines));
+    forward.extend(from_responder(PORT));
     // From the network. The other machines filtered what their guests sent.
     for network in [UPLINK, VXLANS] {
         forward.extend([
             rule(&[From(network), Ether(ETH_IP), UdpFrom(DHCP_SERVER)], Drop),
             rule(&[From(network), To(PORT)], Accept),
         ]);
+    }
+    if let Some(lan) = lan {
+        forward.extend(on_the_lan(lan, &guest.machines));
     }
 
     Table {
@@ -226,6 +275,12 @@ pub(super) fn render(table: &Table) -> String {
     out
 }
 
+/// [`MACS`] as nft writes a prefix.
+pub(super) fn macs() -> String {
+    let [a, b] = MACS;
+    format!("{a:02x}:{b:02x}:00:00:00:00/16")
+}
+
 /// Seconds as nft writes them: `10m`, `1h30m`.
 fn duration(seconds: u32) -> String {
     let units = [("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1)];
@@ -255,6 +310,7 @@ fn show(rule: &Rule) -> String {
             Match::Whole => format!("meta l4proto != {NO_PROTOCOL}"),
             Match::UdpFrom(port) => format!("udp sport {port}"),
             Match::Udp(from, to) => format!("udp sport {from} udp dport {to}"),
+            Match::NoGuestMac => format!("ether saddr != {}", macs()),
             Match::Source(addr) => format!("ip saddr {addr}"),
             Match::Daddr(net) => format!("ip daddr {}", listed(*net)),
             Match::ArpOfIpv4 => "arp htype 1 arp ptype ip arp hlen 6 arp plen 4".to_owned(),
@@ -360,6 +416,7 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
             Match::Udp(from, to) => {
                 list.extend(udp(&[from.to_be_bytes(), to.to_be_bytes()].concat())?);
             }
+            Match::NoGuestMac => list.extend(from_macs(NFT_CMP_NEQ)?),
             Match::Source(addr) => {
                 list.extend(within(12, Net { addr, prefix: 32 })?);
             }
@@ -406,6 +463,13 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
         Then::Pin => verdict(Verdict::Accept)?,
         Then::Mark => set_mark(MARK)?,
     });
+    Ok(list)
+}
+
+/// The frame's source begins, or doesn't, with [`MACS`].
+pub(super) fn from_macs(op: u32) -> Result<Vec<u8>, TooLarge> {
+    let mut list = payload(NFT_PAYLOAD_LL_HEADER, 6, 2)?;
+    list.extend(cmp(op, &MACS)?);
     Ok(list)
 }
 

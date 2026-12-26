@@ -6,10 +6,17 @@ use super::super::{
     read_batch, render as render_all,
 };
 use super::*;
-use crate::config::{self, Role, tests::guest_config};
+use crate::config::{
+    self, Role,
+    tests::{LAN, VALID, guest_config, lan_config},
+};
 
 fn ruleset(scope: Scope) -> Ruleset {
-    let config = config::load(guest_config().as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    ruleset_of(&guest_config(), scope)
+}
+
+fn ruleset_of(config: &str, scope: Scope) -> Ruleset {
+    let config = config::load(config.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
     compile_all(&config, scope)
 }
 
@@ -27,6 +34,7 @@ table bridge nl-guests {
 \tchain input {
 \t\ttype filter hook input priority filter; policy accept;
 \t\tiifname \"nlt*\" drop
+\t\tiifname \"nla*\" drop
 \t\tiifname \"nld*\" drop
 \t\tiifname \"nlu*\" drop
 \t\tiifname \"nlx*\" drop
@@ -81,6 +89,7 @@ fn the_host_drops_guests_before_anything_else() {
         input.starts_with(
             "\t\tiifname \"nlb*\" drop\n\
              \t\tiifname \"nlt*\" drop\n\
+             \t\tiifname \"nla*\" drop\n\
              \t\tiifname \"nld*\" drop\n\
              \t\tiifname \"nlu*\" drop\n\
              \t\tiifname \"nlx*\" drop\n\
@@ -92,6 +101,58 @@ fn the_host_drops_guests_before_anything_else() {
         ),
         "{input}"
     );
+}
+
+/// What the table gains with the LAN on. Everything before is as without it.
+const ON_THE_LAN: &str = "\
+\t\tiifname \"nla*\" ether saddr != 02:4e:00:00:00:00/16 drop
+\t\tiifname \"nla*\" oifname \"nld*\" ether type ip ip saddr 0.0.0.0 udp sport 68 udp dport 67 accept
+\t\tiifname \"nla*\" ether type ip udp sport 67 drop
+\t\tiifname \"nla*\" ether type arp arp htype 1 arp ptype ip arp hlen 6 arp plen 4 iifname . arp saddr ether . arp saddr ip @pins accept
+\t\tiifname \"nla*\" ether type ip ip daddr 169.254.0.0/16 drop
+\t\tiifname \"nla*\" ether type ip ip daddr 192.0.2.7 drop
+\t\tiifname \"nla*\" ether type ip meta l4proto != 255 iifname . ether saddr . ip saddr @pins accept
+\t\tiifname \"nla*\" drop
+\t\tiifname \"nld*\" oifname \"nla*\" ether type ip udp sport 67 udp dport 68 ether daddr != ff:ff:ff:ff:ff:ff @th,1984,24 0x350105 update @pins { oifname . ether daddr . @th,192,32 } accept
+\t\tiifname \"nld*\" oifname \"nla*\" ether type ip udp sport 67 udp dport 68 accept
+\t\tiifname \"nld*\" oifname \"nla*\" ether type arp accept
+\t\tiifname \"nld*\" drop
+\t\toifname \"nla*\" ether type ip udp sport 67 drop
+\t\toifname \"nla*\" ether type ip meta l4proto != 255 accept
+\t\toifname \"nla*\" ether type arp accept
+\t}
+}
+";
+/// And every machine's own table, before all else.
+const NOT_FROM_THEM: &str = "\
+\t\tether saddr 02:4e:00:00:00:00/16 drop
+\t\tip saddr 10.77.12.0/22 drop
+\t\tip saddr 10.77.8.8 drop
+";
+
+#[test]
+fn guests_on_the_lan_add_to_the_rules_and_change_none() {
+    for scope in [Scope::FirstBoot, WORKER, Scope::Role(Role::Core)] {
+        let without = render_all(&ruleset(scope));
+        let with = render_all(&ruleset_of(&lan_config(), scope));
+        let first = with.find("policy drop;\n").unwrap() + "policy drop;\n".len();
+        assert!(with[first..].starts_with(NOT_FROM_THEM), "{with}");
+        assert!(with.ends_with(ON_THE_LAN), "{with}");
+        let as_before = with
+            .replacen(NOT_FROM_THEM, "", 1)
+            .replacen(ON_THE_LAN, "\t}\n}\n", 1);
+        assert_eq!(as_before, without, "{scope:?}");
+    }
+}
+
+/// A core machine, or an issuer, that runs no guests of its own.
+#[test]
+fn every_machine_takes_nothing_from_a_guest_on_the_lan() {
+    let config = VALID.replacen("[[mount]]", LAN, 1);
+    let without = compile_all(&config::load(VALID.as_bytes()).unwrap(), WORKER);
+    let with = render_all(&ruleset_of(&config, WORKER));
+    assert_eq!(with.replacen(NOT_FROM_THEM, "", 1), render_all(&without));
+    assert_ne!(with, render_all(&without));
 }
 
 /// WireGuard is reached from the machines' networks alone, and nothing but the

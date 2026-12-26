@@ -80,6 +80,12 @@ fn guest_config() -> String {
     config().replacen("[[mount]]", &format!("{guest}[[mount]]"), 1)
 }
 
+/// [`guest_config`] with guests on the machines' own network too.
+fn lan_config() -> String {
+    let lan = "[lan]\nguests = [\"10.77.12.0/22\", \"10.77.8.8/32\"]\n\n";
+    guest_config().replacen("[[mount]]", &format!("{lan}[[mount]]"), 1)
+}
+
 fn show(out: &Output) -> String {
     format!(
         "status {:?}\nstdout:\n{}\nstderr:\n{}",
@@ -99,9 +105,11 @@ fn the_kernel_holds_what_print_shows() {
         holds_what_print_shows(&path, scope);
     }
     let _ = std::fs::remove_file(&path);
-    let path = write("print-guests", &guest_config());
-    holds_what_print_shows(&path, "worker");
-    let _ = std::fs::remove_file(&path);
+    for config in [guest_config(), lan_config()] {
+        let path = write("print-guests", &config);
+        holds_what_print_shows(&path, "worker");
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 fn holds_what_print_shows(path: &std::path::Path, scope: &str) {
@@ -262,10 +270,12 @@ fn nft_builds_the_same_expressions_from_the_printed_rules() {
         same_expressions(&path, scope, "inet ninelives", 4);
     }
     let _ = std::fs::remove_file(&path);
-    let path = write("expressions-guests", &guest_config());
-    same_expressions(&path, "worker", "inet ninelives", 10);
-    same_expressions(&path, "worker", "bridge nl-guests", 16);
-    let _ = std::fs::remove_file(&path);
+    for (config, more) in [(guest_config(), 0), (lan_config(), 3)] {
+        let path = write("expressions-guests", &config);
+        same_expressions(&path, "worker", "inet ninelives", 10 + more);
+        same_expressions(&path, "worker", "bridge nl-guests", 16 + 5 * more);
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 /// nft can't write the pin's address as the rule reads it, since raw bytes have
@@ -311,7 +321,15 @@ rm -f "$printed""#
             pins += 1;
         }
     }
-    assert_eq!(pins, usize::from(table.starts_with("bridge")), "{text}");
+    // One for each kind of guest's port.
+    let kinds = if table.starts_with("inet") {
+        0
+    } else if std::fs::read_to_string(path).unwrap().contains("[lan]") {
+        2
+    } else {
+        1
+    };
+    assert_eq!(pins, kinds, "{text}");
     for (i, (a, b)) in ours.iter().zip(&nfts).enumerate() {
         assert_eq!(a, b, "{scope}: rule {i} of {table}, the init's then nft's");
     }
@@ -522,6 +540,129 @@ fn a_guest_sends_from_its_own_address_and_to_no_machine() {
          the network asks for an address: a, b\n\
          pinned: \"nlt00000000000a\" . 02:4e:00:00:00:0a . 10.20.0.5 for its time\n\
          a asks for the host's MAC, with no rules: b, network, responder, and a an answer\n"
+    );
+    let _ = std::fs::remove_file(&script);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A machine whose guests are on its own network: one bridge with its card, its
+/// own address, two guests and the responder. Beside that a guest whose MAC isn't
+/// one of ours, which no responder would lease to.
+const LAN: &str = r#"
+filtered("first-boot")
+A, B, C, R, N = "nla00000000000a", "nla00000000000b", "nla00000000000c", "nld0", "eth0"
+stranger = bytes.fromhex("52540000000c")
+bridge("nll0")
+fds = {name: tap(name) for name in (A, B, C, R, N)}
+for name in fds:
+    run("ip", "link", "set", name, "master", "nll0")
+pinned(A, a)
+pinned(B, b)
+pinned(C, stranger)
+for name in fds:
+    run("ip", "link", "set", name, "up")
+run("ip", "addr", "add", "10.77.0.9/20", "dev", "nll0")
+forwarding(5)
+host = address("nll0")
+service = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+service.bind(("0.0.0.0", 7000))
+service.setblocking(False)
+fds["host"] = service.fileno()
+SHOWN = {A: "a", B: "b", C: "c", R: "responder", N: "network"}
+def send(what, port, frame):
+    drain(fds)
+    os.write(fds[port], frame)
+    got = drain(fds)
+    said = [SHOWN[name] for name in SHOWN if frame in got.get(name, [])]
+    said += ["the host's service"] if "host" in got else []
+    answers = [SHOWN[name] for name in SHOWN if any(f != frame for f in got.get(name, []))]
+    print(f"{what}: {', '.join(said) or 'nobody'}" + "".join(f", and {x} an answer" for x in answers))
+def lease(mac, address):
+    ack = v4("10.77.15.254", address, 17, udp(67, 68, dhcp(2, address, 5)))
+    os.write(fds[R], eth(mac, r, 0x800, ack))
+def to_service(frm, src):
+    return eth(host, frm, 0x800, v4(src, "10.77.0.9", 17, udp(9, 7000, b"x")))
+def who_has(frm, src, wanted):
+    return eth(ALL, frm, 0x806, struct.pack("!HHBBH6s4s6s4s", 1, 0x800, 6, 4, 1, frm, ip(src), bytes(6), ip(wanted)))
+GUEST, OTHER, LAPTOP = "10.77.12.5", "10.77.12.6", "10.77.0.50"
+send("a asks for an address", A, ask(a))
+send("a sends before it has one", A, data(GUEST, LAPTOP))
+lease(a, GUEST)
+lease(b, OTHER)
+lease(stranger, "10.77.12.7")
+send("a sends to a laptop", A, data(GUEST, LAPTOP))
+send("a asks for a laptop's MAC", A, who_has(a, GUEST, LAPTOP))
+send("a sends to b", A, data(GUEST, OTHER, to=b))
+send("a sends from b's address", A, data(OTHER, LAPTOP))
+send("a sends to the machine", A, to_service(a, GUEST))
+send("a asks for the machine's MAC", A, who_has(a, GUEST, "10.77.0.9"))
+send("a sends to the machines' other network", A, data(GUEST, "192.0.2.7"))
+send("a sends to metadata", A, data(GUEST, "169.254.169.254"))
+send("a answers as a DHCP server", A, reply(5, to=b, frm=a, src=GUEST))
+send("a sends IPv6", A, eth(n, a, 0x86dd, b"\x60" + bytes(39)))
+send("a MAC that is no guest's sends from its address", C, data("10.77.12.7", LAPTOP, frm=stranger))
+laptop = bytes.fromhex("3c0000000001")
+send("a laptop sends to a", N, data(LAPTOP, GUEST, to=a, frm=laptop))
+send("a laptop asks for a's MAC", N, who_has(laptop, LAPTOP, GUEST))
+send("a laptop sends to the machine", N, to_service(laptop, LAPTOP))
+send("a laptop asks for the machine's MAC", N, who_has(laptop, LAPTOP, "10.77.0.9"))
+send("a laptop asks for an address", N, ask(laptop))
+send("the router answers a as a DHCP server", N, reply(5, frm=laptop, src="10.77.0.1"))
+send("the router sends IPv6 to all", N, eth(ALL, laptop, 0x86dd, b"\x60" + bytes(39)))
+elsewhere = bytes.fromhex("024e00000077")
+send("another machine's guest sends to a", N, data("10.77.12.9", GUEST, to=a, frm=elsewhere))
+send("another machine's guest sends to the machine", N, to_service(elsewhere, "10.77.12.9"))
+send("the same from a machine's address", N, to_service(elsewhere, "10.77.0.10"))
+send("the same by way of the router", N, to_service(laptop, "10.77.12.9"))
+# What the machine would have taken, so that its silence above says something.
+nft("delete", "table", "bridge", "nl-guests")
+nft("delete", "table", "inet", "ninelives")
+send("a sends to the machine, with no rules", A, to_service(a, GUEST))
+send("another machine's guest to it, with no rules", N, to_service(elsewhere, "10.77.12.9"))
+"#;
+
+#[test]
+fn a_guest_on_the_lan_reaches_it_and_no_machine() {
+    if !root_available() {
+        return;
+    }
+    let path = write("lan", &lan_config());
+    let script = std::env::temp_dir().join(format!("nl-init-lan-{}.py", std::process::id()));
+    std::fs::write(&script, format!("{FRAMES}{LAN}")).unwrap();
+    let out = in_netns(
+        &format!("python3 -I {} \"$1\" \"$2\"", script.display()),
+        &path,
+    );
+    assert!(out.status.success(), "{}", show(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "\
+         a asks for an address: responder\n\
+         a sends before it has one: nobody\n\
+         a sends to a laptop: responder, network\n\
+         a asks for a laptop's MAC: b, c, responder, network\n\
+         a sends to b: b\n\
+         a sends from b's address: nobody\n\
+         a sends to the machine: nobody\n\
+         a asks for the machine's MAC: b, c, responder, network\n\
+         a sends to the machines' other network: nobody\n\
+         a sends to metadata: nobody\n\
+         a answers as a DHCP server: nobody\n\
+         a sends IPv6: nobody\n\
+         a MAC that is no guest's sends from its address: nobody\n\
+         a laptop sends to a: a\n\
+         a laptop asks for a's MAC: a, b, c\n\
+         a laptop sends to the machine: the host's service\n\
+         a laptop asks for the machine's MAC: a, b, c, and network an answer\n\
+         a laptop asks for an address: a, b, c\n\
+         the router answers a as a DHCP server: nobody\n\
+         the router sends IPv6 to all: nobody\n\
+         another machine's guest sends to a: a\n\
+         another machine's guest sends to the machine: nobody\n\
+         the same from a machine's address: nobody\n\
+         the same by way of the router: nobody\n\
+         a sends to the machine, with no rules: the host's service\n\
+         another machine's guest to it, with no rules: the host's service\n"
     );
     let _ = std::fs::remove_file(&script);
     let _ = std::fs::remove_file(&path);

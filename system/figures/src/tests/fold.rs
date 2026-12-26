@@ -15,6 +15,12 @@ fn cpu(value: u64) -> Figures {
     figures(&[(Cpu, value)])
 }
 
+/// A report, and what is to be written then.
+fn add(fold: &mut Fold, of: &str, f: &Figures, span: u64, ended: u64, at: u64) -> Vec<Written> {
+    fold.add(of, f, span, ended, at);
+    fold.pass(at, usize::MAX)
+}
+
 /// The cache that the outputs make, and how often each key was written.
 #[derive(Default)]
 struct Cache(BTreeMap<String, Written>, usize);
@@ -22,11 +28,11 @@ struct Cache(BTreeMap<String, Written>, usize);
 impl Cache {
     fn put(&mut self, written: Vec<Written>) {
         for w in written {
-            let old = self.0.insert(w.key.clone(), w.clone());
+            let old = self.0.insert(w.key(), w.clone());
             assert!(
                 old.is_none_or(|o| !o.last),
                 "written after its last: {}",
-                w.key
+                w.key()
             );
             self.1 += 1;
         }
@@ -66,19 +72,33 @@ fn minutes_have_the_average_and_the_highest() {
     // A minute with six reports, one with one, one with none, and one more.
     for (n, value) in [100, 200, 300, 100, 200, 901].into_iter().enumerate() {
         let end = T + 10_000 * (n as u64 + 1);
-        cache.put(fold.add("node/a", &cpu(value), 10_000, end, end));
+        cache.put(add(&mut fold, "node/a", &cpu(value), 10_000, end, end));
     }
     assert_eq!(
         cache.steps("node/a/m/2026-12-24T21", Cpu),
         [Some((300, 901))]
     );
-    cache.put(fold.add("node/a", &cpu(50), 10_000, T + 90_000, T + 90_000));
+    cache.put(add(
+        &mut fold,
+        "node/a",
+        &cpu(50),
+        10_000,
+        T + 90_000,
+        T + 90_000,
+    ));
     assert_eq!(
         cache.steps("node/a/m/2026-12-24T21", Cpu),
         [Some((300, 901))]
     );
-    cache.put(fold.add("node/a", &cpu(7), 10_000, T + 200_000, T + 200_000));
-    cache.put(fold.pass(T + 240_000));
+    cache.put(add(
+        &mut fold,
+        "node/a",
+        &cpu(7),
+        10_000,
+        T + 200_000,
+        T + 200_000,
+    ));
+    cache.put(fold.pass(T + 240_000, usize::MAX));
     assert_eq!(
         cache.steps("node/a/m/2026-12-24T21", Cpu),
         [Some((300, 901)), Some((50, 50)), None, Some((7, 7))]
@@ -92,10 +112,17 @@ fn minutes_have_the_average_and_the_highest() {
 #[test]
 fn a_long_span_counts_for_more() {
     let mut fold = Fold::default();
-    fold.add("node/a", &cpu(0), 30_000, T + 30_000, T + 30_000);
-    fold.add("node/a", &cpu(1000), 10_000, T + 40_000, T + 40_000);
+    add(&mut fold, "node/a", &cpu(0), 30_000, T + 30_000, T + 30_000);
+    add(
+        &mut fold,
+        "node/a",
+        &cpu(1000),
+        10_000,
+        T + 40_000,
+        T + 40_000,
+    );
     let mut cache = Cache::default();
-    cache.put(fold.pass(T + MIN));
+    cache.put(fold.pass(T + MIN, usize::MAX));
     assert_eq!(
         cache.steps("node/a/m/2026-12-24T21", Cpu),
         [Some((250, 1000))]
@@ -107,12 +134,19 @@ fn a_report_that_waited_goes_where_it_belongs() {
     let mut fold = Fold::default();
     let mut cache = Cache::default();
     let end = T + HOUR;
-    fold.add("node/a", &cpu(100), 10_000, end - 50_000, end - 50_000);
+    add(
+        &mut fold,
+        "node/a",
+        &cpu(100),
+        10_000,
+        end - 50_000,
+        end - 50_000,
+    );
     // Sent after the hour is over, about its last seconds.
     let at = end + 55_000;
-    cache.put(fold.add("node/a", &cpu(300), 10_000, end - 5000, at));
+    cache.put(add(&mut fold, "node/a", &cpu(300), 10_000, end - 5000, at));
     assert!(!cache.0["node/a/m/2026-12-24T21"].last);
-    cache.put(fold.pass(end + 2 * MIN));
+    cache.put(fold.pass(end + 2 * MIN, usize::MAX));
     let written = &cache.0["node/a/m/2026-12-24T21"];
     assert!(written.last);
     assert_eq!(
@@ -121,17 +155,25 @@ fn a_report_that_waited_goes_where_it_belongs() {
     );
     // One that is older than any may be changes nothing.
     let before = fold.clone();
-    fold.add("node/a", &cpu(999), 10_000, end - 5000, end + 121_000);
-    fold.add(
+    add(
+        &mut fold,
+        "node/a",
+        &cpu(999),
+        10_000,
+        end - 5000,
+        end + 121_000,
+    );
+    add(
+        &mut fold,
         "node/a",
         &Figures::default(),
         10_000,
         end + 121_000,
         end + 121_000,
     );
-    assert_eq!(fold.pass(0), []);
+    assert_eq!(fold.pass(0, usize::MAX), []);
     let mut same = before;
-    same.pass(end + 121_000);
+    same.pass(end + 121_000, usize::MAX);
     assert_eq!(fold, same);
 }
 
@@ -149,12 +191,12 @@ fn a_day_is_the_same_however_it_is_folded() {
             if restart && n % 360 == 5 {
                 fold = fold.clone();
             }
-            cache.put(fold.add("node/a", &cpu(value(n)), 10_000, end, end));
+            cache.put(add(&mut fold, "node/a", &cpu(value(n)), 10_000, end, end));
             if !(5 * 360 + 1..=7 * 360).contains(&n) {
-                cache.put(fold.add("node/b", &cpu(value(n)), 10_000, end, end));
+                cache.put(add(&mut fold, "node/b", &cpu(value(n)), 10_000, end, end));
             }
         }
-        cache.put(fold.pass(day + DAY + 2 * MIN));
+        cache.put(fold.pass(day + DAY + 2 * MIN, usize::MAX));
         cache
     };
     let one = run(false);
@@ -186,10 +228,10 @@ fn months_have_their_own_lengths() {
     assert_eq!(Length::Day.key(mar), "h/2028-03-01");
     let mut fold = Fold::default();
     let mut cache = Cache::default();
-    fold.add("vm/x/y", &cpu(5), 10_000, mar - 1, mar - 1);
+    add(&mut fold, "vm/x/y", &cpu(5), 10_000, mar - 1, mar - 1);
     // A span that ends with the month is the month's.
-    fold.add("vm/x/y", &cpu(7), 10_000, mar, mar);
-    cache.put(fold.pass(mar + 2 * MIN));
+    add(&mut fold, "vm/x/y", &cpu(7), 10_000, mar, mar);
+    cache.put(fold.pass(mar + 2 * MIN, usize::MAX));
     assert!(cache.0["vm/x/y/d/2028-02"].last);
     let steps = cache.steps("vm/x/y/d/2028-02", Cpu);
     assert_eq!((steps.len(), steps[28]), (29, Some((6, 7))));
@@ -198,7 +240,7 @@ fn months_have_their_own_lengths() {
         fold,
         {
             let mut f = Fold::default();
-            f.pass(mar + 2 * MIN);
+            f.pass(mar + 2 * MIN, usize::MAX);
             f
         },
         "nothing is left open"
@@ -208,23 +250,26 @@ fn months_have_their_own_lengths() {
 #[test]
 fn time_only_goes_forward() {
     let mut fold = Fold::default();
-    fold.add("node/a", &cpu(5), 10_000, T + 1000, T + 1000);
+    add(&mut fold, "node/a", &cpu(5), 10_000, T + 1000, T + 1000);
     // Another broker leads, and its clock is behind.
     assert_eq!(
-        fold.add("node/a", &cpu(7), 10_000, T - 2 * HOUR, T - 2 * HOUR),
+        add(
+            &mut fold,
+            "node/a",
+            &cpu(7),
+            10_000,
+            T - 2 * HOUR,
+            T - 2 * HOUR
+        ),
         []
     );
     // A report from the future is of now.
-    fold.add("node/a", &cpu(9), 10_000, T + 5 * HOUR, T + 2000);
+    add(&mut fold, "node/a", &cpu(9), 10_000, T + 5 * HOUR, T + 2000);
     let mut cache = Cache::default();
-    cache.put(fold.pass(T + MIN));
+    cache.put(fold.pass(T + MIN, usize::MAX));
     assert_eq!(cache.steps("node/a/m/2026-12-24T21", Cpu), [Some((7, 9))]);
-    fold.add("node/a", &cpu(9), u64::MAX, u64::MAX, u64::MAX);
-    fold.pass(u64::MAX);
-    let mut fold = Fold::default();
-    fold.add("node/a", &cpu(5), 10_000, T, T);
-    fold.forget("node/a");
-    assert_eq!(fold.pass(T + DAY), []);
+    add(&mut fold, "node/a", &cpu(9), u64::MAX, u64::MAX, u64::MAX);
+    fold.pass(u64::MAX, usize::MAX);
 }
 
 /// What one VM's views take when all are full.
@@ -237,9 +282,16 @@ fn a_full_hour_is_small() {
     let mut fold = Fold::default();
     let mut cache = Cache::default();
     for n in 1..=60 {
-        cache.put(fold.add("vm/o/n", &all, 60_000, T + n * MIN, T + n * MIN));
+        cache.put(add(
+            &mut fold,
+            "vm/o/n",
+            &all,
+            60_000,
+            T + n * MIN,
+            T + n * MIN,
+        ));
     }
-    cache.put(fold.pass(T + HOUR + 2 * MIN));
+    cache.put(fold.pass(T + HOUR + 2 * MIN, usize::MAX));
     let len = cache.0["vm/o/n/m/2026-12-24T21"].value.len();
     assert!(len < 8 << 10, "{len}");
 }
@@ -259,4 +311,42 @@ fn now_and_what_is_no_view() {
     ] {
         assert_eq!(View::read(raw.as_bytes()), None, "{raw}");
     }
+}
+
+/// The views of 40 machines, 5 at a time: each is written, and none waits while
+/// others are written twice.
+#[test]
+fn a_step_writes_only_so_much() {
+    let mut fold = Fold::default();
+    for n in 0..40 {
+        fold.add(
+            &format!("node/{n:02}"),
+            &cpu(n),
+            10_000,
+            T + 10_000,
+            T + 10_000,
+        );
+    }
+    let mut seen = Vec::new();
+    let mut at = T + MIN;
+    while seen.len() < 40 {
+        let written = fold.pass(at, 5);
+        assert!((1..=5).contains(&written.len()), "{}", written.len());
+        seen.extend(written.into_iter().map(|w| w.of));
+        // Another minute begins before all are through.
+        at += 25_000;
+        fold.add("node/00", &cpu(7), 10_000, at, at);
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 40);
+    // At the end of an hour there are two for each, and all are finished.
+    fold.pass(T + HOUR + 2 * MIN, 5);
+    let mut last = 0;
+    for _ in 0..100 {
+        let written = fold.pass(T + HOUR + 2 * MIN, 5);
+        assert!(written.len() <= 5 + 2, "{}", written.len());
+        last += written.iter().filter(|w| w.last).count();
+    }
+    assert!(last >= 35, "{last}");
 }

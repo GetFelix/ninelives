@@ -22,6 +22,7 @@ use crate::ready::ready;
 use crate::writes::{Published, WriteError};
 
 const ALERT: &str = include_str!("../../../../library/entries/getfelix/threshold-alert.toml");
+const JOIN: &str = include_str!("../../../../library/entries/getfelix/join-streams.toml");
 const MANIFEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OUT: &str = "wl.admission.out";
 const ID: &str = "boiler-alert";
@@ -650,6 +651,52 @@ fn i13_a_level_an_older_admission_would_lower_is_not_asked_of_it() {
 
 /// A module past one cache value, and the start of it on a cluster that has it
 /// as felixd stores one with the namespace's secret.
+/// An entry whose program goes by names: each has its stream in the spec, and
+/// a machine from before names would lose them, so none is asked.
+#[test]
+fn a_program_that_goes_by_names_gets_each_with_its_stream() {
+    let join = entry(&naming(JOIN, &wasm().hash));
+    let named = |name: &str| Stream::Named(name.to_owned());
+    let given = Given {
+        settings: [("key".to_owned(), "/sku".to_owned())].into(),
+        streams: [
+            ("in".to_owned(), named("shop.sales")),
+            ("reference".to_owned(), named("shop.products")),
+        ]
+        .into(),
+        module_bytes: 0,
+    };
+    let cluster = |reads: u32| {
+        let cluster = Cluster::new(Admission::Decides);
+        let mut log = cluster.log.borrow_mut();
+        for stream in ["shop.sales", "shop.products"] {
+            log.put(stream, 0, vec![1]);
+        }
+        put(&mut log, "nodes", "node-a", node(reads));
+        put(&mut log, "nodes", "node-b", node(reads));
+        drop(log);
+        cluster
+    };
+    let before = cluster(13);
+    let Err(NotStarted::NotReady(reasons)) = try_start(&before, &join, &given, None) else {
+        panic!("a machine without names was asked");
+    };
+    let words: Vec<&str> = reasons.iter().map(Reason::word).collect();
+    assert!(words.contains(&"machines_too_old"), "{words:?}");
+    assert!(before.nothing_written());
+
+    let cluster = cluster(14);
+    let started = try_start(&cluster, &join, &given, None).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+    let reads: Vec<&str> = started.reads.iter().map(|r| r.stream.as_str()).collect();
+    assert_eq!(reads, ["shop.sales", "shop.products"]);
+    let spec = asked(&join, &given).spec().unwrap();
+    let names = spec.names_at(0);
+    assert_eq!(names.reading("shop.sales"), Some("in"));
+    assert_eq!(names.reading("shop.products"), Some("reference"));
+    assert_eq!((spec.reads, spec.bindings_problem()), (14, None));
+}
+
 fn keyed() -> (Module, Entry, Cluster) {
     let module = Module::new(vec![7; felixd_core::module::MAX_WHOLE_BYTES + 1]);
     let entry = entry(&naming(ALERT, &module.hash));

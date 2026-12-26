@@ -28,9 +28,9 @@ const TABS: [(Tab, &str); 4] = [
 fn checklist() -> Vec<(&'static str, Act)> {
     let w = || "worker-1".to_string();
     vec![
-        ("See workloads, records and requests", Act::Watch),
+        ("See programs, records and requests", Act::Watch),
         ("Submit work on Run", Act::Submit),
-        ("Stop a workload", Act::Stop),
+        ("Stop a program", Act::Stop),
         ("See machines (Datacenter)", Act::Datacenter),
         ("Drain a machine", Act::Drain(w())),
         ("Reboot a machine", Act::Reboot(w())),

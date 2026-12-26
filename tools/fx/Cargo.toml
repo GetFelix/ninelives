@@ -50,9 +50,9 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
 # For `fx bind`'s one publish. The version ninelives-reader uses.
 felix-client = "=0.8.1"
-# The commit of felixd's tag v0.2.0-preview.4. A tag can be moved.
-felixd-core = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "a007f03bb68c7c7cdc7609f4df1ce78876b14c3f" }
-felixd-runtime = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "a007f03bb68c7c7cdc7609f4df1ce78876b14c3f" }
+# The commit of felixd's tag v0.2.0-preview.5. A tag can be moved.
+felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
+felixd-runtime = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
 # fx why reads spec records as JSON values. 1.0.157 has the fixes for
 # RUSTSEC-2026-0649, -0650 and -0659.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }

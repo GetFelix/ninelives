@@ -87,7 +87,7 @@ copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "00
 restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "docs/components/vm-ha.md"] }
 backups = { is = "built", since = 2026-12-25, see = ["plugins/vm-backup/src/controller.rs", "docs/components/vm-backup.md"] }
 apps-library = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "library/src/state.rs"] }
-figures = { is = "built", since = 2026-12-25, see = ["system/figures", "docs/components/figures.md"] }
+figures = { is = "built", since = 2026-12-25, see = ["system/figures", "system/figures-service", "system/figures-workloads"] }
 core-only = { is = "decided", since = 2026-12-23, see = ["0019", "0018"] }
 # Programs
 program = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/contract.md", "scripts/smoke_cluster.py"] }
@@ -127,6 +127,8 @@ import = { is = "built", since = 2026-12-25, see = ["plugins/vm-import/src", "to
 volume = { is = "decided", since = 2026-12-25, see = ["0032", "docs/components/volumes-and-networks.md"] }
 one-copy = { is = "built", since = 2026-12-23, see = ["plugins/storage-local/src", "0021"] }
 two-copies = { is = "built", since = 2026-12-25, see = ["plugins/storage-replicated/src", "0022"] }
+app-copy = { is = "decided", since = 2026-12-25, see = ["docs/components/copies-and-undo.md", "0035"] }
+password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "docs/components/credentials.md", "0034"] }
 instant-snapshots = { is = "decided", since = 2026-12-25, see = ["0033", "docs/experiments/instant-snapshots"] }
 images = { is = "built", since = 2026-12-25, see = ["plugins/vm-images/src", "#526"] }
 backup-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/repo.rs", "#442"] }
@@ -589,12 +591,14 @@ id = "storage"
 at = "one-copy"
 lane = "do"
 today = "The store for VM disks, the second copy, and image and backup handling are written. No cluster uses them yet."
-records = ["0021", "0022", "0029", "0032", "0033"]
+records = ["0021", "0022", "0029", "0032", "0033", "0034", "0035"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "Disks on two machines", file = "docs/components/storage-replicated.md" },
   { name = "VM images", file = "docs/components/vm-images.md" },
   { name = "Backups", file = "docs/components/vm-backup.md" },
+  { name = "Passwords", file = "docs/components/credentials.md" },
+  { name = "Copies and undo", file = "docs/components/copies-and-undo.md" },
 ]
 [[parts.blocks]]
 rows = [
@@ -608,7 +612,8 @@ rows = [
     { id = "one-copy", name = "One copy", code = "storage-local", text = "Its VM stays where the disk is." },
     { id = "two-copies", name = "Two copies", code = "storage-replicated", text = "A write waits for both. Offered once it is measured on real disks." },
   ] },
-  { boxes = [{ id = "instant-snapshots", name = "Instant snapshots", text = "on a disk area of its own, formatted as XFS" }] },
+  { boxes = [{ id = "instant-snapshots", name = "Instant snapshots", text = "on a disk area of its own, formatted as XFS" },
+    { id = "app-copy", name = "A copy to try things on", code = "fx app copy", text = "Cut off from everything, and the first to go when the disk fills up" }] },
 ]
 [[parts.blocks]]
 title = "In an S3 store, encrypted"
@@ -619,6 +624,11 @@ rows = [
   ] },
   { arrows = ["down"], label = "ask for a link" },
   { boxes = [{ id = "links", tone = "out", name = "Links that expire", code = "nl-links", text = "One service will have the store’s key and sign a link for each fetch, so machines that run VMs never hold the key." }] },
+]
+[[parts.blocks]]
+title = "Passwords for stores and boxes"
+rows = [
+  { boxes = [{ id = "password-keeper", tone = "out", name = "Kept sealed", code = "nl-credentials", text = "Only core machines can open one. They give it to the one service whose work needs it, and nobody can read it back." }] },
 ]
 [[parts.blocks]]
 title = "On a storage box you already have"

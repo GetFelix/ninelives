@@ -4,10 +4,14 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "Reads a Proxmox VM backup and says what of it comes over to NineLives (#341)"
+description = "Reads a VM from Proxmox, ESXi or VirtualBox and says what of it comes over to NineLives (#341)"
 publish = false
 
 [dependencies]
+# Inflates the pieces of a stream-optimized vmdk. fx's version.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+# The sums in an export's manifest: SHA-1, SHA-256 and SHA-512. fx's version.
+ring = { version = "0.17.14", default-features = false }
 
 [lints]
 workspace = true

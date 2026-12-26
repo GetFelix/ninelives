@@ -102,14 +102,19 @@ fn write_all(fd: impl AsFd, mut bytes: &[u8]) -> io::Result<()> {
 }
 
 impl Data for DataDir {
+    /// Looked up as a path only (`O_PATH`), so its directory need not be
+    /// readable: `exists("people")` asks about `$DATA` itself, which a
+    /// service's Landlock rules never let it open to read. A link as the
+    /// last name is there; a link on the way is refused.
     fn exists(&self, path: &str) -> io::Result<bool> {
-        let (parent, name) = split(path)?;
-        let dir = match self.dir(parent) {
-            Ok(d) => d,
-            Err(e) if absent(&e) => return Ok(false),
-            Err(e) => return Err(e),
-        };
-        match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        split(path)?;
+        match rustix::fs::openat2(
+            &self.root,
+            path,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+            RESOLVE,
+        ) {
             Ok(_) => Ok(true),
             Err(rustix::io::Errno::NOENT) => Ok(false),
             Err(e) => Err(e.into()),

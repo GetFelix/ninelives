@@ -14,8 +14,10 @@ pub mod read;
 
 pub use body::{BodyError, VmAsk};
 pub use pick::{Machine, Reason};
+pub use placement::undo::{Change, Left, Request, Undo, undo};
 pub use placement::{
     Action, Answer, Cause, Input, NicOut, Outcome, Output, Placement, Refusal, VolumeView,
+    Whereabouts, where_key,
 };
 
 /// The firmware's variable store: one volume per VM, of

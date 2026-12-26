@@ -328,7 +328,7 @@ cluster before this.
 that lets a caller grant one node's `node.manage` only to that node's own
 group, and nothing over any other object. Once Felix has it, the operator
 role should hold that right in place of these two, and the seed should
-drop them. The issue for Felix is written but not filed.
+drop them.
 
 **fx does not read first.** An operator's `rbac.view` is over the tenant,
 and Felix lists a rule over a node, and a grouping to a role whose rules
@@ -554,7 +554,7 @@ Accepted on 2026-12-25 with the pick in each row; the other options are kept for
    write a new storage machine's node grant, and fx writes only that one
    node's `node.manage` rule and its grouping. Why: without it no storage
    machine can join after formation, and Felix has no narrower right yet.
-   The cost, as he saw it: a stolen operator token can then grant any
+   The cost: a stolen operator token can then grant any
    cluster-wide right, such as managing tenants or reading the audit log.
    The other ways are under [A storage machine joined after
    formation](#a-storage-machine-joined-after-formation). Replace the two

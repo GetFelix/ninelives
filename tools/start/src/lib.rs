@@ -2,6 +2,8 @@
 //!
 //! - [`start()`]: starts an entry of the workload library under a new name.
 //! - [`ready()`]: whether it could, and what is missing. It writes nothing.
+//! - [`reads()`]: the part of it that is about the age of the cluster's felixd,
+//!   for a workload that is no entry.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
 //! - [`writes`]: the two things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
@@ -21,6 +23,6 @@ pub use ask::{
     Accepted, Module, Settled, Stopped, Unpublished, ask, decisions_stream, publish_at_tail,
     put_module, wait_for,
 };
-pub use ready::{Ready, Reason, ready};
+pub use ready::{Ready, Reason, reads, ready};
 pub use start::{NotStarted, Read, Start, Started, start, start_checked};
 pub use writes::connect;

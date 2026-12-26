@@ -16,6 +16,7 @@ sandbox. `components/SHA256SUMS` lists them, and a test checks each against it.
 | `window.wasm` | felixd's `workloads/window` | felixd v0.1.1 |
 | `faulty.wasm` | felixd's `workloads/faulty`: asks for effects, keeps counters | felixd v0.2.0-preview.2 |
 | `threshold.wasm` | felixd's `workloads/threshold`: its limits are settings | felixd v0.2.0-preview.4 |
+| `join.wasm` | felixd's `workloads/join`: it goes by the names of its two streams | felixd v0.2.0-preview.5 |
 | `witness.wasm` | `witness.rs` here: its state is everything each step was given | felixd v0.2.0-preview.2 |
 
 `fx_components.rs` is the program that builds them, as a felixd-testkit
@@ -46,10 +47,12 @@ cargo run --locked -q -p felixd-testkit --example fx_components -- \
   $fixtures/components faulty.wasm witness.wasm
 ```
 
-`threshold.wasm` is the file of that name in felixd's release:
+`threshold.wasm` and `join.wasm` are the files of those names in felixd's releases:
 
 ```sh
 gh release download v0.2.0-preview.4 -R GetFelix/felixd -p threshold.wasm \
+  -D $fixtures/components
+gh release download v0.2.0-preview.5 -R GetFelix/felixd -p join.wasm \
   -D $fixtures/components
 ```
 

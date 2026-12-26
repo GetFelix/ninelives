@@ -1,5 +1,5 @@
-//! Workloads: every workload, its holder and how far behind it is, and the
-//! detail of the one picked.
+//! Programs: every program, its holder and how far behind it is, and the
+//! detail of the one picked. felixd and the code call them workloads.
 
 use dioxus::prelude::*;
 
@@ -34,7 +34,7 @@ fn hex_of(text: &str, max: usize) -> String {
 }
 
 #[component]
-pub(crate) fn Workloads() -> Element {
+pub(crate) fn Programs() -> Element {
     let mut moment = use_context::<Moment>();
     let mut tab = use_signal(|| Tab::Records);
     let rec_sel = use_signal(|| 9412u32);
@@ -44,7 +44,7 @@ pub(crate) fn Workloads() -> Element {
 
     let feed = use_context::<Feed>();
     let read = feed.workloads.read();
-    let notice = read.notice("workloads");
+    let notice = read.notice("programs");
     let all = read.value().cloned().unwrap_or_default();
     drop(read);
     let tally = Tally::of(&all);
@@ -63,13 +63,13 @@ pub(crate) fn Workloads() -> Element {
     let Some(w) = w else {
         return rsx! {
             PageHead {
-                title: "Workloads",
-                lede: "Every workload, its holder and how far behind it is.",
+                title: "Programs",
+                lede: "Every program, its holder and how far behind it is. felixd calls them workloads.",
             }
             ReadNotice { notice }
         };
     };
-    // The sample knows more of a workload than the list says.
+    // The sample knows more of a program than the list says.
     let whole = feed.whole;
     let is_ta = whole && w.name == "temp-alerts";
     let is_cam = whole && w.name == "cam-dedupe";
@@ -117,8 +117,8 @@ pub(crate) fn Workloads() -> Element {
 
     rsx! {
         PageHead {
-            title: "Workloads",
-            lede: if whole { "Every workload, its holder and how far behind it is. Pick one to see its records, lease history, effects, spec and state.".to_string() } else { "Every workload, its holder and how far behind it is.".to_string() },
+            title: "Programs",
+            lede: if whole { "Every program, its holder and how far behind it is. felixd calls them workloads. Pick one to see its records, lease history, effects, spec and state.".to_string() } else { "Every program, its holder and how far behind it is. felixd calls them workloads.".to_string() },
             actions: rsx! {
                 if whole {
                     Link { class: "btn", to: Route::Run {}, "Run new work" }
@@ -130,7 +130,7 @@ pub(crate) fn Workloads() -> Element {
 
         div { class: "kpis",
             Kpi {
-                label: "Workloads",
+                label: "Programs",
                 value: "{tally.all}",
                 hero: "primary",
                 "{tally.running} running"
@@ -172,13 +172,13 @@ pub(crate) fn Workloads() -> Element {
         }
 
         Panel {
-            title: "All workloads",
+            title: "All programs",
             meta: format!("{} · needs you first · press a row to open it below", tally.all),
-            Scroll { label: "All workloads",
+            Scroll { label: "All programs",
                 table { class: "table", style: "min-width:680px",
                     thead {
                         tr {
-                            th { style: "width:20%", "Workload" }
+                            th { style: "width:20%", "Program" }
                             th { style: "width:14%", "Holder" }
                             th { class: "num", style: "width:8%", "Epoch" }
                             th { style: "width:30%", "State" }
@@ -313,7 +313,7 @@ pub(crate) fn Workloads() -> Element {
             }
         }
         if !whole {
-            // Its key starts it afresh for another workload.
+            // Its key starts it afresh for another program.
             for name in [w.name.clone()] {
                 Records { key: "{name}", workload: name.clone(), written: w.written.clone() }
             }
@@ -322,7 +322,7 @@ pub(crate) fn Workloads() -> Element {
         if is_ta {
             nav {
                 class: "tabbar",
-                "aria-label": "Workload views",
+                "aria-label": "Program views",
                 style: "margin-top:var(--space-4)",
                 for (t , label) in TABS {
                     a {

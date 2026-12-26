@@ -521,7 +521,7 @@ may do from Felix's RBAC and admission's grants, so a compromised or buggy
 mission control can do no more than the person's own token. The threats it
 adds are on the client, in the threat model's section on
 [the person's computer](../threat-model.md#the-persons-computer) (T110 to
-T118). In short:
+T120). In short:
 
 - **A malicious script in the page** could press the person's buttons. It
   cannot read the token, which stays in the app outside the page. Defences:
@@ -529,9 +529,11 @@ T118). In short:
   policy. The browser build's (`csp.txt`) allows only the app's own files. The
   desktop build's (`DESKTOP_POLICY` in `src/main.rs`) keeps the page from
   loading from or connecting to another computer; it has to allow inline
-  script, which Dioxus starts from.
-- **A stolen refresh token** (desktop, mobile) is kept in the platform key
-  store, never in a file, and is revoked with the person's Felix principal.
+  script, which Dioxus starts from. It is not a wall: T111 lists the ways out
+  that it leaves, one of which is the connect form.
+- **A stolen refresh token.** Mission Control holds none yet. Signing in will
+  keep it in the platform key store, never in a file, and it is revoked with
+  the person's Felix principal.
 - **An IdP that asserts any group** gets only grants made to
   `group:<that issuer>#...`, because Felix prefixes every group with its
   issuer; adding an issuer needs `tenant.manage`.

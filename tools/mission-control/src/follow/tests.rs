@@ -158,6 +158,21 @@ fn a_request_has_its_asker_and_its_answer() {
 }
 
 #[test]
+fn hidden_characters_are_replaced() {
+    for c in [
+        '\u{ad}',
+        '\u{202e}',
+        '\u{200b}',
+        '\u{3164}',
+        '\u{e0041}',
+        '\u{7}',
+    ] {
+        assert_eq!(clean(&format!("a{c}b")), "a\u{fffd}b", "{c:?}");
+    }
+    assert_eq!(clean("Grüße 東京 🐈"), "Grüße 東京 🐈");
+}
+
+#[test]
 fn long_text_is_cut() {
     assert_eq!(clean(&"x".repeat(MOST)).chars().count(), MOST);
     assert!(clean(&"x".repeat(MOST + 1)).ends_with('…'));

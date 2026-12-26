@@ -146,12 +146,12 @@ fn main() {
 }
 
 /// What the page in the desktop window may load and reach: the app's own files,
-/// and Dioxus, which draws over a socket on this computer. A script that got
-/// into the page could not send what is on it to another computer from there.
-/// Dioxus starts from an inline script and evaluates strings, so those two stay
-/// allowed here, as they are not in the web build (`csp.txt`).
+/// and Dioxus, which draws over a socket on this computer. Dioxus starts from an
+/// inline script and evaluates strings, so those two stay allowed here, as they
+/// are not in the web build (`csp.txt`). The app's files are at `dioxus:`, and on
+/// Windows at `'self'`. The policy leaves ways out: docs/threat-model.md, T111.
 #[cfg(feature = "desktop")]
-const DESKTOP_POLICY: &str = "default-src 'none'; script-src dioxus: 'unsafe-inline' 'unsafe-eval'; style-src dioxus: 'unsafe-inline'; img-src dioxus: data:; font-src dioxus: data:; connect-src dioxus: ws://127.0.0.1:*; base-uri 'none'; form-action 'none'";
+const DESKTOP_POLICY: &str = "default-src 'none'; script-src 'self' dioxus: 'unsafe-inline' 'unsafe-eval'; style-src 'self' dioxus: 'unsafe-inline'; img-src 'self' dioxus: data:; font-src 'self' dioxus: data:; connect-src 'self' dioxus: ws://127.0.0.1:*; base-uri 'none'; form-action 'none'";
 
 /// The web build's page, so the desktop one also says its language. dx fills
 /// in the title there; here nothing does.
@@ -178,7 +178,10 @@ fn main() {
     let config = Config::new()
         .with_menu(None)
         .with_window(window)
-        .with_custom_index(desktop_page(TITLE));
+        .with_custom_index(desktop_page(TITLE))
+        // Asked about addresses that are neither the app's nor the web's, such
+        // as `file:`. The app has no link to one.
+        .with_navigation_handler(|_| false);
     dioxus::LaunchBuilder::desktop()
         .with_cfg(config)
         .launch(App);
@@ -241,20 +244,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_desktop_page_reaches_no_other_computer() {
+    fn the_desktop_policy_names_no_other_computer() {
         let page = desktop_page("a title");
         assert!(page.contains("<title>a title</title>"));
         assert!(page.contains(&format!(
             r#"<meta http-equiv="Content-Security-Policy" content="{DESKTOP_POLICY}">"#
         )));
-        let places = DESKTOP_POLICY
-            .split([';', ' '])
-            .filter(|w| w.contains([':', '*']));
-        for place in places {
-            assert!(
-                ["dioxus:", "data:", "ws://127.0.0.1:*"].contains(&place),
-                "{place}"
-            );
+        let known = [
+            "'none'",
+            "'self'",
+            "'unsafe-inline'",
+            "'unsafe-eval'",
+            "dioxus:",
+            "data:",
+            "ws://127.0.0.1:*",
+        ];
+        for directive in DESKTOP_POLICY.split(';') {
+            for source in directive.split_whitespace().skip(1) {
+                assert!(known.contains(&source), "{source}");
+            }
         }
+        assert!(DESKTOP_POLICY.starts_with("default-src 'none';"));
     }
 }

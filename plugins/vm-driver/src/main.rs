@@ -23,7 +23,7 @@ use nl_vm_console::driver::{APP_SOCKET, SOCKET as CONSOLE_SOCKET, listen, serve_
 use nl_vm_driver::machine::Machine;
 use nl_vm_driver::plugin::VmPlugin;
 use nl_vm_driver::pool::Pool;
-use nl_vm_driver::qemu::{AppHost, PoolLauncher, QemuHost};
+use nl_vm_driver::qemu::{AppHost, PoolLauncher, QemuHost, TEND};
 use nl_vm_driver::service::{self, Args, USAGE};
 use nl_vm_driver::taps::NetBridge;
 use nl_vm_driver::volumes::StorageLocal;
@@ -104,6 +104,7 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
     if let Some(uid) = args.app_peer {
         serve(&plugin, &args.run.join(socket_name(APP_SOCKET)), uid, true);
     }
+    tend(&plugin);
     let client = loop {
         match felix.connect().await {
             Ok(c) => break Arc::new(c),
@@ -176,6 +177,23 @@ fn serve(plugin: &Arc<VmPlugin<Host>>, path: &Path, uid: u32, app: bool) {
                 say(&format!("{name}: {e}"));
                 std::thread::sleep(Duration::from_millis(100));
             }
+        }
+    });
+}
+
+/// Looks every second whether a copy's VMs have to stand still for want of room.
+fn tend(plugin: &Arc<VmPlugin<Host>>) {
+    let plugin = plugin.clone();
+    tokio::spawn(async move {
+        let mut failed = false;
+        loop {
+            let looked = plugin.host.tend().await;
+            // Once for each time that storage-local goes silent.
+            if let (Err(e), false) = (&looked, failed) {
+                say(&format!("whether copies have room: {e:#}"));
+            }
+            failed = looked.is_err();
+            tokio::time::sleep(TEND).await;
         }
     });
 }

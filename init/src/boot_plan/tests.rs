@@ -7,7 +7,7 @@ enum Call {
     MountData,
     /// `absent` asked about this file.
     Absent(String),
-    OpenConfigPartition,
+    OpenConfigPartition(&'static str),
     DataDir(String),
     TpmDevice(tpm::Access),
     Volumes,
@@ -61,7 +61,10 @@ struct Fake {
     fail_launcher: Option<(&'static str, Failure)>,
     /// Whether the file `absent` asks about is absent.
     absent: bool,
-    config_partition: Result<(), Failure>,
+    /// Files that are there though `absent` is true.
+    present: Vec<&'static str>,
+    /// Partitions whose open fails, by label, with the failure.
+    failed_partitions: Vec<(&'static str, Failure)>,
     tpm_device: Result<tpm::Device, i32>,
     ptp_device: Result<ptp::Device, i32>,
     device: Result<devices::Given, i32>,
@@ -92,7 +95,8 @@ impl Default for Fake {
             request: Ok(()),
             fail_launcher: None,
             absent: true,
-            config_partition: Ok(()),
+            present: Vec::new(),
+            failed_partitions: Vec::new(),
             tpm_device: Ok(tpm::Device::Given),
             ptp_device: Ok(ptp::Device::Given),
             device: Ok(devices::Given::Given),
@@ -122,11 +126,14 @@ impl BootOps for Fake {
     }
     fn absent(&mut self, file: &str) -> bool {
         self.calls.push(Call::Absent(file.to_owned()));
-        self.absent
+        self.absent && !self.present.contains(&file)
     }
-    fn open_config_partition(&mut self) -> Result<(), Failure> {
-        self.calls.push(Call::OpenConfigPartition);
-        self.config_partition
+    fn open_config_partition(&mut self, label: &'static str) -> Result<(), Failure> {
+        self.calls.push(Call::OpenConfigPartition(label));
+        self.failed_partitions
+            .iter()
+            .find(|(l, _)| *l == label)
+            .map_or(Ok(()), |(_, f)| Err(*f))
     }
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)> {
         self.calls.push(Call::DataDir(dir.path.clone()));
@@ -1498,12 +1505,13 @@ fn a_first_boot_opens_the_config_partition_before_the_launchers() {
     assert_eq!(emergency(&mut fake), None);
     let mount = position(&fake.calls, &Call::MountData);
     let role = position(&fake.calls, &Call::Absent("join/role".to_owned()));
-    let open = position(&fake.calls, &Call::OpenConfigPartition);
+    let open = position(&fake.calls, &Call::OpenConfigPartition("ninelives-config"));
     let join = position(&fake.calls, &Call::Launcher("join".to_owned()));
     assert!(mount < role && role < open && open < join);
     assert!(open < position(&fake.calls, &Call::OpenPowerButtons));
     let records = config_partition_records(&fake.calls);
     assert_eq!(records.len(), 1);
+    assert_eq!(records[0].service, Some("join"));
     assert_eq!(records[0].step, Some(CONFIG_PARTITION));
     assert_eq!(records[0].result, Some("opened"));
     assert_eq!(records[0].error, None);
@@ -1520,7 +1528,12 @@ fn a_role_on_the_data_partition_opens_nothing() {
     };
     assert_eq!(emergency(&mut fake), None);
     assert!(fake.calls.contains(&Call::Absent("join/role".to_owned())));
-    assert!(!fake.calls.contains(&Call::OpenConfigPartition));
+    assert!(
+        !fake
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::OpenConfigPartition(_)))
+    );
     assert!(config_partition_records(&fake.calls).is_empty());
 }
 
@@ -1546,7 +1559,12 @@ fn no_join_or_no_data_partition_opens_nothing() {
     ] {
         run(&mut fake);
         assert!(!fake.calls.iter().any(|c| matches!(c, Call::Absent(_))));
-        assert!(!fake.calls.contains(&Call::OpenConfigPartition));
+        assert!(
+            !fake
+                .calls
+                .iter()
+                .any(|c| matches!(c, Call::OpenConfigPartition(_)))
+        );
     }
 }
 
@@ -1740,7 +1758,7 @@ fn a_failed_config_partition_is_recorded_and_boot_goes_on() {
     };
     let mut fake = Fake {
         config: Ok(with_join()),
-        config_partition: Err(failure),
+        failed_partitions: vec![("ninelives-config", failure)],
         ..Fake::default()
     };
     let planned = run(&mut fake);
@@ -1800,12 +1818,13 @@ fn an_absent_provisioning_file_opens_the_config_partition() {
     assert_eq!(emergency(&mut fake), None);
     assert!(!fake.calls.contains(&Call::Absent("join/role".to_owned())));
     let gate = position(&fake.calls, &Call::Absent("issuer/registry".to_owned()));
-    let open = position(&fake.calls, &Call::OpenConfigPartition);
+    let open = position(&fake.calls, &Call::OpenConfigPartition("ninelives-config"));
     let launcher = position(&fake.calls, &Call::Launcher("issuer-provision".to_owned()));
     assert!(position(&fake.calls, &Call::MountData) < gate);
     assert!(gate < open && open < launcher);
     let records = config_partition_records(&fake.calls);
     assert_eq!(records.len(), 1);
+    assert_eq!(records[0].service, Some("issuer-provision"));
     assert_eq!(records[0].step, Some(CONFIG_PARTITION));
     assert_eq!(records[0].result, Some("opened"));
 }
@@ -1824,7 +1843,12 @@ fn a_present_provisioning_file_opens_nothing() {
         fake.calls
             .contains(&Call::Absent("issuer/registry".to_owned()))
     );
-    assert!(!fake.calls.contains(&Call::OpenConfigPartition));
+    assert!(
+        !fake
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::OpenConfigPartition(_)))
+    );
     assert!(config_partition_records(&fake.calls).is_empty());
 }
 
@@ -1947,6 +1971,145 @@ fn group_devices_are_given_and_never_stop_boot() {
     let mut fake = Fake::default();
     run(&mut fake);
     assert!(!fake.calls.iter().any(|c| matches!(c, Call::Device(_))));
+}
+
+/// An issuer image's two provisioning services, each on its own partition
+/// (issuer.md, "`nl-people` beside the issuer").
+fn with_people() -> &'static [u8] {
+    let text = format!(
+        "{}\n[[service]]\n\
+         name = \"people-provision\"\n\
+         roles = [\"core\", \"storage\", \"worker\"]\n\
+         phase = 2\n\
+         kind = \"once\"\n\
+         config_partition = \"people/config\"\n\
+         partition_label = \"ninelives-people\"\n\
+         exec = [\"/usr/lib/ninelives/nl-people\", \"provision\", \"--data\", \"/var/lib/ninelives\"]\n\
+         uid = 1011\n\
+         gid = 1011\n\
+         state_dir = \"people\"\n\
+         quota = \"16M\"\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/issuer.bpf\"\n\
+         landlock.write = [\"/var/lib/ninelives/people\"]\n\
+         stop_timeout_s = 5\n\
+         run_timeout_s = 300\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+         memory_max = \"128M\", io_weight = 100, pids_max = 16 }}\n",
+        std::str::from_utf8(with_provisioning()).unwrap(),
+    );
+    Box::leak(text.into_bytes().into_boxed_slice())
+}
+
+#[test]
+fn the_config_with_two_provisioning_services_passes() {
+    assert!(
+        config::load(with_people()).is_ok(),
+        "{:?}",
+        config::load(with_people()).err()
+    );
+}
+
+/// Each provisioning service's own file decides for its own partition,
+/// which is opened by its own label before its launcher, and recorded
+/// under its name.
+#[test]
+fn each_absent_file_opens_its_own_partition() {
+    let mut fake = Fake {
+        config: Ok(with_people()),
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let issuer = position(&fake.calls, &Call::OpenConfigPartition("ninelives-config"));
+    let people = position(&fake.calls, &Call::OpenConfigPartition("ninelives-people"));
+    assert!(position(&fake.calls, &Call::Absent("issuer/registry".to_owned())) < issuer);
+    assert!(position(&fake.calls, &Call::Absent("people/config".to_owned())) < people);
+    assert!(issuer < position(&fake.calls, &Call::Launcher("issuer-provision".to_owned())));
+    assert!(people < position(&fake.calls, &Call::Launcher("people-provision".to_owned())));
+    let records = config_partition_records(&fake.calls);
+    let shown: Vec<_> = records
+        .iter()
+        .map(|r| (r.service, r.step, r.result))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                Some("issuer-provision"),
+                Some(CONFIG_PARTITION),
+                Some("opened")
+            ),
+            (
+                Some("people-provision"),
+                Some(CONFIG_PARTITION),
+                Some("opened")
+            ),
+        ]
+    );
+}
+
+/// One service provisioned, the other not: only the other's partition is
+/// opened.
+#[test]
+fn a_provisioned_service_s_partition_stays_shut_beside_the_other() {
+    let mut fake = Fake {
+        config: Ok(with_people()),
+        present: vec!["issuer/registry"],
+        ..Fake::default()
+    };
+    assert_eq!(emergency(&mut fake), None);
+    let opened: Vec<_> = fake
+        .calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::OpenConfigPartition(l) => Some(*l),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, ["ninelives-people"]);
+    let records = config_partition_records(&fake.calls);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].service, Some("people-provision"));
+}
+
+/// A missing or duplicated `ninelives-people` is recorded under the
+/// service it was for, with its own step, and changes nothing for the
+/// other: boot goes on, neither degraded nor an emergency.
+#[test]
+fn a_failed_people_partition_is_recorded_under_its_service_alone() {
+    for step in [
+        crate::config_partition::NOT_FOUND,
+        crate::config_partition::TWO_MATCHES,
+    ] {
+        let mut fake = Fake {
+            config: Ok(with_people()),
+            failed_partitions: vec![("ninelives-people", Failure { step, errno: 2 })],
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!(planned.emergency, None);
+        assert_eq!(planned.degraded, None);
+        let records = config_partition_records(&fake.calls);
+        let shown: Vec<_> = records
+            .iter()
+            .map(|r| (r.service, r.step, r.result, r.error))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    Some("issuer-provision"),
+                    Some(CONFIG_PARTITION),
+                    Some("opened"),
+                    None
+                ),
+                (Some("people-provision"), Some(step), None, Some(2)),
+            ]
+        );
+        assert!(
+            fake.calls
+                .contains(&Call::Launcher("people-provision".to_owned()))
+        );
+    }
 }
 
 fn volume_records(calls: &[Call]) -> Vec<Record> {

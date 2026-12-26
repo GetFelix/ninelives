@@ -46,16 +46,28 @@ fn a_vm_and_a_volume_from_their_events() {
             ..
         }) if o == "web-1"
     ));
-    let gone = event(&bytes(
-        "storage-local.volume.v1a-d0",
-        2,
-        json!({"state": "deleted", "hosts": ["pve-2"]}),
-    ))
-    .unwrap();
+    let input_of = |state: &str| {
+        let bytes = bytes(
+            "storage-local.volume.v1a-d0",
+            2,
+            json!({"state": state, "hosts": ["pve-2"]}),
+        );
+        input(&event(&bytes).unwrap())
+    };
     assert!(matches!(
-        input(&gone),
+        input_of("deleted"),
         Some(Input::Volume { length: None, .. })
     ));
+    // Not there, and its delete hasn't been taken: too short for any VM.
+    for state in ["absent", "lost"] {
+        assert!(matches!(
+            input_of(state),
+            Some(Input::Volume {
+                length: Some(0),
+                ..
+            })
+        ));
+    }
     assert_eq!(
         input(&event(&bytes("net-bridge.port.x", 1, json!({}))).unwrap()),
         None

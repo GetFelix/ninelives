@@ -100,13 +100,13 @@ pub(crate) fn run() -> Booted {
         watchdog: None,
         kernel_log: None,
         data: None,
-        config: None,
+        config: Vec::new(),
         launchers: Vec::new(),
     };
     let planned = boot_plan::run(&mut ops);
-    // The holder's launcher took the config partition; should none have
-    // been forked, PID 1 still holds no copy past step 9 (I11).
-    ops.config = None;
+    // Each holder's launcher took its partition; should one not have been
+    // forked, PID 1 still holds no copy past step 9 (I11).
+    ops.config.clear();
 
     // The role, as root before the drop, because phase 0 loads the packet
     // filter for it (init.md, step 10). On a later boot the join's uid
@@ -250,9 +250,9 @@ struct Linux {
     watchdog: Option<Watchdog>,
     kernel_log: Option<OwnedFd>,
     data: Option<OwnedFd>,
-    /// The config partition, when boot opened it, until its holder's
-    /// launcher has its copy. Never read here.
-    config: Option<OwnedFd>,
+    /// Each provisioning partition boot opened, by its label, until its
+    /// holder's launcher has its copy. Never read here.
+    config: Vec<(&'static str, OwnedFd)>,
     launchers: Vec<Option<Launcher>>,
 }
 
@@ -277,10 +277,12 @@ impl BootOps for Linux {
             .is_some_and(|data| data::beneath::absent(data, file))
     }
 
-    fn open_config_partition(&mut self) -> Result<(), Failure> {
+    fn open_config_partition(&mut self, label: &'static str) -> Result<(), Failure> {
         let mut sysfs = config_partition::linux::Sysfs::default();
-        config_partition::open(&mut sysfs)?;
-        self.config = sysfs.fd;
+        config_partition::open(&mut sysfs, label)?;
+        if let Some(fd) = sysfs.fd {
+            config_partition::keep(&mut self.config, label, fd);
+        }
         Ok(())
     }
 
@@ -462,14 +464,10 @@ impl BootOps for Linux {
         }
         // One entry per service, so the loop finds each by the config's
         // order.
-        // The holder's launcher alone gets the config partition, the join's
-        // or the `config_partition` service's; PID 1's copy is closed once
-        // it is forked, whatever came of it.
-        let config = if service.holds_config_partition() {
-            self.config.take()
-        } else {
-            None
-        };
+        // A holder's launcher alone gets its partition, the join's or a
+        // `config_partition` service's, by the label it names; PID 1's copy
+        // is closed once it is forked, whatever came of it.
+        let config = config_partition::take(&mut self.config, service.config_label());
         #[cfg(not(feature = "test-image"))]
         let launcher = fork_launcher(service, data, config.as_ref());
         #[cfg(feature = "test-image")]

@@ -15,6 +15,7 @@ same thing for the same record.
 | `names` | The name service's tree, what a path names in it for one person, and reading it again cheaply |
 | `resources` | Plugins' resources: what their controller wants from its view in `views`, what their driver saw from `observed`, and which of the drivers' events on `obs.<plugin>` are about one, for fx's `/vm` and mission control's tree |
 | `volumes` | Volumes from `vm-placement`'s record of each on `wl.vm-placement.out`, for fx's `/vol`, folded on from the last look when followed |
+| `credentials` | Stored passwords and keys, by what each core machine says of them in the cache `credentials` of `system`: names, versions, targets, never a value |
 | `networks` | Networks and each card's lease from the address controller's records on `wl.ipam.out`, for fx's `/net` and `fx network change` |
 | `vms` | A VM's description as admission last granted it, and its disks by volume, for attaching, detaching and reconfiguring; the latest granted request about any typed resource, for `if` |
 | `follow` | A cluster looked at again and again, for a page that is live |

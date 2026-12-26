@@ -199,6 +199,41 @@ of without an outcome waits a week for it. The driver that runs the
 steps on each machine (the snapshot, the pause, `nl-backup` with its
 descriptors) and restore are not built yet.
 
+### As built: the steps on a machine
+
+Each machine's storage-local program runs the steps
+([`plugins/storage-local-driver`](../../plugins/storage-local-driver/)'s
+`backup`), beside its volumes and on the same store, since only the store
+takes a snapshot and hands out its descriptor (B6). It is a second plugin
+of the same host loop, `vm-backup`: it claims `<host>.vm-backup`, follows
+`vm-backup.host.<host>` in vm-backup's view, and holds each step's claim
+while it runs. `nl-backup` does the work over the socket it serves, so the
+program starts no process and holds none of the bucket's secrets.
+
+1. A step's status says `started`, and nothing more happens until the
+   controller writes its entry again with `go`.
+2. A backup takes a snapshot of every volume of the VM on this machine (its
+   owner is the VM), only while none of them is attached: until the pause of
+   0033 is measured and built, only a stopped VM is backed up, and a running
+   one fails with that reason. `nl-backup back-up` gets the snapshots'
+   descriptors, each disk's serial being its volume's id, a spec that lists
+   the disks and their lengths, and the go's `started_s` as the backup's
+   time. The snapshots are deleted whatever came of it. A prune runs
+   `delete` for each backup it names; a collection runs `collect`.
+3. Its status says how it ended: `backed_up`, `pruned`, `collected`, or
+   `failed` with `nl-backup`'s reason. What a step did is kept in a file per
+   step on the machine, so a restart neither runs it twice nor forgets that
+   it began. One under way when the program stopped ends `unknown`, and the
+   controller waits out its deadline: `nl-backup` may finish it unseen.
+4. Off the list, its file and any snapshot of its name go, and its claim
+   is let go of.
+
+What the machine's storage-local service needs beside its own rights: the
+claims and observed entries of plugin `vm-backup` in the driver caches, read
+of vm-backup's `desired` view in `system`, and publish on `obs.vm-backup`.
+Not built yet: the spec of the VM itself (its CPUs, memory and cards) in the
+backup, and restore.
+
 ### Retention and collection
 
 The controller plans which backups to keep with the policy's `last`,

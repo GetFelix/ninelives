@@ -15,11 +15,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use felix_client::Client;
+use felixd_driver::desired::Place;
 use nl_driver_host::felix::{Felix, Node};
 use nl_driver_host::{Config, SYSTEM, placement};
 use nl_storage_local::attach::{Service, listen};
 use nl_storage_local::tries::LOOK;
 use nl_storage_local::{DEFAULT_IMAGE_LIMIT, Store};
+use nl_storage_local_driver::backup::{self, BackupPlugin, Socket};
 use nl_storage_local_driver::fetch::Fetcher;
 use nl_storage_local_driver::plugin::{ImageVolumes, StoreVolumes, VolumePlugin, Volumes};
 use nl_storage_local_driver::service::{Args, USAGE, sizes};
@@ -93,6 +95,22 @@ fn main() -> ExitCode {
             say("no --backup, so no image is fetched here");
             return run(args, node, felix, client, volumes, attached).await;
         };
+        // The backup steps the controller asks of this machine, beside the
+        // volumes, on the same store.
+        let plugin = Arc::new(BackupPlugin {
+            store: store.clone(),
+            steps: Socket(socket.clone()),
+            host: node.host.clone(),
+            dir: backup::steps_dir(&args.state),
+        });
+        let config = Config {
+            place: Place::View {
+                controller: backup::PLUGIN.to_owned(),
+                view: "desired".to_owned(),
+            },
+            ..config(&args, &node, &felix)
+        };
+        let steps = backups(client.clone(), config, plugin);
         let links = Links::new(client.clone(), felix.tenant.clone(), SYSTEM.to_owned());
         let source = Source {
             links,
@@ -102,7 +120,12 @@ fn main() -> ExitCode {
             volumes,
             fetcher: Fetcher::new(store, source),
         };
-        run(args, node, felix, client, volumes, attached).await
+        // The backup loop never ends of itself; the volumes' says how the
+        // program ends.
+        tokio::select! {
+            code = run(args, node, felix, client, volumes, attached) => code,
+            () = steps => ExitCode::FAILURE,
+        }
     })
 }
 
@@ -175,17 +198,7 @@ async fn run<V: Volumes + 'static>(
     attached: std::thread::JoinHandle<()>,
 ) -> ExitCode {
     let plugin = Arc::new(VolumePlugin::new(volumes, node.host.clone()));
-    let config = Config {
-        host: node.host,
-        owner: owner(),
-        incarnation: node.incarnation,
-        tenant: felix.tenant.clone(),
-        namespace: args.namespace.clone(),
-        control: SYSTEM.to_owned(),
-        place: placement(),
-        timing: felixd_core::lease::LeaseTiming::default(),
-        state: args.state.clone(),
-    };
+    let config = config(&args, &node, &felix);
     let (_stop, stopped) = tokio::sync::watch::channel(false);
     loop {
         if attached.is_finished() {
@@ -201,6 +214,42 @@ async fn run<V: Volumes + 'static>(
         {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => say(&format!("the host loop: {e:#}; starting it again")),
+        }
+        tokio::time::sleep(AGAIN).await;
+    }
+}
+
+/// The host loop's settings for the volumes: vm-placement's view.
+fn config(args: &Args, node: &Node, felix: &Felix) -> Config {
+    Config {
+        host: node.host.clone(),
+        owner: owner(),
+        incarnation: node.incarnation.clone(),
+        tenant: felix.tenant.clone(),
+        namespace: args.namespace.clone(),
+        control: SYSTEM.to_owned(),
+        place: placement(),
+        timing: felixd_core::lease::LeaseTiming::default(),
+        state: args.state.clone(),
+    }
+}
+
+/// The backup steps' host loop, started again whenever it fails, for as long
+/// as the program runs.
+async fn backups(client: Arc<Client>, config: Config, plugin: Arc<BackupPlugin<Socket>>) {
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    loop {
+        let ran = nl_driver_host::run(
+            client.clone(),
+            config.clone(),
+            plugin.clone(),
+            stopped.clone(),
+        )
+        .await;
+        if let Err(e) = ran {
+            say(&format!(
+                "the backup steps' host loop: {e:#}; starting it again"
+            ));
         }
         tokio::time::sleep(AGAIN).await;
     }

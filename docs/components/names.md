@@ -323,8 +323,8 @@ record names the volume's id, which is never used again, and a volume's
 | `/vol/<name>/spec` | `views`, key `vm-placement/desired/storage-local.volume.<id>`, in `system`: the machine, owning VM, length and image `vm-placement` asks for, once the volume is on a machine | Yes: `vm-placement`'s `desired` outputs keyed `storage-local.volume.<id>` |
 | `/vol/<name>/log` | `obs.storage-local`, in `system`, the events about that key | A stream, as a VM's |
 
-vm-placement takes names of 1 to 80 bytes, and a path segment is at most
-64, so a longer name is left out of `/vol` and counted.
+vm-placement takes names of 1 to 64 of `a-z`, `0-9` and `-`, which are path
+segments. A record under any other name is left out of `/vol` and counted.
 
 #### The library and apps
 

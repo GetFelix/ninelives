@@ -305,8 +305,7 @@ impl Volumes {
     }
 
     /// How many volumes were left out because their names are no path
-    /// segment: `vm-placement` takes names of up to 80 bytes, a path segment
-    /// up to 64.
+    /// segment. `vm-placement` takes no such name.
     pub fn unnamed(&self) -> usize {
         self.unnamed.len()
     }

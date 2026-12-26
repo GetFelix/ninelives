@@ -285,8 +285,8 @@ before is then not listed. The reader's `follow` folds the same records on
 from where its last look stopped, for mission control. One volume is read back
 from the end for its latest record, as far. A volume whose record is empty
 is gone and has no path; one whose record does not read is listed with why,
-and `fx cat` still shows the record. A name of 65 to 80 bytes, which
-vm-placement takes and a path segment doesn't, is left out and counted. As for
+and `fx cat` still shows the record. A name that is no
+path segment, which vm-placement doesn't take, is left out and counted. As for
 a VM, the machine is the one the record names, whether or not it still has a
 `nodes` entry. Its `state`, `spec` and `log` are its file's, read by the id
 its record names; one on no machine has no `spec`, no `state` and nothing in

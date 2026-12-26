@@ -183,6 +183,11 @@ fn every_type_needs_its_own_grant() {
             json!({"name": "monday"}),
         ),
         ("volume/delete", "pgdata", json!({})),
+        (
+            "volume/use-copy",
+            "pgdata",
+            json!({"machine": "core-2", "confirmed_off": true}),
+        ),
         ("image/create", "public_debian-13", image()),
         (
             "image/finish",
@@ -223,6 +228,12 @@ fn every_type_needs_its_own_grant() {
             json!({"update": 0, "do": "change", "program": "shop-search"}),
         ),
         ("app/stop", "shop", json!({})),
+        (
+            "backup/schedule",
+            "db",
+            json!({"every_s": 86400, "keep": {"last": 7}}),
+        ),
+        ("backup/now", "db", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
     ];
@@ -408,14 +419,22 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
     let named = json!({"name": "Monday"});
     let asked = admission.ask(ANA, "volume/snapshot", "pgdata", named);
     assert_eq!(asked, "invalid_body");
+    // Until a machine has the service that keeps the copies.
     let copies = json!({"size_gib": 20, "copies": 2});
     assert_eq!(
         admission.ask(ANA, "volume/create", "v", copies),
         "not_supported"
     );
+    let three = json!({"size_gib": 20, "copies": 3});
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "w", three),
+        "invalid_body"
+    );
     for rule in TYPES {
-        let its =
-            rule.kind.starts_with("ninelives:vm/") || rule.kind.starts_with("ninelives:volume/");
+        // An order to use a copy is volume-copies' to carry out.
+        let its = (rule.kind.starts_with("ninelives:vm/")
+            || rule.kind.starts_with("ninelives:volume/"))
+            && rule.kind != "ninelives:volume/use-copy@1";
         assert_eq!(its, placement::TYPES.contains(&rule.kind), "{}", rule.kind);
     }
 }
@@ -1166,6 +1185,103 @@ fn an_entry_that_ships_is_started() {
     assert_eq!(ids(&started)[1], ("boiler-alert", "running".to_owned()));
     let spec = started[1].accepted().unwrap();
     assert_eq!(spec.owner.as_deref(), Some(ANA));
+}
+
+/// An ISO in a CD drive takes `image.read` on it, as a disk's image does.
+#[test]
+fn a_cd_needs_the_right_to_read_its_iso() {
+    let mut admission = Admission::new(&[(
+        ANA,
+        &[
+            "vm.create=web-.*",
+            "network.attach=office",
+            "volume.attach=pgdata",
+            "image.read=public_debian-13",
+        ],
+    )]);
+    let mut body = vm();
+    body["cds"] = json!([{"image": "public/debian-13"}]);
+    assert_eq!(admission.ask(ANA, "vm/create", "web-1", body.clone()), "ok");
+    body["cds"] = json!([{"image": "acme/windows"}]);
+    let decided = admission.all(ANA, "vm/create", "web-2", body).remove(0);
+    assert_eq!(word(&decided), "no_grant");
+    assert!(
+        detail(&decided).contains("image.read on acme_windows"),
+        "{decided:?}"
+    );
+}
+#[test]
+fn a_backup_needs_its_vms_grant_and_a_schedule_that_can_run() {
+    let mut admission = Admission::new(&[(ANA, &["vm.backup=web-.*"])]);
+    let daily = json!({"every_s": 86400, "keep": {"last": 7, "monthly": 6}});
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "web-1", daily.clone()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "db", daily.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "backup/now", "web-1", json!({})),
+        "no_grant"
+    );
+    assert_eq!(admission.ask(ANA, "backup/now", "web-1", json!({})), "ok");
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "web-1", json!({"off": true})),
+        "ok"
+    );
+    for body in [
+        json!({"every_s": 600, "keep": {"last": 7}}),
+        json!({"every_s": 86400, "keep": {}}),
+        json!({"every_s": 86400}),
+        json!({"off": true, "every_s": 86400}),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "backup/schedule", "web-1", body.clone()),
+            "invalid_body",
+            "{body}"
+        );
+    }
+    // felixd takes the key; a VM's name is shorter than that.
+    let long = format!("web-{}", "a".repeat(61));
+    let mut admission = Admission::new(&[(ANA, &["vm.backup=.*"])]);
+    assert_eq!(
+        admission.ask(ANA, "backup/now", &long, json!({})),
+        "invalid_key"
+    );
+}
+
+/// Only an operator with `volume.force` may tell volume-copies to use a copy
+/// that may lack writes, and only saying the holder's machine is off.
+#[test]
+fn using_a_copy_needs_the_force_grant_and_the_operators_word() {
+    let mut admission = Admission::new(&[(ANA, &["volume.force=pg.*"])]);
+    let off = json!({"machine": "core-2", "confirmed_off": true});
+    assert_eq!(
+        admission.ask(ANA, "volume/use-copy", "pgdata", off.clone()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "volume/use-copy", "web", off.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "volume/use-copy", "pgdata", off.clone()),
+        "no_grant"
+    );
+    for body in [
+        json!({"machine": "core-2", "confirmed_off": false}),
+        json!({"machine": "core-2"}),
+        json!({"machine": "Core 2", "confirmed_off": true}),
+        json!({"machine": "core-2", "confirmed_off": true, "why": "x"}),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "volume/use-copy", "pgdata", body.clone()),
+            "invalid_body",
+            "{body}"
+        );
+    }
 }
 
 /// A restart is a stop and then a start: it takes both rights on the VM, and

@@ -194,6 +194,32 @@ pub struct VmAsk {
     /// does until it is looked at (vm-import.md). A reconfigure has none.
     #[serde(default = "yes")]
     pub start: bool,
+    /// ISO images in CD drives, read-only, on the SATA controller's ports
+    /// (vm-images.md, "A VM names an image"): an installer boots from one.
+    // Never skipped: the controller's snapshot is postcard.
+    #[serde(default)]
+    pub cds: Vec<CdAsk>,
+    /// The machine it runs on, and no other (vm-placement.md, "Where a VM
+    /// goes").
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// VMs of one owner with the same `spread` run on different machines.
+    #[serde(default)]
+    pub spread: Option<String>,
+}
+
+/// The most CD drives a VM has.
+pub const MAX_CDS: usize = 2;
+
+/// An ISO image in a CD drive.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CdAsk {
+    /// `namespace/name`, or `namespace/id`, of an image of kind `iso`.
+    pub image: String,
+    /// It is the one the VM boots from, as an installer's.
+    #[serde(default)]
+    pub boot: bool,
 }
 
 /// The most VMs of one copy: an app has no more programs.
@@ -465,6 +491,7 @@ impl VmAsk {
             fields.retain(|k, v| match k.as_str() {
                 "firmware" => v != "uefi",
                 "start" => v != true,
+                "cds" => v.as_array().is_some_and(|a| !a.is_empty()),
                 _ => true,
             });
             if let Some(serde_json::Value::Array(disks)) = fields.get_mut("disks") {
@@ -491,19 +518,28 @@ impl VmAsk {
             ));
         }
         let seed = usize::from(self.cloud_init.is_some());
-        if self.disks.is_empty() || self.disks.len().saturating_add(seed) > nl_vm_qemu::MAX_DISKS {
+        let all = self.disks.len().saturating_add(self.cds.len());
+        if self.disks.is_empty() || all.saturating_add(seed) > nl_vm_qemu::MAX_DISKS {
             return Err(BodyError::Limit(
-                "not 1 to 8 disks, counting the cloud-init seed as one",
+                "not 1 to 8 disks, counting the CDs and the cloud-init seed",
             ));
         }
-        if self.disks.iter().filter(|d| d.boot).count() != 1 {
-            return Err(BodyError::Limit("not exactly one boot disk"));
+        if self.cds.len() > MAX_CDS {
+            return Err(BodyError::Limit("more than 2 CDs"));
+        }
+        let boots = self.disks.iter().filter(|d| d.boot).count();
+        if boots.saturating_add(self.cds.iter().filter(|c| c.boot).count()) != 1 {
+            return Err(BodyError::Limit("not exactly one boot disk or CD"));
         }
         let sata = || self.disks.iter().filter(|d| d.bus == BusAsk::Sata);
-        if sata().count() > nl_vm_qemu::MAX_SATA || sata().any(|d| d.read_only) {
+        let ports = sata().count().saturating_add(self.cds.len());
+        if ports > nl_vm_qemu::MAX_SATA || sata().any(|d| d.read_only) {
             return Err(BodyError::Limit(
-                "more than 6 SATA disks, or one read-only: SATA has no read-only disk",
+                "more than 6 SATA disks and CDs, or a SATA disk read-only: SATA has no read-only disk",
             ));
+        }
+        if self.cds.iter().any(|c| !image_ok(&c.image)) {
+            return Err(BodyError::Limit("a CD's image is not namespace/name"));
         }
         let mut named = BTreeSet::new();
         for d in &self.disks {
@@ -554,6 +590,18 @@ impl VmAsk {
         }
         if self.on.len() > MAX_LABELS || self.on.iter().any(|l| !name_ok(l)) {
             return Err(BodyError::Limit("more than 16 labels, or one not a name"));
+        }
+        if self.machine.as_deref().is_some_and(|m| !name_ok(m)) {
+            return Err(BodyError::Limit("machine is not a name"));
+        }
+        if self
+            .spread
+            .as_deref()
+            .is_some_and(|s| !name_ok(s) || s.len() > 32)
+        {
+            return Err(BodyError::Limit(
+                "spread is not 1 to 32 of a-z, 0-9 and '-'",
+            ));
         }
         if let Some(c) = &self.cloud_init
             && c.host_name.as_deref().is_some_and(|h| !name_ok(h))

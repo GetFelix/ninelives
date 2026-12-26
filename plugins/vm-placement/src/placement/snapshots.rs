@@ -385,6 +385,7 @@ impl Placement {
                 },
                 file: File::default(),
                 of_try: None,
+                two: None,
             },
         );
         Ok(Outcome::Made { host: Some(host) })
@@ -400,6 +401,9 @@ impl Placement {
             .ok_or_else(|| Refusal::NoVolume(name.to_owned()))?;
         if v.of_try.is_some() {
             return Err(Refusal::NotOffered("a snapshot of a volume in a copy"));
+        }
+        if v.two.is_some() {
+            return Err(Refusal::NotOffered("a snapshot of a volume of two copies"));
         }
         let host = v.host.as_deref().filter(|_| v.filed());
         let host = host.ok_or_else(|| Refusal::NoDisk(name.to_owned()))?;

@@ -172,7 +172,8 @@ pub fn store_key(key: &ActionKey) -> Result<Key> {
 /// log, so it outlives the machine's disk, and a volume's first step is its
 /// create: past 0 with nothing here, the machine was installed anew, or its
 /// volumes partition was. A try's volume is made by no step, so nothing is
-/// known of it.
+/// known of it. One that may be made anew is never lost: its last step may
+/// have been another machine's, which the VM left when it was lost.
 pub fn is_lost(desired: Option<&Desired>, seen: &Observed, host: &str, acted_on: u64) -> bool {
     let Some(Desired::Set { value, .. }) = desired else {
         return false;
@@ -180,7 +181,7 @@ pub fn is_lost(desired: Option<&Desired>, seen: &Observed, host: &str, acted_on:
     seen.record.is_none()
         && seen.file_length.is_none()
         && acted_on > 0
-        && wire::volume_wanted(value).is_ok_and(|w| w.host == host && w.of_try.is_none())
+        && wire::volume_wanted(value).is_ok_and(|w| w.host == host && w.of_try.is_none() && !w.anew)
 }
 
 /// What to do next for `resource`. Pure: the plugin's `next` is this, but for a

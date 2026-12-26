@@ -191,6 +191,24 @@ fn a_volume_that_was_made_before_is_never_made_again_empty() {
     }
 }
 
+/// The firmware settings of a VM that vm-ha started here: the last step on
+/// them was on the machine that was lost.
+#[test]
+fn a_volume_that_may_be_made_anew_is_made_where_none_is() {
+    let want = Desired::Set {
+        version: 66,
+        value: br#"{"format":1,"host":"pve-2","owner":"web-1","length":8192,"anew":true}"#.to_vec(),
+    };
+    let plugin = VolumePlugin::new(NoStore, "pve-2".to_owned());
+    let next = |seen: &Observed| plugin.next(RES, Some(&want), seen, &State::Held, 36, true);
+    assert_eq!(next(&seen(None)), step("create"));
+    assert_eq!(plugin.status(&seen(None))["state"], "absent");
+    // One that is there is kept, and half of one is somebody's.
+    let mut file = seen(None);
+    file.file_length = Some(8192);
+    assert_eq!(next(&file), Next::Wait);
+}
+
 /// For tests that ask a plugin nothing of its store.
 struct NoStore;
 

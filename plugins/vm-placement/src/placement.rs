@@ -2918,7 +2918,13 @@ impl Placement {
         };
         if !vm.vars_written {
             vm.vars_written = true;
-            let value = volume_entry(&vm.host, Some(name), crate::VARS_BYTES, vm.of_try());
+            let mut value = volume_entry(&vm.host, Some(name), crate::VARS_BYTES, vm.of_try());
+            // vm-ha may have started it here, or may start it back on a
+            // machine it was on: the file was elsewhere, and a new one does.
+            let two = |d: &String| self.vols.get(d).is_some_and(|v| v.rare.two.is_some());
+            if vm.disks.iter().all(two) {
+                value.insert("anew".to_owned(), json!(true));
+            }
             step.out.push(Output::Desired {
                 key: volume_key(&vm.vars),
                 value: serde_json::to_vec(&value).ok(),

@@ -272,9 +272,9 @@ caches and streams, need no name service, and no bind can shadow them.
 |---|---|
 | `/vm/` | Every VM: each key `vm-placement/desired/vm-qemu.vm.<name>` of `views` in `system`, vm-placement's view of its `desired` outputs, with its `observed` entry. A line says what is wanted (power) and what vm-qemu's driver last saw, on which host |
 | `/vm/<name>/` | Its `state` (`observed`), `spec` (that `views` key) and `log` (`obs.vm-qemu` in `system`, the events about it of every machine's vm-qemu driver), each with what it points at |
-| `/vol/` | Every volume, by its name: vm-placement's latest `out` output keyed `volume/<name>` on `wl.vm-placement.out` in `system` ([vm-placement.md](vm-placement.md#outputs)). A line says whether it is attached, detached or being deleted, its size, whose it is, the VM that has it and its machine, the decision that made it, its image, its id and what its machine refuses to do for it |
+| `/vol/` | Every volume, by its name: vm-placement's latest `out` output keyed `volume/<name>` on `wl.vm-placement.out` in `system` ([vm-placement.md](vm-placement.md#outputs)). A line says whether it is attached, detached or being deleted, its size, whose it is, the VM that has it and its machine, the decision that made it, its image, its id and what its machine refuses to do for it. One of two copies says which machines they are on, which one is in use, and which are up to date: look here before `fx volume use-copy` |
 | `/vol/<name>` | That record: `fx cat` shows it, `fx at` its last record below a point, `fx why` walks back from it |
-| `/vol/<name>/` | Its file's `state`, `spec` and `log` (`obs.storage-local` in `system`), by the id the record names: claim key `storage-local.volume.<id>`, `views` key `vm-placement/desired/storage-local.volume.<id>` |
+| `/vol/<name>/` | Its file's `state`, `spec` and `log` (`obs.storage-local` in `system`), by the id the record names: claim key `storage-local.volume.<id>`, `views` key `vm-placement/desired/storage-local.volume.<id>`. Of a volume of two copies, volume-copies' record of them and what the machine that uses it reports: `views` key `volume-copies/desired/storage-replicated.volume.<id>`, claim key `storage-replicated.volume.<id>.<machine>` |
 | `/net/` | Every network, by its name: the address controller's latest `out` output keyed `network/<name>` on `wl.ipam.out` in `system` ([guest-leases.md](guest-leases.md)). A line says its kind, VLAN or tunnel, range, pool and gateway, how many cards are on it, and the decision that made it |
 | `/net/<name>` | That record: `fx cat` shows it, `fx why` walks back from it to the request. `fx at` is not built for `/net` |
 | `/net/<name>/leases` | Each card on it, from the outputs keyed `lease/<vm>/<card>`: by its address, with the VM, the card, its MAC and the record of `vm-placement`'s that asked for it; or as `<vm>:<card>` with the word and reason it has none |
@@ -1466,7 +1466,7 @@ Decided:
   version the image pins and with NineLives' own, since admission's module decides what runs on
   every machine.
 - **The namespace `system`.** NineLives' own programs and the one intake are
-  there (0019, 0031), and it needs three things more of `fx cluster init`:
+  there (0019, 0031), and it needs four things more of `fx cluster init`:
   - *The publishers.* Admission decides by who published a request, which a
     cluster of brokers stores only with the fleet feature `publisher_principal`
     on. Felix leaves it to an operator, since nobody can turn it off again, so
@@ -1478,6 +1478,11 @@ Decided:
     machine that joins again is another principal, so the list goes out of
     date: with a copier that outlives a machine (felixd, `copiers` by role)
     this list is only for the first copy.
+  - *What the machines' services keep.* `nl-credentials`' streams and its cache
+    ([credentials.md](credentials.md#on-the-log)) and the two streams that a link
+    to an image is asked for and given on ([vm-images.md](vm-images.md)), each
+    kept as its document says (`cluster/logs.rs`). No service may make one, and
+    `felixd init` makes only felixd's own. One that is there stays as it is.
   - *The programs.* `--programs` is a directory with `admission.wasm` and one
     module for each program in fx's table (`cluster/programs.rs`): `ipam`,
     `vm-placement`, `images` and `tunnel`. It first makes the stream that the

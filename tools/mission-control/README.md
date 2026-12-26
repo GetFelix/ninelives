@@ -5,9 +5,10 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-The desktop app shows a real cluster on Overview, Programs, Names, Requests, Why,
-Audit (requests only), the resource tree and the request strip, and starts entries of the workload
-library there. Run opens the Library and gives the `fx run` command. The web build shows a fixed sample cluster (`src/data.rs`), marked
+The desktop app shows a real cluster on Overview, Programs, Machines, Names,
+Requests, Why, Audit (requests only), the resource tree and the request strip,
+and starts entries of the workload library there. Machines and each machine's
+page only read: draining and the other operations come later. Run opens the Library and gives the `fx run` command. The web build shows a fixed sample cluster (`src/data.rs`), marked
 "Sample data" in the top bar of every page, and sends nothing. Submit on Run and
 Stop on a program show the request they would write and are switched off in
 both.
@@ -51,10 +52,10 @@ the token instead.
 | Requests, under Activity (`/activity`) | What was asked for, and admission's answers: the last 50 on a cluster |
 | Why, under Activity (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
 | Stats | How the last hour, day or week went; each machine's CPU, memory, disk and network; alert rules, whether each is firing now, and where they notify |
-| Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set |
+| Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set. On a cluster: what each machine says of itself and how it stands, those needing attention first, read only |
 | Cluster, under Machines | Which machines are up and what each runs, at any past moment |
 | Capacity, under Machines | How much room is left, and what happens if a machine is lost |
-| Node (`/machines/<id>`) | One machine: summary, programs, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only |
+| Node (`/machines/<id>`) | One machine: summary, programs, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only. On a cluster: the machine's facts, the programs it holds and the virtual machines last seen on it |
 | A plugin's resources (`/r/<noun>`, `/r/<noun>/<name>`) | Drawn from the plugin's declarations ([docs/plugins.md](../../docs/plugins.md#fx-and-mission-control)): the list with its declared columns, and a resource's page with its declared sections, each drawn by a widget (fields, table, history, why, console), and its actions previewed as a request and admission's grant check. The sample has VMs, volumes and networks; VMs also sit under their host in the tree |
 | Create (`/run/<noun>`) | A create wizard on Run: steps from the plugin's create action, fields from its request schema, then the request and admission's answer: the grant, the name, the image and whether a machine serving the plugin has room |
 | Access | The tenant's roles and who holds them, what you can do and which grant you lack, and how sign-in works |

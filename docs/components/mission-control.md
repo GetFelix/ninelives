@@ -144,9 +144,9 @@ plugin never changes a role by itself.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Programs, Names, Requests, Why, Audit (one of its
-  sources), the resource tree and the request strip, and starts entries from the
-  Library. Run opens the Library and
+  cluster on Overview, Programs, Machines and each machine's page, Names,
+  Requests, Why, Audit (one of its sources), the resource tree and the request
+  strip, and starts entries from the Library. Run opens the Library and
   gives the `fx run` command, and starts nothing itself;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
@@ -154,9 +154,10 @@ plugin never changes a role by itself.
 - It never runs on a NineLives machine and is never served by one (S1, S7).
 - It does not manage machines in this build. Drain, reboot, power, join
   tokens and revocation are designed in
-  [0014](../decisions/0014-mission-control-manages-machines.md). Machines and
-  each node page preview them (the request, who carries it out, the grants
-  and admission's answer) and send nothing.
+  [0014](../decisions/0014-mission-control-manages-machines.md). The sample's
+  Machines and node pages preview them (the request, who carries it out, the
+  grants and admission's answer) and send nothing. On a cluster those two pages
+  only read, and say that the operations come later.
 - It keeps nothing of its own. Every figure comes from records or the
   metrics a reader is allowed to see, and nothing it shows is cached past the
   page.
@@ -230,6 +231,38 @@ records are certainly waiting: nothing has run it yet, or its merge log has not
 taken them. An input is waiting until the workload has stepped through it, so
 for one with several inputs or effects this includes what is merged and not yet
 stepped.
+
+**Machines on a cluster.** Machines lists every machine with an entry in
+`nodes`, and every machine that stopped reporting (see below). Those that need a
+person come first: stopped reporting, then an entry this build cannot read, then
+one that takes no work because it cannot read its drain mark, then draining. The
+rest follow by name. Each row has its state, the programs whose leases name it
+out of how many it takes, its labels and its version. The filter matches names,
+states, labels and versions, and is part of the page's address. A machine's name
+opens its page.
+
+A machine's page shows what its entry says: version, how many programs it takes
+and how many it counts that it holds, which programs it claims, labels, the
+effects it performs, record level and determinism ABI, cores and memory, and a
+hash that changes when the machine reboots. It says whether the machine is
+marked to drain and whether it has read a drain mark. Below are the programs it
+holds, each linking to Programs, and the virtual machines last seen on it.
+
+What a cluster does not show:
+
+- CPU, memory and disk use, the image version and hardware beyond cores and
+  memory are not recorded.
+- There is no history of leases.
+- An entry carries no time. "Last seen" is when this app last read it, so for
+  a machine lost before the app opened there is none.
+- Drain, reboot, power off and revoke are not offered, and nothing is written.
+
+The pages use the look the feed already takes, so they add no connection and no
+polling. When the list cannot be read, the page says why: being read, out of
+date with the time it was read, refused with the grant it needs
+(`cache.read` on `nodes` and `drains`), or failed. If the look fails before it
+reaches the machines, the page says the programs could not be read. A machine
+that is not in the list gets a page that says so.
 
 **Why on a cluster.** Why follows any record back with the walk `fx why` does,
 from an address such as `/why?from=/proc/stats@41`. The path is the one `fx why`
@@ -608,7 +641,12 @@ not cover yet:
 - I10: unit tests on the bulk plan: one request per row, one set id for
   machine operations, a set refused when together it breaks quorum.
 - I11: a round-trip test on the view encoding.
-- The node page: unit tests in `src/nodeops.rs`. A reboot names the machine,
+- Machines on a cluster: tests in `src/follow/tests.rs` turn a look into the
+  pages' machines (draining, an entry that cannot be read, a lost machine and
+  its leases). Tests in `src/pages/machines/found.rs` hold the order, the counts
+  and the filter, and in `src/pages/node/found.rs` what a machine's page lists.
+  The page script opens both pages in every `?state=`.
+- The sample's node page: unit tests in `src/nodeops.rs`. A reboot names the machine,
   its boot, a deadline and the request id; a lost machine cannot be rebooted
   but can be drained; drains are marks in `drains`; an undrain needs a mark;
   the issuer's commands name the node.

@@ -292,6 +292,7 @@ if [[ $(profile_key volumes) == True ]]; then
   mkdir -p "$work/volumes-tmpfs"
   vol_uuid=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import image_assemble as a, image_common as ic
 t = ic.load_toml(ic.target_path()); print(a.derived_uuid(t["disk_seed"], t["architecture"], "volumes"))' "$repo/scripts")
+  # shellcheck disable=SC2016 # the inner shell expands it
   unshare --user --map-root-user --mount -- sh -c 'mount -t tmpfs -o size=1g,mode=0700 tmpfs "$1" && shift && exec "$@"' \
     volumes "$work/volumes-tmpfs" python3 -I "$repo/scripts/volumes_templates.py" --out "$templates" --work "$work/volumes-tmpfs" \
     --source-date-epoch "$SOURCE_DATE_EPOCH" --uuid "$vol_uuid"

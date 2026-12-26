@@ -233,6 +233,16 @@ A disk gains one of two sources beside `volume` (storage-local.md):
   image, grown to the volume's size, and belongs to its VM.
 - **An ISO** is named on the disk itself, read-only, and the VM sees it as
   a CD-ROM. It is shared by every VM on the machine that names it.
+  A request names it in `cds`, beside `disks`: `[{"image": "acme/netinst",
+  "boot": true}]`, two at most. vm-placement finds it by name or id as for a
+  disk's image, refuses `image_not_an_iso` for a disk's image, and keeps the id. The
+  entry's disk has `"bus": "cd"`, after the volumes, with the serial `cd0` or `cd1`.
+  vm-qemu puts it in a CD drive (`ide-cd`) on the SATA controller's ports,
+  which SATA disks and CDs share, six at most, so an installer without
+  virtio's driver finds it with UEFI or BIOS. Exactly one disk or CD is the
+  boot one: an installer's CD, then, once the system is installed, its disk,
+  by a reconfigure that takes the CD out (at the next start, or with
+  `vm/restart@1`). Admission asks for `image.read` on it.
 
 A person names an image as `namespace/name`, or by its id as `namespace/id`, and needs
 `image.read` on it, `image.read=public_.*` for all of `public`. `vm-placement` looks the name up

@@ -179,9 +179,14 @@ impl Store {
         self.volumes.with_file_name("state").join(volume)
     }
 
-    /// The copy's id, from its state file.
+    /// The copy's id, from its state file. A state without its file is what
+    /// a crash in the middle of `make` or `delete` leaves: no copy.
     pub fn copy_id(&self, volume: &str) -> io::Result<Option<String>> {
-        Ok(self.states.read(volume)?.map(|s| s.copy))
+        let Some(state) = self.states.read(volume)? else {
+            return Ok(None);
+        };
+        let file = self.volumes.join(format!("{volume}.raw"));
+        Ok(file.try_exists()?.then_some(state.copy))
     }
 
     /// Whether a write or flush failed on this machine's copy, now or before

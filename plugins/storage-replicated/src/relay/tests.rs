@@ -128,6 +128,48 @@ fn every_answered_write_is_there_though_the_service_dies_again_and_again() {
     assert!(matches!(relay.join().unwrap(), Ended::Disconnected));
 }
 
+/// Requests far larger than the sockets hold, reads and writes in flight
+/// together, across lost connections: the service takes no request while it
+/// writes a reply, so a relay that sent and read replies in turn would wait
+/// on it for good.
+#[test]
+fn large_reads_and_writes_in_flight_together_are_all_answered() {
+    let (connect, _, connects) = service(3);
+    let (mut qemu, relayed) = UnixStream::pair().unwrap();
+    let relay = thread::spawn(move || super::relay(relayed, "v1", LEN, connect));
+    negotiate_client(&mut qemu, "v1").unwrap();
+    let mut asks = qemu.try_clone().unwrap();
+    let asking = thread::spawn(move || {
+        for n in 0..48u64 {
+            let whole = LEN as u32;
+            if n % 2 == 0 {
+                asks.write_all(&request(CMD_READ, n, 0, whole)).unwrap();
+            } else {
+                let mut w = request(CMD_WRITE, n, 0, whole);
+                w.resize(28 + whole as usize, n as u8);
+                asks.write_all(&w).unwrap();
+            }
+        }
+    });
+    let mut last = 0;
+    for n in 0..48u64 {
+        let mut r = [0u8; 16];
+        qemu.read_exact(&mut r).unwrap();
+        assert_eq!((u64_at(&r, 8), &r[4..8]), (n, &[0u8; 4][..]));
+        if n % 2 == 0 {
+            let mut data = vec![0u8; LEN as usize];
+            qemu.read_exact(&mut data).unwrap();
+            assert!(data.iter().all(|b| *b == last), "the last answered write");
+        } else {
+            last = n as u8;
+        }
+    }
+    asking.join().unwrap();
+    assert!(connects.load(Ordering::SeqCst) > 1);
+    drop(qemu);
+    relay.join().unwrap();
+}
+
 /// When no connection can be had any more (the volume is over here), the
 /// relay lets QEMU's side go, and QEMU's NBD client then fails its requests.
 #[test]

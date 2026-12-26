@@ -78,8 +78,10 @@ impl Front {
     fn open(self: &Arc<Self>, volume: &str, start: u64, uid: u32) -> Reply {
         match self.held().get(volume) {
             Some(h) if h.start == start => return h.reply.clone(),
-            Some(_) => return refused(Reason::Busy),
-            None => {}
+            // The service says whether a newer start may have the disk, and
+            // ends the older one, which nobody closed.
+            Some(h) if h.start > start => return refused(Reason::Busy),
+            _ => {}
         }
         if self.held().len() >= MAX_HELD {
             return refused(Reason::Busy);
@@ -100,6 +102,14 @@ impl Front {
             return refused(Reason::Failed);
         }
         let path = socket::path(&self.dir, volume, start);
+        // Held from here: the VM driver may ask again while it waits, and a
+        // second listener would take the path from the first.
+        let mut held = self.held();
+        match held.get(volume) {
+            Some(h) if h.start == start => return h.reply.clone(),
+            Some(h) if h.start > start => return refused(Reason::Busy),
+            _ => {}
+        }
         let listener = match socket::listen(&path) {
             Ok(l) => l,
             Err(e) => {
@@ -112,12 +122,7 @@ impl Front {
             export: export.clone(),
             length,
         };
-        let mut held = self.held();
-        if held.contains_key(volume) {
-            // Another request for it got in while this one asked.
-            return refused(Reason::Busy);
-        }
-        held.insert(
+        let older = held.insert(
             volume.to_owned(),
             Held {
                 start,
@@ -126,6 +131,9 @@ impl Front {
             },
         );
         drop(held);
+        if let Some(older) = older {
+            end(&older.socket);
+        }
         let (this, volume) = (self.clone(), volume.to_owned());
         std::thread::spawn(move || {
             this.offer(
@@ -237,16 +245,22 @@ impl Front {
             .get(volume)
             .filter(|h| h.start == start)
             .map(|h| h.socket.clone());
-        self.forget(volume, start);
-        // The offer's thread ends at its next connection.
+        self.held().retain(|v, h| v != volume || h.start != start);
         if let Some(socket) = socket {
-            let _ = UnixStream::connect(socket);
+            end(&socket);
         }
         reply.unwrap_or_else(|e| {
             tracing::warn!(volume, error = %e, "passing a close on");
             refused(Reason::Failed)
         })
     }
+}
+
+/// Ends an offer no longer held: its thread sees that at its next
+/// connection.
+fn end(socket: &Path) {
+    let _ = UnixStream::connect(socket);
+    let _ = std::fs::remove_file(socket);
 }
 
 fn refused(reason: Reason) -> Reply {

@@ -23,8 +23,9 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::nbd::{self, Ended, MAX_PAYLOAD};
 
@@ -79,17 +80,63 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 /// reply carries.
 struct Request {
     handle: u64,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     reply_data: usize,
 }
 
-struct Shared {
-    /// Sent and not answered, in the order sent.
+#[derive(Default)]
+struct State {
+    /// Taken from QEMU and not answered, in the order taken.
     pending: VecDeque<Request>,
+    /// How many of them, from the first, went to the service on the
+    /// connection it has now.
+    sent: usize,
     /// The service's side, to send on; `None` while it is being replaced.
-    to_service: Option<UnixStream>,
+    to_service: Option<Arc<UnixStream>>,
     /// QEMU said it was done, or the relay gave up.
     over: bool,
+}
+
+/// What the relay's three threads share: one takes requests from QEMU, one
+/// sends them to the service, and one gives QEMU the replies. The sender is
+/// on its own, and never holds the lock while it sends: the service takes
+/// no request while it writes a reply, so whoever waits on a send can't be
+/// who reads the replies.
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every request still waiting goes to `to`, in order, the first first.
+    fn connected(&self, to: UnixStream) {
+        let mut s = self.lock();
+        s.to_service = Some(Arc::new(to));
+        s.sent = 0;
+        self.changed.notify_all();
+    }
+
+    /// The service's side is lost: what is being sent there stops.
+    fn lost(&self) {
+        if let Some(to) = self.lock().to_service.take() {
+            let _ = to.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// The relay is over, and the service's side ends with it.
+    fn over(&self) {
+        let mut s = self.lock();
+        s.over = true;
+        if let Some(to) = s.to_service.take() {
+            let _ = to.shutdown(Shutdown::Both);
+        }
+        self.changed.notify_all();
+    }
 }
 
 /// Relays `qemu`'s connection to the service until QEMU disconnects or no
@@ -110,39 +157,33 @@ pub fn relay(
     let Some(first) = service(&mut connect, export, length) else {
         return Ended::Disconnected;
     };
-    let shared = Arc::new(Mutex::new(Shared {
-        pending: VecDeque::new(),
-        to_service: first.try_clone().ok(),
-        over: false,
-    }));
     let requests = match qemu.try_clone() {
         Ok(r) => r,
         Err(e) => return Ended::Io(e),
     };
-    let sender = shared.clone();
+    let shared = Arc::new(Shared::default());
+    match first.try_clone() {
+        Ok(to) => shared.connected(to),
+        Err(e) => return Ended::Io(e),
+    }
+    let (taker, sender) = (shared.clone(), shared.clone());
     let taking = std::thread::spawn(move || {
-        let ended = take_requests(requests, &sender);
+        let ended = take_requests(requests, &taker);
         // However QEMU's side ended, the service's side ends with it, so
         // the replies' loop isn't left waiting.
-        let mut s = lock(&sender);
-        s.over = true;
-        if let Some(to) = s.to_service.as_ref() {
-            let _ = to.shutdown(std::net::Shutdown::Both);
-        }
+        taker.over();
         ended
     });
+    let sending = std::thread::spawn(move || send_requests(&sender));
     let ended = replies(&mut qemu, first, &shared, &mut || {
         service(&mut connect, export, length)
     });
-    lock(&shared).over = true;
+    shared.over();
     // QEMU's side ends here, which ends the requests' thread too.
-    let _ = qemu.shutdown(std::net::Shutdown::Both);
+    let _ = qemu.shutdown(Shutdown::Both);
     let _ = taking.join();
+    let _ = sending.join();
     ended
-}
-
-fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A connection to the service, negotiated, for the same export at the same
@@ -162,10 +203,8 @@ fn service(
     }
 }
 
-/// Reads QEMU's requests and sends each to the service, keeping it until it
-/// is answered. A send that fails is left to the reconnect, which sends
-/// every request still kept.
-fn take_requests(mut qemu: UnixStream, shared: &Mutex<Shared>) -> Ended {
+/// Reads QEMU's requests, each kept until it is answered.
+fn take_requests(mut qemu: UnixStream, shared: &Shared) -> Ended {
     loop {
         let mut header = [0u8; 28];
         if let Err(e) = qemu.read_exact(&mut header) {
@@ -178,6 +217,9 @@ fn take_requests(mut qemu: UnixStream, shared: &Mutex<Shared>) -> Ended {
         let command = u16::from_be_bytes([header[6], header[7]]);
         let handle = u64_at(&header, 8);
         let length = u32::from_be_bytes([header[24], header[25], header[26], header[27]]);
+        if command == CMD_DISC {
+            return Ended::Disconnected;
+        }
         if (command == CMD_WRITE || command == CMD_READ) && length > MAX_PAYLOAD {
             return Ended::Protocol("request too long");
         }
@@ -194,76 +236,84 @@ fn take_requests(mut qemu: UnixStream, shared: &Mutex<Shared>) -> Ended {
         } else {
             0
         };
-        let mut s = lock(shared);
+        let mut s = shared.lock();
         if s.over {
-            return Ended::Disconnected;
-        }
-        if command == CMD_DISC {
-            if let Some(to) = s.to_service.as_mut() {
-                let _ = to.write_all(&bytes);
-            }
-            s.over = true;
             return Ended::Disconnected;
         }
         if s.pending.len() >= MAX_PENDING {
             return Ended::Protocol("too many requests waiting");
         }
-        if let Some(to) = s.to_service.as_mut()
-            && to.write_all(&bytes).is_err()
-        {
-            s.to_service = None;
-        }
         s.pending.push_back(Request {
             handle,
-            bytes,
+            bytes: Arc::new(bytes),
             reply_data,
         });
+        shared.changed.notify_all();
+    }
+}
+
+/// Sends the service each waiting request once on every connection, in
+/// order. A send that fails is left to the reconnect, after which every
+/// request still waiting is sent again.
+fn send_requests(shared: &Shared) {
+    let mut s = shared.lock();
+    loop {
+        if s.over {
+            return;
+        }
+        let next = s.pending.get(s.sent).map(|r| r.bytes.clone());
+        let (Some(bytes), Some(to)) = (next, s.to_service.clone()) else {
+            s = shared
+                .changed
+                .wait(s)
+                .unwrap_or_else(PoisonError::into_inner);
+            continue;
+        };
+        // Counted before it is sent: its reply can come before the send
+        // returns.
+        s.sent = s.sent.saturating_add(1);
+        drop(s);
+        if (&*to).write_all(&bytes).is_err() {
+            // The replies' side sees the same loss and connects again.
+            let _ = to.shutdown(Shutdown::Both);
+        }
+        s = shared.lock();
     }
 }
 
 /// Reads the service's replies, each whole, and gives it to QEMU. When the
-/// service's side is lost, connects again and sends every request still
-/// waiting, in order.
+/// service's side is lost, connects again, and every request still waiting
+/// is sent again.
 fn replies(
     qemu: &mut UnixStream,
     mut from: UnixStream,
-    shared: &Mutex<Shared>,
+    shared: &Shared,
     again: &mut impl FnMut() -> Option<UnixStream>,
 ) -> Ended {
     loop {
-        match reply(&mut from, shared) {
-            Ok(Some(whole)) => {
-                if let Err(e) = qemu.write_all(&whole) {
-                    return Ended::Io(e);
-                }
+        if let Ok(whole) = reply(&mut from, shared) {
+            if let Err(e) = qemu.write_all(&whole) {
+                return Ended::Io(e);
             }
-            Ok(None) => return Ended::Disconnected,
-            Err(_) => {
-                if lock(shared).over {
-                    return Ended::Disconnected;
-                }
-                lock(shared).to_service = None;
-                let Some(fresh) = again() else {
-                    return Ended::Disconnected;
-                };
-                let Ok(mut to) = fresh.try_clone() else {
-                    continue;
-                };
-                let mut s = lock(shared);
-                let sent = s.pending.iter().try_for_each(|r| to.write_all(&r.bytes));
-                if sent.is_ok() {
-                    s.to_service = Some(to);
-                }
-                drop(s);
-                from = fresh;
-            }
+            continue;
         }
+        shared.lost();
+        if shared.lock().over {
+            return Ended::Disconnected;
+        }
+        let Some(fresh) = again() else {
+            return Ended::Disconnected;
+        };
+        if let Ok(to) = fresh.try_clone() {
+            shared.connected(to);
+        }
+        from = fresh;
     }
 }
 
-/// One whole reply from the service, for the request it answers (the
-/// oldest waiting), or `None` once QEMU has said it is done.
-fn reply(from: &mut UnixStream, shared: &Mutex<Shared>) -> io::Result<Option<Vec<u8>>> {
+/// One whole reply from the service, for the request it answers, the oldest
+/// one waiting.
+fn reply(from: &mut UnixStream, shared: &Shared) -> io::Result<Vec<u8>> {
     let mut header = [0u8; 16];
     from.read_exact(&mut header)?;
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
@@ -273,13 +323,11 @@ fn reply(from: &mut UnixStream, shared: &Mutex<Shared>) -> io::Result<Option<Vec
     let error = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
     let handle = u64_at(&header, 8);
     let data = {
-        let s = lock(shared);
-        if s.over && s.pending.is_empty() {
-            return Ok(None);
-        }
+        let s = shared.lock();
         let oldest = s
             .pending
             .front()
+            .filter(|_| s.sent > 0)
             .ok_or_else(|| bad("a reply nobody asked for"))?;
         if oldest.handle != handle {
             return Err(bad("a reply out of order"));
@@ -289,8 +337,10 @@ fn reply(from: &mut UnixStream, shared: &Mutex<Shared>) -> io::Result<Option<Vec
     let mut whole = header.to_vec();
     whole.resize(16usize.saturating_add(data), 0);
     from.read_exact(whole.get_mut(16..).unwrap_or_default())?;
-    lock(shared).pending.pop_front();
-    Ok(Some(whole))
+    let mut s = shared.lock();
+    s.pending.pop_front();
+    s.sent = s.sent.saturating_sub(1);
+    Ok(whole)
 }
 
 #[cfg(test)]

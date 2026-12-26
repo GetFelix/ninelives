@@ -20,7 +20,7 @@ use std::io::{self, BufRead, BufReader, Read as _, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nl_storage_replicated::disk::{Answer, Record as DiskRecord, Shared, VolumeDisk, lock};
 use nl_storage_replicated::gate::Ticket;
@@ -49,6 +49,9 @@ pub const OPEN_WITHIN: Duration = Duration::from_secs(30);
 /// How long a `drop` waits for the record before it is asked again, and
 /// how often the tender looks for a dropped copy's keeper.
 pub const ASK_AGAIN: Duration = Duration::from_secs(5);
+/// The longest the catching up pauses after a batch, for the guest's own
+/// requests.
+const MAX_PAUSE: Duration = Duration::from_millis(100);
 /// How long the VM driver has to send its request.
 const REQUEST_WITHIN: Duration = Duration::from_secs(5);
 
@@ -183,8 +186,21 @@ impl<A: Asks + 'static, K: Keepers> Disks<A, K> {
     }
 
     /// The disk once the record has opened it here, or why not. The same
-    /// start asked again gets the same socket.
+    /// start asked again gets the same socket. A newer start, once the record
+    /// has it, ends an older one still offered: the VM driver may have been
+    /// restarted since and not know what it had open, so no close came.
     fn open(self: &Arc<Self>, volume: &str, start: u64, uid: u32) -> Reply {
+        let older = match self.held().get(volume) {
+            Some(Held::Offered(o)) if o.start < start => Some(o.start),
+            _ => None,
+        };
+        if let Some(older) = older {
+            if let Err(reason) = self.newest(volume, start) {
+                return refused(reason);
+            }
+            tracing::info!(volume, older, start, "a newer start ends the older one");
+            let _ = self.close(volume, older);
+        }
         {
             let mut held = self.held();
             match held.get(volume) {
@@ -221,7 +237,13 @@ impl<A: Asks + 'static, K: Keepers> Disks<A, K> {
             .ok()
             .flatten()
             .ok_or(Reason::NotCurrent)?;
-        let read = self.book.get(volume).ok_or(Reason::Unknown)?;
+        // After a restart the volume's loop may not have read its entry yet.
+        // That is no answer about the volume, so it is waited for, and the
+        // relay asks again after a `NotOpened`.
+        let read = self
+            .book
+            .wait_for(volume, self.within, |read| read.cloned())
+            .ok_or(Reason::NotOpened)?;
         self.openable(&read.record, &ours, start)?;
         let was = read.record.epoch;
         let ask = Ask::Open {
@@ -248,10 +270,16 @@ impl<A: Asks + 'static, K: Keepers> Disks<A, K> {
             })
             .ok_or(Reason::NotOpened)??;
         let epoch = read.record.epoch;
-        let (gate, copy, ticket) = self.store.hold(volume, epoch).map_err(|e| {
-            tracing::warn!(volume, error = %e, "taking the copy for its holder");
-            Reason::Failed
-        })?;
+        // Kept already, unless the service restarted and the volume's loop
+        // hasn't got to it.
+        let (gate, copy, ticket) = self
+            .store
+            .adopt(volume, read.record.length)
+            .and_then(|()| self.store.hold(volume, epoch))
+            .map_err(|e| {
+                tracing::warn!(volume, error = %e, "taking the copy for its holder");
+                Reason::Failed
+            })?;
         let length = copy.length();
         let answers = Answers {
             me: self.me.clone(),
@@ -349,6 +377,14 @@ impl<A: Asks + 'static, K: Keepers> Disks<A, K> {
             return Err(Reason::NotNewestStart);
         }
         Ok(())
+    }
+
+    /// Whether the record, as last read, has `start` as the one to open here.
+    fn newest(&self, volume: &str, start: u64) -> Result<(), Reason> {
+        let ours = self.store.copy_id(volume).ok().flatten();
+        let ours = ours.ok_or(Reason::NotCurrent)?;
+        let read = self.book.get(volume).ok_or(Reason::NotOpened)?;
+        self.openable(&read.record, &ours, start)
     }
 
     fn ask(&self, volume: &str, ask: &Ask) -> anyhow::Result<()> {
@@ -461,7 +497,10 @@ impl<A: Asks + 'static, K: Keepers> Disks<A, K> {
                     }
                 }
                 State::CatchingUp => {
+                    let began = Instant::now();
                     let progress = lock(shared).catch_up();
+                    // The guest's requests get the lock for as long again.
+                    std::thread::sleep(began.elapsed().min(MAX_PAUSE));
                     match progress {
                         Progress::More | Progress::Idle => {}
                         Progress::PeerFailed => std::thread::sleep(self.again),
@@ -517,7 +556,11 @@ impl<A: Asks + 'static, K: Keepers> Disks<A, K> {
     }
 
     /// Asks the record to add `copy`, named with the generation catching up
-    /// began at, and tells the volume the record's answer.
+    /// began at, and tells the volume the record's answer. Writes wait for it
+    /// as long as it takes: a request that got no answer may still be
+    /// accepted, and a write answered here alone meanwhile would be missing
+    /// from a copy that counts. Every `add` the record takes up moves it or
+    /// finds it moved, so asking again is harmless and always gets an answer.
     fn add(
         &self,
         volume: &str,
@@ -531,29 +574,34 @@ impl<A: Asks + 'static, K: Keepers> Disks<A, K> {
             epoch: answers.epoch,
             generation,
         };
-        let _ = self.ask(volume, &ask);
-        let answer = self.book.wait_for(volume, self.within, |read| {
-            let Some(read) = read else {
-                return Some(Err(()));
-            };
-            let r = &read.record;
-            if r.holder.as_deref() != Some(&self.me) || r.epoch != answers.epoch {
-                return Some(Err(()));
+        loop {
+            let _ = self.ask(volume, &ask);
+            let answer = self.book.wait_for(volume, self.again, |read| {
+                let Some(read) = read else {
+                    return Some(Err(()));
+                };
+                let r = &read.record;
+                if r.holder.as_deref() != Some(&self.me) || r.epoch != answers.epoch {
+                    return Some(Err(()));
+                }
+                if r.current.contains(copy) {
+                    return Some(Ok(true));
+                }
+                (r.generation != generation).then_some(Ok(false))
+            });
+            let mut v = lock(shared);
+            match answer {
+                Some(Ok(true)) => {
+                    *answers.peer() = Some(copy.to_owned());
+                    v.added();
+                }
+                Some(Err(())) => v.replaced(),
+                // The record moved: the copy is caught up again later.
+                Some(Ok(false)) => v.add_refused(),
+                None if v.state() == State::AddAsked => continue,
+                None => {}
             }
-            if r.current.contains(copy) {
-                return Some(Ok(true));
-            }
-            (r.generation != generation).then_some(Ok(false))
-        });
-        let mut v = lock(shared);
-        match answer {
-            Some(Ok(true)) => {
-                *answers.peer() = Some(copy.to_owned());
-                v.added();
-            }
-            Some(Err(())) => v.replaced(),
-            // Refused, or no answer: the copy is caught up again later.
-            Some(Ok(false)) | None => v.add_refused(),
+            return;
         }
     }
 }

@@ -30,12 +30,15 @@ struct FakeRecord {
     book: Arc<Book>,
     asked: Mutex<Vec<Ask>>,
     answers: bool,
+    /// An `add` goes unanswered for now.
+    adds_wait: AtomicBool,
 }
 
 impl Asks for FakeRecord {
     async fn ask(&self, volume: &str, ask: &Ask, _epoch: u64) -> anyhow::Result<()> {
         self.asked.lock().unwrap().push(ask.clone());
-        if !self.answers {
+        let waits = matches!(ask, Ask::Add { .. }) && self.adds_wait.load(Ordering::SeqCst);
+        if !self.answers || waits {
             return Ok(());
         }
         let mut read = self.book.get(volume).unwrap();
@@ -152,6 +155,7 @@ fn machines(name: &str, answers: bool) -> Machines {
         book: book.clone(),
         asked: Mutex::new(Vec::new()),
         answers,
+        adds_wait: AtomicBool::new(false),
     });
     let keepers = Arc::new(FakeKeepers {
         theirs,
@@ -279,7 +283,8 @@ fn a_disk_of_two_copies_is_offered_once_the_record_opens_it() {
     );
     // The same start again gets the same disk; another start doesn't.
     assert_eq!(m.ask(3), m.ask(3));
-    assert_eq!(m.ask(4), refused(Reason::Busy));
+    assert_eq!(m.ask(4), refused(Reason::NotNewestStart));
+    assert_eq!(m.ask(2), refused(Reason::Busy));
     assert_eq!(m.asked(), ["open"]);
     // A write reaches both copies before it is answered.
     assert_eq!(write_through(&socket, 8192, 0xab), 0);
@@ -416,4 +421,97 @@ fn a_close_flushes_both_copies_and_the_disk_is_no_longer_offered() {
     m.disks.book.read("v1", Some(read));
     assert!(matches!(m.ask(4), Reply::Opened { .. }));
     assert_eq!(m.record().epoch, 2);
+}
+
+/// An `add` the record hasn't answered may still be accepted, so nothing
+/// written meanwhile is answered from this copy alone.
+#[test]
+fn a_write_waits_for_the_answer_to_an_add_however_long_it_takes() {
+    let m = machines("late-add", true);
+    m.keepers.down.store(true, Ordering::SeqCst);
+    let Reply::Opened { socket, .. } = m.ask(3) else {
+        panic!("not opened");
+    };
+    assert_eq!(write_through(&socket, 65536, 0x5a), 0);
+    m.record.adds_wait.store(true, Ordering::SeqCst);
+    m.keepers.down.store(false, Ordering::SeqCst);
+    // Asked again and again, past the time an open has.
+    until(|| m.asked().iter().filter(|a| **a == "add").count() > 20);
+    let writing = std::thread::spawn(move || write_through(&socket, 0, 0x66));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!writing.is_finished());
+    m.record.adds_wait.store(false, Ordering::SeqCst);
+    assert_eq!(writing.join().unwrap(), 0);
+    assert_eq!(m.record().current.len(), 2);
+    assert_eq!(m.bytes(&m.roots.0.join("copies"), 0), 0x66);
+    assert_eq!(m.bytes(&m.roots.1, 0), 0x66);
+}
+
+/// The service restarts under a VM: the relay asks for the same start
+/// before the volume's loop has read its entry or kept its copy.
+#[test]
+fn a_restarted_service_waits_for_the_entry_before_it_answers() {
+    let m = machines("restart", true);
+    assert!(matches!(m.ask(3), Reply::Opened { .. }));
+    let read = m.disks.book.get("v1").unwrap();
+    let book = Arc::new(Book::default());
+    let store = Store::open(
+        &m.roots.0.join("copies"),
+        &BTreeMap::new(),
+        Box::new(|_, _, _| false),
+    )
+    .unwrap();
+    let record = Arc::new(FakeRecord {
+        book: book.clone(),
+        asked: Mutex::new(Vec::new()),
+        answers: true,
+        adds_wait: AtomicBool::new(false),
+    });
+    let mut again = Disks::new(
+        "node-a".to_owned(),
+        (book.clone(), Arc::new(store)),
+        (record, m.keepers.clone()),
+        m.disks.runtime.clone(),
+        m.roots.0.join("again"),
+    );
+    again.within = Duration::from_millis(100);
+    let again = Arc::new(again);
+    let open = Request::Open {
+        volume: "v1".to_owned(),
+        start: 3,
+        uid: m.uid,
+    };
+    // Not read in time: no word on the volume, so the relay asks again.
+    assert_eq!(again.answer(&open), refused(Reason::NotOpened));
+    let asking = std::thread::spawn({
+        let (again, open) = (again.clone(), open.clone());
+        move || again.answer(&open)
+    });
+    book.read("v1", Some(read));
+    assert!(matches!(asking.join().unwrap(), Reply::Opened { .. }));
+    assert_eq!(book.get("v1").unwrap().record.epoch, 2);
+}
+
+/// A VM driver that restarted has nothing to close; the VM's next start here
+/// still gets its disk, and the older one's is over.
+#[test]
+fn a_newer_start_ends_an_older_one_that_was_never_closed() {
+    let m = machines("newer", true);
+    let Reply::Opened { socket: older, .. } = m.ask(3) else {
+        panic!("not opened");
+    };
+    assert_eq!(write_through(&older, 4096, 0x42), 0);
+    let mut read = m.disks.book.get("v1").unwrap();
+    read.record.newest = Some(Start {
+        number: 4,
+        machine: "node-a".to_owned(),
+    });
+    m.disks.book.read("v1", Some(read));
+    let Reply::Opened { socket, .. } = m.ask(4) else {
+        panic!("not opened");
+    };
+    assert_eq!(m.asked(), ["open", "close", "open"]);
+    assert!(!older.exists());
+    assert_eq!(write_through(&socket, 8192, 0x43), 0);
+    assert_eq!(m.bytes(&m.roots.1, 8192), 0x43);
 }

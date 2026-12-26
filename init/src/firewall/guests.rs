@@ -235,7 +235,7 @@ fn on_the_lan(lan: &Lan, machines: &[Net]) -> Vec<Rule> {
 }
 
 pub(super) fn compile(guest: &Guest, lan: Option<&Lan>) -> Table {
-    use Match::{Ether, From, To, UdpFrom};
+    use Match::{Ether, From, To, UdpFrom, Whole};
     use Verdict::{Accept, Drop};
 
     // What a bridge would hand to the host itself, ARP for the host's addresses
@@ -250,11 +250,17 @@ pub(super) fn compile(guest: &Guest, lan: Option<&Lan>) -> Table {
     }];
     forward.extend(from_guest(PORT, &[], &guest.machines));
     forward.extend(from_responder(PORT));
-    // From the network. The other machines filtered what their guests sent.
+    // From the network. The other machines filtered what their guests sent,
+    // but a VLAN has whatever else is on it: IPv4 that the kernel can read and
+    // ARP, as on the LAN, and nothing else. No IPv6, so no router there gives a
+    // guest an address or a route past these rules, and no frame a DHCP client
+    // that reads whole frames may take for IPv4.
     for network in [UPLINK, VXLANS] {
+        let to_guest = [From(network), To(PORT)];
         forward.extend([
             rule(&[From(network), Ether(ETH_IP), UdpFrom(DHCP_SERVER)], Drop),
-            rule(&[From(network), To(PORT)], Accept),
+            rule(&[&to_guest[..], &[Ether(ETH_IP), Whole]].concat(), Accept),
+            rule(&[&to_guest[..], &[Ether(ETH_ARP)]].concat(), Accept),
         ]);
     }
     if let Some(lan) = lan {

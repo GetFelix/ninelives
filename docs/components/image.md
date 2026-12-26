@@ -198,9 +198,10 @@ The `boot` job is part of `CI ok`.
   contains no secret, key or token.
 - **No filesystem work on the machine.** The build writes the data
   partition's empty ext4 filesystem ([data partition design](data.md));
-  nothing on the machine formats, checks or grows it. Encryption
-  ([#60](https://github.com/GetFelix/ninelives/issues/60), S16, M3) and
-  growing to a cloud disk (M5) are open questions there.
+  nothing on the machine formats or checks it, and only the kernel
+  [grows it](data.md#growing). Encryption
+  ([#60](https://github.com/GetFelix/ninelives/issues/60), S16, M3) is an
+  open question there.
 - **No initrd.** The kernel is built without initrd support
   (`CONFIG_BLK_DEV_INITRD=n`, [kernel design](kernel.md)), sets up dm-verity
   and mounts the root itself (see [Boot](#boot-without-an-initrd)). An
@@ -235,9 +236,9 @@ partitions only by GPT name, on the root's disk (init design, boot step 4).
 | 4, 5 | `ninelives-root-b`, `ninelives-verity-b` | as 2 and 3 | as 2 and 3 | Empty until M3 | The M3 updater | Proposed: reserved now so the layout does not change at M3. #8 decides. |
 | 6 | `ninelives-config` | NineLives config, no filesystem | 1 MiB, fixed | Zeros in the image. Provisioning writes the join config here before first boot; on a cloud it stays empty and the join reads cloud metadata. Format: [join design](join.md#the-config-partition). | Provisioning, before first boot; zeroed by the join after it succeeds | Never. The join reads it raw through an fd PID 1 opens before the drop ([join design](join.md#reading-it-without-root)). |
 | 6a | `ninelives-people` (issuer image only) | NineLives provisioning, no filesystem, its own type | 1 MiB, fixed | Zeros in the image. The ceremony writes `nl-people`'s provisioning request here, then its answer ([issuer design](issuer.md#nl-people-beside-the-issuer)) | The ceremony; zeroed by `nl-people provision` once provisioned | Never. `nl-people provision` reads it raw through an fd PID 1 opens for it alone ([init design](init.md#the-config-partition-for-provisioning)) |
-| 7 | `ninelives-data` | Linux data | The target's `data_mib`, fixed (qemu: 128 MiB); growing to the disk is M5's | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
-| 8 | `ninelives-volumes` | Linux data | Images of a profile with volumes only, the compute profile's ([#584](https://github.com/GetFelix/ninelives/issues/584)). The target's `volumes_mib`, fixed at first (qemu: 512 MiB) | A marker, then zeros, and the templates in the root at `/usr/lib/ninelives/volumes/`. An empty XFS from first boot on ([volumes partition design](volumes-partition.md)) | The init, once (planned); then the storage service | `nosuid,nodev,noexec`, by the init (planned) |
-| 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB, right after it | Zeros, for dm-integrity later (0033) | Nobody yet | Never |
+| 7 | `ninelives-data` | Linux data | The target's `data_mib` (qemu: 128 MiB); where it is the last partition, [grown to the disk](data.md#growing) at boot | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
+| 8 | `ninelives-volumes` | Linux data | Images of a profile with volumes only, the compute profile's ([#584](https://github.com/GetFelix/ninelives/issues/584)). The target's `volumes_mib` in the image (qemu: 512 MiB), grown to the disk by the init at first boot | A marker, then zeros, and the templates in the root at `/usr/lib/ninelives/volumes/`. An empty XFS from first boot on ([volumes partition design](volumes-partition.md)) | The init, once (planned); then the storage service | `nosuid,nodev,noexec`, by the init (planned) |
+| 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB, right after it, on the grown disk too | Zeros, for dm-integrity later (0033) | Nobody yet | Never |
 
 **Profiles.** `NL_PROFILE` picks the deployment profile ([plugins](../plugins.md#deployment-profiles),
 0015): `base` when unset, the image above without partitions 8 and 9, byte for byte as before
@@ -247,12 +248,20 @@ with (`kernel/profiles/`) and whether the disk has the volumes partitions. Its i
 says `NINELIVES_PROFILE=<profile>`, and `check_image.py` holds it to the profile's partitions,
 kernel policy and templates. A profile also names the architectures it is built for (`arch`), and
 its directory `images/profiles/<name>/` may add to the image's lists: `packages.toml`,
-`executables.toml`, `users.toml`, `init.toml` (services and `[guest]`), and `removals.toml`,
+`executables.toml`, `users.toml`, `init.toml` (services and `[guest]`), `production/init.toml`
+and `production/users.toml` (the production variant's only: a joined machine's services), and `removals.toml`,
 `prune.toml` and `public-keys.toml` for what its packages pull in and its root doesn't need. Each
 architecture's lock resolves every profile built for it. The only profile so far is `compute`,
 x86_64 only: QEMU (`qemu-system-x86_64`, OVMF and SeaBIOS) for the VM driver's pool, trimmed to
 the devices and firmware vm-qemu's command line uses, with its own root and raw size limits;
-the plugins' host parts join it with the plugin bundles. CI builds the compute image on x86_64
+the guests' rules (`[guest]`) in every variant; and in the production image the four services
+that run VMs on a joined worker, each under a uid and seccomp profile of its own, with a
+renewal helper for each of the three that reach Felix: `net-bridge`
+(the only one with `CAP_NET_ADMIN`, `/dev/net/tun` its gid's), `storage-local`, `guest-dhcp`
+and `vm-qemu`, the VM driver, whose pool runs each VM's QEMU in one of 64 slots under
+`images/seccomp/qemu.toml`, with `/dev/kvm` the pool's group's. The image build writes the
+join's `--join-env` from the whole config, since these take names (`NINELIVES_INCARNATION`)
+the variant's own services don't. CI builds the compute image on x86_64
 when a change touches the profile, its kernel or the volumes partition, and on every push to
 main.
 

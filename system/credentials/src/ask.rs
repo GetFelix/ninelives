@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 
 use crate::book::{Book, Books, NotUsable};
 use crate::cert::{Names, Root, SKEW_S, Signature, Signer, Untrusted};
-use crate::codec::{In, Out, Unreadable};
+use crate::codec::{In, Out, Unreadable, hex};
 use crate::name::Name;
-use crate::sealed::{Boxed, Hash, MAX_VALUE, PublicKey, SealingKey, Secret};
+use crate::sealed::{Boxed, Hash, MAX_VALUE, PublicKey, SealingKey, Secret, sha256};
 use crate::target::{Service, Target};
 
 /// What needs a value, by its full name.
@@ -33,17 +33,46 @@ impl std::fmt::Display for Work {
     }
 }
 
-/// A service on a machine.
+/// A service on a machine, by its subject at the issuer,
+/// `nl/<machine>/<incarnation>/<service>` (0009). Its certificate has the hash
+/// of that alone, so the ask says the subject itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asker {
+    subject: String,
     pub node: String,
     pub service: Service,
+}
+
+impl Asker {
+    pub fn new(node: &str, incarnation: &str, service: Service) -> Option<Asker> {
+        Asker::read(&format!("nl/{node}/{incarnation}/{}", service.name()))
+    }
+
+    pub fn read(subject: &str) -> Option<Asker> {
+        let mut parts = subject.split('/');
+        let ours = parts.next() == Some("nl");
+        let (node, incarnation) = (parts.next()?, parts.next()?);
+        let service = Service::named(parts.next()?)?;
+        let fits = |part: &str, max| (1..=max).contains(&part.len()) && part.is_ascii();
+        let whole = ours && parts.next().is_none() && fits(node, 63) && fits(incarnation, 32);
+        whole.then(|| Asker {
+            subject: subject.to_owned(),
+            node: node.to_owned(),
+            service,
+        })
+    }
+
+    /// Felix's name for it, which its certificate has.
+    pub fn principal(&self, issuer: &str) -> String {
+        hex(&sha256(format!("{issuer}|{}", self.subject).as_bytes()))
+    }
 }
 
 /// A question for a value, with a key that is made for it alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     pub id: [u8; 16],
+    pub asker: Asker,
     pub credential: Name,
     /// `None` is the newest that may be given.
     pub version: Option<u32>,
@@ -65,6 +94,7 @@ pub struct Waiting {
 impl Waiting {
     /// Makes an ask and signs it as the machine's service.
     pub fn new(
+        asker: Asker,
         credential: Name,
         version: Option<u32>,
         target: Target,
@@ -75,11 +105,12 @@ impl Waiting {
         let key = SealingKey::generate()?;
         let mut id = [0; 16];
         aws_lc_rs::rand::fill(&mut id).ok()?;
-        let (public, fields) = (key.public(), (credential, version, target, work));
+        let (public, fields) = (key.public(), (asker, credential, version, target, work));
         let signature = by.sign(&message(&id, &fields, &public, time_s))?;
-        let (credential, version, target, work) = fields;
+        let (asker, credential, version, target, work) = fields;
         let ask = Ask {
             id,
+            asker,
             credential,
             version,
             target,
@@ -137,12 +168,12 @@ pub enum NoValue {
     Closed,
 }
 
-type Fields = (Name, Option<u32>, Target, Option<Work>);
+type Fields = (Asker, Name, Option<u32>, Target, Option<Work>);
 
 fn message(id: &[u8; 16], fields: &Fields, key: &PublicKey, time_s: u64) -> Vec<u8> {
-    let (credential, version, target, work) = fields;
+    let (asker, credential, version, target, work) = fields;
     let mut out = Out::new("ask");
-    credential.write(out.fixed(id));
+    credential.write(out.fixed(id).text(&asker.subject));
     out.u32(version.unwrap_or(0));
     target.write(&mut out);
     match work {
@@ -158,6 +189,7 @@ fn message(id: &[u8; 16], fields: &Fields, key: &PublicKey, time_s: u64) -> Vec<
 impl Ask {
     fn message(&self) -> Vec<u8> {
         let fields = (
+            self.asker.clone(),
             self.credential.clone(),
             self.version,
             self.target.clone(),
@@ -166,14 +198,17 @@ impl Ask {
         message(&self.id, &fields, &self.key, self.time_s)
     }
 
-    /// Whose certificate signed it. `root` is the one that machines' service
-    /// certificates chain to. Which service the names are is the caller's to
-    /// say, as it is for Felix's stamp.
-    pub fn check(&self, root: &Root, now_s: u64) -> Result<Names, Untrusted> {
+    /// Whether the asker signed it, with the certificate by which it reaches
+    /// Felix. `root` is the one those chain to, and `issuer` the name of the
+    /// cluster's. An old ask is somebody else showing it again.
+    pub fn check(&self, root: &Root, issuer: &str, now_s: u64) -> Result<(), Untrusted> {
         let names = self.signature.check(root, &self.message(), now_s)?;
-        match self.time_s > now_s.saturating_add(SKEW_S) {
+        if Names::principal(&names) != Some(&self.asker.principal(issuer)) {
+            return Err(Untrusted::Name);
+        }
+        match self.time_s.abs_diff(now_s) > SKEW_S {
             true => Err(Untrusted::Time),
-            false => Ok(names),
+            false => Ok(()),
         }
     }
 
@@ -192,6 +227,7 @@ impl Ask {
         let mut from = In::new(message, "ask")?;
         let ask = Ask {
             id: from.fixed()?,
+            asker: Asker::read(from.text()?).ok_or(Unreadable)?,
             credential: Name::read_credential(&mut from)?,
             version: Some(from.u32()?).filter(|v| *v > 0),
             target: Target::read(&mut from)?,
@@ -226,8 +262,8 @@ pub struct Use {
 /// Why nothing is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
-    /// Felix's stamp and the signature name different askers.
-    Asker,
+    /// The machine was taken out of the cluster.
+    Machine,
     /// The target is for another service.
     Service,
     /// The machine doesn't have the work.
@@ -247,7 +283,7 @@ pub enum Why {
 
 impl Why {
     const ALL: [Why; 9] = [
-        Why::Asker,
+        Why::Machine,
         Why::Service,
         Why::Work,
         Why::Use,
@@ -283,22 +319,17 @@ impl Given {
     }
 }
 
-/// The rules of an ask.
+/// The rules of an ask whose signature was checked.
 ///
-/// `stamp` is who Felix says sent it, and `signed` whose certificate signed it.
 /// `uses` says where the work is and what it uses, or for no work what the
 /// service on that machine may always have. `None` is that there is none.
 pub fn may_have(
     ask: &Ask,
-    stamp: &Asker,
-    signed: &Asker,
     uses: impl FnOnce(Option<&Work>, &Asker) -> Option<Use>,
     book: &Book,
     books: &Books,
 ) -> Result<Given, Why> {
-    if stamp != signed {
-        return Err(Why::Asker);
-    }
+    let signed = &ask.asker;
     if ask.target.service() != signed.service {
         return Err(Why::Service);
     }

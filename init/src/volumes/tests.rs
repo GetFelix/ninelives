@@ -285,6 +285,7 @@ impl Drop for Part {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Did {
+    Resized(u64),
     Template(u32),
     Record,
     Mount,
@@ -294,6 +295,10 @@ enum Did {
 
 struct Fake {
     disk: Rc<RefCell<Seen>>,
+    /// The whole disk: its first MiB, its sectors, and what was written.
+    whole: (Vec<u8>, u64),
+    whole_seen: Rc<RefCell<Seen>>,
+    resized: Result<(), i32>,
     /// None: the disk has no volumes partition.
     length: Option<u64>,
     made: Made,
@@ -314,6 +319,12 @@ impl Fake {
                 first: block,
                 ..Seen::default()
             })),
+            whole: table::tests::image(3072),
+            whole_seen: Rc::new(RefCell::new(Seen {
+                first: vec![0; BLOCK],
+                ..Seen::default()
+            })),
+            resized: Ok(()),
             length: Some(3 << 30),
             made: Made::No,
             template: Ok(template(2 << 30).encode()),
@@ -333,6 +344,19 @@ impl VolumesOps for Fake {
             self.disk.borrow_mut().open = true;
             (Part(self.disk.clone()), l)
         }))
+    }
+    fn disk(&mut self) -> Result<(Part, u64), i32> {
+        Ok((Part(self.whole_seen.clone()), self.whole.1))
+    }
+    fn head(&mut self, _: &mut Part) -> Result<Vec<u8>, i32> {
+        Ok(self.whole.0.clone())
+    }
+    fn resized(&mut self, _: &mut Part, plan: &table::Plan) -> Result<(), i32> {
+        // Nothing is on the partition yet, and the table is on the disk.
+        assert_eq!(self.disk.borrow().writes, 0);
+        assert_eq!(self.whole_seen.borrow().syncs, 3);
+        self.did.push(Did::Resized(plan.volumes.length));
+        self.resized
     }
     fn first_block(&mut self, _: &mut Part) -> Result<[u8; BLOCK], i32> {
         Ok(self.disk.borrow().first[..].try_into().unwrap())
@@ -432,6 +456,59 @@ fn the_marker_is_written_over_then_made_then_mounted_and_grown() {
     let disk = f.disk.borrow();
     assert_eq!(&disk.first[..], &superblock()[..]);
     assert!(disk.syncs >= 3);
+}
+
+#[test]
+fn a_new_partition_is_grown_to_the_disk_first() {
+    let mut f = Fake::new(&marker());
+    f.whole = (table::tests::image(3072).0, 20 << 21);
+    f.template = Ok(template(16 << 30).encode());
+    assert_eq!(run(&mut f, &[]), Ok(Outcome::Made { grown: true }));
+    let [Did::Resized(length), rest @ ..] = &f.did[..] else {
+        panic!("{:?}", f.did);
+    };
+    assert!((19 << 30..20 << 30).contains(length));
+    assert_eq!(
+        rest,
+        [
+            Did::Template(34),
+            Did::Record,
+            Did::Mount,
+            Did::Grow(length / BLOCK as u64)
+        ]
+    );
+}
+
+#[test]
+fn the_table_stays_once_the_partition_was_made() {
+    let larger = || (table::tests::image(3072).0, 20 << 21);
+    for (first, made) in [
+        (&superblock()[..], Made::Yes),
+        (&superblock()[..], Made::No),
+        (&marker()[..], Made::Yes),
+        (&marker()[..], Made::Unknown),
+        (&[0u8; BLOCK][..], Made::No),
+    ] {
+        let mut f = Fake::new(first);
+        f.whole = larger();
+        f.made = made;
+        let _ = run(&mut f, &[]);
+        assert_eq!(f.whole_seen.borrow().writes, 0, "{made:?}");
+        assert!(!f.did.iter().any(|d| matches!(d, Did::Resized(_))));
+    }
+}
+
+#[test]
+fn a_table_that_cannot_be_read_or_told_stops_before_the_partition() {
+    let mut damaged = Fake::new(&marker());
+    damaged.whole.0[530] ^= 1;
+    let mut refused = Fake::new(&marker());
+    refused.whole.1 = 20 << 21;
+    refused.resized = Err(16);
+    for (mut f, errno) in [(damaged, 117), (refused, 16)] {
+        assert_eq!(run(&mut f, &[]), Err(Failure { step: TABLE, errno }));
+        assert_eq!(f.disk.borrow().writes, 0);
+    }
 }
 
 #[test]

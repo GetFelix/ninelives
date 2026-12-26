@@ -29,8 +29,8 @@ pub(crate) enum Ask {
     Stream(String, StreamRef),
     /// The directory of one of fx's own paths, which fx does not list yet.
     BuiltInDir(String),
-    /// Under one of #505's computed paths that is not built yet, `/net`. The
-    /// built ones are parsed by [`crate::computed::asked`] first.
+    /// Under one of #505's computed paths that [`crate::computed::asked`]
+    /// did not parse first: one that is not built.
     Computed(String),
 }
 

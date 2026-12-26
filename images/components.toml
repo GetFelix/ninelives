@@ -8,30 +8,30 @@
 
 [[component]]
 name = "felixd"
-version = "0.2.0-preview.5"
+version = "0.2.0-preview.6"
 license = "MIT"
 source = "https://github.com/GetFelix/felixd"
 contract = "docs/felixd-contract.md"
 
 [component.source_archive]
-url = "https://github.com/GetFelix/felixd/archive/refs/tags/v0.2.0-preview.5.tar.gz"
-sha256 = "f8fe501de05559c1da8a50f7cf869f6546e199c6e96906e325a0174efaff273e"
-commit = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e"
+url = "https://github.com/GetFelix/felixd/archive/refs/tags/v0.2.0-preview.6.tar.gz"
+sha256 = "374df1b7242cdd3f2864b7ae888253b2bbb635a2ffa2f52d0709e064f6966a73"
+commit = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 
 [component.signature]
 kind = "sigstore"
-checksums = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.5/SHA256SUMS"
-bundle = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.5/SHA256SUMS.sigstore.json"
-identity = "https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v0.2.0-preview.5"
+checksums = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.6/SHA256SUMS"
+bundle = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.6/SHA256SUMS.sigstore.json"
+identity = "https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v0.2.0-preview.6"
 issuer = "https://token.actions.githubusercontent.com"
 
 [component.artifacts.x86_64]
-url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.5/felixd-v0.2.0-preview.5-x86_64-unknown-linux-gnu.tar.gz"
-sha256 = "0f4659101c64edfe818c185fd3e6ae25a1d09bf4e8d4d3b5ad310718cdcca9cc"
+url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.6/felixd-v0.2.0-preview.6-x86_64-unknown-linux-gnu.tar.gz"
+sha256 = "b7d130a2c5938c5a9c845aca8f4e56cfaa1a5a6fa2ee7efb44d31845ebfa635e"
 
 [component.artifacts.aarch64]
-url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.5/felixd-v0.2.0-preview.5-aarch64-unknown-linux-gnu.tar.gz"
-sha256 = "17ead57ff3343a7664a1a9ad864e5877c9c93ac6acda027ee65633a788c06129"
+url = "https://github.com/GetFelix/felixd/releases/download/v0.2.0-preview.6/felixd-v0.2.0-preview.6-aarch64-unknown-linux-gnu.tar.gz"
+sha256 = "deee4bfac10b599ef8859b0374acd50122310889bb3c79881df8b300d07086ae"
 
 [[component]]
 name = "felix"

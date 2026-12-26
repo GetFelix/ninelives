@@ -77,8 +77,8 @@ name-web = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gat
 intake = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
 admission = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
 admit-programs = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
-admit-vms = { is = "decided", since = 2026-12-25, see = ["0032", "#504"] }
-admit-machines = { is = "decided", since = 2026-12-25, see = ["0031", "0025"] }
+admit-vms = { is = "built", since = 2026-12-26, see = ["system/admission", "docs/components/admission.md", "0032"] }
+admit-machines = { is = "built", since = 2026-12-26, see = ["system/admission", "docs/components/admission.md", "0031"] }
 decisions = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/records.md", "scripts/mission_control_live.py"] }
 scheduler = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md", "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"] }
 placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "system/controllers/vm-placement", "docs/components/vm-placement.md"] }
@@ -107,7 +107,7 @@ library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfe
 part-stream = { is = "runs", since = 2026-12-25, see = ["tools/start", "scripts/mission_control_live.py"] }
 part-container = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
 part-system = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver", "plugins/vm-qemu"] }
-updates = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "docs/components/apps.md"] }
+updates = { is = "built", since = 2026-12-26, see = ["library/src/drive.rs", "system/controllers/apps", "docs/components/apps.md"] }
 web-gateway = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
 web-to-program = { is = "decided", since = 2026-12-25, see = ["0027", "docs/components/web-gateway.md"] }
 web-to-vm = { is = "decided", since = 2026-12-25, see = ["0030"] }
@@ -128,7 +128,7 @@ volume = { is = "decided", since = 2026-12-25, see = ["0032", "docs/components/v
 one-copy = { is = "built", since = 2026-12-23, see = ["plugins/storage-local/src", "0021"] }
 two-copies = { is = "built", since = 2026-12-25, see = ["plugins/storage-replicated/src", "0022"] }
 app-copy = { is = "decided", since = 2026-12-25, see = ["docs/components/copies-and-undo.md", "0035"] }
-password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "docs/components/credentials.md", "0034"] }
+password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "system/credentials-service", "docs/components/credentials.md", "0034"] }
 instant-snapshots = { is = "decided", since = 2026-12-25, see = ["0033", "docs/experiments/instant-snapshots"] }
 images = { is = "built", since = 2026-12-25, see = ["plugins/vm-images/src", "#526"] }
 backup-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/repo.rs", "#442"] }

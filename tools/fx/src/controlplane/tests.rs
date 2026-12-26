@@ -169,11 +169,22 @@ fn a_control_plane_the_ca_did_not_sign_is_refused() {
 #[derive(Default)]
 struct FakeGrants {
     sent: Vec<String>,
+    logs: Vec<DriverLog>,
+    refuse_logs: bool,
     refuse_rules: bool,
     refuse_groupings: bool,
 }
 
 impl Grants for FakeGrants {
+    fn make_log(&mut self, log: &DriverLog) -> Result<(), String> {
+        if self.refuse_logs {
+            return Err("run fx cluster init first".to_owned());
+        }
+        assert!(self.sent.is_empty(), "the log comes first");
+        self.logs.push(log.clone());
+        Ok(())
+    }
+
     fn add_rule(&mut self, rule: &Policy) -> Result<(), String> {
         if self.refuse_rules {
             return added(403, b"", "rbac.policy.manage");
@@ -243,7 +254,8 @@ fn a_workers_drivers_may_claim_their_own_machine_and_no_other() {
         grant_text(&grants[..1]),
         "granted cache.read and cache.write over cache:cluster/default/driver-hosts/w1.vm-qemu \
          and cache:cluster/default/driver-host-epochs/w1.vm-qemu to role:vm-qemu-node-w1, and \
-         role:vm-qemu-node-w1 to group:iss#vm-qemu-node-w1 at the control plane\n"
+         role:vm-qemu-node-w1 to group:iss#vm-qemu-node-w1, with its stream \
+         drv.w1.vm-qemu.actions at the control plane\n"
     );
     // Before a control plane is named the tenant isn't known.
     let shown = NodeGrant::for_token(Role::Worker, "iss", None, "w1").unwrap();
@@ -281,6 +293,64 @@ fn a_grant_writes_exactly_the_rule_then_the_grouping() {
     for s in &g.sent {
         assert!(!s.contains("cluster:") && !s.contains("tenant:") && !s.contains("store-4"));
     }
+}
+
+#[test]
+fn a_drivers_log_is_made_before_its_grant() {
+    let grants = NodeGrant::for_token(Role::Worker, "iss", Some("cluster"), "w1").unwrap();
+    for (g, plugin) in grants.iter().zip(DRIVERS) {
+        let mut fake = FakeGrants::default();
+        assert_eq!(grant(&mut fake, g), Ok(()));
+        let log = DriverLog {
+            stream: format!("drv.w1.{plugin}.actions"),
+            like: format!("obs.{plugin}"),
+        };
+        assert_eq!(fake.logs, [log]);
+        assert_eq!(fake.sent.len(), 5);
+
+        let mut fake = FakeGrants {
+            refuse_logs: true,
+            ..FakeGrants::default()
+        };
+        assert!(grant(&mut fake, g).unwrap_err().contains("fx cluster init"));
+        assert!(fake.sent.is_empty());
+    }
+    assert_eq!(NodeGrant::new("iss", "s1").log, None);
+}
+
+/// As Felix 0.8.1 answers for a stream that `felixd init` made.
+#[test]
+fn a_log_is_kept_as_the_plugins_events_are() {
+    let log = DriverLog {
+        stream: "drv.w1.vm-qemu.actions".to_owned(),
+        like: "obs.vm-qemu".to_owned(),
+    };
+    let like = br#"{"tenant_id":"cluster","namespace":"default","stream":"obs.vm-qemu","kind":"Stream","shards":1,"replication_factor":3,"retention":{"max_age_seconds":null,"max_size_bytes":null},"consistency":"Quorum","delivery":"AtLeastOnce","durable":true,"routing":"jump_hash","incarnation":1798269414877056}"#;
+    let request = log_request(&log, like).unwrap();
+    let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(
+        request,
+        serde_json::json!({
+            "stream": "drv.w1.vm-qemu.actions",
+            "kind": "Stream",
+            "shards": 1,
+            "replication_factor": 3,
+            "retention": {"max_age_seconds": null, "max_size_bytes": null},
+            "consistency": "Quorum",
+            "delivery": "AtLeastOnce",
+            "durable": true,
+        })
+    );
+    assert!(log_request(&log, b"no").is_err());
+
+    let token = token_file("log");
+    let (port, server) = serve_once(b"HTTP/1.1 404 Not Found\r\n\r\n");
+    let mut cp = Https::new(&conn(port, &token)).unwrap();
+    let error = cp.make_log(&log).unwrap_err();
+    assert!(error.contains("run fx cluster init first"), "{error}");
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    let line = "GET /v1/tenants/cluster/namespaces/default/streams/obs.vm-qemu HTTP/1.1\r\n";
+    assert!(request.starts_with(line), "{request}");
 }
 
 #[test]
@@ -430,4 +500,95 @@ fn a_control_plane_nobody_answers_on_was_never_sent_to() {
     let mut cp = Https::new(&minting).unwrap();
     let failed = cp.refresh(b"id.secret", Audience::Broker).unwrap_err();
     assert!(!failed.sent, "{failed:?}");
+}
+
+#[test]
+fn a_fleet_feature_is_turned_on_by_its_name() {
+    let file = token_file("feature");
+    let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\n\r\n{\"enabled\":true}");
+    let mut cp = Https::new(&conn(port, &file)).unwrap();
+    cp.finalize("publisher_principal").unwrap();
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    let line = "POST /v1/fleet/features/publisher_principal/finalize HTTP/1.1\r\n";
+    assert!(request.starts_with(line), "{request}");
+    assert!(request.contains("Authorization: Bearer operator-token\r\n"));
+
+    let (port, _server) = serve_once(b"HTTP/1.1 409 Conflict\r\n\r\nno broker is serving");
+    let mut cp = Https::new(&conn(port, &file)).unwrap();
+    let error = cp.finalize("publisher_principal").unwrap_err();
+    assert!(error.contains("409: no broker is serving"), "{error}");
+}
+
+#[test]
+fn a_rule_is_removed_by_one_delete_naming_it_whole() {
+    let (port, server) = serve_once(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+    let token = token_file("delete");
+    let mut cp = Https::new(&conn(port, &token)).unwrap();
+    let rule = Policy {
+        subject: "role:web".to_owned(),
+        object: "stream:cluster/system.sys/ask.vm.create=web-.*".to_owned(),
+        action: "stream.publish".to_owned(),
+    };
+    assert_eq!(Rbac::remove(&mut cp, &rule), Ok(()));
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("DELETE /v1/tenants/cluster/rbac/policies HTTP/1.1\r\n"));
+    assert!(request.contains("\r\nAuthorization: Bearer operator-token\r\n"));
+    assert!(request.ends_with(
+        "\r\n\r\n{\"action\":\"stream.publish\",\"object\":\"stream:cluster/system.sys/ask.vm.create=web-.*\",\"subject\":\"role:web\"}"
+    ));
+}
+
+#[test]
+fn the_rules_are_read_whole_with_no_page() {
+    let (port, server) = serve_once(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 69\r\nConnection: close\r\n\r\n[{\"subject\":\"role:a\",\"object\":\"tenant:cluster\",\"action\":\"rbac.view\"}]",
+    );
+    let token = token_file("list");
+    let mut cp = Https::new(&conn(port, &token)).unwrap();
+    assert_eq!(
+        Rbac::rules(&mut cp),
+        Ok(vec![Policy {
+            subject: "role:a".to_owned(),
+            object: "tenant:cluster".to_owned(),
+            action: "rbac.view".to_owned(),
+        }])
+    );
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("GET /v1/tenants/cluster/rbac/policies HTTP/1.1\r\n"));
+}
+
+#[test]
+fn rbac_answers_say_who_may_change_rules() {
+    assert_eq!(rbac_answer(204, b"", "add a rule"), Ok(Vec::new()));
+    assert_eq!(rbac_answer(200, b"[]", "list"), Ok(b"[]".to_vec()));
+    let refused = rbac_answer(403, b"insufficient scope", "add a rule").unwrap_err();
+    assert!(refused.contains("only an operator may"));
+    assert!(refused.contains("fx cluster token --audience controlplane"));
+    assert!(
+        rbac_answer(401, b"", "add a rule")
+            .unwrap_err()
+            .contains("ran out")
+    );
+    assert!(
+        rbac_answer(404, b"", "remove a rule")
+            .unwrap_err()
+            .contains("no such rule")
+    );
+    let odd = rbac_answer(500, b"bad\x1b[2J", "add a rule").unwrap_err();
+    assert!(odd.contains("500") && !odd.contains('\u{1b}'));
+}
+
+#[test]
+fn listings_are_read_or_refused_whole() {
+    assert_eq!(
+        groupings_of(br#"[{"user":"abc","role":"role:web"}]"#),
+        Ok(vec![Grouping {
+            user: "abc".to_owned(),
+            role: "role:web".to_owned(),
+        }])
+    );
+    assert!(groupings_of(br#"[{"user":"abc"}]"#).is_err());
+    assert!(rules_of(br#"{"items":[]}"#).is_err());
+    assert!(rules_of(br#"[{"subject":"a","object":"b"}]"#).is_err());
+    assert_eq!(rules_of(b"[]"), Ok(Vec::new()));
 }

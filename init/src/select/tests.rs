@@ -211,6 +211,25 @@ fn without_the_data_partition_only_time_and_network_run() {
 }
 
 #[test]
+fn net_bridge_holds_a_capability_but_needs_the_data_partition() {
+    // It runs on joined workers only: its capability is no reason to run
+    // on a machine whose role is unknown.
+    let text = format!(
+        "{}\n[[service]]\nname = \"net-bridge\"\nroles = [\"worker\"]\nphase = 4\n\
+         kind = \"long-running\"\nexec = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
+         uid = 1301\ngid = 1301\nambient = [\"CAP_NET_ADMIN\"]\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/net-bridge.bpf\"\n\
+         landlock = {{ execute = [\"/usr\"], write = [\"/run/ninelives/net-bridge\"] }}\nstop_timeout_s = 10\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", memory_max = \"64M\", \
+         io_weight = 100, pids_max = 8 }}\n",
+        crate::config::tests::guest_config()
+    );
+    let config = crate::config::load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let config: &'static Config = Box::leak(Box::new(config));
+    assert_eq!(names(&without_data(config)), ["time"]);
+}
+
+#[test]
 fn a_service_with_join_env_runs_and_waits_for_the_env() {
     let (specs, role) = this_boot(valid(), Some(RoleFile::Read(Ok(Role::Core))), true);
     assert_eq!(role, phases::Role::Settled);

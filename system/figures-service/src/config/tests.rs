@@ -12,6 +12,8 @@ const ENV: &[(&str, &str)] = &[
     ("FELIX_NAMESPACE", ""),
 ];
 
+const ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
 fn from(args: &[&str], without: &[&str]) -> Result<Config, String> {
     let env = |key: &str| {
         let (_, value) = ENV.iter().find(|(k, _)| *k == key)?;
@@ -23,6 +25,8 @@ fn from(args: &[&str], without: &[&str]) -> Result<Config, String> {
 #[test]
 fn as_the_image_starts_it() {
     let args = [
+        "--incarnation",
+        ID,
         "--data",
         "/var/lib/ninelives",
         "--slots",
@@ -33,7 +37,7 @@ fn as_the_image_starts_it() {
         "felixd=[::1]:9102",
     ];
     let config = from(&args, &[]).unwrap();
-    assert_eq!(config.machine, "core-2");
+    assert_eq!((&*config.machine, &*config.incarnation), ("core-2", ID));
     assert_eq!(config.places.data, Some("/var/lib/ninelives".into()));
     assert_eq!(
         config.ports.into_iter().collect::<Vec<_>>(),
@@ -65,16 +69,22 @@ fn what_it_does_not_start_with() {
             ],
             "two ports for felixd",
         ),
+        (&[], "--incarnation is not given"),
+        (&["--incarnation", &ID[1..]], "32 of 0 to 9"),
+        (
+            &["--incarnation", "0F1e2d3c4b5a69788796a5b4c3d2e1f0"],
+            "32 of 0 to 9",
+        ),
         (&["--data"], "--data needs a value"),
         (&["--verbose"], "no argument is called --verbose"),
     ] {
         let got = from(args, &[]).unwrap_err();
         assert!(got.contains(why), "{got}");
     }
-    let one = from(&[], &["FELIX_CLIENT_KEY_FILE"]).unwrap_err();
+    let one = from(&["--incarnation", ID], &["FELIX_CLIENT_KEY_FILE"]).unwrap_err();
     assert!(one.contains("need each other"), "{one}");
     for missing in ["FELIXD_NODE_ID", "FELIX_CA_FILE", "FELIX_BROKERS"] {
-        let got = from(&[], &[missing]).unwrap_err();
+        let got = from(&["--incarnation", ID], &[missing]).unwrap_err();
         assert_eq!(got, format!("{missing} is not set"));
     }
 }

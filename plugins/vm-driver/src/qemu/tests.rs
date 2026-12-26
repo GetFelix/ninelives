@@ -49,6 +49,9 @@ pub(super) struct Qemus {
     pub(super) flush: Mutex<Duration>,
     /// QEMU hangs up in place of its next answers to these commands.
     pub(super) hang_up: Mutex<Vec<String>>,
+    /// Slots whose guest a write with no room on the host stopped
+    /// (`io-error`), each with how many more `cont`s still find none.
+    pub(super) full: Mutex<BTreeMap<u16, u32>>,
 }
 
 #[derive(Clone, Default)]
@@ -88,6 +91,15 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                         let flush = *qemus.flush.lock().unwrap();
                         std::thread::sleep(flush);
                     }
+                    "cont" if qemus.full.lock().unwrap().contains_key(&slot) => {
+                        let mut full = qemus.full.lock().unwrap();
+                        let left = full.get_mut(&slot).unwrap();
+                        if *left == 0 {
+                            full.remove(&slot);
+                        } else {
+                            *left -= 1;
+                        }
+                    }
                     "cont" if !qemus.hang_up.lock().unwrap().iter().any(|c| c == "cont") => {
                         qemus.paused.lock().unwrap().remove(&slot);
                     }
@@ -103,7 +115,13 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                 let reply = match command {
                     "query-status" => {
                         let paused = qemus.paused.lock().unwrap().contains(&slot);
-                        let status = if paused { "paused" } else { "running" };
+                        let full = qemus.full.lock().unwrap().contains_key(&slot);
+                        let status = match (full, paused) {
+                            (true, _) => "io-error",
+                            (_, true) => "paused",
+                            _ => "running",
+                        };
+                        let paused = paused || full;
                         serde_json::json!({"return": {"status": status, "running": !paused}, "id": id})
                     }
                     "system_powerdown" => {
@@ -1080,4 +1098,48 @@ async fn a_vm_without_an_app_has_no_channel() {
     eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
     assert!(AppHost(&h).running().is_empty());
     assert!(launcher.0.channels.lock().unwrap().is_empty());
+}
+
+/// A guest that QEMU held still since a write found no room on the machine
+/// (F4): it reads as such, not as one that simply runs, and the driver lets
+/// it go on to try the write again every FULL_AGAIN, not at each look. Once
+/// there is room it goes on, and reads as running again.
+#[tokio::test]
+async fn a_guest_held_for_a_full_disk_goes_on_once_there_is_room() {
+    let (h, launcher) = host("full");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let conts = || {
+        launcher
+            .0
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| *c == "cont")
+            .count()
+    };
+    // The disk fills, and the first two tries find no room either.
+    launcher.0.full.lock().unwrap().insert(0, 2);
+    let seen = h.see(&id).await.unwrap();
+    assert!(seen.full);
+    assert!(matches!(seen.qemu, Qemu::Running { .. }), "{:?}", seen.qemu);
+    assert_eq!(conts(), 1);
+    // Not again until FULL_AGAIN has passed since that try.
+    assert!(h.see(&id).await.unwrap().full);
+    assert_eq!(conts(), 1);
+    // FULL_AGAIN later, and still no room: held again.
+    h.full.lock().unwrap().clear();
+    assert!(h.see(&id).await.unwrap().full);
+    assert_eq!(conts(), 2);
+    // There is room by the next try: it goes on, and nothing was killed.
+    h.full.lock().unwrap().clear();
+    let seen = h.see(&id).await.unwrap();
+    assert!(!seen.full);
+    assert_eq!(conts(), 3);
+    assert!(launcher.0.full.lock().unwrap().is_empty());
+    assert!(!h.see(&id).await.unwrap().full);
+    assert_eq!(conts(), 3);
+    assert!(launcher.0.killed.lock().unwrap().is_empty());
 }

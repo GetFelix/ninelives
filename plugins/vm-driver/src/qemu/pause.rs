@@ -313,22 +313,30 @@ fn gone(e: &anyhow::Error) -> bool {
 }
 
 /// The driver's look at a VM's run state. A guest that stands still and is in
-/// none of `ours` was left so by a driver that died: it goes on.
+/// none of `ours` was left so by a driver that died: it goes on. One that
+/// QEMU holds still since a write found no room goes on when `full_again`:
+/// QEMU tries the write again, and holds it again if there is still none.
+/// Says too whether it was let go on so.
 pub(super) fn look(
     session: &mut Session<UnixStream>,
     ours: &[&Mutex<BTreeSet<String>>],
     vm: &str,
-) -> std::result::Result<RunState, QmpError> {
+    full_again: bool,
+) -> std::result::Result<(RunState, bool), QmpError> {
     let state = session.status()?;
+    if state == RunState::IoError && full_again {
+        session.execute(Command::Cont)?;
+        return Ok((session.status()?, true));
+    }
     let ours = ours.iter().any(|set| {
         let set = set.lock().unwrap_or_else(PoisonError::into_inner);
         set.contains(vm)
     });
     if state == RunState::Paused && !ours {
         session.execute(Command::Cont)?;
-        return session.status();
+        return Ok((session.status()?, false));
     }
-    Ok(state)
+    Ok((state, false))
 }
 
 #[cfg(test)]

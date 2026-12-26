@@ -1,0 +1,16 @@
+[package]
+name = "nl-workload-shell"
+description = "What a felixd workload is around a state: its bindings, settings and snapshots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nl-figures = { workspace = true }
+serde = { workspace = true }
+wit-bindgen = { workspace = true }
+
+[lints]
+workspace = true

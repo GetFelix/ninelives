@@ -105,9 +105,15 @@ refused. A path names exactly one stream.
 | The same on `/lib` and `/app` | `views` and `wl.library.out` in `system`; `wl.admission.out`, its last 65,536 records | Nothing | #505 |
 | `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs or bound effects, and the same for each upstream workload | Nothing | 1 |
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
+<<<<<<< HEAD
 | `fx run <module> --in <path>... --as /proc/<id>` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
 | `fx library list`, `fx library show <publisher>/<name>` | `views` in `system`, and `wl.library.out` there for an entry too large for the cache; with no connection, nothing | Nothing | [`fx library`](#fx-library) |
 | `fx library start <publisher>/<name> --as <app>` | The entry, as `show`; `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
+=======
+| `fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
+| `fx library list`, `fx library show <publisher>/<name>` | Nothing: the entries fx was built with | Nothing | [`fx library`](#fx-library) |
+| `fx library start <publisher>/<name> --as <app>` | `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
+>>>>>>> library/program
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
@@ -573,7 +579,7 @@ a module file that cannot be read.
 
 ### `fx run`
 
-`fx run <module> --in <path>... --as /proc/<id> [--wait-secs n]` asks the
+`fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]... [--wait-secs n]` asks the
 cluster to run `<module>`, a component file on the user's computer, as
 workload `<id>`, reading the streams the `--in` paths name, and waits for
 admission's decision. It is the submitter half of `felixd run`
@@ -593,11 +599,21 @@ does, before writing anything, the way `felixd run` does. On a workload that
 has output or a snapshot, another module or other inputs would be accepted
 and then parked by the node as a spec conflict, so `fx run` refuses them
 (felixd-core's `conflicts_with_history`) and says to run the change under a
-new id. And it refuses a workload whose spec sets anything it would send as
+new id. It compares the settings too, and says which differ and how. And it
+refuses a workload whose spec sets anything it would send as
 felixd's default, such as limits, upgrades, skips or effects, naming them,
 rather than reset them without a word. What `fx run` can do to an existing
 workload is ask for it again as it is, which restarts it, or give a workload
-that has never run another module or inputs.
+that has never run another module, inputs or settings. A setting such a
+workload has and the command leaves out is refused, since it is more likely
+forgotten.
+
+`--set <name>=<value>` gives the module a setting (felixd's workload contract
+0.5), with felixd's bounds: a name of 1 to 64 characters of `a-z`, `0-9` and
+`-`, a value of at most 4 KiB, and 64 settings of 32 KiB together. The value is
+what is after the first `=`, and may be empty. Settings are in the workload's
+spec, which anyone who may read `sys.specs` can read, so they never hold a
+secret.
 
 Each `--in` path names one stream (`/proc/<id>` names that workload's output
 stream), and it has to exist. Admission does not check that, and the workload
@@ -608,8 +624,8 @@ admission.
 
 Several inputs are merged through a merge log, as felixd does. The spec is
 felixd's defaults for everything else: snapshot cadence, limits, no effects,
-no group, no labels. Settings beyond the module and its inputs, upgrades,
-skips and stops stay with `felixd run`, an operator tool; a later slice can
+no group, no labels. What is beyond the module, its inputs and its settings,
+and upgrades, skips and stops, stay with `felixd run`, an operator tool; a later slice can
 add the ones users need.
 
 By the same steps as felixd-agent's `admission::request`, ported onto a
@@ -617,19 +633,24 @@ separate writing adapter:
 
 1. Before connecting, read the file (at most 64 MiB), and compile it with
    felixd-runtime: a module that imports anything, or is not a component of
-   a contract felixd runs, is refused before anything is written. So is one
-   on contract 0.5, which takes settings: `fx run` has none to give it. Run
-   it with `felixd run`, or as a library entry.
+   a contract felixd runs, is refused before anything is written. Then run it
+   once on its settings, as each node will. Admission does not do that, so a
+   module that refuses them would be accepted and then fail on every node.
+   A module on contract 0.6 goes by names, which `fx run` has none of to give,
+   so it is refused: run it with `felixd run`.
 2. Check that admission runs: `workloads` holds its entry. Without it a
    request would wait forever. If `workloads` holds an entry for `<id>`,
    check the request against it as above. Check that the inputs exist.
 3. Read where `wl.admission.out` and `sys.specs` end, past their tails, so
    the decision and the record are after them.
 4. felixd checks that admission's module reads the record level a spec
-   needs (felixd #65). `fx run`'s spec sets nothing that needs a level, and
-   its upload is in the form every felixd reads, so
-   every admission module reads it whole; a test fails if felixd's defaults
-   change that, and a later slice that adds settings adds the check.
+   needs (felixd #65). A spec with settings, or a module on contract 0.5,
+   needs level 12, and an older admission or node would drop the settings and
+   go on. So `fx run` checks admission's module, the node that runs it, and
+   that a node which is up can take the workload, as a library start does. It
+   refuses when one is too old, and prints what it could not check. Without
+   either, the spec needs no level, every felixd reads it whole, and nothing is
+   checked; a test fails if felixd's defaults change that.
 5. Upload the module to `modules` under its sha256, chunked as
    felixd-core's `module::split` cuts it, chunks first. The keys are the
    content's hashes, so an upload changes nothing a reader trusts: a wrong
@@ -649,7 +670,8 @@ separate writing adapter:
 
 **Output.** Text: the module's hash and size, the request's offset, then the
 decision: accepted with its spec record's offset, or rejected with admission's
-reason and detail, escaped. `--json`: one object with the same fields. Exit
+reason and detail, escaped, then what could not be checked before asking.
+`--json`: one object with the same fields, the last as `unchecked`. Exit
 status: 0 when the workload was accepted and its spec recorded; 1 when it was
 rejected, not decided or recorded in time, accepted as another spec, or
 skipped by the projector, when the publish's answer was lost (naming the
@@ -1165,8 +1187,10 @@ without the fields this fx does not know.
 | The name service does not decide within `--wait-secs` | Exit 1, naming the request's `sys.names.in` offset; it may be decided later | The program is a workload; fx reports what it saw and leaves the request on the log |
 | The answer to `fx bind`'s publish is lost | Exit 1, saying the request may have been published at that offset | Retrying could ask twice; the program decides whatever is on the log |
 | `fx run`'s module imports something or is not a component | Exit 2 before connecting | Nothing was written, and felixd would refuse it on every node |
+| `fx run`'s module refuses its settings | Exit 2 before connecting, with the module's reason | Admission would accept the request, and the workload would fail on every node |
+| `fx run`'s settings or module need a newer felixd than admission or every node has | Exit 2 before writing anything, naming the level | The settings would be dropped, and the workload would run without them |
 | Admission does not run (`workloads` has no entry for it) | Exit 1 before writing anything | Nothing would decide the request |
-| The workload has output and the request changes its module or inputs, or its spec sets what `fx run` would send as the default | Exit 2 before writing anything, naming what differs | Admission would accept it and the node would park it, or the settings would be reset without a word |
+| The workload has output and the request changes its module, inputs or settings, or leaves out a setting it has, or its spec sets what `fx run` would send as the default | Exit 2 before writing anything, naming what differs | Admission would accept it and the node would park it, or the settings would be reset without a word |
 | An `--in` of `fx run` names a stream that does not exist | Exit 2 before writing anything, naming it | Admission would accept it, and the workload would wait for records nobody writes |
 | Admission does not decide within `--wait-secs` | Exit 1, naming the request's intake offset; the request may be decided later | Admission is a workload; fx reports what it saw and leaves the request on the log |
 | The answer to `fx run`'s publish is lost | Exit 1, saying the request may have been published and naming the intake offset it was asked at | Retrying could ask twice; admission decides whatever is on the log |

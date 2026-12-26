@@ -28,7 +28,8 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let Some(reader) = Reader::new(config.machine, config.places, config.ports) else {
+    let (machine, incarnation) = (config.machine, config.incarnation);
+    let Some(reader) = Reader::new(machine, incarnation, config.places, config.ports) else {
         say("can't read the kernel's boot id");
         return ExitCode::FAILURE;
     };

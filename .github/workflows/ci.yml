@@ -262,11 +262,12 @@ jobs:
 
   # fx on a Mac, with the fx job: its login keychain store (src/keychain.rs)
   # is compiled for macOS alone, so only here is it linted, built and run
-  # against a real keychain. fx's lint and tests and nothing else, since a
+  # against a real keychain. fx's lint and tests and nothing else, and only on
+  # a pull request that changes fx, not on main or the daily run, since a
   # Mac's minutes cost several of Linux's.
   fx-macos:
     needs: kernel-changes
-    if: needs.kernel-changes.outputs.fx == 'true'
+    if: github.event_name == 'pull_request' && needs.kernel-changes.outputs.fx == 'true'
     runs-on: macos-15
     defaults:
       run:

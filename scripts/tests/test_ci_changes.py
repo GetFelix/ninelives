@@ -182,7 +182,9 @@ class Workflow(unittest.TestCase):
         ok = re.search(r"needs: \[(.*)\]", self.job("ci-ok")).group(1).split(", ")
         for job in CRATE_MAC:
             self.assertIn("needs: kernel-changes", self.job(job), job)
-            self.assertIn("if: needs.kernel-changes.outputs.fx == 'true'", self.job(job), job)
+            # Not on main or the daily run: a Mac's minutes cost several of Linux's.
+            self.assertIn("if: github.event_name == 'pull_request' && needs.kernel-changes.outputs.fx == 'true'",
+                          self.job(job), job)
             self.assertRegex(self.job(job), r"runs-on: macos-\d+\n", job)
             # Skipped, it is no failure: CI ok takes success or skipped.
             self.assertIn(job, ok)

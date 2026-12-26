@@ -20,8 +20,8 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
   `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `figures`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs. `init`
-  also runs `init-aarch64`, and `fx` runs `fx-macos`, fx's login keychain
-  store on a Mac.
+  also runs `init-aarch64`, and on a pull request `fx` runs `fx-macos`, fx's
+  login keychain store on a Mac.
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
   scripts, and boot-run.sh and the boot set it prepares qemu from.

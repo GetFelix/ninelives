@@ -338,8 +338,9 @@ from its registry, never taken from the request.
 | VM console client | cluster | URI `felix:principal:<vm-console principal>` | client | vm-console (worker) | `client.pem`, `client.key` |
 | Links client | cluster | URI `felix:principal:<links principal>` | client | links (storage) | `client.pem`, `client.key` |
 | Apps client | cluster | URI `felix:principal:<apps principal>` | client | apps (core) | `client.pem`, `client.key` |
+| Storage-replicated client | cluster | URI `felix:principal:<storage-replicated principal>` | client | storage-replicated (worker) | `client.pem`, `client.key` |
 
-A worker holds a storage peer certificate because the VMs, and so their
+A worker holds a storage peer certificate, for the link between copies, because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the
 storage-replicated plugin; core and storage machines hold none
 ([0029](../decisions/0029-storage-peer-certificates.md)). The image gives
@@ -347,7 +348,8 @@ the plugin's service the `credentials/storage-replicated/` directory the
 join writes into.
 
 `nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp`, `nl-vm-console`, `nl-links`,
-`nl-apps` and the drivers of vm-qemu and storage-local each reach Felix as a principal of their own, as 0009 has it, so
+`nl-apps` and the drivers of vm-qemu, storage-local and storage-replicated each reach
+Felix as a principal of their own, as 0009 has it, so
 each has a client certificate. What
 `nl-credentials` signs with is a second one, under a root that signs nothing
 else, so that whether a statement comes from a core machine is a question of
@@ -1006,11 +1008,10 @@ so formation grants felixd's node role to `group:<iss>#felixd` once, and the
 operator's token command grants `node.manage` over `node:<id>` to
 `group:<iss>#node-<id>`, through a role of that node's own, when it creates
 a storage or core token ([formation](formation.md#a-storage-machine-joined-after-formation)).
-A worker's `nl-vm-console` and its two drivers have the same need. What people type
+A worker's `nl-vm-console` and its drivers have the same need. What people type
 at a VM's console is for the machine that runs the VM. And felixd takes a driver's word for the
-machine whose claim it holds, `<id>.vm-qemu` or `<id>.storage-local`, so no
-machine may hold another's. Each is in the group of its service, and in
-`<service>-node-<id>`, to which the token command grants that one claim, or the
+machine whose claim it holds, `<id>.<plugin>`, so no machine may hold another's. Each is in the group of its service, and in
+`<service>-node-<id>`, to which the token command grants the claims of its plugins, or the
 console streams that begin with the machine's id. Only a
 broker's group begins with `node-`, so a machine called `w1-vm-qemu` shares none
 with the driver of `w1`.

@@ -323,7 +323,7 @@ pub(crate) fn init_args(c: &Cluster, init: &Init, tokens: &Tokens) -> Vec<OsStri
     if let Some(n) = init.replication {
         pair("--replication-factor", n.to_string().into());
     }
-    for plugin in crate::controlplane::DRIVERS {
+    for plugin in crate::controlplane::driver_plugins() {
         pair("--grant-driver", plugin.into());
     }
     let mut out: Vec<OsString> = vec!["init".into()];
@@ -365,7 +365,9 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
         shown(&init.felixd),
         escape(init.namespace.as_bytes()),
         shown(&init.admission),
-        crate::controlplane::DRIVERS.join(" and "),
+        crate::controlplane::driver_plugins()
+            .collect::<Vec<_>>()
+            .join(", "),
     );
     let _ = writeln!(
         text,

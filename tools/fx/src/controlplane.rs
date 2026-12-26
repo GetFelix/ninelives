@@ -23,6 +23,7 @@ use ninelives_join::state::Role;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, IpAddr, Ipv4Addr, Ipv6Addr, PrivateKeyDer, ServerName};
 
+use crate::cluster::logs::{Kept, What};
 use crate::render::escape;
 
 /// The most of an answer fx reads.
@@ -232,9 +233,9 @@ pub(crate) trait Setup {
     /// Turns the fleet feature `feature` on for the whole fleet, for good
     /// (Felix docs/control-plane.md). One that is on already stays on.
     fn finalize(&mut self, feature: &str) -> Result<(), String>;
-    /// Makes `stream` in `namespace` as its stream `like` is, if it isn't
-    /// there.
-    fn make_stream(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String>;
+    /// Makes `name` in `namespace`, on as many storage machines as `felixd
+    /// init` put its own on, if it isn't there.
+    fn make(&mut self, namespace: &str, name: &str, what: What) -> Result<(), String>;
 }
 
 /// The control plane over HTTPS.
@@ -502,10 +503,20 @@ impl Setup for Https {
         finalized(feature, status, &answer)
     }
 
-    fn make_stream(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String> {
-        self.make_like(namespace, stream, like)
+    fn make(&mut self, namespace: &str, name: &str, what: What) -> Result<(), String> {
+        let like = match what {
+            What::Stream(_) => LIKE_STREAM,
+            What::Cache => LIKE_CACHE,
+        };
+        self.make_like(namespace, name, like, what)
     }
 }
+
+/// Two that `felixd init` makes in `system`, after which fx makes what the
+/// machines' services write to: the events of the VMs' driver, and the parts
+/// of the programs' modules.
+const LIKE_STREAM: &str = "obs.vm-qemu";
+const LIKE_CACHE: &str = "chunks";
 
 fn finalized(feature: &str, status: u16, answer: &[u8]) -> Result<(), String> {
     if (200..300).contains(&status) {
@@ -767,9 +778,9 @@ pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String>
     }
 }
 
-/// What makes `stream`, from what the control plane says of `like`: the same
-/// shards, replicas and retention.
-fn stream_request(stream: &str, like: &str, said: &[u8]) -> Result<String, String> {
+/// What makes the stream or cache `name`, from what the control plane says of
+/// `like`: the same shards and copies.
+fn request(name: &str, like: &str, what: What, said: &[u8]) -> Result<String, String> {
     let Ok(serde_json::Value::Object(mut made)) = serde_json::from_slice(said) else {
         return Err(format!(
             "the control plane's answer about {like} doesn't read"
@@ -779,18 +790,51 @@ fn stream_request(stream: &str, like: &str, said: &[u8]) -> Result<String, Strin
     for field in ["tenant_id", "namespace", "routing", "incarnation"] {
         made.remove(field);
     }
-    made.insert("stream".to_owned(), stream.into());
+    let mut set = |field: &str, value: serde_json::Value| made.insert(field.to_owned(), value);
+    match what {
+        What::Stream(kept) => {
+            set("stream", name.into());
+            let age = match kept {
+                Kept::ForGood => None,
+                Kept::Seconds(age) | Kept::InMemory(age) => Some(age),
+            };
+            set(
+                "retention",
+                serde_json::json!({ "max_age_seconds": age, "max_size_bytes": null }),
+            );
+            if let Kept::InMemory(_) = kept {
+                // Memory has no second copy to wait for.
+                set("durable", false.into());
+                set("replication_factor", 1.into());
+                set("consistency", "Leader".into());
+            }
+        }
+        What::Cache => {
+            set("cache", name.into());
+            set("display_name", name.into());
+        }
+    }
     Ok(serde_json::Value::Object(made).to_string())
 }
 
 impl Https {
-    /// Makes `stream` in `namespace` as `like` is, which `felixd init` made.
-    fn make_like(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String> {
-        let streams = format!(
-            "/v1/tenants/{}/namespaces/{namespace}/streams",
+    /// Makes `name` in `namespace` as `like` is, which `felixd init` made.
+    fn make_like(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        like: &str,
+        what: What,
+    ) -> Result<(), String> {
+        let (kind, one) = match what {
+            What::Stream(_) => ("streams", "stream"),
+            What::Cache => ("caches", "cache"),
+        };
+        let all = format!(
+            "/v1/tenants/{}/namespaces/{namespace}/{kind}",
             self.conn.tenant
         );
-        let (status, said) = self.request("GET", &format!("{streams}/{like}"), "")?;
+        let (status, said) = self.request("GET", &format!("{all}/{like}"), "")?;
         let refused = |what: &str, status: u16, answer: &[u8]| {
             let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
             Err(format!("{what} ({status}): {}", escape(shown)))
@@ -799,19 +843,19 @@ impl Https {
             200 => {}
             404 => {
                 return Err(format!(
-                    "the cluster has no stream {like} in {namespace}, so felixd isn't set up \
+                    "the cluster has no {one} {like} in {namespace}, so felixd isn't set up \
                      there: run fx cluster init first"
                 ));
             }
             _ => return refused("the control plane didn't say how", status, &said),
         }
-        let body = stream_request(stream, like, &said)?;
-        let (status, answer) = self.request("POST", &streams, &body)?;
+        let body = request(name, like, what, &said)?;
+        let (status, answer) = self.request("POST", &all, &body)?;
         match status {
             // There already.
             200..=299 | 409 => Ok(()),
             _ => refused(
-                &format!("the control plane didn't make {stream}"),
+                &format!("the control plane didn't make {name}"),
                 status,
                 &answer,
             ),
@@ -823,7 +867,12 @@ impl Grants for Https {
     // One that is there already is from a machine of this name, whose driver's
     // epochs go on from it.
     fn make_log(&mut self, log: &DriverLog) -> Result<(), String> {
-        self.make_like(FELIXD_NAMESPACE, &log.stream, &log.like)
+        self.make_like(
+            FELIXD_NAMESPACE,
+            &log.stream,
+            &log.like,
+            What::Stream(Kept::ForGood),
+        )
     }
 
     fn add_rule(&mut self, rule: &Policy) -> Result<(), String> {

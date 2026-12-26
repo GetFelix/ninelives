@@ -44,6 +44,13 @@ pub const PREFIX: &str = "volume/";
 /// `storage-local.volume.<id>`.
 pub const PLUGIN: &str = "storage-local";
 
+/// The workload that keeps the record of each volume of two copies.
+pub const COPIES_WORKLOAD: &str = "volume-copies";
+
+/// The plugin that holds the copies of a volume of two
+/// (docs/components/storage-replicated.md).
+pub const COPIES_PLUGIN: &str = "storage-replicated";
+
 /// How many of the stream's latest records a read folds, or reads back over
 /// for one volume. The stream holds every output `vm-placement` writes, so a
 /// volume whose record was last written further back than this is not
@@ -84,9 +91,72 @@ pub async fn wanted<C: Log>(
     crate::resources::wanted(control, WORKLOAD, &file_key(id)).await
 }
 
+/// The claim key of volume `id`'s record among [`COPIES_WORKLOAD`]'s
+/// `desired` outputs. Its driver on machine `m` reports under this key, a dot
+/// and `m`.
+pub fn copies_key(id: &str) -> String {
+    format!("{COPIES_PLUGIN}.volume.{id}")
+}
+
+/// The copies of a volume of two, as [`COPIES_WORKLOAD`]'s record says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copies {
+    /// The machine that writes: where the VM that has the volume is, or was
+    /// last.
+    pub holder: Option<String>,
+    /// Each machine with a copy, and whether that copy holds every write that
+    /// a VM was told is made.
+    pub on: Vec<(String, bool)>,
+}
+
+/// Decodes the record in a `desired` output of [`COPIES_WORKLOAD`]:
+/// `{"format": 1, "record": {"holder"?, "copies": {<copy>: <machine>},
+/// "current": [<copy>], ..}, ..}`.
+pub fn decode_copies(bytes: &[u8]) -> Result<Copies, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
+    if value.get("format").and_then(Value::as_u64) != Some(1) {
+        return Err("not format 1, the records of copies this build reads".to_owned());
+    }
+    let record = value.get("record").ok_or("no record")?;
+    let current = record.get("current").and_then(Value::as_array);
+    let current: BTreeSet<&str> = current
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let copies = record.get("copies").and_then(Value::as_object);
+    let mut on: Vec<(String, bool)> = copies
+        .ok_or("no copies")?
+        .iter()
+        .filter_map(|(copy, machine)| {
+            let machine = machine.as_str()?;
+            Some((machine.to_owned(), current.contains(copy.as_str())))
+        })
+        .collect();
+    on.sort();
+    let holder = record.get("holder").and_then(Value::as_str);
+    Ok(Copies {
+        holder: holder.map(str::to_owned),
+        on,
+    })
+}
+
+/// What [`COPIES_WORKLOAD`] keeps of volume `id`, from its view `desired` in
+/// `control`. `None` before its first copy is made.
+pub async fn copies<C: Log>(
+    control: &C,
+    id: &str,
+) -> Result<Option<Result<Copies, String>>, ReadError> {
+    let key = copies_key(id);
+    let wanted = crate::resources::wanted(control, COPIES_WORKLOAD, &key).await?;
+    Ok(wanted
+        .filter(|wanted| !wanted.value.is_empty())
+        .map(|wanted| decode_copies(&wanted.value)))
+}
+
 /// One volume, as `vm-placement`'s record, format 1, says:
 /// `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?,
-/// "vm"?, "deleting"?, "refused"?}` (`nl_vm_placement::VolumeOut::write`).
+/// "vm"?, "deleting"?, "refused"?, "copies"?}` (`nl_vm_placement::VolumeOut::write`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volume {
     /// Its file's name, which no other volume ever has.
@@ -107,6 +177,9 @@ pub struct Volume {
     pub deleting: bool,
     /// What its machine refuses to do for it now, and why. It is tried again.
     pub refused: Option<String>,
+    /// How many machines it is kept on: 1, or 2, whose copies are
+    /// [`copies`]'s to say. It has no `host` then.
+    pub copies: u64,
 }
 
 /// Decodes a record. Fields this build does not know are passed over, so a
@@ -139,6 +212,10 @@ pub fn decode(bytes: &[u8]) -> Result<Volume, String> {
             Some(_) => return Err("deleting is not true or false".to_owned()),
         },
         refused: maybe_text(&map, "refused")?,
+        copies: match map.get("copies") {
+            None | Some(Value::Null) => 1,
+            Some(_) => number(&map, "copies")?,
+        },
     })
 }
 

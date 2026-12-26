@@ -244,7 +244,7 @@ bridge does in Proxmox. A cluster has at most one.
   machines' network can write into every private network by using a machine's address.
 - **Frames are smaller**, 1390 bytes in place of 1500. vm-qemu tells the guest's network
   card so (`host_mtu`), and the DHCP answer repeats it.
-- **The compute kernel gets `VXLAN` and `WIREGUARD`.** kernel.md keeps both off, since who
+- **The compute kernel has `VXLAN` and `WIREGUARD`.** kernel.md keeps both off elsewhere, since who
   holds `CAP_NET_ADMIN` could send traffic elsewhere with them. On a compute machine
   `nl-net-bridge` holds that already, with bridges and VLANs. Core machines stay without.
 - **What it doesn't keep out:** a compute machine that is broken into reaches every private

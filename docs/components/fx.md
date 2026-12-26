@@ -140,6 +140,7 @@ refused. A path names exactly one stream.
 | `fx grant <who> <grant> <name-pattern>`, `fx revoke <who> <grant> <name-pattern>` | The tenant's rules and role assignments, at the control plane | With `--yes`, one Felix rule added or removed there: `stream.publish` on `system.sys/ask.<grant>=<name-pattern>` | [`fx grant`](#fx-grant-and-fx-revoke) |
 | `fx grant list [<who>]` | The same | Nothing | [`fx grant`](#fx-grant-and-fx-revoke) |
 | `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
+| `fx node forget <machine> --machine-off` | A machine that never comes back: every VM on it and every volume whose only copy was there is deleted ([vm-placement](vm-placement.md#a-machine-gone-for-good)). `--machine-off` is the word that it is off, and nothing is sent without it. The answer names what went | `ninelives:node/forget@1` on `sys.intake`, its key the machine | vm-placement.md |
 | `fx vm import <backup or export> --dry-run` | A Proxmox backup, or an `.ova` or `.ovf`, on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
@@ -1493,7 +1494,7 @@ it directly, and `fx grant` says so.
 `volume.snapshot`, `volume.rollback`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
-`node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,
+`node.reboot`, `node.poweroff`, `node.forget`, `node.view`, `library.offer`, `app.start`,
 `app.stop`, `app.update`, `alert.set`, `alert.delete`, `quota.set` and
 `workload.run`. Any other name reaches nothing admission checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks

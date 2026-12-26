@@ -161,6 +161,12 @@ pub const TYPES: &[TypeRule] = &[
         machines::stop,
     ),
     rule(
+        "ninelives:node/forget@1",
+        "node.forget",
+        &[],
+        machines::forget,
+    ),
+    rule(
         "ninelives:library/offer@1",
         library::OFFER,
         &[],

@@ -210,6 +210,7 @@ fn every_type_needs_its_own_grant() {
         ("network/delete", "office", json!({})),
         ("node/reboot", "core-2", stop(120)),
         ("node/poweroff", "core-2", stop(120)),
+        ("node/forget", "core-2", json!({})),
         ("library/offer", "acme.importer", offer("1.0.0", 'a')),
         ("library/withdraw", "acme.importer", offer("1.0.0", 'a')),
         (
@@ -588,6 +589,39 @@ fn one_machine_goes_at_a_time() {
     );
     // None of those holds up another.
     assert!(admission.owners.resources.is_empty());
+}
+
+#[test]
+fn a_machine_is_forgotten_by_its_name_alone() {
+    let mut admission = Admission::anas();
+    assert_eq!(
+        admission.ask(ANA, "node/forget", "worker-1", json!({})),
+        "ok"
+    );
+    for (key, body, word) in [
+        ("worker.1", json!({}), "invalid_key"),
+        ("worker-1", json!({"deadline": NOW}), "invalid_body"),
+        ("worker-1", json!(null), "invalid_body"),
+    ] {
+        assert_eq!(admission.ask(ANA, "node/forget", key, body), word);
+    }
+    // One that was asked to reboot holds up no other any more.
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "worker-1", stop(300)),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "worker-2", stop(300)),
+        "one_at_a_time"
+    );
+    assert_eq!(
+        admission.ask(ANA, "node/forget", "worker-1", json!({})),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "worker-2", stop(300)),
+        "ok"
+    );
 }
 
 fn offer(version: &str, hash: char) -> Value {

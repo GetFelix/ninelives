@@ -244,6 +244,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
+       fx node forget <machine> --machine-off [--wait-secs <n>] [--json] [settings]
        fx vm import <backup|export> --dry-run [--name <name>]
              or --conf <id>.conf [--disk <drive>=<file>]... in place of the file
              [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
@@ -427,7 +428,7 @@ people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
 volume.attach, volume.force, volume.snapshot, volume.rollback, network.create,
 network.change, network.delete, network.attach, network.lan, network.vlan,
-image.read, image.upload, image.delete, node.reboot, node.poweroff,
+image.read, image.upload, image.delete, node.reboot, node.poweroff, node.forget,
 node.view, library.offer, app.start, app.stop, app.update,
 alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
@@ -581,6 +582,9 @@ pub(crate) fn parse(
             let rest: Vec<String> = args.cloned().collect();
             if rest.iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
+            }
+            if rest.first().map(String::as_str) == Some("forget") {
+                return crate::typed::parse("node", &rest, env);
             }
             return crate::replace::parse(&rest, env).map(|ask| Command::Replace(Box::new(ask)));
         }

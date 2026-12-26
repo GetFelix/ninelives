@@ -91,6 +91,11 @@ pub(crate) enum Ask {
         name: String,
         machine: String,
     },
+    /// `ninelives:node/forget@1`: a machine that never comes back, and with it
+    /// what only it had.
+    NodeForget {
+        name: String,
+    },
     NetworkCreate {
         name: String,
         body: Value,
@@ -191,6 +196,7 @@ impl Ask {
             Ask::VolumeGrow { .. } => "volume grow",
             Ask::VolumeDelete { .. } => "volume delete",
             Ask::VolumeUseCopy { .. } => "volume use-copy",
+            Ask::NodeForget { .. } => "node forget",
             Ask::NetworkCreate { .. } => "network create",
             Ask::NetworkDelete { .. } => "network delete",
             Ask::NetworkChange { .. } => "network change",
@@ -259,6 +265,7 @@ impl Ask {
                 name,
                 json!({"machine": machine, "confirmed_off": true}),
             ),
+            Ask::NodeForget { name } => request("node/forget", name, json!({})),
             Ask::NetworkCreate { name, body } => request("network/create", name, body.clone()),
             Ask::NetworkDelete { name } => request("network/delete", name, json!({})),
             Ask::VmCreate { name, body } => request("vm/create", name, body.clone()),
@@ -670,6 +677,22 @@ fn meaning(done: &Done, answer: &Value) -> String {
             ", held against what is asked for from now on".to_owned()
         }
         (Some("changed"), _) => ", seen by its VM from that VM's next start".to_owned(),
+        (Some("forgotten"), _) => {
+            let names = |field: &str| {
+                let gone = answer.get(field).and_then(Value::as_array);
+                let gone = gone.into_iter().flatten().filter_map(Value::as_str);
+                let gone: Vec<String> = gone.map(|name| escape(name.as_bytes())).collect();
+                match gone.is_empty() {
+                    true => "none".to_owned(),
+                    false => gone.join(", "),
+                }
+            };
+            format!(
+                ", and with it the VMs {} and the volumes {}",
+                names("vms"),
+                names("volumes")
+            )
+        }
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),
         _ => String::new(),
     }
@@ -769,7 +792,7 @@ pub(crate) fn parse(
             "--no-dns" if of == "network" => no_dns = true,
             "--label" if of == "volume" => labels.push(value("a label")?),
             "--dns" if of == "network" => dns.push(value("an address")?),
-            "--machine-off" if of == "volume" => machine_off = true,
+            "--machine-off" if of == "volume" || of == "node" => machine_off = true,
             flag @ ("--size" | "--copies" | "--image" | "--machine" | "--serial"
             | "--wait-secs")
                 if of == "volume" || flag == "--wait-secs" =>
@@ -817,6 +840,8 @@ pub(crate) fn parse(
     };
     let ask = if of == "volume" {
         volume(&words, &mut take, labels, machine_off)?
+    } else if of == "node" {
+        node(&words, machine_off)?
     } else {
         if lan && private {
             return Err("a network is --private or --lan, not both".to_owned());
@@ -1063,6 +1088,27 @@ fn network(
             change: Change::DetachNetwork(network_name(network)?),
         },
         _ => return Err(usage.to_owned()),
+    })
+}
+
+fn node(words: &[&str], machine_off: bool) -> Result<Ask, String> {
+    let ["forget", name] = words else {
+        return Err("give fx node forget <machine> --machine-off".to_owned());
+    };
+    if !valid_id(name) {
+        return Err(format!(
+            "{} is not a machine's name: 1 to 64 of a-z, 0-9 and '-'",
+            escape(name.as_bytes())
+        ));
+    }
+    if !machine_off {
+        return Err(format!(
+            "every VM on {name} is deleted, and every volume whose only copy is there: say that \
+             {name} is off and never comes back with --machine-off"
+        ));
+    }
+    Ok(Ask::NodeForget {
+        name: (*name).to_owned(),
     })
 }
 

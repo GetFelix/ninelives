@@ -240,6 +240,11 @@ fn each_type_has_the_controller_that_carries_it_out() {
         Some("vm-placement")
     );
     assert_eq!(controller("ninelives:network/delete@1"), Some("ipam"));
+    assert_eq!(
+        controller("ninelives:volume/use-copy@1"),
+        Some("volume-copies")
+    );
+    assert_eq!(controller("ninelives:node/forget@1"), Some("vm-placement"));
     for none in [
         "ninelives:node/reboot@1",
         "ninelives:app/start@1",

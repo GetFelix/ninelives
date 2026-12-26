@@ -1,5 +1,6 @@
 //! Requests to reboot or power off a machine, which `nl-ops` on that machine
-//! acts on (0014, 0031).
+//! acts on (0014, 0031), and to forget one that never comes back, which
+//! `nl-vm-placement` acts on.
 
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_ops::check::MAX_AHEAD_S;
@@ -62,4 +63,18 @@ pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
     let before = before.and_then(|d| d.as_u64()).unwrap_or(0);
     let last = deadline.max(before);
     Ok(Change::Hold(json!({"deadline": last})).into())
+}
+
+/// An empty body. Whether the machine is quiet enough to be gone is
+/// `nl-vm-placement`'s to say, which has heard from it or hasn't.
+pub(crate) fn forget(asked: &Asked) -> Result<Allowed, Refusal> {
+    if !valid_node_id(&asked.request.key) {
+        return Err(Refusal::new("invalid_key", "that isn't a machine's id"));
+    }
+    let body = asked.request.body.as_object();
+    if !body.is_some_and(|body| body.is_empty()) {
+        return Err(invalid("forgetting a machine takes an empty body"));
+    }
+    // What a reboot of it held goes too, so it holds up no other machine's.
+    Ok(Change::Delete.into())
 }

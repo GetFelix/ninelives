@@ -950,6 +950,27 @@ fn a_copy_is_taken_only_with_the_word_that_the_other_machine_is_off() {
 }
 
 #[test]
+fn a_machine_is_forgotten_only_with_the_word_that_it_is_off() {
+    let whole = ask("node", &["forget", "worker-1", "--machine-off"]);
+    let without = parsed("node", &["forget", "worker-1"]).unwrap_err();
+    assert!(without.contains("--machine-off"), "{without}");
+    assert!(parsed("node", &["forget", "worker.1", "--machine-off"]).is_err());
+    assert!(parsed("node", &["forget", "--machine-off"]).is_err());
+    let forgotten = json!({"format": 1, "machine": "worker-1", "outcome": "forgotten",
+        "vms": ["db", "web"], "volumes": []});
+    let (done, sent) = send_with(forgotten, &whole);
+    assert_eq!(
+        sent[1],
+        json!({"format": 2, "type": "ninelives:node/forget@1", "key": "worker-1", "body": {}})
+    );
+    assert!(
+        text(&done).ends_with("forgotten, and with it the VMs db, web and the volumes none\n"),
+        "{}",
+        text(&done)
+    );
+}
+
+#[test]
 fn a_reconfigure_names_the_latest_grant_unless_given_one() {
     let changed = json!({"format": 1, "vm": "db", "outcome": "changed"});
     let size = Ask::Vm {

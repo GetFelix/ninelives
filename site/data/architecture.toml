@@ -48,7 +48,7 @@ company-sign-in = { is = "decided", since = 2026-12-25, see = ["docs/components/
 operator-key = { is = "built", since = 2026-12-18, see = ["issuer/src/operators.rs", "docs/components/sign-in.md"] }
 sign-in = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md", "#338"] }
 people-tokens = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md", "docs/components/felix-tokens.md"] }
-teams = { is = "proposed", since = 2026-12-19, see = ["0016"] }
+teams = { is = "decided", since = 2026-12-25, see = ["0016"] }
 # The log
 streams = { is = "runs", since = 2026-09-07, see = ["https://github.com/GetFelix/felix/blob/main/docs/projections.md"] }
 caches = { is = "runs", since = 2026-09-15, see = ["https://github.com/GetFelix/felix/blob/main/docs/cache-on-log.md"] }

@@ -213,7 +213,7 @@ and client certificate:
 | Workloads and their state | the `workloads` and `leases` caches, and the last record of each output stream, by felixd's own rules |
 | How far behind a workload is | its last output, latest snapshot or merge log, against the ends of its inputs |
 | Machines | the `nodes` and `drains` caches |
-| Requests | the last 50 on `sys.intake`, and admission's answers on `wl.admission.out` |
+| Requests | the last 50 on `sys.intake`, for workloads and for VMs, volumes, networks and the like, and admission's answers on `wl.admission.out`. The copies of rules and revocations that nodes write there are no requests, and are left out |
 | Volumes | `vm-placement`'s records of them on `wl.vm-placement.out`, in the namespace `system` |
 
 It looks every two seconds, and every read is bounded, so a look costs the
@@ -315,6 +315,9 @@ what it may ask for from outside the log. It is the newest spec, from the
 records, and the claims in its last 256: each time a machine took it, with the
 machine's own name for itself and who the broker says published it. Both are read when the workload is picked, on a connection of their own. The
 page says when the workload has written more since, and reads again when asked.
+It says that a workload has written nothing yet only when no machine ever took
+it, by the `epochs` cache. A broker that just came up may know no stream of one
+that has records, and the page then says that the read failed.
 
 **Paths.** A page writes a record and a workload the way fx takes them:
 `/proc/stats@41`, `/sys/intake@12`, `/stream/sensors.temp@7`, and `/proc/stats`
@@ -493,8 +496,9 @@ the merge, the filter and the export.
 
 On a cluster the desktop app reads one source: the requests on `sys.intake`
 and admission's answers. It reads them when the page opens and on "Read
-again", on a connection of its own, and takes the last 2,048 requests. Each
-row links to Why. The exporter's name is the `sub` claim of the token, or "not
+again", on a connection of its own, and takes the last 2,048 records there. The
+copies of rules and revocations that nodes put there are not listed, unless
+admission refused one. Each row links to Why. The exporter's name is the `sub` claim of the token, or "not
 known" when the token has none. The manifest tells two things apart:
 
 - **Missing** records were trimmed before the read, so Felix no longer has

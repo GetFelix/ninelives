@@ -193,6 +193,7 @@ def start_entries(a, stack, env, work, admin, follow, processes):
         raise SystemExit("FAILED: a new name on a cluster that is up left something unchecked")
     follow.wait("the entry fx started runs", r"kiln-alert@node-\d:running", 60)
     alerts(stack, fx, env, "kiln-alert")
+    stop_entry(fx, env, follow)
     if not a.app:
         return
     shot = screens(a, env, processes, ":98")
@@ -217,6 +218,18 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     alerts(stack, fx, env, "boiler-alert")
     shot("9e-running", "boiler-alert", "Programs")
     shot.close()
+
+
+def stop_entry(fx, env, follow):
+    """Stops what fx started, and is refused somebody else's."""
+    other = subprocess.run([fx, "stop", "/proc/counter"], env=env, capture_output=True, text=True)
+    if other.returncode != 1 or "not_owner" not in other.stdout:
+        raise SystemExit(f"FAILED: another's program: {other.returncode}: {other.stdout}{other.stderr}")
+    since = time.time()
+    print(run(fx, "stop", "/proc/kiln-alert", env=env), flush=True)
+    follow.wait("no node has the stopped entry", r"kiln-alert@none:stopped", 30, since)
+    if "stopped already" not in run(fx, "stop", "/proc/kiln-alert", env=env):
+        raise SystemExit("FAILED: a stopped program was asked for again")
 
 
 def alerts(stack, fx, env, workload):

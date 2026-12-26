@@ -47,6 +47,9 @@ def main() -> int:
         **({"issuer": {"sha256": ic.sha256_file(args.issuer)}} if args.issuer is not None else {}),
         "join": {name: {"sha256": ic.sha256_file(args.join / name)} for name in ic.JOIN_BINS},
         "network": {name: {"sha256": ic.sha256_file(args.join / name)} for name in ic.NETWORK_BINS},
+        # The plugins' programs the profile installs, from the same commit.
+        **({"programs": {name: {"sha256": ic.sha256_file(args.join / name), "crate": ic.PROGRAMS[name]}
+                         for name in profile["programs"]}} if profile["programs"] else {}),
         # NineLives' own programs are built with this toolchain (images/tools.toml, [rust]).
         "toolchain": {"rust": rust["version"], "pinned_by_hash": True,
                       "archives": {c["name"]: c["sha256"] for c in rust["component"]}},

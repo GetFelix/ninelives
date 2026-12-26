@@ -9,7 +9,7 @@
 //! A quota is held against what a request would add. One that is set below what
 //! somebody has stops nothing and takes nothing away.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::collections::BTreeMap;
 use std::fmt;

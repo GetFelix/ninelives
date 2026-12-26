@@ -261,9 +261,10 @@ joins a bridge, `nll0`, and the machine's own address moves onto that.
   what turns it on, in every image of the cluster, those without VMs too. Without it
   there is no LAN. The address controller has the same range as its setting
   `lan-guests`, and refuses a LAN whose `pool` isn't in it.
-- `nl-init` makes `nll0` in phase 0, with the port's MAC, on a machine that runs VMs
-  and whose image has that range. `nl-network` then treats `nll0` as the machine's
-  port.
+- `nl-init` makes `nll0` in early boot, with the port's MAC, on a machine that runs
+  VMs and whose image has that range ([init.md](init.md#boot-as-root), step 7).
+  `nl-network` then treats `nll0` as the machine's port: `--nic any` takes it, and
+  never a bridge's port. *Built.*
 - `nl-net-bridge` makes a guest's port on `nll0` when a card's VLAN is `0`, with
   the same steps as on any other bridge. Without `nll0` it refuses.
 - **A guest doesn't reach a machine of the cluster.** Four fixed rules,
@@ -569,6 +570,7 @@ address on the LAN or the router's (T102), and one that reaches a machine from t
    tunnel.
 4. `/vol` and `/net` in the reader and `fx volume`, `fx network`.
 5. The LAN: `nll0` in the init, `nl-network` on it, the rules, VLAN `0` in net-bridge.
+   All four built.
 6. The switch check for VLANs.
 7. Mission Control: the pages, the picker, the Start form.
 8. Volumes on XFS (0033): the partition, clones in storage-local, snapshots while a VM

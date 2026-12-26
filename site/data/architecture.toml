@@ -413,7 +413,7 @@ id = "deciders"
 at = "admission"
 lane = "decide"
 today = "Admission decides for programs today, and a scheduler can place them. For VMs, disks and addresses the rules are written and tested, and the programs that will run them aren’t."
-records = ["0018", "0019", "0031"]
+records = ["0018", "0019", "0031", "0036"]
 read = [
   { name = "VM placement", file = "docs/components/vm-placement.md" },
   { name = "Figures and alerts", file = "docs/components/figures.md" },

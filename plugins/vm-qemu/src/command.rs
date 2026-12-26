@@ -15,8 +15,9 @@ pub const FIRMWARE_BIOS: &str = "/usr/share/seabios/bios-256k.bin";
 pub const HOT_PORTS: usize = crate::spec::MAX_DISKS;
 
 /// The child pool's `args_max` for the VM driver's pool (0017), which its
-/// config in the compute image sets to this. 0017's example has 128; the
-/// largest VM's command line is 128 with the screen, so this leaves room.
+/// config in the compute image sets to this (a test of the image's holds the
+/// two together). 0017's example has 128; an app's VM with 7 disks and 4 NICs
+/// has 132 already, so this leaves room.
 pub const MAX_ARGS: usize = 192;
 /// The child pool's limit on one argument.
 pub const MAX_ARG_BYTES: usize = 4096;

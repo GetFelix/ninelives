@@ -184,7 +184,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
         (
             "fetched",
             Message::Fetched {
-                ciphertext: vec![13; 48],
+                value: vec![13; 48],
             },
         ),
         (

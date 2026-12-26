@@ -15,7 +15,11 @@ NineLives' guest DHCP responder, `nl-guest-dhcp` ([guest-network.md](../../docs/
 
 | `links::LinkWatch`, `Service::watch_links` | Guest ports getting carrier, from rtnetlink's link changes (no capability): a VLAN whose guest port comes up, as QEMU opens its tap, is announced to at once. A full read at the start, so a port already up is not taken for a new one, and again if the kernel drops changes, with every VLAN announced to |
 
-**Not yet:** leases from Felix (#331's records), and the service in the image.
+| `leases::host_vms`, `nics`, `lease`, `network`, `assemble` | The records, read: a host's VMs and a VM's NICs in vm-placement's view, a NIC's lease and a network in ipam's; each lease put on its network's VLAN with the network's prefix, gateway, DNS servers and responder address. A record that doesn't parse is left out and named; a lease whose network has no record yet waits; one VLAN serves one network, and a MAC once |
+| `source::Reader` | One read of all of it from the two views in `system`, each entry checked against its controller's output record (felixd-driver's `desired::Felix`), and whether something is still being decided |
+| `nl-guest-dhcp` (`src/main.rs`) | The service: `--lease-seconds N [--taps PATH]`, the machine's name and Felix's settings from the environment (`nl_driver_host::felix`). Reads again when the host's entry changes and every 15 seconds (2 while a lease is being decided), and puts each new set into the poll loop between turns: a responder tap from net-bridge for a VLAN new to it, then its leases. A VLAN no longer wanted keeps its tap and serves no lease |
+
+**Not yet:** the service in the image, its token, and a test against a broker.
 
 ```
 cargo test

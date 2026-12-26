@@ -7,15 +7,31 @@ license = "MIT"
 description = "NineLives' guest DHCP responder: leases from the log, answered on taps, nothing else (guest-network.md, #331)"
 publish = false
 
+[[bin]]
+name = "nl-guest-dhcp"
+path = "src/main.rs"
+
 # The frames are parsed and built here with no dependency. The service gets
 # its taps from net-bridge's socket, whose messages it links, and polls and
 # passes descriptors through rustix (0005), so the crate has no unsafe.
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+
+# The service's read on Felix: felixd's driver runtime reads and checks a
+# controller's view, at the commit the drivers pin, and nl-driver-host
+# connects as they do.
 [target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1.0.104"
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1" }
+nl-driver-host = { path = "../driver-host" }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 nl-net-bridge = { path = "../net-bridge" }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "event"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 nl-net-bridge = { path = "../net-bridge", features = ["test-util"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "test-util"] }
 
 [lints]
 workspace = true

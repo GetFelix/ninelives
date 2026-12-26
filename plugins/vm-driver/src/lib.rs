@@ -20,6 +20,7 @@ pub mod machine;
 pub mod plugin;
 pub mod pool;
 pub mod qemu;
+pub mod service;
 pub mod taps;
 pub mod volumes;
 pub mod wire;

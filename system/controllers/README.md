@@ -20,7 +20,7 @@ They aren't deployed yet. Their specs, in the namespace `system`, under the ids 
 | | `ipam` | `vm-placement` |
 |---|---|---|
 | Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `obs.vm-qemu`, `obs.storage-local` |
-| Settings | `lease-seconds`, the responders' lease time | `issuer`, as the issuer's assertions name it |
+| Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it |
 | Effects | none | none |
 | View | `out` | `desired` |
 

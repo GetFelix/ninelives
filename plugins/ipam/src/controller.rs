@@ -15,7 +15,7 @@ use crate::alloc::{
     Cause, Input, Ipam, MAX_NETWORKS, NetworkRefusal, NetworkRequest, NicAsk, Outcome, Record,
     Refusal,
 };
-use crate::{Kind, Network, body};
+use crate::{Kind, Network, Range, body};
 
 /// Admission's decisions.
 pub const DECISIONS: &str = "wl.admission.out";
@@ -34,12 +34,16 @@ pub struct Settings {
     /// The lease time that the responders give, which init's firewall has too
     /// (guest-network.md).
     pub lease_ms: u64,
+    /// The ranges set aside for guests on the machines' own network, which the
+    /// firewall of every machine has too (`[lan]`). None is no LAN.
+    pub lan: Vec<Range>,
 }
 
 impl Settings {
-    /// `lease-seconds`, which has to be given.
+    /// `lease-seconds`, which has to be given, and `lan-guests`.
     pub fn read<'a>(set: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, String> {
         let mut lease_ms = None;
+        let mut lan = Vec::new();
         for (name, value) in set {
             match name {
                 "lease-seconds" => {
@@ -50,11 +54,16 @@ impl Settings {
                         .ok_or("lease-seconds is not 60 to 86400")?;
                     lease_ms = Some(seconds.saturating_mul(1000));
                 }
+                "lan-guests" => {
+                    let ranges: Option<Vec<Range>> = value.split(',').map(Range::read).collect();
+                    lan = ranges.ok_or("lan-guests is not a list such as 192.168.1.192/26")?;
+                }
                 _ => return Err(format!("no setting is called {name}")),
             }
         }
         Ok(Self {
             lease_ms: lease_ms.ok_or("lease-seconds is not set")?,
+            lan,
         })
     }
 
@@ -158,6 +167,7 @@ impl Controller {
     /// Takes one record, and gives what it causes, in order.
     pub fn step(&mut self, settings: &Settings, read: Read) -> Result<Vec<Written>, NotTaken> {
         self.ipam.set_quarantine(settings.quarantine_ms());
+        self.ipam.set_lan(&settings.lan);
         if read.payload.len() > MAX_RECORD {
             return Err(NotTaken::Unreadable("it is over 64 KiB"));
         }
@@ -426,6 +436,8 @@ impl NetworkRefusal {
             Self::NotCopied => "not_copied",
             Self::IsCopy => "is_copy",
             Self::Overlap { .. } => "overlap",
+            Self::NoLan => "no_lan",
+            Self::LanRange { .. } => "lan_range",
             Self::LanTaken { .. } => "lan_taken",
             Self::InUse { .. } => "in_use",
             Self::NoNetwork => "no_network",
@@ -449,6 +461,16 @@ impl fmt::Display for NetworkRefusal {
             Self::NotCopied => f.write_str("only an app's own private network is copied"),
             Self::IsCopy => f.write_str("it is the network of an app's copy, which isn't changed"),
             Self::Overlap { network } => write!(f, "its range overlaps {network}'s"),
+            Self::NoLan => f.write_str(
+                "this cluster's machines take no guests on their own network: no range is set aside for them",
+            ),
+            Self::LanRange { ranges } => {
+                f.write_str("pool isn't in the range set aside for guests")?;
+                for (i, range) in ranges.iter().enumerate() {
+                    write!(f, "{}{range}", if i == 0 { ", " } else { " or " })?;
+                }
+                Ok(())
+            }
             Self::LanTaken { network } => write!(f, "the cluster has a LAN already, {network}"),
             Self::InUse { vm, nic } => write!(f, "card {nic} of {vm} has an address on it"),
             Self::NoNetwork => f.write_str("no such network"),
@@ -465,6 +487,7 @@ impl Refusal {
         match self {
             Self::NoNetwork => "no_network",
             Self::NotInSubnet => "not_in_subnet",
+            Self::NotInPool => "not_in_pool",
             Self::Infrastructure => "infrastructure",
             Self::Taken { .. } => "taken",
             Self::Quarantined => "quarantined",
@@ -480,6 +503,9 @@ impl fmt::Display for Refusal {
         match self {
             Self::NoNetwork => f.write_str("there is no such network"),
             Self::NotInSubnet => f.write_str("the address isn't in the network's range"),
+            Self::NotInPool => {
+                f.write_str("the address isn't in the pool, and on the LAN it has to be")
+            }
             Self::Infrastructure => {
                 f.write_str("the address is the gateway's or NineLives' own on this network")
             }

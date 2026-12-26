@@ -5,7 +5,8 @@ Status: design ([#586](https://github.com/GetFelix/ninelives/issues/586)), for
 [`plugins/storage-box/`](../../plugins/storage-box/): both protocols, and a disk that waits
 for a box that is away; and in
 [`plugins/storage-box-driver/`](../../plugins/storage-box-driver/): the service on a machine.
-Not yet: `vm-placement`'s half, the password, and the service's place in the image.
+The requests are `vm-placement`'s ([vm-placement.md](vm-placement.md#a-volume-on-a-storage-box)).
+Not yet: fx, the password, the VM driver's part, and the service's place in the image.
 
 Many homes have a storage box, and many companies a SAN. A volume can live there instead
 of on one of our machines. Every machine that reaches the box can use it, so its VM isn't
@@ -22,7 +23,7 @@ fx volume create db --size 200GiB --storage san --lun 3
 
 | Kind | A volume is | Made by | Deleted by |
 |---|---|---|---|
-| `nfs` | One raw file on the share, `nl-<cluster>-<id>.raw` | Us, when a VM first has it | Us |
+| `nfs` | One raw file on the share, `nl-<cluster>-<id>.raw`, where `<cluster>` is from the name of its issuer | Us, when a VM first has it | Us |
 | `iscsi` | One disk (LUN) of the target | You, on the box, since the protocol can't | Nobody: we let go of it, and its data stays |
 
 A second volume on the same LUN is refused.
@@ -31,9 +32,9 @@ A second volume on the same LUN is refused.
 
 | Type (`ninelives:…@1`) | Key | Grant | Body |
 |---|---|---|---|
-| `storage/add` | The box's name | `storage.add`, and `credential.use` on what it names | `kind`; `address`; for `nfs` a `path` and maybe `user` and `group`, numbers; for `iscsi` a `target`, and `user` with `credential` where the box asks for a sign-in |
+| `storage/add` | The box's name | `storage.add`, and `credential.use` on what it names | `kind`; `address`; for `nfs` a `path` and maybe `user` and `group`, numbers; for `iscsi` a `target`, maybe a `port`, and `user` with `credential` where the box asks for a sign-in |
 | `storage/remove` | the same | `storage.remove` | nothing. Refused while a volume is on it |
-| `volume/create`, and a new disk in a VM's description | | also `storage.use` on the box | `storage`, the box's name; `lun` for `iscsi` |
+| `volume/create`, and a new disk in a VM's description | | also `storage.use` on the box | `storage`: `{"name": "nas"}`, or `{"name": "san", "lun": 3}` for `iscsi` |
 
 An address is numbers, not a name: a name would let whoever answers for it choose which
 box a machine talks to. NFS asks for no credential, since the box believes whatever number
@@ -130,13 +131,14 @@ A box can't tell an old holder from a new one, so two machines must never both w
 | A box that restarts at every point of every call and loses what it hadn't flushed; short and reordered answers; garbage | Unit |
 | A wrong password, no password, a target, disk or share that isn't there, a file that is gone or short | CI |
 | A volume made, written, moved to a VM on another machine and read there; the service killed; the box killed under a write | By hand on a real broker with two services; then qemu |
+| Random requests with every word between controller and machines read late: no volume is ever open on two machines | Unit, vm-placement's `never_two_machines_at_once` |
 | Two machines ask for one volume, also when the first is only cut off from the log | qemu |
 
 ## Order of building
 
 1. The protocols and the waiting disk. Built.
 2. The service: a volume made, grown and deleted by its entry, and offered to its VM. Built.
-3. `vm-placement` and admission: the requests, and where a VM may run.
+3. `vm-placement` and admission: the requests, and where a VM may run. Built.
 4. fx, then the password from `nl-credentials`, then the place in the image.
 5. Backups to a share (row 25), with the same NFS client.
 

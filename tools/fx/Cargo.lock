@@ -1112,6 +1112,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "nl-ipam"
 version = "0.1.0"
 dependencies = [
@@ -1135,6 +1147,7 @@ dependencies = [
  "anyhow",
  "felix-client",
  "felixd-core",
+ "nl-credentials",
  "nl-machine-felix",
  "nl-views",
  "nl-vm-backup",
@@ -1149,6 +1162,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+ "nl-credentials",
+ "rustls-pki-types",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1178,6 +1195,9 @@ dependencies = [
  "ring",
  "rustix",
  "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

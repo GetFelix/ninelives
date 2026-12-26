@@ -74,7 +74,7 @@ impl World {
     fn new(name: &str) -> World {
         let bucket = Bucket::start(name).unwrap();
         let links = Signing {
-            signer: bucket.signer(),
+            signer: tokio::sync::watch::channel(Some(Arc::new(bucket.signer()))).1,
             random: SystemRandom::new(),
             now: || {
                 let now = std::time::SystemTime::now();

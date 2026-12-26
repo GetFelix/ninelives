@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, Write as _};
-use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -363,6 +363,8 @@ fn unpacked(from: &File) -> Result<File, String> {
         .read(true)
         .write(true)
         .create_new(true)
+        // Nobody else opens it before its name is gone.
+        .mode(0o600)
         .open(&path)
         .map_err(told)?;
     std::fs::remove_file(&path).map_err(told)?;

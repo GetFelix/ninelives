@@ -64,6 +64,7 @@ guest's addresses, is never in a body.
 | `desired` | `vm-qemu.vm.<name>` | The entry vm-driver reads (`wire::vm_desired`): power and spec, checked with `VmSpec::check` first. Deleted with the VM |
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...]}`: the VMs whose entry is written, by name |
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
+| `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made"}`: the machine a VM is on, who asked for it (the decision's `requester`), and the offset of the decision that made it. Empty when the VM is deleted. In felixd's default output, since that is the one that another workload can read: [figures and alerts](figures.md) follow VMs by it |
 | `nics` | VM name | Each NIC's index, MAC and network, for IPAM; empty when the VM is deleted |
 | `answers` | the decision's offset | The VM or volume, what came of it (`placed` on a machine, `made`, `changed`, `deleting`, `deleted`, or `refused` with the reason), and each machine passed over with why |
 

@@ -1,0 +1,18 @@
+[package]
+name = "nl-tunnel-workload"
+description = "The list of the machines in the tunnel, as a felixd workload (tunnel.md, #585)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nl-controller-shell = { workspace = true }
+nl-tunnel-list = { workspace = true }
+
+[lints]
+workspace = true

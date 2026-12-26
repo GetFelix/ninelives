@@ -344,3 +344,18 @@ fn the_name_service_is_the_systems_own() {
     assert!(row(&log, "names").system);
     assert!(!row(&log, "stats").system);
 }
+
+#[test]
+fn one_workload_is_read_without_the_others() {
+    let mut log = cluster();
+    log.cache.insert("broken".into(), b"{".to_vec());
+    let of = |log: &MemLog, id: &str| run(one(log, &Memory::default(), id));
+    let stats = of(&log, "stats").unwrap().unwrap();
+    assert_eq!(stats.id, "stats");
+    let (alone, beside) = (stats.found.unwrap(), standing_of(&log, "stats"));
+    assert_eq!((alone.state, alone.behind), (beside.state, beside.behind));
+    assert!(of(&log, "broken").unwrap().unwrap().found.is_err());
+    assert!(of(&log, "nobody").unwrap().is_none());
+    log.refused = vec!["workloads".to_owned()];
+    assert!(of(&log, "stats").is_err());
+}

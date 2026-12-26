@@ -144,27 +144,8 @@ pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, Rea
     let leases = log.entries(names::LEASES).await?;
     let leases = decoded(&leases);
     let rows = specs.iter().map(|(id, spec)| {
-        let lease = leases.get(id.as_str());
-        async move {
-            let holder = lease.cloned().transpose();
-            let found = match &holder {
-                Err(why) => Err(Unread::Records(format!("its lease: {why}"))),
-                Ok(held) => {
-                    let read = standing(log, memory, id, spec, held.as_ref());
-                    timeout(ROW_WITHIN, read).await.unwrap_or_else(|_| {
-                        let within = ROW_WITHIN.as_secs();
-                        let why = format!("no answer within {within} seconds");
-                        Err(Unread::Read(ReadError::NotReady(why)))
-                    })
-                }
-            };
-            Workload {
-                id: id.clone(),
-                system: names::is_system(id),
-                holder,
-                found,
-            }
-        }
+        let lease = leases.get(id.as_str()).cloned();
+        row(log, memory, id, spec, lease)
     });
     // Listed after the leases, so a node that starts meanwhile and claims one
     // is not a holder without an entry.
@@ -173,6 +154,47 @@ pub async fn look<L: Log + Caches>(log: &L, memory: &Memory) -> Result<Look, Rea
         workloads: stream::iter(rows).buffered(AT_ONCE).collect().await,
         nodes,
     })
+}
+
+/// One workload, as [`look`] reads each. `None` when there is none of that id.
+pub async fn one<L: Log + Caches>(
+    log: &L,
+    memory: &Memory,
+    id: &str,
+) -> Result<Option<Workload>, ReadError> {
+    let Some(spec) = log.cache_get(names::WORKLOADS, id).await? else {
+        return Ok(None);
+    };
+    let lease = log.cache_get(names::LEASES, id).await?;
+    let lease = lease.map(|v| Lease::decode(&v).map_err(|e| e.to_string()));
+    Ok(Some(row(log, memory, id, &spec, lease).await))
+}
+
+async fn row<L: Log + Caches>(
+    log: &L,
+    memory: &Memory,
+    id: &str,
+    spec: &[u8],
+    lease: Option<Result<Lease, String>>,
+) -> Workload {
+    let holder = lease.transpose();
+    let found = match &holder {
+        Err(why) => Err(Unread::Records(format!("its lease: {why}"))),
+        Ok(held) => {
+            let read = standing(log, memory, id, spec, held.as_ref());
+            timeout(ROW_WITHIN, read).await.unwrap_or_else(|_| {
+                let within = ROW_WITHIN.as_secs();
+                let why = format!("no answer within {within} seconds");
+                Err(Unread::Read(ReadError::NotReady(why)))
+            })
+        }
+    };
+    Workload {
+        id: id.to_owned(),
+        system: names::is_system(id),
+        holder,
+        found,
+    }
 }
 
 /// The machines alone, as [`look`] lists them: the `nodes` cache, each with

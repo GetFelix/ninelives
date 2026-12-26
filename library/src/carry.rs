@@ -111,7 +111,7 @@ impl Carry {
                 Event::Refused {
                     at,
                     key: key.to_owned(),
-                    why: format!("{word}: {detail}"),
+                    why: short(&format!("{word}: {detail}")),
                 }
             }
             _ => return Ok(Vec::new()),
@@ -334,13 +334,17 @@ pub fn write_found(found: &BTreeMap<String, Option<String>>) -> Vec<u8> {
 /// The longest reason kept. It is told again in each record about the update.
 const MAX_WHY: usize = 200;
 
+fn short(why: &str) -> String {
+    why.chars().take(MAX_WHY).collect()
+}
+
 fn found(bytes: &[u8]) -> Option<BTreeMap<String, Option<String>>> {
     let Ok(Value::Object(found)) = serde_json::from_slice(bytes) else {
         return None;
     };
     let found = found.into_iter().map(|(name, why)| match why {
         Value::Null => Some((name, None)),
-        Value::String(why) => Some((name, Some(why.chars().take(MAX_WHY).collect()))),
+        Value::String(why) => Some((name, Some(short(&why)))),
         _ => None,
     });
     found.collect()

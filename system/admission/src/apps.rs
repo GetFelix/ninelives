@@ -43,10 +43,27 @@ pub(crate) fn start(asked: &Asked) -> Result<Allowed, Refusal> {
     let mut items = Vec::new();
     for act in acts {
         if let Act::Run(item) = act {
+            may_run(asked, &item)?;
             items.extend(run(asked, &before, item)?);
         }
     }
     keep(asked, &apps, items)
+}
+
+/// A grant to start a program of an app that felixd runs, on
+/// `<namespace>.<id>`. It would run in this admission's own namespace, beside
+/// the controllers on core machines, so only an operator holds it (decision
+/// 0036).
+pub(crate) const RUN: &str = "workload.run";
+/// What starting and updating an app also need.
+pub(crate) const ALSO: &[&str] = &[RUN];
+
+/// Refuses a felixd workload that whoever asks may not run here.
+fn may_run(asked: &Asked, item: &Item) -> Result<(), Refusal> {
+    match item {
+        Item::Workload { id, .. } => asked.holds(RUN, &format!("system.{id}")),
+        Item::Resource { .. } => Ok(()),
+    }
 }
 
 /// What starts `item`, as the apps were `before` it.
@@ -137,6 +154,7 @@ pub(crate) fn update(asked: &Asked) -> Result<Allowed, Refusal> {
             Differs::Same => {}
             Differs::New => {
                 if let Some(item) = item(&next.items) {
+                    may_run(asked, &item)?;
                     tried.extend(run(asked, &before, item)?);
                 }
             }

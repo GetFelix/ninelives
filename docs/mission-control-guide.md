@@ -1,9 +1,9 @@
 # Mission Control user guide
 
 Mission Control is a desktop app for Linux and macOS that shows a NineLives
-cluster: its machines, its programs, and what people asked of it. It can also
-start a program and stop one. This guide is for someone who runs a cluster and has
-never opened the app.
+cluster: its machines, its programs, its virtual machines, and what people asked of
+it. It can also start and stop programs, and make and change virtual machines. This
+guide is for someone who runs a cluster and has never opened the app.
 
 A program is what felixd and `fx` call a workload. A few messages in the app use
 that word too.
@@ -17,7 +17,7 @@ that word too.
 - [Start a program from the Library](#start-a-program-from-the-library)
 - [Run your own module](#run-your-own-module)
 - [Stop a program](#stop-a-program)
-- [See your volumes](#see-your-volumes)
+- [Use virtual machines](#use-virtual-machines)
 - [See who asked for what, and export it](#see-who-asked-for-what-and-export-it)
 - [When something is wrong](#when-something-is-wrong)
 - [What the app cannot do yet](#what-the-app-cannot-do-yet)
@@ -121,6 +121,8 @@ uses, all in your tenant:
 | See programs, machines, names and requests | `cache.read` and `stream.subscribe` on the namespace your programs run in and on the same namespace with `.sys` after its name |
 | Start or stop a program | `stream.publish` on `sys.intake`, as well |
 | Run your own module | `cache.write` on the `modules` cache, as well |
+| See virtual machines, volumes and networks | `stream.subscribe` on `wl.vm-placement.out` and `wl.ipam.out`, and `cache.read` on `views`, all in the namespace `system`. For what a machine says of its virtual machines, `cache.read` on `observed` too |
+| Make or change them | `stream.publish` on `sys.intake` in `system`, and a grant for each thing, such as `vm.create` on the names you may use |
 
 When a grant is missing, the app names it.
 
@@ -347,17 +349,27 @@ another name.
 
 NineLives' own programs have no Stop button.
 
-## See your volumes
+## Use virtual machines
 
-"Volumes" lists the disks that virtual machines use: how big each one is, which
-machine keeps it and what it is attached to. You can look, and that is all for now.
+A cluster can run virtual machines once its VM programs run.
+`fx cluster init --programs` starts them
+([system/controllers](../system/controllers/README.md)). Until then the pages below
+are empty.
 
-On today's clusters the page says "No volumes yet.", because no program in the
-NineLives image makes them. The picture shows example data from the sample cluster.
+- A virtual machine has processors, memory, disks and network cards.
+- A volume is a disk. It stays when the virtual machine that uses it is gone,
+  unless you delete it. One virtual machine can use it at a time, and both are on
+  the same machine.
+- A network connects virtual machines and gives them addresses.
 
-![Example data from the sample cluster: the Volumes page with seven volumes and their state, size, machine, virtual machine, owner and problem](images/mission-control/volumes-example.png)
+Each has a page in the sidebar with a list. Whatever needs a person comes first, and
+the Problem column says why. Press a name to open it.
 
-| State | What it means |
+The pictures in this part show example data from the sample cluster.
+
+![Example data: the Volumes page with seven volumes and their state, size, machine, virtual machine, owner and problem](images/mission-control/volumes-example.png)
+
+| A volume is | What it means |
 |---|---|
 | attached | A virtual machine uses it |
 | free | No virtual machine uses it |
@@ -366,8 +378,91 @@ NineLives image makes them. The picture shows example data from the sample clust
 | deleting | It is being deleted |
 | not readable | The app cannot read its record |
 
-If the page says that a grant is missing, it is `stream.subscribe` on
-`wl.vm-placement.out` in the namespace `system`.
+| A virtual machine is | What it means |
+|---|---|
+| running, starting, stopping, stopped | What its machine says of it |
+| being made | A machine was chosen, and its disks are not all there yet |
+| waiting to start | Its machine has not started it yet |
+| paused | Its machine's disk is full, or has no room for a copy |
+| crashed | It ended and nobody asked it to |
+| fenced | Its machine lost the right to run it |
+| machine down | The machine that has its disks is down |
+
+### Make a network
+
+Skip this if you have a network already, or if the virtual machine needs none.
+
+1. Open "Networks" and press "Make one".
+2. Give it a name and choose the kind. "Private" is between virtual machines only.
+   "LAN" is the network your machines are on, with everything else that is there. For
+   a LAN, first keep the addresses free in your router, so that nothing else gets
+   them.
+3. Enter the range, such as `10.20.0.0/24`, and the addresses the network may hand
+   out, such as `10.20.0.100-10.20.0.199`.
+4. Press "Make".
+
+### Make a virtual machine
+
+1. Open "Virtual machines" and press "Make one".
+2. Fill in the name, the vCPUs, which are the processors it sees, and the memory.
+3. Under "Networks", write the names of the networks it is on.
+4. The first disk is the one it boots from. Leave "A new volume" picked, enter a
+   size, and an image such as `lib/debian-13`. A disk without an image is empty, so
+   there is nothing to boot.
+5. If the image has cloud-init, add a user and your public SSH key, so that you can
+   log in. Do not enter a password or a private key: the request is kept, and people
+   with access can read it.
+6. Press "Make".
+
+![Example data: the form for a virtual machine named mail-2 with 2 vCPUs and 4 GiB of memory, and beside it the fx command that does the same](images/mission-control/vm-make.png)
+
+The panel beside the form shows the `fx` command that does the same. The cluster
+chooses a machine with enough room. If none has it, the answer lists each machine and
+what it lacks, and nothing is made.
+
+"mail-2 is made" means that the cluster accepted it and chose a machine. That machine
+then fills the disk and starts it, which can take a while. Open its page to see how far it is.
+
+### Start, stop and restart
+
+Open the virtual machine and press "Start", "Stop" or "Restart". Each shows what will
+happen and asks once more.
+
+Stop and Restart ask the system inside to shut down. If it does not within two
+minutes, its power is cut, as when you pull the plug, and what it had not saved is
+lost.
+
+### Give it another disk
+
+1. Make a volume under "Volumes", unless you have one that is free.
+2. Open the virtual machine and press "Attach a volume".
+3. Pick the volume. A volume that is on another machine is not in the list.
+4. If the virtual machine runs, choose when it gets the volume:
+   - "Attach without a restart": it runs on. Its machine gives it the volume now if
+     it can. If not, it has the volume from its next start.
+   - "Attach and restart": it is off for a short while. If the volume is refused, it
+     is not restarted.
+5. Press the button.
+
+![Example data: the form that attaches the volume reports to the virtual machine db, with the choice to restart it](images/mission-control/vm-attach.png)
+
+The disk is new to the system inside, so an empty one has to be formatted and mounted
+there.
+
+While "Disks" says "not handed over yet" beside a volume, the machine is still getting
+it ready. If you start the virtual machine then, it starts without that disk. If the
+machine cannot get it ready, the reason is at the top of the page.
+
+"Detach a volume" takes a disk away and leaves what is on it. A virtual machine that
+runs keeps the volume until it stops. The disk it boots from cannot be detached.
+
+### When the answer is no, or does not come
+
+- If it was refused, the page says who refused and why. When a grant is missing it is named,
+  such as `vm.stop`. An operator can give it with
+  [`fx grant`](components/fx.md#fx-grant-and-fx-revoke).
+- If no answer came, the request may still have been carried out. Look at the page of the
+  virtual machine, volume or network before you ask again.
 
 ## See who asked for what, and export it
 
@@ -461,8 +556,10 @@ things may not show correctly. Install a newer version of the app.
 ## What the app cannot do yet
 
 - You cannot sign in with a company account. The app uses the token file only.
-- It does not create, change or connect to virtual machines or networks, and it does
-  not change volumes.
+- It does not open the console or screen of a virtual machine.
+- It does not delete a virtual machine, volume or network, make a volume bigger,
+  change a virtual machine's processors or memory, or attach a network to one that
+  exists. `fx vm`, `fx volume` and `fx network` do.
 - It does not drain, restart, power off or remove a machine.
 - It does not change a running program or its settings.
 - Cluster, Capacity, Stats and Access are in the menus, but on a real cluster they

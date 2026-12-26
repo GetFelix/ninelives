@@ -222,17 +222,27 @@ class Templates(unittest.TestCase):
         for what, (name, data) in cases.items():
             self.assertTrue(ci.check_volumes_template(name, data, FS_UUID), what)
 
-    def entries(self, names, data=None):
+    def entries(self, names, data=None, mount=True):
         return [ci.Entry(f"{ic.VOLUMES_DIR}/{n}", "file", 0o444, content=data or template(int(n.split(".")[0])))
-                for n in names]
+                for n in names] + ([ci.Entry(ic.VOLUMES_MOUNT, "dir", 0o555)] if mount else [])
 
     def test_exactly_the_fourteen(self):
         all_ = [f"{p}.tpl" for p in range(29, 43)]
         self.assertEqual(ci.check_volumes_templates(self.entries(all_), True, FS_UUID), [])
+        self.assertTrue(ci.check_volumes_templates(self.entries(all_, mount=False), True, FS_UUID))
+        self.assertTrue(ci.check_volumes_templates(
+            self.entries(all_) + [ci.Entry(ic.VOLUMES_MOUNT + "/x", "file", 0o444, content=b"")], True, FS_UUID))
+        self.assertTrue(ci.check_volumes_templates(self.entries([]), False, FS_UUID))
         self.assertTrue(ci.check_volumes_templates(self.entries(all_[1:]), True, FS_UUID))
         self.assertTrue(ci.check_volumes_templates(self.entries(all_ + ["43.tpl"]), True, FS_UUID))
         self.assertTrue(ci.check_volumes_templates(self.entries(all_[:1]), False, FS_UUID))
         self.assertEqual(ci.check_volumes_templates([], False, FS_UUID), [])
+
+    def test_the_paths_are_inits(self):
+        source = (SCRIPTS.parent / "init" / "src" / "volumes.rs").read_text()
+        self.assertIn(f'MOUNT_DIR: &str = "{ic.VOLUMES_MOUNT}";', source)
+        self.assertIn(f'TEMPLATES: &str = "{ic.VOLUMES_DIR}";', source)
+        self.assertIn(f'PARTITION: &str = "{asm.VOLUMES_LABEL}";', source)
 
     def test_staging_takes_exactly_the_fourteen(self):
         d = pathlib.Path(tempfile.mkdtemp())

@@ -750,10 +750,14 @@ def check_volumes_template(name: str, data: bytes, fs_uuid: str) -> list[str]:
 def check_volumes_templates(entries, volumes: bool, fs_uuid: str) -> list[str]:
     """A profile with volumes has exactly the 14 templates; any other none."""
     found = {e.path: e for e in entries if posixpath.dirname(e.path) == ic.VOLUMES_DIR}
+    mount = [e for e in entries if e.path == ic.VOLUMES_MOUNT]
     if not volumes:
-        return [f"volumes: {p} in an image whose profile has no volumes partition" for p in sorted(found)]
+        return ([f"volumes: {p} in an image whose profile has no volumes partition" for p in sorted(found)]
+                + [f"volumes: {e.path} in an image whose profile has no volumes partition" for e in mount])
     want = {f"{ic.VOLUMES_DIR}/{p}.tpl" for p in range(vt.SMALLEST, vt.LARGEST + 1)}
     out = [f"volumes: {p} is missing" for p in sorted(want - set(found))]
+    if [e.kind for e in mount] != ["dir"] or any(e.path.startswith(ic.VOLUMES_MOUNT + "/") for e in entries):
+        out.append(f"volumes: {ic.VOLUMES_MOUNT} is not an empty directory for the mount")
     out += [f"volumes: {p} is not a template's name" for p in sorted(set(found) - want)]
     for path in sorted(want & set(found)):
         e = found[path]

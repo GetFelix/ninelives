@@ -114,6 +114,9 @@ PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # The root's templates of the volumes partition's empty XFS, one per size
 # (scripts/volumes_templates.py; init/src/volumes.rs reads them there).
 VOLUMES_DIR = "/usr/lib/ninelives/volumes"
+# Where PID 1 mounts the volumes partition: an empty directory in the root of
+# a profile with volumes (init/src/volumes.rs, MOUNT_DIR).
+VOLUMES_MOUNT = "/var/lib/ninelives-volumes"
 
 
 def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:

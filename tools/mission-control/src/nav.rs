@@ -392,7 +392,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(waiting, ["Machines", "Cluster", "Capacity", "Audit"]);
+        assert_eq!(waiting, ["Machines", "Cluster", "Capacity"]);
     }
 
     #[test]

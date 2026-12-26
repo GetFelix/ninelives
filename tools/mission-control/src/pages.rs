@@ -58,7 +58,8 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Library { .. }
         | Route::Entry { .. }
         | Route::Start { .. }
-        | Route::Names { .. } => {
+        | Route::Names { .. }
+        | Route::Audit {} => {
             return None;
         }
         Route::Cluster {} => (
@@ -84,10 +85,6 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         Route::Access {} => (
             "Access",
             "It needs Felix's access API, which mission control does not call yet.",
-        ),
-        Route::Audit {} => (
-            "Audit",
-            "It needs Felix's audit API, which mission control does not call yet.",
         ),
     })
 }

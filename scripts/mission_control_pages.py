@@ -117,7 +117,6 @@ PAGES = [
     ("/programs", "/programs?state=stale", "programs-stale"),
     ("/programs", "/programs?state=failed", "programs-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
-    ("/audit", "/audit?state=ready", "audit-not-yet"),
     ("/library?:find", "/library?state=ready", "library-ready"),
     ("/run", "/run?state=ready", "run-ready"),
     ("/activity", "/activity?state=ready", "activity-ready"),

@@ -6,7 +6,7 @@ Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-co
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
 The desktop app shows a real cluster on Overview, Programs, Names, Requests, Why,
-the resource tree and the request strip, and starts entries of the workload
+Audit (requests only), the resource tree and the request strip, and starts entries of the workload
 library there. Run opens the Library and gives the `fx run` command. The web build shows a fixed sample cluster (`src/data.rs`), marked
 "Sample data" in the top bar of every page, and sends nothing. Submit on Run and
 Stop on a program show the request they would write and are switched off in
@@ -58,7 +58,7 @@ the token instead.
 | A plugin's resources (`/r/<noun>`, `/r/<noun>/<name>`) | Drawn from the plugin's declarations ([docs/plugins.md](../../docs/plugins.md#fx-and-mission-control)): the list with its declared columns, and a resource's page with its declared sections, each drawn by a widget (fields, table, history, why, console), and its actions previewed as a request and admission's grant check. The sample has VMs, volumes and networks; VMs also sit under their host in the tree |
 | Create (`/run/<noun>`) | A create wizard on Run: steps from the plugin's create action, fields from its request schema, then the request and admission's answer: the grant, the name, the image and whether a machine serving the plugin has room |
 | Access | The tenant's roles and who holds them, what you can do and which grant you lack, and how sign-in works |
-| Audit, under Activity | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read |
+| Audit, under Activity | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read. On a cluster it reads only the requests on `sys.intake` and admission's answers, and says so |
 
 The Machines table's filter, sort, columns and grouping are in its address,
 so a view is a link.
@@ -141,5 +141,6 @@ Xcode and has not been built yet.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,
   and the role templates.
 - `src/audit.rs`: the merged timeline, its filter and the export.
+  `src/auditing.rs` reads a cluster's requests for it, in the desktop build only.
 - `src/plan.rs`: a bulk machine action planned as admission would.
 - `src/view.rs`: a table view as an address.

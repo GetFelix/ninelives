@@ -36,7 +36,7 @@ pub(crate) fn begin(form: Form, feed: Feed) {
     });
 }
 
-fn now() -> Millis {
+pub(crate) fn now() -> Millis {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| {
         Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
@@ -249,7 +249,7 @@ fn row(found: Found) -> Workload {
     }
 }
 
-fn entry(asked: Asked) -> Entry {
+pub(crate) fn entry(asked: Asked) -> Entry {
     let (what, object) = match asked.what {
         Some((id, Change::Run)) => ("run", clean(&id)),
         Some((id, Change::Stop)) => ("stop", clean(&id)),

@@ -7,6 +7,8 @@
 mod access;
 mod alerts;
 mod audit;
+#[cfg(all(feature = "desktop", unix))]
+mod auditing;
 mod chart;
 mod connect;
 mod data;

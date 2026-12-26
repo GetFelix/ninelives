@@ -173,6 +173,9 @@ pub struct Workload {
     listed: BTreeMap<String, BTreeSet<String>>,
     /// Where each machine's keeper takes sessions, as its service says.
     peers: BTreeMap<String, String>,
+    /// Each volume's name, by its id, as vm-placement wrote it: an
+    /// operator's `use-copy` names the volume.
+    names: BTreeMap<String, String>,
     /// Machines whose address changed in this step: their volumes' entries
     /// are written again.
     #[serde(skip)]
@@ -204,6 +207,9 @@ struct Make {
     length: u64,
     #[serde(default)]
     labels: BTreeSet<String>,
+    /// vm-placement's name for it, which an operator's order names.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +255,9 @@ fn peer_ok(peer: &str) -> bool {
     peer.len() <= 64 && peer.parse::<std::net::SocketAddr>().is_ok()
 }
 
+/// The longest volume name taken: vm-placement's are 80 bytes at most.
+const MAX_NAME: usize = 128;
+
 /// The most labels or plugins a machine has.
 const MAX_LABELS: usize = 64;
 
@@ -278,9 +287,9 @@ impl Workload {
             return Err(NotTaken::Unreadable("it is over 64 KiB"));
         }
         let inputs = match read.stream {
-            DECISIONS => decided(read)?,
-            PLACEMENT => placement(read, true)?,
-            HA => placement(read, false)?,
+            DECISIONS => decided(read, &self.names)?,
+            PLACEMENT => placement(read, Some(&mut self.names))?,
+            HA => placement(read, None)?,
             OBSERVED => self.observed(settings, read)?,
             stream => return Err(NotTaken::Input(stream.to_owned())),
         };
@@ -606,7 +615,7 @@ impl Workload {
 const ANOTHER: &str = "it isn't from that machine's service";
 
 /// An operator's order to use a copy; any other decision is for others.
-fn decided(read: Read) -> Result<Vec<Input>, NotTaken> {
+fn decided(read: Read, names: &BTreeMap<String, String>) -> Result<Vec<Input>, NotTaken> {
     let decision: Decision = serde_json::from_slice(read.payload)
         .ok()
         .filter(|d: &Decision| d.format == 1)
@@ -614,9 +623,15 @@ fn decided(read: Read) -> Result<Vec<Input>, NotTaken> {
     if decision.outcome != "granted" || decision.kind.as_deref() != Some(USE_COPY) {
         return Ok(Vec::new());
     }
-    let volume = decision
+    let name = decision
         .key
         .ok_or(NotTaken::Unreadable("an order without a volume"))?;
+    // By its name, as the operator knows it; one vm-placement never named
+    // is taken as an id, and the record answers for an unknown one.
+    let volume = names
+        .iter()
+        .find(|(_, n)| **n == name)
+        .map_or(name.clone(), |(id, _)| id.clone());
     let body = UseCopyBody::deserialize(&decision.body).map_err(|_| {
         NotTaken::Unreadable("a use-copy order is {\"machine\", \"confirmed_off\"}")
     })?;
@@ -627,8 +642,12 @@ fn decided(read: Read) -> Result<Vec<Input>, NotTaken> {
     }])
 }
 
-/// What vm-placement (`makes`) or vm-ha writes of a volume of two copies.
-fn placement(read: Read, makes: bool) -> Result<Vec<Input>, NotTaken> {
+/// What vm-placement or vm-ha writes of a volume of two copies. Only
+/// vm-placement, which keeps the volumes' `names`, makes and deletes them.
+fn placement(
+    read: Read,
+    names: Option<&mut BTreeMap<String, String>>,
+) -> Result<Vec<Input>, NotTaken> {
     let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
     if let Some(volume) = key.strip_prefix("start/") {
         // A deleted VM's starts are taken out; the record keeps the newest.
@@ -647,10 +666,11 @@ fn placement(read: Read, makes: bool) -> Result<Vec<Input>, NotTaken> {
             },
         }]);
     }
-    let Some(volume) = key.strip_prefix("copies/").filter(|_| makes) else {
+    let (Some(volume), Some(names)) = (key.strip_prefix("copies/"), names) else {
         return Ok(Vec::new());
     };
     if read.payload.is_empty() {
+        names.remove(volume);
         return Ok(vec![Input::Delete {
             volume: volume.to_owned(),
         }]);
@@ -658,7 +678,11 @@ fn placement(read: Read, makes: bool) -> Result<Vec<Input>, NotTaken> {
     let m: Make = serde_json::from_slice(read.payload)
         .ok()
         .filter(|m: &Make| m.format == 1 && m.labels.len() <= MAX_LABELS)
+        .filter(|m: &Make| m.name.as_ref().is_none_or(|n| n.len() <= MAX_NAME))
         .ok_or(NotTaken::Unreadable("it isn't a volume to make"))?;
+    if let Some(name) = m.name {
+        names.insert(volume.to_owned(), name);
+    }
     Ok(vec![Input::Make {
         volume: volume.to_owned(),
         length: m.length,

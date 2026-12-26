@@ -152,9 +152,9 @@ and `plugins/volume-copies`' `workload` is what it reads and writes.
 
 | Reads | Key | Value |
 |---|---|---|
-| `wl.vm-placement.out` | `copies/<volume>` | A volume of two copies to make, `{"format": 1, "length", "labels"}`; no value once deleted |
+| `wl.vm-placement.out` | `copies/<volume>` | A volume of two copies to make, `{"format": 1, "length", "labels", "name"}`; no value once deleted. `name` is vm-placement's, which an operator's order names |
 | `wl.vm-placement.out`, `wl.vm-ha.out` | `start/<volume>` | `{"format": 1, "number", "machine"}`: a new start |
-| `wl.admission.out` | | Granted `ninelives:volume/use-copy@1`, keyed by the volume: `{"machine", "confirmed_off"}`, grant `volume.force` |
+| `wl.admission.out` | | Granted `ninelives:volume/use-copy@1`, keyed by the volume's name: `{"machine", "confirmed_off"}`, grant `volume.force` |
 | `obs.storage-replicated` | `storage-replicated.host.<host>` | `incarnation`, `room_bytes`, `labels`, `plugins`, and `peer`: `ADDR:PORT`, where its keeper takes sessions (a report whose `peer` is no socket address isn't taken) |
 | `obs.storage-replicated` | `storage-replicated.ask.<volume>` | A request as above: `{"ask": "open", "start", "copy"}`, `drop`, `add`, `close`, `made` |
 

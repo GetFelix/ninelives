@@ -466,3 +466,33 @@ fn a_volumes_entry_names_its_keepers_addresses() {
         Err(NotTaken::Unreadable(_))
     ));
 }
+
+/// An operator names the volume as vm-placement does; the order goes to the
+/// volume of that id.
+#[test]
+fn use_copy_names_the_volume_by_its_name() {
+    let mut log = Log::new();
+    log.machine(T0, "a");
+    log.machine(T0, "b");
+    log.placement(
+        T0,
+        "copies/v1f",
+        Some(json!({"format": 1, "length": GIB, "name": "data"})),
+    );
+    let order = |log: &mut Log, name: &str| {
+        let d = json!({"format": 1, "request": 9, "outcome": "granted", "type": USE_COPY,
+            "key": name, "body": {"machine": "b", "confirmed_off": true}});
+        let out = log
+            .read(T0, DECISIONS, name, d.to_string().as_bytes(), None)
+            .unwrap();
+        json_of(find(&out, To::Answers, &log.offset.to_string()).unwrap())
+    };
+    // Known by its name: the record answers for v1f (no copy of b counts yet).
+    let named = order(&mut log, "data");
+    let unknown = order(&mut log, "nothing");
+    assert_eq!(unknown["word"], "unknown");
+    assert_ne!(named["word"], "unknown", "{named}");
+    // Deleted, the name is forgotten.
+    log.placement(T0, "copies/v1f", None);
+    assert_eq!(order(&mut log, "data")["word"], "unknown");
+}

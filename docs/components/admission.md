@@ -57,7 +57,7 @@ the other side takes.
 
 | Type (`ninelives:…@1`) | Grant on the key | Also a grant on what it names | Body read by |
 |---|---|---|---|
-| `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `image.read` on each image | `nl-vm-placement` |
+| `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
 | `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from | `nl-vm-placement` |
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
@@ -117,7 +117,7 @@ shows it.
   was.
 - **A4.** The same records give the same decisions, from any snapshot.
 - **A5.** While one machine may be away, by a request it was sent, no other machine is
-  sent one: until 10 minutes after its deadline.
+  sent one: until 10 minutes after its deadline, the latest of them if it was sent several.
 - **A6.** A version of a library entry stands for one manifest for good.
 - **A7.** Two grants are never told apart by a character that a pattern takes for
   another: `vm.create` as a pattern would also reach `vm-create`.

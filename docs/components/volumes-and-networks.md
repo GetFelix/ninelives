@@ -383,7 +383,9 @@ Grants are per action and per name, with patterns, as for VMs.
 
 A VM's description that names a network, a volume or an image needs a grant on that
 too: `network.attach`, `volume.attach`, `image.read`. Without it, anyone who may
-make a VM could read any volume by naming it. Admission checks all of them in one
+make a VM could read any volume by naming it. A new disk that is given a name of its
+own needs `volume.create` on that name: a volume made under a name somebody else is
+about to use would be found there and booted from. Admission checks all of them in one
 request and names the first that is missing.
 
 **Quotas** are counted per owner in admission: number of volumes, GiB of volumes,

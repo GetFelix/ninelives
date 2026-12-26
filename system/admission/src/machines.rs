@@ -17,6 +17,8 @@ const BACK_S: u64 = 600;
 /// deadline and [`BACK_S`] more have passed. Admission reads no facts about
 /// machines, so it can't see one come back, and doesn't know which of them the
 /// control plane needs. With one away, a cluster of three keeps its majority.
+/// A second request to the same machine doesn't end the wait for the first,
+/// which the machine may still act on.
 pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
     let key = &asked.request.key;
     if !valid_node_id(key) {
@@ -56,5 +58,8 @@ pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
             ));
         }
     }
-    Ok(Change::Hold(json!({"deadline": deadline})).into())
+    let before = asked.held().and_then(|held| held.body.get("deadline"));
+    let before = before.and_then(|d| d.as_u64()).unwrap_or(0);
+    let last = deadline.max(before);
+    Ok(Change::Hold(json!({"deadline": last})).into())
 }

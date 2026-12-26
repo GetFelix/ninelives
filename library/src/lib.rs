@@ -29,6 +29,7 @@
 pub mod app;
 pub mod drive;
 pub mod entry;
+mod kept;
 pub mod manifest;
 pub mod request;
 pub mod rule;

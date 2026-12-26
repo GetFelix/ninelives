@@ -78,6 +78,11 @@ impl Do {
             Do::Stop => "stop",
         }
     }
+
+    pub(crate) fn named(name: &str) -> Option<Do> {
+        let all = [Do::BackUp, Do::Change, Do::Stop];
+        all.into_iter().find(|does| does.as_str() == name)
+    }
 }
 
 /// What an accepted request makes happen, for whoever runs the item.
@@ -110,6 +115,21 @@ impl Apps {
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Kept)> {
         self.apps.iter().map(|(name, kept)| (name.as_str(), kept))
+    }
+
+    /// Each program the app `key` ever started, and as it was last.
+    pub fn programs_of(&self, key: &str) -> impl Iterator<Item = (&str, &Item)> {
+        let all = self.programs.iter();
+        all.filter(move |(_, (app, _))| app == key)
+            .map(|(name, (_, item))| (name.as_str(), item))
+    }
+
+    pub(crate) fn put(&mut self, key: &str, kept: Kept, programs: Vec<Item>) {
+        self.apps.insert(key.to_owned(), kept);
+        for item in programs {
+            let name = item.name().to_owned();
+            self.programs.insert(name, (key.to_owned(), item));
+        }
     }
 
     /// The app that program `name` is of. The name alone does not say:
@@ -521,8 +541,7 @@ impl Asked {
             "end" => What::End,
             "back" => What::Back(body.text("program")?),
             _ => {
-                let all = [Do::BackUp, Do::Change, Do::Stop];
-                let Some(does) = all.into_iter().find(|d| d.as_str() == does) else {
+                let Some(does) = Do::named(&does) else {
                     return invalid(format!("{} is not a step", shown(&does)));
                 };
                 What::Forward(Step {

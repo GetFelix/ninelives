@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::entry::{Id, Version};
 use crate::manifest::{self, MAX_PROGRAMS};
@@ -126,6 +126,20 @@ impl Item {
             Item::Resource { key, .. } => key,
         }
     }
+
+    /// As a request holds it, which [`Item::read`] reads.
+    pub fn write(&self) -> Value {
+        match self {
+            Item::Workload { request, .. } => json!({"workload": request}),
+            Item::Resource { kind, key, body } => {
+                json!({"type": kind, "key": key, "body": body})
+            }
+        }
+    }
+
+    pub(crate) fn read(value: Value) -> Result<Item, Refused> {
+        item(value)
+    }
 }
 
 /// The types an app may hold beside workloads. An app starts things; a request
@@ -187,6 +201,13 @@ impl Body {
         }
     }
 
+    pub(crate) fn value(&mut self, key: &str) -> Result<Value, Refused> {
+        match self.0.remove(key) {
+            Some(value) => Ok(value),
+            None => invalid(format!("{key} is missing")),
+        }
+    }
+
     pub(crate) fn offset(&mut self, key: &str) -> Result<u64, Refused> {
         match self.0.remove(key).as_ref().and_then(Value::as_u64) {
             Some(offset) => Ok(offset),
@@ -194,7 +215,7 @@ impl Body {
         }
     }
 
-    fn entry(&mut self) -> Result<Id, Refused> {
+    pub(crate) fn entry(&mut self) -> Result<Id, Refused> {
         let text = self.text("entry")?;
         let id = text
             .split_once('/')
@@ -205,7 +226,7 @@ impl Body {
         )
     }
 
-    fn version(&mut self) -> Result<Version, Refused> {
+    pub(crate) fn version(&mut self) -> Result<Version, Refused> {
         let text = self.text("version")?;
         Version::read(&text).map_or_else(
             || invalid(format!("version {} is not one such as 1.0.0", shown(&text))),
@@ -213,7 +234,7 @@ impl Body {
         )
     }
 
-    fn manifest(&mut self) -> Result<String, Refused> {
+    pub(crate) fn manifest(&mut self) -> Result<String, Refused> {
         let text = self.text("manifest")?;
         manifest::hash(&text).map_or_else(
             || invalid("manifest is not sha256: and 64 hex digits"),

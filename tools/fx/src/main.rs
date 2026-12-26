@@ -600,6 +600,7 @@ fn run(command: Command) -> ExitCode {
             module,
             path,
             inputs,
+            settings,
             wait,
             json,
             conn,
@@ -620,10 +621,10 @@ fn run(command: Command) -> ExitCode {
                     Err(error) => return fail(&format!("--in {input}: {error}")),
                 }
             }
-            // Read and compiled before connecting, so nothing is written for
-            // a module felixd would refuse.
-            let file = match run::read_plain_module(&module) {
-                Ok(file) => file,
+            // Read, compiled and run on its settings before connecting, so
+            // nothing is written for a module felixd would refuse.
+            let (file, reads) = match run::read_configured(&module, &settings) {
+                Ok(read) => read,
                 Err(error) => return fail(&format!("{error:#}")),
             };
             if let Err(error) = ready(&conn) {
@@ -644,6 +645,8 @@ fn run(command: Command) -> ExitCode {
                 let ask = run::Ask {
                     id,
                     inputs: streams,
+                    settings,
+                    reads,
                     wait,
                 };
                 match run::run(&felix, &intake, &ask, &file).await {

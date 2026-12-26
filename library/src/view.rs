@@ -70,11 +70,13 @@ fn program(program: &Program) -> Value {
         "name": program.name,
         "kind": "stream",
         "module": format!("sha256:{}", program.module),
+        "contract": if program.by_name { "0.6" } else { "0.5" },
         "view": program.view,
         "names": names,
         "settings": settings,
         "one-of": program.one_of,
         "ordered": program.ordered,
+        "then-needs": program.then_needs,
     })
 }
 
@@ -93,6 +95,12 @@ fn setting(setting: &Setting) -> Value {
     }
     if let Some(default) = &setting.default {
         put("default", json!(default));
+    }
+    if let Some(least) = setting.least {
+        put("min", json!(least));
+    }
+    if !setting.choices.is_empty() {
+        put("choices", json!(setting.choices));
     }
     match &setting.kind {
         Kind::Number { min, max, whole } => {

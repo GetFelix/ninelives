@@ -8,7 +8,7 @@ for [web calls](https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-
 [an alarm](https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md)
 and [requests with
 answers](https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md).
-Nothing in it is built, and it asks for nothing new in felixd or admission but one
+The budget is built in [`system/models/`](../../system/models/) and nothing runs it yet. The design asks for nothing new in felixd or admission but one
 setting.
 
 ## What it does
@@ -94,7 +94,13 @@ is, so nobody can spend under another's name.
 3. An answer that was lost counts in full. Nobody knows better, and a budget that
    guesses low isn't one.
 
-A day starts at midnight in a time zone the setting names. The time is that of the
+A call that fits what is spent, but not beside what is set aside for calls that are
+out, waits in line. Most of that comes back with their answers. A call counts in the
+day it went out, also when its answer comes after midnight. One limit has to be for all
+programs together, so that a program nobody thought of can't spend without end.
+
+A day starts at midnight at a distance from UTC that the setting names, such as
+`+01:00`, a week on Monday, a month on its first day. The time is that of the
 input record, so every replay sees the same day. Prices are a setting, by model.
 A model without a price can only have a limit in tokens.
 
@@ -238,6 +244,9 @@ no button that answers: a message can be forwarded, and mail scanners follow lin
 - **How long a call to a provider may take.** Web calls end at 60 s by default, and
   a long answer takes minutes. The ceiling is a setting of `felixd-http`. Pick: a
   ceiling per target, up to 10 minutes. That is the one setting this page asks for.
+- **Time zones by name.** `Europe/Berlin` needs a list of when clocks change, which a
+  module doesn't have, and one inside it would age. With a distance from UTC midnight
+  moves by an hour in summer. Pick: so for now.
 - **Pictures and files.** Most providers say how many tokens a picture costs by its
   size, and a document by its pages, so `models` could work out the highest cost
   itself. Pick: not in the first version.

@@ -70,19 +70,27 @@ pub(crate) fn facts(id: &str, spec: &WorkloadSpec) -> Vec<(&'static str, String)
     if let Some(view) = &spec.view {
         facts.push(("Keeps", format!("the newest {} of each key", clean(view))));
     }
+    // The ones in force after every upgrade. A program that goes by names
+    // lists no effects, since the names say what it may ask for.
+    let names = spec.names_at(u64::MAX);
+    if !names.is_empty() {
+        let mut each = names.iter().map(|(name, is)| format!("{name} {}", is.to));
+        facts.push(("Names", all(&mut each)));
+    }
+    let mut kinds = spec.effects.kinds.clone();
+    kinds.extend(names.kinds());
     facts.push((
         "May ask for",
-        if spec.effects.kinds.is_empty() {
+        if kinds.is_empty() {
             "nothing outside the log".to_string()
         } else {
-            all(&mut spec.effects.kinds.iter().cloned())
+            all(&mut kinds.into_iter())
         },
     ));
-    if !spec.effects.credentials.is_empty() {
-        facts.push((
-            "May use the credentials",
-            all(&mut spec.effects.credentials.iter().cloned()),
-        ));
+    let mut credentials = spec.effects.credentials.clone();
+    credentials.extend(names.credentials());
+    if !credentials.is_empty() {
+        facts.push(("May use the credentials", all(&mut credentials.into_iter())));
     }
     facts.push((
         "Limits",
@@ -130,6 +138,25 @@ mod tests {
     const TWO: &str = r#""inputs":["wl.stats.out","sensors.humidity"]"#;
     const UPGRADES: &str =
         r#","upgrades":[{"at":5,"module":"bb"},{"at":9,"module":"cc","provisional":true}]"#;
+
+    #[test]
+    fn a_program_that_goes_by_names_says_what_each_is() {
+        let named = said(
+            r#""inputs":["shop.products","shop.sales"]"#,
+            r#","names":{"in":{"read":"shop.sales"},"reference":{"read":"shop.products"},
+                "rates":{"ask":{"kind":"felixd:http/fetch@0.1.0","target":"https://rates.example/","credential":"rates"}}}"#,
+        );
+        assert_eq!(
+            all(&named, "Names"),
+            [
+                "in reads shop.sales, rates asks felixd:http/fetch@0.1.0 on \
+                 https://rates.example/ with credential rates, reference reads shop.products"
+            ]
+        );
+        assert_eq!(all(&named, "May ask for"), ["felixd:http/fetch@0.1.0"]);
+        assert_eq!(all(&named, "May use the credentials"), ["rates"]);
+        assert!(all(&said(TWO, ""), "Names").is_empty());
+    }
 
     #[test]
     fn a_plain_spec_says_what_it_reads_and_its_limits() {

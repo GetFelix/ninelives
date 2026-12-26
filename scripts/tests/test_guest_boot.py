@@ -1,6 +1,8 @@
 """The guest boot test's pin checks and console verdict (#329)."""
+import os
 import pathlib
 import sys
+import tempfile
 import tomllib
 import unittest
 
@@ -50,6 +52,56 @@ class Sums(unittest.TestCase):
                     f"{DIGEST}  {NAME}\n{'cd' * 64}  {NAME}\n", f"{DIGEST.upper()}  {NAME}\n"):
             with self.assertRaises(ValueError, msg=bad):
                 gb.parse_sums(bad)
+
+
+class DriverArgs(unittest.TestCase):
+    LINES = ["-machine", "q35,accel=kvm,kernel-irqchip=split,smm=off,pflash1=fw-vars", "-cpu", "host",
+             "-blockdev", "driver=raw,node-name=disk0,file=disk0-file,read-only=off",
+             "-device", "ide-hd,bus=ide.0,drive=disk0", "-netdev", "tap,id=nic0,fd=6"]
+
+    def test_only_what_the_machine_lacks_changes(self):
+        got, uefi = gb.driver_args(self.LINES, "kvm")
+        self.assertTrue(uefi)
+        self.assertEqual({i for i, (a, b) in enumerate(zip(self.LINES, got)) if a != b}, {5, 9})
+        self.assertEqual(got[5], "driver=qcow2,node-name=disk0,file=disk0-file,read-only=off")
+        self.assertEqual(got[9], "user,id=nic0")
+        got, _ = gb.driver_args(self.LINES, "tcg")
+        self.assertEqual(got[1], "q35,accel=tcg,smm=off,pflash1=fw-vars")
+        self.assertEqual(got[3], "max")
+        self.assertFalse(gb.driver_args([l.replace(",pflash1=fw-vars", "") for l in self.LINES], "tcg")[1])
+
+    def test_a_driver_that_changed_is_refused(self):
+        for i in (1, 3, 5, 9):
+            with self.assertRaises(ValueError, msg=self.LINES[i]):
+                gb.driver_args([l for j, l in enumerate(self.LINES) if j != i], "tcg")
+        with self.assertRaises(ValueError):
+            gb.driver_args(self.LINES + ["tap,id=nic0,fd=7"], "kvm")
+
+
+class Spawn(unittest.TestCase):
+    def test_the_fds_are_where_the_pool_puts_them(self):
+        """The first on 0 and the rest from 3, whatever numbers they had."""
+        with tempfile.TemporaryDirectory() as d:
+            fds = []
+            for n in range(4):
+                path = pathlib.Path(d) / str(n)
+                path.write_text(str(n))
+                fds.append(os.open(path, os.O_RDONLY))
+            code = ("import os; print([os.read(n, 9).decode() for n in (0, 3, 4, 5)], "
+                    "os.path.exists('/proc/self/fd/100'))")
+            with open(pathlib.Path(d) / "out", "w+") as out:
+                saved = os.dup(1)
+                os.dup2(out.fileno(), 1)
+                try:
+                    # In an order that would overwrite some, were they moved one by one.
+                    self.assertEqual(gb.spawn([sys.executable, "-I", "-c", code], fds[::-1]).wait(), 0)
+                finally:
+                    os.dup2(saved, 1)
+                    os.close(saved)
+                    for fd in fds:
+                        os.close(fd)
+                out.seek(0)
+                self.assertEqual(out.read(), "['3', '2', '1', '0'] False\n")
 
 
 class Pins(unittest.TestCase):

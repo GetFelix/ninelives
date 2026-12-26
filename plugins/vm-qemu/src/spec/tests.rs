@@ -1,11 +1,16 @@
 use super::*;
 
+fn vars(id: impl Into<String>) -> Firmware {
+    Firmware::Uefi { vars: id.into() }
+}
+
 fn good() -> VmSpec {
     VmSpec {
         id: VmId::new("vm-1").unwrap(),
         vcpus: 2,
         memory_mib: 2048,
         disks: vec![Disk {
+            bus: crate::Bus::Virtio,
             source: Source::Volume("vm-root".into()),
             serial: "root".into(),
             read_only: false,
@@ -15,7 +20,9 @@ fn good() -> VmSpec {
             mac: Mac::new([0x00, 0x50, 0x56, 1, 2, 3]).unwrap(),
             vlan: 120,
         }],
-        vars: "vm-vars".into(),
+        firmware: crate::Firmware::Uefi {
+            vars: "vm-vars".into(),
+        },
         cloud_init: None,
         app: None,
     }
@@ -46,6 +53,7 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
                     source: Source::Volume("vm-data".into()),
                     serial: "data".into(),
                     read_only: false,
@@ -60,6 +68,7 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
                     source: Source::Volume("vm-root".into()),
                     serial: "root".into(),
                     read_only: true,
@@ -68,8 +77,8 @@ fn each_refusal() {
             },
             SpecError::Serial,
         ),
-        (|s| s.vars = String::new(), SpecError::Volume),
-        (|s| s.vars = "Vars".into(), SpecError::Volume),
+        (|s| s.firmware = vars(String::new()), SpecError::Volume),
+        (|s| s.firmware = vars("Vars"), SpecError::Volume),
         (
             |s| s.disks[0].source = Source::Volume("x".repeat(65)),
             SpecError::Volume,
@@ -79,10 +88,11 @@ fn each_refusal() {
             SpecError::Volume,
         ),
         // The vars store on a disk's volume, or two disks on one.
-        (|s| s.vars = "vm-root".into(), SpecError::Volume),
+        (|s| s.firmware = vars("vm-root"), SpecError::Volume),
         (
             |s| {
                 s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
                     source: Source::Volume("vm-root".into()),
                     serial: "data".into(),
                     read_only: true,
@@ -99,6 +109,7 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
                     source: Source::Image {
                         id: "ab".repeat(32),
                         namespace: "system".into(),
@@ -113,6 +124,7 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
                     source: Source::Image {
                         id: "AB".repeat(32),
                         namespace: "system".into(),
@@ -127,6 +139,7 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
                     source: Source::Image {
                         id: "ab".repeat(31),
                         namespace: "system".into(),
@@ -141,6 +154,7 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
                     source: Source::Image {
                         id: "ab".repeat(32),
                         namespace: "Sys/tem".into(),
@@ -195,6 +209,44 @@ fn each_refusal() {
 }
 
 #[test]
+fn bios_and_the_buses() {
+    let mut s = good();
+    s.firmware = Firmware::Bios;
+    assert_eq!(s.check(), Ok(()));
+    // It has no store, so no disk can be on the store's volume.
+    s.disks[0].source = Source::Volume("vm-vars".into());
+    assert_eq!(s.check(), Ok(()));
+
+    // The fence is on a volume, and with BIOS only a disk can be one.
+    s.disks[0].source = Source::Image {
+        id: "0f".repeat(32),
+        namespace: "system".into(),
+    };
+    s.disks[0].read_only = true;
+    assert_eq!(s.check(), Err(SpecError::NoVolume));
+    s.firmware = vars("vm-vars");
+    assert_eq!(s.check(), Ok(()));
+
+    let on = |bus, n: usize, read_only| {
+        let mut s = good();
+        s.disks = (0..n)
+            .map(|i| Disk {
+                bus,
+                source: Source::Volume(format!("v{i}")),
+                serial: format!("d{i}"),
+                read_only: read_only && i == 1,
+                boot: i == 0,
+            })
+            .collect();
+        s.check()
+    };
+    assert_eq!(on(Bus::Scsi, MAX_DISKS, true), Ok(()));
+    assert_eq!(on(Bus::Sata, MAX_SATA, false), Ok(()));
+    assert_eq!(on(Bus::Sata, MAX_SATA + 1, false), Err(SpecError::Sata));
+    assert_eq!(on(Bus::Sata, 2, true), Err(SpecError::Sata));
+}
+
+#[test]
 fn ids_and_macs() {
     for bad in ["", "-a", "A", "a,b", "a=b", "a b", &"a".repeat(65)] {
         assert!(VmId::new(bad).is_err(), "{bad:?}");
@@ -213,6 +265,7 @@ fn an_app_s_description_disk_and_shared_images() {
     // Two disks may name one image: it is never written.
     for serial in ["c0", "c1"] {
         s.disks.push(Disk {
+            bus: crate::Bus::Virtio,
             source: Source::Image {
                 id: "0f".repeat(32),
                 namespace: "system".into(),

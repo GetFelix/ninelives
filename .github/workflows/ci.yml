@@ -601,6 +601,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
+      - name: certificates from a test authority
+        # Pebble, in a container pinned by digest (#548).
+        run: ../scripts/web_certs_test.sh
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -782,6 +785,67 @@ jobs:
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: cargo deny
         run: cargo deny --locked check
+      - name: fuzz crate, rustfmt
+        working-directory: plugins/vm-import/fuzz
+        run: cargo fmt --check
+      - name: fuzz crate, clippy
+        working-directory: plugins/vm-import/fuzz
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: fuzz crate, test
+        working-directory: plugins/vm-import/fuzz
+        run: cargo test --locked
+      - name: fuzz crate, cargo deny
+        working-directory: plugins/vm-import/fuzz
+        run: cargo deny --locked check
+
+  # The readers of other people's files under cargo-fuzz (#341), as the
+  # join's below, one target after another: a minute each on a pull request or
+  # a push, ten on the daily run or one by hand.
+  vm-import-fuzz:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.vm_import == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: plugins/vm-import/fuzz
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        # Installs the version plugins/vm-import/rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: Install cargo-fuzz
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_FUZZ_VERSION: 0.13.2
+          CARGO_FUZZ_SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+        run: |
+          name="cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/$name.tar.gz"
+          echo "$CARGO_FUZZ_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/cargo-fuzz"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP/cargo-fuzz" cargo-fuzz
+          echo "$RUNNER_TEMP/cargo-fuzz" >> "$GITHUB_PATH"
+      - name: Fetch the locked crates
+        run: cargo fetch --locked
+      - name: Fuzz
+        # No sanitizer, as for the join: no unsafe code, and so no nightly.
+        env:
+          CARGO_NET_OFFLINE: "true"
+          SECONDS_TO_RUN: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '600' || '60' }}
+        run: |
+          for target in vma export disk conf ovf; do
+            mkdir -p "corpus/$target"
+            cargo fuzz run --sanitizer none --target x86_64-unknown-linux-gnu \
+              "$target" "corpus/$target" "seeds/$target" -- \
+              -max_total_time="$SECONDS_TO_RUN" -timeout=10 -max_len=65540 -print_final_stats=1
+          done
 
   vm-runner:
     needs: kernel-changes
@@ -984,6 +1048,45 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  credentials:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.credentials == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/credentials
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py system/credentials
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
   figures:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.figures == 'true'
@@ -1000,6 +1103,125 @@ jobs:
       - name: unsafe only in mod sys (0005)
         working-directory: .
         run: python3 scripts/check_unsafe.py system/figures
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins, with wasm32-unknown-unknown.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: clippy, as a workload links it
+        run: cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  figures-service:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.figures_service == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/figures-service
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py system/figures-service
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  figures-workloads:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.figures_workloads == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/figures-workloads
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py system/figures-workloads
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins, with wasm32-unknown-unknown.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: test, with both modules in felixd's runtime
+        run: cargo test --locked --workspace
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  models:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.models == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/models
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py system/models
       - name: Toolchain
         # Installs the version rust-toolchain.toml pins, with wasm32-unknown-unknown.
         run: rustup toolchain install
@@ -1315,8 +1537,9 @@ jobs:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.guest_boot == 'true'
     runs-on: ubuntu-24.04
-    # One boot, at most 25 min under TCG, after the boot set is prepared.
-    timeout-minutes: 45
+    # Three boots, at most 5 min each with KVM and 25 min under TCG, after
+    # the boot set is prepared.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -1329,12 +1552,20 @@ jobs:
       - name: Seed
         working-directory: plugins/vm-qemu
         run: cargo run --locked --example guest_seed -- "$RUNNER_TEMP/guest/seed.iso"
+      - name: Command lines
+        # The driver's own: a new VM's, and those an imported one can need.
+        working-directory: plugins/vm-qemu
+        run: |
+          mkdir -p "$RUNNER_TEMP/guest/args"
+          for kind in uefi-virtio bios-scsi bios-sata; do
+            cargo run --locked --example guest_args -- "${kind%-*}" "${kind#*-}" > "$RUNNER_TEMP/guest/args/$kind.args"
+          done
       - name: Accelerator
         run: |
           if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
       - name: Boot
         run: |
-          tools/guest-boot.sh --out "$RUNNER_TEMP/guest/out" --seed "$RUNNER_TEMP/guest/seed.iso" \
+          tools/guest-boot.sh --args "$RUNNER_TEMP/guest/args" --out "$RUNNER_TEMP/guest/out" --seed "$RUNNER_TEMP/guest/seed.iso" \
             --image "$(ls "$RUNNER_TEMP"/guest/image/*.qcow2)"
       - name: Summary
         if: always()
@@ -1564,13 +1795,18 @@ jobs:
       storage_local_driver: ${{ steps.diff.outputs.storage_local_driver }}
       vm_placement: ${{ steps.diff.outputs.vm_placement }}
       names: ${{ steps.diff.outputs.names }}
+      credentials: ${{ steps.diff.outputs.credentials }}
       figures: ${{ steps.diff.outputs.figures }}
+      figures_service: ${{ steps.diff.outputs.figures_service }}
+      figures_workloads: ${{ steps.diff.outputs.figures_workloads }}
+      models: ${{ steps.diff.outputs.models }}
       volume_copies: ${{ steps.diff.outputs.volume_copies }}
       vm_ha: ${{ steps.diff.outputs.vm_ha }}
       storage_replicated: ${{ steps.diff.outputs.storage_replicated }}
       join: ${{ steps.diff.outputs.join }}
       fuzz: ${{ steps.diff.outputs.fuzz }}
       issuer: ${{ steps.diff.outputs.issuer }}
+      sources: ${{ steps.diff.outputs.sources }}
       guest_boot: ${{ steps.diff.outputs.guest_boot }}
       epoch: ${{ steps.diff.outputs.epoch }}
     steps:
@@ -4038,6 +4274,50 @@ jobs:
           path: ${{ runner.temp }}/boot/out/
           if-no-files-found: warn
 
+  # The source of what the image ships from other projects (S12, #100): every
+  # Debian source package of the root, the kernel and the components, checked
+  # against the pins and packed as the release publishes it. One archive for
+  # both architectures and every variant. It builds nothing and runs nothing it
+  # downloads, and needs no other job's output but the epoch.
+  image-sources:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.sources == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch every pinned source
+        run: python3 -I scripts/image_sources.py fetch --store "$RUNNER_TEMP/sources/store"
+      - name: Pack the archive
+        run: |
+          python3 -I scripts/image_sources.py pack --store "$RUNNER_TEMP/sources/store" --commit "$GITHUB_SHA" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" --out "$RUNNER_TEMP/sources/out/ninelives-dev-${GITHUB_SHA:0:12}.source.tar"
+      # What the release workflow runs before it publishes: the finished file
+      # against the pins, and its own SHA256SUMS read by sha256sum.
+      - name: Check the archive
+        run: |
+          cd "$RUNNER_TEMP/sources/out"
+          archive=$(echo ./*.source.tar)
+          python3 -I "$GITHUB_WORKSPACE/scripts/image_sources.py" check "$archive" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xf "$archive" -C "$RUNNER_TEMP/unpacked" --strip-components=1
+          cd "$RUNNER_TEMP/unpacked"
+          sha256sum --check --strict --quiet SHA256SUMS
+      # Kept for builds of main, the ones that are released, as the store is.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && github.event_name == 'push'
+        with:
+          name: image-source
+          path: ${{ runner.temp }}/sources/out/
+          if-no-files-found: error
+          compression-level: 0
+
   # The one check main requires, so a job added later is covered without
   # changing the ruleset. A job skipped by its own condition counts as passed.
   # Every pull request reports each output's size against the target
@@ -4119,7 +4399,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, figures, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation-tools, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, credentials, figures, figures-service, figures-workloads, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation-tools, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

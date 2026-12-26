@@ -20,7 +20,7 @@ use crate::view::View;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
     Summary,
-    Workloads,
+    Programs,
     Drains,
     Hardware,
     Requests,
@@ -28,7 +28,7 @@ enum Tab {
 
 const TABS: [(Tab, &str); 5] = [
     (Tab::Summary, "Summary"),
-    (Tab::Workloads, "Workloads"),
+    (Tab::Programs, "Programs"),
     (Tab::Drains, "Drains"),
     (Tab::Hardware, "Hardware"),
     (Tab::Requests, "Requests"),
@@ -37,7 +37,7 @@ const TABS: [(Tab, &str); 5] = [
 /// The sample's clock when the page plans: 14:05:00.
 const NOW_S: u32 = 1500;
 
-/// The workloads whose lease `id` holds.
+/// The programs whose lease `id` holds.
 fn held(id: &str, workloads: &[Workload]) -> Vec<Workload> {
     workloads
         .iter()
@@ -85,7 +85,7 @@ pub(crate) fn Node(id: String) -> Element {
     };
     let facts = data::facts(m.id);
     let read = feed.workloads.read();
-    let notice = read.notice("workloads");
+    let notice = read.notice("programs");
     let known = read.value().is_some();
     let stale = read.stale();
     let leases = held(m.id, read.value().map_or(&[], Vec::as_slice));
@@ -182,27 +182,27 @@ pub(crate) fn Node(id: String) -> Element {
                     }
                 }
             },
-            Tab::Workloads => rsx! {
-                Panel { title: "Workloads".to_string(), meta: slots.clone(),
+            Tab::Programs => rsx! {
+                Panel { title: "Programs".to_string(), meta: slots.clone(),
                     ReadNotice { notice }
                     if known && leases.is_empty() {
                         p { class: "note",
                             if stale {
-                                "None when the workloads were last read."
+                                "None when the programs were last read."
                             } else if facts.drained {
                                 "None: it is drained, so it claims nothing."
                             } else if m.slots.is_none() {
-                                "None: it runs effects for workloads on other machines."
+                                "None: it runs effects for programs on other machines."
                             } else {
                                 "None right now."
                             }
                         }
                     } else if known {
-                        Scroll { label: "Workloads",
+                        Scroll { label: "Programs",
                             table { class: "table dense",
                                 thead {
                                     tr {
-                                        th { "Workload" }
+                                        th { "Program" }
                                         th { "Epoch" }
                                         th { "State" }
                                         th { "Lag" }

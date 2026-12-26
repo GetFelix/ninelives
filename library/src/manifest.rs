@@ -21,6 +21,8 @@ pub const MAX_BYTES: usize = 64 << 10;
 /// The most programs an entry has: all of them are in one of admission's
 /// decisions (0025).
 pub const MAX_PROGRAMS: usize = 32;
+/// The felixd record level of a spec that holds names.
+pub const NAMES_LEVEL: u32 = 14;
 /// The most streams one felixd workload reads.
 pub const MAX_READS: usize = 64;
 /// The most settings felixd gives one workload.
@@ -322,6 +324,12 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
     if programs.len() == count {
         between(&programs, r.problems);
     }
+    if level.is_some_and(|level| level < NAMES_LEVEL) && programs.iter().any(|p| p.by_name) {
+        r.problem(
+            "needs.level",
+            format!("is at least {NAMES_LEVEL} for a program on contract 0.6"),
+        );
+    }
     r.end();
     Some(Entry {
         id: id?,
@@ -423,6 +431,14 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         }
         hash.map(str::to_owned)
     });
+    let by_name = match r.maybe("contract").as_deref() {
+        None | Some("0.5") => false,
+        Some("0.6") => true,
+        Some(other) => {
+            r.problem("contract", format!("{other:?} is not 0.5 or 0.6"));
+            false
+        }
+    };
     let view = r.maybe_id("view", 64);
     let names = names(&mut r);
     let settings: Vec<Setting> = r
@@ -438,7 +454,8 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         }
     }
     let one_of = one_of(&mut r, &ids);
-    let ordered = ordered(&mut r, &settings);
+    let ordered = pairs(&mut r, "ordered", &settings, true);
+    let then_needs = pairs(&mut r, "then-needs", &settings, false);
     r.end();
     if problems.len() > before {
         return None;
@@ -446,11 +463,13 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
     Some(Program {
         name: name?,
         module: module?,
+        by_name,
         view,
         names,
         settings,
         one_of,
         ordered,
+        then_needs,
     })
 }
 
@@ -516,6 +535,10 @@ fn setting(table: Table, n: usize, program: &str, problems: &mut Vec<Problem>) -
         r.problem("default", "is of no use: the setting is required");
     }
     let kind = kind(&mut r);
+    let (least, choices) = match kind {
+        Some(Kind::Text) => text_is(&mut r),
+        _ => (None, Vec::new()),
+    };
     r.end();
     Some(Setting {
         id: id?,
@@ -524,7 +547,36 @@ fn setting(table: Table, n: usize, program: &str, problems: &mut Vec<Problem>) -
         kind: kind?,
         required,
         default,
+        least,
+        choices,
     })
+}
+
+/// What narrows a text: the fewest characters, or a list of all it can be.
+fn text_is(r: &mut Reader<'_>) -> (Option<u32>, Vec<String>) {
+    let least = match r.left.contains_key("min") {
+        true => r.whole("min", 1, 1024).and_then(|n| u32::try_from(n).ok()),
+        false => None,
+    };
+    let listed = match r.left.remove("choices") {
+        None => return (least, Vec::new()),
+        Some(Value::Array(listed)) => listed,
+        Some(_) => Vec::new(),
+    };
+    let choices: Option<Vec<String>> = listed
+        .iter()
+        .map(|choice| choice.as_str().filter(|c| line_problem(c, 40).is_none()))
+        .map(|choice| choice.map(str::to_owned))
+        .collect();
+    let choices = choices.unwrap_or_default();
+    let all: BTreeSet<&String> = choices.iter().collect();
+    if choices.len() < 2 || choices.len() > 32 || all.len() < choices.len() {
+        r.problem("choices", "is not 2 to 32 different lines of text");
+    }
+    if least.is_some() {
+        r.problem("min", "is of no use beside choices");
+    }
+    (least, choices)
 }
 
 fn kind(r: &mut Reader<'_>) -> Option<Kind> {
@@ -599,34 +651,40 @@ fn one_of(r: &mut Reader<'_>, ids: &BTreeSet<&str>) -> Vec<Vec<String>> {
     read
 }
 
-/// Pairs of settings that hold numbers, the lower one first.
-fn ordered(r: &mut Reader<'_>, settings: &[Setting]) -> Vec<[String; 2]> {
-    let pairs = match r.left.remove("ordered") {
+/// Pairs of settings under `key`, each of which may have to hold a number.
+fn pairs(
+    r: &mut Reader<'_>,
+    key: &str,
+    settings: &[Setting],
+    of_numbers: bool,
+) -> Vec<[String; 2]> {
+    let pairs = match r.left.remove(key) {
         None => return Vec::new(),
         Some(Value::Array(pairs)) => pairs,
         Some(_) => {
-            r.problem("ordered", "is not a list of pairs of settings");
+            r.problem(key, "is not a list of pairs of settings");
             return Vec::new();
         }
     };
     let mut read = Vec::new();
     for pair in pairs {
         let names = match pair.as_array().map(Vec::as_slice) {
-            Some([Value::String(low), Value::String(high)]) if low != high => {
-                [low.clone(), high.clone()]
+            Some([Value::String(one), Value::String(other)]) if one != other => {
+                [one.clone(), other.clone()]
             }
             _ => {
-                r.problem("ordered", "holds something that is not two settings");
+                r.problem(key, "holds something that is not two settings");
                 continue;
             }
         };
         for name in &names {
             let what = match settings.iter().find(|s| s.id == *name).map(|s| &s.kind) {
                 Some(Kind::Number { .. }) => continue,
+                Some(_) if !of_numbers => continue,
                 Some(_) => "is not a number",
                 None => "is not a setting of this program",
             };
-            r.problem("ordered", format!("{name:?} {what}"));
+            r.problem(key, format!("{name:?} {what}"));
         }
         read.push(names);
     }

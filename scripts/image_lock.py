@@ -46,6 +46,7 @@ PRIORITY = {"required": 0, "important": 1, "standard": 2, "optional": 3, "extra"
 ARCHIVE_URL = "http://snapshot.debian.org/archive"
 SETS = ("root", "tools", "boot", "compare", "faketime", "bootstrap", "build")
 SOURCES = "main/source/Sources.xz"
+STUB = "systemd-boot-efi"
 DIRECTORY = re.compile(r"pool/(?:updates/)?main/[a-z0-9+.-]+/[a-z0-9+.-]+")
 VERSION = re.compile(r"(?:\d+:)?[0-9][A-Za-z0-9.+~-]*")
 
@@ -330,6 +331,7 @@ def check_lock(target: str, tools: dict, keep: list[dict]) -> list[str]:
         if which != "root" and "source" in part:
             errors.append(f"{name}: {which} has source entries; only the root's sources are kept")
     errors += check_sources(name, lock.get("root", {}))
+    errors += check_stub(name, lock)
     root = {p["name"] for p in lock.get("root", {}).get("package", [])}
     for p in keep:
         if p["name"] not in root:
@@ -374,6 +376,19 @@ def check_sources(name: str, root: dict) -> list[str]:
     for unused in sorted(listed - used):
         errors.append(f"{name}: root source {unused!r} is no root package's source")
     return errors
+
+
+def check_stub(name: str, lock: dict) -> list[str]:
+    """The UKI's stub ships in every image and comes from the tools set, whose
+    sources are not kept: the root's must hold its source."""
+    root = lock.get("root", {})
+    if "source" not in root:
+        return []
+    kept = {(s.get("name"), s.get("version")) for s in root["source"]}
+    # A binNMU's source has the version without its suffix.
+    return [f"{name}: {STUB} {p['version']} ships in the UKI, and no root source is its {p.get('source')}"
+            for p in lock.get("tools", {}).get("package", [])
+            if p.get("name") == STUB and (p.get("source"), re.sub(r"\+b\d+$", "", p["version"])) not in kept]
 
 
 def check() -> list[str]:

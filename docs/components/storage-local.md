@@ -64,6 +64,17 @@ another one (L6).
 XFS partition, where a snapshot, a roll back and a volume from an image share blocks.
 That is not built.
 
+A volume of a **copy made for a try** ([0035](../decisions/0035-a-copy-is-promised-no-room.md))
+has a mark in its record: `try <copy> <ends> runs`. It isn't counted in what is
+promised, and it can't be grown or snapshotted. `tries::look` is the rule on room: from
+the free room, the time and the pieces each file is in, it says which tries to pause and
+which to end. `Store::end_try` ends one volume and is the only place where the store
+takes data away with no step that asks for it. It refuses a volume without the mark
+(K4 in [copies-and-undo.md](copies-and-undo.md)). It writes `ended` to the record and
+empties the file, which gives the room back while a QEMU still has it open. Then the
+driver stops the VM and deletes the volume as always. Nothing makes a marked volume or
+asks the rule yet: that needs clones, so the XFS partition.
+
 ### The attach socket
 
 `nl-storage-local` listens on a `SOCK_SEQPACKET` socket at

@@ -6,19 +6,23 @@
 //! - [`live`]: a program's view, followed by any number of pages as
 //!   server-sent events.
 //! - [`headers`]: what every answer carries.
+//! - [`certs`]: a certificate for each address (`nl-web-certs`).
+//! - [`host`]: which names an address can have.
 //!
-//! Neither files nor live views write to the log. Everything here is a
-//! function of its arguments: no socket, no clock, no file. The service that
-//! listens, checks who is there and sends calls comes with requests that have
-//! answers (GetFelix/felixd#457).
+//! Neither files nor live views write to the log. Everything here but
+//! [`certs`] is a function of its arguments: no socket, no clock, no file. The
+//! service that listens, checks who is there and sends calls comes with
+//! requests that have answers (GetFelix/felixd#457).
 //!
 //! [web-gateway.md]: ../../docs/components/web-gateway.md
 //! [`Site`]: site::Site
 
 #![deny(unsafe_code)]
 
+pub mod certs;
 pub mod files;
 pub mod headers;
+pub mod host;
 pub mod live;
 pub mod site;
 mod tar;

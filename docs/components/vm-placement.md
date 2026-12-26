@@ -64,6 +64,7 @@ guest's addresses, is never in a body.
 | `desired` | `vm-qemu.vm.<name>` | The entry vm-driver reads (`wire::vm_desired`): power and spec, checked with `VmSpec::check` first. Deleted with the VM |
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...]}`: the VMs whose entry is written, by name |
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
+| `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made"}`: the machine a VM is on, who asked for it (the decision's `requester`), and the offset of the decision that made it. Empty when the VM is deleted. In felixd's default output, since that is the one that another workload can read: [figures and alerts](figures.md) follow VMs by it |
 | `nics` | VM name | Each NIC's index, MAC and network, for IPAM; empty when the VM is deleted |
 | `answers` | the decision's offset | The VM or volume, what came of it (`placed` on a machine, `made`, `changed`, `deleting`, `deleted`, or `refused` with the reason), and each machine passed over with why |
 
@@ -146,6 +147,29 @@ the volumes made for it; the rest are detached.
    other volume is detached and stays, still taking its room. It is
    `deleted` once storage-local reports each of those gone after its delete
    was asked for, and the name may be used again.
+
+## Putting a VM back
+
+`undo` takes the controller as it was at a moment and as it is now, both from a replay of
+its inputs, and gives the one request that puts a VM's description back: a `reconfigure`,
+or a `create` for a VM that was deleted.
+
+- **Every disk is named by its volume.** The description that a person once sent may say
+  `size_gib: 20`. Sent again it would make an empty disk.
+- **A volume is the same only if its id is.** One that was deleted and made again under
+  the same name isn't put back.
+- **What isn't put back is listed:** volumes that are gone, in use, on another machine or
+  larger than they were, networks that are gone or changed, new MAC addresses, and the
+  firmware's boot entries of a VM that was deleted. Without its boot disk there is no
+  request.
+- **The request is tried** on a copy of the controller, so a refusal is known before a
+  person sends it.
+
+A test makes 600 histories of requests, undoes each from a random moment, and compares:
+what differs is what was listed, and no volume is made, lost or taken from another VM.
+
+ipam has the same for networks. `fx undo` around both, and the guard against a change in
+between (`if`), come next.
 
 ## Not yet
 

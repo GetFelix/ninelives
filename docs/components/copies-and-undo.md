@@ -1,7 +1,9 @@
 # Trying an app on a copy, and putting things back
 
 Status: **Design accepted, 2026-12-25**
-([0035](../decisions/0035-a-copy-is-promised-no-room.md) for the room). Not built. It builds on [0025](../decisions/0025-apps-are-directories.md),
+([0035](../decisions/0035-a-copy-is-promised-no-room.md) for the room). Tracked in
+[#614](https://github.com/GetFelix/ninelives/issues/614). Built: the comparison for VMs and
+networks, as functions in vm-placement and ipam. It builds on [0025](../decisions/0025-apps-are-directories.md),
 [0032](../decisions/0032-volumes-and-networks-stand-alone.md) and
 [0033](../decisions/0033-vm-volumes-on-xfs.md). It is the first two of the four in
 [volumes-and-networks.md](volumes-and-networks.md#what-the-log-adds).
@@ -56,7 +58,8 @@ GiB of memory, node-2 has 5`. A person can then leave VMs out, or give them less
 An app's parts talk to each other. A database that already has an order and a shop that
 hasn't sent it yet would be a state that never was. So everything stops for a moment:
 
-1. `apps` asks every VM's driver to pause its VM, and waits until all say so.
+1. `nl-storage-local` syncs the volumes, while everything still runs. Then `apps` asks
+   every VM's driver to pause its VM, and waits until all say so.
 2. Each machine clones the volumes it has. For programs, `apps` notes how far each has
    got on the log.
 3. All go on. The copy counts only if every machine says that its clones were done before
@@ -71,6 +74,15 @@ after that whatever happened to the others, and the copy is given up. The clone 
 takes a moment for a disk in few pieces and longer for one in many (0033), so
 `nl-storage-local` counts first and says no beforehand.
 
+Two things can make it longer, and in both the copy is given up:
+
+- **A disk that is slow to flush.** QEMU answers `stop` only once it has flushed the
+  guest's disks, with the guest standing still, and hears nothing else before that. Tried
+  with QEMU 8.2: a flush of 1.5 s was a pause of 1.5 s. That is what the sync beforehand is
+  for. The VM goes on as soon as QEMU answers.
+- **A driver that dies during the pause.** The next one finds the guest standing and lets
+  it go on at its first look.
+
 What the disks hold is what they would after a power cut. The copy's VMs boot from that.
 
 ### Cut off
@@ -78,6 +90,10 @@ What the disks hold is what they would after a power cut. The copy's VMs boot fr
 The controller of addresses allows a range twice only when one of the two networks is
 marked a copy's. Such a network has no gateway, can't be given one, and no other VM can
 be put on it. Its number is a tunnel's of its own (0032), so the two never share a wire.
+Built in the address controller (`NetworkRequest::Copy`,
+[guest-leases.md](guest-leases.md#a-copys-network)). It holds the other way round too: a
+card of the copy on any other network gets no lease. What `fx app keep` does with such a
+network isn't built.
 
 That is why nothing inside has to be changed, and also why a copy is safe to start: a
 shop's copy that finds 2,000 unsent mails in its queue can't send one.
@@ -97,7 +113,10 @@ console is the way in.
   its volumes, networks and streams are deleted, and its history stays on the log. `fx
   app keep` makes it an ordinary app with the full promise of room. It stays cut off
   until its networks are changed by hand.
-- **It may end sooner** when the machine needs the room (0035).
+- **It may end sooner** when the machine needs the room (0035). A copy ends whole, the
+  one with the least time left first, and then the room is looked at again. A copy is
+  made, or goes on after a pause, only with three times the line free. With less it
+  would be paused again a moment later.
 - **It isn't backed up,** and a backup policy that matches by name skips it.
 
 ### Requests
@@ -118,8 +137,8 @@ copy is the update that the real one gets, which is the point.
 | Needs | From |
 |---|---|
 | A workload that starts from another's state at an offset, with empty inputs | felixd. It restores a snapshot already. New is a spec that names whose |
-| A pause for all VMs of a list, and a driver that ends it by itself | vm-qemu's driver |
-| Clones with the mark, and the rule on room | `nl-storage-local`, after 0033 |
+| A pause that the driver ends by itself (built: `QemuHost::pause`), and a request that asks for it on every machine | vm-qemu's driver |
+| Clones with the mark, after 0033, and somebody who asks the rule on room (built: `tries::look`, `Store::end_try`) | `nl-storage-local` |
 | A range twice, for a network marked as a copy's | The address controller |
 | `apps` as a running program | 0025 |
 
@@ -139,8 +158,8 @@ update with the same version and settings, for the person to send.
 ### What is compared
 
 Everything that was ever accepted is on the log. For a path and a moment, `fx undo`
-takes the last accepted description before that moment and the one that holds now, and
-shows the difference:
+takes the description that held at that moment and the one that holds now, and shows the
+difference:
 
 ```
 $ fx undo /vm/db --to 14:00
@@ -157,8 +176,12 @@ Send? [y/N]
 ```
 
 `--to` takes a time, a request's number, or `last` for the change before the latest. The
-comparison is a function over records, in `fx` and Mission Control alike, and it writes
-nothing.
+comparison is a function, in `fx` and Mission Control alike, and it writes nothing.
+
+Both descriptions come from the controller that decided them, replayed up to each moment,
+and not from the requests. It knows what was accepted and still refused for want of room,
+what each new disk was named, and whether a volume is the same one or another with its
+name. The request is tried on a copy of it, so a refusal is shown before anyone sends.
 
 | Path | Put back |
 |---|---|
@@ -188,7 +211,8 @@ nothing.
 
 - **K1.** Nothing sent from inside a copy reaches a network, a stream or an outside
   service that isn't the copy's own.
-- **K2.** The original is changed in nothing. It pauses for 5 seconds at most.
+- **K2.** The original is changed in nothing. It pauses for 5 seconds at most, but for the
+  two cases under [One moment](#one-moment).
 - **K3.** All volumes of a copy are from a time when every VM of the app was paused.
 - **K4.** No volume without a try's mark is ever deleted for room.
 - **K5.** Undo sends nothing that wasn't shown, and shows everything it can't do.
@@ -233,7 +257,8 @@ nothing.
 
 1. **Undo as a function and `fx undo --dry-run`.** Needs only the records that admission
    writes for typed requests (step 2 of the plan). Then sending.
-2. The room rule in storage-local, after 0033's partition.
+2. The room rule in storage-local. The rule and the mark are built. Making a clone and
+   looking at the room wait for 0033's partition.
 3. The pause with a limit, in the VM driver.
 4. Copies of VMs, once tunnels are there.
 5. Programs, once felixd starts a workload from another's state.
@@ -248,4 +273,6 @@ nothing.
 - **Copying to another machine,** when the first has too little memory. It is a real
   copy over the network and takes the full room there. Close to moving a volume (0022).
 - **The line in 0035** and the 20,000 pieces come from one probe. Real disks will move
-  them.
+  them. Ending a copy empties its files and doesn't remove them, and that was faster on
+  a loop device: 0.15 s for 20,000 pieces and 0.8 s for 100,000, where the probe's
+  removal took about 0.16 ms for each. The rule still counts with the slower number.

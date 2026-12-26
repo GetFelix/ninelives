@@ -4,17 +4,26 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "NineLives' web gateway: the files of an address and its live views (docs/components/web-gateway.md)"
+description = "NineLives' web gateway: the files of an address, its live views and its certificates (docs/components/web-gateway.md)"
 publish = false
 
-# Nothing here listens yet, so there is no HTTP server and no TLS. The versions
-# are those the other crates have.
+# Nothing here listens yet, so there is no HTTP server. The versions are those
+# the other crates have.
 [dependencies]
+# Its reader for certificates, and its connection that ends by one moment
+# however slowly the other side answers.
+ninelives-join = { path = "../join" }
+# Keys and signatures for ACME, and the TLS connection to the authority: the
+# join's library, features and all.
+ring = { version = "0.17.14", default-features = false }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 # Only to see whether a value is JSON, without building it.
 serde = { version = "1.0.230", default-features = false, features = ["std"] }
 serde_json = "1.0.157"
 # The hash a site is fixed by, and each file's etag. RustCrypto, as in the join.
 sha2 = { version = "0.11.3", default-features = false }
+# A private key is wiped when it is dropped.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

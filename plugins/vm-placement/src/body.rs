@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Largest disk, in GiB.
 pub const MAX_DISK_GIB: u32 = 65_536;
@@ -39,24 +39,24 @@ pub const MAX_VOLUME_NAME: usize = 80;
 /// One disk a person asks for (volumes-and-networks.md, "Attaching"): a new
 /// volume made for the VM (`size_gib`, with `image` and `name`), or one that
 /// exists (`volume`), never both.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskAsk {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_gib: Option<u32>,
     /// A volume that exists, by its name.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,
     /// The new volume's name; `<vm>-disk<n>` when left out.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// A NineLives image to fill a new volume from (#328), as `namespace/id`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     /// What the guest sees, `/dev/disk/by-id/virtio-<serial>`: 1 to 20 of
     /// `A-Z`, `a-z`, `0-9` and `-`. The volume's name when that fits, else the
     /// `disk<n>` a default name ends in, else the volume's id.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
     #[serde(default)]
     pub boot: bool,
@@ -104,7 +104,7 @@ pub struct GrowAsk {
 }
 
 /// One NIC: the NineLives network it is on. Its VLAN is the network's.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NicAsk {
     pub network: String,
@@ -112,19 +112,19 @@ pub struct NicAsk {
 
 /// What a cloud image's cloud-init is told. Its networks are NineLives'
 /// leases, so a person names none.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudInitAsk {
     pub user: String,
     #[serde(default)]
     pub ssh_keys: Vec<String>,
     /// The VM's name when left out.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_name: Option<String>,
 }
 
 /// The body of `vm/create@1` and `vm/reconfigure@1`, whole.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VmAsk {
     pub vcpus: u16,
@@ -132,7 +132,7 @@ pub struct VmAsk {
     pub disks: Vec<DiskAsk>,
     #[serde(default)]
     pub nics: Vec<NicAsk>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_init: Option<CloudInitAsk>,
     /// Labels the machine must carry.
     #[serde(default)]

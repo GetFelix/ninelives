@@ -198,3 +198,164 @@ fn what_is_asked() {
             .starts_with("/not/there.vma: ")
     );
 }
+
+fn ova() -> String {
+    format!(
+        "{}/tests/fixtures/vm-import/shop.ova",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+#[test]
+fn an_export_says_what_comes_over() {
+    let line = format!("vm import {} --dry-run --network NAT=office", ova());
+    let (plan, text) = report(&line).unwrap();
+    assert!(plan.possible());
+    assert_eq!(
+        text,
+        "\
+shop, from an OVF export of \"shop\"
+
+Comes over     1 vCPU, 2 GiB memory
+               1 disk: 5 MiB (256.5 KiB of data)
+               1 network card with its MAC address
+               BIOS firmware
+Will differ    The disk sata0 grows from 5 MiB to 1 GiB
+               net0 is a virtio card, was e1000. Linux has its driver, and
+                 Windows needs it installed first
+               Network cards may get other names in Linux (such as ens18
+                 before). A guest that sets its address by that name starts
+                 without a network. Its console works
+Stays behind   The CD drive
+               These settings and devices: a sound card
+Not possible   nothing
+"
+    );
+    let (_, text) = report(&format!("{line} --json")).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["from"],
+        json!({"kind": "ovf", "id": null, "name": "shop", "taken": null, "manifest": true})
+    );
+    assert_eq!(v["vm"]["nics"][0]["mac"], "08:00:27:4e:a1:0b");
+}
+
+#[test]
+fn an_ovf_is_read_with_the_files_beside_it() {
+    let dir = std::env::temp_dir().join(format!("fx-ovf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let raw = std::fs::read(ova()).unwrap();
+    // The archive's files, which are in this order.
+    let mut at = 0;
+    for name in ["shop.ovf", "shop-disk001.vmdk", "shop.mf"] {
+        assert!(raw[at..].starts_with(name.as_bytes()));
+        let size = std::str::from_utf8(&raw[at + 124..at + 135]).unwrap();
+        let size = usize::from_str_radix(size, 8).unwrap();
+        std::fs::write(dir.join(name), &raw[at + 512..at + 512 + size]).unwrap();
+        at += 512 + size.next_multiple_of(512);
+    }
+    let line = |file: &str| {
+        format!(
+            "vm import {} --dry-run --network NAT=office",
+            dir.join(file).display()
+        )
+    };
+    let in_one = report(&format!(
+        "vm import {} --dry-run --network NAT=office",
+        ova()
+    ));
+    assert_eq!(report(&line("shop.ovf")).unwrap(), in_one.unwrap());
+
+    // A link beside it could be to any file.
+    let disk = dir.join("shop-disk001.vmdk");
+    std::fs::rename(&disk, dir.join("elsewhere")).unwrap();
+    let error = report(&line("shop.ovf")).unwrap_err();
+    assert!(
+        error.ends_with("shop.ovf: shop-disk001.vmdk is missing"),
+        "{error}"
+    );
+    std::os::unix::fs::symlink(dir.join("elsewhere"), &disk).unwrap();
+    let error = report(&line("shop.ovf")).unwrap_err();
+    assert!(error.contains("it is a link or a folder"), "{error}");
+    let error = report(&line("not.ovf")).unwrap_err();
+    assert!(error.contains("not.ovf is missing"), "{error}");
+    let error = report(&line("not.ova")).unwrap_err();
+    assert!(error.contains("not.ova: "), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_configuration_and_its_disks() {
+    let dir = std::env::temp_dir().join(format!("fx-conf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = |name: &str| dir.join(name).display().to_string();
+    let conf = "bios: ovmf\nboot: order=scsi0\ncores: 2\nefidisk0: a:1,efitype=4m\nmemory: 2048\nname: shop\nnet0: virtio=BC:24:11:0A:33:01,bridge=vmbr0\nscsi0: a:0\nscsi1: a:2\nscsihw: virtio-scsi-single\n";
+    std::fs::write(at("104.conf"), conf).unwrap();
+    let mut disk = vec![0; 3 << 20];
+    disk[1 << 20] = 1;
+    std::fs::write(at("vm-104-disk-0"), &disk).unwrap();
+    std::fs::write(at("vars.raw"), vec![7; 528 << 10]).unwrap();
+    let line = format!(
+        "vm import --conf {} --dry-run --network vmbr0=office",
+        at("104.conf")
+    );
+    let both = format!(
+        "{line} --disk scsi0={} --disk efidisk0={}",
+        at("vm-104-disk-0"),
+        at("vars.raw")
+    );
+    let (plan, text) = report(&both).unwrap();
+    assert!(plan.possible());
+    assert!(
+        text.starts_with("shop, from Proxmox VM 104 \"shop\"\n"),
+        "{text}"
+    );
+    for line in [
+        "1 disk: 3 MiB (64 KiB of data)",
+        "UEFI firmware with its boot entries",
+        "The disk scsi1: no --disk was given for it",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    let (plan, text) = report(&line).unwrap();
+    assert!(!plan.possible());
+    assert!(text.contains("scsi0, can't come: no --disk was"), "{text}");
+    let (_, json) = report(&format!("{both} --json")).unwrap();
+    assert!(json.contains(r#""kind":"proxmox""#) && !json.contains("manifest"));
+
+    for (more, says) in [
+        (
+            "--disk scsi2=/not/there",
+            "--disk scsi2: it has no such disk",
+        ),
+        ("--disk scsi0=/not/there", "the disk scsi0, /not/there: "),
+        ("--disk scsi0=/dev/null", "/dev/null: it is empty"),
+    ] {
+        let error = report(&format!("{line} {more}")).unwrap_err();
+        assert!(error.contains(says), "{error}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    for (line, says) in [
+        ("vm import a --conf b --dry-run", "not both"),
+        (
+            "vm import a --disk scsi0=b --dry-run",
+            "--disk goes with --conf",
+        ),
+        (
+            "vm import --conf a --conf b --dry-run",
+            "--conf given twice",
+        ),
+        (
+            "vm import --conf a --disk scsi0 --dry-run",
+            "--disk is <drive>=<file>",
+        ),
+        (
+            "vm import --conf a --disk scsi0=a --disk scsi0=b --dry-run",
+            "--disk scsi0 given twice",
+        ),
+    ] {
+        let error = ask(line).unwrap_err();
+        assert!(error.contains(says), "{line}: {error}");
+    }
+}

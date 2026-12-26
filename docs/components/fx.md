@@ -999,7 +999,7 @@ value, where other users and logs can see it.
 ### Felix calls
 
 fx uses `felix-client` at the version the newest felixd it reads uses
-(0.8.1, for felixd 0.2.0-preview.4), with TLS 1.3 and the CA file
+(0.8.1, for felixd 0.2.0-preview.5), with TLS 1.3 and the CA file
 as the only trust root. A 0.8 broker refuses a 0.7 client, so fx moves
 just before the Felix the images pin. The connection, the records and the
 `why` walk are in [`tools/reader`](../../tools/reader/), a crate mission control will read

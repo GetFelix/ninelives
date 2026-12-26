@@ -68,6 +68,7 @@ impl Log {
                     address: None,
                 }]
             }),
+            copy: None,
         });
     }
 }
@@ -212,6 +213,25 @@ impl Dice {
     }
 }
 
+#[test]
+fn a_copys_network_is_not_put_back() {
+    let mut l = office();
+    let ask = NetworkRequest::Copy {
+        of: "office".to_owned(),
+        copy: "try".to_owned(),
+    };
+    l.ask("try-office", ask).unwrap();
+    let then = l.0.clone();
+    l.ask("try-office", NetworkRequest::Delete).unwrap();
+    assert_eq!(undo(&then, &l.0, "try-office"), Undo::OfCopy);
+    // Its name went to a copy: that isn't changed back into what had it.
+    let mut before = Log::new();
+    before
+        .ask("try-office", NetworkRequest::Create(Kind::Private, body(9)))
+        .unwrap();
+    assert_eq!(undo(&before.0, &then, "try-office"), Undo::OfCopy);
+}
+
 /// Any history, any moment in it: an undo's request does what it says. The
 /// network is as it was, or the refusal is the one that was foretold, and
 /// no other network and no lease is touched.
@@ -250,6 +270,7 @@ fn an_undo_puts_back_or_foretells_the_refusal() {
             let is = l.0.networks.get(name);
             match undo(&then, &l.0, name) {
                 Undo::NotThere => assert!(was.is_none()),
+                Undo::OfCopy => panic!("no copies here"),
                 Undo::Same => assert_eq!(is, was),
                 Undo::OtherKind(k) => assert!(is.unwrap().kind == k && was.unwrap().kind != k),
                 Undo::Ask {

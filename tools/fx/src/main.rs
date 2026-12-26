@@ -17,6 +17,7 @@ mod computed;
 mod config;
 mod controlplane;
 mod import;
+mod instance;
 mod intake;
 mod issuer;
 mod library;

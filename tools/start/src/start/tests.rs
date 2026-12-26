@@ -159,7 +159,8 @@ impl Cluster {
         }
         let policy = Policy::default();
         let owners = &mut self.owners.borrow_mut();
-        let decision = admission::decide(&policy, owners, offset, Some(who), payload);
+        let decided = admission::decide(&policy, owners, offset, 0, Some(who), payload);
+        let decision = decided.into_iter().next().unwrap();
         let accepted = matches!(decision.outcome, Outcome::Accepted { .. });
         let mut decided = serde_json::to_value(&decision).unwrap();
         if admission == Admission::OldModule {

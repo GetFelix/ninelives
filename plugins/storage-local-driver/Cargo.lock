@@ -349,8 +349,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-core"
-version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=96d471e0a8f15a7cee28f7779db93c304bfee5ad#96d471e0a8f15a7cee28f7779db93c304bfee5ad"
+version = "0.2.0-preview.5"
+source = "git+https://github.com/GetFelix/felixd?rev=bfd2f0b88d09bc916353fa59e3db12afa5584ae1#bfd2f0b88d09bc916353fa59e3db12afa5584ae1"
 dependencies = [
  "serde",
  "serde_json",
@@ -361,8 +361,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-driver"
-version = "0.2.0-preview.2"
-source = "git+https://github.com/GetFelix/felixd?rev=96d471e0a8f15a7cee28f7779db93c304bfee5ad#96d471e0a8f15a7cee28f7779db93c304bfee5ad"
+version = "0.2.0-preview.5"
+source = "git+https://github.com/GetFelix/felixd?rev=bfd2f0b88d09bc916353fa59e3db12afa5584ae1#bfd2f0b88d09bc916353fa59e3db12afa5584ae1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -650,6 +650,7 @@ dependencies = [
  "felix-client",
  "felixd-core",
  "felixd-driver",
+ "serde_json",
  "tokio",
  "tracing",
 ]

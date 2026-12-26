@@ -70,19 +70,19 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "3
 # port and each VM's taps, on its socket in /run/ninelives/net-bridge,
 # whose group lets in the VM driver and the responder; it drops any other
 # uid. The only one with CAP_NET_ADMIN, and /dev/net/tun is its gid's
-# alone. No --uplink yet: the NIC a VLAN goes out on is the machine's, so
-# a VLAN is refused `no uplink` and private networks go through the tunnel.
+# alone. VLANs go out on the machine's one network card; a machine with
+# more needs an image that names it.
 [[service]]
 name = "net-bridge"
 roles = ["worker"]
 phase = 4
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303"]
+exec = ["/usr/lib/ninelives/nl-net-bridge", "--taps", "/run/ninelives/net-bridge/taps", "--epochs", "/run/ninelives/net-bridge/epochs", "--driver", "1304", "--responder", "1303", "--uplink", "only"]
 uid = 1301
 gid = 1301
 ambient = ["CAP_NET_ADMIN"]
 seccomp = "/usr/lib/ninelives/seccomp/net-bridge.bpf"
-landlock = { write = ["/run/ninelives/net-bridge"], devices = ["/dev/net/tun"] }
+landlock = { execute = ["/usr/lib"], write = ["/run/ninelives/net-bridge"], devices = ["/dev/net/tun"] }
 run_dir = { mode = 0o750, gid = 1302 }
 group_devices = ["/dev/net/tun"]
 stop_timeout_s = 10
@@ -105,8 +105,9 @@ volumes_dir = true
 run_dir = { mode = 0o750, gid = 1307 }
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/storage-local/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/storage-local/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/storage-local/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/storage-local/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/storage-local.bpf"
-landlock = { read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/storage-local"], write = ["/var/lib/ninelives/storage-local", "/var/lib/ninelives-volumes/storage-local", "/run/ninelives/storage-local"] }
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/storage-local"], write = ["/var/lib/ninelives/storage-local", "/var/lib/ninelives-volumes/storage-local", "/run/ninelives/storage-local"] }
 connect = ["udp/5000"]
 stop_timeout_s = 30
 rlimits = { nofile = 4096 }
@@ -125,8 +126,9 @@ gid = 1303
 groups = [1302]
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/guest-dhcp/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/guest-dhcp/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/guest-dhcp/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME"]
+brokers_file = "/var/lib/ninelives/credentials/guest-dhcp/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/guest-dhcp.bpf"
-landlock = { read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/guest-dhcp"] }
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/guest-dhcp"] }
 connect = ["udp/5000"]
 stop_timeout_s = 10
 rlimits = { nofile = 4096 }
@@ -151,8 +153,9 @@ quota = "256M"
 run_dir = { mode = 0o700, gid = 1304 }
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-qemu/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/vm-qemu/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/vm-qemu.bpf"
-landlock = { read = ["/etc/ld.so.cache", "/proc", "/sys/devices/system/cpu", "/usr/share/OVMF", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-qemu"], write = ["/var/lib/ninelives/vm-qemu", "/run/ninelives/vm-qemu", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"] }
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys/devices/system/cpu", "/usr/share/OVMF", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-qemu"], write = ["/var/lib/ninelives/vm-qemu", "/run/ninelives/vm-qemu", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"] }
 connect = ["udp/5000"]
 stop_timeout_s = 135
 rlimits = { nofile = 8192 }

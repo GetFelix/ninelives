@@ -35,6 +35,7 @@ mod linux {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use ninelives_join::answer::{ATTESTED_ENV, ISSUER_NAME_ENV, ISSUERS_ENV};
+    use ninelives_join::brokers;
     use ninelives_join::data::DataDir;
     use ninelives_join::felixtoken::{
         self, Asserted, ControlPlane, Due, Need, TokenService, Waits, Watch,
@@ -158,6 +159,8 @@ mod linux {
         let started = Instant::now();
         let up = || started.elapsed().as_secs();
         let mut certificates_due = Due::default();
+        let mut brokers_due = Due::default();
+        let mut said_brokers = None;
         loop {
             // Neither the schedule nor the check of the issuer's
             // certificate means anything on an unsynchronized clock, and a
@@ -183,9 +186,58 @@ mod linux {
                 let wait = certificates(&data, service, &issuer, jitter, attested, &mut tpm);
                 certificates_due.after(up(), wait);
             }
+            if brokers::starts_from_them(service) && brokers_due.is(up()) {
+                let got = ask_brokers(&data, service, &issuer);
+                if said_brokers != Some(got) {
+                    say_brokers(service, got);
+                    said_brokers = Some(got);
+                }
+                brokers_due.after(up(), got.wait());
+            }
             let now = up();
-            let waits = tokens.iter().map(|t| t.due.wait(now));
-            sleep(waits.fold(certificates_due.wait(now), Duration::min));
+            let wait = certificates_due.wait(now);
+            let wait = if brokers::starts_from_them(service) {
+                wait.min(brokers_due.wait(now))
+            } else {
+                wait
+            };
+            let wait = tokens.iter().fold(wait, |w, t| w.min(t.due.wait(now)));
+            sleep(wait);
+        }
+    }
+
+    /// Asks the issuer for the storage brokers, with the certificate the
+    /// service holds (renew.md, "The brokers").
+    fn ask_brokers(data: &DataDir, service: Service, issuer: &Issuer<'_>) -> brokers::Got {
+        let session = || {
+            let (current, keys) = renewal::read_current(data, service).ok()?;
+            let (chain, pkcs8) = renewal::identity(&current, &keys, service).ok()?;
+            renewal::issuer_pins(data)
+                .ok()?
+                .into_iter()
+                .find_map(|pin| {
+                    let chain = chain.iter().cloned().map(CertificateDer::from).collect();
+                    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec()));
+                    let config =
+                        tls::client_config_with_chain(issuer.name, pin, chain, key).ok()?;
+                    tls::connect(issuer.addresses, Arc::new(config), issuer.name).ok()
+                })
+        };
+        // What keeps a certificate from being read or used, the certificates'
+        // own schedule says.
+        session().map_or(brokers::Got::Nothing, |session| {
+            brokers::ask(data, service, &mut RenewSession(session))
+        })
+    }
+
+    fn say_brokers(service: Service, got: brokers::Got) {
+        use brokers::Got;
+        match got {
+            Got::Written => say(service, "the storage brokers have changed"),
+            Got::NoneYet(_) => say(service, "no storage broker yet"),
+            Got::Refused => say(service, "the issuer gives no storage brokers"),
+            Got::Disk(e) => say(service, &format!("keeping the storage brokers: {e}")),
+            Got::Same | Got::Nothing => {}
         }
     }
 

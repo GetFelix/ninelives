@@ -141,7 +141,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSLo dx.tar.gz https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-aarch64-apple-darwin.tar.gz
-          echo "$DX_SHA256  dx.tar.gz" | shasum -a 256 -c -
+          echo "$DX_SHA256  dx.tar.gz" | sha256sum -c -
           mkdir -p bin && tar -xzf dx.tar.gz -C bin
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Build

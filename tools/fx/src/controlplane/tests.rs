@@ -225,12 +225,18 @@ fn a_node_grant_is_one_rule_for_its_own_role_and_that_roles_grouping() {
 #[test]
 fn a_workers_services_get_their_own_machine_and_no_other() {
     let grants = NodeGrant::for_token(Role::Worker, "iss", Some("cluster"), "w1").unwrap();
-    let [vms, disks, console] = &grants[..] else {
+    let [vms, disks, copies, console] = &grants[..] else {
         panic!("{grants:?}")
     };
-    for (g, plugin) in [(vms, "vm-qemu"), (disks, "storage-local")] {
-        let role = format!("role:{plugin}-node-w1");
-        assert_eq!(g.grouping.user, format!("group:iss#{plugin}-node-w1"));
+    let drivers: [(_, _, &[&str]); 3] = [
+        (vms, "vm-qemu", &["vm-qemu"]),
+        // The backups' steps are done by the program that has the volumes.
+        (disks, "storage-local", &["storage-local", "vm-backup"]),
+        (copies, "storage-replicated", &["storage-replicated"]),
+    ];
+    for (g, service, plugins) in drivers {
+        let role = format!("role:{service}-node-w1");
+        assert_eq!(g.grouping.user, format!("group:iss#{service}-node-w1"));
         assert_eq!(g.grouping.role, role);
         let mut said: Vec<(String, &str)> = g
             .rules
@@ -238,16 +244,20 @@ fn a_workers_services_get_their_own_machine_and_no_other() {
             .map(|r| (r.object.clone(), r.action.as_str()))
             .collect();
         said.sort();
-        let of = |cache: &str| format!("cache:cluster/default/{cache}/w1.{plugin}");
-        assert_eq!(
-            said,
-            [
-                (of("driver-host-epochs"), "cache.read"),
-                (of("driver-host-epochs"), "cache.write"),
-                (of("driver-hosts"), "cache.read"),
-                (of("driver-hosts"), "cache.write"),
-            ]
-        );
+        let mut own: Vec<(String, &str)> = plugins
+            .iter()
+            .flat_map(|plugin| {
+                let of = |cache: &str| format!("cache:cluster/default/{cache}/w1.{plugin}");
+                [
+                    (of("driver-host-epochs"), "cache.read"),
+                    (of("driver-host-epochs"), "cache.write"),
+                    (of("driver-hosts"), "cache.read"),
+                    (of("driver-hosts"), "cache.write"),
+                ]
+            })
+            .collect();
+        own.sort();
+        assert_eq!(said, own);
         assert!(g.rules.iter().all(|r| r.subject == role));
     }
     // And the streams of its own VMs' consoles.

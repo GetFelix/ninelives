@@ -512,7 +512,7 @@ impl Grouping {
 /// "Grants come from groups"). The same rule and grouping the seed writes
 /// for a founder (formation.md, "The seed"), and nothing else.
 ///
-/// A worker's two drivers need the same for what is their machine's alone:
+/// A worker's drivers need the same for what is their machine's alone:
 /// their claim on it, in felixd's caches for that. By that claim felixd takes
 /// a driver's word for a machine, so no machine may hold another's. A driver
 /// writes what it does to a stream of its own, too, which it may not make. So
@@ -554,22 +554,28 @@ impl NodeGrant {
         }
     }
 
-    /// The driver of `plugin` on `node`, in the issuer's group for the two
-    /// (issuer.md, "Assertions").
-    fn driver(iss: &str, tenant: &str, node: &str, plugin: &str) -> Result<NodeGrant, String> {
-        let role = format!("role:{plugin}-node-{node}");
-        let rules = driver_host_policies(tenant, FELIXD_NAMESPACE, &role, node, plugin)?;
+    /// `service` on `node`, the driver of `plugins` there, in the issuer's
+    /// group for the two (issuer.md, "Assertions").
+    fn driver(
+        iss: &str,
+        tenant: &str,
+        node: &str,
+        (service, plugins): (&str, &[&str]),
+    ) -> Result<NodeGrant, String> {
+        let role = format!("role:{service}-node-{node}");
+        let mut rules = Vec::new();
+        for plugin in plugins {
+            let own = driver_host_policies(tenant, FELIXD_NAMESPACE, &role, node, plugin)?;
+            rules.extend(own.into_iter().map(|r| Policy {
+                subject: r.subject,
+                object: r.object,
+                action: r.action,
+            }));
+        }
         Ok(NodeGrant {
-            rules: rules
-                .into_iter()
-                .map(|r| Policy {
-                    subject: r.subject,
-                    object: r.object,
-                    action: r.action,
-                })
-                .collect(),
+            rules,
             grouping: Grouping {
-                user: format!("group:{iss}#{plugin}-node-{node}"),
+                user: format!("group:{iss}#{service}-node-{node}"),
                 role,
             },
             log: Some(DriverLog {
@@ -619,7 +625,7 @@ impl NodeGrant {
             Role::Worker => {
                 let tenant = tenant.unwrap_or("<tenant>");
                 let drivers = DRIVERS.iter();
-                let drivers = drivers.map(|plugin| NodeGrant::driver(iss, tenant, node, plugin));
+                let drivers = drivers.map(|of| NodeGrant::driver(iss, tenant, node, *of));
                 let console = Ok(NodeGrant::console(iss, tenant, node));
                 drivers.chain([console]).collect()
             }
@@ -646,9 +652,22 @@ impl NodeGrant {
     }
 }
 
-/// The plugins with a driver on every worker, each a service of its own
-/// (issuer.md, "Assertions").
-pub(crate) const DRIVERS: [&str; 2] = ["vm-qemu", "storage-local"];
+/// The services that are drivers on every worker (issuer.md, "Assertions"),
+/// each with the plugins it is the driver of. The backups' steps are in
+/// storage-local's program, since that is what opens a volume's snapshot.
+const DRIVERS: [(&str, &[&str]); 3] = [
+    ("vm-qemu", &["vm-qemu"]),
+    ("storage-local", &["storage-local", "vm-backup"]),
+    ("storage-replicated", &["storage-replicated"]),
+];
+
+/// The plugins that have a driver on every worker.
+pub(crate) fn driver_plugins() -> impl Iterator<Item = &'static str> {
+    DRIVERS
+        .iter()
+        .flat_map(|(_, plugins)| plugins.iter().copied())
+}
+
 /// The service that carries the consoles of a worker's VMs, and the namespace
 /// that their streams are in (vm-console.md).
 const CONSOLE: &str = "vm-console";

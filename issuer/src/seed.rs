@@ -91,7 +91,7 @@ type Rule = (&'static str, &'static str, &'static str);
 /// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator.
-const SERVICES: [(Service, &[Rule]); 10] = [
+const SERVICES: [(Service, &[Rule]); 11] = [
     // credentials.md. It reads the tenant's rules too ([`build`]).
     (
         Service::Credentials,
@@ -151,6 +151,26 @@ const SERVICES: [(Service, &[Rule]); 10] = [
             ("stream", "wl.images.out", "stream.subscribe"),
             ("stream", "plg.vm.images.links.read", "stream.publish"),
             ("stream", "plg.vm.images.links.reply", "stream.subscribe"),
+            // The steps of a backup, whose driver is in the same program: it
+            // opens the snapshots (vm-backup.md).
+            ("cache", "views/vm-backup/desired/vm-backup.*", "cache.read"),
+            ("stream", "wl.vm-backup.out", "stream.subscribe"),
+            ("stream", "obs.vm-backup", "stream.publish"),
+        ],
+    ),
+    // What volume-copies wants of this machine's copies. It says what is there
+    // and asks for a change of a record by the same stream, where
+    // volume-copies goes by who wrote (storage-replicated.md).
+    (
+        Service::StorageReplicated,
+        &[
+            (
+                "cache",
+                "views/volume-copies/desired/storage-replicated.*",
+                "cache.read",
+            ),
+            ("stream", "wl.volume-copies.out", "stream.subscribe"),
+            ("stream", "obs.storage-replicated", "stream.publish"),
         ],
     ),
     // Which address each VM has, from what placed it and what gave it one.
@@ -210,13 +230,17 @@ const SERVICES: [(Service, &[Rule]); 10] = [
 ];
 
 /// The roles of felixd's own that a service is given beside its rules: a
-/// driver the one that `felixd init --grant-driver` writes the rules of, and
-/// `apps` those of a person who may look at everything, in both namespaces
-/// that programs run in.
+/// driver those that `felixd init --grant-driver` writes the rules of, one for
+/// each plugin it is the driver of, and `apps` those of a person who may look
+/// at everything, in both namespaces that programs run in.
 fn felixd_roles(service: Service) -> &'static [&'static str] {
     match service {
         Service::VmQemu => &["role:felixd.default.driver-vm-qemu"],
-        Service::StorageLocal => &["role:felixd.default.driver-storage-local"],
+        Service::StorageLocal => &[
+            "role:felixd.default.driver-storage-local",
+            "role:felixd.default.driver-vm-backup",
+        ],
+        Service::StorageReplicated => &["role:felixd.default.driver-storage-replicated"],
         Service::Apps => &["role:felixd.system.viewer", "role:felixd.default.viewer"],
         _ => &[],
     }

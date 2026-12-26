@@ -20,8 +20,7 @@ pub const MAX_VALUE: usize = 8 << 10;
 /// What AES-GCM adds.
 const TAG: usize = 16;
 
-/// SHA-256.
-pub type Hash = [u8; 32];
+pub use crate::request::Hash;
 
 pub(crate) fn sha256(bytes: &[u8]) -> Hash {
     fixed(&digest(&SHA256, bytes))

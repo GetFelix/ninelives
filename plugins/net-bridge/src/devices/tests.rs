@@ -270,3 +270,19 @@ fn no_uplink_no_port() {
         return;
     };
 }
+
+#[test]
+fn no_uplink_named_refuses_vlans_and_asks_the_kernel_nothing() {
+    let Some(()) = in_netns(|| {
+        let mut nl = Netlink::open("", MAX_LEARNED).unwrap();
+        let got = nl.uplink(Network::new(5).unwrap(), 1);
+        assert!(
+            matches!(got, Err(Error::NoUplink(ref n)) if n.is_empty()),
+            "{got:?}"
+        );
+        let got = nl.guest_port(Network::new(5).unwrap(), mac(1));
+        assert!(matches!(got, Err(Error::NoUplink(_))), "{got:?}");
+    }) else {
+        return;
+    };
+}

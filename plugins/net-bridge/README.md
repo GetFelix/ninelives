@@ -18,7 +18,10 @@
 
 `src/sys.rs` holds the one ioctl, `TUNSETIFF`.
 
-**Not yet:** the VM driver's side of the socket, the configuration file, and the service in the image.
+| `cli::Args`, `cli::uplink_name` | `nl-net-bridge`'s flags, and the uplink NIC by name or by the MAC of the one device NIC that has it |
+| `nl-net-bridge` (`src/main.rs`) | The service: `--taps PATH --epochs DIR --driver UID --responder UID [--tunnel UID] [--uplink name:NAME\|mac:MAC] [--max-learned N]`. It makes its epochs' directory, binds the socket mode 0666 (its directory's group lets the peers in), and serves until the socket fails. Without `--uplink` every VLAN is refused `no uplink` |
+
+**Not yet:** the VM driver's side of the socket, and the service in the image.
 
 ```
 cargo test

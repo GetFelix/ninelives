@@ -19,7 +19,9 @@ use ninelives_start::writes::Intake;
 use crate::instance::Instance;
 use crate::render::escape;
 
-pub(crate) use ninelives_start::run::{Ask, REPLICATION_FACTOR, Stopped, Submitted};
+pub(crate) use ninelives_start::run::{
+    Ask, LINKED, REPLICATION_FACTOR, Stopped, Submitted, input_stream,
+};
 pub(crate) use ninelives_start::{Module, Settled};
 
 const CALLER: Caller = Caller {

@@ -628,7 +628,7 @@ fn run(command: Command) -> ExitCode {
             };
             let mut streams = Vec::new();
             for input in &inputs {
-                match ninelives_start::run::input_stream(input) {
+                match run::input_stream(input) {
                     Ok(stream) => streams.push(stream),
                     Err(why) => return fail(&format!("--in {input}: {why}")),
                 }

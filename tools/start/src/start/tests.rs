@@ -26,7 +26,7 @@ const JOIN: &str = include_str!("../../../../library/entries/getfelix/join-strea
 const MANIFEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OUT: &str = "wl.admission.out";
 const ID: &str = "boiler-alert";
-const ME: &str = "alice";
+pub(crate) const ME: &str = "alice";
 /// What a felixd with settings reads, and the one before it.
 pub(crate) const NEW: u32 = 12;
 pub(crate) const OLD: u32 = 10;
@@ -90,7 +90,7 @@ pub(crate) enum Admission {
 /// admission deciding what lands there as `ME`.
 pub(crate) struct Cluster {
     pub(crate) log: RefCell<MemLog>,
-    intake: RefCell<Vec<Vec<u8>>>,
+    pub(crate) intake: RefCell<Vec<Vec<u8>>>,
     /// Every put on `modules`, in order.
     puts: RefCell<Vec<String>>,
     /// Every conditional publish, by the offset it expected.
@@ -100,7 +100,7 @@ pub(crate) struct Cluster {
     /// Records someone else publishes just before each of the next writes.
     others: Cell<u32>,
     /// The next publish at the tail lands, and its answer is lost.
-    lose: Cell<bool>,
+    pub(crate) lose: Cell<bool>,
     /// After the request lands, how many reads of admission's output Felix
     /// refuses, as while its leader moves.
     moving: Cell<u32>,
@@ -151,7 +151,7 @@ impl Cluster {
     }
 
     /// Appends `payload` to intake as `who`, and has admission act on it.
-    fn land(&self, payload: &[u8], who: &str, admission: Admission) -> u64 {
+    pub(crate) fn land(&self, payload: &[u8], who: &str, admission: Admission) -> u64 {
         let offset = self.intake.borrow().len() as u64;
         self.intake.borrow_mut().push(payload.to_vec());
         if admission == Admission::Idle {
@@ -191,7 +191,7 @@ impl Cluster {
         offset
     }
 
-    fn nothing_written(&self) -> bool {
+    pub(crate) fn nothing_written(&self) -> bool {
         self.puts.borrow().is_empty() && self.publishes.borrow().is_empty()
     }
 }
@@ -252,7 +252,7 @@ impl Intake for Untouched {
 }
 
 /// Someone else's request.
-fn other(id: &str) -> Vec<u8> {
+pub(crate) fn other(id: &str) -> Vec<u8> {
     let spec = json!({
         "module": "b".repeat(64),
         "input": "in",

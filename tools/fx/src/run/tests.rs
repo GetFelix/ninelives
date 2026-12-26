@@ -711,6 +711,19 @@ fn the_same_module_and_inputs_again_go_through() {
 }
 
 #[test]
+fn a_stopped_workload_is_run_again_as_it_was() {
+    let cluster = Cluster::new(Admission::Decides);
+    let mut stopped = spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]);
+    stopped.state = WorkloadState::Stopped;
+    existing(&cluster, &stopped, true);
+    let submitted = submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+    let requests = cluster.requests();
+    let asked = requests.iter().find(|r| r.id == ID).unwrap();
+    assert_eq!(asked.spec.state, WorkloadState::Running);
+}
+
+#[test]
 fn a_workload_that_never_ran_takes_another_module() {
     let cluster = Cluster::new(Admission::Decides);
     existing(

@@ -110,9 +110,13 @@ pub(crate) enum Ask {
     VmStart {
         name: String,
     },
-    /// A clean stop, the only one admission takes.
+    /// A stop: the guest is asked to power down and ended if it hasn't
+    /// within `within_s`, or the driver's own two minutes; or, `forced`, it is
+    /// ended at once.
     VmStop {
         name: String,
+        forced: bool,
+        within_s: Option<u32>,
     },
     VmDelete {
         name: String,
@@ -218,7 +222,17 @@ impl Ask {
             Ask::NetworkDelete { name } => request("network/delete", name, json!({})),
             Ask::VmCreate { name, body } => request("vm/create", name, body.clone()),
             Ask::VmStart { name } => request("vm/start", name, json!({})),
-            Ask::VmStop { name } => request("vm/stop", name, json!({"how": "clean"})),
+            Ask::VmStop {
+                name,
+                forced,
+                within_s,
+            } => {
+                let mut body = json!({"how": if *forced { "forced" } else { "clean" }});
+                if let (Some(within), Some(map)) = (within_s, body.as_object_mut()) {
+                    map.insert("within_s".to_owned(), (*within).into());
+                }
+                request("vm/stop", name, body)
+            }
             Ask::VmDelete { name, volumes } => {
                 let volumes = match volumes {
                     AfterDelete::Keep => "keep",
@@ -545,7 +559,17 @@ fn meaning(done: &Done, answer: &Value) -> String {
             ", its machine starts it".to_owned()
         }
         (Some("changed"), _) if kind == "ninelives:vm/stop@1" => {
-            ", its machine powers it down, and ends it if it doesn't go".to_owned()
+            let body = &done.request.body;
+            match (
+                body.get("how").and_then(Value::as_str),
+                body.get("within_s"),
+            ) {
+                (Some("forced"), _) => ", its machine ends it at once".to_owned(),
+                (_, Some(within)) => format!(
+                    ", its machine powers it down, and ends it if it hasn't gone in {within} s"
+                ),
+                _ => ", its machine powers it down, and ends it if it doesn't go".to_owned(),
+            }
         }
         (Some("changed"), _) => ", seen by its VM from that VM's next start".to_owned(),
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),

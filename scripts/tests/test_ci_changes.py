@@ -42,7 +42,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         # nl-backup fetches images with its record and checks; storage-local
         # keeps them, and the VM driver and storage-local's driver link it.
-        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver", "controllers", "admission", "links"})
+        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver", "controllers", "admission", "links", "fx_cluster"})
         # fx reads backups with it.
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
@@ -263,6 +263,7 @@ class FxCluster(unittest.TestCase):
         for f in ("tools/fx/src/typed.rs", "tools/fx/tests/cluster.rs", "tools/reader/src/volumes.rs",
                   "tools/start/src/ready.rs", "system/controllers/ipam/src/lib.rs", "system/admission/src/vms.rs",
                   "plugins/ipam/src/alloc.rs", "plugins/vm-placement/src/pick.rs", "plugins/vm-qemu/src/lib.rs",
+                  "plugins/vm-images/src/library/controller.rs", "system/controllers/images/src/lib.rs",
                   "scripts/fx_e2e.py", "images/components.toml", "images/tools.toml", ".github/workflows/ci.yml"):
             self.assertIn("fx_cluster", ran("pull_request", f), f)
 
@@ -278,6 +279,10 @@ class FxCluster(unittest.TestCase):
         self.assertIn("if: needs.kernel-changes.outputs.fx_cluster == 'true'", m.group(1))
         self.assertIn("fx_cluster: ${{ steps.diff.outputs.fx_cluster }}", ci)
         self.assertRegex(ci, r"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\bfx-cluster\b")
+        # A run that skips, on a pin older than the test needs or with no input
+        # changed, counts as passed.
+        ok = re.search(r"^  ci-ok:\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", ci, re.M | re.S).group(1)
+        self.assertIn("(success|skipped)", ok)
 
 
 if __name__ == "__main__":

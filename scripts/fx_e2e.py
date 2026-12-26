@@ -16,28 +16,38 @@ says it is older.
   - Felix's control plane and one broker, as felixd's tests/felix/compose.yaml
     does: development tokens from the loopback bootstrap listener, durable
     streams, publishers recorded and a lease key;
+  - the control plane behind TLS as well, on `localhost`, for fx's own
+    calls to it (`fx grant`), which are made over TLS 1.3 only: a
+    certificate made for the run, and a relay to the plain listener;
   - `felixd init` in namespace `system` with NineLives' admission (WASM DIR
-    holds admission.wasm, ipam.wasm and vm-placement.wasm, each a
-    component), and the drivers of vm-qemu and storage-local following
-    vm-placement's view;
+    holds admission.wasm, ipam.wasm, vm-placement.wasm and images.wasm,
+    each a component), and the drivers of vm-qemu and storage-local
+    following vm-placement's view;
   - one felixd agent, which holds admission and copies the tenant's rules to
     it;
-  - `ipam` and `vm-placement`, submitted through admission with
-    `felixd run`, as system/controllers/README.md has their specs.
+  - `ipam`, `vm-placement` and `images`, submitted through admission with
+    `felixd run`, with the inputs, settings and views that `fx cluster init
+    --programs` starts them with (tools/fx/src/cluster/programs.rs).
 
 One principal, `p:dev`, is the operator, the agent and the person: the
-grants it is given for typed requests are on names that begin with `e2e-`,
-so a request about any other name has none. Each of the stand-in machine's
-two drivers gets a token of its own, as the principal vm-placement takes
-its word from (`nl/<machine>/<incarnation>/<plugin>` at the test issuer),
-holding the plugin's driver role that `felixd init --grant-driver` writes.
+grants it is given for typed requests are on names that begin with `e2e-`
+(an image's key begins with its namespace, so those are on the namespace
+`e2e`), so a request about any other name has none. A second person, by a
+principal as `fx login` prints one, holds no grant until the test gives one
+with `fx grant`; it may publish requests and read the decisions and answers.
+Each of the stand-in machine's two drivers gets a token of its own, as the
+principal vm-placement takes its word from
+(`nl/<machine>/<incarnation>/<plugin>` at the test issuer), holding the
+plugin's driver role that `felixd init --grant-driver` writes.
 
 Then COMMAND runs, with fx's settings (FX_*) in its environment and
 NL_FX_E2E naming a JSON file with the drivers' machine, incarnation, token
-file and what each says the machine has. tools/fx/tests/cluster.rs is the
-command: the drivers that stand in for QEMU and storage-local, and the
-steps. Every process's output is kept in DIR, and the status is COMMAND's,
-or 1 if the cluster did not come up.
+file and what each says the machine has, the second person's principal,
+token file and how to get them another token, and the control plane's TLS
+address, its CA and the operator's token for it. tools/fx/tests/cluster.rs is the command: the
+drivers that stand in for QEMU and storage-local, and the steps. Every
+process's output is kept in DIR, and the status is COMMAND's, or 1 if the
+cluster did not come up.
 """
 
 import argparse
@@ -49,9 +59,11 @@ import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import tomllib
 import urllib.error
@@ -80,6 +92,17 @@ GRANTS = (
     "network.create", "network.change", "network.delete", "network.attach",
 )
 PREFIX = "e2e-"
+# An image's key is `<namespace>_<name>` (docs/components/vm-images.md).
+IMAGE_GRANTS = ("image.upload", "image.delete", "image.read")
+IMAGE_PREFIX = "e2e_"
+# The second person: no grant but those the test gives it.
+PERSON = "alice"
+PERSON_ACTIONS = ["stream.publish", "stream.subscribe", "cache.read"]
+# What a person needs of the broker to ask and hear back, beside the grants.
+PERSON_STREAMS = (("stream.publish", f"{NAMESPACE}.sys/sys.intake"),
+                  *(("stream.subscribe", f"{NAMESPACE}/wl.{w}.out") for w in ("admission", "vm-placement", "ipam")))
+# The name on the control plane's certificate.
+CP_NAME = "localhost"
 # DEVELOPMENT ONLY, as felixd's test stack: tokens anyone on this machine
 # could mint while it runs, and a lease key that is no secret.
 BOOTSTRAP_TOKEN = "fx-e2e-development-only"
@@ -128,11 +151,17 @@ def driver_principal(issuer: str, host: str, incarnation: str, plugin: str) -> s
     return hashlib.sha256(f"{issuer}|nl/{host}/{incarnation}/{plugin}".encode()).hexdigest()
 
 
+def person_principal(issuer: str, subject: str) -> str:
+    """A person's principal, as `fx login` prints it: the hex SHA-256 of
+    `iss|sub`."""
+    return hashlib.sha256(f"{issuer}|{subject}".encode()).hexdigest()
+
+
 def tenant_init(issuer: str) -> dict:
     """The tenant, as felixd's test stack initializes it: the broker may see
     the cluster, and p:dev manages the namespaces and the tenant's rules. With
-    p:dev's grants for typed requests, and the drivers in their plugins'
-    roles, which `felixd init` fills in."""
+    p:dev's grants for typed requests, the second person's way to ask, and
+    the drivers in their plugins' roles, which `felixd init` fills in."""
     return {
         "display_name": TENANT, "idp_issuers": [], "initial_admin_principals": ["p:admin"],
         "policies": [
@@ -141,7 +170,7 @@ def tenant_init(issuer: str) -> dict:
             {"subject": "role:dev", "object": f"tenant:{TENANT}", "action": "rbac.view"},
             {"subject": "role:dev", "object": f"tenant:{TENANT}", "action": "rbac.policy.manage"},
             {"subject": "role:dev", "object": "cluster:*", "action": "node.view"},
-            *grant_policies("p:dev"),
+            *grant_policies("p:dev"), *person_policies(person_principal(issuer, PERSON)),
         ],
         "groupings": [{"user": "p:broker", "role": "role:broker"}, {"user": "p:dev", "role": "role:dev"},
                       *driver_groupings(issuer)],
@@ -151,7 +180,15 @@ def tenant_init(issuer: str) -> dict:
 def grant_policies(principal: str) -> list[dict]:
     """A grant is publish on `<namespace>.sys/ask.<grant>=<key>` (admission.md)."""
     return [{"subject": principal, "action": "stream.publish",
-             "object": f"stream:{TENANT}/{NAMESPACE}.sys/ask.{g}={PREFIX}.*"} for g in GRANTS]
+             "object": f"stream:{TENANT}/{NAMESPACE}.sys/ask.{g}={prefix}.*"}
+            for grants, prefix in ((GRANTS, PREFIX), (IMAGE_GRANTS, IMAGE_PREFIX)) for g in grants]
+
+
+def person_policies(principal: str) -> list[dict]:
+    """A person's requests on `sys.intake`, and the decisions and answers to
+    them. No grant: admission decides each from the grants alone."""
+    return [{"subject": principal, "action": action, "object": f"stream:{TENANT}/{stream}"}
+            for action, stream in PERSON_STREAMS]
 
 
 def driver_groupings(issuer: str) -> list[dict]:
@@ -161,14 +198,90 @@ def driver_groupings(issuer: str) -> list[dict]:
 
 
 def specs(wasm: pathlib.Path) -> list[list[str]]:
-    """`felixd run` for each controller, as system/controllers/README.md has its spec."""
+    """`felixd run` for each program, in the order and with the inputs,
+    settings and views that `fx cluster init --programs` gives them."""
     return [
         ["--id", "ipam", "--input", "wl.admission.out", "--input", "wl.vm-placement.out",
          "--set", "lease-seconds=3600", "--view", "out", str(wasm / "ipam.wasm")],
         ["--id", "vm-placement", "--input", "wl.admission.out", "--input", "wl.ipam.out",
-         "--input", "obs.vm-qemu", "--input", "obs.storage-local",
+         "--input", "wl.images.out", "--input", "obs.vm-qemu", "--input", "obs.storage-local",
          "--set", f"issuer={ISSUER}", "--view", "desired", str(wasm / "vm-placement.wasm")],
+        ["--id", "images", "--input", "wl.admission.out", "--view", "out", str(wasm / "images.wasm")],
     ]
+
+
+def certificate(out: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    """A CA of the run's own and a certificate it signs for CP_NAME, each good
+    for a day: the control plane's for this run. The CA's file, the
+    certificate's and its key's."""
+    ca, ca_key = out / "controlplane-ca.pem", out / "controlplane-ca-key.pem"
+    cert, key, csr = out / "controlplane-cert.pem", out / "controlplane-key.pem", out / "controlplane.csr"
+    ext = out / "controlplane-ext.cnf"
+    ext.write_text(f"subjectAltName=DNS:{CP_NAME}\nbasicConstraints=critical,CA:FALSE\n"
+                   "extendedKeyUsage=serverAuth\n")
+    ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+    for argv in (
+        ["req", "-x509", *ec, "-days", "1", "-subj", "/CN=fx-e2e development CA",
+         "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign",
+         "-keyout", str(ca_key), "-out", str(ca)],
+        ["req", *ec, "-subj", f"/CN={CP_NAME}", "-keyout", str(key), "-out", str(csr)],
+        ["x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key), "-set_serial", "1",
+         "-days", "1", "-extfile", str(ext), "-out", str(cert)],
+    ):
+        subprocess.run(["openssl", *argv], check=True, capture_output=True)
+    for secret in (ca_key, key):
+        secret.chmod(0o600)
+    return ca, cert, key
+
+
+class Relay:
+    """TLS on `port`, relayed to the plain listener on `to`: the control
+    plane as fx reaches it."""
+
+    def __init__(self, port: int, to: int, cert: pathlib.Path, key: pathlib.Path):
+        self.to = to
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_3
+        self.context.load_cert_chain(cert, key)
+        self.server = socket.create_server(("127.0.0.1", port))
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.one, args=(conn,), daemon=True).start()
+
+    def one(self, conn: socket.socket) -> None:
+        try:
+            with self.context.wrap_socket(conn, server_side=True) as tls, \
+                    socket.create_connection(("127.0.0.1", self.to)) as plain:
+                tls.settimeout(30)
+                plain.settimeout(30)
+                there = threading.Thread(target=pump, args=(plain, tls), daemon=True)
+                there.start()
+                pump(tls, plain)
+                there.join(30)
+        except (OSError, ssl.SSLError):
+            pass
+
+    def close(self) -> None:
+        self.server.close()
+
+
+def pump(src: socket.socket, dst: socket.socket) -> None:
+    """Bytes from `src` to `dst` until `src` ends, and then the end."""
+    try:
+        while data := src.recv(65536):
+            dst.sendall(data)
+        # The control plane answers and closes, since fx asks it to; fx reads
+        # to the end. A TLS socket is shut down whole, which also wakes the
+        # thread reading it.
+        dst.shutdown(socket.SHUT_RDWR if isinstance(dst, ssl.SSLSocket) else socket.SHUT_WR)
+    except (OSError, ssl.SSLError):
+        pass
 
 
 # --- fetch ------------------------------------------------------------------
@@ -251,7 +364,9 @@ class Cluster:
         self.procs: list[tuple[str, subprocess.Popen]] = []
         self.api, self.cp_metrics, self.boot = free_port(), free_port(), free_port()
         self.quic, self.broker_metrics, self.agent_metrics = free_port(socket.SOCK_DGRAM), free_port(), free_port()
+        self.api_tls = free_port()
         self.tokens = self.out / "tokens"
+        self.relay: Relay | None = None
 
     def start(self, name: str, argv: list[str], env: dict[str, str]) -> subprocess.Popen:
         out = (self.out / f"{name}.log").open("wb")
@@ -261,6 +376,8 @@ class Cluster:
         return p
 
     def stop(self) -> None:
+        if self.relay:
+            self.relay.close()
         for _, p in reversed(self.procs):
             if p.poll() is None:
                 os.killpg(p.pid, signal.SIGTERM)
@@ -319,6 +436,8 @@ class Cluster:
         })
         if not within(UP_TIMEOUT_S, lambda: http("GET", f"http://127.0.0.1:{self.cp_metrics}/ready")[0] == 200):
             raise SystemExit("fx-e2e: the control plane was not ready")
+        self.ca, cert, key = certificate(self.out)
+        self.relay = Relay(self.api_tls, self.api, cert, key)
         base = f"http://127.0.0.1:{self.boot}/internal/bootstrap/tenants/{TENANT}"
         status, body = http("POST", f"{base}/initialize", tenant_init(ISSUER), {"X-Felix-Bootstrap-Token": BOOTSTRAP_TOKEN})
         if status != 200:
@@ -354,15 +473,33 @@ class Cluster:
                                                    "requested": DRIVER_ACTIONS})
             drivers_file.append({"host": MACHINE, "incarnation": INCARNATION, "plugin": plugin,
                                  "principal": principal, "token_file": str(token), "has": FACTS[plugin]})
-        (self.out / "drivers.json").write_text(json.dumps({"issuer": ISSUER, "drivers": drivers_file}, indent=1))
+        person = person_principal(ISSUER, PERSON)
+        person_token = self.mint(PERSON, {"principal": person, "audience": "felix-broker",
+                                          "requested": PERSON_ACTIONS})
+        given = {
+            "issuer": ISSUER, "drivers": drivers_file,
+            "person": {
+                "principal": person, "token_file": str(person_token),
+                # A revoke ends the person's sessions and the tokens they had, so
+                # the test signs them in again, here, as they would at the issuer.
+                "sign_in": {"address": f"127.0.0.1:{self.boot}",
+                            "path": f"/internal/bootstrap/tenants/{TENANT}/dev-token",
+                            "bootstrap_token": BOOTSTRAP_TOKEN,
+                            "body": {"principal": person, "audience": "felix-broker",
+                                     "requested": PERSON_ACTIONS}},
+            },
+            "control_plane": {"address": f"{CP_NAME}:{self.api_tls}", "ca_file": str(self.ca),
+                              "token_file": str(self.tokens / "controlplane.jwt")},
+        }
+        (self.out / "drivers.json").write_text(json.dumps(given, indent=1))
         env = self.felix_env()
         self.start("agent", [str(self.args.felixd), "agent", "--node-id", "e2e-node-1",
                              "--admission-token-file", env["FELIX_AUTH_TOKEN_FILE"], "--claim-delay-ms", "0",
                              "--metrics-bind", f"127.0.0.1:{self.agent_metrics}"], env)
         for spec in specs(self.args.wasm):
             self.felixd(f"run-{spec[1]}", "run", "--replication-factor", "1", "--wait-secs", str(RUN_WAIT_S), *spec)
-        log(f"up: broker 127.0.0.1:{self.quic}, control plane 127.0.0.1:{self.api}, admission, ipam and "
-            "vm-placement submitted")
+        log(f"up: broker 127.0.0.1:{self.quic}, control plane 127.0.0.1:{self.api} ({CP_NAME}:{self.api_tls} "
+            "with TLS), admission, ipam, vm-placement and images submitted")
 
     def test_env(self) -> dict[str, str]:
         env = dict(os.environ)
@@ -420,7 +557,8 @@ def main() -> int:
     r = sub.add_parser("run")
     r.add_argument("--felix", type=pathlib.Path, required=True, help="holds felix-broker and felix-controlplane")
     r.add_argument("--felixd", type=pathlib.Path, required=True)
-    r.add_argument("--wasm", type=pathlib.Path, required=True, help="admission.wasm, ipam.wasm, vm-placement.wasm")
+    r.add_argument("--wasm", type=pathlib.Path, required=True,
+                   help="admission.wasm, ipam.wasm, vm-placement.wasm, images.wasm")
     r.add_argument("--out", type=pathlib.Path, required=True)
     r.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()

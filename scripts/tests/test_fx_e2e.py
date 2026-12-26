@@ -57,33 +57,85 @@ class Drivers(unittest.TestCase):
 
 
 class Grants(unittest.TestCase):
-    def test_each_grant_is_one_of_admissions(self):
+    def test_each_grant_is_one_of_admissions_and_fx_grants(self):
         rules = "".join(p.read_text() for p in (REPO / "system" / "admission" / "src").glob("*.rs"))
         doc = (REPO / "docs" / "components" / "admission.md").read_text()
+        fx = (REPO / "tools" / "fx" / "src" / "grants.rs").read_text()
         for grant in e2e.GRANTS:
             self.assertIn(f'"{grant}"', rules, grant)
             self.assertIn(f"`{grant}`", doc, grant)
+        for grant in (*e2e.GRANTS, *e2e.IMAGE_GRANTS):
+            self.assertRegex(fx, rf'(action|in_namespace)\("{re.escape(grant)}"', grant)
 
     def test_grants_reach_only_names_that_begin_with_the_prefix(self):
-        for policy in e2e.grant_policies("p:dev"):
+        policies = e2e.grant_policies("p:dev")
+        self.assertEqual(len(policies), len(e2e.GRANTS) + len(e2e.IMAGE_GRANTS))
+        for policy in policies:
             self.assertEqual(policy["action"], "stream.publish")
-            self.assertRegex(policy["object"], r"^stream:dev/system\.sys/ask\.[a-z.]+=e2e-\.\*$")
+            self.assertRegex(policy["object"], r"^stream:dev/system\.sys/ask\.[a-z.]+=e2e[-_]\.\*$")
+        # An image's key is <namespace>_<name>: its grants are on the namespace e2e.
+        images = [p["object"] for p in policies if "ask.image." in p["object"]]
+        self.assertEqual(len(images), len(e2e.IMAGE_GRANTS))
+        self.assertTrue(all(o.endswith("=e2e_.*") for o in images), images)
         init = e2e.tenant_init(e2e.ISSUER)
-        self.assertTrue(all(p in init["policies"] for p in e2e.grant_policies("p:dev")))
+        self.assertTrue(all(p in init["policies"] for p in policies))
         self.assertTrue(all(g in init["groupings"] for g in e2e.driver_groupings(e2e.ISSUER)))
 
 
+class Person(unittest.TestCase):
+    def test_the_person_is_named_as_fx_login_prints_a_principal(self):
+        got = e2e.person_principal(e2e.ISSUER, e2e.PERSON)
+        self.assertEqual(got, hashlib.sha256(f"{e2e.ISSUER}|{e2e.PERSON}".encode()).hexdigest())
+        # fx grant takes 64 lowercase hex digits (tools/fx/src/grants.rs, subject).
+        self.assertRegex(got, r"^[0-9a-f]{64}$")
+
+    def test_the_person_may_ask_and_hear_back_and_holds_no_grant(self):
+        who = e2e.person_principal(e2e.ISSUER, e2e.PERSON)
+        policies = e2e.person_policies(who)
+        self.assertEqual({(p["action"], p["object"]) for p in policies}, {
+            ("stream.publish", "stream:dev/system.sys/sys.intake"),
+            ("stream.subscribe", "stream:dev/system/wl.admission.out"),
+            ("stream.subscribe", "stream:dev/system/wl.vm-placement.out"),
+            ("stream.subscribe", "stream:dev/system/wl.ipam.out"),
+        })
+        init = e2e.tenant_init(e2e.ISSUER)
+        theirs = [p for p in init["policies"] if p["subject"] == who]
+        self.assertEqual(theirs, policies)
+        self.assertFalse(any("/ask." in p["object"] for p in theirs))
+        self.assertFalse(any(g["user"] == who for g in init["groupings"]))
+
+
 class Specs(unittest.TestCase):
+    def test_the_programs_are_started_as_fx_cluster_init_starts_them(self):
+        code = (REPO / "tools" / "fx" / "src" / "cluster" / "programs.rs").read_text()
+        table = code[code.index("pub(crate) const PROGRAMS"):code.index("impl Program")]
+        programs = []
+        for block in re.split(r"\n    Program \{", table)[1:]:
+            programs.append({
+                "id": re.search(r'id: "([^"]+)"', block).group(1),
+                "inputs": re.findall(r'"([^"]+)"', re.search(r"inputs: &\[(.*?)\]", block, re.S).group(1)),
+                "settings": re.findall(r'\("([^"]+)", Setting::', block),
+                "views": re.findall(r'"([^"]+)"', re.search(r"views: &\[(.*?)\]", block, re.S).group(1)),
+            })
+        given = []
+        for argv in e2e.specs(pathlib.Path("/w")):
+            flag = lambda f: [argv[i + 1] for i, a in enumerate(argv) if a == f]  # noqa: E731
+            given.append({"id": flag("--id")[0], "inputs": flag("--input"),
+                          "settings": [s.split("=", 1)[0] for s in flag("--set")], "views": flag("--view")})
+            self.assertEqual(argv[-1], f"/w/{flag('--id')[0]}.wasm")
+        self.assertEqual(given, programs)
+
     def test_the_controllers_specs_are_the_readmes(self):
         readme = (REPO / "system" / "controllers" / "README.md").read_text()
-        row = lambda name: re.search(rf"^\| {name} \|(.*)\|(.*)\|$", readme, re.M)  # noqa: E731
-        inputs = [re.findall(r"`([^`]+)`", c) for c in row("Inputs").groups()]
-        views = [re.findall(r"`([^`]+)`", c) for c in row("View").groups()]
+        # The table's columns: ipam, vm-placement, images, apps.
+        row = lambda name: re.search(rf"^\| {name} \|(.*)\|$", readme, re.M).group(1).split("|")  # noqa: E731
+        inputs = [re.findall(r"`([^`]+)`", c) for c in row("Inputs")]
+        views = [re.findall(r"`([^`]+)`", c) for c in row("View")]
         for (argv, ins, view) in zip(e2e.specs(pathlib.Path("/w")), inputs, views):
             given = [argv[i + 1] for i, a in enumerate(argv) if a == "--input"]
             self.assertEqual(given, ins, argv[1])
             self.assertEqual([argv[argv.index("--view") + 1]], view, argv[1])
-        self.assertEqual([a[1] for a in e2e.specs(pathlib.Path("/w"))], ["ipam", "vm-placement"])
+        self.assertEqual([a[1] for a in e2e.specs(pathlib.Path("/w"))], ["ipam", "vm-placement", "images"])
 
 
 if __name__ == "__main__":

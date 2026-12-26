@@ -832,13 +832,20 @@ fn a_vm_is_made_and_its_machine_said() {
     );
     assert_eq!(sent[1]["body"], json!({}));
     assert!(text(&done).ends_with("changed, its machine starts it\n"));
-    let (done, _) = send_with(
-        changed,
-        &Ask::VmStop {
-            name: "db".to_owned(),
-        },
-    );
-    assert!(text(&done).contains("its machine powers it down"));
+    let stop = |forced, within_s| Ask::VmStop {
+        name: "db".to_owned(),
+        forced,
+        within_s,
+    };
+    let (done, sent) = send_with(changed.clone(), &stop(false, None));
+    assert_eq!(sent[1]["body"], json!({"how": "clean"}));
+    assert!(text(&done).ends_with("its machine powers it down, and ends it if it doesn't go\n"));
+    let (done, sent) = send_with(changed.clone(), &stop(false, Some(30)));
+    assert_eq!(sent[1]["body"], json!({"how": "clean", "within_s": 30}));
+    assert!(text(&done).ends_with("and ends it if it hasn't gone in 30 s\n"));
+    let (done, sent) = send_with(changed, &stop(true, None));
+    assert_eq!(sent[1]["body"], json!({"how": "forced"}));
+    assert!(text(&done).ends_with("its machine ends it at once\n"));
 }
 
 #[test]

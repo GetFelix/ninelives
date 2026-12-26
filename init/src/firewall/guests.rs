@@ -14,10 +14,10 @@ use super::{
     Builder, IPPROTO_UDP, In, NFPROTO_BRIDGE, NFT_CMP_EQ, NFT_CMP_NEQ, NFT_META_IIFNAME,
     NFT_META_L4PROTO, NFT_META_OIFNAME, NFT_MSG_NEWSET, NFT_PAYLOAD_LL_HEADER,
     NFT_PAYLOAD_NETWORK_HEADER, NFT_PAYLOAD_TRANSPORT_HEADER, NFT_REG_1, NLM_F_CREATE, TooLarge,
-    Verdict, attr, begins, cmp, cstr, expr, listed, meta, nested, payload, payload_to, verdict,
-    within,
+    Verdict, attr, begins, cmp, cstr, expr, listed, meta, nested, payload, payload_to, set_mark,
+    verdict, within,
 };
-use crate::config::{Guest, Net};
+use crate::config::{Guest, Net, Port, Proto};
 
 pub(super) const TABLE: In = In(NFPROTO_BRIDGE, "nl-guests");
 const PINS: &str = "pins";
@@ -28,9 +28,28 @@ const PORT: &str = "nlt";
 const RESPONDER: &str = "nld";
 /// A VLAN's way to the other machines.
 const UPLINK: &str = "nlu";
+/// A tunnelled network's way there: its VXLAN interface.
+const VXLANS: &str = "nlx";
 const BRIDGE: &str = "nlb";
 /// Every device that carries guests' frames, by how its name begins.
-pub(super) const DEVICES: [&str; 4] = [BRIDGE, PORT, RESPONDER, UPLINK];
+pub(super) const DEVICES: [&str; 5] = [BRIDGE, PORT, RESPONDER, UPLINK, VXLANS];
+
+/// WireGuard's interface, which carries the VXLAN packets of every tunnelled
+/// network between the machines (net-bridge.md, "The tunnel").
+pub(super) const TUNNEL: &str = "nlw";
+/// The UDP ports of both.
+pub(super) const VXLAN: Port = Port {
+    proto: Proto::Udp,
+    number: 4789,
+};
+pub(super) const WIREGUARD: Port = Port {
+    proto: Proto::Udp,
+    number: 51820,
+};
+/// The mark of what the kernel sends for guests: their frames on the way into a
+/// tunnel, which a rule here gives them, and WireGuard's own packets, by
+/// net-bridge's word. A program can't give its packets one.
+pub(super) const MARK: u32 = 0x4e4c;
 
 /// Where cloud metadata answers, on any platform.
 const LINK_LOCAL: Net = Net {
@@ -83,10 +102,17 @@ enum Match {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Rule {
     matches: Vec<Match>,
+    then: Then,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    Is(Verdict),
     /// Pins the port the frame goes out on to its destination MAC and the
-    /// address the message gives, or starts the pin's time again.
-    pin: bool,
-    verdict: Verdict,
+    /// address the message gives, or starts the pin's time again, and accepts.
+    Pin,
+    /// Gives it [`MARK`], and the next rule decides.
+    Mark,
 }
 
 /// The table for one profile. Its `forward` chain drops what no rule accepts;
@@ -101,8 +127,7 @@ pub(crate) struct Table {
 fn rule(matches: &[Match], verdict: Verdict) -> Rule {
     Rule {
         matches: matches.to_vec(),
-        pin: false,
-        verdict,
+        then: Then::Is(verdict),
     }
 }
 
@@ -115,7 +140,7 @@ pub(super) fn compile(guest: &Guest) -> Table {
 
     // What a bridge would hand to the host itself, ARP for the host's addresses
     // too, which the `inet` table never sees (G4).
-    let input = [PORT, RESPONDER, UPLINK]
+    let input = [PORT, RESPONDER, UPLINK, VXLANS]
         .map(|from| rule(&[From(from)], Drop))
         .to_vec();
 
@@ -123,6 +148,10 @@ pub(super) fn compile(guest: &Guest) -> Table {
     // from the one it was given and no other (G2).
     let any = Source(Ipv4Addr::UNSPECIFIED);
     let mut forward = vec![
+        Rule {
+            matches: vec![From(PORT), To(VXLANS)],
+            then: Then::Mark,
+        },
         rule(
             &[
                 From(PORT),
@@ -152,18 +181,19 @@ pub(super) fn compile(guest: &Guest) -> Table {
     forward.extend([
         Rule {
             matches: [&to_guest[..], &reply, &[NotBroadcast, Ack]].concat(),
-            pin: true,
-            verdict: Accept,
+            then: Then::Pin,
         },
         rule(&[&to_guest[..], &reply].concat(), Accept),
         rule(&[&to_guest[..], &[Ether(ETH_ARP)]].concat(), Accept),
     ]);
 
     // From the network. The other machines filtered what their guests sent.
-    forward.extend([
-        rule(&[From(UPLINK), Ether(ETH_IP), UdpFrom(DHCP_SERVER)], Drop),
-        rule(&[From(UPLINK), To(PORT)], Accept),
-    ]);
+    for network in [UPLINK, VXLANS] {
+        forward.extend([
+            rule(&[From(network), Ether(ETH_IP), UdpFrom(DHCP_SERVER)], Drop),
+            rule(&[From(network), To(PORT)], Accept),
+        ]);
+    }
 
     Table {
         pin_s: guest.lease_s,
@@ -234,12 +264,11 @@ fn show(rule: &Rule) -> String {
             Match::Ack => "@th,1984,24 0x350105".to_owned(),
         });
     }
-    if rule.pin {
-        parts.push(format!(
-            "update @{PINS} {{ oifname . ether daddr . @th,192,32 }}"
-        ));
-    }
-    parts.push(rule.verdict.word().to_owned());
+    parts.push(match rule.then {
+        Then::Is(verdict) => verdict.word().to_owned(),
+        Then::Pin => format!("update @{PINS} {{ oifname . ether daddr . @th,192,32 }} accept"),
+        Then::Mark => format!("meta mark set {MARK:#010x}"),
+    });
     parts.join(" ")
 }
 
@@ -362,7 +391,7 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
             }
         }
     }
-    if rule.pin {
+    if rule.then == Then::Pin {
         list.extend(meta(NFT_META_OIFNAME)?);
         list.extend(payload_to(REG_MAC, NFT_PAYLOAD_LL_HEADER, 0, 6)?);
         // `yiaddr`, 16 bytes into BOOTP.
@@ -372,7 +401,11 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
         update.extend(attr(NFTA_DYNSET_SREG_KEY, &NFT_REG_1.to_be_bytes())?);
         list.extend(expr("dynset", &update)?);
     }
-    list.extend(verdict(rule.verdict)?);
+    list.extend(match rule.then {
+        Then::Is(is) => verdict(is)?,
+        Then::Pin => verdict(Verdict::Accept)?,
+        Then::Mark => set_mark(MARK)?,
+    });
     Ok(list)
 }
 

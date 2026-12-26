@@ -246,8 +246,6 @@ fn Own() -> Element {
             runner.send.call(filled);
         }
     };
-    // A file suggests the name, and the field takes it only when made anew.
-    let suggestion = if now.named { 0 } else { now.picked };
     rsx! {
         form { class: "cols start", novalidate: true, onsubmit,
             div {
@@ -277,7 +275,9 @@ fn Own() -> Element {
                             }
                         }
                     }
-                    for n in [suggestion] {
+                    // A file suggests the name, and the field takes it only when
+                    // made anew.
+                    for n in [now.suggested] {
                         Input {
                             key: "{n}",
                             place: run::NAME,
@@ -286,11 +286,7 @@ fn Own() -> Element {
                             value: filled.name.clone(),
                             fault: now.said(run::NAME),
                             needed: true,
-                            onchange: move |text: String| {
-                                let mut form = form.write();
-                                form.named = !text.is_empty();
-                                form.filled.name = text;
-                            },
+                            onchange: move |text: String| form.write().type_name(text),
                             onleave: move |(): ()| see(form, run::NAME),
                         }
                     }

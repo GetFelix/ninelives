@@ -253,9 +253,18 @@ fn ls_vm_lists_the_vms_desired_with_what_was_observed() {
         text(&listing),
         "/vm/  computed: vm-qemu's vms\n\
          db-1/  wants on; not observed yet\n\
-         web-1/  wants on; running on h1 (acted on desired version 4)\n\
+         web-1/  wants on; running on h1 (acted on desired version 4), which is lost or off: this is what it said last\n\
          vm: 2 from views keys vm-placement/desired/vm-qemu.vm.* in system, each with its observed entry here\n"
     );
+    let mut up = c;
+    let node = br#"{"version":"0.2.0-preview.4","max_workloads":8,"held":1}"#;
+    put(&mut up.log, "nodes", "h1", node);
+    let shown = text(&ls_of(&up, "/vm").unwrap());
+    assert!(
+        shown.contains("running on h1 (acted on desired version 4)\n"),
+        "{shown}"
+    );
+    let c = up;
     // The same records the reader lists for mission control.
     let listed = run(resources::list(
         &c.control,

@@ -318,12 +318,10 @@ rm -f "$printed""#
     assert_eq!(ours.len(), nfts.len(), "{scope}: rules of {table}");
 }
 
-/// Two guests, the responder and the way to the network on one bridge, set up as
-/// the net-bridge helper does (guest-network.md, "Devices"), and a tap that
-/// stands for the machine's own card. Each step sends one frame and prints who
-/// got it.
-const GUESTS: &str = r#"
-import fcntl, os, select, socket, struct, subprocess, sys, tempfile, time
+/// What both scripts below begin with: a machine's rules, devices as the
+/// net-bridge helper makes them (guest-network.md, "Devices"), and frames.
+const FRAMES: &str = r#"
+import atexit, fcntl, os, select, socket, struct, subprocess, sys, tempfile, time
 init, config = sys.argv[1], sys.argv[2]
 os.environ["PATH"] += ":/usr/sbin:/sbin"
 def run(*args):
@@ -338,41 +336,38 @@ def tap(name):
     fcntl.ioctl(fd, 0x400454ca, struct.pack("16sH22x", name.encode(), 0x1002))
     silent(name)
     return fd
-d = tempfile.mkdtemp()
-run(init, "filters", config, d)
-run(init, "firewall", "load", d, "worker")
-# Where Docker runs, the kernel also takes bridged frames through the host's own
-# rules, which no machine of ours does.
-if os.path.exists("/proc/sys/net/bridge"):
-    open("/proc/sys/net/bridge/bridge-nf-call-iptables", "w").write("0")
-    open("/proc/sys/net/bridge/bridge-nf-call-arptables", "w").write("0")
-# The host answers an ARP from a network it has no route to only when this is
-# off, and the namespace takes it from the machine, where a distribution sets it.
-for conf in ("all", "default"):
-    open(f"/proc/sys/net/ipv4/conf/{conf}/rp_filter", "w").write("0")
-A, B, R, N, HOST = "nlt00000000000a", "nlt00000000000b", "nld120", "nlu120", "eth0"
-a, b, r, n = (bytes.fromhex("024e000000" + x) for x in ("0a", "0b", "01", "99"))
-run("ip", "link", "add", "nlb120", "type", "bridge", "mcast_snooping", "0")
-silent("nlb120")
-run("ip", "link", "set", "nlb120", "up")
-fds = {}
-for name in (A, B, R, N, HOST):
-    fds[name] = tap(name)
-    if name != HOST:
-        run("ip", "link", "set", name, "master", "nlb120")
-for name, mac in ((A, a), (B, b)):
+def nft(*args):
+    return subprocess.run(["nft", *args], check=True, capture_output=True, text=True).stdout
+def filtered(scope):
+    """This namespace as a machine that has loaded its rules."""
+    d = tempfile.mkdtemp()
+    run(init, "filters", config, d)
+    run(init, "firewall", "load", d, scope)
+    # Where Docker runs, the kernel also takes bridged frames through the host's own
+    # rules, which no machine of ours does.
+    if os.path.exists("/proc/sys/net/bridge"):
+        open("/proc/sys/net/bridge/bridge-nf-call-iptables", "w").write("0")
+        open("/proc/sys/net/bridge/bridge-nf-call-arptables", "w").write("0")
+    # The host answers an ARP from a network it has no route to only when this is
+    # off, and the namespace takes it from the machine, where a distribution sets it.
+    for conf in ("all", "default"):
+        open(f"/proc/sys/net/ipv4/conf/{conf}/rp_filter", "w").write("0")
+def bridge(name):
+    run("ip", "link", "add", name, "type", "bridge", "mcast_snooping", "0")
+    silent(name)
+    run("ip", "link", "set", name, "up")
+def pinned(name, mac):
+    """A guest's port, as net-bridge has it before it is up."""
     run("bridge", "link", "set", "dev", name, "locked", "on", "learning", "off", "flood", "off", "mcast_flood", "off")
     run("bridge", "fdb", "replace", mac.hex(":"), "dev", name, "master", "static", "sticky")
-for name in fds:
-    run("ip", "link", "set", name, "up")
-run("ip", "addr", "add", "10.77.0.9/24", "dev", HOST)
-for _ in range(100):
-    shown = subprocess.run(["bridge", "link"], capture_output=True, text=True).stdout
-    if shown.count("state forwarding") == 4:
-        break
-    time.sleep(0.05)
-else:
+def forwarding(ports):
+    for _ in range(100):
+        shown = subprocess.run(["bridge", "link"], capture_output=True, text=True).stdout
+        if shown.count("state forwarding") == ports:
+            return
+        time.sleep(0.05)
     sys.exit("the ports forward nothing: " + shown)
+a, b, r, n = (bytes.fromhex("024e000000" + x) for x in ("0a", "0b", "01", "99"))
 def address(name):
     return fcntl.ioctl(socket.socket(), 0x8927, struct.pack("16s16x", name.encode()))[18:24]
 ALL = b"\xff" * 6
@@ -392,18 +387,38 @@ def reply(kind, to=a, frm=r, src="10.20.0.1", dst="10.20.0.5"):
     return eth(to, frm, 0x800, v4(src, dst, 17, udp(67, 68, dhcp(2, "10.20.0.5", kind))))
 def ask(frm): return eth(ALL, frm, 0x800, v4("0.0.0.0", "255.255.255.255", 17, udp(68, 67, dhcp(1, "0.0.0.0", 1))))
 def data(src, dst, to=n, frm=a): return eth(to, frm, 0x800, v4(src, dst, 17, udp(9, 9, b"x")))
-SHOWN = {A: "a", B: "b", R: "responder", N: "network", HOST: "host's card"}
-def drain():
+def drain(fds):
     got = {}
     while ready := select.select(list(fds.values()), [], [], 0.05)[0]:
         for name, fd in fds.items():
             if fd in ready:
                 got.setdefault(name, []).append(os.read(fd, 4096))
     return got
+"#;
+
+/// Two guests, the responder and the way to the network on one bridge, and a
+/// tap that stands for the machine's own card. Each step sends one frame and prints who
+/// got it.
+const GUESTS: &str = r#"
+filtered("worker")
+A, B, R, N, HOST = "nlt00000000000a", "nlt00000000000b", "nld120", "nlu120", "eth0"
+bridge("nlb120")
+fds = {}
+for name in (A, B, R, N, HOST):
+    fds[name] = tap(name)
+    if name != HOST:
+        run("ip", "link", "set", name, "master", "nlb120")
+pinned(A, a)
+pinned(B, b)
+for name in fds:
+    run("ip", "link", "set", name, "up")
+run("ip", "addr", "add", "10.77.0.9/24", "dev", HOST)
+forwarding(4)
+SHOWN = {A: "a", B: "b", R: "responder", N: "network", HOST: "host's card"}
 def send(what, port, frame):
-    drain()
+    drain(fds)
     os.write(fds[port], frame)
-    got = drain()
+    got = drain(fds)
     who = sorted(SHOWN[name] for name, frames in got.items() if frame in frames)
     # The host's own answer, which none of these may get.
     answers = [SHOWN[name] for name, frames in got.items() if any(f != frame for f in frames)]
@@ -447,8 +462,6 @@ send("the network sends as a", N, data("10.20.0.5", "10.20.0.6", to=b, frm=a))
 send("the network sends to a again", N, data("10.20.0.6", "10.20.0.5", to=a, frm=n))
 send("the network answers as a DHCP server", N, reply(5, frm=n, src="10.20.0.2"))
 send("the network asks for an address", N, ask(n))
-def nft(*args):
-    return subprocess.run(["nft", *args], check=True, capture_output=True, text=True).stdout
 pins = nft("list", "set", "bridge", "nl-guests", "pins").split("elements = {")[1]
 for pin in pins.split("}")[0].split(","):
     pin, left = pin.strip().split(" expires ")
@@ -465,7 +478,7 @@ fn a_guest_sends_from_its_own_address_and_to_no_machine() {
     }
     let path = write("guests", &guest_config());
     let script = std::env::temp_dir().join(format!("nl-init-guests-{}.py", std::process::id()));
-    std::fs::write(&script, GUESTS).unwrap();
+    std::fs::write(&script, format!("{FRAMES}{GUESTS}")).unwrap();
     let out = in_netns(
         &format!("python3 -I {} \"$1\" \"$2\"", script.display()),
         &path,
@@ -509,6 +522,215 @@ fn a_guest_sends_from_its_own_address_and_to_no_machine() {
          the network asks for an address: a, b\n\
          pinned: \"nlt00000000000a\" . 02:4e:00:00:00:0a . 10.20.0.5 for its time\n\
          a asks for the host's MAC, with no rules: b, network, responder, and a an answer\n"
+    );
+    let _ = std::fs::remove_file(&script);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Two machines whose guests share a network through the tunnel, as net-bridge
+/// makes one (net-bridge.md, "The tunnel"), with everything set up here by hand,
+/// and a third computer on the machines' own network.
+const TUNNEL: &str = r#"
+def attr(kind, value): return (struct.pack("=HH", 4 + len(value), kind) + value).ljust((7 + len(value)) & ~3, b"\0")
+def nest(kind, *parts): return attr(kind | 0x8000, b"".join(parts))
+def genl(family, command, flags, *attrs):
+    """One generic netlink request, and the attributes of each answer."""
+    s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16)
+    body = struct.pack("=BBH", command, 1, 0) + b"".join(attrs)
+    s.send(struct.pack("=IHHII", 16 + len(body), family, flags | 1, 1, 0) + body)
+    out = []
+    while True:
+        data = s.recv(65536)
+        while data:
+            size, kind, _, _, _ = struct.unpack("=IHHII", data[:16])
+            if kind == 3 or kind == 2 and data[16:20] == bytes(4):
+                return out
+            if kind == 2:
+                raise OSError(-struct.unpack("=i", data[16:20])[0], "netlink")
+            found, at = {}, 20
+            while at < size:
+                length, name = struct.unpack("=HH", data[at:at + 4])
+                found[name & 0x7fff] = data[at + 4:at + length]
+                at += (length + 3) & ~3
+            out.append(found)
+            data = data[(size + 3) & ~3:]
+def wireguard(*attrs, get=False):
+    return genl(family, 0 if get else 1, 0x300 if get else 4, attr(2, b"nlw0\0"), *attrs)
+def v6(key): return "fe80::" + ":".join(key[i:i + 2].hex() for i in range(0, 8, 2))
+def namespace():
+    """A process that holds a network namespace until this one ends."""
+    ready, tell = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.unshare(os.CLONE_NEWNET)
+        os.write(tell, b"x")
+        select.select([], [], [])
+    os.read(ready, 1)
+    return pid, os.open(f"/proc/{pid}/ns/net", os.O_RDONLY)
+# One and two are machines, each with a guest, and three is some other computer
+# on the machines' own network.
+spaces = {"one": namespace(), "two": namespace(), "three": namespace()}
+atexit.register(lambda: [os.kill(pid, 9) for pid, _ in spaces.values()])
+def on(name): os.setns(spaces[name][1], os.CLONE_NEWNET)
+on("three")
+bridge("wire")
+run("ip", "addr", "add", "10.77.0.3/20", "dev", "wire")
+for name in ("one", "two"):
+    run("ip", "link", "add", name, "type", "veth", "peer", "name", "eth0", "netns", str(spaces[name][0]))
+    run("ip", "link", "set", name, "master", "wire", "up")
+P, D, W, X = "nlt00000000000a", "nld5000", "nlw0", "nlx5000"
+ADDRESS = {"one": "10.77.0.1", "two": "10.77.0.2"}
+keys, fds = {}, {}
+for name in ("one", "two"):
+    on(name)
+    run("ip", "addr", "add", ADDRESS[name] + "/20", "dev", "eth0")
+    run("ip", "link", "set", "eth0", "up")
+    run("ip", "link", "set", "lo", "up")
+    # The one whose services listen on something.
+    filtered("first-boot")
+    if subprocess.run(["ip", "link", "add", W, "mtu", "1440", "type", "wireguard"], capture_output=True).returncode:
+        print("no WireGuard")
+        sys.exit()
+    run("ip", "link", "set", W, "addrgenmode", "none")
+    family = struct.unpack("=H", genl(16, 3, 4, attr(2, b"wireguard\0"))[0][1])[0]
+    wireguard(attr(3, os.urandom(32)), attr(6, struct.pack("=H", 51820)), attr(7, struct.pack("=I", 0x4e4c)))
+    keys[name] = wireguard(get=True)[0][4]
+for name, other, mac in (("one", "two", a), ("two", "one", b)):
+    on(name)
+    inside = v6(keys[other])
+    allowed = nest(0, attr(1, struct.pack("=H", 10)), attr(2, socket.inet_pton(10, inside)), attr(3, b"\x80"))
+    end = struct.pack("=H", 2) + struct.pack("!H", 51820) + ip(ADDRESS[other]) + bytes(8)
+    wireguard(nest(8, nest(0, attr(1, keys[other]), attr(4, end), nest(9, allowed))))
+    run("ip", "link", "set", W, "up")
+    run("ip", "addr", "add", v6(keys[name]) + "/64", "dev", W, "nodad")
+    bridge("nlb5000")
+    run("ip", "link", "add", X, "mtu", "1370", "type", "vxlan", "id", "5000", "dev", W, "local", v6(keys[name]), "dstport", "4789")
+    run("bridge", "fdb", "append", "00:00:00:00:00:00", "dev", X, "dst", inside, "via", W)
+    guest, responder = tap(P), tap(D)
+    fds[name + "'s guest"], fds[name + "'s responder"] = guest, responder
+    silent(X)
+    for port in (P, D, X):
+        run("ip", "link", "set", port, "master", "nlb5000")
+    pinned(P, mac)
+    for port in (P, D, X):
+        run("ip", "link", "set", port, "up")
+    forwarding(3)
+    address = "10.20.0.5" if name == "one" else "10.20.0.6"
+    ack = eth(mac, r, 0x800, v4("10.20.0.1", address, 17, udp(67, 68, dhcp(2, address, 5))))
+    os.write(responder, ack)
+on("three")
+wire = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+fds["the wire"] = wire.fileno()
+# The first frame has the machines shake hands.
+os.write(fds["one's guest"], eth(ALL, a, 0x806, arp(1, a, "10.20.0.5", "10.20.0.6")[14:]))
+for _ in range(200):
+    if "two's guest" in drain(fds):
+        break
+def send(what, port, frame):
+    drain(fds)
+    if isinstance(port, str):
+        os.write(fds[port], frame)
+    else:
+        port(frame)
+    got = drain(fds)
+    who = [name for name, frames in got.items() if any(frame in f for f in frames)]
+    print(f"{what}: {', '.join(sorted(who)) or 'nobody'}")
+hello = v4("10.20.0.5", "10.20.0.6", 17, udp(9, 9, b"hello"))
+send("one's guest to two's", "one's guest", eth(b, a, 0x800, hello))
+send("and back", "two's guest", eth(a, b, 0x800, v4("10.20.0.6", "10.20.0.5", 17, udp(9, 9, b"hi"))))
+send("one's guest to two's, whose MAC is learned", "one's guest", eth(b, a, 0x800, hello))
+send("one's guest from another address", "one's guest", eth(b, a, 0x800, v4("10.20.0.7", "10.20.0.6", 17, udp(9, 9, b"x"))))
+
+def tried(what, act):
+    try:
+        act()
+        print(f"{what}: sent")
+    except OSError as e:
+        print(f"{what}: {e.strerror}")
+def program(uid, family, to, port, device=None):
+    """What a program with this uid can send."""
+    def act():
+        s = socket.socket(family, socket.SOCK_DGRAM)
+        if device:
+            s.setsockopt(socket.SOL_SOCKET, 25, device.encode())
+        os.seteuid(uid)
+        try:
+            s.sendto(b"x", (to, port, 0, socket.if_nametoindex(W)) if family == socket.AF_INET6 else (to, port))
+        finally:
+            os.seteuid(0)
+    return act
+on("one")
+inside = v6(keys["two"])
+for uid in (0, 1002):
+    tried(f"uid {uid} into the tunnel", program(uid, socket.AF_INET6, inside, 4789))
+    tried(f"uid {uid} to the tunnel's port", program(uid, socket.AF_INET, ADDRESS["two"], 51820))
+    tried(f"uid {uid} to two's address by the tunnel", program(uid, socket.AF_INET, ADDRESS["two"], 4789, W))
+
+# The third computer writes a frame into the network as if it were two.
+frame = eth(a, b, 0x800, v4("10.20.0.6", "10.20.0.5", 17, udp(9, 9, b"forged")))
+vxlan = struct.pack("!II", 0x08000000, 5000 << 8) + frame
+on("three")
+raw = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+raw.bind(("one", 0))
+on("one")
+def mac_of(name): return fcntl.ioctl(socket.socket(), 0x8927, struct.pack("16s16x", name.encode()))[18:24]
+card = mac_of("eth0")
+def forge(frame): raw.send(eth(card, b, 0x800, v4("10.77.0.2", "10.77.0.1", 17, udp(4789, 4789, vxlan))))
+send("three writes as two", forge, frame)
+
+# Two is broken into: its rules are gone.
+on("two")
+nft("flush", "ruleset")
+on("one")
+hears = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+hears.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+hears.bind(("::", 7000))
+on("two")
+def heard(what, *program_of):
+    program(0, *program_of)()
+    print(f"{what}:", "heard" if select.select([hears], [], [], 0.5)[0] and hears.recv(9) else "not heard")
+heard("two to one's port 7000", socket.AF_INET, "10.77.0.1", 7000)
+heard("the same by the tunnel", socket.AF_INET6, v6(keys["one"]), 7000)
+send("two's guest answers as a DHCP server", "two's guest", eth(a, b, 0x800, v4("10.20.0.6", "10.20.0.5", 17, udp(67, 68, dhcp(2, "10.20.0.9", 5)))))
+send("two's guest from any address", "two's guest", eth(a, b, 0x800, v4("10.20.0.9", "10.20.0.5", 17, udp(9, 9, b"y"))))
+"#;
+
+#[test]
+fn a_tunnel_takes_guests_frames_and_nothing_else() {
+    if !root_available() {
+        return;
+    }
+    let path = write("tunnel", &guest_config());
+    let script = std::env::temp_dir().join(format!("nl-init-tunnel-{}.py", std::process::id()));
+    std::fs::write(&script, format!("{FRAMES}{TUNNEL}")).unwrap();
+    let out = in_netns(
+        &format!("python3 -I {} \"$1\" \"$2\"", script.display()),
+        &path,
+    );
+    assert!(out.status.success(), "{}", show(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    if text == "no WireGuard\n" && std::env::var_os("NL_INIT_ROOT_TESTS").is_none() {
+        eprintln!("the kernel has no WireGuard: tried nothing");
+        return;
+    }
+    assert_eq!(
+        text,
+        "\
+         one's guest to two's: one's responder, two's guest\n\
+         and back: one's guest\n\
+         one's guest to two's, whose MAC is learned: two's guest\n\
+         one's guest from another address: nobody\n\
+         uid 0 into the tunnel: Operation not permitted\n\
+         uid 0 to the tunnel's port: Operation not permitted\n\
+         uid 0 to two's address by the tunnel: Operation not permitted\n\
+         uid 1002 into the tunnel: Operation not permitted\n\
+         uid 1002 to the tunnel's port: Operation not permitted\n\
+         uid 1002 to two's address by the tunnel: Operation not permitted\n\
+         three writes as two: the wire\n\
+         two to one's port 7000: heard\n\
+         the same by the tunnel: not heard\n\
+         two's guest answers as a DHCP server: nobody\n\
+         two's guest from any address: one's guest\n"
     );
     let _ = std::fs::remove_file(&script);
     let _ = std::fs::remove_file(&path);

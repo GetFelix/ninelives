@@ -245,10 +245,14 @@ struct Waiting {
 struct On {
     addresses: BTreeMap<Ipv4Addr, NicKey>,
     macs: BTreeMap<[u8; 6], NicKey>,
-    /// Every address of the pool below this one is leased or in quarantine, so
+    /// Every address of the pool below this one is leased, kept or in quarantine, so
     /// nobody has to look there: past the pool's end once it is full, or each
     /// NIC that waits would walk all of it. Not known if there is none.
     full_below: Option<Ipv4Addr>,
+    /// On a copy's network, the address that each card had on the original when
+    /// the copy was made. The copy's cards have the same MAC addresses. Nobody
+    /// else is given one of these.
+    kept: BTreeMap<[u8; 6], Ipv4Addr>,
 }
 
 /// How many NICs that waited are tried again in one step. A workload's step has
@@ -352,7 +356,13 @@ impl Ipam {
                         cause: rec.cause.clone(),
                     });
                     match network {
-                        Some(n) => self.networks.insert(name.clone(), n),
+                        Some(n) => {
+                            if let NetworkRequest::Copy { of, .. } = ask {
+                                let kept = self.held_on(of);
+                                self.on.entry(name.clone()).or_default().kept = kept;
+                            }
+                            self.networks.insert(name.clone(), n)
+                        }
                         None => {
                             self.on.remove(name);
                             self.networks.remove(name)
@@ -543,6 +553,13 @@ impl Ipam {
         Ok(n)
     }
 
+    /// The address that each card on `network` has, by MAC address.
+    fn held_on(&self, network: &str) -> BTreeMap<[u8; 6], Ipv4Addr> {
+        let macs = self.on.get(network).into_iter().flat_map(|on| &on.macs);
+        macs.filter_map(|(mac, key)| Some((*mac, self.leases.get(key)?.address)))
+            .collect()
+    }
+
     /// The number of each network.
     fn numbers(&self) -> BTreeSet<u16> {
         self.networks.values().map(|n| n.vlan).collect()
@@ -622,7 +639,7 @@ impl Ipam {
         if let Some(on) = self.on.get_mut(&h.network) {
             on.addresses.remove(&h.address);
             on.macs.remove(&h.mac);
-            if on.addresses.is_empty() {
+            if on.addresses.is_empty() && on.kept.is_empty() {
                 self.on.remove(&h.network);
             }
         }
@@ -649,12 +666,12 @@ impl Ipam {
         out: &mut Vec<Outcome>,
     ) {
         match self.pick(ask, copy) {
-            Ok((address, vlan)) => {
+            Ok((address, vlan, lowest)) => {
                 let on = self.on.entry(ask.network.clone()).or_default();
                 on.addresses.insert(address, key.clone());
                 on.macs.insert(ask.mac, key.clone());
                 // It was the lowest that is free.
-                if ask.address.is_none() {
+                if lowest {
                     on.full_below = Some(address);
                 }
                 let held = Held {
@@ -701,9 +718,10 @@ impl Ipam {
     }
 
     /// The address for `ask`, by the controller's rule: the fixed one if it
-    /// is free, or else the lowest free address of the pool. With it, the
-    /// network's number.
-    fn pick(&self, ask: &NicAsk, copy: Option<&String>) -> Result<(Ipv4Addr, u16), Refusal> {
+    /// is free, on a copy's network the one that the original of the card had, or
+    /// else the lowest free address of the pool. With it, the network's number, and
+    /// whether it was that lowest.
+    fn pick(&self, ask: &NicAsk, copy: Option<&String>) -> Result<(Ipv4Addr, u16, bool), Refusal> {
         let n = self.networks.get(&ask.network).ok_or(Refusal::NoNetwork)?;
         // Both ways: nobody else gets into a copy, and nothing of a copy gets
         // out by a card on another network (K1).
@@ -734,7 +752,15 @@ impl Ipam {
             if self.quarantined.contains_key(&(n.vlan, a)) {
                 return Err(Refusal::Quarantined);
             }
-            return Ok((a, n.vlan));
+            return Ok((a, n.vlan, false));
+        }
+        // The guest of a copy finds the address it had, and so do the others that
+        // know it by that.
+        let free = |a: &Ipv4Addr| {
+            !on.addresses.contains_key(a) && !self.quarantined.contains_key(&(n.vlan, *a))
+        };
+        if let Some(a) = on.kept.get(&ask.mac).filter(|a| free(a)) {
+            return Ok((*a, n.vlan, false));
         }
         // The lowest address that is in neither list. Both are in order, so
         // each is walked once.
@@ -746,11 +772,12 @@ impl Ipam {
         let mut leased = on.addresses.range(lo..=hi).map(|(a, _)| *a).peekable();
         let quarantined = self.quarantined.range((n.vlan, lo)..=(n.vlan, hi));
         let mut quarantined = quarantined.map(|((_, a), _)| *a).peekable();
+        let kept: BTreeSet<Ipv4Addr> = on.kept.values().copied().collect();
         for a in (u32::from(lo)..=u32::from(hi)).map(Ipv4Addr::from) {
             let held = leased.next_if_eq(&a).is_some();
             let waits = quarantined.next_if_eq(&a).is_some();
-            if !held && !waits {
-                return Ok((a, n.vlan));
+            if !held && !waits && !kept.contains(&a) {
+                return Ok((a, n.vlan, true));
             }
         }
         Err(Refusal::PoolFull)

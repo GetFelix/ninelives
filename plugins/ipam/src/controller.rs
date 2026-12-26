@@ -200,6 +200,10 @@ impl Controller {
             Some("ninelives:network/change@1") => {
                 body::change(&decision.body).map(NetworkRequest::Change)
             }
+            // Only as a part of an app's copy, which admission asks for.
+            Some("ninelives:network/copy@1") => {
+                body::copy(&decision.body).map(|(of, copy)| NetworkRequest::Copy { of, copy })
+            }
             Some("ninelives:network/delete@1") => Ok(NetworkRequest::Delete),
             _ => return Ok(Vec::new()),
         };

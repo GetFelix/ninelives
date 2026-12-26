@@ -674,6 +674,52 @@ fn a_copy_has_its_originals_range_and_addresses_and_no_way_out() {
     assert_eq!(l.ipam.networks["two-prod"].vlan, 4097);
 }
 
+/// Whoever is in a copy finds the others where they were, in whatever order
+/// its VMs come, and a new one takes nobody's place.
+#[test]
+fn a_copys_cards_have_the_addresses_that_the_originals_had() {
+    let mut l = Log::new();
+    l.vm(1, "db", Some(vec![on("prod", 1, None)]));
+    l.vm(1, "web", Some(vec![on("prod", 2, None)]));
+    l.vm(1, "fixed", Some(vec![on("prod", 3, Some("10.20.0.200"))]));
+    // One that came first may be asked for before its network is there.
+    let web = || of_copy("try-web", "try", vec![on("try-prod", 2, None)]);
+    l.at(2, web());
+    let out = l.ask(3, "try-prod", copy_of("prod", "try"));
+    assert_eq!(summary(&out)[1], "try-web/0 10.20.0.11");
+    let new = of_copy("try-new", "try", vec![on("try-prod", 9, None)]);
+    assert_eq!(summary(&l.at(4, new)), ["try-new/0 10.20.0.12"]);
+    let db = of_copy("try-db", "try", vec![on("try-prod", 1, None)]);
+    assert_eq!(summary(&l.at(5, db)), ["try-db/0 10.20.0.10"]);
+    let fixed = of_copy(
+        "try-fixed",
+        "try",
+        vec![on("try-prod", 3, Some("10.20.0.200"))],
+    );
+    assert_eq!(summary(&l.at(6, fixed)), ["try-fixed/0 10.20.0.200"]);
+    // Gone and back, it has its own once the quarantine is over, and never
+    // another's, though nobody has that one now.
+    for vm in ["try-web", "try-db", "try-new", "try-fixed"] {
+        l.at(7, of_copy(vm, "try", vec![]));
+    }
+    assert_eq!(l.ipam.on["try-prod"].kept.len(), 3);
+    let new = of_copy("try-new", "try", vec![on("try-prod", 9, None)]);
+    assert_eq!(summary(&l.at(8, new)), ["try-new/0 refused PoolFull"]);
+    let over = 8 + 7_200_000;
+    let out = l.at(over, web());
+    assert!(
+        summary(&out).contains(&"try-web/0 10.20.0.11".to_owned()),
+        "{:?}",
+        summary(&out)
+    );
+    // With the network it is forgotten.
+    for vm in ["try-web", "try-new"] {
+        l.at(over, of_copy(vm, "try", vec![]));
+    }
+    l.ask(over, "try-prod", NetworkRequest::Delete);
+    assert!(!l.ipam.on.contains_key("try-prod"));
+}
+
 #[test]
 fn nobody_gets_into_a_copy_and_nothing_of_it_gets_out() {
     let mut l = Log::new();

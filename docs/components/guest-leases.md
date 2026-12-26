@@ -63,7 +63,11 @@ makes a network from one that is there: the same range, pool, responder and DNS 
 and `"copy": "<the copy's name>"`. It has no gateway. Its number is the lowest from 4096
 up that no network has and on which no address is in quarantine, so a second try right
 after the first can have the same addresses. Its range may be another network's, but
-not one's of the same copy. It can be deleted and not changed. The LAN can't be copied,
+not one's of the same copy. The controller keeps which address each card had on the
+original at that moment: the copy's cards have the same MAC addresses, so each gets the
+one that its original had, and nobody else is given it. The request is an item of an
+app's copy, `ninelives:network/copy@1` with `{"of": "prod", "copy": "shop-try"}`; no
+person asks for one by itself. It can be deleted and not changed. The LAN can't be copied,
 and neither can a copy's network.
 
 Numbers from 4096 up are for tunnels
@@ -106,7 +110,8 @@ of each VM it sees, in the order it reads them, unless I6 refuses it:
    gateway's, the responder's, the subnet's or its broadcast, and no other
    lease and no quarantine holds it. Otherwise the NIC's lease is a
    refusal, with its reason.
-3. Otherwise the lowest address of the pool that no lease and no quarantine
+3. On a copy's network, the address that the original of the card had.
+4. Otherwise the lowest address of the pool that no lease and no quarantine
    holds. A full pool is a refusal.
 4. A NIC that is gone, or whose VM was deleted, has its lease released: the
    address is quarantined until twice the responder's lease time has passed

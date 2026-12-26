@@ -250,6 +250,29 @@ fn a_copys_vm_stays_among_its_own() {
     assert_eq!(l.view["lease/try-db/0"]["refused"]["word"], "other_copy");
 }
 
+/// An app's copy brings its own networks, by an item of admission's.
+#[test]
+fn a_copys_network_is_asked_for_by_name() {
+    let mut l = Log::new();
+    l.ask(1, "create", "office", office());
+    let body = json!({"of": "office", "copy": "try"});
+    assert_eq!(l.ask(2, "copy", "try-office", body)["outcome"], "written");
+    let made = &l.view["network/try-office"];
+    assert_eq!(
+        (&made["copy"], &made["vlan"]),
+        (&json!("try"), &json!(4096))
+    );
+    assert_eq!(made["subnet"], l.view["network/office"]["subnet"]);
+    for (body, word) in [
+        (json!({"of": "none", "copy": "try"}), "no_network"),
+        (json!({"of": "office"}), "body"),
+        (json!({"of": "office", "copy": "a/b"}), "body"),
+        (json!({"of": "office", "copy": "try", "vlan": 7}), "body"),
+    ] {
+        assert_eq!(l.ask(3, "copy", "two-office", body)["word"], word);
+    }
+}
+
 #[test]
 fn settings() {
     let read = |set: &[(&'static str, &'static str)]| Settings::read(set.iter().copied());

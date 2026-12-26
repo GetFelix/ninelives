@@ -25,6 +25,7 @@ import image_seccomp  # noqa: E402  (the services' seccomp profiles)
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 IMAGES = ROOT / "images"
 SHA256 = re.compile(r"[0-9a-f]{64}")
+GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 dearmor = fetch_kernel.dearmor
 valid_signers = fetch_kernel.valid_signers
@@ -73,6 +74,16 @@ JOIN_DIR = "/usr/lib/ninelives"
 # in every variant. images/executables.toml and images/init.toml name the
 # same path.
 NETWORK_BINS = ("nl-network",)
+# The plugins' programs a profile may install (its `programs`), each built
+# from its plugin crate with the init's pins (scripts/init-build.sh build
+# --plugins) into the same directory as the join's, and installed in JOIN_DIR
+# like them. The profile's executables.toml and init.toml name the same paths.
+PROGRAMS = {
+    "nl-net-bridge": "plugins/net-bridge",
+    "nl-guest-dhcp": "plugins/guest-dhcp",
+    "nl-vm-driver": "plugins/vm-driver",
+    "nl-storage-local": "plugins/storage-local-driver",
+}
 # The issuer's seccomp program: allow-all until nl-issuer has a profile of
 # its own in images/seccomp/ (#272). Its user, Landlock and its empty
 # capability set are what hold it until then.
@@ -114,7 +125,7 @@ DEV_SECCOMP = "/usr/lib/ninelives/seccomp/dev-shell.bpf"
 # NL_PROFILE picks it, base if unset. The host parts of plugins come with the
 # plugin bundles; until then a profile names nothing else.
 PROFILES_DIR = IMAGES / "profiles"
-BASE_PROFILE = {"profile": "base", "kernel": None, "volumes": False, "arch": ["x86_64", "aarch64"]}
+BASE_PROFILE = {"profile": "base", "kernel": None, "volumes": False, "arch": ["x86_64", "aarch64"], "programs": []}
 PROFILE_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # The root's templates of the volumes partition's empty XFS, one per size
 # (scripts/volumes_templates.py; init/src/volumes.rs reads them there).
@@ -146,6 +157,9 @@ def load_profile(name: str, profiles: pathlib.Path = PROFILES_DIR) -> dict:
         raise ValueError(f"{path.name}: kernel profile {kernel!r} has no kernel/profiles/{kernel}.toml")
     if not isinstance(data.get("volumes", False), bool):
         raise ValueError(f"{path.name}: volumes is true or false")
+    programs = data.get("programs", [])
+    if not isinstance(programs, list) or set(programs) - set(PROGRAMS) or len(set(programs)) != len(programs):
+        raise ValueError(f"{path.name}: programs lists each of {sorted(PROGRAMS)} it installs at most once")
     arch = data.get("arch", BASE_PROFILE["arch"])
     if not isinstance(arch, list) or not arch or set(arch) - set(BASE_PROFILE["arch"]):
         raise ValueError(f"{path.name}: arch lists the architectures it is built for, of {BASE_PROFILE['arch']}")

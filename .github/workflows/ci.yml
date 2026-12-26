@@ -300,18 +300,20 @@ jobs:
           curl -fsSLo wasm-tools.tgz "https://github.com/bytecodealliance/wasm-tools/releases/download/v$v/wasm-tools-$v-x86_64-linux.tar.gz"
           echo "$WASM_TOOLS_SHA256  wasm-tools.tgz" | sha256sum -c -
           tar -xzf wasm-tools.tgz --strip-components=1 --wildcards '*/wasm-tools'
-      - name: admission, ipam, vm-placement, images and tunnel, as components
+      - name: admission and the programs, as components
         if: steps.fetch.outputs.skip != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/wasm"
           (cd system/controllers && rustup toolchain install &&
             cargo build --release --locked --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload \
-              -p nl-images-workload -p nl-tunnel-workload)
+              -p nl-volume-copies-workload -p nl-vm-ha-workload -p nl-images-workload -p nl-tunnel-workload)
           (cd system/admission && rustup toolchain install &&
             cargo build --release --locked --target wasm32-unknown-unknown --lib)
           new() { "$RUNNER_TEMP/wasm-tools" component new "$1" -o "$RUNNER_TEMP/wasm/$2.wasm"; }
           new system/controllers/target/wasm32-unknown-unknown/release/nl_ipam_workload.wasm ipam
           new system/controllers/target/wasm32-unknown-unknown/release/nl_vm_placement_workload.wasm vm-placement
+          new system/controllers/target/wasm32-unknown-unknown/release/nl_volume_copies_workload.wasm volume-copies
+          new system/controllers/target/wasm32-unknown-unknown/release/nl_vm_ha_workload.wasm vm-ha
           new system/controllers/target/wasm32-unknown-unknown/release/nl_images_workload.wasm images
           new system/controllers/target/wasm32-unknown-unknown/release/nl_tunnel_workload.wasm tunnel
           new system/admission/target/wasm32-unknown-unknown/release/nl_admission.wasm admission
@@ -3519,7 +3521,8 @@ jobs:
           cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/tools/wasm-tools"
           (cd system/admission && cargo build --release --locked --target wasm32-unknown-unknown)
           (cd system/controllers && cargo build --release --locked --target wasm32-unknown-unknown \
-            -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload)
+            -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-tunnel-workload \
+            -p nl-volume-copies-workload -p nl-vm-ha-workload)
           mkdir -p "$RUNNER_TEMP/tools/out/programs"
           wrap() {
             "$RUNNER_TEMP/tools/wasm-tools/bin/wasm-tools" component new \
@@ -3530,6 +3533,8 @@ jobs:
           wrap controllers nl_vm_placement_workload vm-placement
           wrap controllers nl_images_workload images
           wrap controllers nl_tunnel_workload tunnel
+          wrap controllers nl_volume_copies_workload volume-copies
+          wrap controllers nl_vm_ha_workload vm-ha
       - name: Gather
         run: |
           cp tools/fx/target/release/fx "$RUNNER_TEMP/tools/out/fx"

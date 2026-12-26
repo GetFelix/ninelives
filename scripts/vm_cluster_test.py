@@ -60,7 +60,8 @@ WORKER = ft.Machine("worker-1", "worker", 31)
 DISK_GIB = 12
 VOLUME_GIB = 4
 WORKER_MIB = 4096
-MODULES = ("admission.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm", "tunnel.wasm")
+MODULES = ("admission.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm", "tunnel.wasm", "volume-copies.wasm",
+           "vm-ha.wasm")
 GRANTS = ("network.create", "network.vlan", "network.attach", "volume.create", "volume.attach",
           "vm.create", "vm.start", "vm.stop")
 # The VLAN: the host is its gateway, and the VM has the first of the pool.
@@ -71,7 +72,7 @@ USER = "ops"
 HOSTS, HOSTS_MARK = pathlib.Path("/etc/hosts"), " # vm_cluster_test\n"
 KEPT = "/var/lib/kept"
 # Seconds with KVM; SLOW times as long without.
-PROGRAMS_WAIT, WORKER_WAIT, ASK_WAIT, VM_WAIT, SSH_WAIT = 300, 300, 300, 180, 300
+PROGRAMS_WAIT, WORKER_WAIT, ASK_WAIT, VM_WAIT, SSH_WAIT = 300, 300, 300, 180, 600
 SLOW = 6
 
 

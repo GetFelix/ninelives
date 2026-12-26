@@ -167,7 +167,7 @@ with it, and no record says with which version, so a second version would open n
 images there are. `credential/end` refuses the first ([credentials.md](credentials.md)).
 
 A machine asks on `plg.vm.images.links.read`, on which only compute machines' storage-local
-may publish. A person asks through admission ([Requests](#requests)), whose decision says who
+may publish, and which is kept for an hour. A person asks through admission ([Requests](#requests)), whose decision says who
 it was and that they hold the grant: so `nl-links` needs no list of anybody's grants, and one
 stream for every namespace. It takes no decision that is older than two minutes, and a
 machine's request only as it comes. A person's waits up to 5 seconds for `images` to have

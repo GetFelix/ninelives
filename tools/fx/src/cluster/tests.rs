@@ -302,8 +302,8 @@ impl Setup for FakeSetup {
         Ok(())
     }
 
-    fn make_stream(&mut self, namespace: &str, stream: &str, like: &str) -> Result<(), String> {
-        let made = (self.0.clone(), format!("{stream} in {namespace} as {like}"));
+    fn make(&mut self, namespace: &str, name: &str, what: logs::What) -> Result<(), String> {
+        let made = (self.0.clone(), format!("{name} in {namespace} {what:?}"));
         self.1.borrow_mut().push(made);
         Ok(())
     }
@@ -361,6 +361,8 @@ fn a_system_init(dir: &Path) -> Init {
     for file in [
         "admission.wasm",
         "ipam.wasm",
+        "volume-copies.wasm",
+        "vm-ha.wasm",
         "vm-placement.wasm",
         "images.wasm",
         "tunnel.wasm",
@@ -383,6 +385,23 @@ fn values(args: &[OsString], flag: &str) -> Vec<String> {
         .collect()
 }
 
+/// A service may write only what is there, so whatever the seed lets one
+/// write or read in `system` as `plg.` is made for it.
+#[test]
+fn what_the_seed_lets_the_services_use_is_made() {
+    let seed = include_str!("../../../../issuer/src/seed.rs");
+    let mut named: Vec<&str> = seed
+        .split('"')
+        .filter(|word| word.starts_with("plg.") && !word.contains([' ', '{']))
+        .collect();
+    named.push("credentials");
+    named.sort_unstable();
+    named.dedup();
+    let mut made: Vec<&str> = logs::OF_SERVICES.iter().map(|(name, _)| *name).collect();
+    made.sort_unstable();
+    assert_eq!(named, made);
+}
+
 #[test]
 fn a_system_init_names_the_copiers_and_starts_the_programs() {
     let dir = scratch("init-system");
@@ -402,10 +421,16 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(ended.exit, Exit::Code(0));
     assert_eq!(ended.last, "felixd run for tunnel");
     let (_, made) = finalized.last().unwrap();
-    assert_eq!(made, "inputs.tunnel in system as obs.vm-qemu");
-    assert_eq!(finalized.len(), 2);
+    assert_eq!(made, "inputs.tunnel in system Stream(ForGood)");
+    // What the services keep is there before the programs, for they need it.
+    let kept = &finalized[1..finalized.len() - 1];
+    assert_eq!(kept.len(), logs::OF_SERVICES.len());
+    assert_eq!(
+        kept[0].1,
+        "plg.credentials.says in system Stream(Seconds(604800))"
+    );
     let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
-    assert_eq!(commands, ["init", "run", "run", "run", "run"]);
+    assert_eq!(commands, ["init", "run", "run", "run", "run", "run", "run"]);
 
     // The live core machines' principals, as Felix has them: bare hashes.
     let of = |node: &str, incarnation: &str| {
@@ -423,7 +448,7 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(values(ipam, "--id"), ["ipam"]);
     assert_eq!(
         values(ipam, "--input"),
-        ["wl.admission.out", "wl.vm-placement.out"]
+        ["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"]
     );
     assert_eq!(values(ipam, "--set"), ["lease-seconds=3600"]);
     assert_eq!(values(ipam, "--view"), ["out"]);
@@ -538,12 +563,20 @@ fn a_system_preview_names_each_program_and_its_hash() {
     assert!(text.contains("publisher_principal"), "{text}");
     assert!(text.contains("felixd-system"), "{text}");
     assert!(text.contains("write to for them: inputs.tunnel."), "{text}");
-    for program in ["ipam", "vm-placement", "images", "tunnel"] {
+    for program in [
+        "ipam",
+        "vm-placement",
+        "volume-copies",
+        "vm-ha",
+        "images",
+        "tunnel",
+    ] {
         let file = format!("{program}.wasm");
         let hash = crate::issuer::sha256_hex(file.as_bytes());
         let line = format!("{program} sha256 {hash}");
         assert!(text.contains(&line), "{text}");
     }
+    assert!(text.contains("plg.vm.images.links.reply."), "{text}");
     std::fs::remove_file(dir.join("programs/ipam.wasm")).unwrap();
     assert!(preview(&c, &init).unwrap_err().contains("ipam.wasm"));
 }

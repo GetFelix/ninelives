@@ -145,7 +145,8 @@ GUEST_BOOT = re.compile(
 # What the fx cluster test runs: fx, the controllers' workloads and the crates
 # they decide with, NineLives' admission, its script, and the pins it fetches.
 FX_CLUSTER = re.compile(
-    r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list)/|plugins/(ipam|quota|vm-placement|vm-qemu|vm-images)/|"
+    r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list)/|"
+    r"plugins/(ipam|quota|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies)/|"
     r"scripts/fx_e2e\.py$|images/(components|tools)\.toml$)")
 
 # The source archive's inputs, and what it is made with.

@@ -1465,7 +1465,7 @@ Decided:
   version the image pins and with NineLives' own, since admission's module decides what runs on
   every machine.
 - **The namespace `system`.** NineLives' own programs and the one intake are
-  there (0019, 0031), and it needs three things more of `fx cluster init`:
+  there (0019, 0031), and it needs four things more of `fx cluster init`:
   - *The publishers.* Admission decides by who published a request, which a
     cluster of brokers stores only with the fleet feature `publisher_principal`
     on. Felix leaves it to an operator, since nobody can turn it off again, so
@@ -1477,6 +1477,11 @@ Decided:
     machine that joins again is another principal, so the list goes out of
     date: with a copier that outlives a machine (felixd, `copiers` by role)
     this list is only for the first copy.
+  - *What the machines' services keep.* `nl-credentials`' streams and its cache
+    ([credentials.md](credentials.md#on-the-log)) and the two streams that a link
+    to an image is asked for and given on ([vm-images.md](vm-images.md)), each
+    kept as its document says (`cluster/logs.rs`). No service may make one, and
+    `felixd init` makes only felixd's own. One that is there stays as it is.
   - *The programs.* `--programs` is a directory with `admission.wasm` and one
     module for each program in fx's table (`cluster/programs.rs`): `ipam`,
     `vm-placement`, `images` and `tunnel`. It first makes the stream that the

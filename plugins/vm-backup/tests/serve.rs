@@ -68,7 +68,7 @@ fn served(name: &str, peer: u32, more: impl FnOnce(&Path) -> Vec<String>) -> Ser
     while !socket.exists() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Bound, and then it listens.
+    // Bound, and then anybody may write to it.
     std::thread::sleep(Duration::from_millis(50));
     Serving { child, dir, socket }
 }

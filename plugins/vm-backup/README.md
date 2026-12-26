@@ -46,7 +46,7 @@ nl-backup --config PATH [--timeout SECS] STEP
   image-fetch --record-fd FD --link-fd FD --out-fd FD   a VM image by a signed link
 ```
 
-`nl-backup serve [--config PATH] --socket PATH --peer UID` does the same steps for a service on the machine, each over a connection to its socket ([vm-backup.md](../../docs/components/vm-backup.md#nl-backups-socket)). Without a config it does `image-fetch` alone, from the bucket each link names, which is how the compute image runs it (`backup`). `call`, with the feature of that name and nothing else, is the caller's side.
+`nl-backup serve [--config PATH] --socket PATH --peer UID` does the same steps for a service on the machine, each a message to its socket ([vm-backup.md](../../docs/components/vm-backup.md#nl-backups-socket)). Without a config it does `image-fetch` alone, from the bucket each link names, which is how the compute image runs it (`backup`). `call`, with the feature of that name and nothing else, is the caller's side.
 
 With `standin`, for tests, there is a bucket on this machine: HTTPS on a port of its own, with certificates that `openssl` makes, and only signed links are let in.
 

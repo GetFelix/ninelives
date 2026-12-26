@@ -14,11 +14,11 @@
 program = "/usr/lib/ninelives/nl-backup"
 
 [[allow]]
-why = "Its socket: Unix, bound and listened on once, storage-local's uid read back (SO_PEERCRED), a step's descriptors received with SCM_RIGHTS"
-calls = ["listen", "accept4", "unlinkat", "fchmodat"]
+why = "Its socket's path. The socket takes datagrams, so there is no listen or accept here: with those, a step could open a TCP port"
+calls = ["unlinkat", "fchmodat"]
 
 [[allow]]
-why = "Unix sockets: its own"
+why = "Unix sockets: its own, which the kernel says each sender's uid on, and where a step's descriptors come in with SCM_RIGHTS"
 calls = ["socket"]
 args = [{ arg = 0, in = [1] }]   # AF_UNIX
 

@@ -117,14 +117,18 @@ key, bytes uploaded) is what retention plans over and what `fx why` shows.
 #### `nl-backup`'s socket
 
 `storage-local` holds the descriptors and has no way out of the machine, and
-`nl-backup` is the other way round. So neither starts the other: `nl-backup serve` listens on a socket, `/run/ninelives/backup/steps`, and does a step for
-each connection, at most four at a time.
+`nl-backup` is the other way round. So neither starts the other: `nl-backup serve` reads a socket, `/run/ninelives/backup/steps`, and does a step for
+each message, at most four at a time.
 
-- The caller sends the step's command line in one message, with its descriptors beside it. They are
+- The caller sends the step's command line in one datagram, with descriptors beside it: first
+  one end of a socket pair, where the answer goes, then the step's own. Those are
   3, 4 and so on, in the order they were sent. `--config` is `nl-backup`'s own and is refused.
 - The answer is the status that the step's process would have exited with, and its output.
-- It serves one user, `storage-local`'s, by the uid that the kernel gives, and closes a connection of
-  anybody else's before reading from it.
+- It serves one user, `storage-local`'s, by the uid that the kernel puts on each message, and drops
+  anybody else's.
+- It never listens or accepts, and its seccomp profile has neither call. It has TCP sockets, for the
+  bucket, and `listen` on one that isn't bound opens a port that Landlock doesn't see
+  ([init.md](init.md), "Service profiles").
 
 **Without a config** (`serve` with no `--config`, as the compute image runs it) it does
 `image-fetch` alone, and refuses every other step. An image comes from the bucket its link
@@ -136,7 +140,7 @@ could forge one gets a GET sent from the machine to a host whose certificate is 
 nothing of it, and its bytes are no image. A bucket on another port than 443, or with a
 CA of its own, isn't reached from the image yet, and neither is an NFS share.
 
-A connection that ends without an answer says nothing about the step, which is then looked for in the
+A step that ends without an answer says nothing about the step, which is then looked for in the
 bucket (`has`) or done again. A caller that goes away doesn't stop its step: that ends by its own
 `--timeout`.
 

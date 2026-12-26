@@ -229,7 +229,7 @@ fn several_streams_keep_the_order_of_their_names() {
     let twice = body_of(&one(streams(Stream::New, Stream::New))).unwrap_err();
     assert_eq!(
         twice[0].to_string(),
-        "program.alert.names.north: is wl.boiler-alert.in, which another name reads"
+        "program.alert.names.north: needs a stream there is: only one can be made with the program"
     );
 }
 

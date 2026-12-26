@@ -681,7 +681,7 @@ the program's name in the entry.
 |---|---|
 | `--as <app>` | The new app's name, 1 to 48 of `a-z`, `0-9` and `-`. Needed |
 | `--set <id>=<value>` | A setting, by the id `show` gives. Repeat it for more. What is after the first `=` is the value |
-| `--in <name>=<stream>` | The stream to read for one of the entry's names, as `readings`, `/stream/readings` or `/proc/<id>`. A name with no `--in` gets a new, empty stream, `wl.<workload>.in`, made with the workload |
+| `--in <name>=<stream>` | The stream to read for one of the entry's names, as `readings`, `/stream/readings` or `/proc/<id>`. A name with no `--in` gets a new, empty stream, `wl.<workload>.in`, made with the workload. Only one can: an entry with two names needs `--in` for the other |
 | `--entry <file>` | Reads the entry from a manifest on this computer. It has to be the one named |
 | `--module <file>` | Uploads the module from a file when the cluster does not have it. Its sha256 has to be the one the entry names, and it has to compile |
 | `--copies <n>` | How many machines keep each stream. 3 unless set |

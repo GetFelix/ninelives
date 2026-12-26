@@ -192,7 +192,15 @@ fn inputs(
         };
         // felixd merges a program's inputs, and one it reads twice has no order.
         if !read.insert(stream.clone()) {
-            problem(name, format!("is {stream}, which another name reads"));
+            // Only one can be made with the program, as it is named after it.
+            problem(
+                name,
+                if stream == new_stream(id) {
+                    "needs a stream there is: only one can be made with the program".to_owned()
+                } else {
+                    format!("is {stream}, which another name reads")
+                },
+            );
         }
         inputs.push(stream);
     }

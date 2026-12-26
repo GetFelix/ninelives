@@ -189,7 +189,8 @@ then a machine that did stop is quiet.
    goes at once; otherwise its entry is deleted, and it is `deleted` once
    storage-local reports it gone.
 6. **Lost.** Its machine came back without it (storage-local.md, L7). It keeps its
-   name, its machine and its VM, which doesn't start. Deleting it is done at once.
+   name, its machine and its VM, which doesn't start. Deleting it is done at once, or once
+   what is left of it is removed.
 
 A volume made with a VM is marked as made for it until it is detached or
 attached to another VM. Deleting a VM with `volumes: delete` deletes only

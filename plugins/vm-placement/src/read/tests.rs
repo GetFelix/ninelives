@@ -59,6 +59,22 @@ fn a_vm_and_a_volume_from_their_events() {
             Some(Input::Volume { length: None, .. })
         ));
     }
+    // Half of it is still there: not gone, and too short for any VM.
+    for left in ["file", "record"] {
+        let half = event(&bytes(
+            "storage-local.volume.v1a-d0",
+            2,
+            json!({"state": "lost", "left": left, "hosts": ["pve-2"]}),
+        ))
+        .unwrap();
+        assert!(matches!(
+            input(&half),
+            Some(Input::Volume {
+                length: Some(0),
+                ..
+            })
+        ));
+    }
     assert_eq!(
         input(&event(&bytes("net-bridge.port.x", 1, json!({}))).unwrap()),
         None

@@ -70,6 +70,7 @@ fn status_says_present_absent_or_deleted() {
     seen.record = Some(r.clone());
     // Half of it is not a volume, whichever half.
     assert_eq!(status(&seen, "pve-2")["state"], "lost");
+    assert_eq!(status(&seen, "pve-2")["left"], "record");
     seen.file_length = Some(8192);
     assert_eq!(
         status(&seen, "pve-2"),
@@ -79,7 +80,10 @@ fn status_says_present_absent_or_deleted() {
     seen.record = Some(r);
     assert_eq!(status(&seen, "pve-2")["state"], "deleted");
     seen.record = None;
-    assert_eq!(status(&seen, "pve-2")["state"], "lost");
+    assert_eq!(
+        status(&seen, "pve-2"),
+        json!({"state": "lost", "left": "file", "hosts": ["pve-2"]})
+    );
 }
 
 #[test]

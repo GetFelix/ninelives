@@ -178,7 +178,9 @@ Its VM doesn't start. An empty disk would let the guest start on nothing, and th
 backup would replace the good ones. The same goes for a record without its file. A file
 without its record is the other way round: it may be all that is left of somebody's disk,
 so the store refuses a create with `Unrecorded`, and no sweep takes the file. The ways on
-are a person's: delete the volume, or make another from a backup.
+are a person's: delete the volume, or make another from a backup. While a file or a
+record is left, the state says which in `left`, and the controller waits for the delete to
+remove it, as it does for a whole volume.
 
 ## Invariants
 

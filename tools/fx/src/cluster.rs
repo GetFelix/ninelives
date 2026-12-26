@@ -16,6 +16,7 @@
 //!
 //! This is the one module that starts a process (I13).
 
+pub(crate) mod logs;
 pub(crate) mod programs;
 
 use std::ffi::OsString;
@@ -26,7 +27,7 @@ use ninelives_join::renewal::Service;
 use ninelives_join::state::Role;
 use ninelives_join::wire::admin::{Row, Table};
 
-use crate::controlplane::{ControlPlane, CpConn, Features, Revoked};
+use crate::controlplane::{ControlPlane, CpConn, Revoked, Setup};
 use crate::issuer::{Fail, IssuerConn, Link};
 use crate::render::escape;
 use crate::tokens::Audience;
@@ -371,7 +372,7 @@ pub(crate) fn init_args(
     copiers: &[String],
 ) -> Vec<OsString> {
     let mut args = connected("init", c, init, tokens);
-    for plugin in crate::controlplane::DRIVERS {
+    for plugin in crate::controlplane::driver_plugins() {
         args.extend(["--grant-driver".into(), plugin.into()]);
     }
     for copier in copiers {
@@ -453,13 +454,23 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
         shown(&init.felixd),
         escape(init.namespace.as_bytes()),
         shown(&init.admission),
-        crate::controlplane::DRIVERS.join(" and "),
+        crate::controlplane::driver_plugins()
+            .collect::<Vec<_>>()
+            .join(", "),
     );
     if init.namespace == SYSTEM {
         let _ = writeln!(
             text,
             "Admission takes the tenant's rules from felixd-system on each core machine that has \
              joined, which fx asks the issuer for."
+        );
+    }
+    if init.namespace == SYSTEM {
+        let names: Vec<&str> = logs::OF_SERVICES.iter().map(|(name, _)| *name).collect();
+        let _ = writeln!(
+            text,
+            "Then it makes what the machines' services keep there, if it isn't there: {}.",
+            names.join(", ")
         );
     }
     if init.programs.is_some() {
@@ -470,6 +481,12 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
              take ten minutes on a new cluster.",
             ids.join(", "),
             shown(&init.felixd)
+        );
+        let streams = programs::PROGRAMS.iter().flat_map(|p| p.said_by_machines());
+        let _ = writeln!(
+            text,
+            "It makes the streams that the machines' services write to for them: {}.",
+            streams.collect::<Vec<_>>().join(", ")
         );
     }
     let _ = writeln!(
@@ -536,7 +553,7 @@ pub(crate) struct Kept<'a> {
 }
 
 /// Opens the control plane as the operator, with the token in a file.
-pub(crate) type Open<'a> = &'a mut dyn FnMut(&Path) -> Result<Box<dyn Features>, String>;
+pub(crate) type Open<'a> = &'a mut dyn FnMut(&Path) -> Result<Box<dyn Setup>, String>;
 
 /// `fx cluster init --yes`: both tokens, the publishers' feature, `felixd
 /// init` once and then a `felixd run` for each program, until one fails. Each
@@ -574,6 +591,13 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
         last: "felixd init".to_owned(),
         exit,
     };
+    if init.namespace == SYSTEM && ended.exit == Exit::Code(0) {
+        let held = tokens(link)?;
+        let mut felix = open(&held.controlplane)?;
+        for (name, what) in logs::OF_SERVICES {
+            felix.make(&init.namespace, name, what)?;
+        }
+    }
     let Some(dir) = &init.programs else {
         return Ok(ended);
     };
@@ -582,6 +606,13 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
             break;
         }
         let held = tokens(link)?;
+        for stream in program.said_by_machines() {
+            open(&held.controlplane)?.make(
+                &init.namespace,
+                stream,
+                logs::What::Stream(logs::Kept::ForGood),
+            )?;
+        }
         let args = programs::run_args(c, init, dir, &held, program);
         ended = Ended {
             last: format!("felixd run for {}", program.id),

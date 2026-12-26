@@ -105,10 +105,21 @@ pub(crate) enum Command {
     /// `fx volume ...` and `fx network ...`: one typed request about a
     /// volume, a network or the VM one is given to.
     Typed(Box<crate::typed::Given>),
+    /// `fx image upload|list|delete`.
+    Image(Box<crate::image::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx credential ...`: a stored password or key set, made, ended,
+    /// deleted or listed.
+    Credential(Box<crate::credential::Given>),
+    /// `fx credential recovery-key`.
+    RecoveryKey(Box<crate::credential::RecoveryKey>),
     /// `fx quota ls`: what each person has and may have. It reads only.
     QuotaList(Box<crate::quota::List>),
+    /// `fx volume snapshots <volume>`: a volume's snapshots, read.
+    VolumeSnapshots(Box<crate::typed::Snapshots>),
+    /// `fx backup list [<vm>]`: the backup controller's records, read.
+    BackupList(Box<crate::backup::List>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
@@ -166,14 +177,21 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
-       fx volume create <name> --size <GiB> [--image <namespace>/<id>]
+       fx volume create <name> --size <GiB> [--copies 1|2]
+             [--image <namespace>/<name>|--from <volume>/<snapshot>
+              |--from-backup <vm>/<backup>[/<disk>]]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
        fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
        fx volume delete <name> [--wait-secs <n>] [--json] [settings]
+       fx volume use-copy <volume> --machine <id> --machine-off
+             [--wait-secs <n>] [--json] [settings]
        fx volume attach <volume> <vm> [--serial <serial>] [--wait-secs <n>]
              [--json] [settings]
        fx volume detach <volume> <vm> [--wait-secs <n>] [--json] [settings]
+       fx volume snapshot|rollback|delete-snapshot <volume> <snapshot>
+             [--wait-secs <n>] [--json] [settings]
+       fx volume snapshots <volume> [--json] [settings]
        fx network create <name> [--private|--lan] --subnet <cidr>
              --pool <first>-<last> [--gateway <ip>] [--dns <ip>]...
              [--vlan <n>] [--wait-secs <n>] [--json] [settings]
@@ -190,21 +208,47 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx quota delete <principal|everyone> [--wait-secs <n>] [--json] [settings]
        fx quota ls [--json] [settings]
        fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
-             [--image <namespace>/<id>] [--network <network>[=<ip>]]...
-             [--label <label>]...
+             [--image <namespace>/<name>] [--network <network>[=<ip>]]...
+             [--label <label>]... [--machine <id>] [--spread <group>]
              [--user <name> [--ssh-key <file>]... [--host-name <name>]]
              [--wait-secs <n>] [--json] [settings]
        fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
-       fx vm start|stop <name> [--wait-secs <n>] [--json] [settings]
+       fx vm start <name> [--wait-secs <n>] [--json] [settings]
+       fx vm stop <name> [--force | --within <seconds>] [--wait-secs <n>]
+             [--json] [settings]
+       fx vm restart <name> [--force | --within <seconds>] [--wait-secs <n>]
+             [--json] [settings]
        fx vm delete <name> --volumes keep|delete [--wait-secs <n>] [--json]
              [settings]
        fx vm reconfigure <name> [--vcpus <n>] [--memory <size>]
              [--wait-secs <n>] [--json] [settings]
+       fx vm reconfigure <name> [--machine <id>] [--spread <group>]
+             [--wait-secs <n>] [--json] [settings]
        fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
              [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx backup now <vm> [--wait-secs <n>] [--json] [settings]
+       fx backup schedule <vm> --every <n>h|<n>d|<n>w [--keep-last <n>]
+             [--keep-daily <n>] [--keep-weekly <n>] [--keep-monthly <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx backup schedule <vm> --off [--wait-secs <n>] [--json] [settings]
+       fx backup list [<vm>] [--json] [settings]
        fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
              --dry-run [--max-inputs <n>] [--json] [settings]
+       fx image upload <file> --name <name> [--kind disk|iso] [--sha256 <hex>]
+             [--store-ca <file>] [--wait-secs <n>] [--json] [settings]
+       fx image list [--json] [settings]
+       fx image delete <name> [--store-ca <file>] [--wait-secs <n>] [--json]
+             [settings]
+       fx credential set <name> --for <target>... [--note <text>]
+             [--credentials-root <file>] [--wait-secs <n>] [--json] [settings]
+       fx credential make <name> --for cluster=<key> [--bytes <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx credential ls [--json] [settings]
+       fx credential end <name> --version <n> [--wait-secs <n>] [--json]
+             [settings]
+       fx credential rm <name> [--wait-secs <n>] [--json] [settings]
+       fx credential recovery-key [--yes] control plane settings
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -230,6 +274,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
+       fx node forget <machine> --machine-off [--wait-secs <n>] [--json] [settings]
        fx vm import <backup|export> --dry-run [--name <name>]
              or --conf <id>.conf [--disk <drive>=<file>]... in place of the file
              [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
@@ -257,7 +302,11 @@ offset or time on vm-placement's output stream, or a machine's last fact on
 sys.facts; why walks back from the output that set it. Specs, volumes'
 records and their history are read in the system namespace, where
 vm-placement runs; the rest in the namespace connected to. A deleted VM or
-volume has no path, and at before its delete still shows it.
+volume has no path, and at before its delete still shows it. A VM that
+vm-placement placed and whose machine refuses something for it, such as
+its disk, has no desired state until that is done: ls /vm lists it from
+vm-placement's record with its state and the machine's reason, and cat
+/vm/<name> shows that record for any VM.
 
 /net/<name> is a network the address controller keeps a record of, in
 system: ls /net lists each with its kind, VLAN, range and pool, cat
@@ -350,11 +399,18 @@ the answer of vm-placement, for volumes and VMs, or of the address
 controller, for networks. A refusal prints the word a program compares and
 the reason, from whichever said no; it exits 1. volume create makes a volume
 on no machine until the first VM that uses it, unless --machine or --label
-says where now; --size is in GiB. A volume only grows. attach and detach read
+says where now; --size is in GiB. With --copies 2 it is kept on two machines,
+and its VM can start on either. A volume only grows. attach and detach read
 the VM's description as admission last granted it and send it whole, with
 one disk or card more or less, as a reconfigure that names the latest
 request about the VM, so a change someone made in between is refused, not
-undone. A VM sees the change from its next start. network create makes a
+undone. A VM sees the change from its next start. volume snapshot takes a
+snapshot of a volume while no VM has it open, rollback puts the volume back
+to one, and delete-snapshot deletes one; each is answered at once, and the
+volume's record says when its machine has done it, which volume snapshots
+reads: its snapshots, the oldest first, and a roll back under way. volume
+create --from <volume>/<snapshot> makes a new volume from one, on that
+volume's machine, at least as large as the snapshot. network create makes a
 --private network (the default) or the one --lan, on the machines' own
 network, whose --pool you set aside in the home's router. network change
 reads the network's record from the address controller and sends it whole
@@ -368,23 +424,53 @@ also where that is more. set replaces the whole quota, so what it doesn't
 name is not limited. A person's own quota stands in place of everyone's. ls
 says what each person has, and may have.
 
+credential keeps passwords and keys for the cluster
+(docs/components/credentials.md), and shows none again. set asks for the value
+on the terminal, twice, or reads it from standard input, seals it here to the
+core machines' keys and sends that; --for says where it may go:
+iscsi=<ip>:<port>, ceph=<ip>:<port>,..., web=https://.../ or bucket=https://...,
+up to 8 of them. It becomes the next version. --credentials-root, or
+FX_CREDENTIALS_ROOT, is trust/credentials.pem of any machine of the cluster,
+which says whose keys to seal to. make has a core machine draw a key of the
+cluster's own. end stops one version and rm all of them. Each is signed with
+your own key (--cert-file and --key-file), sent in system, and waits up to 60
+seconds (or --wait-secs) for admission's decision and as long again for the core machines;
+more than half of them have to take it. It exits 1 when it was refused or
+somebody else set the version first, and 2 when it is not known yet or a
+machine that is away may still give the value out. recovery-key makes the key
+that opens every value without the cluster, prints it once and, with --yes,
+names it at the control plane, with an operator's token.
+
 vm create makes a VM and starts it once vm-placement has put it on a
 machine and made its new volumes there. --disk is new:<size>, a new volume,
-with ,image=<namespace>/<id>, ,name=<volume> or neither, or the name of a
+with ,image=<namespace>/<name>, ,name=<volume> or neither, or the name of a
 volume that is there; either takes ,serial=<serial>, ,boot and ,ro. The disk
 that says boot boots, or else the first, and --image fills it, so it has to
 be new. --memory is in MiB, or with M, MiB, G or GiB, such as 2GiB. --user,
 --ssh-key (a public key file) and --host-name are told to cloud-init. -f
 gives the description whole as JSON, the body of ninelives:vm/create@1, in
-place of the flags. Everything vm-placement would refuse of a description by
-itself is refused before sending. start and stop turn a VM on and off: stop
+place of the flags. --machine names the one machine it runs on, and --spread
+a group of yours whose VMs run on different machines. Everything
+vm-placement would refuse of a description by itself is refused before
+sending. start and stop turn a VM on and off: stop
 powers it down and ends it after the driver's own limit. delete takes it off
 its machine and says what becomes of its volumes, kept for another VM or
-deleted with it. reconfigure changes its --vcpus or --memory, or sends a
-description whole with -f, as describe prints it, every disk named by its
-volume; the VM sees it from its next start. describe prints that
+deleted with it. reconfigure changes its --vcpus or --memory, or its
+--machine or --spread (a VM isn't moved, so --machine can name only the one
+it is on), or sends a description whole with -f, as describe prints it,
+every disk named by its volume; the VM sees it from its next start. describe prints that
 description, and on standard error the --if to send it back with, so a change
 someone made in between is refused, not undone.
+
+image keeps the images that VMs and volumes are made from, by name
+(docs/components/vm-images.md): <namespace>/<name>, or <name> for
+default/<name>. upload reads a raw disk, a qcow2 or an ISO, checks it against
+--sha256, the sum its publisher lists, converts a qcow2, encrypts it and sends
+it to the cluster's object storage. One that stopped goes on where it was when
+it is uploaded again. The storage's certificate is checked against the CAs
+this computer trusts, or the ones in --store-ca or FX_STORE_CA. delete takes
+the image out of the library and deletes its bytes; the disks made from it
+stay.
 
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
@@ -402,8 +488,9 @@ people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
 volume.attach, volume.force, volume.snapshot, volume.rollback, network.create,
 network.change, network.delete, network.attach, network.lan, network.vlan,
-image.read, image.upload, image.delete, node.reboot, node.poweroff,
-node.view, library.offer, app.start, app.stop, app.update,
+image.read, image.upload, image.delete, node.reboot, node.poweroff, node.forget,
+node.view, credential.set, credential.delete, credential.cluster,
+library.offer, app.start, app.stop, app.update,
 alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
 begins web-, and .* every one ('.' is any one character). An image is
@@ -472,10 +559,10 @@ Issuer settings, for fx issuer and fx node replace --yes, each required:
 
 Control plane settings, for fx issuer make-token, which first grants the new
 node what only it may do (its broker its node, a worker's drivers their claim
-on it), for fx issuer remove-operator --yes, which then revokes the operator's
-Felix principal, for fx node replace --yes, and for fx grant and fx revoke:
---control-plane <host:port>
-(FX_CONTROL_PLANE), whose host is the name on its certificate, with
+on it and its console service its VMs' consoles), for fx issuer remove-operator
+--yes, which then revokes the operator's Felix principal, for fx node replace
+--yes, and for fx grant and fx revoke: --control-plane <host:port>
+(FX_CONTROL_PLANE), whose host is a name or an address on its certificate, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
 when it asks for a certificate.
 
@@ -539,9 +626,12 @@ pub(crate) fn parse(
                 .map(|g| Command::Grant(Box::new(g)));
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("credential") => return crate::credential::parse(args.as_slice(), env),
         Some("undo") => return crate::undo::parse(args.as_slice(), env),
+        Some("image") => return crate::image::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
+        Some("backup") => return crate::backup::parse(args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
@@ -555,6 +645,9 @@ pub(crate) fn parse(
             let rest: Vec<String> = args.cloned().collect();
             if rest.iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
+            }
+            if rest.first().map(String::as_str) == Some("forget") {
+                return crate::typed::parse("node", &rest, env);
             }
             return crate::replace::parse(&rest, env).map(|ask| Command::Replace(Box::new(ask)));
         }

@@ -12,8 +12,8 @@ use crate::ui::{Panel, ReadNotice, Scroll};
 use crate::volumes::kept::{Entry, Kept, NAMESPACE, Record};
 
 /// Said once on each of these pages.
-const MISSING: &str = "Not available yet: the room a volume uses, its snapshots, the VM it was \
-    made for, its history, and whether a VM it was detached from still has it open.";
+const MISSING: &str = "Not available yet: the room a volume uses, its snapshots, the machines of \
+    a volume that is kept on two, the VM it was made for, its history, and whether a VM it was detached from still has it open.";
 
 /// The machines, as they were last read.
 #[derive(Default)]
@@ -64,7 +64,7 @@ fn state(e: &Entry, machines: &Machines) -> (u8, &'static str, &'static str) {
     match state {
         crate::volumes::State::MachineDown(_) => (1, dot(word), word),
         // Whether its machine is up is not known, so nor is whether it is well.
-        _ if !machines.lists(record.host.as_deref()) => (3, "dim", word),
+        _ if record.twice || !machines.lists(record.host.as_deref()) => (3, "dim", word),
         _ => (3, dot(word), word),
     }
 }
@@ -234,7 +234,7 @@ pub(super) fn Volumes() -> Element {
                                     }
                                     if let Ok(r) = &e.record {
                                         td { class: "mono", "{size(r.length)}" }
-                                        td { OnMachine { host: r.host.clone(), unlisted: machines.unlisted(r.host.as_deref()) } }
+                                        td { OnMachine { host: r.host.clone(), twice: r.twice, unlisted: machines.unlisted(r.host.as_deref()) } }
                                         td {
                                             if let Some(name) = &r.vm {
                                                 Link { class: "mono", to: vm(name), "{name}" }
@@ -268,7 +268,10 @@ pub(super) fn Volumes() -> Element {
 
 /// A link to the machine a volume is on.
 #[component]
-fn OnMachine(#[props(!optional)] host: Option<String>, unlisted: bool) -> Element {
+fn OnMachine(#[props(!optional)] host: Option<String>, twice: bool, unlisted: bool) -> Element {
+    if twice {
+        return rsx! { "two machines" };
+    }
     let Some(host) = host else {
         return rsx! {
             span { class: "muted", "none yet" }
@@ -342,7 +345,7 @@ pub(super) fn Volume(name: String) -> Element {
                         dt { "Size" }
                         dd { class: "mono", "{size(r.length)}" }
                         dt { "Machine" }
-                        dd { OnMachine { host: r.host.clone(), unlisted: machines.unlisted(r.host.as_deref()) } }
+                        dd { OnMachine { host: r.host.clone(), twice: r.twice, unlisted: machines.unlisted(r.host.as_deref()) } }
                         dt { "Attached to" }
                         dd {
                             if let Some(name) = &r.vm {
@@ -365,6 +368,9 @@ pub(super) fn Volume(name: String) -> Element {
                                 "{decision(r)} in {NAMESPACE}"
                             }
                         }
+                    }
+                    if r.twice {
+                        p { class: "note", "This page does not say yet which machines keep it, or whether both are up." }
                     }
                     if machines.unlisted(r.host.as_deref()) {
                         p { class: "note", "{machine(r)} is not in the list of machines, so whether it is up is not known." }
@@ -418,12 +424,13 @@ mod tests {
                 "attic",
                 "cold-store",
                 "ledger",
-                "reports"
+                "reports",
+                "vault"
             ]
         );
         assert_eq!(
             summary(&all, &read()),
-            "7 volumes, 1 with a problem, 1 on a machine that is down, 1 not readable."
+            "8 volumes, 1 with a problem, 1 on a machine that is down, 1 not readable."
         );
         assert_eq!(summary(&[named("ledger")], &read()), "1 volume.");
     }

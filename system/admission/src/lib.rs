@@ -20,6 +20,7 @@
 mod alerts;
 mod apps;
 mod backups;
+mod credentials;
 mod images;
 mod library;
 mod machines;
@@ -161,6 +162,12 @@ pub const TYPES: &[TypeRule] = &[
         machines::stop,
     ),
     rule(
+        "ninelives:node/forget@1",
+        "node.forget",
+        &[],
+        machines::forget,
+    ),
+    rule(
         "ninelives:library/offer@1",
         library::OFFER,
         &[],
@@ -202,6 +209,30 @@ pub const TYPES: &[TypeRule] = &[
     ),
     rule(nl_quota::SET, quotas::SET, &[], quotas::set),
     rule(nl_quota::DELETE, quotas::SET, &[], quotas::delete),
+    rule(
+        "ninelives:credential/set@1",
+        credentials::SET,
+        &[],
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/make@1",
+        credentials::SET,
+        credentials::ALSO,
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/end@1",
+        credentials::SET,
+        &[],
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/delete@1",
+        credentials::DELETE,
+        &[],
+        credentials::any,
+    ),
 ];
 
 /// The streams any workload may read though they are another's: the decisions

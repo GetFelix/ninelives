@@ -1,18 +1,19 @@
 # The one file to edit when the status changes. The home page and the roadmap
-# both read it. status is one of: done, active, next, planned.
+# both read it. status is one of: done, active, next, planned. A milestone is done
+# when none of its issues is open any more, on this list or on GitHub.
 # Issues are struck through once GitHub says they are done (scripts/fetch_issues.py).
 # Keep the lists in step with the GitHub milestones.
 
 [project]
 stage = "Early build"
-summary = "An image builds and boots in qemu on x86_64 and aarch64, with our own init as PID 1. In CI, machines with the production image join and form a cluster by themselves, and a test image runs Felix and felixd on three VMs and checks a failover."
-updated = "2026-12-25"
+summary = "Machines that boot our images join and form a cluster, and a VM made with fx runs on it and keeps its files over a restart. CI checks this in qemu. Nothing runs on real hardware yet, and there is no release."
+updated = "2026-12-26"
 
 [[milestones]]
 id = "M0"
 number = 1
 title = "Boots in a VM"
-status = "active"
+status = "done"
 proves = "The image can be built the same way every time, and CI can boot it. Every later test stands on this."
 ends = "An image boots in qemu on x86_64 and aarch64, and CI boots it on every pull request."
 issues = [
@@ -46,18 +47,23 @@ issues = [
   { n = 265, title = "CI: three-VM Felix and felixd smoke test that kills the lease holder" },
   { n = 51, title = "Test against felixd's main branch nightly" },
   { n = 52, title = "Bump images/components.toml when felixd or Felix releases" },
+  { n = 73, title = "Mint a machine's credentials from its join token" },
+  { n = 266, title = "Bring the docs and this site in step with the code" },
 ]
 
 [[milestones]]
 id = "M2"
 number = 3
 title = "Survives losing a machine"
-status = "planned"
+status = "active"
 proves = "The central claim: kill a machine and its workload carries on elsewhere with nothing lost or repeated."
 ends = "Five VMs (three core, two storage) form a cluster, run a workload, lose one VM, and the workload continues. CI runs this."
 issues = [
   { n = 7, title = "Five-VM demo: lose a machine, keep the workload" },
   { n = 268, title = "Attested join for core and issuer machines" },
+  { n = 269, title = "Security events on a signed stream" },
+  { n = 72, title = "No workloads on core machines unless an operator allows them" },
+  { n = 58, title = "Felix benchmarks on the NineLives image" },
   { n = 54, title = "Boot the image's root on Asterinas in CI" },
   { n = 53, title = "Review the kernel decision once M2 passes" },
 ]
@@ -66,14 +72,17 @@ issues = [
 id = "M3"
 number = 7
 title = "Resources on the log"
-status = "planned"
+status = "active"
 proves = "One real action on real infrastructure, end to end, that survives a frozen lease holder."
 ends = "The actuation contract, one controller and one hypervisor, fx why through effects, and what-if replay."
 issues = [
   { n = 260, title = "Actuation contract: effects, drivers and fenced targets" },
   { n = 261, title = "Fault test: a lease holder frozen between start and perform" },
+  { n = 262, title = "Threat model: what can go wrong when the log acts" },
   { n = 263, title = "What-if replay: run a changed control program over recorded inputs" },
   { n = 264, title = "A VM placement controller and one hypervisor, end to end" },
+  { n = 71, title = "Require a review before a merge to main" },
+  { n = 267, title = "Owners for the security-critical paths" },
 ]
 
 [[milestones]]
@@ -88,19 +97,23 @@ issues = [
   { n = 9, title = "Signed images and secure boot" },
   { n = 60, title = "Encryption at rest" },
   { n = 66, title = "Authenticated, fresh, safe updates" },
+  { n = 107, title = "A signed updater for the trust roots" },
 ]
 
 [[milestones]]
 id = "M5"
 number = 5
 title = "System programs on the log"
-status = "planned"
+status = "active"
 proves = "The operating system is made of programs on the log, so its own decisions can be replayed like any other workload's."
 ends = "The scheduler and the name service run as programs on the log, with fx as the client people ask them through."
 issues = [
   { n = 10, title = "Scheduler as a program on the log" },
   { n = 11, title = "Name service and namespace tree" },
   { n = 12, title = "fx shell" },
+  { n = 273, title = "System programs run on core machines only" },
+  { n = 274, title = "Read path for operators: record formats, a read-only role and views" },
+  { n = 505, title = "Paths for VMs, machines, volumes, networks, apps and the library" },
 ]
 
 [[milestones]]
@@ -115,6 +128,57 @@ issues = [
   { n = 14, title = "Raspberry Pi image" },
 ]
 
+# The two that run beside the numbered ones.
+[[milestones]]
+id = "VMs"
+mark = "+"
+number = 9
+title = "VMs on three machines"
+status = "active"
+proves = "NineLives can run the VMs of a home lab or a small company, on machines of its own."
+ends = "Three real x86_64 servers form a cluster and run VMs made in Mission Control. A VM survives the loss of its machine, and fx why explains each step."
+issues = [
+  { n = 504, title = "Admission decides VM, machine, plugin and library requests" },
+  { n = 506, title = "The controller that places and runs VMs" },
+  { n = 327, title = "Local VM volumes" },
+  { n = 328, title = "Image library: ISO and cloud images" },
+  { n = 329, title = "cloud-init seed disks from the VM spec" },
+  { n = 330, title = "Guest bridge and VLANs per machine" },
+  { n = 331, title = "Guest IP leases on the log" },
+  { n = 332, title = "VM console through an authenticated proxy" },
+  { n = 333, title = "Restart a VM on another machine after its host is lost" },
+  { n = 325, title = "Mission Control manages VMs and machines" },
+  { n = 334, title = "Mission Control: resource tree, VM page and create wizard" },
+  { n = 335, title = "Mission Control: machine page" },
+  { n = 481, title = "Mission Control: from sample data to a live app" },
+  { n = 326, title = "Boot and join on a bare-metal x86_64 server" },
+]
+
+[[milestones]]
+id = "Prod"
+mark = "+"
+number = 8
+title = "Production hardening"
+status = "active"
+proves = "An image is safe to give to other people."
+ends = "Everything on this list is done before the first image is published. A development cluster doesn't wait for it."
+issues = [
+  { n = 49, title = "CI: check that the image stays on standard system calls" },
+  { n = 50, title = "Fault injection on a schedule" },
+  { n = 57, title = "Security advisories open rebuild pull requests" },
+  { n = 59, title = "Authenticated time" },
+  { n = 61, title = "CPU microcode and mitigations" },
+  { n = 67, title = "Rebuild reproducible components before pinning" },
+  { n = 74, title = "Every security gap that the threat model found" },
+  { n = 75, title = "Wipe and rejoin a compromised machine" },
+  { n = 255, title = "The boot count goes on after a boot with many records" },
+  { n = 270, title = "PID 1 watches for clock jumps" },
+  { n = 271, title = "Fuzz the join's parsers, and test the seccomp filters" },
+  { n = 272, title = "init: freeze its scope and re-decide 0002" },
+  { n = 370, title = "init: check what a built filter does" },
+  { n = 620, title = "Release workflow, with provenance" },
+]
+
 # The big choices, shown on the home page, the roadmap and the design index.
 # Open ones first. When one is decided, set decided = true, put the decision in
 # "answer" and link its record in docs/decisions/.
@@ -123,6 +187,12 @@ title = "How does a machine upgrade?"
 answer = "A/B root partitions that switch on reboot and fall back on a failed boot."
 link = "https://github.com/GetFelix/ninelives/issues/8"
 label = "Issue #8"
+
+[[questions]]
+title = "Who may reach a VM?"
+answer = "Rules for each VM as data that a small program in the kernel reads, so nothing changes the packet filter after boot."
+link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0023-vm-firewall-rules.md"
+label = "Decision 0023, proposed"
 
 [[questions]]
 title = "Linux or our own kernel?"
@@ -158,3 +228,24 @@ decided = true
 answer = "A single-use join token bound to a role gets a machine its first certificate. Certificates last 24 hours and renew only while the machine is a member."
 link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0008-ca-keys-and-machine-certificates.md"
 label = "Decision 0008"
+
+[[questions]]
+title = "How does the log act on real things?"
+decided = true
+answer = "Every action carries a number that its target checks, so a machine that froze and lost its turn can't start a VM or change a disk a second time."
+link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0013-actuation-contract.md"
+label = "Decision 0013"
+
+[[questions]]
+title = "Where does a VM's disk live?"
+decided = true
+answer = "In a plain file on its machine. It can have a second copy on another machine, so the VM can start there when its own is lost."
+link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0022-vm-disks-on-two-machines.md"
+label = "Decision 0022"
+
+[[questions]]
+title = "Are disks encrypted?"
+decided = true
+answer = "Yes, from the first boot, with a key that only the machine's own TPM opens. It is not built, and a test on a real disk comes first."
+link = "https://github.com/GetFelix/ninelives/blob/main/docs/decisions/0037-encryption-at-rest.md"
+label = "Decision 0037"

@@ -56,6 +56,10 @@ fn ask(of: &str, words: &[&str]) -> Ask {
     parsed(of, words).unwrap().ask
 }
 
+fn refused(of: &str, words: &[&str]) -> String {
+    parsed(of, words).unwrap_err()
+}
+
 fn body(of: &str, words: &[&str]) -> Value {
     ask(of, words).request().unwrap().body
 }
@@ -92,6 +96,10 @@ fn volume_requests_carry_the_bodies_vm_placement_reads() {
         body("volume", &["create", "pg", "--size", "1", "--label", "ssd"]),
         json!({"size_gib": 1, "on": {"labels": ["ssd"]}})
     );
+    // One copy is what a volume has, so it isn't said.
+    let copies = |n| body("volume", &["create", "pg", "--size", "1", "--copies", n]);
+    assert_eq!(copies("1"), json!({"size_gib": 1}));
+    assert_eq!(copies("2"), json!({"size_gib": 1, "copies": 2}));
     let grow = ask("volume", &["grow", "pgdata", "--size", "200"])
         .request()
         .unwrap();
@@ -103,6 +111,144 @@ fn volume_requests_carry_the_bodies_vm_placement_reads() {
     assert_eq!(
         (delete.kind.as_str(), delete.body),
         ("ninelives:volume/delete@1", json!({}))
+    );
+}
+
+#[test]
+fn a_volume_of_a_backup_names_the_vm_the_backup_and_the_disk() {
+    let of = |given: &str| {
+        let words = ["create", "back", "--size", "20", "--from-backup", given];
+        let body = body("volume", &words);
+        nl_vm_placement::body::volume(&body).unwrap();
+        body
+    };
+    assert_eq!(
+        of("db/20261226T0300Z-7"),
+        json!({"size_gib": 20, "backup": {"vm": "db", "id": "20261226T0300Z-7", "disk": 0}})
+    );
+    assert_eq!(of("db/b_1.2/7")["backup"]["disk"], 7);
+    for bad in ["db", "db/", "DB/b", "db/b/8", "db/b/x", "db/b/1/2", "db/.."] {
+        let said = refused(
+            "volume",
+            &["create", "v", "--size", "1", "--from-backup", bad],
+        );
+        assert!(said.contains("fx backup list"), "{bad}: {said}");
+    }
+    let two = [
+        "create",
+        "v",
+        "--size",
+        "1",
+        "--from-backup",
+        "db/b",
+        "--from",
+        "a/b",
+    ];
+    assert!(refused("volume", &two).contains("give one of"));
+}
+
+#[test]
+fn snapshot_requests_carry_the_bodies_vm_placement_reads() {
+    // volumes-and-networks.md's table, as vm-placement's body::snapshot and
+    // admission's rules read them: the volume is the key, the snapshot the
+    // body's name.
+    for (word, kind) in [
+        ("snapshot", "ninelives:volume/snapshot@1"),
+        ("rollback", "ninelives:volume/rollback@1"),
+        ("delete-snapshot", "ninelives:volume/delete-snapshot@1"),
+    ] {
+        let request = ask("volume", &[word, "pgdata", "monday"])
+            .request()
+            .unwrap();
+        assert_eq!(request.kind, kind);
+        assert_eq!((request.key.as_str(), request.seen), ("pgdata", None));
+        assert_eq!(request.body, json!({"name": "monday"}));
+    }
+    assert_eq!(
+        ask("volume", &["rollback", "pgdata", "monday"]).command(),
+        "volume rollback"
+    );
+    // A volume from a snapshot names it in place of an image.
+    assert_eq!(
+        body(
+            "volume",
+            &[
+                "create",
+                "pg-copy",
+                "--size",
+                "100",
+                "--from",
+                "pgdata/monday"
+            ]
+        ),
+        json!({"size_gib": 100, "from": "pgdata/monday"})
+    );
+    for words in [
+        vec!["create", "c", "--size", "1", "--from", "pgdata"],
+        vec!["create", "c", "--size", "1", "--from", "pgdata/Monday"],
+        vec![
+            "create",
+            "c",
+            "--size",
+            "1",
+            "--from",
+            "a/b",
+            "--image",
+            "lib/debian",
+        ],
+        vec!["grow", "c", "--size", "2", "--from", "a/b"],
+        vec!["snapshot", "pgdata"],
+        vec!["snapshot", "pgdata", "Monday"],
+        vec!["rollback", "pgdata", "monday", "--size", "1"],
+        vec!["snapshots", "pgdata", "--wait-secs", "5"],
+        vec!["snapshots", "pgdata", "monday"],
+        vec!["snapshots"],
+    ] {
+        assert!(parsed("volume", &words).is_err(), "{words:?}");
+    }
+}
+
+#[test]
+fn snapshots_reads_and_sends_nothing() {
+    let mut args: Vec<String> = ["snapshots", "pgdata", "--json"]
+        .map(str::to_owned)
+        .to_vec();
+    args.extend(settings());
+    let Command::VolumeSnapshots(asked) = parse("volume", &args, &env).unwrap() else {
+        panic!("a read")
+    };
+    assert_eq!((asked.volume.as_str(), asked.json), ("pgdata", true));
+}
+
+/// pgdata's record as `VolumeOut::write` writes it, with two snapshots, the
+/// second still being taken, and a roll back to the first under way.
+const SNAPPED: &str = r#"{"format":1,"host":"pve-2","id":"v5","length":107374182400,"made":5,"owner":"ann","restoring":"monday","snapshots":[{"length":107374182400,"made":40,"name":"monday"},{"length":107374182400,"made":52,"name":"tuesday","state":"taking"}],"vm":"db"}"#;
+
+#[test]
+fn a_volumes_snapshots_are_read_from_its_record() {
+    let mut log = MemLog::default();
+    let value: Value = serde_json::from_str(SNAPPED).unwrap();
+    log.put(PLACEMENT, 0, out("out", "volume/pgdata", &value));
+    let (volume, at) = run(snapshots(&log, "pgdata")).unwrap();
+    assert_eq!(at, 0);
+    assert_eq!(
+        snapshots_text("pgdata", &volume, at),
+        "pgdata: 2 snapshots, the oldest first, by wl.vm-placement.out:0 in system\n\
+         monday  100 GiB  made by decision 40\n\
+         tuesday  100 GiB  made by decision 52  taking\n\
+         being put back to monday\n"
+    );
+    let shown: Value = serde_json::from_str(&snapshots_json("pgdata", &volume, at)).unwrap();
+    assert_eq!(shown["snapshots"][1]["state"], "taking");
+    assert_eq!(shown["restoring"], "monday");
+    assert_eq!(
+        (shown["offset"].clone(), shown["complete"].clone()),
+        (json!(0), json!(true))
+    );
+    assert!(
+        run(snapshots(&log, "nothing"))
+            .unwrap_err()
+            .contains("no record")
     );
 }
 
@@ -206,6 +352,10 @@ fn attach_and_detach_are_changes_of_the_vm() {
 fn what_nobody_would_take_is_refused_before_connecting() {
     let refused = [
         ("volume", vec!["create", "pg"]),
+        (
+            "volume",
+            vec!["create", "pg", "--size", "1", "--copies", "3"],
+        ),
         ("volume", vec!["create", "pg", "--size", "0"]),
         ("volume", vec!["create", "pg", "--size", "65537"]),
         ("volume", vec!["create", "pg", "--size", "1TiB"]),
@@ -389,8 +539,12 @@ fn out(name: &str, key: &str, value: &Value) -> Vec<u8> {
 struct System {
     log: RefCell<MemLog>,
     intake: RefCell<Vec<Value>>,
-    /// The controller's answer to the next request.
+    /// The controller's answer to every request but the next.
     answer: Value,
+    /// Its answer to the next.
+    next: RefCell<Option<Value>>,
+    /// Whether the library has every image, uploaded.
+    images: bool,
 }
 
 impl System {
@@ -415,6 +569,8 @@ impl System {
             log: RefCell::new(log),
             intake: RefCell::new(vec![json!({})]),
             answer,
+            next: RefCell::default(),
+            images: false,
         }
     }
 }
@@ -424,8 +580,15 @@ impl Log for System {
         self.log.borrow().page(stream, from, end).await
     }
 
-    async fn cache_get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, ReadError> {
-        panic!("no cache is read")
+    async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        assert_eq!((cache, key), ("views", "images/out/image/public/debian-13"));
+        let record = json!({"format": 1, "id": "ab".repeat(32), "kind": "disk", "length": 1,
+            "bytes": 1, "owner": "ann", "made": 0, "state": "uploaded"});
+        let entry = felixd_core::views::Entry {
+            at: 0,
+            value: felixd_core::views::Value::Payload(record.to_string().into_bytes()),
+        };
+        Ok(self.images.then(|| entry.encode()))
     }
 
     async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
@@ -452,15 +615,16 @@ impl Requests for System {
         let mut log = self.log.borrow_mut();
         let decision = json!({"format": 1, "request": tail, "id": "x", "outcome": "granted",
             "type": request["type"], "key": request["key"], "body": request["body"]});
-        log.put(DECIDED, 1, out("out", "x", &decision));
-        let answers = if request["type"].as_str().unwrap().contains("network/") {
-            "wl.ipam.out"
-        } else {
-            PLACEMENT
+        log.put(DECIDED, tail, out("out", "x", &decision));
+        let answers = match request["type"].as_str().unwrap() {
+            network if network.contains("network/") => "wl.ipam.out",
+            "ninelives:volume/use-copy@1" => "wl.volume-copies.out",
+            _ => PLACEMENT,
         };
-        let mut answer = self.answer.clone();
+        let mut answer = self.next.take().unwrap_or(self.answer.clone());
         answer["request"] = json!(tail);
-        log.put(answers, 2, out("answers", "1", &answer));
+        let key = tail.to_string();
+        log.put(answers, 1 + tail, out("answers", &key, &answer));
         Ok(Published::Written(tail))
     }
 }
@@ -469,6 +633,45 @@ fn send_with(answer: Value, ask: &Ask) -> (Done, Vec<Value>) {
     let system = System::new(answer);
     let done = run(send(&system, &system, ask, Duration::from_secs(5))).unwrap();
     (done, system.intake.into_inner())
+}
+
+#[test]
+fn a_disk_from_an_image_waits_until_the_controller_has_heard_of_it() {
+    let asks = [
+        ask(
+            "volume",
+            &[
+                "create",
+                "a",
+                "--size",
+                "1GiB",
+                "--image",
+                "public/debian-13",
+            ],
+        ),
+        Ask::VmCreate {
+            name: "a".to_owned(),
+            body: json!({"vcpus": 1, "memory_mib": 512,
+                "disks": [{"size_gib": 1, "image": "public/debian-13"}, {"volume": "b"}]}),
+        },
+    ];
+    for ask in asks {
+        for (images, word, sent) in [
+            (true, "no_image", 2),
+            (true, "image_not_ready", 2),
+            // It is no matter of time.
+            (true, "no_room", 1),
+            (false, "no_image", 1),
+        ] {
+            let mut system = System::new(json!({"format": 1, "outcome": "made"}));
+            let not_yet = json!({"format": 1, "outcome": "refused", "word": word, "reason": "r"});
+            system.next.replace(Some(not_yet));
+            system.images = images;
+            let done = run(send(&system, &system, &ask, Duration::from_secs(5))).unwrap();
+            assert_eq!(done.code(), u8::from(sent == 1), "{word}");
+            assert_eq!(system.intake.borrow().len(), 1 + sent, "{word}");
+        }
+    }
 }
 
 #[test]
@@ -674,6 +877,8 @@ fn with_network(record: &Value) -> System {
         log: RefCell::new(log),
         intake: RefCell::new(vec![json!({})]),
         answer: json!({"format": 1, "network": "lab", "outcome": "written"}),
+        next: RefCell::default(),
+        images: false,
     }
 }
 
@@ -832,13 +1037,79 @@ fn a_vm_is_made_and_its_machine_said() {
     );
     assert_eq!(sent[1]["body"], json!({}));
     assert!(text(&done).ends_with("changed, its machine starts it\n"));
-    let (done, _) = send_with(
-        changed,
-        &Ask::VmStop {
-            name: "db".to_owned(),
-        },
+    let stop = |forced, within_s| Ask::VmStop {
+        name: "db".to_owned(),
+        forced,
+        within_s,
+    };
+    let (done, sent) = send_with(changed.clone(), &stop(false, None));
+    assert_eq!(sent[1]["body"], json!({"how": "clean"}));
+    assert!(text(&done).ends_with("its machine powers it down, and ends it if it doesn't go\n"));
+    let (done, sent) = send_with(changed.clone(), &stop(false, Some(30)));
+    assert_eq!(sent[1]["body"], json!({"how": "clean", "within_s": 30}));
+    assert!(text(&done).ends_with("and ends it if it hasn't gone in 30 s\n"));
+    let (done, sent) = send_with(changed, &stop(true, None));
+    assert_eq!(sent[1]["body"], json!({"how": "forced"}));
+    assert!(text(&done).ends_with("its machine ends it at once\n"));
+}
+
+#[test]
+fn a_copy_is_taken_only_with_the_word_that_the_other_machine_is_off() {
+    fn words<'a>(more: &[&'a str]) -> Vec<&'a str> {
+        [&["use-copy", "pg"][..], more].concat()
+    }
+    let whole = words(&["--machine", "node-2", "--machine-off"]);
+    assert_eq!(
+        body("volume", &whole),
+        json!({"machine": "node-2", "confirmed_off": true})
     );
-    assert!(text(&done).contains("its machine powers it down"));
+    let without = parsed("volume", &words(&["--machine", "node-2"])).unwrap_err();
+    assert!(without.contains("--machine-off"), "{without}");
+    assert!(
+        parsed("volume", &words(&["--machine-off"]))
+            .unwrap_err()
+            .contains("--machine <id>")
+    );
+    assert!(
+        parsed("volume", &["grow", "pg", "--size", "2", "--machine-off"])
+            .unwrap_err()
+            .contains("use-copy")
+    );
+    // volume-copies has the record, so it answers.
+    let accepted = json!({"format": 1, "volume": "v1", "from": "node-2", "outcome": "accepted"});
+    let ask = Ask::VolumeUseCopy {
+        name: "pg".to_owned(),
+        machine: "node-2".to_owned(),
+    };
+    let (done, sent) = send_with(accepted, &ask);
+    assert_eq!(sent[1]["type"], "ninelives:volume/use-copy@1");
+    assert_eq!((done.sent.controller, done.code()), ("volume-copies", 0));
+    assert!(
+        text(&done).ends_with("accepted, pg is the copy on node-2 now, without what it lacked\n"),
+        "{}",
+        text(&done)
+    );
+}
+
+#[test]
+fn a_machine_is_forgotten_only_with_the_word_that_it_is_off() {
+    let whole = ask("node", &["forget", "worker-1", "--machine-off"]);
+    let without = parsed("node", &["forget", "worker-1"]).unwrap_err();
+    assert!(without.contains("--machine-off"), "{without}");
+    assert!(parsed("node", &["forget", "worker.1", "--machine-off"]).is_err());
+    assert!(parsed("node", &["forget", "--machine-off"]).is_err());
+    let forgotten = json!({"format": 1, "machine": "worker-1", "outcome": "forgotten",
+        "vms": ["db", "web"], "volumes": []});
+    let (done, sent) = send_with(forgotten, &whole);
+    assert_eq!(
+        sent[1],
+        json!({"format": 2, "type": "ninelives:node/forget@1", "key": "worker-1", "body": {}})
+    );
+    assert!(
+        text(&done).ends_with("forgotten, and with it the VMs db, web and the volumes none\n"),
+        "{}",
+        text(&done)
+    );
 }
 
 #[test]
@@ -881,6 +1152,64 @@ fn a_reconfigure_names_the_latest_grant_unless_given_one() {
         seen: None,
     };
     assert!(run(send(&system, &system, &other, Duration::from_secs(5))).is_err());
+}
+
+#[test]
+fn a_snapshot_and_a_roll_back_say_what_comes_next() {
+    let taking = json!({"format": 1, "volume": "pgdata", "outcome": "taking"});
+    let snapshot = Ask::VolumeSnapshot {
+        volume: "pgdata".to_owned(),
+        name: "monday".to_owned(),
+    };
+    let (done, sent) = send_with(taking, &snapshot);
+    assert_eq!(
+        sent[1],
+        json!({"format": 2, "type": "ninelives:volume/snapshot@1", "key": "pgdata",
+            "body": {"name": "monday"}})
+    );
+    assert_eq!(done.code(), 0);
+    assert!(
+        text(&done).ends_with(
+            "vm-placement (wl.vm-placement.out:2): taking, its machine takes it while no VM has \
+             pgdata open; fx volume snapshots pgdata says once it is taken\n"
+        ),
+        "{}",
+        text(&done)
+    );
+    let restoring = json!({"format": 1, "volume": "pgdata", "outcome": "restoring"});
+    let back = Ask::VolumeRollback {
+        volume: "pgdata".to_owned(),
+        name: "monday".to_owned(),
+    };
+    let (done, _) = send_with(restoring, &back);
+    assert!(text(&done).contains("restoring, its machine puts pgdata back to it"));
+    // The VM has to be off: vm-placement's refusal is shown with its word.
+    let running = json!({"format": 1, "volume": "pgdata", "outcome": "refused",
+        "word": "running", "reason": "its VM db is running; stop it first"});
+    let (done, _) = send_with(running, &back);
+    assert_eq!(done.code(), 1);
+    assert!(text(&done).contains("refused by vm-placement (wl.vm-placement.out:2): running: "));
+}
+
+#[test]
+fn pinning_a_vm_sends_its_description_whole_with_its_machine() {
+    let changed = json!({"format": 1, "vm": "db", "outcome": "changed"});
+    let pin = Ask::Vm {
+        vm: "db".to_owned(),
+        change: Change::Place {
+            machine: Some("pve-1".to_owned()),
+            spread: Some("db".to_owned()),
+        },
+    };
+    let (done, sent) = send_with(changed, &pin);
+    assert_eq!(done.command, "vm reconfigure");
+    assert_eq!(
+        sent[1],
+        json!({"format": 2, "type": "ninelives:vm/reconfigure@1", "key": "db", "if": 0,
+            "body": {"vcpus": 2, "memory_mib": 2048, "disks": [
+                {"volume": "db-disk0", "boot": true}, {"volume": "pgdata"}],
+                "machine": "pve-1", "spread": "db"}})
+    );
 }
 
 #[test]

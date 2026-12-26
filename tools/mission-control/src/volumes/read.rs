@@ -30,6 +30,7 @@ fn record(volume: &Volume) -> Record {
         made: volume.made,
         image: cleaned(&volume.image),
         host: cleaned(&volume.host),
+        twice: volume.copies > 1,
         vm: cleaned(&volume.vm),
         deleting: volume.deleting,
         refused: cleaned(&volume.refused),
@@ -81,6 +82,16 @@ mod tests {
             (pg.host, pg.vm, pg.image, pg.refused),
             (None, None, None, None)
         );
+    }
+
+    #[test]
+    fn a_volume_of_two_copies_is_known_as_one() {
+        let kept = super::kept(&found(&[(
+            "vault",
+            r#"{"format":1,"copies":2,"id":"v9","length":1,"made":9,"owner":"ann"}"#,
+        )]));
+        let vault = kept.volumes[0].record.clone().unwrap();
+        assert_eq!((vault.twice, vault.host), (true, None));
     }
 
     #[test]

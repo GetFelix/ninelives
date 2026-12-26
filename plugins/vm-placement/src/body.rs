@@ -98,7 +98,7 @@ fn yes() -> bool {
 }
 
 /// Where a volume made by itself goes, when the person decides early.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OnAsk {
     #[serde(default)]
@@ -118,6 +118,11 @@ pub struct VolumeAsk {
     /// ([`snapshot_of`]).
     #[serde(default)]
     pub from: Option<String>,
+    /// One disk of a backup to fill it from, in place of an image or a
+    /// snapshot (vm-backup.md, "Restore"): a restore always makes a new
+    /// volume.
+    #[serde(default)]
+    pub backup: Option<BackupAsk>,
     /// How many machines hold it: 1, and 2 once replicated volumes are
     /// measured (0022).
     #[serde(default = "one")]
@@ -129,6 +134,19 @@ pub struct VolumeAsk {
 fn one() -> u8 {
     1
 }
+
+/// One disk of a VM's backup: the VM by name, the backup's id as
+/// vm-backup's record has it, and the disk's place in the backup, from 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupAsk {
+    pub vm: String,
+    pub id: String,
+    pub disk: u8,
+}
+
+/// The most disks a backup has, as a VM has (vm-qemu).
+pub const MAX_BACKUP_DISKS: u8 = 8;
 
 /// The body of `volume/grow@1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -374,6 +392,18 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
             return Err(BodyError::Limit("a volume is of an image or a snapshot"));
         }
     }
+    if let Some(b) = &ask.backup {
+        if ask.image.is_some() || ask.from.is_some() {
+            return Err(BodyError::Limit(
+                "a volume is of an image, a snapshot or a backup",
+            ));
+        }
+        if !vm_name_ok(&b.vm) || !backup_id_ok(&b.id) || b.disk >= MAX_BACKUP_DISKS {
+            return Err(BodyError::Limit(
+                "backup is {vm, id, disk}: a VM's name, a backup's id, a disk from 0 to 7",
+            ));
+        }
+    }
     if !(1..=2).contains(&ask.copies) {
         return Err(BodyError::Limit("copies is not 1 or 2"));
     }
@@ -426,6 +456,17 @@ fn name_ok(s: &str) -> bool {
 /// A VM's name: 1 to 64 of `a-z`, `0-9` and `-`.
 pub fn vm_name_ok(s: &str) -> bool {
     name_ok(s)
+}
+
+/// A backup's id, as nl-backup takes one: 1 to 128 of ASCII letters,
+/// digits, `-`, `_` and `.`, and not `.` or `..`.
+pub fn backup_id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && s != "."
+        && s != ".."
 }
 
 /// A volume's name: 1 to 64 of `a-z`, `0-9` and `-`.

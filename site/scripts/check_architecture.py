@@ -3,7 +3,7 @@
 
   check_architecture.py               check, and write site/data/architecture_view.json
   check_architecture.py --base REV    the same, and print a reminder when the change since
-                                      REV touches something on the pages and not their data
+                                      REV touches something on the pages and not its line
 
 Reads site/data/architecture.toml, docs/decisions/ and site/content/architecture/. Run by
 build.sh, and by CI on every pull request.
@@ -27,6 +27,7 @@ DATA = "site/data/architecture.toml"
 REPO = "https://github.com/GetFelix/ninelives"
 STATES = ("runs", "built", "decided", "proposed")
 SHIPPED = 6  # how many the overview lists
+LATEST = 4   # how many merged changes a part lists, and twice that the roadmap
 
 
 def read_records(folder):
@@ -137,22 +138,42 @@ def view(data, records, is_dir):
             "things": things, "shipped": shipped[:SHIPPED], "pieces": pieces, "changed": changed}
 
 
+def merged(log):
+    """The changes in git's log, one `day<TAB>subject` a line, with a link to each pull request."""
+    out = []
+    for line in log.splitlines():
+        on, _, subject = line.partition("\t")
+        if m := re.fullmatch(r"(.*?)((?: \(#\d+(?:, #\d+)*\))*) \(#(\d+)\)", subject):
+            out.append({"date": on, "when": day(datetime.date.fromisoformat(on)), "title": m[1], "url": f"{REPO}/pull/{m[3]}"})
+    return out
+
+
+def latest(data):
+    """What was merged last, for all of it and for each part: by the code its things name, so
+    it moves on by itself. Tests and documents don't count, since many parts share them."""
+    def log(n, paths):
+        return merged(git("log", f"-{n}", "--first-parent", "--format=%cs%x09%s", "--", *paths))
+    out = {"all": log(2 * LATEST, [".", ":!site", ":!docs"])}
+    for p in data["parts"]:
+        see = {r for b in boxes(p["blocks"]) for r in data["state"][b["id"]]["see"]}
+        paths = sorted(r for r in see if not re.match(r"#|\d{4}$|https:|scripts/|docs/", r))
+        out[p["id"]] = log(LATEST, paths) if paths else []
+    return out
+
+
 def reminders(data, old, changed):
     """Lines for a pull request that changes these files; old is the data before it."""
-    lines = []
-    if DATA not in changed:
-        for i, s in data["state"].items():
-            hit = [r for r in s["see"] if any(f == r or f.startswith(r.rstrip("/") + "/") for f in changed)]
-            if hit and s["is"] != "runs":
-                lines.append(f"{i} ({s['is']}): {', '.join(hit)}")
-        if lines:
-            lines.insert(0, "This changes files behind parts of the architecture page. If one of them moved on, "
-                            f"say so with site/scripts/ship.py or in {DATA}. If not, there is nothing to do.")
-    elif old:
-        for i, s in data["state"].items():
-            before = old["state"].get(i)
-            if before and before["is"] != s["is"] and before["since"] == s["since"]:
-                lines.append(f"{i} went from {before['is']} to {s['is']} and kept its date, {s['since']}")
+    lines, before = [], (old or data)["state"]
+    for i, s in data["state"].items():
+        hit = [r for r in s["see"] if not r.startswith("docs/") and any(f == r or f.startswith(r.rstrip("/") + "/") for f in changed)]
+        if hit and s["is"] != "runs" and before.get(i) == s:
+            lines.append(f"{i} ({s['is']}): {', '.join(hit)}")
+    if lines:
+        lines.insert(0, "This changes files behind parts of the architecture page. If one of them moved on, "
+                        f"say so with site/scripts/ship.py or in {DATA}. If not, there is nothing to do.")
+    for i, s in data["state"].items():
+        if i in before and before[i]["is"] != s["is"] and before[i]["since"] == s["since"] < datetime.date.today():
+            lines.append(f"{i} went from {before[i]['is']} to {s['is']} and kept its date, {s['since']}")
     return lines
 
 
@@ -176,7 +197,7 @@ def main():
     problems = check(data, records, sorted(weights, key=weights.get), lambda p: (ROOT / p).exists())
     if problems:
         sys.exit(f"{DATA}:\n  " + "\n  ".join(problems))
-    out = view(data, records, lambda p: (ROOT / p).is_dir())
+    out = view(data, records, lambda p: (ROOT / p).is_dir()) | {"latest": latest(data)}
     (ROOT / "site/data/architecture_view.json").write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     print(f"architecture: {len(records)} decisions and {len(data['state'])} things on {len(data['parts'])} parts")
 

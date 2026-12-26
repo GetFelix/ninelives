@@ -306,6 +306,26 @@ fn start_stop_and_delete_carry_the_bodies_admission_takes() {
             json!({"how": "clean"}),
         ),
         (
+            vec!["stop", "db", "--force"],
+            "ninelives:vm/stop@1",
+            json!({"how": "forced"}),
+        ),
+        (
+            vec!["stop", "db", "--within", "30"],
+            "ninelives:vm/stop@1",
+            json!({"how": "clean", "within_s": 30}),
+        ),
+        (
+            vec!["restart", "db"],
+            "ninelives:vm/restart@1",
+            json!({"how": "clean"}),
+        ),
+        (
+            vec!["restart", "db", "--within", "30"],
+            "ninelives:vm/restart@1",
+            json!({"how": "clean", "within_s": 30}),
+        ),
+        (
             vec!["delete", "db", "--volumes", "keep"],
             "ninelives:vm/delete@1",
             json!({"volumes": "keep"}),
@@ -349,6 +369,104 @@ fn reconfigure_is_another_size_or_the_description_whole() {
     let whole = ask(&["reconfigure", "db", "-f", path]);
     assert!(whole.request().is_none());
     assert_eq!(whole.command(), "vm reconfigure");
+}
+
+#[test]
+fn a_vm_names_its_machine_and_its_spread_as_vm_placement_reads_them() {
+    // vm-placement.md, "Where a VM goes": `machine` and `spread` beside the
+    // rest of the description, as vm-placement's own tests write them.
+    let body = created(&[
+        "create",
+        "web-1",
+        "--vcpus",
+        "1",
+        "--memory",
+        "512",
+        "--disk",
+        "new:8",
+        "--machine",
+        "pve-1",
+        "--spread",
+        "web",
+    ]);
+    assert_eq!(
+        body,
+        json!({"vcpus": 1, "memory_mib": 512, "disks": [{"size_gib": 8, "boot": true}],
+            "machine": "pve-1", "spread": "web"})
+    );
+    // In a file too, and given back whole by a reconfigure, as describe
+    // prints it. Null is none, as vm-placement reads it.
+    let mut whole = placements();
+    whole["machine"] = json!("pve-1");
+    whole["spread"] = json!("web");
+    check(&whole).unwrap();
+    let path = file("pinned.json", &whole.to_string());
+    let path = path.to_str().unwrap();
+    assert_eq!(
+        ask(&["reconfigure", "web-1", "-f", path]),
+        Ask::VmWhole {
+            vm: "web-1".to_owned(),
+            body: whole.clone(),
+            seen: None,
+        }
+    );
+    whole["machine"] = Value::Null;
+    check(&whole).unwrap();
+    for (field, value) in [
+        ("machine", json!("PVE")),
+        ("machine", json!(1)),
+        ("spread", json!("x".repeat(33))),
+        ("spread", json!("Web")),
+    ] {
+        let mut v = placements();
+        v[field] = value.clone();
+        assert!(check(&v).is_err(), "{field} {value}");
+    }
+    let long = "x".repeat(33);
+    let base = [
+        "create", "w", "--vcpus", "1", "--memory", "512", "--disk", "new:8",
+    ];
+    for (flag, value) in [("--spread", long.as_str()), ("--machine", "Pve-1")] {
+        let mut words = base.to_vec();
+        words.extend([flag, value]);
+        assert!(given(&words).is_err(), "{flag} {value}");
+    }
+}
+
+#[test]
+fn reconfigure_pins_a_vm_or_spreads_it_one_change_at_a_time() {
+    assert_eq!(
+        ask(&["reconfigure", "db", "--machine", "pve-2", "--spread", "db"]),
+        Ask::Vm {
+            vm: "db".to_owned(),
+            change: Change::Place {
+                machine: Some("pve-2".to_owned()),
+                spread: Some("db".to_owned()),
+            },
+        }
+    );
+    assert_eq!(
+        ask(&["reconfigure", "db", "--spread", "db"]),
+        Ask::Vm {
+            vm: "db".to_owned(),
+            change: Change::Place {
+                machine: None,
+                spread: Some("db".to_owned()),
+            },
+        }
+    );
+    let error = given(&["reconfigure", "db", "--vcpus", "2", "--machine", "pve-2"]).unwrap_err();
+    assert!(error.contains("one at a time"), "{error}");
+    let path = file("db2.json", &admissions().to_string());
+    let path = path.to_str().unwrap();
+    let error = given(&["reconfigure", "db", "-f", path, "--spread", "db"]).unwrap_err();
+    assert!(error.contains("not both"), "{error}");
+    for word in ["start", "stop", "describe"] {
+        assert!(
+            given(&[word, "db", "--machine", "pve-2"]).is_err(),
+            "{word}"
+        );
+    }
 }
 
 #[test]
@@ -415,9 +533,16 @@ fn what_nobody_would_take_is_refused_before_connecting() {
         line(&["delete", "db", "--volumes", "some"]),
         line(&["start", "db", "--vcpus", "1"]),
         line(&["stop", "DB"]),
+        line(&["stop", "db", "--force", "--within", "30"]),
+        line(&["stop", "db", "--force", "--force"]),
+        line(&["stop", "db", "--within", "0"]),
+        line(&["stop", "db", "--within", "3601"]),
+        line(&["stop", "db", "--within", "1m"]),
+        line(&["start", "db", "--force"]),
+        line(&["delete", "db", "--volumes", "keep", "--within", "5"]),
         line(&["reconfigure", "db"]),
         line(&["reconfigure", "db", "--if", "3", "--vcpus", "2"]),
-        line(&["restart", "db"]),
+        line(&["reboot", "db"]),
         line(&["start"]),
         line(&["start", "db", "--wait-secs", "0"]),
     ];

@@ -58,6 +58,8 @@ pub(crate) struct Snapshot {
 pub(crate) enum State {
     Attached(String),
     Free(String),
+    /// Kept on two machines, and no VM has it.
+    FreeOnTwo,
     NotPlaced,
     Detaching(String),
     MachineDown(String),
@@ -93,7 +95,7 @@ impl State {
     pub(crate) fn word(&self) -> &'static str {
         match self {
             State::Attached(_) => "attached",
-            State::Free(_) => "free",
+            State::Free(_) | State::FreeOnTwo => "free",
             State::NotPlaced => "not placed",
             State::Detaching(_) => "detaching",
             State::MachineDown(_) => "machine down",
@@ -108,6 +110,7 @@ impl State {
             State::Free(host) => {
                 format!("No VM has it, and a VM that is given it will run on {host}.")
             }
+            State::FreeOnTwo => "No VM has it.".to_string(),
             State::NotPlaced => {
                 "It goes to a machine with the first VM that uses it, and takes no room until then."
                     .to_string()

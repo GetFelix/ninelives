@@ -125,8 +125,10 @@ fn PageHead(
     let session = use_context::<Signal<Session>>();
     let place = use_context::<Place>();
     let tenant = place.tenant(&session.read()).to_string();
+    let crate::shell::Opened(mut opened) = use_context();
     use_effect(use_reactive((&title,), move |(title,)| {
         crate::page::name(if is_overview { "" } else { &title });
+        opened.set(title);
     }));
     rsx! {
         div { class: "page-head",

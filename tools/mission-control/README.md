@@ -12,7 +12,9 @@ Machines and each machine's page only read: draining and the other operations
 come later. Volumes and each volume's page only read too. They show what the
 cluster's records hold, which is not yet the room used, snapshots or history. A
 cluster's virtual machines have no page of their own yet, and its networks are
-not shown. Run opens the Library and gives the `fx run` command. The web build
+not shown. Run also runs a WebAssembly module of your own: it checks it without
+compiling it (the app carries no Wasm engine, so the cluster is the first to run
+it), shows the request, and sends it as `fx run` does. The web build
 shows a fixed sample cluster (`src/data.rs`), marked "Sample data" in the top bar
 of every page, and sends nothing. There, Submit on Run and Stop on a program show
 a request and are switched off.
@@ -52,7 +54,7 @@ the token instead.
 | Library (`/library`, `/library/<publisher>/<name>`) | What can be started without writing code, by category and with a search, and what each entry may see and be told |
 | Start (`/library/<publisher>/<name>/start`) | The form that starts an entry: its name, records and settings, what the cluster still lacks, the `fx library start` command that does the same, and admission's answer |
 | Names (`/names/<path>`) | What is at a path of the tree of names: a directory, or what a name is bound to, by whom and in whose view ([names.md](../../docs/components/names.md)) |
-| Run | Start new work: plan it against admission, then submit. On a cluster, for now, the way to the Library and the `fx run` command |
+| Run | Start new work. On a cluster, the way to the Library, and a form that runs a module of your own as `fx run` does: check, request, admission's answer. On the sample, a spec to plan |
 | Requests, under Activity (`/activity`) | What was asked for, and admission's answers: the last 50 on a cluster |
 | Why, under Activity (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
 | Stats | How the last hour, day or week went; each machine's CPU, memory, disk and network; alert rules, whether each is firing now, and where they notify |
@@ -91,7 +93,8 @@ and `horizontal-light.svg`; change those first.
 
 Needs the toolchain `rust-toolchain.toml` pins, the `wasm32-unknown-unknown`
 target and `dx` (`cargo install dioxus-cli`, 0.7). On Linux the desktop build
-also needs the WebKitGTK 4.1 development packages.
+also needs the WebKitGTK 4.1 development packages. There, Run asks for the module
+file through the desktop's file portal, or `zenity` where there is no portal.
 
 ```sh
 cargo test --locked
@@ -112,7 +115,8 @@ python3 ../../scripts/mission_control_pages.py --site target/dx/mission-control/
   --csp csp.txt --axe axe.min.js --out pages
 ```
 
-A new route needs a line in that script's `PAGES`.
+A new route needs a line in that script's `PAGES`. `?state=big` on the web build
+shows the sample with 500 machines and 5,000 programs, which the script times.
 
 The web build is static files; the router needs every unknown path to serve
 `index.html`. Send the one line in `csp.txt` as the `Content-Security-Policy`
@@ -141,6 +145,9 @@ Xcode and has not been built yet.
 - `src/volumes.rs`: the sample's volumes, and the states a volume can be in.
   `src/volumes/kept.rs` is what a cluster's records say of them, and `src/volumes/read.rs`
   takes it from the reader, in the desktop build only.
+- `src/run.rs`: the form that runs a module of one's own, and what became of
+  the request. `src/running.rs` checks the module and asks the cluster, in the
+  desktop build only.
 - `src/trail.rs`: what Why shows, and a workload's last records. `src/walk.rs` reads it from a cluster, in the
   desktop build only.
 - `src/library.rs`: the workload library's entries in the pages' words. `nl-library` reads and checks them. `src/library/find.rs` groups and searches them. `src/library/form.rs` is what a person fills in to start one, `src/start.rs` what became of it, and `src/starting.rs` asks the cluster, in the desktop build only.

@@ -15,23 +15,36 @@
 //!   the answer.
 //! - [`cert`], [`name`], [`target`]: what these are made of.
 //!
+//! Without the feature `keys` there are only [`request`], [`name`] and
+//! [`target`], and nothing that knows a key: what admission reads.
+//!
 //! Times come from the caller, in seconds since 1970. Randomness comes from
 //! the crypto library, for keys and for ECDSA.
 
 #![deny(unsafe_code)]
+// How names, targets and numbers are written is for what gets signed.
+#![cfg_attr(not(feature = "keys"), allow(dead_code))]
 
+#[cfg(feature = "keys")]
 pub mod ask;
+#[cfg(feature = "keys")]
 pub mod book;
+#[cfg(feature = "keys")]
 pub mod cert;
 mod codec;
+#[cfg(feature = "keys")]
 pub mod machine;
 pub mod name;
 pub mod request;
+#[cfg(feature = "keys")]
 pub mod says;
+#[cfg(feature = "keys")]
 pub mod sealed;
+pub mod signature;
 pub mod target;
 
 pub use codec::Unreadable;
 
 #[cfg(test)]
+#[cfg(feature = "keys")]
 mod tests;

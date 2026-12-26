@@ -1903,6 +1903,13 @@ fn a_named_machine_and_a_disk_of_two_copies() {
         "disks": [{"volume": "data", "boot": true}]});
     let told = ha(&p.step(decision(4, "db", "ninelives:vm/reconfigure@1", free))).unwrap();
     assert!(!told.stays && grace(&told).is_null());
+    // A spread group, by its owner, so that vm-ha keeps it apart too.
+    let spread = json!({"vcpus": 1, "memory_mib": 1024, "spread": "web",
+        "disks": [{"volume": "data", "boot": true}]});
+    let told = ha(&p.step(decision(5, "db", "ninelives:vm/reconfigure@1", spread))).unwrap();
+    assert_eq!(told.spread.as_deref(), Some("ann/web"));
+    let written = serde_json::from_slice::<serde_json::Value>(&told.write()).unwrap();
+    assert_eq!(written["spread"], "ann/web");
 }
 
 /// A volume of two copies (0022): volume-copies places it; a VM goes only
@@ -2028,6 +2035,18 @@ fn a_volume_of_two_copies_and_its_vm() {
     );
     let keys: Vec<&str> = desired(&out).iter().map(|(k, _)| *k).collect();
     assert!(keys.contains(&"storage-local.volume.v4-vars"), "{keys:?}");
+    // Which was made before, on pve-1: said to be one to make anew, or
+    // pve-9's driver would take it for a lost disk.
+    let vars = |out: &[Output]| {
+        let all = desired(out).into_iter();
+        let mut vars = all.filter(|(k, _)| k.ends_with("-vars"));
+        vars.next().unwrap().1.clone().unwrap()
+    };
+    assert_eq!(
+        vars(&out),
+        json!({"format": 1, "host": "pve-9", "owner": "db", "length": crate::VARS_BYTES,
+            "anew": true})
+    );
     assert_eq!(p.host_of("db"), Some("pve-9"));
     let out = p.step(volume("pve-9", "v4-vars", Some(crate::VARS_BYTES), "db"));
     let entry = desired(&out)[0].1.clone().unwrap();

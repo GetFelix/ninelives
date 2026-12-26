@@ -1,14 +1,16 @@
-//! `fx volume`, `fx network` and `fx vm`'s requests: volumes and networks
-//! made by name, given to VMs and taken back (volumes-and-networks.md,
-//! decision 0032), and VMs made, started, stopped, changed and deleted
-//! (vm-placement.md).
+//! `fx volume`, `fx network`, `fx vm` and `fx backup`'s requests: volumes
+//! and networks made by name, given to VMs and taken back
+//! (volumes-and-networks.md, decision 0032), VMs made, started, stopped,
+//! changed and deleted (vm-placement.md), and VMs backed up now or on a
+//! schedule (vm-backup.md).
 //!
 //! Each sends one typed request through `ninelives-start`, on `sys.intake`
 //! of `system`, where admission and the controllers that carry the requests
 //! out run (0019, 0031), and waits for admission's decision and the
 //! controller's answer: `vm-placement`'s for volumes and VMs, the address
-//! controller's for networks. A refusal comes back as the word a program
-//! compares and the reason a person reads, from whichever said no.
+//! controller's for networks, the backup controller's for backups. A
+//! refusal comes back as the word a program compares and the reason a
+//! person reads, from whichever said no.
 //!
 //! There is no request to attach. `attach` and `detach` read the VM's
 //! description as admission last granted it, and `vm-placement`'s records of
@@ -25,6 +27,7 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
 use ninelives_reader::conn::Conn;
 use ninelives_reader::felix::Felix;
@@ -32,18 +35,24 @@ use ninelives_reader::networks::{self, Networks};
 use ninelives_reader::path::valid_id;
 use ninelives_reader::settings::Setting as Connection;
 use ninelives_reader::vms::{self, Found};
-use ninelives_reader::volumes::Volumes;
+use ninelives_reader::volumes::{self as kept, Volume, Volumes};
 use ninelives_reader::walk::Log;
 pub(crate) use ninelives_start::typed::CONTROL;
 use ninelives_start::typed::{self as sent, Request, Sent, Settled};
 use ninelives_start::vm;
 pub(crate) use ninelives_start::vm::Change;
 use ninelives_start::writes::Requests;
+use nl_vm_placement::body::{MAX_BACKUP_DISKS, backup_id_ok, vm_name_ok};
 
 pub(crate) use ninelives_start::Stopped;
 
 use crate::config::{Command, WAIT_SECS, conn};
 use crate::render::{escape, escaped};
+
+/// How long the controller may take to hear of an image that the library has,
+/// and how often it is asked meanwhile.
+const HEARS: Duration = Duration::from_secs(10);
+const LOOK: Duration = Duration::from_millis(250);
 
 /// The largest volume, in GiB, as `vm-placement` takes it.
 const MAX_GIB: u32 = 65_536;
@@ -63,8 +72,15 @@ pub(crate) enum Ask {
     VolumeCreate {
         name: String,
         size_gib: u32,
+        /// On how many machines it is kept: 1 or 2.
+        copies: u8,
         /// `namespace/id`.
         image: Option<String>,
+        /// `<volume>/<snapshot>`: a copy of another volume's snapshot, in
+        /// place of an image.
+        from: Option<String>,
+        /// One disk of a VM's backup, in place of either.
+        backup: Option<OfBackup>,
         /// The machine it goes to now, in place of the first VM that uses it.
         machine: Option<String>,
         /// Labels that machine carries.
@@ -75,6 +91,32 @@ pub(crate) enum Ask {
         size_gib: u32,
     },
     VolumeDelete {
+        name: String,
+    },
+    /// `ninelives:volume/use-copy@1`: the copy on `machine` is the volume now,
+    /// whatever it lacks. The machine that had the volume is said to be off.
+    VolumeUseCopy {
+        name: String,
+        machine: String,
+    },
+    /// `ninelives:node/forget@1`: a machine that never comes back, and with it
+    /// what only it had.
+    NodeForget {
+        name: String,
+    },
+    /// `ninelives:volume/snapshot@1`: a snapshot of `volume` named `name`.
+    VolumeSnapshot {
+        volume: String,
+        name: String,
+    },
+    /// `ninelives:volume/rollback@1`: `volume` put back to its snapshot.
+    VolumeRollback {
+        volume: String,
+        name: String,
+    },
+    /// `ninelives:volume/delete-snapshot@1`.
+    VolumeDeleteSnapshot {
+        volume: String,
         name: String,
     },
     NetworkCreate {
@@ -110,9 +152,19 @@ pub(crate) enum Ask {
     VmStart {
         name: String,
     },
-    /// A clean stop, the only one admission takes.
+    /// A stop: the guest is asked to power down and ended if it hasn't
+    /// within `within_s`, or the driver's own two minutes; or, `forced`, it is
+    /// ended at once.
     VmStop {
         name: String,
+        forced: bool,
+        within_s: Option<u32>,
+    },
+    /// `ninelives:vm/restart@1`: a stop as [`Ask::VmStop`]'s, and then a start.
+    VmRestart {
+        name: String,
+        forced: bool,
+        within_s: Option<u32>,
     },
     VmDelete {
         name: String,
@@ -126,6 +178,15 @@ pub(crate) enum Ask {
     },
     QuotaDelete {
         who: String,
+    },
+    /// `ninelives:backup/now@1` of VM `vm` ([`crate::backup`]).
+    BackupNow {
+        vm: String,
+    },
+    /// `ninelives:backup/schedule@1` of VM `vm`: a schedule, or none.
+    BackupSchedule {
+        vm: String,
+        schedule: crate::backup::Scheduled,
     },
 }
 
@@ -150,6 +211,24 @@ pub(crate) struct NetworkChange {
     pub(crate) vlan: Option<u16>,
 }
 
+/// `fx volume snapshots <volume>`: a volume's snapshots, read from
+/// `vm-placement`'s record of it. It sends nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Snapshots {
+    pub(crate) volume: String,
+    pub(crate) json: bool,
+    pub(crate) conn: Box<Conn>,
+}
+
+/// One disk of a VM's backup: `<vm>/<backup>[/<disk>]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OfBackup {
+    pub(crate) vm: String,
+    pub(crate) id: String,
+    /// Its place among the VM's disks, from 0.
+    pub(crate) disk: u8,
+}
+
 /// A request to send, as given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Given {
@@ -166,6 +245,11 @@ impl Ask {
             Ask::VolumeCreate { .. } => "volume create",
             Ask::VolumeGrow { .. } => "volume grow",
             Ask::VolumeDelete { .. } => "volume delete",
+            Ask::VolumeUseCopy { .. } => "volume use-copy",
+            Ask::NodeForget { .. } => "node forget",
+            Ask::VolumeSnapshot { .. } => "volume snapshot",
+            Ask::VolumeRollback { .. } => "volume rollback",
+            Ask::VolumeDeleteSnapshot { .. } => "volume delete-snapshot",
             Ask::NetworkCreate { .. } => "network create",
             Ask::NetworkDelete { .. } => "network delete",
             Ask::NetworkChange { .. } => "network change",
@@ -174,15 +258,18 @@ impl Ask {
                 Change::DetachVolume(_) => "volume detach",
                 Change::AttachNetwork { .. } => "network attach",
                 Change::DetachNetwork(_) => "network detach",
-                Change::Size { .. } => "vm reconfigure",
+                Change::Size { .. } | Change::Place { .. } => "vm reconfigure",
             },
             Ask::VmCreate { .. } => "vm create",
             Ask::VmWhole { .. } => "vm reconfigure",
             Ask::VmStart { .. } => "vm start",
             Ask::VmStop { .. } => "vm stop",
+            Ask::VmRestart { .. } => "vm restart",
             Ask::VmDelete { .. } => "vm delete",
             Ask::QuotaSet { .. } => "quota set",
             Ask::QuotaDelete { .. } => "quota delete",
+            Ask::BackupNow { .. } => "backup now",
+            Ask::BackupSchedule { .. } => "backup schedule",
         }
     }
 
@@ -199,14 +286,29 @@ impl Ask {
             Ask::VolumeCreate {
                 name,
                 size_gib,
+                copies,
                 image,
+                from,
+                backup,
                 machine,
                 labels,
             } => {
                 let mut body = Map::new();
                 body.insert("size_gib".to_owned(), (*size_gib).into());
+                if *copies != 1 {
+                    body.insert("copies".to_owned(), (*copies).into());
+                }
                 if let Some(image) = image {
                     body.insert("image".to_owned(), image.as_str().into());
+                }
+                if let Some(from) = from {
+                    body.insert("from".to_owned(), from.as_str().into());
+                }
+                if let Some(OfBackup { vm, id, disk }) = backup {
+                    body.insert(
+                        "backup".to_owned(),
+                        json!({"vm": vm, "id": id, "disk": disk}),
+                    );
                 }
                 if machine.is_some() || !labels.is_empty() {
                     let mut on = Map::new();
@@ -224,11 +326,45 @@ impl Ask {
                 request("volume/grow", name, json!({"size_gib": size_gib}))
             }
             Ask::VolumeDelete { name } => request("volume/delete", name, json!({})),
+            Ask::VolumeUseCopy { name, machine } => request(
+                "volume/use-copy",
+                name,
+                json!({"machine": machine, "confirmed_off": true}),
+            ),
+            Ask::NodeForget { name } => request("node/forget", name, json!({})),
+            Ask::VolumeSnapshot { volume, name } => {
+                request("volume/snapshot", volume, json!({"name": name}))
+            }
+            Ask::VolumeRollback { volume, name } => {
+                request("volume/rollback", volume, json!({"name": name}))
+            }
+            Ask::VolumeDeleteSnapshot { volume, name } => {
+                request("volume/delete-snapshot", volume, json!({"name": name}))
+            }
             Ask::NetworkCreate { name, body } => request("network/create", name, body.clone()),
             Ask::NetworkDelete { name } => request("network/delete", name, json!({})),
             Ask::VmCreate { name, body } => request("vm/create", name, body.clone()),
             Ask::VmStart { name } => request("vm/start", name, json!({})),
-            Ask::VmStop { name } => request("vm/stop", name, json!({"how": "clean"})),
+            Ask::VmStop {
+                name,
+                forced,
+                within_s,
+            }
+            | Ask::VmRestart {
+                name,
+                forced,
+                within_s,
+            } => {
+                let mut body = json!({"how": if *forced { "forced" } else { "clean" }});
+                if let (Some(within), Some(map)) = (within_s, body.as_object_mut()) {
+                    map.insert("within_s".to_owned(), (*within).into());
+                }
+                let kind = match self {
+                    Ask::VmRestart { .. } => "vm/restart",
+                    _ => "vm/stop",
+                };
+                request(kind, name, body)
+            }
             Ask::VmDelete { name, volumes } => {
                 let volumes = match volumes {
                     AfterDelete::Keep => "keep",
@@ -238,6 +374,8 @@ impl Ask {
             }
             Ask::QuotaSet { who, quota } => request("quota/set", who, quota.body()),
             Ask::QuotaDelete { who } => request("quota/delete", who, json!({})),
+            Ask::BackupNow { vm } => request("backup/now", vm, json!({})),
+            Ask::BackupSchedule { vm, schedule } => request("backup/schedule", vm, schedule.body()),
             Ask::Vm { .. } | Ask::VmWhole { .. } | Ask::NetworkChange { .. } => return None,
         })
     }
@@ -292,13 +430,46 @@ pub(crate) async fn send<L: Log, R: Requests>(
             .map_err(unsent)?,
         (_, None) => return Err(Stopped::Unasked(anyhow!("nothing to send"))),
     };
-    let sent = sent::send(control, intake, &request, wait).await?;
+    let late = Instant::now().checked_add(HEARS);
+    let sent = loop {
+        let sent = sent::send(control, intake, &request, wait).await?;
+        let again = late.is_some_and(|late| Instant::now() < late);
+        if !(again && unheard_image(control, &request, &sent).await) {
+            break sent;
+        }
+        tokio::time::sleep(LOOK).await;
+    };
     Ok(Done {
         command: ask.command(),
         request,
         sent,
         wait,
     })
+}
+
+/// Whether the controller refused `request` for an image that the library has
+/// now. The two are workloads that hear of things in their own time, so a disk
+/// asked for right after `fx image upload` can be a moment too early. What is
+/// refused leaves nothing, so it can be asked again.
+async fn unheard_image<L: Log>(control: &L, request: &Request, sent: &sent::Sent) -> bool {
+    let Settled::Granted {
+        answer: Some(answer),
+        ..
+    } = &sent.settled
+    else {
+        return false;
+    };
+    if !matches!(answer.word.as_deref(), Some("no_image" | "image_not_ready")) {
+        return false;
+    }
+    let disks = request.body.get("disks").and_then(Value::as_array);
+    let all = disks.into_iter().flatten().chain([&request.body]);
+    for name in all.filter_map(|of| of.get("image")?.as_str()) {
+        if !crate::image::there(control, name).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// The `reconfigure` of VM `vm` that makes `change`.
@@ -452,6 +623,88 @@ async fn network_changed<L: Log>(
     })
 }
 
+/// Volume `volume`'s latest record in [`CONTROL`], and its offset, or why
+/// there is none.
+pub(crate) async fn snapshots<L: Log>(control: &L, volume: &str) -> Result<(Volume, u64), String> {
+    let stream = kept::stream();
+    let found = match kept::one(control, volume).await.map_err(read)? {
+        kept::One::There(found) => *found,
+        kept::One::Gone { at } => {
+            return Err(format!(
+                "no volume {volume}: vm-placement's last record of it, {stream}:{at} in \
+                 {CONTROL}, says it is gone"
+            ));
+        }
+        kept::One::Never => {
+            return Err(format!(
+                "no volume {volume}: {stream} in {CONTROL} holds no record of it"
+            ));
+        }
+        kept::One::Unread { from } => {
+            return Err(format!(
+                "no record of volume {volume} on {stream} in {CONTROL} from offset {from} on, \
+                 and what is before was not read"
+            ));
+        }
+    };
+    let at = found.at;
+    let read = found.volume.map_err(|why| {
+        format!(
+            "volume {volume}'s record, {stream}:{at} in {CONTROL}, does not read: {}",
+            e(&why)
+        )
+    })?;
+    Ok((read, at))
+}
+
+/// What `fx volume snapshots` prints: one line for each snapshot, the
+/// oldest first, and the roll back under way, if one is.
+pub(crate) fn snapshots_text(name: &str, volume: &Volume, at: u64) -> String {
+    let mut out = String::new();
+    let count = volume.snapshots.len();
+    let plural = if count == 1 { "" } else { "s" };
+    let _ = writeln!(
+        out,
+        "{}: {count} snapshot{plural}, the oldest first, by {}:{at} in {CONTROL}",
+        e(name),
+        kept::stream()
+    );
+    for snapshot in &volume.snapshots {
+        let state = snapshot
+            .state
+            .as_deref()
+            .map_or_else(String::new, |s| format!("  {}", e(s)));
+        let _ = writeln!(
+            out,
+            "{}  {}  made by decision {}{state}",
+            e(&snapshot.name),
+            crate::computed::size(snapshot.length),
+            snapshot.made
+        );
+    }
+    if let Some(back) = &volume.restoring {
+        let _ = writeln!(out, "being put back to {}", e(back));
+    }
+    if let Some(from) = &volume.from {
+        let _ = writeln!(out, "made from {}", e(from));
+    }
+    out
+}
+
+/// [`snapshots_text`] as one JSON object.
+pub(crate) fn snapshots_json(name: &str, volume: &Volume, at: u64) -> String {
+    let all: Vec<Value> = volume
+        .snapshots
+        .iter()
+        .map(|s| json!({"name": s.name, "length": s.length, "made": s.made, "state": s.state}))
+        .collect();
+    let value = json!({"volume": name, "namespace": CONTROL, "stream": kept::stream(),
+        "offset": at, "snapshots": all, "restoring": volume.restoring, "from": volume.from,
+        "complete": true});
+    // What came from the log is made safe to print, as everywhere in fx.
+    escaped(value).to_string()
+}
+
 /// What came of it, for people.
 pub(crate) fn text(done: &Done) -> String {
     let mut out = String::new();
@@ -556,14 +809,68 @@ fn meaning(done: &Done, answer: &Value) -> String {
         (Some("changed"), _) if kind == "ninelives:vm/start@1" => {
             ", its machine starts it".to_owned()
         }
+        (Some("changed"), _) if kind == "ninelives:vm/restart@1" => {
+            ", its machine stops it and starts it again".to_owned()
+        }
+        (Some("accepted"), _) if kind == "ninelives:volume/use-copy@1" => {
+            let machine = done.request.body.get("machine").and_then(Value::as_str);
+            format!(
+                ", {key} is the copy on {} now, without what it lacked",
+                escape(machine.unwrap_or_default().as_bytes())
+            )
+        }
         (Some("changed"), _) if kind == "ninelives:vm/stop@1" => {
-            ", its machine powers it down, and ends it if it doesn't go".to_owned()
+            let body = &done.request.body;
+            match (
+                body.get("how").and_then(Value::as_str),
+                body.get("within_s"),
+            ) {
+                (Some("forced"), _) => ", its machine ends it at once".to_owned(),
+                (_, Some(within)) => format!(
+                    ", its machine powers it down, and ends it if it hasn't gone in {within} s"
+                ),
+                _ => ", its machine powers it down, and ends it if it doesn't go".to_owned(),
+            }
         }
         (Some("changed"), _) if kind == nl_quota::SET => {
             ", held against what is asked for from now on".to_owned()
         }
         (Some("changed"), _) => ", seen by its VM from that VM's next start".to_owned(),
+        (Some("forgotten"), _) => {
+            let names = |field: &str| {
+                let gone = answer.get(field).and_then(Value::as_array);
+                let gone = gone.into_iter().flatten().filter_map(Value::as_str);
+                let gone: Vec<String> = gone.map(|name| escape(name.as_bytes())).collect();
+                match gone.is_empty() {
+                    true => "none".to_owned(),
+                    false => gone.join(", "),
+                }
+            };
+            format!(
+                ", and with it the VMs {} and the volumes {}",
+                names("vms"),
+                names("volumes")
+            )
+        }
+        (Some("taking"), _) => format!(
+            ", its machine takes it while no VM has {key} open; fx volume snapshots {key} says \
+             once it is taken"
+        ),
+        (Some("restoring"), _) => format!(
+            ", its machine puts {key} back to it, and no VM starts on {key} until that is done; \
+             fx volume snapshots {key} says once it is"
+        ),
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),
+        (Some("asked"), _) => format!(
+            ", its machine backs it up as soon as no collection of the repository runs; fx \
+             backup list {key} shows the step, and the backup once taken"
+        ),
+        (Some("scheduled"), _) => format!(
+            ", backed up on its machine as the schedule says; fx backup list {key} shows each"
+        ),
+        (Some("unscheduled"), _) => {
+            ", no more backups by schedule; those taken are kept".to_owned()
+        }
         _ => String::new(),
     }
 }
@@ -639,6 +946,7 @@ pub(crate) fn parse(
     let mut words: Vec<&str> = Vec::new();
     let mut json = false;
     let mut lan = false;
+    let mut machine_off = false;
     let mut private = false;
     let mut no_gateway = false;
     let mut no_dns = false;
@@ -661,7 +969,9 @@ pub(crate) fn parse(
             "--no-dns" if of == "network" => no_dns = true,
             "--label" if of == "volume" => labels.push(value("a label")?),
             "--dns" if of == "network" => dns.push(value("an address")?),
-            flag @ ("--size" | "--image" | "--machine" | "--serial" | "--wait-secs")
+            "--machine-off" if of == "volume" || of == "node" => machine_off = true,
+            flag @ ("--size" | "--copies" | "--image" | "--from" | "--from-backup"
+            | "--machine" | "--serial" | "--wait-secs")
                 if of == "volume" || flag == "--wait-secs" =>
             {
                 let value = value("a value")?;
@@ -693,6 +1003,27 @@ pub(crate) fn parse(
             word => words.push(word),
         }
     }
+    if of == "volume" && words.first() == Some(&"snapshots") {
+        let [_, volume] = words.as_slice() else {
+            return Err("give fx volume snapshots <volume>".to_owned());
+        };
+        if let Some(flag) = once.keys().next() {
+            return Err(format!(
+                "{flag} is not for fx volume snapshots, which sends nothing"
+            ));
+        }
+        if !labels.is_empty() {
+            return Err("--label is for fx volume create".to_owned());
+        }
+        if machine_off {
+            return Err("--machine-off is for fx volume use-copy".to_owned());
+        }
+        return Ok(Command::VolumeSnapshots(Box::new(Snapshots {
+            volume: volume_name(volume)?,
+            json,
+            conn: conn(&given, env)?,
+        })));
+    }
     let mut take = |flag: &str| {
         once.remove(flag)
             .and_then(|v| v.as_str().map(str::to_owned))
@@ -706,7 +1037,9 @@ pub(crate) fn parse(
             .ok_or("--wait-secs is 1 to 3600")?,
     };
     let ask = if of == "volume" {
-        volume(&words, &mut take, labels)?
+        volume(&words, &mut take, labels, machine_off)?
+    } else if of == "node" {
+        node(&words, machine_off)?
     } else {
         if lan && private {
             return Err("a network is --private or --lan, not both".to_owned());
@@ -753,17 +1086,46 @@ fn volume(
     words: &[&str],
     take: &mut dyn FnMut(&str) -> Option<String>,
     labels: Vec<String>,
+    machine_off: bool,
 ) -> Result<Ask, String> {
-    let usage = "give fx volume create|grow|delete <name> or fx volume attach|detach <volume> <vm>";
+    let usage = "give fx volume create|grow|delete <name>, fx volume attach|detach <volume> <vm>, \
+                 fx volume snapshot|rollback|delete-snapshot <volume> <snapshot>, fx volume \
+                 snapshots <volume> or fx volume use-copy <volume> --machine <id> --machine-off";
+    if machine_off && words.first() != Some(&"use-copy") {
+        return Err("--machine-off is for fx volume use-copy".to_owned());
+    }
     if !labels.is_empty() && words.first() != Some(&"create") {
         return Err("--label is for fx volume create".to_owned());
     }
     Ok(match words {
         ["create", name] => {
             let size = take("--size").ok_or("give its size with --size <GiB>, such as 100GiB")?;
+            let copies = match take("--copies").as_deref() {
+                None | Some("1") => 1,
+                Some("2") => 2,
+                Some(_) => {
+                    return Err("--copies is 1 or 2, on how many machines it is kept".to_owned());
+                }
+            };
             let image = take("--image");
             if image.as_deref().is_some_and(|i| !image_ok(i)) {
-                return Err("--image is <namespace>/<id>, such as lib/debian-13".to_owned());
+                return Err("--image is <namespace>/<name>, such as default/debian-13".to_owned());
+            }
+            let from = take("--from");
+            if let Some(from) = &from {
+                snapshot_of(from)?;
+            }
+            let backup = take("--from-backup")
+                .as_deref()
+                .map(of_backup)
+                .transpose()?;
+            let filled = [image.is_some(), from.is_some(), backup.is_some()];
+            if filled.into_iter().filter(|given| *given).count() > 1 {
+                return Err(
+                    "a volume is filled from an image, a snapshot or a backup: give one of \
+                     --image, --from and --from-backup"
+                        .to_owned(),
+                );
             }
             let machine = take("--machine");
             for name in machine.iter().chain(&labels) {
@@ -777,11 +1139,26 @@ fn volume(
             Ask::VolumeCreate {
                 name: volume_name(name)?,
                 size_gib: gib(&size)?,
+                copies,
                 image,
+                from,
+                backup,
                 machine,
                 labels,
             }
         }
+        ["snapshot", volume, name] => Ask::VolumeSnapshot {
+            volume: volume_name(volume)?,
+            name: snapshot_name(name)?,
+        },
+        ["rollback", volume, name] => Ask::VolumeRollback {
+            volume: volume_name(volume)?,
+            name: snapshot_name(name)?,
+        },
+        ["delete-snapshot", volume, name] => Ask::VolumeDeleteSnapshot {
+            volume: volume_name(volume)?,
+            name: snapshot_name(name)?,
+        },
         ["grow", name] => Ask::VolumeGrow {
             name: volume_name(name)?,
             size_gib: gib(&take("--size").ok_or("give the new size with --size <GiB>")?)?,
@@ -789,6 +1166,26 @@ fn volume(
         ["delete", name] => Ask::VolumeDelete {
             name: volume_name(name)?,
         },
+        ["use-copy", name] => {
+            let machine = take("--machine").ok_or("say whose copy with --machine <id>")?;
+            if !valid_id(&machine) {
+                return Err(format!(
+                    "{} is not a machine's name: 1 to 64 of a-z, 0-9 and '-'",
+                    escape(machine.as_bytes())
+                ));
+            }
+            if !machine_off {
+                return Err(format!(
+                    "{machine}'s copy may lack writes that the volume's VM was told were made, \
+                     and the machine that has the volume must be off, or it goes on writing its \
+                     own: say that it is with --machine-off"
+                ));
+            }
+            Ask::VolumeUseCopy {
+                name: volume_name(name)?,
+                machine,
+            }
+        }
         ["attach", volume, vm] => {
             let serial = take("--serial");
             if serial.as_deref().is_some_and(|s| !serial_ok(s)) {
@@ -923,6 +1320,27 @@ fn network(
     })
 }
 
+fn node(words: &[&str], machine_off: bool) -> Result<Ask, String> {
+    let ["forget", name] = words else {
+        return Err("give fx node forget <machine> --machine-off".to_owned());
+    };
+    if !valid_id(name) {
+        return Err(format!(
+            "{} is not a machine's name: 1 to 64 of a-z, 0-9 and '-'",
+            escape(name.as_bytes())
+        ));
+    }
+    if !machine_off {
+        return Err(format!(
+            "every VM on {name} is deleted, and every volume whose only copy is there: say that \
+             {name} is off and never comes back with --machine-off"
+        ));
+    }
+    Ok(Ask::NodeForget {
+        name: (*name).to_owned(),
+    })
+}
+
 /// `<first>-<last>`.
 fn pool_of(text: &str) -> Result<(Ipv4Addr, Ipv4Addr), String> {
     text.split_once('-')
@@ -982,6 +1400,54 @@ fn volume_name(name: &str) -> Result<String, String> {
     }
 }
 
+/// A snapshot's name: as a volume's, 1 to 64 of a-z, 0-9 and '-'.
+fn snapshot_name(name: &str) -> Result<String, String> {
+    volume_name(name).map_err(|_| {
+        format!(
+            "{} is not a snapshot's name: 1 to {MAX_VOLUME_NAME} of a-z, 0-9 and '-'",
+            escape(name.as_bytes())
+        )
+    })
+}
+
+/// `--from <volume>/<snapshot>`, checked as `vm-placement` checks it.
+fn snapshot_of(from: &str) -> Result<(), String> {
+    let ok = from
+        .split_once('/')
+        .is_some_and(|(volume, name)| volume_name(volume).is_ok() && volume_name(name).is_ok());
+    match ok {
+        true => Ok(()),
+        false => Err(format!(
+            "--from {} is not <volume>/<snapshot>, such as pgdata/monday",
+            escape(from.as_bytes())
+        )),
+    }
+}
+
+/// `--from-backup <vm>/<backup>[/<disk>]`, checked as `vm-placement` checks it.
+fn of_backup(given: &str) -> Result<OfBackup, String> {
+    let mut parts = given.split('/');
+    let (vm, id) = (parts.next(), parts.next());
+    let disk = parts.next().map_or(Ok(0), str::parse::<u8>);
+    match (vm, id, disk, parts.next()) {
+        (Some(vm), Some(id), Ok(disk), None)
+            if vm_name_ok(vm) && backup_id_ok(id) && disk < MAX_BACKUP_DISKS =>
+        {
+            Ok(OfBackup {
+                vm: vm.to_owned(),
+                id: id.to_owned(),
+                disk,
+            })
+        }
+        _ => Err(format!(
+            "--from-backup {} is not <vm>/<backup>, as fx backup list shows them, and maybe \
+             /<disk>, from 0 to {}",
+            escape(given.as_bytes()),
+            MAX_BACKUP_DISKS.saturating_sub(1)
+        )),
+    }
+}
+
 fn network_name(name: &str) -> Result<String, String> {
     let ok = !name.is_empty()
         && name.len() <= MAX_NETWORK_NAME
@@ -1011,9 +1477,10 @@ fn vm_name(name: &str) -> Result<String, String> {
 }
 
 fn image_ok(image: &str) -> bool {
-    image
-        .split_once('/')
-        .is_some_and(|(namespace, id)| valid_id(namespace) && valid_id(id))
+    image.split_once('/').is_some_and(|(namespace, image)| {
+        let id = nl_vm_images::ImageId::parse(image).is_some();
+        nl_vm_images::library::namespace_ok(namespace) && (id || nl_vm_images::name_ok(image))
+    })
 }
 
 fn serial_ok(serial: &str) -> bool {

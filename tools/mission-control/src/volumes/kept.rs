@@ -1,5 +1,6 @@
 //! Volumes as a cluster's records tell of them, with nothing that those do
-//! not hold: no room used, no snapshots and no history.
+//! not hold, such as the room used. Snapshots and where the copies of a volume
+//! of two are kept are recorded, and not shown yet.
 
 use super::State;
 use crate::data::thousands;
@@ -9,7 +10,7 @@ use crate::feed::Hollow;
 pub(crate) const NAMESPACE: &str = "system";
 
 /// What a person needs to read them.
-pub(crate) const GRANT: &str = "stream.read on wl.vm-placement.out in the namespace system";
+pub(crate) const GRANT: &str = "stream.subscribe on wl.vm-placement.out in the namespace system";
 
 /// Every volume the records tell of, and how much of them was read.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -43,6 +44,8 @@ pub(crate) struct Record {
     pub(crate) image: Option<String>,
     /// The machine it is on, once it is on one.
     pub(crate) host: Option<String>,
+    /// It is kept on two machines, and then `host` is none.
+    pub(crate) twice: bool,
     /// The VM that has it.
     pub(crate) vm: Option<String>,
     pub(crate) deleting: bool,
@@ -92,7 +95,11 @@ impl Record {
     /// VM still has it open.
     pub(crate) fn state(&self, down: &[String]) -> State {
         let (host, vm) = (self.host.as_deref(), self.vm.as_deref());
-        State::of(self.deleting, host, vm, None, down)
+        match (self.twice && !self.deleting, vm) {
+            (true, Some(vm)) => State::Attached(vm.to_string()),
+            (true, None) => State::FreeOnTwo,
+            _ => State::of(self.deleting, host, vm, None, down),
+        }
     }
 }
 
@@ -106,6 +113,7 @@ pub(crate) fn sample() -> Kept {
         made,
         image: None,
         host: host.map(str::to_string),
+        twice: false,
         vm: vm.map(str::to_string),
         deleting: false,
         refused: None,
@@ -146,6 +154,13 @@ pub(crate) fn sample() -> Kept {
             },
         ),
         entry("reports", record(189, 50, Some("worker-3"), None)),
+        entry(
+            "vault",
+            Record {
+                twice: true,
+                ..record(301, 80, None, Some("db"))
+            },
+        ),
     ];
     Kept {
         volumes,
@@ -182,6 +197,16 @@ mod tests {
         }
         // Nothing is down that is not known to be.
         assert_eq!(word("ci-data", &[]), "attached");
+    }
+
+    #[test]
+    fn a_volume_on_two_machines_is_placed_though_it_names_none() {
+        let mut vault = sample().volumes.pop().unwrap().record.unwrap();
+        assert_eq!(vault.state(&down()), State::Attached("db".to_string()));
+        vault.vm = None;
+        assert_eq!(vault.state(&down()), State::FreeOnTwo);
+        vault.deleting = true;
+        assert_eq!(vault.state(&down()), State::Deleting);
     }
 
     #[test]

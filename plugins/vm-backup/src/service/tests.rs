@@ -156,6 +156,20 @@ fn command_lines() {
     ))
     .unwrap();
     assert_eq!(c.descriptors(), [9]);
+    let c = Command::parse(args(
+        "--config /c restore --vm web-1 --backup b7 --into 1=3",
+    ))
+    .unwrap();
+    assert_eq!(
+        c.step,
+        Step::RestoreOne {
+            vm: "web-1".into(),
+            backup: "b7".into(),
+            disk: 1,
+            fd: 3,
+        }
+    );
+    assert_eq!(c.descriptors(), [3]);
 }
 
 #[test]
@@ -180,6 +194,13 @@ fn command_lines_refused() {
         &format!("{base} restore --vm a --backup b --disk vda=2"),
         &format!("{base} restore --vm a --backup b --disk vda"),
         &format!("{base} restore --vm a --backup b --time 5 --disk vda=4"),
+        &format!("{base} restore --vm a --backup b --into 0=3 --disk vda=4"),
+        &format!("{base} restore --vm a --backup b --into 0=3 --into 1=4"),
+        &format!("{base} restore --vm a --backup b --into 8=3"),
+        &format!("{base} restore --vm a --backup b --into x=3"),
+        &format!("{base} restore --vm a --backup b --into 0=2"),
+        &format!("{base} restore --vm a --backup b --into 0"),
+        &format!("{base} has --vm a --backup b --into 0=3"),
         &format!("{base} back-up --vm a --backup b --time 5 --disk vda=4"),
         &format!("{base} back-up --vm a --backup b --time 5 --spec-fd 4 --disk vda=4"),
         &format!("{base} back-up --vm a --backup b --time -5 --spec-fd 3 --disk vda=4"),

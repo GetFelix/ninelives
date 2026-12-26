@@ -204,7 +204,10 @@ the compute image.
 is a driver of felixd-driver's reconcile loop on the host loop the other
 drivers share. It follows volume-copies' `desired` view: the machine's list,
 `storage-replicated.host.<host>`, and each listed volume's entry,
-`storage-replicated.volume.<volume>`, which holds the record. Its host claim
+`storage-replicated.volume.<volume>`, which holds the record. A machine's copy
+is a resource of its own, `storage-replicated.volume.<volume>.<host>`, with a
+claim and an `observed` entry of its own: two machines follow one entry at
+once, and a claim on the volume alone would shut one of them out. Its host claim
 says what volume-copies places by: `room_bytes` ([Room](#room)), the
 machine's `labels` (`--label`) and `plugins`. Its
 requests are events on the plugin's stream in `system`,
@@ -221,7 +224,7 @@ as its own principal.
 | neither places nor names it | there | deletes it |
 
 A copy the record counts is never deleted, and every step holds the
-volume's claim.
+copy's claim.
 
 The keeper listens on `--listen` (every address, port 7439 unless said),
 with the storage peer certificate under `$DATA/credentials/storage-replicated/`

@@ -33,8 +33,13 @@ impl<C: Copies + 'static, A: Asks + 'static> HostPlugin for CopiesPlugin<C, A> {
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>> {
         Ok(wire::host_volumes(value)?
             .iter()
-            .map(|v| wire::volume_key(v))
+            .map(|v| wire::copy_key(v, &self.host))
             .collect())
+    }
+
+    /// Both machines of a volume follow its one entry.
+    fn desired_key<'a>(&self, key: &'a str) -> &'a str {
+        wire::entry_key(key)
     }
 
     async fn on_host(&self, _key: &str) -> Result<OnHost> {

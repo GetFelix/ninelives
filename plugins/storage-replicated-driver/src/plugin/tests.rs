@@ -156,7 +156,7 @@ impl Asks for &Fake {
 
 fn key() -> ActionKey {
     ActionKey {
-        resource: "storage-replicated.volume.v1".to_owned(),
+        resource: "storage-replicated.volume.v1.b".to_owned(),
         desired_version: 5,
         step: "make".to_owned(),
         intent: 1,
@@ -174,7 +174,7 @@ async fn copies_are_made_told_kept_and_deleted() {
         peer: Peer::At("10.0.0.2:7439".parse().unwrap()),
         book: std::sync::Arc::default(),
     };
-    let r = "storage-replicated.volume.v1";
+    let r = "storage-replicated.volume.v1.b";
     let placed = entry(5, json!({}));
 
     assert_eq!(
@@ -293,7 +293,11 @@ async fn the_machine_says_its_room_labels_and_plugin() {
     );
     assert_eq!(
         plugin.list(br#"{"format": 1, "volumes": ["v1"]}"#).unwrap(),
-        std::collections::BTreeSet::from(["storage-replicated.volume.v1".to_owned()])
+        std::collections::BTreeSet::from(["storage-replicated.volume.v1.b".to_owned()])
+    );
+    assert_eq!(
+        plugin.desired_key("storage-replicated.volume.v1.b"),
+        "storage-replicated.volume.v1"
     );
     assert!(plugin.here().await.unwrap().is_empty());
 }

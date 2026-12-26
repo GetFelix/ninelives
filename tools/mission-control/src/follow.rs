@@ -255,11 +255,24 @@ fn row(found: Found) -> Workload {
     }
 }
 
+/// What a typed request asks, as people say it: "create vm" for
+/// `ninelives:vm/create@1`, or the type itself when it isn't of that shape.
+fn typed(kind: &str) -> String {
+    let said = || {
+        let (_, rest) = kind.split_once(':')?;
+        let (resource, rest) = rest.split_once('/')?;
+        let (action, _) = rest.split_once('@')?;
+        Some(format!("{action} {resource}"))
+    };
+    clean(&said().unwrap_or_else(|| kind.to_string()))
+}
+
 pub(crate) fn entry(asked: Asked) -> Entry {
     let (what, object) = match asked.what {
-        Some((id, Change::Run)) => ("run", clean(&id)),
-        Some((id, Change::Stop)) => ("stop", clean(&id)),
-        None => ("unreadable request", "–".to_string()),
+        Some((id, Change::Run)) => ("run".to_string(), clean(&id)),
+        Some((id, Change::Stop)) => ("stop".to_string(), clean(&id)),
+        Some((key, Change::Typed(kind))) => (typed(&kind), clean(&key)),
+        None => ("unreadable request".to_string(), "–".to_string()),
     };
     let (outcome, detail) = match asked.answer {
         Answer::Waiting => (
@@ -284,7 +297,7 @@ pub(crate) fn entry(asked: Asked) -> Entry {
         who: asked
             .by
             .map_or_else(|| "not recorded".to_string(), |by| clean(&by)),
-        what: what.to_string(),
+        what,
         object,
         outcome,
         detail,

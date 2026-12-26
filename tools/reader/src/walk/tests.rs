@@ -503,6 +503,19 @@ fn a_step_at_a_response_ends_at_the_effects_answer() {
 }
 
 #[test]
+fn an_alarms_firing_ends_the_walk_with_the_time_it_answers() {
+    let mut log = MemLog::default();
+    log.put("wl.timed.resp", 0, fixture("response-fired"));
+    let w = walk(&log, "/stream/wl.timed.resp@0");
+    assert_eq!(w.end, End::Response);
+    let What::Response { outcome, body, .. } = &w.hops[0].what else {
+        panic!("{:?}", w.hops[0].what)
+    };
+    assert_eq!(outcome, "ok");
+    assert_eq!(body.kept, 1_700_000_060_000_250u64.to_be_bytes());
+}
+
+#[test]
 fn an_effect_request_is_walked_to_the_input_that_asked_for_it() {
     let log = effects_pipeline();
     let w = walk(&log, "/proc/weather@1");
@@ -555,7 +568,7 @@ fn an_unknown_response_outcome_stops_as_too_new() {
             why: Stop::Unknown(why),
             ..
         } => assert!(
-            why.contains("felixd's formats up to 0.2.0-preview.5"),
+            why.contains("felixd's formats up to 0.2.0-preview.6"),
             "{why}"
         ),
         other => panic!("{other:?}"),

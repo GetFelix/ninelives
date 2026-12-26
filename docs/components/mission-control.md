@@ -228,7 +228,7 @@ and client certificate:
 | Workloads and their state | the `workloads` and `leases` caches, and the last record of each output stream, by felixd's own rules |
 | How far behind a workload is | its last output, latest snapshot or merge log, against the ends of its inputs |
 | Machines | the `nodes` and `drains` caches |
-| Requests | the last 50 on `sys.intake`, and admission's answers on `wl.admission.out` |
+| Requests | the last 50 on `sys.intake`, for workloads and for VMs, volumes, networks and the like, and admission's answers on `wl.admission.out`. The copies of rules and revocations that nodes write there are no requests, and are left out |
 
 It looks every two seconds, and every read is bounded, so a look costs the
 same however long the streams are. A record is read once: while a stream has

@@ -19,7 +19,7 @@ pub mod drivers;
 pub mod names;
 
 /// The bytes each felixd release wrote, one `name hex` pair a line.
-pub const FIXTURES: [(&str, &str); 6] = [
+pub const FIXTURES: [(&str, &str); 7] = [
     ("0.1.0", include_str!("../tests/fixtures/felixd-0.1.0.txt")),
     (
         "0.2.0-preview.1",
@@ -40,6 +40,10 @@ pub const FIXTURES: [(&str, &str); 6] = [
     (
         "0.2.0-preview.5",
         include_str!("../tests/fixtures/felixd-0.2.0-preview.5.txt"),
+    ),
+    (
+        "0.2.0-preview.6",
+        include_str!("../tests/fixtures/felixd-0.2.0-preview.6.txt"),
     ),
 ];
 

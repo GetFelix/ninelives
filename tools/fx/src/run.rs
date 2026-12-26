@@ -16,7 +16,7 @@ use ninelives_reader::walk::Log;
 use ninelives_start::run::{self as shared, Caller, Upload};
 use ninelives_start::writes::Intake;
 
-use crate::at;
+use crate::instance::Instance;
 use crate::render::escape;
 
 pub(crate) use ninelives_start::run::{Ask, REPLICATION_FACTOR, Stopped, Submitted};
@@ -45,7 +45,7 @@ pub(crate) fn read_configured(path: &str, settings: &GuestSettings) -> Result<(M
     let runtime = Runtime::new().map_err(|e| anyhow::anyhow!("start the Wasm host: {e}"))?;
     let Module { hash, bytes } = &module;
     let given = Given::from(settings.clone());
-    at::instance(&runtime, hash, bytes, spec::Limits::default(), &given)
+    Instance::new(&runtime, hash, bytes, spec::Limits::default(), &given)
         .map_err(|why| anyhow::anyhow!("{path}: {}", escape(format!("{why:#}").as_bytes())))?;
     Ok((module, reads))
 }

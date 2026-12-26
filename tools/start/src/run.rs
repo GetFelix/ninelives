@@ -26,7 +26,7 @@ pub use felixd_core::spec::Limits;
 /// The felixd release whose felixd-core is linked here, and whose
 /// felixd-runtime fx links, by its tag (Cargo.toml). A test of fx's checks it
 /// against Cargo.lock.
-pub const LINKED: &str = "0.2.0-preview.5";
+pub const LINKED: &str = "0.2.0-preview.6";
 
 /// Replicas of the workload's output and snapshot streams, as `felixd run`
 /// asks by default.

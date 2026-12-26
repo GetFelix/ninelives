@@ -5,6 +5,8 @@
 //! - [`reads()`]: the part of it that is about the age of the cluster's felixd,
 //!   for a workload that is no entry.
 //! - [`stop()`](stop::stop): stops a workload.
+//! - [`run`](mod@run): runs a module of one's own, as `fx run`.
+//! - [`contract`]: what such a module says of itself, read without compiling it.
 //! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
 //! - [`typed`]: one typed request about a volume, a network or a VM, what
@@ -23,9 +25,11 @@
 #![deny(unsafe_code)]
 
 mod ask;
+pub mod contract;
 pub mod credential;
 pub mod library;
 mod ready;
+pub mod run;
 mod start;
 pub mod stop;
 pub mod typed;

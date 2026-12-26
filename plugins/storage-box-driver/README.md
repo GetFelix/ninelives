@@ -9,10 +9,11 @@
 | `host` | Its side of the host loop ([`driver-host`](../driver-host/)), as the VM driver has one. A disk that is open while another machine holds its volume's claim is dropped |
 | `book` | What the loop last read and found of each volume, which a request for a disk is held against |
 | `boxes` | `Boxes`: make, find, lengthen, delete and open, on NFS and iSCSI. A sign-in asks `Passwords` for the password each time |
+| `stored` | `Passwords` from the core machines, for a service started with `--trust DIR`: follows which versions there are, asks for the newest with the volume's id as its work, and keeps it in memory |
 | `disks` | The attach socket, in `nl-storage-replicated`'s words, for one uid only; and each open disk on an NBD socket of its own, for one start of one VM. A disk that nobody has been connected to for two minutes is closed |
 | `service`, `nl-storage-box` (`src/main.rs`) | The service: `--state DIR --vm-driver UID`, and the sockets' places as flags; the machine and Felix from the environment, as the VM driver has them |
 
-**Not yet:** the password from `nl-credentials`, so an iSCSI target that asks for a sign-in is refused; its own name for the VM driver; its place in the compute image.
+**Not yet:** its own name for the VM driver; its place in the compute image.
 
 ```
 cargo test

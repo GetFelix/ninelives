@@ -264,9 +264,14 @@ so anybody could seal an answer to it. The asker connects to that target and no 
 Asks and answers live for an hour. That one was given is `credential.given` on the
 plugin's output and stays: credential, version, machine, work.
 
-An ask doesn't rest on Felix's stamp of who sent it, which a broker could forge. Only
-`nl-links` can ask today: which box a volume is on and which credential a workload binds
-aren't on record yet, so those asks are refused.
+An ask doesn't rest on Felix's stamp of who sent it, which a broker could forge.
+
+**Which work there is.** For a volume on a storage box, a core machine reads the volume's
+entry in `vm-placement`'s view at the moment of the ask: the machine that sees to it, its
+box and the name of the password ([storage-box.md](storage-box.md#what-it-is-told)). The ask
+names the volume by its id. When a core machine can't read the entry, the ask goes to
+another one, and is refused after five rounds. Which credential a workload binds isn't on
+record yet, so those asks are refused.
 
 **When one core machine can't answer.** It may be a moment behind the others, or have no
 entry for its key yet. Then it hands the ask back for another one to take, and refuses
@@ -315,7 +320,9 @@ for entries that are missing, and takes out what is ended in every book.
 The storage service on a machine ([storage-box.md](storage-box.md)) speaks iSCSI itself and
 keeps the password in its memory only, because it signs in again by itself when the box
 comes back. The box never gets it: it sends a challenge, and the service answers with a
-hash over both.
+hash over both. It asks for a password when a volume first needs one, and again when there
+is a newer version. So a box that comes back while the log is away still gets its sign-in,
+and `credential.given` has one line for each version and start of the service.
 
 | Kind | What it signs in with | What that opens | On the wire |
 |---|---|---|---|
@@ -332,11 +339,11 @@ there can then reach them all if it is taken over. Where that matters, add the b
 for each group of VMs, each with a user of its own that sees its own targets or pool.
 
 **Changing a password.** Sessions that are open go on, since they are signed in. Set the
-new one on the box, then here. In between, a volume that has to sign in waits. When
-sign-in fails, the service asks for the newest version and signs in with it.
-The VM's QEMU waits at the socket meanwhile, as in
+new one on the box, then here. In between, a volume that has to sign in waits. The
+service hears of the newer version by itself and takes it for its next try. The VM's QEMU
+waits at the socket meanwhile, as in
 [0022](../decisions/0022-vm-disks-on-two-machines.md). If the newest fails too, the VM
-waits, and its page says that the box refuses the sign-in.
+waits, and its page says that the user or the password is wrong.
 
 ## In fx and Mission Control
 
@@ -442,7 +449,7 @@ For a core machine the list is every credential.
 4. `fx credential`, with the recovery key.
 5. `nl-links` takes its keys from here, which lets backups leave a test cluster. Built
    ([vm-images.md](vm-images.md#signed-links-nl-links)).
-6. The storage service and iSCSI (#586).
+6. The storage service and iSCSI (#586). Built ([storage-box.md](storage-box.md)).
 
 ## Open questions
 

@@ -29,7 +29,7 @@ pub enum Fail {
     Forgot,
     /// There is no room on the box.
     Full,
-    /// The box refuses the user or the password.
+    /// The box refuses the user or the password, or there is no password.
     SignIn(String),
     /// It says no, and asking again won't help.
     Refused(String),
@@ -41,7 +41,7 @@ impl fmt::Display for Fail {
             Self::Away(why) => write!(f, "the box is away: {why}"),
             Self::Forgot => f.write_str("the box restarted"),
             Self::Full => f.write_str("the box is full"),
-            Self::SignIn(why) => write!(f, "the box refuses the sign-in: {why}"),
+            Self::SignIn(why) => write!(f, "signing in to the box: {why}"),
             Self::Refused(why) => write!(f, "the box refuses it: {why}"),
         }
     }

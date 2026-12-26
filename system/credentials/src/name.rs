@@ -46,6 +46,11 @@ impl Name {
         &self.name
     }
 
+    /// The name `name` in the same tenant and namespace.
+    pub fn beside_named(&self, name: &str) -> Option<Name> {
+        Name::new(&self.tenant, &self.namespace, name)
+    }
+
     /// Whether both are in the same tenant and namespace.
     pub fn beside(&self, other: &Name) -> bool {
         (&self.tenant, &self.namespace) == (&other.tenant, &other.namespace)

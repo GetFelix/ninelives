@@ -52,7 +52,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers"})
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
-        self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "links", "tunnel"})
+        self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "links", "storage_box_driver", "tunnel"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
@@ -71,7 +71,7 @@ class Outputs(unittest.TestCase):
         # The name service is a workload of its own, in no image yet; fx and
         # mission control read names by the program's own crate.
         self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
-        self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service", "links", "tunnel"})
+        self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service", "links", "storage_box_driver", "tunnel"})
         self.assertEqual(ran("pull_request", "system/credentials-service/src/desk.rs"), {"credentials_service"})
         self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
         # fx's test holds the programs it starts to their specs there.
@@ -79,7 +79,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links"})
-        self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"links", "storage_local_driver", "vm_driver"})
+        self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"credentials_service", "links", "storage_local_driver", "vm_driver"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers"})

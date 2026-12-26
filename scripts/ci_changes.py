@@ -111,7 +111,7 @@ CRATES = {
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
-    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix)/"),
+    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix|views)/"),
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),

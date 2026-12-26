@@ -14,13 +14,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nl_credentials::target::Service;
 use nl_driver_host::felix::{Felix, Node};
 use nl_driver_host::{Config, Reasons, SYSTEM, placement};
+use nl_machine_felix::credentials::Asks;
 use nl_storage_box_driver::book::Book;
-use nl_storage_box_driver::boxes::{Network, NoPasswords};
+use nl_storage_box_driver::boxes::{Network, NoPasswords, Passwords};
 use nl_storage_box_driver::disks::{Disks, listen, serve};
 use nl_storage_box_driver::plugin::BoxPlugin;
 use nl_storage_box_driver::service::{Args, USAGE};
+use nl_storage_box_driver::stored::Stored;
 
 /// How long after the host loop failed it starts again.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -45,9 +48,25 @@ fn main() -> ExitCode {
         Ok(f) => f,
         Err(why) => return usage(&why),
     };
+    // Steps wait on boxes for up to half a minute each, on threads of their own.
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => return fail("tokio", &e),
+    };
+    let passwords: Arc<dyn Passwords> = match asks(&args, &node, env) {
+        Ok(None) => Arc::new(NoPasswords),
+        Ok(Some((felix, asks))) => {
+            let _on = runtime.enter();
+            Arc::new(Stored::follow(felix, asks))
+        }
+        Err(why) => return usage(&why),
+    };
     let boxes = Arc::new(Network {
         host: node.host.clone(),
-        passwords: NoPasswords,
+        passwords,
     });
     let book = Arc::new(Book::default());
     let disks = Arc::new(Disks::new(
@@ -72,22 +91,37 @@ fn main() -> ExitCode {
         host: node.host.clone(),
         reasons: Reasons::default(),
     });
-    // Steps wait on boxes for up to half a minute each, on threads of their own.
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(r) => r,
-        Err(e) => return fail("tokio", &e),
-    };
     runtime.block_on(run(args, node, felix, plugin, attached))
+}
+
+/// Whom to ask for the boxes' passwords, and how they are reached.
+fn asks(
+    args: &Args,
+    node: &Node,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Option<(nl_machine_felix::Felix, Asks)>, String> {
+    let Some(trust) = &args.trust else {
+        return Ok(None);
+    };
+    let felix = nl_machine_felix::Felix::from(env)?;
+    // An ask is signed with the certificate.
+    if felix.identity.is_none() {
+        return Err("--trust needs FELIX_CLIENT_CERT_FILE".to_owned());
+    }
+    let asks = Asks {
+        node: node.host.clone(),
+        incarnation: node.incarnation.clone(),
+        service: Service::Storage,
+        root: trust.join("credentials.pem"),
+    };
+    Ok(Some((felix, asks)))
 }
 
 async fn run(
     args: Args,
     node: Node,
     felix: Felix,
-    plugin: Arc<BoxPlugin<Network<NoPasswords>>>,
+    plugin: Arc<BoxPlugin<Network<Arc<dyn Passwords>>>>,
     attached: std::thread::JoinHandle<()>,
 ) -> ExitCode {
     let client = loop {

@@ -6,9 +6,9 @@ the list, how one is started, updated and watched, and what is built first.
 The workloads considered are in
 [workload-library-candidates](workload-library-candidates.md).
 
-**Four of its eight entries can be started:** threshold alert, rolling
-summary, latest value, and filter and route. felixd releases ship their
-modules from 0.2.0-preview.4 on. Built so far: reading and checking an entry, making the request
+**All nine entries can be started.** felixd's releases ship their modules, five
+of them from 0.2.0-preview.5 on. Join two streams also needs a cluster on that
+release, since it goes by the names of its streams. Built so far: reading and checking an entry, making the request
 that starts it, the list of what is offered as a fold of the log, mission
 control's pages on the entries kept in `library/entries/`, with a form that
 starts one, and `fx library list`, `show` and `start`.
@@ -82,7 +82,7 @@ An app's program names its image by digest, its data directories and its ports. 
 
 An entry is a list of programs, though each of the first ones holds one. What a program may touch is its list of names, and nothing else: `in` is what the program's page and its settings call the input, and `read` is what is behind it. `"?"` is asked of the person at the start. A name that begins with `./` is inside the entry, so one program can read what another writes.
 
-**Both are recorded at the start: the local name and the stream it was bound to.** Until a felixd spec holds names itself ([felixd #454](https://github.com/GetFelix/felixd/issues/454)), the spec's `inputs` lists the streams in the order in which the program lists its `read` names, and the labels say which program of which entry and version it is. The entry's record is kept as long as anything runs from it, so the pair can always be read back, and a later spec with names says the same thing without a new entry format.
+**Both are recorded at the start: the local name and the stream it was bound to.** A program with `contract = "0.6"` goes by its names, and its spec holds them, each with what is behind it ([felixd #454](https://github.com/GetFelix/felixd/issues/454)); its entry needs level 14. For any other program the spec's `inputs` lists the streams in the order in which the program lists its `read` names, and the labels say which program of which entry and version it is. The entry's record is kept as long as anything runs from it, so the pair can always be read back, and a later spec with names says the same thing without a new entry format.
 
 ### Settings
 
@@ -90,7 +90,7 @@ A setting's `type` says what it holds. Each is checked in the form, before anyth
 
 | `type` | Holds |
 |---|---|
-| `text` | Any text |
+| `text` | Any text. `min` is the fewest characters, and `choices = ["pass", "drop"]` lists all it can be, for a form to offer |
 | `number` | A number; `min`, `max` and `whole` narrow it |
 | `duration` | A whole number and `s`, `m`, `h` or `d`, such as `90s`; `min` is the shortest |
 | `field` | Where a field is in a record, such as `/sensor/id` |
@@ -99,7 +99,7 @@ A setting's `type` says what it holds. Each is checked in the form, before anyth
 | `output` | The name of one output: 1 to 64 of `a-z`, `0-9` and `-` |
 | `json` | A JSON object |
 
-A program can also say two things about its settings together. `one-of = [["above", "below"]]` asks for at least one of the settings in each list. `ordered = [["below", "above"]]` takes pairs of numbers of which the first is not over the second when both are given; equal is fine. A person is told at the second one.
+A program can also say three things about its settings together. `one-of = [["above", "below"]]` asks for at least one of the settings in each list. `ordered = [["below", "above"]]` takes pairs of numbers of which the first is not over the second when both are given; equal is fine. `then-needs = [["hash", "salt"]]` needs the second when the first is given. A person is told at the second one.
 
 There are no scripts, templates or expressions beyond the small comparison above. A manifest that holds an unknown field, a tag in place of a hash, or markup is refused.
 
@@ -218,7 +218,7 @@ The last one starts the app `boiler`. No stream was named with `--in`, so it get
 
 | Kind | State in the code | Missing for a one-action start |
 |---|---|---|
-| Wasm in felixd | Runs, moves between machines, replays. CI runs it on three NineLives VMs (`smoke` job, passing on main) | Nothing for four entries, on a cluster with felixd 0.2.0-preview.4 or later. The first person to start one there has to have its module: `fx library start --module` uploads it, and Mission control uses it from then on. The other four need their programs in a felixd release |
+| Wasm in felixd | Runs, moves between machines, replays. CI runs it on three NineLives VMs (`smoke` job, passing on main) | Nothing, on a cluster with felixd 0.2.0-preview.4 or later, or 0.2.0-preview.5 for join two streams. The first person to start one there has to have its module: `fx library start --module` uploads it, and Mission control uses it from then on. |
 | Wasm that needs the outside | The only thing a program can ask for is the time (`felixd:time/now`). A program runs only when a record arrives, so it can't wake itself | A timer and web calls. Services beside felixd: [felixd #382](https://github.com/GetFelix/felixd/issues/382) |
 | VMs | The parts are being merged: QEMU command line, disks, setup disk, driver loop | A service that runs the driver ([#264](https://github.com/GetFelix/ninelives/issues/264)) and its six known faults ([#473](https://github.com/GetFelix/ninelives/issues/473) to [#478](https://github.com/GetFelix/ninelives/issues/478)), images ([#328](https://github.com/GetFelix/ninelives/issues/328)), networks ([#330](https://github.com/GetFelix/ninelives/issues/330), [#331](https://github.com/GetFelix/ninelives/issues/331), [#346](https://github.com/GetFelix/ninelives/issues/346)), console ([#332](https://github.com/GetFelix/ninelives/issues/332)), placement |
 | Containers and native programs | Nothing. [felixd #75](https://github.com/GetFelix/felixd/issues/75), milestone "Later" | All of it |

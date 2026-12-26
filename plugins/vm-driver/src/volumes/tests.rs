@@ -135,12 +135,14 @@ fn spec() -> VmSpec {
         memory_mib: 256,
         disks: vec![
             Disk {
+                bus: nl_vm_qemu::Bus::Virtio,
                 source: Source::Volume("web-1-root".into()),
                 serial: "root".into(),
                 read_only: false,
                 boot: true,
             },
             Disk {
+                bus: nl_vm_qemu::Bus::Virtio,
                 source: Source::Volume("web-1-iso".into()),
                 serial: "iso".into(),
                 read_only: true,
@@ -148,7 +150,9 @@ fn spec() -> VmSpec {
             },
         ],
         nics: vec![],
-        vars: "web-1-vars".into(),
+        firmware: nl_vm_qemu::Firmware::Uefi {
+            vars: "web-1-vars".into(),
+        },
         cloud_init: None,
         app: None,
     }
@@ -204,6 +208,7 @@ async fn open_start_and_close_through_storage_local() {
     assert_eq!(v.open_vms().await.unwrap(), std::slice::from_ref(&vm));
 
     let (vars, disks) = v.fds(&spec(), 3, 5).await.unwrap();
+    let vars = vars.unwrap();
     assert_eq!(fstat(&vars).unwrap().st_size, 1 << 20);
     // The first start fills the vars store from the firmware's template.
     assert_eq!(read_vars(&vars, 9000), fs::read(template(&dir)).unwrap());
@@ -227,6 +232,18 @@ async fn open_start_and_close_through_storage_local() {
     assert!(!fenced(&held));
     drop((vars, disks));
 
+    // With BIOS there is no store: not opened, and the disks as they were.
+    let bios = VmSpec {
+        firmware: nl_vm_qemu::Firmware::Bios,
+        ..spec()
+    };
+    assert_eq!(v.open(&bios, 4, 5, &key()).await.unwrap(), Verdict::Done);
+    let (vars, disks) = v.fds(&bios, 4, 5).await.unwrap();
+    assert!(vars.is_none());
+    let sizes: Vec<i64> = disks.iter().map(|d| fstat(d).unwrap().st_size).collect();
+    assert_eq!(sizes, [4 << 20, 2 << 20]);
+    drop(disks);
+
     // A holder from before is fenced; this one closes.
     assert!(fenced(&v.close(&vm, 4, &key()).await.unwrap_err()));
     assert_eq!(v.close(&vm, 5, &key()).await.unwrap(), Verdict::Done);
@@ -246,6 +263,7 @@ async fn the_vars_store_is_filled_once_and_never_half() {
     // No disks, which check() refuses but the volumes don't ask about:
     // only the vars store is opened.
     let (vars, _) = s.volumes.fds(&one, 1, 2).await.unwrap();
+    let vars = vars.unwrap();
     let want = fs::read(template(&dir)).unwrap();
     assert_eq!(read_vars(&vars, 9000), want);
     // The guest has written its variables: the next start keeps them.
@@ -341,6 +359,7 @@ async fn volumes_open_for_two_versions_count_for_the_older() {
     // The vars store opens for version 2, then a disk that isn't there.
     let mut missing = spec();
     missing.disks.push(Disk {
+        bus: nl_vm_qemu::Bus::Virtio,
         source: Source::Volume("web-1-gone".into()),
         serial: "gone".into(),
         read_only: false,

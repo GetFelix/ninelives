@@ -1,8 +1,8 @@
 # Bringing VMs over from Proxmox and ESXi (`fx vm import`)
 
 Status: design, in review ([#341](https://github.com/GetFelix/ninelives/issues/341)).
-Built so far: `fx vm import <backup> --dry-run` for a Proxmox backup, on the reader and
-the report in [`plugins/vm-import/`](../../plugins/vm-import/). It sends nothing yet.
+Built so far: `fx vm import <file> --dry-run` for a Proxmox backup and for an `.ova` or
+`.ovf`, on the readers and the report in [`plugins/vm-import/`](../../plugins/vm-import/). It sends nothing yet.
 
 ## What it does
 
@@ -39,14 +39,18 @@ fx vm import vzdump-qemu-104-2026_12_24.vma.zst \
 | It reads | From |
 |---|---|
 | `.vma`, `.vma.zst`, `.vma.gz`, or `-` for one on standard input | `vzdump` on Proxmox |
-| `.ova`, or an `.ovf` with its files beside it | ESXi, vCenter, Workstation, VirtualBox |
-| `--conf 104.conf` and `--disk scsi0=file.qcow2` | Anything else: a copied configuration and its disks, raw or qcow2 |
+| `.ova`, or an `.ovf` with its files beside it. Not on standard input, since the manifest may come last | ESXi, vCenter, Workstation, VirtualBox |
+| `--conf 104.conf` and a `--disk scsi0=vm-104-disk-0.qcow2` for each disk | A copied configuration and its disks: raw, `qcow2` or `vmdk`, by the file's name. On the Proxmox machine itself the volume does, `/dev/pve/vm-104-disk-0` |
 
 `.vma.lzo` is refused with the command that turns it into `.vma`: the LZO library is
 under a licence that `fx` can't carry.
 
 `fx` can also run on the Proxmox machine itself, where the backup needn't be copied
 first: `vzdump 104 --mode stop --stdout | fx vm import - …`.
+
+The disks of `--disk` are read as they are at that moment, so the VM has to be off. A
+raw file that begins as a `qcow2` does is refused, not guessed at: a guest can write
+those bytes on its own disk. The variable store is `--disk efidisk0=…`.
 
 A `vma` file holds the blocks of all disks mixed and in any order, so `fx` first
 unpacks it into sparse files beside the backup or in `--work`. It says how much room
@@ -102,6 +106,20 @@ Both read the whole backup first, since only that shows whether it is whole.
 From an OVF: the name, processors, memory, each disk with its controller, each
 network card with its MAC and network name, and the firmware (`vmw:firmware`).
 
+- Disks get names as on Proxmox, by controller and place: `scsi0`, `sata1`, `nvme0`.
+  Those on a second SCSI controller begin at `scsi16`. These are the names that
+  `--without` takes.
+- The first disk in the file is the boot disk, since an OVF doesn't say which it is.
+- An export has no variable store that can be used here, so for UEFI the report says
+  that the boot entries don't come over.
+- vCenter leaves the MAC out unless told otherwise. Such a card gets a new one, and the
+  report says so.
+- Properties for the guest, which can hold passwords, are never read past their being
+  there.
+- An export with several VMs isn't read. Neither is a `vmdk` in several files, a
+  snapshot's, or one of the old `COWD` kind: the error gives the `qemu-img` command that makes
+  one file of it.
+
 ### Disks and firmware
 
 A NineLives VM has UEFI firmware and `virtio-blk` disks. Most VMs elsewhere have
@@ -112,7 +130,9 @@ needs two things of `vm-qemu`, as fields that every VM's spec may have:
 
 - **`firmware`: `uefi` or `bios`.** `bios` is SeaBIOS, which is in QEMU's own package.
   It runs in the guest, so it adds nothing that a guest could attack, and such a VM
-  has no variable store. For `uefi`, the volume of the variable store may be made
+  has no variable store. Its display is a VGA card, not `bochs-display`: a system
+  started by BIOS writes its text to VGA's own memory, and without that its screen
+  stops at the boot loader. For `uefi`, the volume of the variable store may be made
   from an image, as a disk is. Proxmox's 4 MB kind has the size of ours. For the older
   2 MB kind, a system that also lies at the standard path starts, and the report
   says that others need their entry added by hand.
@@ -193,7 +213,7 @@ NineLives can't see the other one.
 
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
-| The file is cut off or damaged | The checksums in a `vma`'s headers, or the manifest of an `ova`, don't match: it stops and names the place. A damaged block inside a `vma` has no checksum of its own, only the compression's | It is as sure as the backup itself |
+| The file is cut off or damaged | The checksums in a `vma`'s headers, or the manifest of an `ova`, don't match: it stops and names the place. A damaged block inside a `vma` has no checksum of its own, only the compression's. An export without a manifest is read too, and the report says so: its compressed blocks have checksums | It is as sure as the backup itself |
 | The upload stops | The same command goes on where it was ([vm-images.md](vm-images.md)) | |
 | No machine has room | The request is refused with every machine's reason, and the images stay for the next try | |
 | The guest doesn't start | It is on the console, and the old one is still there | Which is why the first import is a trial |
@@ -211,10 +231,10 @@ NineLives can't see the other one.
   the person's own, such as a key, to the cluster as a disk.
 - **A file that unpacks to something huge.** A disk's length is checked against 64 TiB
   and the room there is before a byte is written, and zeros take none.
-- **A hostile guest** is what every guest is taken for (T86, T88). `virtio-scsi` and
-  the disk emulation behind it, and SATA's, are more code in QEMU that a guest can
-  reach. Only a VM whose spec names them has the first. The second is in every `q35`
-  machine already, with nothing attached.
+- **A hostile guest** is what every guest is taken for (T86, T88). `virtio-scsi` with
+  the disk emulation behind it, SATA's, and the VGA card of a VM with BIOS are more code
+  in QEMU that a guest can reach. Only a VM whose spec asks for them has the first and
+  the last. The second is in every `q35` machine already, with nothing attached.
 - **Requirements.** S26 for the VM as for any other. No new port.
 
 ## Test plan
@@ -225,24 +245,23 @@ NineLives can't see the other one.
 | An `ova` with stream-optimized and plain `vmdk`, a wrong manifest, a path that leaves the archive, an extent or backing file outside it, an entity bomb | Unit |
 | N3: the bytes are those that `qemu-img` and `vma extract` give | CI |
 | N4: a configuration full of marked secrets, then a search of the request and the output | Unit |
-| Both readers against bytes from a fuzzer | Fuzz targets |
+| Every reader against bytes from a fuzzer | Fuzz targets, in CI |
 | `firmware: bios`, and each `bus`, start a Debian and an Alma cloud image | `tools/guest-boot.sh` in CI |
 | A Debian, an Alma and a Windows Server from a real Proxmox, and a Debian from ESXi, start and answer on their old address | By hand, on real hardware, before it is offered |
 
 ## Order of work
 
 1. The `vma` reader and the Proxmox configuration, with `--dry-run`. It needs no
-   cluster, and is useful by itself to see what a move would bring. Built, but for
-   `--conf` with `--disk`, the fuzz targets and a test against a file that Proxmox made.
-2. `firmware` and `bus` in `vm-qemu`, with the boot tests.
+   cluster, and is useful by itself to see what a move would bring. Built, but for a
+   test against a file that Proxmox made.
+2. `firmware` and `bus` in `vm-qemu`, with the boot tests. Built, with Debian. Alma is
+   still to do.
 3. The new fields in the request, in admission and in `vm-placement`, and the grant.
    Needs [#504](https://github.com/GetFelix/ninelives/issues/504).
 4. The upload and the request from `fx`. Reserved addresses need the address
    controller ([#331](https://github.com/GetFelix/ninelives/issues/331)).
-5. OVA, OVF and `vmdk`.
+5. OVA, OVF and `vmdk`. Built, but for a test against a file that ESXi made.
 6. A page in Mission Control's desktop build, on the same library.
-
-Pieces 2 and 5 can be built today.
 
 ## Open questions
 
@@ -257,7 +276,3 @@ Pieces 2 and 5 can be built today.
   their cards from the machine they run on, which could give a card its old name with
   nothing changed in the guest. Pick: try it on the distributions people have before
   promising anything.
-- **The screen under `bios`.** The display device that VMs have was picked with UEFI in
-  mind. Whether the boot loader's text shows on it under SeaBIOS has to be tried in
-  piece 2. If not, such a VM gets a standard VGA device, which is more code for a guest
-  to reach.

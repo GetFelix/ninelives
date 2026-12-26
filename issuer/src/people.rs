@@ -44,10 +44,3 @@ pub const SERVER_LABEL: &str = "people";
 pub fn server_name(issuer: &str) -> String {
     format!("{SERVER_LABEL}.{issuer}")
 }
-
-/// The subject an operator's assertions and certificate name: `op/<name>`
-/// (formation.md, "Operators' Felix access").
-#[must_use]
-pub fn operator_subject(name: &str) -> String {
-    format!("op/{name}")
-}

@@ -42,8 +42,9 @@ fn a_vm_and_a_volume_from_their_events() {
         input(&vol),
         Some(Input::Volume {
             length: Some(8192),
+            owner: Some(ref o),
             ..
-        })
+        }) if o == "web-1"
     ));
     let gone = event(&bytes(
         "storage-local.volume.v1a-d0",
@@ -80,6 +81,7 @@ fn placed() -> Placement {
     });
     let body = json!({"vcpus": 2, "memory_mib": 2048, "disks": [{"size_gib": 1, "boot": true}]});
     p.step(Input::Decision {
+        by: "ann".to_owned(),
         cause: crate::Cause {
             stream: "wl.admission.out".to_owned(),
             offset: 1,

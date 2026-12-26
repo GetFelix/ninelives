@@ -12,6 +12,7 @@
 mod at;
 mod bind;
 mod cat;
+mod cluster;
 mod computed;
 mod config;
 mod controlplane;
@@ -20,9 +21,11 @@ mod intake;
 mod issuer;
 mod library;
 mod ls;
+mod people;
 mod render;
 mod replace;
 mod run;
+mod tokens;
 mod whatif;
 
 use std::io::Write;
@@ -68,25 +71,38 @@ fn run(command: Command) -> ExitCode {
             // A storage or core token's node grant, written before the
             // token: a grant with no token is no use to anyone, a token with
             // no grant joins a machine whose broker cannot manage its node.
-            let rule = match &ask {
+            let node_grant = match &ask {
                 issuer::Ask::MakeToken { role, node, .. } if config::needs_grant(*role) => {
-                    Some(controlplane::Policy::node(&conn.name, node))
+                    Some(controlplane::NodeGrant::new(&conn.name, node))
                 }
                 _ => None,
             };
             if ask.writes() && !yes {
                 let mut text = issuer::preview(&ask, &conn);
-                if let Some(rule) = &rule {
-                    text.push_str(&controlplane::preview_grant(rule, control_plane.as_deref()));
+                if let Some(node_grant) = &node_grant {
+                    text.push_str(&controlplane::preview_grant(
+                        node_grant,
+                        control_plane.as_deref(),
+                    ));
+                }
+                if let issuer::Ask::RemoveOperator(name) = &ask {
+                    text.push_str(&cluster::preview_revoke(
+                        &conn.name,
+                        name,
+                        control_plane.as_deref(),
+                    ));
                 }
                 return out(&text, ExitCode::SUCCESS);
+            }
+            if let issuer::Ask::RemoveOperator(name) = &ask {
+                return remove_operator(&conn, name, control_plane.as_deref(), json);
             }
             let mut link = match issuer::Tls::new(&conn) {
                 Ok(link) => link,
                 Err(error) => return fail(&error),
             };
-            let mut granted = None;
-            if let Some(rule) = &rule {
+            let mut granted = false;
+            if let Some(node_grant) = &node_grant {
                 let Some(cp) = control_plane.as_deref() else {
                     return fail(
                         "a storage or core token needs its node's grant at the control plane: give \
@@ -97,8 +113,8 @@ fn run(command: Command) -> ExitCode {
                     Ok(grants) => grants,
                     Err(error) => return fail(&error),
                 };
-                match controlplane::grant(&mut grants, rule) {
-                    Ok(done) => granted = Some(done),
+                match controlplane::grant(&mut grants, node_grant) {
+                    Ok(()) => granted = true,
                     Err(error) => return fail(&format!("{error}; no token was made")),
                 }
             }
@@ -106,15 +122,15 @@ fn run(command: Command) -> ExitCode {
                 Ok(got) => {
                     let text = if json {
                         let mut j = issuer::json_of(&ask, &got);
-                        if let Some(done) = granted {
-                            j = controlplane::with_grant_json(&j, done);
+                        if granted {
+                            j = controlplane::with_grant_json(&j);
                         }
                         j.push('\n');
                         j
                     } else {
                         let mut t = String::new();
-                        if let (Some(rule), Some(done)) = (&rule, granted) {
-                            t.push_str(&controlplane::grant_text(rule, done));
+                        if let (Some(node_grant), true) = (&node_grant, granted) {
+                            t.push_str(&controlplane::grant_text(node_grant));
                         }
                         t.push_str(&issuer::text(&ask, &got));
                         t
@@ -127,6 +143,7 @@ fn run(command: Command) -> ExitCode {
                 Err(issuer::Fail::Error(error)) => fail(&error),
             }
         }
+        Command::Cluster(c) => cluster_command(&c),
         Command::Why { record, json, conn } => {
             let (bare, offset) = record
                 .split_once('@')
@@ -433,6 +450,7 @@ fn run(command: Command) -> ExitCode {
             path,
             from,
             to,
+            calls,
             max_inputs,
             json,
             conn,
@@ -488,6 +506,7 @@ fn run(command: Command) -> ExitCode {
                     from,
                     to,
                     max_inputs,
+                    calls,
                 };
                 match whatif::what_if(&felix, &id, candidate, options).await {
                     Ok(compared) => {
@@ -576,6 +595,7 @@ fn run(command: Command) -> ExitCode {
             module,
             path,
             inputs,
+            settings,
             wait,
             json,
             conn,
@@ -596,10 +616,10 @@ fn run(command: Command) -> ExitCode {
                     Err(error) => return fail(&format!("--in {input}: {error}")),
                 }
             }
-            // Read and compiled before connecting, so nothing is written for
-            // a module felixd would refuse.
-            let file = match run::read_plain_module(&module) {
-                Ok(file) => file,
+            // Read, compiled and run on its settings before connecting, so
+            // nothing is written for a module felixd would refuse.
+            let (file, reads) = match run::read_configured(&module, &settings) {
+                Ok(read) => read,
                 Err(error) => return fail(&format!("{error:#}")),
             };
             if let Err(error) = conn::check_files(&conn) {
@@ -620,6 +640,8 @@ fn run(command: Command) -> ExitCode {
                 let ask = run::Ask {
                     id,
                     inputs: streams,
+                    settings,
+                    reads,
                     wait,
                 };
                 match run::run(&felix, &intake, &ask, &file).await {
@@ -996,6 +1018,160 @@ fn out(text: &str, code: ExitCode) -> ExitCode {
         return ExitCode::from(2);
     }
     code
+}
+
+/// `fx issuer remove-operator --yes`: the issuer, `nl-people`, then Felix.
+fn remove_operator(
+    conn: &issuer::IssuerConn,
+    name: &str,
+    control_plane: Option<&controlplane::CpConn>,
+    json: bool,
+) -> ExitCode {
+    let Some(cp) = control_plane else {
+        return fail(
+            "removing an operator also revokes their Felix principal: give --control-plane and \
+             its settings; nothing was sent",
+        );
+    };
+    let mut link = match issuer::Tls::new(conn) {
+        Ok(link) => link,
+        Err(error) => return fail(&error),
+    };
+    let mut people = match people::Tls::new(conn) {
+        Ok(people) => people,
+        Err(error) => return fail(&error),
+    };
+    let mut cp = match controlplane::Https::new(cp) {
+        Ok(cp) => cp,
+        Err(error) => return fail(&error),
+    };
+    let removed = cluster::remove_operator(&mut link, &mut people, &mut cp, &conn.name, name);
+    let (text, code) = cluster::removed_text(name, &removed);
+    let text = if json {
+        let mut j = serde_json::json!({ "done": text.trim_end(), "exit": code }).to_string();
+        j.push('\n');
+        j
+    } else {
+        text
+    };
+    out(&text, ExitCode::from(code))
+}
+
+/// `fx cluster token` and `fx cluster init`.
+fn cluster_command(c: &cluster::Cluster) -> ExitCode {
+    if let cluster::Ask::Init(init) = &c.ask
+        && !init.yes
+    {
+        return match cluster::preview(c, init) {
+            Ok(text) => out(
+                &format!("{text}Nothing was sent or run. Run it again with --yes to do it.\n"),
+                ExitCode::SUCCESS,
+            ),
+            Err(error) => fail(&error),
+        };
+    }
+    let store = match tokens::Store::open(&c.token_dir, &c.control_plane.tenant) {
+        Ok(store) => store,
+        Err(error) => return fail(&error),
+    };
+    let mut link = match issuer::Tls::new(&c.issuer) {
+        Ok(link) => link,
+        Err(error) => return fail(&error),
+    };
+    // The operator's client certificate from nl-people, before anything
+    // connects to Felix: the control plane takes no connection without it.
+    let certificate = match people::Tls::new(&c.issuer).and_then(|mut people| {
+        let spki = people::operator_spki(&c.issuer)?;
+        people::ensure(&store, &mut people, &spki, tokens::now())
+    }) {
+        Ok((path, got)) => {
+            if got == people::Got::Certified && !c.json {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "fx: a new client certificate from nl-people, good for an hour"
+                );
+            }
+            path
+        }
+        Err(error) => return fail(&error),
+    };
+    let c = &cluster::Cluster {
+        control_plane: cluster::with_certificate(c, certificate.clone()),
+        ..c.clone()
+    };
+    let mut felix = match controlplane::Https::new(&c.control_plane) {
+        Ok(cp) => cp,
+        Err(error) => return fail(&error),
+    };
+    match &c.ask {
+        cluster::Ask::Token(audience) => {
+            match tokens::ensure(&store, *audience, &mut link, &mut felix, tokens::now()) {
+                Ok((path, got)) => {
+                    let how = match got {
+                        tokens::Got::Held => "held",
+                        tokens::Got::Refreshed => "refreshed",
+                        tokens::Got::Exchanged => "exchanged",
+                    };
+                    let text = if c.json {
+                        let mut j = serde_json::json!({
+                            "token_file": path.to_string_lossy(),
+                            "cert_file": certificate.to_string_lossy(),
+                            "key_file": c.issuer.key_file.to_string_lossy(),
+                            "audience": audience.felix(),
+                            "got": how,
+                        })
+                        .to_string();
+                        j.push('\n');
+                        j
+                    } else {
+                        let mut stderr = std::io::stderr().lock();
+                        if got == tokens::Got::Exchanged {
+                            let _ = writeln!(
+                                stderr,
+                                "fx: a new Felix token chain, from an issuer assertion"
+                            );
+                        }
+                        // The token file alone on stdout, as before; the
+                        // certificate to present it with, on stderr.
+                        let _ = writeln!(
+                            stderr,
+                            "fx: present it with --cert-file {} --key-file {}",
+                            certificate.display(),
+                            c.issuer.key_file.display()
+                        );
+                        format!("{}\n", path.display())
+                    };
+                    out(&text, ExitCode::SUCCESS)
+                }
+                Err(error) => fail(&error),
+            }
+        }
+        cluster::Ask::Init(init) => {
+            match cluster::init(
+                c,
+                init,
+                &store,
+                &mut link,
+                &mut felix,
+                &mut cluster::Process,
+                tokens::now(),
+            ) {
+                Ok(cluster::Exit::Code(0)) => out(
+                    "felixd init finished: the namespace, its caches and grants and admission's spec are in place\n",
+                    ExitCode::SUCCESS,
+                ),
+                Ok(cluster::Exit::Code(n)) => stopped(
+                    "cluster init",
+                    &format!("felixd init exited with {n}"),
+                    c.json,
+                ),
+                Ok(cluster::Exit::Signal) => {
+                    stopped("cluster init", "felixd init was killed by a signal", c.json)
+                }
+                Err(error) => fail(&error),
+            }
+        }
+    }
 }
 
 /// Prints an error, escaped, and exits 2.

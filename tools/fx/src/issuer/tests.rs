@@ -269,6 +269,7 @@ fn the_operator_s_files_are_checked_before_anything_is_dialled() {
         root: [0; 32],
         cert_file: cert.clone(),
         key_file: key.clone(),
+        people: vec!["127.0.0.1:7444".to_owned()],
     };
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
     let error = Tls::new(&conn).err().unwrap();
@@ -390,6 +391,7 @@ fn approve_is_previewed_in_the_consoles_own_form() {
         root: [0; 32],
         cert_file: PathBuf::from("/home/ana/op.pem"),
         key_file: PathBuf::from("/home/ana/op.key"),
+        people: vec!["10.0.0.9:7444".to_owned()],
     };
     let ask = Ask::Approve {
         token: [0xaa; 16],
@@ -414,6 +416,7 @@ fn a_write_is_previewed_with_where_and_as_whom() {
         root: [0; 32],
         cert_file: PathBuf::from("/home/ana/op.pem"),
         key_file: PathBuf::from("/home/ana/op.key"),
+        people: vec!["10.0.0.9:7444".to_owned()],
     };
     let text = preview(&make(PathBuf::from("/tmp/node-7.cfg")), &conn);
     assert_eq!(
@@ -632,4 +635,44 @@ fn list_images_shows_each_with_its_kernel_where_it_has_one() {
     // Another table's rows in an images page are refused.
     let mut s = Script::new(vec![page(vec![node("node-1")], None)]);
     assert!(matches!(run(&mut s, &ask), Err(Fail::Error(_))));
+}
+
+#[test]
+fn an_assert_answer_is_the_assertion_or_why_not() {
+    use ninelives_join::wire::Refusal;
+    let jwt = "aa.bb.cc".to_owned();
+    let got = asserted(Message::Assertion {
+        jwt: jwt.clone(),
+        time: std::time::Duration::ZERO,
+    })
+    .unwrap();
+    assert_eq!(got.as_slice(), jwt.as_bytes());
+    let wait = asserted(Message::Refused(Refusal::Retry(
+        std::time::Duration::from_secs(90),
+    )))
+    .unwrap_err();
+    assert!(wait.contains("90 s") && wait.contains("24"), "{wait}");
+    let refused = asserted(Message::Refused(Refusal::TokenRefused)).unwrap_err();
+    assert!(refused.contains("removed"), "{refused}");
+    assert!(asserted(Message::Assert).is_err());
+}
+
+#[test]
+fn removing_an_operator_is_one_admin_command_with_yes() {
+    let ask = Ask::RemoveOperator("bo".to_owned());
+    assert!(ask.writes());
+    let mut link = Script::new(vec![Ok(Answer::bare(Outcome::Done))]);
+    let got = run(&mut link, &ask).unwrap();
+    assert_eq!(
+        link.asked,
+        [Command::RemoveOperator {
+            name: "bo".to_owned()
+        }]
+    );
+    assert_eq!(
+        got.done.as_deref(),
+        Some("removed operator bo from the issuer's list")
+    );
+    assert!(answered(&ask, Outcome::Refused).contains("themselves"));
+    assert!(answered(&ask, Outcome::NotFound).contains("no operator bo"));
 }

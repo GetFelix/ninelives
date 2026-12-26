@@ -11,11 +11,12 @@ use felixd_runtime::{Input, Runtime, Workload};
 
 use super::*;
 use crate::at::tests::{
-    BASE, COUNTER, COUNTER_CHANGED, FAULTY, ID, THRESHOLD, WINDOW, effects_log, input_of, log_with,
-    padded, put_archived, put_chunked, put_inputs, put_whole, raised_at, readings, set, spec,
-    stepped,
+    BASE, COUNTER, COUNTER_CHANGED, FAULTY, ID, JOIN, THRESHOLD, WINDOW, as_named, effects_log,
+    input_of, log_with, named_log, padded, put_archived, put_chunked, put_inputs, put_whole,
+    raised_at, readings, set, spec, stepped, told,
 };
 use crate::render;
+use ninelives_reader::by_call::Verdict;
 use ninelives_reader::testing::{MemLog, claim, run};
 
 /// The record the output stream holds for `decision` at `header`.
@@ -127,6 +128,7 @@ fn options() -> Options {
         from: Target::Offset(0),
         to: None,
         max_inputs: crate::config::MAX_INPUTS,
+        calls: false,
     }
 }
 
@@ -190,6 +192,66 @@ fn i12_another_module_shows_each_decision_it_makes_otherwise() {
     assert_eq!(json["complete"], true);
     assert_eq!(json["module"], module::hash(COUNTER_CHANGED));
     assert_eq!(json["inputs_run"], 15);
+}
+
+/// The counter with the calls of two people as its inputs, one of them sent
+/// again. What it decides differently is told once for each call.
+#[test]
+fn a_what_if_is_told_call_by_call() {
+    let call = |id: usize| {
+        let head = format!(r#"{{"call":1,"id":"c{id}","what":"c:counter/add@1","by":1}}"#);
+        [&(head.len() as u32).to_be_bytes()[..], head.as_bytes()].concat()
+    };
+    let mut inputs: Vec<Vec<u8>> = (0..12).map(call).collect();
+    inputs.push(call(11));
+    inputs.push(b"no call".to_vec());
+    let spec = spec(COUNTER, &["in"]);
+    let log = recorded_log(&spec, &[COUNTER, COUNTER_CHANGED], &inputs, inputs.len());
+    let by_call = Options {
+        calls: true,
+        ..options()
+    };
+
+    let same = compare(&log, COUNTER, by_call).unwrap();
+    let calls = same.calls.as_ref().unwrap();
+    assert_eq!((calls.calls.len(), calls.count(Verdict::Same)), (12, 12));
+    assert_eq!((calls.between, calls.between_changed), (1, 0));
+    let text = render::whatif_text(&same, "counter.wasm");
+    let line = "12 calls: 12 decided the same, 0 decided differently, 0 can't be told, 0 failed\n";
+    assert!(text.contains(line), "{text}");
+
+    let other = compare(&log, COUNTER_CHANGED, by_call).unwrap();
+    let calls = other.calls.as_ref().unwrap();
+    let different = calls
+        .calls
+        .iter()
+        .filter(|c| c.verdict == Verdict::Different);
+    let different: Vec<&[u64]> = different.map(|c| &c.inputs[..]).collect();
+    assert_eq!(different, [&[10][..], &[11, 12]]);
+    assert_eq!((calls.between, calls.between_changed), (1, 1));
+    let text = render::whatif_text(&other, "changed.wasm");
+    assert!(
+        text.contains("from p/in-writer, c:counter/add@1: decided differently"),
+        "{text}"
+    );
+    assert!(
+        !text.contains(" output 0: changed"),
+        "calls in place of inputs: {text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&render::whatif_json(&other, "changed.wasm")).unwrap();
+    assert_eq!(json["calls"]["count"], 12);
+    assert_eq!(json["calls"]["listed"][0]["verdict"], "different");
+    assert!(json["changes"].is_array(), "the inputs are still there");
+
+    // From a later input on, the calls before it are left out.
+    let late = Options {
+        from: Target::Offset(10),
+        ..by_call
+    };
+    let late = compare(&log, COUNTER, late).unwrap().calls.unwrap();
+    assert_eq!((late.calls.len(), late.earlier), (2, 10));
+    assert!(compare(&log, COUNTER, options()).unwrap().calls.is_none());
 }
 
 #[test]
@@ -286,7 +348,7 @@ fn threshold_log() -> MemLog {
     put_inputs(&mut log, "in", &inputs);
     let runtime = Runtime::new().unwrap();
     let under = |limit| {
-        let settings = set(&[("above", limit)]);
+        let settings = told(set(&[("above", limit)]));
         runtime.load_with(THRESHOLD, Limits::default(), &settings)
     };
     let mut owner = under("80").unwrap();
@@ -327,6 +389,23 @@ fn i12_another_module_is_compared_under_the_recorded_settings() {
         assert!(c.report.changed.is_empty(), "{:?}", c.report.changed);
         assert_eq!(c.report.end, 7);
     }
+}
+
+#[test]
+fn i12_another_module_is_compared_under_the_recorded_names() {
+    let mut log = named_log();
+    let mut offset = 0;
+    let recorded = &mut log;
+    as_named(|at, owner, input| offset = record_step(recorded, owner, at, input, offset));
+    // One record of `a` had something to add, and so had one of `b`.
+    assert_eq!(offset, 2);
+    let c = compare(&log, &padded(JOIN, JOIN.len() + 64), options()).unwrap();
+    assert!(c.report.changed.is_empty(), "{:?}", c.report.changed);
+    // The last step only adds what `a` said, so the last decision is of step 4.
+    assert_eq!(c.report.end, 5);
+    // A module that takes no names can't tell its streams apart.
+    let error = compare(&log, THRESHOLD, options()).unwrap_err();
+    assert!(error.to_string().contains("which takes none"), "{error}");
 }
 
 #[test]

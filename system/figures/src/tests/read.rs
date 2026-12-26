@@ -164,3 +164,37 @@ fn a_metrics_port() {
     let long = "é".repeat(1 << 20);
     assert_eq!(metric(&format!("{long}\na 1\n"), "a"), None);
 }
+
+/// Half a number at the cut is another number.
+#[test]
+fn the_line_at_the_cut_is_left_out() {
+    let mut port = "# x\n".repeat((1 << 18) - 4);
+    port.push_str("a 1\nbc 23456789012\n");
+    assert!(port.len() > 1 << 20);
+    assert_eq!(metric(&port, "a"), Some(1));
+    assert_eq!(metric(&port, "bc"), None);
+}
+
+#[test]
+fn a_metric_for_each_vm() {
+    let port = "rd{vm=\"shop\",disk=\"0\"} 5\nrd{disk=\"1\",vm=\"shop\"} 7\nrd{vm=\"db\"} 1\n\
+        rd 100\nrd{disk=\"vm\"} 100\nrd{xvm=\"no\"} 100\nrd{x=\"a\\\",vm=\\\"no\",vm=\"mail\"} 2\n\
+        rd{vm=\"a\\\\b\"} 9\nrd{vm=\"bad\"} -1\nrd{vm=\"open} 1\nrds{vm=\"other\"} 1\n";
+    let got: Vec<_> = metric_by(port, "rd", "vm").into_iter().collect();
+    let want = [("db", 1), ("mail", 2), ("shop", 12)];
+    assert_eq!(got, want.map(|(vm, n)| (vm.to_owned(), n)));
+    let much = format!(
+        "rd{{vm=\"a\"}} {0}\nrd{{vm=\"a\"}} 1\nrd{{vm=\"a\"}} 1\n",
+        u64::MAX
+    );
+    assert!(metric_by(&much, "rd", "vm").is_empty(), "too much");
+}
+
+#[test]
+fn how_long_a_machine_is_up() {
+    assert_eq!(uptime("65021.07 253920.90\n"), Some(65_021_070));
+    assert_eq!(uptime("0.00 0.00\n"), Some(0));
+    for bad in ["", "65021", "65021.07", "x.00 1\n", "1.x 1\n", "1.123 1\n"] {
+        assert_eq!(uptime(bad), None, "{bad}");
+    }
+}

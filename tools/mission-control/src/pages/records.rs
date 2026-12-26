@@ -1,4 +1,4 @@
-//! What a workload of a cluster wrote last, and the machines it ran on. Read
+//! What a program of a cluster wrote last, and the machines it ran on. Read
 //! when its page opens, on a connection of its own, as Why does.
 
 use dioxus::prelude::*;
@@ -56,7 +56,7 @@ pub(super) fn Records(workload: String, #[props(!optional)] written: Option<Stri
             Some(Ok(h)) => rsx! {
                 Panel { title: "Claims",
                     p { class: "note", style: "margin-top:0",
-                        "A machine writes a claim when it takes the workload, to start it or from another machine. The name is the claim's own word. The publisher is what the broker recorded."
+                        "A machine writes a claim when it takes the program, to start it or from another machine. The name is the claim's own word. The publisher is what the broker recorded."
                     }
                     if h.moves.is_empty() {
                         p { style: "margin:0", "There is no claim in the records read." }

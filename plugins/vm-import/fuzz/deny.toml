@@ -1,0 +1,27 @@
+# cargo deny for the fuzz crate, as for nl-vm-import. Nothing here ships, but it
+# runs in CI, so its sources, advisories and licences are held to the same
+# rules. libfuzzer-sys carries LLVM's libFuzzer (NCSA).
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.93
+exceptions = [
+    { name = "ring", allow = ["ISC"] },
+    { name = "untrusted", allow = ["ISC"] },
+    { name = "libfuzzer-sys", allow = ["NCSA"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# The path dependency on nl-vm-import has no version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

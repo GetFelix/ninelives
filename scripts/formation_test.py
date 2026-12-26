@@ -68,6 +68,13 @@ machines wrote on their data partitions:
   - every broker's renewal helper exchanged an assertion for Felix tokens,
     and felixd's got as far as Felix's "no permissions": its role has none
     until `felixd init`;
+  - a machine cannot grant: the first storage machine is powered off once
+    the rest are checked. Its broker's own refresh token and client
+    certificate, from its data partition, get a control-plane token as the
+    broker does, and that is refused (403) when it tries to write a rule or
+    a grouping at a founder's control plane
+    (formation.md, "A storage machine joined after formation": only the
+    operator role holds those rights);
   - the People certificate completes a handshake at each founder's
     control-plane API, which reads trust/client-ca.pem (the cluster root
     and the People root the join wrote: join.md, J5), and is refused for
@@ -99,6 +106,7 @@ import argparse
 import base64
 import contextlib
 import dataclasses
+import http.client
 import json
 import os
 import pathlib
@@ -110,6 +118,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import boot_image as bi  # noqa: E402
@@ -177,6 +186,15 @@ WAITING = [
 # Felix's refusal of a registration without node.manage over the node
 # (felix-controlplane-service, api/nodes.rs, require_node_manage).
 NO_NODE_GRANT = "missing node.manage"
+# A machine's own control-plane credential: its broker's refresh token and
+# the client certificate it is bound to (images/production/init.toml, the
+# broker's FELIX_NODE_REFRESH_TOKEN_FILE and FELIX_CONTROLPLANE_CLIENT_*), and
+# the cluster root its control plane's certificate chains to. The token beside
+# it, node.jwt, is the exchange's: it ends with its assertion, a minute after
+# it was made, and the broker keeps the ones after it in memory.
+MACHINE_REFRESH, MACHINE_CERT, MACHINE_KEY, CLUSTER_CA = (
+    "credentials/broker/node-refresh.jwt", "credentials/broker/cp-client.pem",
+    "credentials/broker/cp-client.key", "trust/cluster.pem")
 # Memory: a core machine runs a control plane and a broker, the issuer one program.
 MEMORY_MIB = {"issuer": 1024, "core": 2048, "storage": 2048}
 # The container's setup, a boot to the block or to serving, all joins, the
@@ -571,6 +589,74 @@ def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[
     return errors
 
 
+# --- a machine cannot grant -------------------------------------------------------
+
+def grant_attempts(node: str) -> list[tuple[str, str, dict]]:
+    """What a machine tries to write, each with the right Felix wants for
+    it: its own role over the whole cluster, and the operators' role for
+    its own group (formation.md, "A storage machine joined after
+    formation")."""
+    return [
+        ("a rule", "rbac/policies",
+         {"subject": f"role:node-{node}", "object": "cluster:*", "action": "rbac.policy.manage"}),
+        ("a grouping", "rbac/groupings",
+         {"user": f"group:{ISSUER_NAME}#node-{node}", "role": "role:ninelives.operator"}),
+    ]
+
+
+def refusal_errors(m: Machine, got: dict[str, str]) -> list[str]:
+    """Why the machine's attempts do not show it cannot grant: each must
+    have been answered 403. A 401 means the token or certificate was not
+    taken, which shows nothing about the role."""
+    if "read" in got:
+        return [f"{m.name}: its own token was not tried: {got['read']}"]
+    errors = []
+    for what, _, _ in grant_attempts(m.name):
+        answer = got.get(what, "not tried")
+        if answer != "403":
+            errors.append(f"{m.name}: its own token writing {what} at the control plane got {answer}, not 403")
+    return errors
+
+
+def ask(url: str, path: str, body: dict, headers: dict, ctx: ssl.SSLContext) -> tuple[int, bytes]:
+    """One JSON POST to the control plane at `url`: its status and body."""
+    parsed = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=30)
+    try:
+        conn.request("POST", path, body=json.dumps(body), headers={"Content-Type": "application/json", **headers})
+        answer = conn.getresponse()
+        return answer.status, answer.read()
+    finally:
+        conn.close()
+
+
+def try_grants(m: Machine, tenant: str, url: str, refresh: str, cert: pathlib.Path, key: pathlib.Path,
+               ca: pathlib.Path) -> dict[str, str]:
+    """A token for the machine from its broker's refresh token, as the broker
+    gets one, then each of `grant_attempts` with it at the control plane at
+    `url`, over TLS with the machine's client certificate, the server checked
+    against the cluster root: what each was answered, by status."""
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(ca))
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(str(cert), str(key))
+    try:
+        status, answer = ask(url, f"/v1/tenants/{tenant}/token/refresh",
+                             {"refresh_token": refresh.strip(), "audience": "felix-controlplane"}, {}, ctx)
+        if status != 200:
+            return {"read": f"its refresh token was answered {status}"}
+        token = json.loads(answer)["felix_token"]
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as e:
+        return {"read": f"its refresh token got no token ({type(e).__name__})"}
+    got = {}
+    for what, path, body in grant_attempts(m.name):
+        try:
+            status, _ = ask(url, f"/v1/tenants/{tenant}/{path}", body, {"Authorization": f"Bearer {token}"}, ctx)
+            got[what] = str(status)
+        except (OSError, http.client.HTTPException) as e:
+            got[what] = f"no answer ({type(e).__name__}: {e})"
+    return got
+
+
 # --- vms: the machines, inside the pinned container ------------------------------
 
 def vms(args: argparse.Namespace) -> int:
@@ -680,6 +766,7 @@ class Run:
         self.approvals: dict[str, str] = {}
         self.container = f"ninelives-formation-{os.getpid()}"
         self.dhcp: dhcp_server.Server | None = None
+        self.refused: dict[str, dict[str, str]] = {}
         self.people: dict[str, tuple[bool, str]] = {}
 
     # the ceremony
@@ -872,6 +959,31 @@ class Run:
         time.sleep(SETTLE)
         return None
 
+    def machine_cannot_grant(self) -> None:
+        """The first storage machine powered off, its broker's own refresh
+        token and client certificate read from its data partition, and both
+        used at the first founder's control plane, which is still up."""
+        m = next(x for x in self.ms if x.role == "storage")
+        self.power_off(m)
+        creds = pathlib.Path(tempfile.mkdtemp(prefix="formation-creds-"))
+        try:
+            with self.mounted(m) as data:
+                for rel in (MACHINE_REFRESH, MACHINE_CERT, MACHINE_KEY, CLUSTER_CA):
+                    src = data / rel
+                    if not src.is_file():
+                        self.refused[m.name] = {"read": f"{rel} is missing"}
+                        return
+                    shutil.copyfile(src, creds / pathlib.Path(rel).name)
+                    os.chmod(creds / pathlib.Path(rel).name, 0o600)
+            refresh = (creds / pathlib.Path(MACHINE_REFRESH).name).read_text()
+            env = cluster_env(self.ms)
+            self.refused[m.name] = try_grants(
+                m, env["FELIX_AUTH_TENANT"], env["FELIX_CONTROLPLANE_URL"], refresh,
+                creds / pathlib.Path(MACHINE_CERT).name, creds / pathlib.Path(MACHINE_KEY).name,
+                creds / pathlib.Path(CLUSTER_CA).name)
+            log(f"{m.name}'s own token writing a rule and a grouping: {self.refused[m.name]}")
+        finally:
+            shutil.rmtree(creds, ignore_errors=True)
     def people_handshakes(self) -> None:
         """The operator's Certify at nl-people, then the People certificate
         offered to each listener (sign-in.md, I7)."""
@@ -980,6 +1092,7 @@ class Run:
             why = self.joined()
             if why is None:
                 self.people_handshakes()
+                self.machine_cannot_grant()
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
             why = f"{type(e).__name__}: {e}"
         finally:
@@ -1007,6 +1120,8 @@ class Run:
             errors = [why]
         else:
             errors = verdict(self.ms, consoles, self.approvals, data, zeros)
+            storage = next(x for x in self.ms if x.role == "storage")
+            errors += refusal_errors(storage, self.refused.get(storage.name, {}))
             errors += people_errors(self.people)
             if not zeroed(self.disk(issuer_machine())):
                 errors.append("the issuer's config partition is not zeroed after provisioning")
@@ -1017,6 +1132,7 @@ class Run:
         result = {"ok": not errors, "seconds": round(time.monotonic() - start),
                   "founders": self.args.founders, "storage": self.args.storage,
                   **({"errors": errors} if errors else {}), "open": open_,
+                  "machine_grants": self.refused,
                   "people": {name: got for name, (_, got) in self.people.items()}, "waiting": WAITING}
         print("formation-result: " + json.dumps(result), flush=True)
         return 0 if not errors else 1

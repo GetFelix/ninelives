@@ -2,9 +2,10 @@
 //! calls fx makes. `fx node replace` revokes principals
 //! (`refresh-tokens/revoke`; join.md, revocation step 3; Felix docs/auth.md,
 //! "Revoking a principal"), and `fx issuer make-token` grants a storage or
-//! core machine's node group `node.manage` over its node (join.md, "Grants
-//! come from groups"; issuer.md, Make token), reading the tenant's policies
-//! first so that a second run adds nothing.
+//! core machine's node group `node.manage` over its node, as a rule for a
+//! role of that node's own and that role's grouping (join.md, "Grants come
+//! from groups"; issuer.md, Make token; formation.md, "A storage machine
+//! joined after formation").
 //!
 //! One HTTPS/1.1 request per connection, TLS 1.3, the server checked
 //! against `--ca-file`, the person's Felix token as the bearer, and their
@@ -21,7 +22,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
 use crate::render::escape;
 
-/// The most of an answer fx reads: a tenant's whole policy list, unpaged.
+/// The most of an answer fx reads.
 const MAX_ANSWER: usize = 1024 * 1024;
 
 /// How to reach the control plane, and as whom.
@@ -30,7 +31,9 @@ pub(crate) struct CpConn {
     /// `host:port`; the host is the name on the control plane's certificate.
     pub(crate) address: String,
     pub(crate) tenant: String,
-    pub(crate) token_file: PathBuf,
+    /// The person's Felix token, the bearer of every call but the two that
+    /// mint one (`fx cluster token`), which have none.
+    pub(crate) token_file: Option<PathBuf>,
     pub(crate) ca_file: PathBuf,
     pub(crate) identity: Option<(PathBuf, PathBuf)>,
     pub(crate) timeout: Duration,
@@ -69,6 +72,42 @@ pub(crate) fn spelled(issuer: &str) -> Result<(), String> {
 pub(crate) fn settings(
     given: &[(&str, String)],
     env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<CpConn>, String> {
+    read_settings(given, env, true)
+}
+
+/// The control plane settings for an operator's own tokens (`fx
+/// cluster`): no token file, since these calls mint one, and no client
+/// certificate, since fx gets the operator's own from `nl-people` before it
+/// connects ([`crate::people`]). `--cert-file` and `--key-file` are
+/// refused, and `FX_CERT_FILE` and `FX_KEY_FILE` are not read, so a
+/// person's certificate from their environment is never presented with an
+/// operator's token.
+pub(crate) fn for_operator(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<CpConn, String> {
+    if let Some((flag, _)) = given
+        .iter()
+        .find(|(f, _)| *f == "--cert-file" || *f == "--key-file")
+    {
+        return Err(format!(
+            "{flag} is not for fx cluster: it gets your client certificate from nl-people, for \
+             your listed operator key"
+        ));
+    }
+    let env = |var: &str| match var {
+        "FX_CERT_FILE" | "FX_KEY_FILE" => None,
+        _ => env(var),
+    };
+    read_settings(given, &env, false)?
+        .ok_or_else(|| "--control-plane or FX_CONTROL_PLANE is required".to_owned())
+}
+
+fn read_settings(
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+    bearer: bool,
 ) -> Result<Option<CpConn>, String> {
     let get = |flag: &str| -> Option<String> {
         let var = SETTINGS
@@ -115,7 +154,11 @@ pub(crate) fn settings(
     Ok(Some(CpConn {
         address,
         tenant,
-        token_file: need("--token-file")?.into(),
+        token_file: if bearer {
+            Some(need("--token-file")?.into())
+        } else {
+            None
+        },
         ca_file: need("--ca-file")?.into(),
         identity,
         timeout: std::time::Duration::from_secs(30),
@@ -187,30 +230,85 @@ impl Https {
     }
 
     fn request(&self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
-        let token = ninelives_reader::conn::read_token(&self.conn.token_file)?;
+        let file = self
+            .conn
+            .token_file
+            .as_ref()
+            .ok_or("--token-file is required with --control-plane")?;
+        let token = ninelives_reader::conn::read_token(file)?;
+        let answer = self
+            .send(method, path, Some(token.as_bytes()), body.as_bytes())
+            .map_err(|failed| failed.message)?;
+        parse_answer(&answer)
+    }
+
+    /// The tenant, as the paths name it.
+    pub(crate) fn tenant(&self) -> &str {
+        &self.conn.tenant
+    }
+
+    /// One request with `bearer`, if any, and its whole answer, unread.
+    /// A failure says whether the request was sent, since a refresh token
+    /// sent with an answer lost may have been spent.
+    pub(crate) fn send(
+        &self,
+        method: &str,
+        path: &str,
+        bearer: Option<&[u8]>,
+        body: &[u8],
+    ) -> Result<Vec<u8>, Failed> {
+        let before = |message: String| Failed {
+            sent: false,
+            message,
+        };
         let name = ServerName::try_from(self.host.clone())
-            .map_err(|_| "the control plane's host is not a DNS name".to_owned())?;
+            .map_err(|_| before("the control plane's host is not a DNS name".to_owned()))?;
         let addresses = self
             .conn
             .address
             .to_socket_addrs()
-            .map_err(|e| format!("{}: {e}", escape(self.conn.address.as_bytes())))?;
-        let tcp = connect(addresses, self.conn.timeout)?;
+            .map_err(|e| before(format!("{}: {e}", escape(self.conn.address.as_bytes()))))?;
+        let tcp = connect(addresses, self.conn.timeout).map_err(before)?;
         tcp.set_read_timeout(Some(self.conn.timeout))
             .and_then(|()| tcp.set_write_timeout(Some(self.conn.timeout)))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| before(e.to_string()))?;
         let client = rustls::ClientConnection::new(Arc::clone(&self.config), name)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| before(e.to_string()))?;
         let mut tls = rustls::StreamOwned::new(client, tcp);
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.conn.address,
-            body.len()
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n",
+            self.conn.address
+        )
+        .into_bytes();
+        if let Some(bearer) = bearer {
+            request.extend_from_slice(b"Authorization: Bearer ");
+            request.extend_from_slice(bearer);
+            request.extend_from_slice(b"\r\n");
+        }
+        request.extend_from_slice(
+            format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
         );
-        tls.write_all(request.as_bytes())
+        request.extend_from_slice(body);
+        let request = zeroize::Zeroizing::new(request);
+        // The handshake first, so that its failure is an error before
+        // anything was sent. In TLS 1.3 a refused client certificate can
+        // show only in the answer, which counts as sent.
+        tls.conn.complete_io(&mut tls.sock).map_err(|e| {
+            before(format!(
+                "the TLS handshake with the control plane failed: {e}"
+            ))
+        })?;
+        let after = |message: String| Failed {
+            sent: true,
+            message,
+        };
+        tls.write_all(&request)
             .and_then(|()| tls.flush())
-            .map_err(|e| format!("the request to the control plane failed: {e}"))?;
+            .map_err(|e| after(format!("the request to the control plane failed: {e}")))?;
         let mut answer = Vec::new();
         let read = Read::by_ref(&mut tls)
             .take(
@@ -223,13 +321,24 @@ impl Https {
         if let Err(e) = read
             && e.kind() != std::io::ErrorKind::UnexpectedEof
         {
-            return Err(format!("reading the control plane's answer failed: {e}"));
+            return Err(after(format!(
+                "reading the control plane's answer failed: {e}"
+            )));
         }
         if answer.len() > MAX_ANSWER {
-            return Err("the control plane's answer is too long".to_owned());
+            return Err(after("the control plane's answer is too long".to_owned()));
         }
-        parse_answer(&answer)
+        Ok(answer)
     }
+}
+
+/// A request that got no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Failed {
+    /// Whether the request went out: an answer lost after it may mean the
+    /// control plane acted.
+    pub(crate) sent: bool,
+    pub(crate) message: String,
 }
 
 /// Connects to the first of `addresses` that answers: a name can resolve to
@@ -324,7 +433,7 @@ impl ControlPlane for Https {
     }
 }
 
-/// One RBAC rule, as Felix's policy API takes and lists it.
+/// One RBAC rule, as Felix's policy API takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
     pub(crate) subject: String,
@@ -333,17 +442,6 @@ pub(crate) struct Policy {
 }
 
 impl Policy {
-    /// The grant a storage or core machine's broker needs: `node.manage`
-    /// over its own node, for the issuer's group of that node, which only
-    /// the issuer can assert (join.md, "Grants come from groups").
-    pub(crate) fn node(iss: &str, node: &str) -> Policy {
-        Policy {
-            subject: format!("group:{iss}#node-{node}"),
-            object: format!("node:{node}"),
-            action: "node.manage".to_owned(),
-        }
-    }
-
     fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "subject": self.subject,
@@ -353,43 +451,62 @@ impl Policy {
     }
 }
 
-/// The policy calls fx makes. Tests use a fake.
-pub(crate) trait Grants {
-    /// Whether the tenant holds `rule` already.
-    fn has(&mut self, rule: &Policy) -> Result<bool, String>;
-    /// Adds `rule` to the tenant.
-    fn add(&mut self, rule: &Policy) -> Result<(), String>;
+/// One role assignment, as Felix's grouping API takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Grouping {
+    pub(crate) user: String,
+    pub(crate) role: String,
 }
 
-/// Whether a policy listing holds `rule`. The listing is a bare array when
-/// asked for without paging.
-pub(crate) fn listed(status: u16, body: &[u8], rule: &Policy) -> Result<bool, String> {
-    match status {
-        200 => {}
-        401 | 403 => {
-            return Err(format!(
-                "the control plane refused fx's token ({status}): reading the tenant's policies needs rbac.view"
-            ));
-        }
-        404 => return Err("the control plane has no such tenant".to_owned()),
-        _ => {
-            return Err(format!(
-                "the control plane answered {status} to the policy list"
-            ));
+impl Grouping {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "user": self.user, "role": self.role })
+    }
+}
+
+/// The grant a storage or core machine's broker needs: `node.manage` over
+/// its own node, through a role of that node's alone that only the issuer's
+/// group for the node holds, which only the issuer can assert (join.md,
+/// "Grants come from groups"). The same rule and grouping the seed writes
+/// for a founder (formation.md, "The seed"), and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NodeGrant {
+    pub(crate) rule: Policy,
+    pub(crate) grouping: Grouping,
+}
+
+impl NodeGrant {
+    pub(crate) fn new(iss: &str, node: &str) -> NodeGrant {
+        let role = format!("role:node-{node}");
+        NodeGrant {
+            rule: Policy {
+                subject: role.clone(),
+                object: format!("node:{node}"),
+                action: "node.manage".to_owned(),
+            },
+            grouping: Grouping {
+                user: format!("group:{iss}#node-{node}"),
+                role,
+            },
         }
     }
-    let Ok(serde_json::Value::Array(rules)) = serde_json::from_slice(body) else {
-        return Err("the control plane's policy list is not an array".to_owned());
-    };
-    Ok(rules.iter().any(|r| *r == rule.json()))
 }
 
-/// What adding a policy answered.
-pub(crate) fn added(status: u16, body: &[u8]) -> Result<(), String> {
+/// The policy calls fx makes. Tests use a fake.
+pub(crate) trait Grants {
+    /// Adds `rule` to the tenant.
+    fn add_rule(&mut self, rule: &Policy) -> Result<(), String>;
+    /// Adds `grouping` to the tenant.
+    fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String>;
+}
+
+/// What adding a rule (`right` `rbac.policy.manage`) or a grouping
+/// (`rbac.assignment.manage`) answered.
+pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String> {
     match status {
         204 => Ok(()),
         401 | 403 => Err(format!(
-            "the control plane refused the grant ({status}): it needs rbac.policy.manage over the node"
+            "the control plane refused the grant ({status}): it needs {right} over the node"
         )),
         404 => Err("the control plane has no such tenant".to_owned()),
         _ => {
@@ -403,30 +520,37 @@ pub(crate) fn added(status: u16, body: &[u8]) -> Result<(), String> {
 }
 
 impl Grants for Https {
-    fn has(&mut self, rule: &Policy) -> Result<bool, String> {
-        let path = format!("/v1/tenants/{}/rbac/policies", self.conn.tenant);
-        let (status, answer) = self.request("GET", &path, "")?;
-        listed(status, &answer, rule)
-    }
-
-    fn add(&mut self, rule: &Policy) -> Result<(), String> {
+    fn add_rule(&mut self, rule: &Policy) -> Result<(), String> {
         let path = format!("/v1/tenants/{}/rbac/policies", self.conn.tenant);
         let (status, answer) = self.request("POST", &path, &rule.json().to_string())?;
-        added(status, &answer)
+        added(status, &answer, "rbac.policy.manage")
+    }
+
+    fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String> {
+        let path = format!("/v1/tenants/{}/rbac/groupings", self.conn.tenant);
+        let (status, answer) = self.request("POST", &path, &grouping.json().to_string())?;
+        added(status, &answer, "rbac.assignment.manage")
     }
 }
 
+/// The grant in words.
+fn grant_words(grant: &NodeGrant) -> String {
+    format!(
+        "{} over {} to {}, and {} to {}",
+        grant.rule.action,
+        escape(grant.rule.object.as_bytes()),
+        escape(grant.rule.subject.as_bytes()),
+        escape(grant.grouping.role.as_bytes()),
+        escape(grant.grouping.user.as_bytes())
+    )
+}
+
 /// What a make-token preview adds for the node grant.
-pub(crate) fn preview_grant(rule: &Policy, conn: Option<&CpConn>) -> String {
-    let what = format!(
-        "grant {} over {} to {}",
-        rule.action,
-        escape(rule.object.as_bytes()),
-        escape(rule.subject.as_bytes())
-    );
+pub(crate) fn preview_grant(grant: &NodeGrant, conn: Option<&CpConn>) -> String {
+    let what = format!("grant {}", grant_words(grant));
     match conn {
         Some(c) => format!(
-            "First, at the control plane {} in tenant {}: {what}, unless the tenant holds it already.\n",
+            "First, at the control plane {} in tenant {}: {what}.\n",
             escape(c.address.as_bytes()),
             escape(c.tenant.as_bytes())
         ),
@@ -437,50 +561,37 @@ pub(crate) fn preview_grant(rule: &Policy, conn: Option<&CpConn>) -> String {
     }
 }
 
-/// How granting a node went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Granted {
-    /// Added by this run.
-    Added,
-    /// The tenant held it already.
-    Held,
-}
-
 /// The line a run prints for the grant.
-pub(crate) fn grant_text(rule: &Policy, done: Granted) -> String {
-    let how = match done {
-        Granted::Added => "granted",
-        Granted::Held => "already granted",
-    };
-    format!(
-        "{how} {} over {} to {} at the control plane\n",
-        rule.action,
-        escape(rule.object.as_bytes()),
-        escape(rule.subject.as_bytes())
-    )
+pub(crate) fn grant_text(grant: &NodeGrant) -> String {
+    format!("granted {} at the control plane\n", grant_words(grant))
 }
 
-/// `json` with `"grant": "added"` or `"held"` added to its object.
-pub(crate) fn with_grant_json(json: &str, done: Granted) -> String {
+/// `json` with `"grant": "written"` added to its object.
+pub(crate) fn with_grant_json(json: &str) -> String {
     let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(json) else {
         return json.to_owned();
     };
-    let how = match done {
-        Granted::Added => "added",
-        Granted::Held => "held",
-    };
-    map.insert("grant".to_owned(), serde_json::Value::from(how));
+    map.insert("grant".to_owned(), serde_json::Value::from("written"));
     serde_json::Value::Object(map).to_string()
 }
 
-/// Grants `rule` unless the tenant holds it, so a second run adds no
-/// duplicate (Felix keeps every rule it is given).
-pub(crate) fn grant(grants: &mut dyn Grants, rule: &Policy) -> Result<Granted, String> {
-    if grants.has(rule)? {
-        return Ok(Granted::Held);
-    }
-    grants.add(rule)?;
-    Ok(Granted::Added)
+/// Writes the node's rule, then its grouping: Felix assigns only a role
+/// that has rules. fx does not read the tenant first: an operator's
+/// `rbac.view` is over the tenant, and Felix lists a rule over a node only
+/// to a caller who can view a scope holding the node. So a second run
+/// writes both again. Felix keeps every copy it is given; a copy grants
+/// nothing the first did not, and removing a rule or a grouping removes
+/// every copy of it.
+pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), String> {
+    grants.add_rule(&grant.rule)?;
+    grants.add_grouping(&grant.grouping).map_err(|e| {
+        format!(
+            "{e}; the rule {} over {} for {} was written and grants nothing without the grouping",
+            grant.rule.action,
+            escape(grant.rule.object.as_bytes()),
+            escape(grant.rule.subject.as_bytes())
+        )
+    })
 }
 
 /// Felix's principal id: lowercase hex SHA-256 of `iss|sub` (join.md,

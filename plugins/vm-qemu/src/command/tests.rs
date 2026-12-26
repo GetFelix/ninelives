@@ -8,6 +8,7 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
         memory_mib: 4096,
         disks: (0..disks)
             .map(|i| Disk {
+                bus: crate::Bus::Virtio,
                 source: Source::Volume(format!("vm-d{i}")),
                 serial: format!("d{i}"),
                 read_only: i == 1,
@@ -20,7 +21,9 @@ fn spec(disks: usize, nics: usize) -> VmSpec {
                 vlan: 120,
             })
             .collect(),
-        vars: "vm-vars".into(),
+        firmware: crate::Firmware::Uefi {
+            vars: "vm-vars".into(),
+        },
         cloud_init: None,
         app: None,
     }
@@ -150,6 +153,79 @@ fn the_largest_vm_fits_the_pool() {
             .all(|x| x.len() < MAX_ARG_BYTES && x.bytes().all(|b| b.is_ascii_graphic()))
     );
     assert!(fd_order(&s).len() <= 16);
+    // A controller for SCSI disks is one more device.
+    let mut s = s;
+    for d in &mut s.disks {
+        d.bus = Bus::Scsi;
+    }
+    assert_eq!(args(&s).unwrap().len(), 130);
+}
+
+#[test]
+fn a_vm_with_bios_has_no_variable_store() {
+    let mut s = spec(2, 1);
+    s.firmware = Firmware::Bios;
+    assert_eq!(
+        fd_order(&s),
+        [
+            Fd::Control,
+            Fd::Console,
+            Fd::Disk(0),
+            Fd::Disk(1),
+            Fd::Nic(0)
+        ]
+    );
+    let bios = args(&s).unwrap();
+    assert_eq!(after(&bios, "-bios"), [FIRMWARE_BIOS]);
+    assert_eq!(after(&bios, "-boot"), ["strict=on"]);
+    assert_eq!(after(&bios, "-add-fd"), ["fd=4,set=4", "fd=5,set=5"]);
+    assert!(
+        !bios
+            .iter()
+            .any(|a| a.contains("pflash") || a.contains("fw-"))
+    );
+    // Of the machine and its devices only the display differs.
+    let uefi = args(&spec(2, 1)).unwrap();
+    let mut devices = after(&bios, "-device");
+    assert_eq!(devices[0], "VGA");
+    devices[0] = "bochs-display";
+    assert_eq!(devices, after(&uefi, "-device"));
+    assert!(after(&uefi, "-machine")[0].starts_with(after(&bios, "-machine")[0]));
+}
+
+#[test]
+fn each_disk_is_on_its_bus() {
+    let mut s = spec(6, 0);
+    for (d, bus) in s.disks.iter_mut().zip([
+        Bus::Sata,
+        Bus::Scsi,
+        Bus::Virtio,
+        Bus::Sata,
+        Bus::Scsi,
+        Bus::Virtio,
+    ]) {
+        d.bus = bus;
+    }
+    let a = args(&s).unwrap();
+    let disks: Vec<_> = after(&a, "-device")
+        .into_iter()
+        .filter(|d| d.contains("drive=disk") || d.contains("scsi-pci"))
+        .collect();
+    assert_eq!(
+        disks,
+        [
+            "virtio-scsi-pci,id=scsi",
+            "ide-hd,bus=ide.0,drive=disk0,serial=d0,bootindex=0",
+            "scsi-hd,bus=scsi.0,scsi-id=1,drive=disk1,serial=d1",
+            "virtio-blk-pci,drive=disk2,serial=d2",
+            "ide-hd,bus=ide.1,drive=disk3,serial=d3",
+            "scsi-hd,bus=scsi.0,scsi-id=4,drive=disk4,serial=d4",
+            "virtio-blk-pci,drive=disk5,serial=d5",
+        ]
+    );
+    // How the file itself is opened doesn't depend on the bus.
+    let plain = args(&spec(6, 0)).unwrap();
+    assert_eq!(after(&a, "-blockdev"), after(&plain, "-blockdev"));
 }
 
 #[test]

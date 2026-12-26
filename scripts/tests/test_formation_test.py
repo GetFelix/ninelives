@@ -16,6 +16,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 import formation_test as ft  # noqa: E402
+from test_join_test import gpt_disk  # noqa: E402
 
 FP = "0123 4567 89ab cdef 0f1e 2d3c 4b5a 6978"
 
@@ -160,6 +161,7 @@ class TheImages(unittest.TestCase):
         with (REPO / "images" / "issuer" / "init.toml").open("rb") as f:
             issuer = {s["name"]: s for s in tomllib.load(f)["service"]}
         self.assertIn(ft.PEOPLE, issuer)
+        self.assertEqual(issuer[ft.PEOPLE].get("partition_label"), ft.PEOPLE_PARTITION)
         self.assertEqual(issuer[ft.PEOPLE_SERVE]["listen"], [f"tcp/{ft.PEOPLE_PORT}"])
 
     def test_only_the_api_and_brokers_client_listeners_read_the_people_bundle(self):
@@ -174,6 +176,31 @@ class TheImages(unittest.TestCase):
         self.assertTrue(cp["FELIX_CONTROLPLANE_BIND"].endswith(f":{ft.API_PORT}"))
         self.assertTrue(cp["FELIX_RAFT_BIND_ADDR"].endswith(f":{ft.RAFT_PORT}"))
         self.assertTrue(cp["FELIX_RAFT_TLS_CA"].endswith("/trust/raft.pem"))
+
+
+class Partitions(unittest.TestCase):
+    def test_a_request_lands_on_its_named_partition_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk.raw"
+            gpt_disk(disk, [("ninelives-config", 34, 2048), ("ninelives-people", 2082, 2048)])
+            ft.write_partition(disk, ft.PEOPLE_PARTITION, b"people request")
+            raw = disk.read_bytes()
+            self.assertEqual(raw[2082 * 512:2082 * 512 + 14], b"people request")
+            self.assertFalse(any(raw[2082 * 512 + 14:2082 * 512 + (1 << 20)]))
+            self.assertFalse(any(raw[34 * 512:2082 * 512]))
+
+    def test_no_single_1_mib_partition_of_that_name_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk.raw"
+            for parts in ([("ninelives-config", 34, 2048)],
+                          [("ninelives-people", 34, 2047)],
+                          [("ninelives-people", 34, 2048), ("ninelives-people", 2082, 2048)]):
+                gpt_disk(disk, parts)
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, ft.PEOPLE_PARTITION, b"x")
+            gpt_disk(disk, [("ninelives-people", 34, 2048)])
+            with self.assertRaises(ValueError):
+                ft.write_partition(disk, ft.PEOPLE_PARTITION, bytes((1 << 20) + 1))
 
 
 class Consoles(unittest.TestCase):
@@ -350,6 +377,74 @@ class Checks(unittest.TestCase):
         self.assertTrue(any("publishes and reads" in w for w in ft.WAITING))
 
 
+class AMachineCannotGrant(unittest.TestCase):
+    def test_it_tries_a_cluster_rule_and_the_operators_role(self):
+        attempts = ft.grant_attempts("storage-1")
+        self.assertEqual([a[1] for a in attempts], ["rbac/policies", "rbac/groupings"])
+        self.assertEqual(attempts[0][2], {"subject": "role:node-storage-1", "object": "cluster:*",
+                                          "action": "rbac.policy.manage"})
+        self.assertEqual(attempts[1][2], {"user": f"group:{ft.ISSUER_NAME}#node-storage-1",
+                                          "role": "role:ninelives.operator"})
+
+    def test_only_403_for_both_passes(self):
+        m = ft.machines(1, 1)[1]
+        self.assertEqual(ft.refusal_errors(m, {"a rule": "403", "a grouping": "403"}), [])
+        errors = ft.refusal_errors(m, {"a rule": "204", "a grouping": "401"})
+        self.assertEqual(len(errors), 2)
+        self.assertIn("a rule at the control plane got 204", errors[0])
+        self.assertIn("got 401", errors[1])
+        self.assertIn("not tried", ft.refusal_errors(m, {})[0])
+        self.assertEqual(ft.refusal_errors(m, {"read": "credentials/broker/node-refresh.jwt is missing"}),
+                         ["storage-1: its own token was not tried: credentials/broker/node-refresh.jwt is missing"])
+
+    def attempts(self, answers):
+        """What `try_grants` sent and got from a control plane that gives
+        `answers`, a status and a body for each request."""
+        sent = []
+
+        class Conn:
+            def __init__(self, host, port, context=None, timeout=None):
+                self.to = (host, port)
+
+            def request(self, method, path, body=None, headers=None):
+                sent.append((self.to, method, path, json.loads(body), headers.get("Authorization")))
+
+            def getresponse(self):
+                status, body = answers[len(sent) - 1]
+                return mock.Mock(status=status, read=lambda: body)
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(ft.http.client, "HTTPSConnection", Conn), \
+                mock.patch.object(ft.ssl, "create_default_context") as ctx:
+            got = ft.try_grants(ft.machines(1, 1)[1], "formation-test", "https://10.77.0.11:8443", "chain\n",
+                                pathlib.Path(d, "c"), pathlib.Path(d, "k"), pathlib.Path(d, "ca"))
+        ctx.return_value.load_cert_chain.assert_called_once()
+        return got, sent
+
+    def test_each_attempt_is_a_post_with_the_machines_refreshed_token(self):
+        got, sent = self.attempts([(200, b'{"felix_token": "tok", "refresh_token": "next"}'), (403, b""), (403, b"")])
+        self.assertEqual(got, {"a rule": "403", "a grouping": "403"})
+        to = ("10.77.0.11", 8443)
+        tenant = "/v1/tenants/formation-test/"
+        self.assertEqual(sent[0], (to, "POST", tenant + "token/refresh",
+                                   {"refresh_token": "chain", "audience": "felix-controlplane"}, None))
+        self.assertEqual([(s[0], s[1], s[2], s[4]) for s in sent[1:]],
+                         [(to, "POST", tenant + "rbac/policies", "Bearer tok"),
+                          (to, "POST", tenant + "rbac/groupings", "Bearer tok")])
+
+    def test_a_machine_that_gets_no_token_shows_nothing(self):
+        for answer in [(401, b""), (200, b"{}"), (200, b"x"), (200, b"[]")]:
+            got, sent = self.attempts([answer])
+            self.assertEqual(len(sent), 1)
+            self.assertIn("not tried", ft.refusal_errors(ft.machines(1, 1)[1], got)[0])
+
+    def test_the_credentials_it_reads_are_the_brokers_in_the_image(self):
+        init = (REPO / "images" / "production" / "init.toml").read_text()
+        for rel in (ft.MACHINE_REFRESH, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
+            self.assertIn(f"/var/lib/ninelives/{rel}", init)
 def alert(reason: str) -> ssl.SSLError:
     e = ssl.SSLError(1, reason.lower())
     e.reason = reason

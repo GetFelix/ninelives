@@ -1,0 +1,141 @@
+# The volumes partition: an empty XFS with no tool on the machine
+
+Status: **Proposed.** Partly built: the templates' build (`scripts/volumes_templates.py`)
+and PID 1's side as decisions tested on a file (`init/src/volumes.rs`): what the first
+block is, what to do, which template, and the writes in order. The partitions in the
+image, the image check, and PID 1 doing it at boot (with `made`, the mount and the grow)
+come with the compute image. It answers what
+[0033](../decisions/0033-vm-volumes-on-xfs.md) left to the image's design, for
+[#584](https://github.com/GetFelix/ninelives/issues/584). The probe is
+[empty-xfs](../experiments/empty-xfs/README.md).
+
+## What it does
+
+A compute machine has two more partitions: `ninelives-volumes` with an XFS for VM disks
+and cached images, and `ninelives-volumes-sums`, empty, for checksums later (0033). The
+XFS has to fit a disk whose size the build doesn't know. The build therefore makes empty
+file systems for 14 sizes and keeps what `mkfs.xfs` wrote. At first boot PID 1 writes
+the largest that fits, and the kernel grows it to the partition.
+
+## What it does not do
+
+- **No file system tool on the machine**, as for the data partition ([data.md](data.md),
+  D3). PID 1 writes known bytes to known places and reads one block.
+- **No repair, and no second try at a disk that held data.** What isn't clearly new is
+  left as it is, and the machine is `degraded`.
+- **No growing of the partition itself** in the first version. See [the partition
+  table](#the-partition-table).
+
+## How it goes
+
+### In the build
+
+`mkfs.xfs` runs from the tools set, on a sparse file on a tmpfs, for 512 MiB and each
+doubling to 4 TiB:
+
+- 4 allocation groups, a log of 256 MiB (64 MiB under 2 GiB), sectors and blocks of
+  4,096 bytes, no discard;
+- every feature named in a file, as `data-mke2fs.conf` does, reflink among them;
+- label `nl-volumes` (XFS takes 12 characters), and a UUID from the target's
+  `disk_seed`.
+
+Inode times come from `SOURCE_DATE_EPOCH` and generation numbers are 0, with each
+inode's checksum made again, so two builds give the same bytes. Each size is a file on the root,
+`/usr/lib/ninelives/volumes/<power>.tpl`, little-endian: `NLXFS1` and two zero bytes,
+the size, the counts of zeroed ranges and of blocks, each range's first block and
+length, each block's number, then the blocks. PID 1 reads it whole and refuses one whose
+blocks aren't ascending from 0, inside the size and outside every zeroed range. The result is a list of
+zeroed ranges and 49 blocks for each size, 2.7 MiB for all, on the root and so under
+dm-verity.
+
+In the image, the first 512 bytes of `ninelives-volumes` are a **marker**: a fixed line
+of text that says it isn't formatted. The rest, and the partition behind it, are zeros.
+
+### On the machine
+
+PID 1, before the drop, reads the partition's first block:
+
+| It finds | It does |
+|---|---|
+| The marker, and `$DATA` doesn't say `made` | Writes the file system, then mounts and grows |
+| An XFS superblock with the right magic, checksum and sector size, and `inprogress` 0 | Writes `made` if it isn't there, mounts, and grows if the partition is larger |
+| The marker, and `$DATA` says `made` | `degraded`. The disk confirmed the last write and lost it |
+| The marker, and `$DATA` can't be read | `degraded`. Nothing is written |
+| Anything else, zeros too | `degraded`. Nothing is written |
+
+`made` is a file in the init's own directory on `$DATA`, where no service writes. It is
+there before every mount, also when a power cut came between the superblock and `made`:
+otherwise a disk that lost the superblock later would look new. Only a directory that was
+read and doesn't have it means "not made".
+
+**Writing** goes in this order: the zeroed ranges and every block but the first, sync;
+bytes 512 to 4,095 of the first block, sync; the first 512 bytes, which replace the
+marker with the superblock, sync. Then `made` goes to `$DATA`, synced, and only then is
+it mounted. That one sector is the moment it becomes a file system.
+
+**Growing** is `XFS_IOC_FSGROWFSDATA` on the mounted file system. The kernel's journal
+covers it. 4 groups become 8 at most; above 4 TiB there is one for each TiB.
+
+**Mounted** with `nosuid`, `nodev` and `noexec`.
+
+### The partition table
+
+In the first version both partitions have the size that the target gives, as `data_mib`
+does. A real machine needs them grown to its disk, once, before the marker is replaced:
+
+1. write the table's copy at the end of the disk, sync;
+2. write the new entries at an unused place in the first MiB, sync;
+3. write the header, one sector, which points to them, sync.
+
+A cut at any point leaves a header whose entries are whole. Once the file system is
+made, the partition behind it isn't moved again.
+
+## Invariants
+
+- **V1.** Only a partition whose first sector is exactly the marker, and that was never
+  mounted by this install, is ever formatted.
+- **V2.** It is never mounted before its first sector is the superblock, and everything
+  else is on the disk before that.
+- **V3.** Two builds of one commit and target give the same templates.
+- **V4.** The root holds no program that creates, checks or repairs XFS.
+
+## Failure modes
+
+| Failure | What happens | Why that is acceptable |
+|---|---|---|
+| Power cut while writing | The marker is still there. The next boot starts again | Nothing was mounted yet |
+| Power cut while growing | The journal finishes it or leaves the old size. The next boot grows again | |
+| The superblock is damaged | `degraded`. The rest of the disk is as it was | XFS keeps copies of it in each group, so a person with the disk elsewhere can still get at the data |
+| The partition is under 512 MiB | The build refuses the target | |
+| A new xfsprogs with other defaults | Every option is named, and the image check compares the features | |
+
+## Security
+
+- PID 1 parses 512 bytes and one block's checksum of a disk that someone may have
+  written to, and compares. The kernel's XFS parser is 0033's cost and unchanged.
+- Someone who can write the disk of a machine that is off can put the marker back.
+  `$DATA` then says `made`, so nothing is formatted. If they change both, they could as
+  well have overwritten the volumes.
+- Writing the whole image to a disk again puts the marker there and empties `$DATA`, so
+  the volumes on that disk are gone at the next boot. That is an install and not an
+  update, and what does it has to say so.
+- All machines of a release share the UUID, as with `ninelives-data`.
+
+## Test plan
+
+| Check | Proves | Where |
+|---|---|---|
+| Two builds; the marker, names, order and sizes in the image; the second partition at least 1% | V3 | Image check |
+| Over random bytes, at five sizes: `xfs_repair -n` before and after growing; a clone | The file system is good | CI, tools set |
+| Stop after each write in turn, then run again | V1, V2 | Unit, on a file |
+| Each byte of the first block changed; zeros; an ext4; the marker with `made`; the marker with a `$DATA` that can't be read | V1 | Unit |
+| A cut between the superblock and `made`, a boot, then the marker back | V1 | Unit |
+| First boot, a power cut in it, a second boot | V2 | qemu |
+
+## Open questions
+
+- **The same for `ninelives-data`.** data.md plans for a program that formats the
+  encrypted partition at first boot (S16). `mkfs.xfs` on a device needs `CAP_SYS_ADMIN`,
+  found while trying this. Templates written by PID 1 need no program there either.
+- **Disks above 16 TiB or so** get many groups of 1 TiB. That is XFS's own limit for a
+  group and is what `mkfs.xfs` would do as well.

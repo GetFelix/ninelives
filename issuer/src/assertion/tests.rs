@@ -383,3 +383,201 @@ fn activate_swaps_in_the_standby_and_signs_with_it() {
         "{header}"
     );
 }
+
+/// A registry with a root-signed operator list, for operators' assertions
+/// (formation.md, "Operators' Felix access").
+struct Desk {
+    root: crate::operators::tests::Root,
+    disk: crate::renew::tests::MemDisk,
+    reg: Registry<crate::renew::tests::MemDisk>,
+    cas: Cas,
+    rng: ring::rand::SystemRandom,
+    ana: Vec<u8>,
+    bo: Vec<u8>,
+}
+
+impl Desk {
+    /// List 1 of ana and bo, good for 30 days from NOW.
+    fn new() -> Self {
+        let root = crate::operators::tests::Root::new();
+        let disk = crate::renew::tests::MemDisk::default();
+        let mut reg = Registry::create(disk.clone(), root.start()).unwrap();
+        let ana = crate::cert::tests::TestCa::new("ana").root;
+        let bo = crate::cert::tests::TestCa::new("bo").root;
+        let mut names = vec![("ana", operator_hash(&ana)), ("bo", operator_hash(&bo))];
+        names.sort();
+        let list = root.list(1, NOW + 30 * 24 * HOUR_MS, &names);
+        reg.commit(&Entry::Operators {
+            change: crate::entry::OperatorChange::List(list),
+            operator: "ceremony".into(),
+            time: NOW,
+        })
+        .unwrap();
+        Self {
+            root,
+            disk,
+            reg,
+            cas: crate::cert::tests::World::new().cas,
+            rng: ring::rand::SystemRandom::new(),
+            ana,
+            bo,
+        }
+    }
+
+    fn assert(&mut self, a: &mut Assertions, client: &[u8], now: u64) -> (Message, Note) {
+        a.assert(&mut self.reg, &self.cas, &self.rng, client, now)
+            .unwrap()
+    }
+
+    fn alerts(&self) -> Vec<(AlertKind, Vec<u8>)> {
+        crate::log::read(&self.disk.bytes.borrow())
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter_map(|(e, _)| match e {
+                Entry::Alert { kind, subject, .. } => Some((kind, subject)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assertions(&self) -> Assertions {
+        let key = || {
+            let pkcs8 =
+                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.rng).unwrap();
+            Key::from_pkcs8(pkcs8.as_ref(), &self.rng).unwrap()
+        };
+        Assertions::new(
+            Names::new("issuer.lab.example", "cp.lab.example").unwrap(),
+            key(),
+            None,
+        )
+    }
+}
+
+fn operator_hash(cert: &[u8]) -> crate::entry::Hash {
+    crate::state::key_hash(ninelives_join::der::parse(cert).unwrap().spki)
+}
+
+fn operator_jwt(answer: (Message, Note), name: &str) -> String {
+    match answer {
+        (Message::Assertion { jwt, .. }, Note::Operator(who)) if who == name => jwt,
+        other => panic!("not asserted for {name}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_listed_operator_gets_one_in_the_operators_group() {
+    let mut desk = Desk::new();
+    let mut a = desk.assertions();
+    let written = desk.disk.bytes.borrow().len();
+    let ana = desk.ana.clone();
+    let token = operator_jwt(desk.assert(&mut a, &ana, NOW + 1_500), "ana");
+    let (_, claims, signed) = open(&token, a.active());
+    assert!(signed);
+    let iat = NOW / 1000 + 1;
+    let jti_at = claims.find(r#""jti":""#).unwrap() + 7;
+    let jti = &claims[jti_at..jti_at + 22];
+    assert_eq!(
+        claims,
+        format!(
+            r#"{{"iss":"issuer.lab.example","sub":"op/ana","aud":"cp.lab.example","groups":["operators"],"iat":{iat},"exp":{},"jti":"{jti}"}}"#,
+            iat + 60,
+        )
+    );
+    assert_eq!(operator_subject("ana"), "op/ana");
+    // Not recorded, as a machine's is not.
+    assert_eq!(desk.disk.bytes.borrow().len(), written);
+}
+
+#[test]
+fn an_operator_is_counted_and_alerted_like_any_principal() {
+    let mut desk = Desk::new();
+    let mut a = desk.assertions();
+    let (ana, bo) = (desk.ana.clone(), desk.bo.clone());
+    for i in 0..PER_DAY {
+        let at = NOW + i as u64 * MINUTE_MS;
+        operator_jwt(desk.assert(&mut a, &ana, at), "ana");
+        assert_eq!(desk.alerts().len(), usize::from(i + 1 >= ALERT_AT));
+    }
+    assert_eq!(
+        desk.alerts(),
+        vec![(AlertKind::Assertions, b"op/ana".to_vec())]
+    );
+    let answer = desk.assert(&mut a, &ana, NOW + HOUR_MS);
+    assert_eq!(
+        refused(answer),
+        (Refusal::Retry(Duration::from_secs(3600)), Why::Limit)
+    );
+    // Another operator is another principal.
+    operator_jwt(desk.assert(&mut a, &bo, NOW + HOUR_MS), "bo");
+    // The first leaves the window after a day.
+    operator_jwt(desk.assert(&mut a, &ana, NOW + 24 * HOUR_MS), "ana");
+}
+
+#[test]
+fn a_removed_operator_gets_none() {
+    let mut desk = Desk::new();
+    let mut a = desk.assertions();
+    let (ana, bo) = (desk.ana.clone(), desk.bo.clone());
+    desk.reg
+        .commit(&Entry::Operators {
+            change: crate::entry::OperatorChange::Removed("bo".into()),
+            operator: "ana".into(),
+            time: NOW,
+        })
+        .unwrap();
+    let answer = desk.assert(&mut a, &bo, NOW + 1_000);
+    assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Operator));
+    operator_jwt(desk.assert(&mut a, &ana, NOW + 1_000), "ana");
+    // A newer list without the removal brings bo back, as it does for
+    // Admin.
+    let mut names = vec![("ana", operator_hash(&ana)), ("bo", operator_hash(&bo))];
+    names.sort();
+    let list = desk.root.list(2, NOW + 30 * 24 * HOUR_MS, &names);
+    desk.reg
+        .commit(&Entry::Operators {
+            change: crate::entry::OperatorChange::List(list),
+            operator: "ana".into(),
+            time: NOW + 2_000,
+        })
+        .unwrap();
+    operator_jwt(desk.assert(&mut a, &bo, NOW + 3_000), "bo");
+    assert!(desk.alerts().is_empty());
+}
+
+#[test]
+fn an_operator_gets_none_once_the_list_has_run_out() {
+    let mut desk = Desk::new();
+    let mut a = desk.assertions();
+    let ana = desk.ana.clone();
+    let after = NOW + 30 * 24 * HOUR_MS;
+    let answer = desk.assert(&mut a, &ana, after);
+    assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Operator));
+    operator_jwt(desk.assert(&mut a, &ana, after - 1), "ana");
+}
+
+#[test]
+fn a_self_signed_certificate_off_the_list_is_no_operator() {
+    let mut desk = Desk::new();
+    let mut a = desk.assertions();
+    let stranger = crate::cert::tests::TestCa::new("cy").root;
+    let answer = desk.assert(&mut a, &stranger, NOW);
+    // Read as a machine's certificate, which it is not.
+    assert_eq!(refused(answer), (Refusal::TokenRefused, Why::Certificate));
+}
+
+#[test]
+fn a_machine_still_gets_its_own_beside_operators() {
+    // A machine's certificate is never read as an operator's, whatever
+    // the list holds.
+    let mut lab = Lab::new();
+    let m = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    let token = jwt(assert_as(&mut lab, &mut a, felixd(&m), NOW));
+    assert!(
+        open(&token, a.active())
+            .1
+            .contains(r#""groups":["felixd"]"#)
+    );
+}

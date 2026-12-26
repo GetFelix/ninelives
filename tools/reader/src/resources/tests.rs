@@ -8,10 +8,6 @@ fn vm() -> &'static Kind {
     kind_in("vm").unwrap()
 }
 
-fn vol() -> &'static Kind {
-    kind_in("vol").unwrap()
-}
-
 fn put(log: &mut MemLog, cache: &str, key: &str, value: &[u8]) {
     log.caches
         .insert((cache.to_owned(), key.to_owned()), value.to_vec());
@@ -19,8 +15,8 @@ fn put(log: &mut MemLog, cache: &str, key: &str, value: &[u8]) {
 
 /// The control namespace (`system`) and the drivers' one. web-1 runs,
 /// db-1 is placed and not yet seen, old-1 was deleted and its driver still
-/// reports it; a host list and another plugin's key are not VMs. One
-/// volume of web-1's is present. stray-1 is in the drivers' `desired`,
+/// reports it; a host list and another plugin's key, a volume of
+/// web-1's, are not VMs. stray-1 is in the drivers' `desired`,
 /// where no controller writes, and is no VM.
 fn cluster() -> (MemLog, MemLog) {
     let mut control = MemLog::default();
@@ -84,10 +80,9 @@ fn a_kind_maps_keys_to_names_and_back() {
     assert_eq!(vm().name_of("vm-qemu.vm.a.b"), None);
     assert_eq!(vm().name_of("vm-qemu.vmx.a"), None);
     assert_eq!(vm().events("h1"), "obs.h1.vm-qemu");
-    assert_eq!(vol().key("v1f-d0"), "storage-local.volume.v1f-d0");
-    assert_eq!(vol().name_of("storage-local.host.h1"), None);
-    assert_eq!(vol().events("h1"), "obs.h1.storage-local");
-    for not_built in ["node", "net", "lib", "app"] {
+    // Volumes are vm-placement's records, not a kind's keys
+    // (crate::volumes).
+    for not_built in ["node", "net", "lib", "app", "vol"] {
         assert!(kind_in(not_built).is_none(), "{not_built}");
     }
 }
@@ -113,12 +108,10 @@ fn listed_from_control_desired_with_drivers_observed_beside() {
 }
 
 #[test]
-fn volumes_are_listed_by_their_ids() {
+fn a_volumes_desired_key_is_not_a_vm() {
     let (control, drivers) = cluster();
-    let listed = run(list(&control, &drivers, vol())).unwrap();
-    let names: Vec<&str> = listed.resources.keys().map(String::as_str).collect();
-    assert_eq!(names, ["v1f-d0"]);
-    assert!(listed.resources["v1f-d0"].observed.is_some());
+    let listed = run(list(&control, &drivers, vm())).unwrap();
+    assert!(!listed.resources.keys().any(|name| name.contains("v1f")));
 }
 
 #[test]

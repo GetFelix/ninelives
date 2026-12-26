@@ -15,6 +15,7 @@
 //! - [`follow`]: a cluster looked at again and again, for a page that is live.
 //! - [`resources`]: plugins' resources, from the `desired` and `observed` caches.
 //! - [`library`]: the workload library's entries, from the `library` program's view.
+//! - [`volumes`]: volumes, folded from `vm-placement`'s records of them.
 //! - [`apps`]: apps, folded from admission's decisions about them.
 //! - [`by_call`]: a what-if over a workload, put together call by call.
 //! - [`names`]: the name service's tree, and what a path names in it.
@@ -49,6 +50,7 @@ pub mod resources;
 pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod volumes;
 pub mod walk;
 pub mod walk_back;
 

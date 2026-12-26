@@ -14,6 +14,7 @@ same thing for the same record.
 | `cluster` | Every workload and node, as `felixd ps` shows them; the machines alone for fx's `/node` |
 | `names` | The name service's tree, what a path names in it for one person, and reading it again cheaply |
 | `resources` | Plugins' resources from the `desired` and `observed` caches, for fx's `/vm` and mission control's tree |
+| `volumes` | Volumes from `vm-placement`'s record of each on `wl.vm-placement.out`, for fx's `/vol`, folded on from the last look when followed |
 | `follow` | A cluster looked at again and again, for a page that is live |
 | `records` | The last records a workload wrote, for its page |
 | `walk_back` | One walk with a time limit, for a page that shows why |

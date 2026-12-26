@@ -20,20 +20,17 @@ use felixd_driver::desired::Place;
 use felixd_driver::observed::events;
 use nl_driver_host::felix::{Felix, Node};
 use nl_driver_host::{Config, SYSTEM};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
 
-use nl_storage_replicated::gate::Ticket;
 use nl_storage_replicated::keeper::Caller;
-use nl_storage_replicated::link::{self, Credentials, ToKeeper};
-use nl_storage_replicated::peer::{PeerError, PeerSession};
 use nl_storage_replicated::store::Store;
 use nl_storage_replicated_driver::book::Book;
-use nl_storage_replicated_driver::disks::{self, Disks, Keepers};
+use nl_storage_replicated_driver::disks::{self, Disks};
 use nl_storage_replicated_driver::keeper;
 use nl_storage_replicated_driver::plugin::{Asks, Copies, CopiesPlugin};
 use nl_storage_replicated_driver::service::{Args, USAGE};
+use nl_storage_replicated_driver::tls::TlsKeepers;
 use nl_storage_replicated_driver::wire;
 use nl_volume_copies::Ask;
 
@@ -67,42 +64,6 @@ impl Copies for StoreCopies {
     }
     fn room(&self) -> u64 {
         self.room
-    }
-}
-
-/// The other copies' keepers, over TLS with the storage peer certificate
-/// under the data directory, read again for each session (0029). The
-/// keeper's certificate must name the machine the record names.
-struct TlsKeepers {
-    data: PathBuf,
-}
-
-/// How long a keeper has to take the connection.
-const CONNECT_WITHIN: Duration = Duration::from_secs(3);
-
-impl Keepers for TlsKeepers {
-    type Stream = ToKeeper;
-    fn session(
-        &self,
-        machine: &str,
-        address: &str,
-        volume: &str,
-        copy: &str,
-        ticket: Ticket,
-    ) -> Result<PeerSession<ToKeeper>, PeerError> {
-        let other = |e: String| PeerError::Io(std::io::Error::other(e));
-        let config = Credentials::load(
-            &link::credentials_dir(&self.data),
-            &link::trust_file(&self.data),
-        )
-        .and_then(|c| c.holder())
-        .map_err(|e| other(e.to_string()))?;
-        let at = address
-            .parse()
-            .map_err(|_| other(format!("{machine}: {address} is no address")))?;
-        let tcp = TcpStream::connect_timeout(&at, CONNECT_WITHIN).map_err(PeerError::Io)?;
-        let stream = link::connect(config, machine, tcp).map_err(|e| other(e.to_string()))?;
-        PeerSession::open(stream, volume, copy, ticket)
     }
 }
 

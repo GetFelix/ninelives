@@ -17,4 +17,5 @@ pub mod host;
 pub mod keeper;
 pub mod plugin;
 pub mod service;
+pub mod tls;
 pub mod wire;

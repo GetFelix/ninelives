@@ -87,6 +87,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/driver-host/src/lib.rs"), {"driver_host", "vm_driver", "storage_local_driver", "guest_dhcp", "storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-local-driver/src/plugin.rs"), {"storage_local_driver", "vm_driver"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated-driver/src/plugin.rs"), {"storage_replicated_driver"})
+        self.assertEqual(ran("pull_request", "scripts/replicated_kill_test.py"), {"storage_replicated_driver"})
         # The driver links storage-local's attach socket messages.
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/attach/wire.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         # nl-issuer is in the issuer image, which the formation test boots.

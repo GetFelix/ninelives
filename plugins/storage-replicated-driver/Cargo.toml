@@ -16,6 +16,16 @@ path = "src/main.rs"
 name = "nl-disk-relay"
 path = "src/relay_main.rs"
 
+# Two machines' parts on one host with a stand-in record, for the kill tests
+# (scripts/replicated_kill_test.py). Not in any image.
+[[bin]]
+name = "nl-replicated-trial"
+path = "src/trial_main.rs"
+required-features = ["trial"]
+
+[features]
+trial = []
+
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the other drivers pin.

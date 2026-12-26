@@ -1724,6 +1724,15 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
+      - name: Kill tests (a machine lost, frozen or cut off under load)
+        # One round of each on a pull request, ten on the daily run
+        # (scripts/replicated_kill_test.py): every answered write is where
+        # the VM starts next, and there is never a second writer.
+        working-directory: .
+        timeout-minutes: 30
+        env:
+          ROUNDS: ${{ github.event_name == 'schedule' && '10' || '1' }}
+        run: python3 scripts/replicated_kill_test.py --rounds "$ROUNDS" --seed "$GITHUB_RUN_ID"
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

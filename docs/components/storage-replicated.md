@@ -434,6 +434,32 @@ It answers T75, T78 and T90 for its volumes, and adds T92 to T95 to the
 | The NBD and peer parsers | Fuzzed |
 | Latency and throughput against `storage-local`, and Felix's p99 during a rebuild (N4) | Real machines with NVMe and 10 Gbit/s. No released profile carries the plugin before this is done |
 
+### As built: the kill tests
+
+`scripts/replicated_kill_test.py` runs the service's own parts for two
+machines on one host (`nl-replicated-trial`, built with the driver crate's
+`trial` feature: the copies, the keepers over TLS with the test
+certificates, the disks offered to the VM driver, catching up), with
+volume-copies' record rules (`Record::ask`) in a stand-in record process in
+place of the log. A load writes numbered 4 KiB blocks with 32 in flight and
+logs every answer. Each round does one of:
+
+| Round | What happens to node-a, the VM's machine, under load | What is checked |
+|---|---|---|
+| kill | Its service is killed (`kill -9`), as losing power takes it; the VM starts on node-b | Every write node-a answered is on node-b's disk |
+| freeze | Its service is stopped (`SIGSTOP`), the VM starts on node-b and writes there, then node-a runs on with its old VM still writing | node-b's answered writes are there; every write node-a answered, even after it woke, is on node-b's disk unless node-b wrote that block since; none of node-a's unanswered late writes is there |
+| cut | The network between the copies is cut both ways | node-a drops node-b's copy and keeps answering alone; the VM can't start on node-b while its copy is behind; once the network is back node-b's copy is caught up and added; then node-a is killed and every write it answered is on node-b's disk |
+
+CI runs one round of each on every change to the service, its library or
+the record (about two minutes with the build), and the daily run ten.
+Two bugs put in on purpose were caught: a holder that answers a write
+without sending it to the other copy (every block lost in the kill round),
+and a keeper whose gate lets in writes at an old epoch (node-a's late
+writes over node-b's in the freeze round). Not covered yet: a power cut
+that loses what a copy hadn't flushed (the trial's copies are files on one
+kernel), a guest's own file system, three machines, and a switch for each
+rule in CI.
+
 ## What it needs first
 
 1. `ninelives:volume/provider@1` with `shared` as three values and `hosts`,

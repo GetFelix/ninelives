@@ -101,7 +101,9 @@ CRATES = {
     "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|vm-placement|storage-local|storage-local-driver|vm-images|net-bridge|driver-host|vm-console)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
     "storage_local_driver": re.compile(r"^plugins/(storage-local|storage-local-driver|driver-host|vm-images)/"),
-    "storage_replicated_driver": re.compile(r"^plugins/(storage-replicated|storage-replicated-driver|volume-copies|driver-host)/"),
+    "storage_replicated_driver": re.compile(
+        r"^(plugins/(storage-replicated|storage-replicated-driver|volume-copies|driver-host)/|scripts/replicated_kill_test\.py$)"
+    ),
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
     # NineLives' admission checks each request with the crate that acts on it.
     "admission": re.compile(

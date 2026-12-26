@@ -1151,3 +1151,22 @@ fn there_are_only_so_many_volumes_on_no_machine() {
     assert_eq!(outcome(&mut p, more()), Outcome::Made { host: None });
     whole(&p);
 }
+
+/// Two VMs whose names differ only at the end, where a disk's default name has
+/// no room for it.
+#[test]
+fn long_names_that_begin_alike_get_volumes_of_their_own() {
+    let mut p = cluster();
+    let begins = "a".repeat(63);
+    for (at, end) in [(1, 'x'), (2, 'y')] {
+        let name = format!("{begins}{end}");
+        let disks = json!([{"size_gib": 1, "boot": true}, {"size_gib": 1}]);
+        let out = p.step(vm(at, &name, "ninelives:vm/create@1", 1024, disks));
+        assert!(matches!(answers(&out)[0].outcome, Outcome::Placed { .. }));
+    }
+    let names: Vec<&str> = p.vols.keys().map(String::as_str).collect();
+    let short = &begins[..58];
+    let expected = [0, 1, 2, 3].map(|n| format!("{short}-disk{n}"));
+    assert_eq!(names, expected);
+    whole(&p);
+}

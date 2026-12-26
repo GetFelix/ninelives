@@ -78,8 +78,9 @@ One intake and one form, as for every request
 | `ninelives:volume/delete-snapshot@1` | `name` | `volume.snapshot` | Yes |
 | `ninelives:volume/delete@1` | nothing | `volume.delete` | Yes. Refused while attached, `attached` with the VM's name |
 
-A volume's name is 1 to 80 of `a-z`, `0-9` and `-`, so that `<vm>-disk<n>` fits
-for every VM. Inside, a volume keeps an id that is never used again, `v<hex>`, and
+A volume's name is 1 to 64 of `a-z`, `0-9` and `-`, as a VM's is, since it is one
+segment of the path `/vol/<name>`. A VM's disk that is given none gets `<vm>-disk<n>`,
+with the end of a long VM's name left out where it doesn't fit. Inside, a volume keeps an id that is never used again, `v<hex>`, and
 a file is named by that. A name can be used again after a delete, an id can't.
 
 A volume does not shrink. A snapshot shares its blocks with the volume, so it takes a

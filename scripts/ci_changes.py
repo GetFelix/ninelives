@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `figures`, `figures_service`, `apps_service`, `figures_workloads`, `controllers`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.
@@ -106,6 +106,8 @@ CRATES = {
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
     "figures": re.compile(r"^system/figures/"),
+    # It reads the log as fx does, and publishes a request as fx does.
+    "apps_service": re.compile(r"^(system/(apps-service|names)|tools/(reader|start)|library)/"),
     "figures_service": re.compile(r"^system/(figures|figures-service)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
     "controllers": re.compile(r"^(system/controllers|library|plugins/(ipam|vm-placement|vm-qemu))/"),

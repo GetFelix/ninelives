@@ -1,0 +1,63 @@
+[package]
+name = "nl-apps-service"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "nl-apps, the service that asks and looks for the program apps (apps.md, 0025)"
+publish = false
+
+[[bin]]
+name = "nl-apps"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+# The commit of felixd's tag v0.2.0-preview.5, as ninelives-reader has it. A tag
+# can be moved.
+felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
+felixd-service = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
+# How a workload does is read as fx and mission control read it.
+ninelives-reader = { path = "../../tools/reader", features = ["write"] }
+# The one request, published as fx publishes one.
+ninelives-start = { path = "../../tools/start" }
+# What apps asks for, and the entries' rules.
+nl-library = { path = "../../library" }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+tokio = { version = "1.54.2", default-features = false, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+# The hash that names a manifest, as nl-library has it.
+sha2 = { version = "0.11.3", default-features = false }
+ninelives-reader = { path = "../../tools/reader", features = ["testing"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

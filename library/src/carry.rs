@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::drive::{Ask, Drive, Event, Look, Moved, Wish};
+use crate::drive::{Ask, Drive, Event, Look, Moved, Program, Wish};
 use crate::kept::{Text, value_to};
 use crate::request::{Body, Refused, invalid};
 
@@ -260,18 +260,28 @@ impl Ask {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Watched {
     pub app: String,
-    /// The entry, `publisher/name`, and the sha256 of the version's manifest.
+    /// The entry, `publisher/name`, its version and the sha256 of that one's
+    /// manifest.
     pub entry: String,
+    pub version: String,
     pub manifest: String,
-    /// Each program, and the request under which it is to run.
-    pub programs: BTreeMap<String, u64>,
+    pub programs: BTreeMap<String, Program>,
 }
 
 impl Look {
     /// The body of a [`LOOK`].
     pub fn write(&self) -> Vec<u8> {
+        let programs: BTreeMap<&str, Value> = self
+            .programs
+            .iter()
+            .map(|(name, Program { vm, under })| {
+                let is = if *vm { "vm" } else { "workload" };
+                (name.as_str(), json!({"is": is, "under": under}))
+            })
+            .collect();
         json!({"app": self.key, "entry": self.entry.entry.to_string(),
-            "manifest": self.entry.manifest, "programs": self.programs})
+            "version": self.entry.version.to_string(), "manifest": self.entry.manifest,
+            "programs": programs})
         .to_string()
         .into_bytes()
     }
@@ -283,13 +293,23 @@ impl Watched {
         let Value::Object(programs) = look.value("programs")? else {
             return invalid("programs is not an object");
         };
-        let programs = programs.into_iter().map(|(name, under)| {
-            let under = under.as_u64();
-            under.map_or_else(|| invalid("under is not an offset"), |u| Ok((name, u)))
+        let programs = programs.into_iter().map(|(name, value)| {
+            let mut program = Body::of(value)?;
+            let read = Program {
+                vm: match program.text("is")?.as_str() {
+                    "vm" => true,
+                    "workload" => false,
+                    _ => return invalid("a program is a vm or a workload"),
+                },
+                under: program.offset("under")?,
+            };
+            program.end()?;
+            Ok((name, read))
         });
         let watched = Watched {
             app: look.text("app")?,
             entry: look.text("entry")?,
+            version: look.text("version")?,
             manifest: look.text("manifest")?,
             programs: programs.collect::<Result<_, _>>()?,
         };

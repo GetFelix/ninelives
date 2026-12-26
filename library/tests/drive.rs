@@ -453,6 +453,10 @@ fn a_program_has_ten_minutes_to_get_well() {
         assert_eq!(look.entry.version.0, 2);
         let all: Vec<&str> = look.programs.keys().map(String::as_str).collect();
         assert_eq!(all, ["r-db", "r-mail", "r-read"]);
+        assert_eq!(
+            [true, false, false],
+            [0, 1, 2].map(|i| look.programs[all[i]].vm)
+        );
         world.look(&look);
         looks += 1;
     }

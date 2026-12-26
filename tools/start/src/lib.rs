@@ -9,11 +9,13 @@
 //! - [`typed`]: one typed request about a volume, a network or a VM, what
 //!   admission decided and what the controller answered; or about an app,
 //!   which admission's decision settles.
+//! - [`credential`]: a stored password or key set, ended or deleted, sealed and
+//!   signed on the person's device.
 //! - [`stored()`]: how long a module in the `modules` cache is, for a start
 //!   of an app's programs.
 //! - [`vm`]: attaching and detaching, as a VM's description changed by one
 //!   disk or card.
-//! - [`writes`]: the three things this crate can write, and nothing else (I13
+//! - [`writes`]: the four things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
 //!
 //! It reads through [`ninelives_reader`], so everything here also runs on that
@@ -23,6 +25,7 @@
 #![deny(unsafe_code)]
 
 mod ask;
+pub mod credential;
 pub mod library;
 mod ready;
 mod start;

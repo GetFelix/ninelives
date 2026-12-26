@@ -610,6 +610,18 @@ dependencies = [
 [[package]]
 name = "felixd-core"
 version = "0.2.0-preview.5"
+source = "git+https://github.com/GetFelix/felixd?rev=50901bb54e54ecee8d7be153c66dbe38dabd14a9#50901bb54e54ecee8d7be153c66dbe38dabd14a9"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "wasmparser 0.262.0",
+]
+
+[[package]]
+name = "felixd-core"
+version = "0.2.0-preview.5"
 source = "git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e#cadef78e70eac6259a4e3e287daf0e386d4c4a3e"
 dependencies = [
  "serde",
@@ -625,7 +637,7 @@ version = "0.2.0-preview.5"
 source = "git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e#cadef78e70eac6259a4e3e287daf0e386d4c4a3e"
 dependencies = [
  "anyhow",
- "felixd-core",
+ "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e)",
  "landlock",
  "libc",
  "rustix",
@@ -1043,7 +1055,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
- "felixd-core",
+ "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e)",
  "felixd-runtime",
  "flate2",
  "libc",
@@ -1087,7 +1099,7 @@ dependencies = [
  "anyhow",
  "base64",
  "felix-client",
- "felixd-core",
+ "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e)",
  "futures-util",
  "nl-names",
  "rustix",
@@ -1100,10 +1112,44 @@ name = "ninelives-start"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "felix-client",
- "felixd-core",
+ "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e)",
  "ninelives-reader",
+ "nl-credentials",
+ "nl-credentials-service",
  "nl-library",
+ "rustix",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "nl-credentials-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "felix-client",
+ "felixd-core 0.2.0-preview.5 (git+https://github.com/GetFelix/felixd?rev=50901bb54e54ecee8d7be153c66dbe38dabd14a9)",
+ "nl-credentials",
+ "nl-machine-felix",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -1115,6 +1161,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "toml",
+]
+
+[[package]]
+name = "nl-machine-felix"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
 ]
 
 [[package]]

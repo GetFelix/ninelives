@@ -170,3 +170,23 @@ fn a_disks_default_name_fits_whatever_the_vms_is() {
     }
     assert_eq!(default_name(&long[..58], 7).len(), 64);
 }
+
+#[test]
+fn a_body_that_puts_a_vm_back_reads_as_the_same_without_saying_so() {
+    let mut back = web();
+    back["undo"] = json!({"to": 4711});
+    assert_eq!(vm(&back), vm(&web()));
+    for bad in [
+        json!({}),
+        json!({"to": "4711"}),
+        json!({"to": -1}),
+        json!({"to": 1, "why": "x"}),
+        json!(4711),
+        json!(null),
+    ] {
+        back["undo"] = bad.clone();
+        assert!(matches!(vm(&back), Err(BodyError::Shape(_))), "{bad}");
+    }
+    // Only what a description is put back by has one.
+    assert!(stop(&json!({"how": "clean", "undo": {"to": 1}})).is_err());
+}

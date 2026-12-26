@@ -6,6 +6,7 @@
 //! what the controllers pick (a machine, MACs, volume ids, VLANs) is never in a
 //! body.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
@@ -219,9 +220,29 @@ fn parse<'a, T: Deserialize<'a>>(value: &'a serde_json::Value) -> Result<T, Body
     T::deserialize(value).map_err(|e| BodyError::Shape(e.to_string()))
 }
 
+/// A body without its `undo`, `{"to": <number>}`: the request whose description
+/// this one brings back, by the number that `if` has too. It says what the
+/// request is to whoever reads the log (copies-and-undo.md), and changes nothing
+/// of what is done, so no controller keeps it.
+fn without_undo(value: &serde_json::Value) -> Result<Cow<'_, serde_json::Value>, BodyError> {
+    let Some(undo) = value.get("undo") else {
+        return Ok(Cow::Borrowed(value));
+    };
+    let undo: BTreeMap<String, u64> = parse(undo)?;
+    if !undo.keys().eq(["to"]) {
+        let such_as = "undo is not such as {\"to\": 4711}";
+        return Err(BodyError::Shape(such_as.to_owned()));
+    }
+    let mut rest = value.clone();
+    if let Some(fields) = rest.as_object_mut() {
+        fields.remove("undo");
+    }
+    Ok(Cow::Owned(rest))
+}
+
 /// A create's or reconfigure's body, checked.
 pub fn vm(value: &serde_json::Value) -> Result<VmAsk, BodyError> {
-    let ask: VmAsk = parse(value)?;
+    let ask: VmAsk = parse(&*without_undo(value)?)?;
     ask.check()?;
     Ok(ask)
 }

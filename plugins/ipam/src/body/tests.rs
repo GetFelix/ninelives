@@ -84,3 +84,26 @@ fn what_is_wrong_with_a_body_by_itself_is_refused() {
     lan["kind"] = json!("lan");
     assert_eq!(create(&lan), Err(BodyError::LanVlan));
 }
+
+#[test]
+fn a_body_that_puts_a_network_back_reads_as_the_same_without_saying_so() {
+    let mut whole = office();
+    let made = create(&whole).unwrap();
+    whole["undo"] = json!({"to": 4711});
+    assert_eq!(create(&whole).unwrap(), made);
+    let fields = whole.as_object_mut().unwrap();
+    fields.remove("kind");
+    assert_eq!(change(&whole).unwrap(), made.1);
+    for bad in [
+        json!({}),
+        json!({"to": "4711"}),
+        json!({"to": -1}),
+        json!({"to": 1, "why": "x"}),
+        json!(4711),
+        json!(null),
+    ] {
+        whole["undo"] = bad.clone();
+        let refused = change(&whole);
+        assert!(matches!(refused, Err(BodyError::Shape(_))), "{bad}");
+    }
+}

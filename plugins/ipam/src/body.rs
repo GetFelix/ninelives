@@ -49,7 +49,7 @@ impl std::fmt::Display for BodyError {
 
 /// The body of `network/create@1`.
 pub fn create(body: &Value) -> Result<(Kind, NetworkAsk), BodyError> {
-    let mut fields = fields(body)?;
+    let mut fields = without_undo(body)?;
     let kind = match fields.remove("kind").as_ref().and_then(Value::as_str) {
         Some("private") => Kind::Private,
         Some("lan") => Kind::Lan,
@@ -64,9 +64,24 @@ pub fn create(body: &Value) -> Result<(Kind, NetworkAsk), BodyError> {
 /// LAN's can't be told from here, so what only one kind allows is for the
 /// controller.
 pub fn change(body: &Value) -> Result<NetworkAsk, BodyError> {
-    let ask = ask(fields(body)?)?;
+    let ask = ask(without_undo(body)?)?;
     checked(&ask, Kind::Private)?;
     Ok(ask)
+}
+
+/// The body's fields but `undo`, `{"to": <number>}`: the request whose description
+/// this one brings back, by the number that `if` has too. It says what the request
+/// is to whoever reads the log (copies-and-undo.md), and changes nothing here.
+fn without_undo(body: &Value) -> Result<Map<String, Value>, BodyError> {
+    let mut all = fields(body)?;
+    if let Some(undo) = all.remove("undo") {
+        let mut undo = fields(&undo)?;
+        let to = undo.remove("to").and_then(|to| to.as_u64());
+        if to.is_none() || !undo.is_empty() {
+            return shape("undo is not such as {\"to\": 4711}");
+        }
+    }
+    Ok(all)
 }
 
 /// The body of `network/copy@1`: the network it is a copy of, and the app's copy

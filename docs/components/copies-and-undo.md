@@ -219,8 +219,12 @@ name. The request is tried on a copy of it, so a refusal is shown before anyone 
 - **It is an ordinary request,** with the person's own grants of today and `if` set to
   the decision that was compared. If someone changed the VM in between, it is refused
   and shown anew.
-- **It says what it undoes:** `undo: {"to": 4711}` in the request. So history reads
-  "Anna put db back to 4711", and an undo can itself be undone.
+- **It says what it undoes:** `"undo": {"to": 4711}` in the request's body, beside the
+  description, in `vm/create`, `vm/reconfigure`, `network/create` and `network/change`. The
+  number is a request's, as `if` has it. So history reads "Anna put db back to 4711", and an
+  undo can itself be undone. The controllers read past it: it is for whoever reads the log,
+  who checks that 4711 was about the same thing before saying so. Whoever sends a
+  description on, as `fx volume attach` does, leaves the `undo` of the last one out.
 - **What is gone stays gone.** A volume or a network that was deleted since is listed
   under *Not put back*, with what could stand in for it. Undo never leaves it out in
   silence.

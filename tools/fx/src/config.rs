@@ -136,17 +136,10 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--calls] [--max-inputs <n>] [--json]
              [settings]
-<<<<<<< HEAD
-       fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
-             [--json] [settings]
-       fx library list [--built-in] [--json] [settings]
-       fx library show <publisher>/<name> [--built-in] [--json] [settings]
-=======
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
              [--wait-secs <n>] [--json] [settings]
-       fx library list [--json]
-       fx library show <publisher>/<name> [--json]
->>>>>>> library/program
+       fx library list [--built-in] [--json] [settings]
+       fx library show <publisher>/<name> [--built-in] [--json] [settings]
        fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]

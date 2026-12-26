@@ -114,6 +114,11 @@ pub(crate) enum Command {
     VmDescribe(Box<crate::vm::Describe>),
     /// `fx app ...`: an app started, updated, stopped or described.
     App(Box<crate::app::Given>),
+    /// `fx credential ...`: a stored password or key set, made, ended,
+    /// deleted or listed.
+    Credential(Box<crate::credential::Given>),
+    /// `fx credential recovery-key`.
+    RecoveryKey(Box<crate::credential::RecoveryKey>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -199,6 +204,15 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
              [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx credential set <name> --for <target>... [--note <text>]
+             [--credentials-root <file>] [--wait-secs <n>] [--json] [settings]
+       fx credential make <name> --for cluster=<key> [--bytes <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx credential ls [--json] [settings]
+       fx credential end <name> --version <n> [--wait-secs <n>] [--json]
+             [settings]
+       fx credential rm <name> [--wait-secs <n>] [--json] [settings]
+       fx credential recovery-key [--yes] control plane settings
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -376,6 +390,23 @@ reads the network's record from the address controller and sends it whole
 with what is given in place, naming the latest request about it; its pool's
 last address is the DHCP responder's, as on create, and its VLAN is the
 one it has unless --vlan names another.
+
+credential keeps passwords and keys for the cluster
+(docs/components/credentials.md), and shows none again. set asks for the value
+on the terminal, twice, or reads it from standard input, seals it here to the
+core machines' keys and sends that; --for says where it may go:
+iscsi=<ip>:<port>, ceph=<ip>:<port>,..., web=https://.../ or bucket=https://...,
+up to 8 of them. It becomes the next version. --credentials-root, or
+FX_CREDENTIALS_ROOT, is trust/credentials.pem of any machine of the cluster,
+which says whose keys to seal to. make has a core machine draw a key of the
+cluster's own. end stops one version and rm all of them. Each is signed with
+the key you sign in with, sent in system, and waits up to 60 seconds (or
+--wait-secs) for admission's decision and as long again for the core machines;
+more than half of them have to take it. It exits 1 when it was refused or
+somebody else set the version first, and 2 when it is not known yet or a
+machine that is away may still give the value out. recovery-key makes the key
+that opens every value without the cluster, prints it once and, with --yes,
+names it at the control plane, with an operator's token.
 
 vm create makes a VM and starts it once vm-placement has put it on a
 machine and made its new volumes there. --disk is new:<size>, a new volume,
@@ -565,6 +596,7 @@ pub(crate) fn parse(
             return crate::login::parse(args.as_slice(), env).map(|l| Command::Login(Box::new(l)));
         }
         Some("app") => return crate::app::parse(args.as_slice(), env),
+        Some("credential") => return crate::credential::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {

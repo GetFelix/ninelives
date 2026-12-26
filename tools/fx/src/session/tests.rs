@@ -472,12 +472,24 @@ fn every_connection_is_readied_first() {
     assert_eq!(main.matches(".prepare()").count(), 1);
     let ready = main.find("fn ready(").unwrap();
     assert!(main[ready..].find("conn::check_files(").unwrap() < 300);
-    // As many readies as connections.
-    let connects = main.matches("Felix::connect(").count()
-        + main.matches("felix::client(").count()
-        + main.matches("ninelives_start::connect(").count();
-    let readies = main.matches("ready(&conn)").count()
-        + main.matches("ready(conn)").count()
-        + main.matches("ready(&ask.conn)").count();
-    assert_eq!(readies, connects);
+    // Each command, a function or an arm of `run`, readies before it connects.
+    let starts: Vec<usize> = ["\nfn ", "\n        Command::"]
+        .iter()
+        .flat_map(|start| main.match_indices(start).map(|(at, _)| at))
+        .collect();
+    let mut connects = 0;
+    for call in [
+        "Felix::connect(",
+        "felix::client(",
+        "ninelives_start::connect(",
+    ] {
+        for (at, _) in main.match_indices(call) {
+            let from = starts.iter().filter(|start| **start < at).max().unwrap();
+            let before = &main[*from..at];
+            let readied = before.contains("ready(&") || before.contains("ready(conn)");
+            assert!(readied, "not readied: {before}");
+            connects += 1;
+        }
+    }
+    assert!(connects > 10, "{connects}");
 }

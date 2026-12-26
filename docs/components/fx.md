@@ -22,7 +22,8 @@ releases ship the modules of all nine entries. `fx volume` and `fx network`
 `delete`, `reconfigure` and `describe` ([`fx vm`](#fx-vm)), are built against
 a log in memory: a cluster decides and carries out their requests once it
 runs a felixd with typed requests, NineLives' admission
-([admission.md](admission.md)) and the controllers' workloads.
+([admission.md](admission.md)) and the controllers' workloads. `fx credential`
+([below](#fx-credential)) is built and was run against three `nl-credentials`.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
 own Felix tokens and `felixd init` after formation, are built
@@ -121,6 +122,9 @@ refused. A path names exactly one stream.
 | `fx app start <app> <publisher>/<name>`, `fx app update <app> <version>` | The entry, as `fx library show`; `modules` for each program's module; `workloads`, `nodes`, `drains` and `leases`; for an update, admission's last 65,536 records for the app and the record that set it; then admission's decision on `wl.admission.out`, and for an update `apps`' view `apps/update/<app>` in `views`, all in `system` | One `ninelives:app/start@1` or `app/update@1` on `sys.intake` in `system` | [`fx app`](#fx-app) |
 | `fx app update <app> -f <file>`, `fx app stop <app>` | Admission's decision, and for an update `apps/update/<app>`, in `system` | One `ninelives:app/update@1` or `app/stop@1` on `sys.intake` in `system` | [`fx app`](#fx-app) |
 | `fx app describe <app>` | Admission's last 65,536 records and `apps/update/<app>` in `views`, in `system` | Nothing | [`fx app`](#fx-app) |
+| `fx credential set\|make\|end\|rm <name>` | The cache `credentials` in `system`: the core machines' sealing keys and what they tell of the credential; admission's decision, then the core machines' answers on `plg.credentials.out` | One `ninelives:credential/…@1` on `sys.intake` in `system`; for `set`, first the sealed value and its keys in `credentials` | [`fx credential`](#fx-credential) |
+| `fx credential ls` | The cache `credentials` in `system` | Nothing | [`fx credential`](#fx-credential) |
+| `fx credential recovery-key` | Nothing | With `--yes`, one rule at the control plane | [`fx credential`](#fx-credential) |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
 | `fx issuer revoke-node\|revoke-token\|approve\|make-token\|form` | The issuer's answer | One Admin command, only with `--yes`; Make token's config to a new file | below |
@@ -1115,6 +1119,59 @@ exits 1. `/app` and `fx app` read in `system`, where NineLives' admission decide
 (0019); a program's path, `/proc/<app>-<program>`, is read in the namespace connected
 to, which is `system` for an app's workloads (admission.md, "Requests").
 
+### `fx credential`
+
+Stored passwords and keys ([credentials.md](credentials.md)). No command shows a value.
+
+```
+fx credential set nas-login --for iscsi=10.0.0.5:3260
+fx credential set backups --for bucket=https://s3.example/backups < key.txt
+fx credential make images --for cluster=images-key
+fx credential ls
+fx credential end nas-login --version 1
+fx credential rm nas-login
+fx credential recovery-key --yes
+```
+
+**Set** asks for the value on the terminal, twice, and shows nothing of it, or reads it from
+standard input to its end. One end of line at the end of a text is left off, as `echo` and
+editors add it; bytes that are no text are taken whole. `--value` is refused, since every
+program on the computer can see arguments. `--for` says where the value may go, up to 8
+times: `iscsi=<ip>:<port>`, `ceph=<ip>:<port>,…`, `web=https://…/` or
+`bucket=https://…`. It becomes the next version.
+
+The value is sealed on this computer, to each core machine whose key is signed under the
+**credentials root**. That is `trust/credentials.pem` of any machine of the cluster, given with
+`--credentials-root` or `FX_CREDENTIALS_ROOT`. There is no default and it is not read from
+the cluster: a storage machine that was taken over could show its own (C6).
+
+The request is signed with the key the person signs in with, from the session of `fx login`
+or from `--key-file`. The root, the session and the key are checked before the value is
+asked for.
+
+**Make** has a core machine draw a value of 32 bytes, or `--bytes`, that nobody sees. A key of
+the cluster's own, `cluster=<key>`, is only ever made. **End** stops one version, and **rm**
+all of them. **ls** shows each version's state, where it may go, who set it and which core
+machines have it.
+
+Each waits for admission's decision and then for the core machines, up to 60 seconds
+(`--wait-secs`) for each. A version is in use once more than half of them have it, and fx says
+so only when it is the one of this request: of two people who set the same version, one
+is told that it is somebody else's.
+
+| Exit | When |
+|---|---|
+| 0 | It is in use, or ended everywhere |
+| 1 | Admission or more than half of the core machines refused it, with each one's reason, or the version is somebody else's |
+| 2 | It was not sent, or it is not known yet, or a core machine that is away may still give out what has ended |
+
+**The recovery key** is made on this computer. Without `--yes`, fx says what it would do. With
+it, the private half is printed once, as 18 groups of four hexadecimal digits of which the
+last two find a mistake in copying, and then the public half is written as a rule at the
+control plane. If it can't be shown it is not used, and if the rule is refused fx says to
+throw it away. It takes the control plane settings with an operator's token, as
+`fx cluster token --audience controlplane` keeps one.
+
 ### The `why` walk
 
 For a record at offset `o` on workload `W`'s output stream:
@@ -1470,6 +1527,7 @@ reaches a network.
 | `--control-plane` | `FX_CONTROL_PLANE` | with a session | Where a signed-in person's token is refreshed |
 | `--token-dir` | `FX_TOKEN_DIR` | no, with a session | As `fx login` takes it |
 | `--timeout-secs` | `FX_TIMEOUT_SECS` | no, 30 | For connecting and for each read |
+| `--credentials-root` | `FX_CREDENTIALS_ROOT` | for `fx credential set` | `trust/credentials.pem` of any machine: whose keys a value may be sealed to |
 
 A token is never taken on the command line or as an environment variable's
 value, where other users and logs can see it.
@@ -1582,10 +1640,12 @@ without the fields this fx does not know.
   that release, and performs no effect: a request is answered only by a
   response already on the log, and only when the module asked the same
   request.
-- **I13.** fx writes only through two adapters, which have four write
+- **I13.** fx writes only through two adapters, which have five write
   methods between them and no other. `ninelives-start` has a cache put on
-  `modules`, a conditional publish on `sys.intake`, and a conditional publish
-  on `sys.intake` in `system` for a typed request. fx's own `intake.rs`
+  `modules`, a conditional publish on `sys.intake`, a conditional publish
+  on `sys.intake` in `system` for a typed request, and a cache put on
+  `credentials` in `system` for a value that is sealed, which `fx credential set`
+  alone uses, before its typed request. fx's own `intake.rs`
   has a conditional publish on `sys.names.in`. Tests fail if either's source
   calls anything else. `fx volume`, `fx network`, `fx vm` and `fx app` use the third,
   and only through `ninelives-start`'s `typed.rs`: one request, written only
@@ -1737,6 +1797,12 @@ and `image.read` on each image. `fx vm describe` needs only the reads.
 target's stream or `cache.read` on its cache. `fx bind` and `fx unbind` need
 publish on `stream:t/n.sys/sys.names.in`, read on `wl.names.out` and
 `cache.read` on `workloads`.
+`fx credential` needs publish on `stream:t/system.sys/sys.intake`, read on
+`wl.admission.out` and `plg.credentials.out` in `system` and `cache.read` on
+`cache:t/system/credentials`, and `set` needs `cache.write` there. Nothing in that cache is
+believed for being there, so that write lets nobody set or read a value. Admission and each
+core machine ask for `credential.set` or `credential.delete` on the name. `recovery-key`
+needs `rbac.policy.manage`.
 
 ### Requirements and threats
 
@@ -1773,12 +1839,11 @@ answered by I2.
 | I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | The login keychain | Against a fake Keychain and clock: an item is its end time, then its secret; bytes fx did not seal do not open; a key is there until its end, then gone and its item deleted; a put replaces the item and its end; nothing is kept without an end; an item that does not read, or ends later than fx ever keeps one, is deleted and not presented; the Keychain's errors are the store's. On macOS, against the real login keychain under a service of the test's own: put, get, replace, expiry and delete (CI's `fx-macos` job, where it must reach the keychain) | unit |
 | A person's session | Against a fake control plane and a fake keyring: the exchange presents the ID token for the brokers over the person's certificate and key, keeps both tokens in the keyring (the refresh token until the certificate ends) and nothing in a file; a token ending with the ID token is refreshed at once; 403 "no permissions" keeps nothing and says whom to grant; a refused exchange, or a token for another principal, keeps nothing; a held token is used as it is and one near its end refreshed over the same certificate; a refused refresh ends the session; a lost answer is set aside and never sent again, one never sent is kept; a certificate ending, or its key gone, is a sign-in to do again; the person's certificate reaches only the control plane and the brokers; every connection is readied first; the settings with and without a token file | unit |
-| I13 | The two writing adapters' sources have only the three writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the writes, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
-| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
-| I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` and `app.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
+| I13 | The two writing adapters' sources have only the five writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs`, `app.rs` and `credential.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request and only `credential.rs` the sealed value, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx app` | Words and flags, and those a command doesn't take, `delete` said to be none; against `system` in memory with admission granting or refusing as felixd's `Decision` serializes: a start's body equal to `nl_library::start::body`'s for one program and for two, filled in by `<program>.<id>`, and a cluster without the module said with nothing sent; an update to the newest and to an older version carrying settings, streams by name and copies, a setting the version lacks left out and said, `--set` and `--in` in their place, `-f` sent as it is; an app that isn't there, is stopped or has no such version sends nothing; the update's progress as `nl_library::drive` tells it, read until `done` with each state and `ill` program once, and until `went-back`, `halfway` and `stopped`, a later update, a format it can't read, a state that doesn't end and no word at all; `not_supported` shown and not followed; a stop; describe with and without an update, escaped. In `ninelives-reader`, the view read whole and from its output; in `ninelives-start`, a decision with no answer to wait for, a module's length, and an entry's version under its own key | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe | unit |
+| `fx credential` | Words and flags, those a word doesn't take and each target's form; no value as an argument and no default root; a value from standard input with and without its end of line, and typed with corrections and stopped; a list, and every way a request can end, with its exit status; the recovery key named in the rule that the core machines read, not used when it couldn't be shown. In `ninelives-start`, against three core machines' own code over a log and a cache in memory: a value set, changed, ended and deleted, and in the clear nowhere; one drawn; a key under another root, under another machine's name or a day old not sealed to; a refusal by admission and by the core machines; two people who set the same version; one and two of three machines away. By hand on 2026-12-26 with three `nl-credentials` and a Felix 0.8.1 broker and control plane | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

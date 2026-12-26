@@ -35,9 +35,11 @@ rustls-pki-types = { version = "1.16.0", default-features = false }
 # felix-client, at this version.
 rustls-native-certs = "0.8.5"
 zeroize = { version = "1.9.2", default-features = false }
-# Whose the token directory is, as ninelives-reader checks a key file's owner. The
-# version it uses.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
+# Whose the token directory is, as ninelives-reader checks a key file's owner, and a
+# terminal that doesn't show a password. The version it uses.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "termios"] }
+# Targets, sealed values and signatures, for `fx credential` (credentials.md).
+nl-credentials = { path = "../../system/credentials" }
 # The name service's requests and path checks, from the program's own crate
 # (names.md). ninelives-reader reads its tree. Natively it is plain Rust over
 # serde_json; its Wasm bindings are for wasm32 only.
@@ -72,6 +74,8 @@ security-framework = { version = "3.7.0", default-features = false }
 
 [dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }
+# How the core machines read the rule that names the recovery key.
+nl-credentials-service = { path = "../../system/credentials-service" }
 # Tests that wait for Felix run on a paused clock.
 tokio = { version = "1.54.2", default-features = false, features = ["test-util"] }
 

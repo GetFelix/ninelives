@@ -1050,6 +1050,8 @@ dependencies = [
  "ninelives-join",
  "ninelives-reader",
  "ninelives-start",
+ "nl-credentials",
+ "nl-credentials-service",
  "nl-library",
  "nl-names",
  "nl-vm-import",

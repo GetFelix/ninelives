@@ -216,6 +216,10 @@ impl<'a> Keeper<'a> {
             Ok(rules) => {
                 self.no_rules.over();
                 self.read_at = Instant::now();
+                if rules.recovery() != self.rules.recovery() {
+                    // Everything there is has to be sealed to the new one.
+                    self.looked = None;
+                }
                 self.rules = rules;
                 let out = self.desk.set_rules(&self.rules, now_s());
                 self.take(out)?;
@@ -239,6 +243,14 @@ impl<'a> Keeper<'a> {
         match out {
             Some(out) => self.take(out)?,
             None => return Ok(Some(record)),
+        }
+        if is_request(payload) {
+            // A new value is sealed to the core machines alone, by whoever set
+            // it, and is in the cache for a day: not at the next look, but now.
+            let (live, _) = self.desk.values();
+            let new = live.into_iter().filter(|hash| !self.kept.contains(hash));
+            let new: Vec<_> = new.filter(|hash| !self.over.contains(hash)).collect();
+            self.over.extend(new);
         }
         Ok(None)
     }

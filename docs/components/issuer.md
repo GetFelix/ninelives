@@ -1133,7 +1133,9 @@ The issuer image runs, beside the issuer's two:
 - Both on `issuer.bpf`, the issuer's allow-all program, until `nl-issuer`
   has a profile of its own ([#272](https://github.com/GetFelix/ninelives/issues/272)):
   the two programs come from one crate with the same calls, so they get
-  their profiles together. Landlock writes `$DATA/people` only.
+  their profiles together. Landlock: read-write on `$DATA/people` and
+  read on `/usr` and `/etc`, nothing else, so `issuer/` is closed to it
+  by the rules as well as by its mode.
 
 Decided: both provisioning services in phase 2, so one ceremony round
 provisions both and the console shows both blocks at once. The cost is
@@ -1240,10 +1242,12 @@ network, and lets the issuer's uid make no outbound connection at all (S7,
 S18).
 
 The issuer image ships a looser sandbox for now, each point to tighten as
-its piece lands: Landlock reads `$DATA` itself, because `nl-issuer` opens
-`$DATA` to work beneath it and opening a directory is Landlock's
-`READ_DIR` (the other directories there are each their owner's, 0700);
-the seccomp program is allow-all until `nl-issuer` has a profile of its
+its piece lands. Landlock is narrow already: each service gets
+read-write on its own directory under `$DATA` and reads only `/usr` and
+`/etc` besides, since `$DATA` itself is held as a path only (`O_PATH`)
+and never opened to read, so `nl-people` cannot read `issuer/` and
+`nl-issuer` cannot read `people/`, whatever the file modes say. The
+seccomp program is allow-all until `nl-issuer` has a profile of its
 own ([#272](https://github.com/GetFelix/ninelives/issues/272)); and no
 image loads a packet filter yet, so TCP 7443 and the empty outbound list
 are in the config (`listen`, no `connect`) but enforced only once the

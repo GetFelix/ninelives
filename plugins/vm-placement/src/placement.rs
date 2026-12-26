@@ -2349,7 +2349,14 @@ fn set_stop(entry: &mut serde_json::Value, on: bool, stop: Option<StopAsk>) {
     };
     match stop.filter(|s| !on && s.told()) {
         Some(s) => {
-            map.insert("stop".to_owned(), json!(s));
+            // Written out here: the ask is in the state too, whose snapshots
+            // have no names, so serde must write each of its fields there.
+            let mut stop = serde_json::Map::new();
+            stop.insert("how".to_owned(), json!(s.how));
+            if let Some(within) = s.within_s {
+                stop.insert("within_s".to_owned(), within.into());
+            }
+            map.insert("stop".to_owned(), stop.into());
         }
         None => {
             map.remove("stop");

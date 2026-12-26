@@ -195,7 +195,7 @@ pub const MAX_STOP_S: u32 = 3600;
 #[serde(deny_unknown_fields)]
 pub struct StopAsk {
     pub how: How,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub within_s: Option<u32>,
 }
 

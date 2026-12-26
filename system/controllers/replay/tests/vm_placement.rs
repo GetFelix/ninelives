@@ -194,7 +194,14 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
             asked(at, by, "vm/delete", &vm, json!({"volumes": volumes}))
         }
         6 => asked(at, by, "vm/start", &vm, json!({})),
-        7 => asked(at, by, "vm/stop", &vm, json!({"how": "clean"})),
+        7 => {
+            let how = [
+                json!({"how": "clean"}),
+                json!({"how": "forced"}),
+                json!({"how": "clean", "within_s": 30}),
+            ];
+            asked(at, by, "vm/stop", &vm, how[at as usize % how.len()].clone())
+        }
         8 | 9 => asked(at, by, "volume/create", &volume, json!({"size_gib": 3})),
         10 => asked(
             at,

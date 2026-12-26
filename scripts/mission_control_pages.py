@@ -139,9 +139,26 @@ PAGES = [
     ("/machines/:id", "/machines/worker-3?state=refused", "machine-refused"),
     ("/machines/:id", "/machines/worker-3?state=failed", "machine-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
-    ("/r/:noun", "/r/volume?state=ready", "volumes-not-yet"),
+    ("/r/:noun", "/r/volume?state=ready", "volumes-ready"),
+    ("/r/:noun", "/r/volume?state=empty", "volumes-empty"),
+    ("/r/:noun", "/r/volume?state=loading", "volumes-loading"),
+    ("/r/:noun", "/r/volume?state=stale", "volumes-stale"),
+    ("/r/:noun", "/r/volume?state=refused", "volumes-refused"),
+    ("/r/:noun", "/r/volume?state=failed", "volumes-failed"),
+    ("/r/:noun/:name", "/r/volume/ledger?state=ready", "volume-ready"),
+    ("/r/:noun/:name", "/r/volume/reports?state=ready", "volume-ready-free"),
+    ("/r/:noun/:name", "/r/volume/cold-store?state=ready", "volume-ready-not-placed"),
+    ("/r/:noun/:name", "/r/volume/ci-data?state=ready", "volume-ready-machine-down"),
+    ("/r/:noun/:name", "/r/volume/photos?state=ready", "volume-ready-problem"),
+    ("/r/:noun/:name", "/r/volume/attic?state=ready", "volume-ready-deleting"),
+    ("/r/:noun/:name", "/r/volume/mail?state=ready", "volume-ready-unreadable"),
+    ("/r/:noun/:name", "/r/volume/no-such-volume?state=ready", "volume-ready-unknown"),
+    ("/r/:noun/:name", "/r/volume/ledger?state=empty", "volume-empty"),
+    ("/r/:noun/:name", "/r/volume/ledger?state=loading", "volume-loading"),
+    ("/r/:noun/:name", "/r/volume/ledger?state=stale", "volume-stale"),
+    ("/r/:noun/:name", "/r/volume/ledger?state=refused", "volume-refused"),
+    ("/r/:noun/:name", "/r/volume/ledger?state=failed", "volume-failed"),
     ("/r/:noun", "/r/network?state=ready", "networks-not-yet"),
-    ("/r/:noun/:name", "/r/volume/pgdata?state=ready", "volume-not-yet"),
     ("/library?:find", "/library?state=ready", "library-ready"),
     ("/run", "/run?state=ready", "run-ready"),
     ("/activity", "/activity?state=ready", "activity-ready"),
@@ -186,9 +203,10 @@ ENTRY_OF = {
     "/access": "Access",
     "/names/:..path": None,
 }
-# A plugin's resources have an entry for each noun. A cluster has no plugins
-# yet, and so none of these entries.
+# A plugin's resources have an entry for each noun. Of a cluster's, only volumes
+# are read yet, so the other entries are not there.
 NOUNS = {"vm": "Virtual machines", "volume": "Volumes", "network": "Networks"}
+LIVE_NOUNS = ["volume"]
 
 # A laptop, a small window beside something else, and a phone.
 SIZES = [(1440, 900), (1024, 768), (390, 844)]
@@ -446,9 +464,10 @@ def entry_due(route: str, address: str) -> str | None:
     if route in TABS:
         return TABS[route][0]
     if route.startswith("/r/"):
-        if "state=" in address:
+        noun = address.split("/")[2].split("?")[0]
+        if "state=" in address and noun not in LIVE_NOUNS:
             return None
-        return NOUNS[address.split("/")[2]]
+        return NOUNS[noun]
     return ENTRY_OF[route]
 
 

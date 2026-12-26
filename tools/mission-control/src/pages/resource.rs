@@ -3,6 +3,10 @@
 //! knows no kind ahead of time: its columns, sections, widgets and actions
 //! are what the declaration lists. An action is previewed as its request and
 //! admission's grant check; nothing is sent in this build.
+//!
+//! These draw the sample. A cluster's volumes have pages of their own.
+
+mod volumes;
 
 use dioxus::prelude::*;
 
@@ -10,6 +14,7 @@ use super::PageHead;
 use crate::Route;
 use crate::access::Act;
 use crate::data;
+use crate::feed::Feed;
 use crate::plugins::{self, Kind, Object, Plugin, Ref, Verb, Widget, dot};
 use crate::teams::Session;
 use crate::ui::{Panel, Scroll, capitalize};
@@ -111,8 +116,34 @@ fn unknown(noun: &str) -> Element {
     }
 }
 
+/// Whether a cluster's resources of this noun have pages.
+pub(super) fn live(noun: &str) -> bool {
+    plugins::live()
+        .iter()
+        .any(|p| p.kinds.iter().any(|k| k.noun == noun))
+}
+
 #[component]
 pub(crate) fn Resources(noun: String) -> Element {
+    if use_context::<Feed>().whole {
+        rsx! { SampleList { noun } }
+    } else {
+        // A cluster's shell opens these pages for volumes alone.
+        rsx! { volumes::Volumes {} }
+    }
+}
+
+#[component]
+pub(crate) fn Resource(noun: String, name: String) -> Element {
+    if use_context::<Feed>().whole {
+        rsx! { SampleOne { noun, name } }
+    } else {
+        rsx! { volumes::Volume { name } }
+    }
+}
+
+#[component]
+fn SampleList(noun: String) -> Element {
     let all = plugins::sample();
     let Some((plugin, kind)) = plugins::by_noun(&all, &noun) else {
         return unknown(&noun);
@@ -170,7 +201,7 @@ fn Served(plugin: Plugin) -> Element {
 }
 
 #[component]
-pub(crate) fn Resource(noun: String, name: String) -> Element {
+fn SampleOne(noun: String, name: String) -> Element {
     let session = use_context::<Signal<Session>>();
     let mut picked = use_signal(|| None::<(String, &'static str)>);
     let all = plugins::sample();

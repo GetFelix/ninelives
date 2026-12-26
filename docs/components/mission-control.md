@@ -145,8 +145,8 @@ plugin never changes a role by itself.
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
-  cluster on Overview, Programs, Machines and each machine's page, Names,
-  Requests, Why, Audit (one of its sources), the resource tree and the request
+  cluster on Overview, Programs, Machines and each machine's page, Volumes and
+  each volume's page, Names, Requests, Why, Audit (one of its sources), the resource tree and the request
   strip, and starts entries from the Library. Run opens the Library and
   gives the `fx run` command, and starts nothing itself;
   every other page says "not available yet" and what it waits for. The web
@@ -214,6 +214,7 @@ and client certificate:
 | How far behind a workload is | its last output, latest snapshot or merge log, against the ends of its inputs |
 | Machines | the `nodes` and `drains` caches |
 | Requests | the last 50 on `sys.intake`, and admission's answers on `wl.admission.out` |
+| Volumes | `vm-placement`'s records of them on `wl.vm-placement.out`, in the namespace `system` |
 
 It looks every two seconds, and every read is bounded, so a look costs the
 same however long the streams are. What a bound leaves out is shown as "not
@@ -335,12 +336,12 @@ the page says it is not running and shows the rest.
 
 **Volumes and networks** (`/r/volume`, `/r/network`, and a page for each). Both
 are things of their own, with a path and a history, and stay when a VM goes
-([volumes-and-networks.md](volumes-and-networks.md)). They are on the sample
-only: on a cluster these addresses, and those of the virtual machines, say "not
-available yet", and the sidebar has no Infrastructure group. Nothing on them
-makes, attaches or detaches anything yet.
+([volumes-and-networks.md](volumes-and-networks.md)). A cluster shows its volumes,
+as "Volumes on a cluster" below says. Networks and virtual machines are on the sample
+only: on a cluster their addresses say "not available yet" and the sidebar does not
+list them. Nothing here makes, attaches or detaches anything yet.
 
-A volume's page starts with its state, what that means and the VM it is attached
+On the sample, a volume's page starts with its state, what that means and the VM it is attached
 to. Under that are its size, the room set aside for it and what is used of it, its
 machine, the VM it was made for, its owner, its snapshots and its history. Each
 snapshot sets the volume's whole size aside again (0033).
@@ -348,7 +349,7 @@ snapshot sets the volume's whole size aside again (0033).
 | State | What it means |
 |---|---|
 | attached | One VM has it, and no other can use it |
-| free | No VM uses it. A VM that is given it runs on its machine |
+| free | No VM has it. A VM that is given it runs on its machine |
 | not placed | It is on no machine and takes no room until a VM uses it |
 | detaching | It was detached, and the VM still has it open |
 | machine down | Its only copy is on a machine that does not report |
@@ -363,8 +364,35 @@ a VLAN is not encrypted. A VM's page lists its disks and its network cards, and
 each links to the volume or the network, as those link back to the VM.
 
 The sample's volumes and networks are in `src/volumes.rs` and `src/networks.rs`,
-with the fields of the records they will be read from. The pages are drawn from
+with the fields of the records they are read from. The pages are drawn from
 what the plugins declare, by `src/pages/resource.rs`.
+
+**Volumes on a cluster.** The list and each volume's page come from the records
+`vm-placement` keeps, and only read. The first look reads the records from the
+start, or the last 1,048,576 of them; each later look reads what is new. No program
+in an image writes these records yet, so today the list is empty.
+
+The list has each volume's state, size, machine, VM and owner. Those that need a
+person come first: one whose machine cannot do what was asked, then one whose
+machine is down, then one whose record this build cannot read. The Problem column
+gives the machine's own reason, or why the record cannot be read. A volume's page
+adds what its state means, its image, its file and the decision that made it.
+
+- A volume's machine is down when Machines says that it stopped reporting. If the
+  machines cannot be read, or the machine is not among them, the page says that it
+  does not know whether the machine is up.
+- The decision is on admission's log in `system`. Its link opens Why when the app is
+  connected to `system`. In another namespace the same offset is another record, so
+  there the page gives the `fx why` command.
+- When older records were not read, or a volume's name cannot be shown, the page
+  says that volumes may be missing.
+- Reading needs `stream.read` on `wl.vm-placement.out` in `system`. Without it the
+  page names that grant, and the other pages work as before.
+
+The records do not hold the room a volume uses, its snapshots, the VM it was made
+for or its history, so the pages leave these out and say so once. Nor do they
+say that a detach is under way: a volume reads as free while the VM it was detached
+from may still have it open.
 
 **Requests** (`/activity`) lists the last 50 requests with admission's answers.
 
@@ -377,7 +405,7 @@ hour, unless it was drained first. Mission control keeps nothing between
 starts, so after a start it finds only the lost machines a lease still names.
 
 The pages read a `Feed` (`src/feed.rs`): the machines, the workloads, the
-requests, the names and the virtual machines, each with how much is known of
+requests, the names, the virtual machines and the volumes, each with how much is known of
 it: being read, current, out of date, refused or failed. `src/follow.rs` fills it from a cluster. A page that a
 cluster does not fill says "not available yet" and what it waits for (`waits`
 in `src/pages.rs`). To see this without a
@@ -681,6 +709,12 @@ not cover yet:
   its disks and networks lead to each other, and that every field a page declares
   is filled. `scripts/mission_control_pages.py` opens a volume in each state and
   each kind of network, and fails if a cluster's page shows one of the sample's.
+- Volumes on a cluster: tests in `src/volumes/read.rs` turn the reader's records
+  into the pages' volumes, and those in `src/volumes/kept.rs` hold each state and what
+  is said of records that were not read. Tests in `src/pages/resource/volumes.rs`
+  hold the order, the counts, a machine that is not known to be up, and where a
+  decision leads. One in `src/follow/tests.rs` checks that volumes that cannot be
+  read change nothing else. The page script opens both pages in every `?state=`.
 - Machines on a cluster: tests in `src/follow/tests.rs` turn a look into the
   pages' machines (draining, an entry that cannot be read, a lost machine and
   its leases). Tests in `src/pages/machines/found.rs` hold the order, the counts

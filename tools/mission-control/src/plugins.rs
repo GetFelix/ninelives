@@ -372,6 +372,14 @@ pub(crate) fn sample() -> Vec<Plugin> {
     ]
 }
 
+/// The plugins whose resources a cluster's pages show. Only volumes are read
+/// from one yet.
+pub(crate) fn live() -> Vec<Plugin> {
+    let mut all = sample();
+    all.retain(|p| p.kinds.iter().any(|k| k.kind == VOLUME));
+    all
+}
+
 /// The sample's resources. ci-cache was on worker-2, which stopped
 /// reporting; its disk is local, so it waits for the machine or a restore.
 pub(crate) fn objects() -> Vec<Object> {
@@ -753,8 +761,13 @@ mod tests {
                 vec!["Virtual machines", "Volumes", "Networks"]
             )]
         );
-        // A cluster's page has no plugins yet, and so no such group.
-        assert!(nav_groups(&[]).is_empty());
+        // A cluster's has the one kind that is read from it.
+        let plugins = live();
+        let groups = nav_groups(&plugins);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "Infrastructure");
+        let kinds: Vec<&str> = groups[0].1.iter().map(|k| k.noun).collect();
+        assert_eq!(kinds, ["volume"]);
     }
 
     #[test]

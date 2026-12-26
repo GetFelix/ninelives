@@ -220,3 +220,43 @@ fn long_text_is_cut() {
     assert_eq!(clean(&"x".repeat(MOST)).chars().count(), MOST);
     assert!(clean(&"x".repeat(MOST + 1)).ends_with('…'));
 }
+
+/// Runs `look` with a feed nothing was read into, as a page's scope would.
+fn with_feed(look: impl FnOnce(Feed)) {
+    let mut dom = VirtualDom::new(VNode::empty);
+    dom.rebuild_in_place();
+    dom.in_scope(ScopeId::ROOT, || look(Feed::unread()));
+}
+
+#[test]
+fn volumes_that_cannot_be_read_spoil_nothing_else() {
+    use ninelives_reader::volumes::Volumes;
+    with_feed(|feed| {
+        let mut seen = Seen::default();
+        let look = Look {
+            workloads: vec![found("stats", None, State::Running)],
+            nodes: Ok(nodes(&[("node-a", false, 0)])),
+        };
+        tell(feed, &mut seen, News::Cluster(Ok(look)), AT);
+        tell(feed, &mut seen, News::Volumes(Ok(Volumes::default())), AT);
+        assert!(feed.volumes.peek().current());
+        let late = ReadError::NotReady("no answer within 5 seconds".to_string());
+        tell(feed, &mut seen, News::Volumes(Err(late)), AT + 2_000);
+        assert!(feed.volumes.peek().stale());
+        let no = ReadError::Refused("no".to_string());
+        tell(feed, &mut seen, News::Volumes(Err(no)), AT + 4_000);
+        let refused = Read::Refused {
+            grant: volumes::kept::GRANT.to_string(),
+        };
+        assert_eq!(*feed.volumes.peek(), refused);
+        assert!(feed.machines.peek().current() && feed.workloads.peek().current());
+        tell(
+            feed,
+            &mut seen,
+            News::Lost("closed".to_string()),
+            AT + 6_000,
+        );
+        assert!(matches!(*feed.volumes.peek(), Read::Failed { .. }));
+        assert!(feed.machines.peek().stale());
+    });
+}

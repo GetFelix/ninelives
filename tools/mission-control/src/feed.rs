@@ -13,6 +13,7 @@ use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
 use crate::names::{self, Bound, Thing};
 use crate::teams::{self, NOW_MS};
+use crate::volumes::kept::{self, Kept};
 
 /// What the console is open on.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -61,6 +62,7 @@ pub(crate) struct Feed {
     /// What the name service holds, as this person sees it.
     pub(crate) names: Signal<Read<Bound>>,
     pub(crate) vms: Signal<Read<Vec<Thing>>>,
+    pub(crate) volumes: Signal<Read<Kept>>,
 }
 
 impl Feed {
@@ -79,6 +81,7 @@ impl Feed {
             requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
             names: Signal::new(s.of(names::sample(), "stream.read on wl.names.out")),
             vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on views")),
+            volumes: Signal::new(s.of(kept::sample(), kept::GRANT)),
         }
     }
 }
@@ -93,11 +96,13 @@ impl Feed {
             requests: Signal::new(Read::Loading),
             names: Signal::new(Read::Loading),
             vms: Signal::new(Read::Loading),
+            volumes: Signal::new(Read::Loading),
         }
     }
 
     /// Whether every read a page is made of is current. The names and the
-    /// virtual machines are the tree's, which says so of its own.
+    /// virtual machines are the tree's, and the volumes are their own pages',
+    /// which say so themselves.
     pub(crate) fn current(&self) -> bool {
         self.machines.read().current()
             && self.workloads.read().current()

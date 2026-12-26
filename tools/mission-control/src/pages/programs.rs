@@ -372,7 +372,7 @@ pub(crate) fn Programs() -> Element {
                         }
                     },
                     div {
-                        "{w.name} stops. Its streams and records stay, and it can be started again from where it stopped with the same module, inputs and settings."
+                        "{w.name} stops. Its streams and records stay. If it was started with fx run, the same module, inputs and settings start it again from where it stopped. One started from the Library can't be started again from there yet."
                     }
                     pre { class: "code", style: "margin:var(--space-2) 0", "fx stop /proc/{w.name}" }
                     div { class: "actions",

@@ -63,7 +63,10 @@ fn vm(id: &str, found: &Resource) -> Thing {
             Ok(seen) if found.silent => {
                 let state = seen.state().map_or("no state".to_string(), clean);
                 let host = clean(&seen.host);
-                (format!("{host} is lost or off, {state} when last seen"), "bad")
+                (
+                    format!("{host} is lost or off, {state} when last seen"),
+                    "bad",
+                )
             }
             Ok(seen) => {
                 let state = seen.state().map_or("no state".to_string(), clean);

@@ -179,16 +179,19 @@ pub struct CopiedAsk {
     pub memory_mib: Option<u32>,
 }
 
-/// How a stop is asked for. The first driver powers down and kills after
-/// its own limit whatever this says; it is kept for the one that reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// How a stop is asked for: the power button, then a kill after
+/// `within_s` (the driver's own 120 s without it), or the plug at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum How {
     Clean,
     Forced,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// The longest a stop may give a guest: an hour, as vm-qemu reads it.
+pub const MAX_STOP_S: u32 = 3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StopAsk {
     pub how: How,
@@ -248,7 +251,21 @@ pub fn copy(value: &serde_json::Value) -> Result<CopyAsk, BodyError> {
 }
 
 pub fn stop(value: &serde_json::Value) -> Result<StopAsk, BodyError> {
-    parse(value)
+    let ask: StopAsk = parse(value)?;
+    if ask.within_s.is_some_and(|w| w > MAX_STOP_S) {
+        return Err(BodyError::Limit("within_s is over 3600"));
+    }
+    Ok(ask)
+}
+
+impl StopAsk {
+    /// Whether the driver needs to be told: a forced stop or a time of its
+    /// own. Anything else is the default, which an entry leaves out, so a
+    /// driver from before stops were told reads it as it did.
+    #[must_use]
+    pub fn told(self) -> bool {
+        self.how == How::Forced || self.within_s.is_some()
+    }
 }
 
 pub fn delete(value: &serde_json::Value) -> Result<DeleteAsk, BodyError> {

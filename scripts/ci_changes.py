@@ -17,8 +17,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   aarch64, or the workflows themselves. Everything else waits for the next
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
-- one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `credentials_service`, `figures`, `figures_service`, `links`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `storage_replicated_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+- one per Rust crate job, the names in CRATES: the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.
@@ -40,12 +39,15 @@ import sys
 
 # What goes into an image, and the scripts that build, boot and check it.
 # join/ is in every image since #5 (nl-join, nl-tpm, nl-renew, nl-form), and
-# network/ since the network service (nl-network). issuer/ is the issuer
+# network/ since the network service (nl-network). Of the production image's
+# own programs (nl-credentials, nl-links), what decides which crates the image
+# build vendors for them: their code has its crate's own job. issuer/ is the issuer
 # image's nl-issuer, and the formation test's ceremony, which boots it
 # beside the production image (scripts/formation_test.py, with the DHCP
 # server and the join test's pieces it uses).
 IMAGE = re.compile(
-    r"^(kernel/|images/|rootfs/|init/|join/|network/|issuer/|boot/|tools/(image|boot)\.sh$|"
+    r"^(kernel/|images/|rootfs/|init/|join/|network/|system/(credentials-service|links)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"issuer/|boot/|tools/(image|boot)\.sh$|"
     r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"
     r"image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|"
     r"fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh)|"
@@ -58,8 +60,8 @@ IMAGE = re.compile(
 # the build that vendors them): a lock that names an unpinned source fails
 # only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|guest-dhcp|vm-qemu|qemu)\.toml$)|"
-    r"plugins/(net-bridge|guest-dhcp|vm-driver|storage-local-driver)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|guest-dhcp|vm-qemu|qemu|tunnel)\.toml$)|"
+    r"(plugins/(net-bridge|guest-dhcp|vm-driver|storage-local-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening)\.py$|"

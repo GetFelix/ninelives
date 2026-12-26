@@ -17,6 +17,7 @@ def main() -> int:
     ap.add_argument("--init", type=pathlib.Path, required=True)
     ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, with nl-people beside it")
     ap.add_argument("--join", type=pathlib.Path, required=True, help="the directory with the join's programs")
+    ap.add_argument("--variant", choices=ic.VARIANTS, default="production", help="which programs of its own it has")
     ap.add_argument("--commit", required=True)
     ap.add_argument("--source-date-epoch", type=int, required=True)
     ap.add_argument("--output", type=pathlib.Path, required=True)
@@ -26,6 +27,7 @@ def main() -> int:
     tools = ic.load_toml(ic.IMAGES / "tools.toml")
     rust = ic.arch_section(tools["rust"], ic.target_arch())
     profile = ic.target_profile()
+    programs = ic.variant_programs(args.variant, profile)
     inv = {
         "commit": args.commit,
         "source_date_epoch": args.source_date_epoch,
@@ -48,9 +50,9 @@ def main() -> int:
             "people": {"sha256": ic.sha256_file(args.issuer.parent / ic.PEOPLE_FILE)}} if args.issuer is not None else {}),
         "join": {name: {"sha256": ic.sha256_file(args.join / name)} for name in ic.JOIN_BINS},
         "network": {name: {"sha256": ic.sha256_file(args.join / name)} for name in ic.NETWORK_BINS},
-        # The plugins' programs the profile installs, from the same commit.
+        # The variant's own programs and the profile's, from the same commit.
         **({"programs": {name: {"sha256": ic.sha256_file(args.join / name), "crate": ic.PROGRAMS[name]}
-                         for name in profile["programs"]}} if profile["programs"] else {}),
+                         for name in programs}} if programs else {}),
         # NineLives' own programs are built with this toolchain (images/tools.toml, [rust]).
         "toolchain": {"rust": rust["version"], "pinned_by_hash": True,
                       "archives": {c["name"]: c["sha256"] for c in rust["component"]}},

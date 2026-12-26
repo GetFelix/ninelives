@@ -70,7 +70,7 @@ class Profiles(unittest.TestCase):
     def test_the_compute_profile(self):
         p = ic.load_profile("compute")
         self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
-                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local"]})
+                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local", "nl-tunnel"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
@@ -87,7 +87,7 @@ class Profiles(unittest.TestCase):
 
     def test_its_programs_are_pinned_executables_of_its_own(self):
         # Each program the profile installs is in its executables.toml, with
-        # its libraries pinned, and only there: the base image has none.
+        # its libraries pinned, and only there: no other image has one.
         compute = ic.load_profile("compute")
         own = ic.load_toml(ic.IMAGES / "profiles" / "compute" / "executables.toml")["executable"]
         paths = {e["path"] for e in own}
@@ -95,6 +95,26 @@ class Profiles(unittest.TestCase):
             self.assertIn(f"{ic.JOIN_DIR}/{name}", paths, name)
         base = {e["path"] for e in ic.load_toml(ic.IMAGES / "executables.toml")["executable"]}
         self.assertFalse({f"{ic.JOIN_DIR}/{n}" for n in ic.PROGRAMS} & base)
+
+    def test_every_profiles_production_image_has_what_a_joined_machine_runs(self):
+        own = list(ic.PRODUCTION_PROGRAMS)
+        self.assertEqual(own, ["nl-credentials", "nl-links"])
+        paths = [f"{ic.JOIN_DIR}/{name}" for name in own]
+        for profile in (ic.BASE_PROFILE, ic.load_profile("compute")):
+            for variant in ic.VARIANTS:
+                has = own if variant == "production" else []
+                programs = ic.variant_programs(variant, profile)
+                self.assertEqual(list(programs), has + list(profile["programs"]), variant)
+                for arch in profile["arch"]:
+                    target = ic.load_toml(ic.target_path(arch))
+                    listed = [e["path"] for e in ic.for_arch(ic.variant_executables(variant, target, profile=profile), arch)
+                              if e["path"] in paths]
+                    self.assertEqual(listed, paths if has else [], (variant, arch))
+        # No profile installs one by itself, which would put it in there twice.
+        for name in own:
+            (self.dir / "p.toml").write_text(f'profile = "p"\nprograms = ["{name}"]\n')
+            with self.assertRaises(ValueError):
+                ic.load_profile("p", self.dir)
 
     def test_nl_profile_picks_it(self):
         old = os.environ.get("NL_PROFILE")
@@ -165,9 +185,9 @@ class ProfileLists(unittest.TestCase):
                          {e["path"] for e in ic.variant_executables("production", self.target, profile=ic.BASE_PROFILE)})
 
     def test_the_compute_services_are_the_production_images_only(self):
-        # [guest] in every variant; the four services and their users only
+        # [guest] in every variant; the five services and their users only
         # where a join gives them a role and Felix's settings.
-        services = ("net-bridge", "storage-local", "guest-dhcp", "vm-qemu")
+        services = ("net-bridge", "storage-local", "guest-dhcp", "tunnel", "vm-qemu")
         for variant in ("production", "test", "development"):
             config = ic.tomllib.loads(ic.variant_init_config(variant, profile=self.compute).decode())
             names = {s["name"] for s in config["service"]}
@@ -197,6 +217,16 @@ class ProfileLists(unittest.TestCase):
         dhcp = next(s for s in config["service"] if s["name"] == "guest-dhcp")
         at = dhcp["exec"].index("--lease-seconds")
         self.assertEqual(int(dhcp["exec"][at + 1]), config["guest"]["lease_s"])
+
+    def test_net_bridge_takes_each_of_its_peers_uids(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        services = {s["name"]: s for s in config["service"]}
+        bridge = services["net-bridge"]
+        for flag, name in (("--driver", "vm-qemu"), ("--responder", "guest-dhcp"), ("--tunnel", "tunnel")):
+            peer = services[name]
+            self.assertEqual(int(bridge["exec"][bridge["exec"].index(flag) + 1]), peer["uid"], name)
+            # Its socket's directory lets them in by this group.
+            self.assertIn(bridge["run_dir"]["gid"], peer["groups"], name)
 
     def test_the_joins_list_is_every_services_join_env(self):
         for profile in (ic.BASE_PROFILE, self.compute):

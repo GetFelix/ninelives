@@ -13,11 +13,17 @@
 # On aarch64 it is the production root of December 2026, 65130496 bytes, plus
 # 20%: felixd and the join's programs grew it by 7 MB, and with nl-people the
 # issuer image's root, the largest, is 70123520 bytes and no longer fitted.
+#
+# Every root_erofs and raw then grew by nl-credentials, which every production
+# root has: 15362480 bytes on x86_64, unstripped as every NineLives program is,
+# most of it Felix's client and TLS. The aarch64 one is taken to be as large.
+# Two root partitions are in raw, so it counts twice there; plus 20%. So did
+# nl-links after it: 14988128 bytes.
 [x86_64]
-root_erofs = 170085580
+root_erofs = 206506310
 uki = 7018971
 esp_files = 7018971
-raw = 782681702
+raw = 855523162
 
 # The compute profile's kernel (KVM, bridges, XFS) makes a larger UKI: the
 # first compute build's, 6861312 bytes on x86_64, plus 20%. A kernel update
@@ -36,15 +42,16 @@ esp_files = 8233574
 # every NineLives program is: nl-vm-driver 19.1 MB, nl-storage-local 17.9,
 # nl-guest-dhcp 13.5 (each with Felix's client and its TLS) and
 # nl-net-bridge; the first build with them, 267530240 bytes of root and
-# 947933184 raw, plus 20%.
-root_erofs = 321036288
-raw = 1137519820
+# 947933184 raw, plus 20%. The two above and nl-tunnel, 13408888 bytes, came
+# after that build and are added to its sizes.
+root_erofs = 373547683
+raw = 1242542612
 
 # The first aarch64 build's sizes (UKI and ESP files 10970624, raw 490754048)
 # plus 20 percent; root_erofs is above. The UKI is larger than x86_64's because the
 # arm64 kernel image is not compressed.
 [aarch64]
-root_erofs = 78156595
+root_erofs = 114577325
 uki = 13994253
 esp_files = 13994253
-raw = 588904857
+raw = 661746317

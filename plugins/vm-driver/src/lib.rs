@@ -9,12 +9,14 @@
 //! - [`plugin`]: the VM rules as a plugin of felixd-driver's reconcile
 //!   loop, which holds the claims, settles steps a stopped driver left
 //!   open, reports observed entries and takes the steps.
+//! - [`machine`]: what the machine has for VMs, which the driver says first.
 //! - [`host`]: the host loop: the host claim, the action log, the host's
 //!   list of VMs, and a claimed, held loop per VM.
 
 #![deny(unsafe_code)]
 
 pub mod host;
+pub mod machine;
 pub mod plugin;
 pub mod pool;
 pub mod qemu;

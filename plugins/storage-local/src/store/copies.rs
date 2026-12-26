@@ -62,6 +62,9 @@ impl Store {
             ends: part.ends,
             volumes: Vec::with_capacity(part.volumes.len()),
         };
+        if self.looked.is_none_or(|at| at.elapsed() >= tries::STALE) {
+            return Err(StepError::Unwatched);
+        }
         let mut lengths = Vec::with_capacity(part.volumes.len());
         for (from, to) in &part.volumes {
             let (r, fd) = self.source(part, from)?;
@@ -101,6 +104,8 @@ impl Store {
             self.write_record(to, &record)?;
         }
         fsync(&self.volumes)?;
+        // No look can be made meanwhile, however long the disk took.
+        self.looked = Some(Instant::now());
         Ok(())
     }
 
@@ -132,6 +137,7 @@ impl Store {
     /// look again at once.
     pub fn look(&mut self, now: u64) -> Result<Verdict, StepError> {
         if !self.any_try {
+            self.looked = Some(Instant::now());
             return Ok(Verdict::default());
         }
         let there = self.tries(|_, fd| crate::sys::pieces(&fd))?;
@@ -161,6 +167,9 @@ impl Store {
             low.extend(still);
         }
         self.low = low;
+        if failed.is_none() {
+            self.looked = Some(Instant::now());
+        }
         failed.map_or(Ok(verdict), Err)
     }
 

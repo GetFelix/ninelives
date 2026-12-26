@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
+use std::time::Instant;
 
 use rustix::fs::{
     AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, SeekFrom, copy_file_range, flock, fstat,
@@ -149,6 +150,9 @@ pub enum StepError {
     NotOfTry,
     /// Too little is free for a try, or a volume is in too many pieces.
     Try(No),
+    /// Nobody has looked at the room lately ([`tries::STALE`]), so nothing
+    /// would end a try in time (0035).
+    Unwatched,
     /// The file system can't clone a file.
     NoClones,
     /// The try the volume was of has ended: only a delete is left.
@@ -188,6 +192,7 @@ impl fmt::Display for StepError {
             Self::OfTry => f.write_str("the volume is of a try, which is promised no room"),
             Self::NotOfTry => f.write_str("the volume is not of a try"),
             Self::Try(no) => no.fmt(f),
+            Self::Unwatched => f.write_str("nobody looks at the room that copies take"),
             Self::NoClones => f.write_str("the file system can't clone a file"),
             Self::Ended => f.write_str("the try has ended"),
             Self::RollingBack(name) => write!(f, "a roll back to {name} did not finish"),
@@ -268,6 +273,8 @@ pub struct Store {
     low: Vec<VolumeId>,
     /// Whether there may be a try. The look that finds none clears it.
     any_try: bool,
+    /// When the last look was that failed in nothing.
+    looked: Option<Instant>,
 }
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -381,6 +388,7 @@ impl Store {
             capacity,
             low: Vec::new(),
             any_try: true,
+            looked: None,
         })
     }
 

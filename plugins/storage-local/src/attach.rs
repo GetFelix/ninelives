@@ -318,6 +318,7 @@ pub fn reason(e: &StepError) -> Reason {
         StepError::Try(No::Pieces { .. }) => Reason::Pieces,
         StepError::Try(No::Room { .. }) => Reason::Room,
         StepError::NoClones => Reason::NoClones,
+        StepError::Unwatched => Reason::Unwatched,
         StepError::Image(e) => image_reason(e),
     }
 }

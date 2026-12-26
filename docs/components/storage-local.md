@@ -74,8 +74,11 @@ which to end. `Store::end_try` ends one volume and is the only place where the s
 takes data away with no step that asks for it. It refuses a volume without the mark
 (K4 in [copies-and-undo.md](copies-and-undo.md)). It writes `ended` to the record and
 empties the file, which gives the room back while a QEMU still has it open. Then the
-driver stops the VM and deletes the volume as always. Nothing makes a marked volume or
-asks the rule yet: that needs clones, so the XFS partition.
+driver stops the VM and deletes the volume as always. `nl-storage-local` looks every
+100 ms while there is such a volume, and prepares a new one only if the last look is less
+than a second old: with nobody looking, it would take the room of the others. The store is
+one's at a time, so nothing that takes seconds is done with it, such as reading a fetched
+image back to check it.
 
 ### The attach socket
 

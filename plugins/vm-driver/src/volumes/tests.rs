@@ -101,6 +101,7 @@ fn running_with(
     let stopping = stop.clone();
     let thread = std::thread::spawn(move || {
         while !stopping.load(Ordering::Relaxed) {
+            store.look(0).unwrap();
             service
                 .turn(&mut store, Some(Duration::from_millis(20)))
                 .unwrap();
@@ -395,7 +396,10 @@ fn cache_image(store: &mut Store, namespace: &str) -> String {
     let file = fs::File::from(pending.file().try_clone().unwrap());
     std::os::unix::fs::FileExt::write_all_at(&file, &raw, 0).unwrap();
     images
-        .finish(pending, &VolumeId::new(namespace).unwrap())
+        .finish(
+            pending.check().map_err(|(_, e)| e).unwrap(),
+            &VolumeId::new(namespace).unwrap(),
+        )
         .unwrap();
     id.to_string()
 }

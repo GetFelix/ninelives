@@ -252,6 +252,7 @@ fn messages_round_trip() {
             Reason::Room,
             Reason::NoClones,
             Reason::OfTry,
+            Reason::Unwatched,
         ]
         .map(Reply::Refused),
     );
@@ -329,7 +330,7 @@ fn bad_messages_are_layout_errors() {
     for b in &bad {
         assert!(Request::decode(b).is_err(), "{b:?}");
     }
-    for b in [vec![4, 14], vec![7, 17], vec![7, 0], vec![5, 0], vec![3, 0]] {
+    for b in [vec![4, 15], vec![7, 17], vec![7, 0], vec![5, 0], vec![3, 0]] {
         assert!(Reply::decode(&b).is_err(), "{b:?}");
     }
     assert_eq!(

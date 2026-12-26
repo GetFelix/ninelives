@@ -32,12 +32,14 @@ copyright file in its verified .deb, for the inventory and the SBOM.
 
 --join DIR (every variant needs it) installs DIR/nl-join, DIR/nl-tpm,
 DIR/nl-renew and DIR/nl-form, built from this commit (scripts/init-build.sh build --join),
+and, for a profile that lists them, its `programs` (scripts/init-build.sh build --plugins),
 and DIR/nl-network (scripts/init-build.sh build --network), in
 /usr/lib/ninelives, as the init is installed.
 
 --issuer (the issuer variant, which needs it) installs FILE, nl-issuer built
 from this commit (scripts/init-build.sh build --issuer), at
-/usr/lib/ninelives/nl-issuer, as the init is installed.
+/usr/lib/ninelives/nl-issuer, as the init is installed, and nl-people, which
+that build leaves beside it, at /usr/lib/ninelives/nl-people.
 
 --volumes-templates DIR (a profile with volumes, which needs it) installs
 DIR's templates of the volumes partition's empty XFS (scripts/volumes_templates.py)
@@ -287,7 +289,7 @@ def main() -> int:
     ap.add_argument("--meta", type=pathlib.Path, required=True)
     ap.add_argument("--felixd", type=pathlib.Path, help="test variant only: this felixd instead of the release's")
     ap.add_argument("--felixd-commit", help="the felixd commit --felixd was built from")
-    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, which it needs")
+    ap.add_argument("--issuer", type=pathlib.Path, help="the issuer variant's nl-issuer, with nl-people beside it, which it needs")
     ap.add_argument("--volumes-templates", type=pathlib.Path,
                     help="the volumes partition's templates, which a profile with volumes needs")
     ap.add_argument("--join", type=pathlib.Path, required=True,
@@ -381,10 +383,11 @@ def main() -> int:
     origins["/usr/lib/ninelives/init"] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(init_data).hexdigest(),
                                          "origin": "generated", "package": "ninelives-init"}
     if args.issuer is not None:
-        issuer_data = args.issuer.read_bytes()
-        write_file(root, ic.ISSUER_BIN, issuer_data, INSTALL_MODE)
-        origins[ic.ISSUER_BIN] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(issuer_data).hexdigest(),
-                                  "origin": "generated", "package": "ninelives-issuer"}
+        for path, source in ((ic.ISSUER_BIN, args.issuer), (ic.PEOPLE_BIN, args.issuer.parent / ic.PEOPLE_FILE)):
+            data = source.read_bytes()
+            write_file(root, path, data, INSTALL_MODE)
+            origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
+                             "origin": "generated", "package": "ninelives-issuer"}
     for name in ic.JOIN_BINS:
         data = (args.join / name).read_bytes()
         path = f"{ic.JOIN_DIR}/{name}"
@@ -397,6 +400,14 @@ def main() -> int:
         write_file(root, path, data, INSTALL_MODE)
         origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
                          "origin": "generated", "package": "ninelives-network"}
+    # The plugins' programs the profile lists (its `programs`), from the
+    # same directory, built from their plugin crates (init-build.sh --plugins).
+    for name in ic.target_profile()["programs"]:
+        data = (args.join / name).read_bytes()
+        path = f"{ic.JOIN_DIR}/{name}"
+        write_file(root, path, data, INSTALL_MODE)
+        origins[path] = {"type": "file", "mode": INSTALL_MODE, "sha256": hashlib.sha256(data).hexdigest(),
+                         "origin": "generated", "package": "ninelives-" + ic.PROGRAMS[name].rsplit("/", 1)[1]}
     # The init's config (docs/components/init.md, "The config"). The init
     # refuses to boot without it. The test variant's services follow the
     # image's own (images/test/).

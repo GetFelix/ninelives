@@ -44,6 +44,40 @@ pub const VLANS: RangeInclusive<u16> = 1..=4094;
 /// The numbers of networks that go through the tunnel. Nobody names one.
 pub const TUNNELS: RangeInclusive<u16> = 4096..=u16::MAX;
 
+/// A range of addresses, written as its first and how many bits all of it share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Range {
+    first: Ipv4Addr,
+    prefix: u8,
+}
+
+impl Range {
+    /// `192.168.1.192/26`, with no bits after the prefix.
+    pub fn read(text: &str) -> Option<Self> {
+        let (first, prefix) = text.split_once('/')?;
+        let range = Self {
+            first: first.parse().ok()?,
+            prefix: prefix.parse().ok().filter(|p| (8..=32).contains(p))?,
+        };
+        let canonical = range.to_string() == text;
+        (canonical && u32::from(range.first) & !range.mask() == 0).then_some(range)
+    }
+
+    fn mask(self) -> u32 {
+        u32::MAX << (32u8.saturating_sub(self.prefix))
+    }
+
+    pub fn holds(self, a: Ipv4Addr) -> bool {
+        u32::from(a) & self.mask() == u32::from(self.first)
+    }
+}
+
+impl std::fmt::Display for Range {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.first, self.prefix)
+    }
+}
+
 /// A network (guest-leases.md, "A network"), as its desired entry has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {

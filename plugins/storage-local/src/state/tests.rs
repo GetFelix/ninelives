@@ -17,6 +17,7 @@ fn round_trip() {
         attached: false,
         snapshots: Vec::new(),
         rolling: None,
+        rolled: 0,
         keys: VecDeque::new(),
     };
     r.remember(key(1));
@@ -42,6 +43,7 @@ fn keeps_the_newest_keys() {
         attached: false,
         snapshots: Vec::new(),
         rolling: None,
+        rolled: 0,
         keys: VecDeque::new(),
     };
     for i in 0..=MAX_KEYS {
@@ -107,6 +109,7 @@ fn snapshots_round_trip_and_are_checked() {
             (crate::VolumeId::new("s2").unwrap(), 8192),
         ],
         rolling: None,
+        rolled: 0,
         keys: VecDeque::new(),
     };
     r.remember(key(3));
@@ -120,11 +123,18 @@ fn snapshots_round_trip_and_are_checked() {
     let text = r.encode();
     assert!(text.contains("snapshot s2 8192\nrolling s1\nkey "));
     assert_eq!(Record::decode(&text).unwrap(), r);
+    r.rolled = 7;
+    let text = r.encode();
+    assert!(text.contains("deleted no\nrolled 7\nsnapshot s1 "));
+    assert_eq!(Record::decode(&text).unwrap(), r);
     for bad in [
         "epoch 1\nlength 4096\ndeleted no\nrolling s1\n",
         "epoch 1\nlength 4096\ndeleted no\nsnapshot s1 1\nrolling s2\n",
         "epoch 1\nlength 4096\ndeleted no\nsnapshot s1 1\nrolling s1\nrolling s1\n",
         "epoch 1\nlength 4096\ndeleted no\nsnapshot s1 1\nrolling s1\nsnapshot s2 1\n",
+        "epoch 1\nlength 4096\ndeleted no\nrolled 0\n",
+        "epoch 1\nlength 4096\ndeleted no\nrolled 1\nrolled 2\n",
+        "epoch 1\nlength 4096\ndeleted no\nsnapshot s1 1\nrolled 1\n",
         "epoch 1\nlength 4096\ndeleted no\nsnapshot s1\n",
         "epoch 1\nlength 4096\ndeleted no\nsnapshot S1 4096\n",
         "epoch 1\nlength 4096\ndeleted no\nsnapshot s1 x\n",
@@ -153,6 +163,7 @@ fn owner_and_attach_round_trip() {
         attached: true,
         snapshots: vec![(crate::VolumeId::new("s1").unwrap(), 4096)],
         rolling: None,
+        rolled: 0,
         keys: VecDeque::new(),
     };
     r.remember(key(1));

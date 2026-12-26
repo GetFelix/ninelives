@@ -4,13 +4,14 @@
 //!
 //! - `storage-local.host.<host>`: the volumes on the machine, by id. The
 //!   driver follows this one key and claims each volume it lists.
-//! - `storage-local.volume.<id>`: one per volume, its length and owner.
+//! - `storage-local.volume.<id>`: one per volume, its length and owner, its
+//!   snapshots and the last roll back asked for.
 //!
 //! Both are read strictly: an unknown field or a format other than this
 //! build's is an error, and the driver acts on nothing from that entry.
 
 use anyhow::{Context as _, Result, bail};
-use nl_storage_local::{Observed, VolumeId};
+use nl_storage_local::{Observed, Record, VolumeId};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -77,10 +78,33 @@ pub fn host_volumes(bytes: &[u8]) -> Result<Vec<VolumeId>> {
 struct VolumeWire {
     format: u32,
     host: String,
-    owner: String,
+    #[serde(default)]
+    owner: Option<String>,
     length: u64,
     #[serde(default)]
     image: Option<String>,
+    #[serde(default, rename = "try")]
+    of_try: Option<String>,
+    #[serde(default)]
+    from: Option<FromWire>,
+    #[serde(default)]
+    snapshots: Option<Vec<String>>,
+    #[serde(default)]
+    roll_back: Option<BackWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FromWire {
+    volume: String,
+    snapshot: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackWire {
+    to: String,
+    number: u64,
 }
 
 /// One volume, as the controller wants it.
@@ -88,14 +112,53 @@ struct VolumeWire {
 pub struct Wanted {
     /// The machine it is placed on.
     pub host: String,
-    /// The VM it belongs to.
-    pub owner: VolumeId,
+    /// The VM it belongs to. None for one made from a snapshot that no VM has
+    /// had yet.
+    pub owner: Option<VolumeId>,
     pub length: u64,
     /// The image to fill it from (#328), as `namespace/id`: the namespace
     /// the VM controller found the image in, and its SHA-256 in hex. One
     /// that does not read as that is left alone rather than made an empty
     /// disk ([`image_of`]).
     pub image: Option<String>,
+    /// The copy made for a try that it is of (0035). The VM driver has it
+    /// cloned while the copy is made, so one that isn't there is never made
+    /// from this entry: an empty disk in its place would look like the real one.
+    pub of_try: Option<VolumeId>,
+    /// The volume and its snapshot to fill it from.
+    pub from: Option<(VolumeId, VolumeId)>,
+    /// The snapshots it is to have. None says nothing about them, and then none
+    /// is taken and none is deleted.
+    pub snapshots: Option<Vec<VolumeId>>,
+    /// The last roll back a person asked for: the snapshot, and its number,
+    /// which is higher than that of any before.
+    pub roll_back: Option<(VolumeId, u64)>,
+}
+
+/// What each name starts with that the controller gives a snapshot. The driver
+/// deletes no other: a backup takes its own for as long as it reads them.
+const SNAPSHOT: &str = "snap-";
+
+impl Wanted {
+    /// The first snapshot that is asked for and that the volume doesn't have.
+    pub fn to_take(&self, has: &Record) -> Option<&VolumeId> {
+        let mut wanted = self.snapshots.iter().flatten();
+        wanted.find(|name| !has.snapshots.iter().any(|(n, _)| n == *name))
+    }
+
+    /// The first snapshot of the controller's that is there and asked for no
+    /// more.
+    pub fn to_delete<'a>(&self, has: &'a Record) -> Option<&'a VolumeId> {
+        let wanted = self.snapshots.as_ref()?;
+        let mut has = has.snapshots.iter().map(|(name, _)| name);
+        has.find(|name| name.as_str().starts_with(SNAPSHOT) && !wanted.contains(name))
+    }
+
+    /// The roll back that is asked for and not done.
+    pub fn to_roll_back(&self, has: &Record) -> Option<(&VolumeId, u64)> {
+        let (to, number) = self.roll_back.as_ref()?;
+        (*number > has.rolled || has.rolling.is_some()).then_some((to, *number))
+    }
 }
 
 /// A volume's desired entry.
@@ -110,37 +173,84 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
             e.format
         );
     }
-    let owner =
-        VolumeId::new(&e.owner).map_err(|err| anyhow::anyhow!("owner {:?}: {err}", e.owner))?;
+    let id = |what: &str, id: String| {
+        VolumeId::new(&id).map_err(|err| anyhow::anyhow!("{what} {id:?}: {err}"))
+    };
+    let from = match e.from {
+        Some(f) => Some((id("from", f.volume)?, id("from", f.snapshot)?)),
+        None => None,
+    };
+    if from.is_some() && e.image.is_some() {
+        bail!("a volume entry with an image and a snapshot to fill it from");
+    }
+    let owner = e.owner.map(|vm| id("owner", vm)).transpose()?;
+    if owner.is_none() && from.is_none() {
+        bail!("a volume entry with no owner");
+    }
+    let snapshots = e.snapshots.map(|all| {
+        let all = all.into_iter().map(|name| id("snapshot", name));
+        all.collect::<Result<Vec<_>>>()
+    });
+    let roll_back = match e.roll_back {
+        Some(b) => Some((id("roll back to", b.to)?, b.number)),
+        None => None,
+    };
     Ok(Wanted {
         host: e.host,
         owner,
         length: e.length,
         image: e.image,
+        of_try: e.of_try.map(|copy| id("try", copy)).transpose()?,
+        from,
+        snapshots: snapshots.transpose()?,
+        roll_back,
     })
 }
 
-/// What a volume is on this machine, for its observed entry.
+/// What a volume is on this machine, for its observed entry. `lost` is a volume
+/// that was made here and isn't here now: its file is gone, or its record is.
 pub fn state(seen: &Observed) -> &'static str {
     match &seen.record {
         Some(r) if r.deleted => "deleted",
+        Some(r) if r.of_try.as_ref().is_some_and(|t| t.ended) => "ended",
+        // A clone whose moment never came: no disk.
+        Some(r) if r.of_try.is_some() && seen.file_length != Some(r.length) => "unmade",
+        Some(_) if seen.file_length.is_none() => "lost",
         Some(_) => "present",
+        None if seen.file_length.is_some() => "lost",
         None => "absent",
     }
 }
 
 /// A volume's status for its observed entry (storage-local.md): what it
-/// is, its length, its owner, the epoch it is attached at, and the machine.
-/// `absent` and `deleted` are both gone to the placement controller.
+/// is, its length, its owner, the epoch it is attached at, its snapshots, the
+/// number of the last roll back that was done, and the machine.
+/// Only `deleted` is gone to the placement controller. A volume of
+/// a try names its copy, and may be `ended`, emptied for the room, or `unmade`.
 pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
     match &seen.record {
-        Some(r) if !r.deleted => json!({
-            "state": "present",
-            "length": r.length,
-            "owner": r.owner.as_ref().map(VolumeId::as_str),
-            "attached": r.attached.then_some(r.attach),
-            "hosts": [host],
-        }),
+        Some(r) if !r.deleted => {
+            let mut status = json!({
+                "state": state(seen),
+                "length": r.length,
+                "owner": r.owner.as_ref().map(VolumeId::as_str),
+                "attached": r.attached.then_some(r.attach),
+                "hosts": [host],
+            });
+            if let Some(map) = status.as_object_mut() {
+                if let Some(of) = &r.of_try {
+                    map.insert("try".to_owned(), json!(of.copy.as_str()));
+                }
+                if !r.snapshots.is_empty() {
+                    let names = r.snapshots.iter().map(|(name, _)| name.as_str());
+                    map.insert("snapshots".to_owned(), json!(names.collect::<Vec<_>>()));
+                }
+                if r.rolled > 0 {
+                    map.insert("rolled".to_owned(), json!(r.rolled));
+                }
+            }
+            status
+        }
         _ => json!({"state": state(seen), "hosts": [host]}),
     }
 }

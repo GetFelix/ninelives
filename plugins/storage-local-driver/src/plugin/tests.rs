@@ -16,7 +16,7 @@ fn id() -> VolumeId {
 }
 
 fn seen(record: Option<nl_storage_local::Record>) -> Observed {
-    let file_length = record.as_ref().map(|r| r.length);
+    let file_length = record.as_ref().filter(|r| !r.deleted).map(|r| r.length);
     Observed {
         volume: id(),
         record,
@@ -83,12 +83,28 @@ fn decisions() {
         step("delete")
     );
     assert_eq!(
-        d(Some(&Desired::Deleted { version: None }), &seen(Some(gone))),
+        d(
+            Some(&Desired::Deleted { version: None }),
+            &seen(Some(gone.clone()))
+        ),
         Next::Wait
+    );
+    // Unless a crash kept its file.
+    let mut kept = seen(Some(gone));
+    kept.file_length = Some(8192);
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: None }), &kept),
+        step("delete")
     );
     assert_eq!(
         d(Some(&Desired::Deleted { version: None }), &seen(None)),
         Next::Wait
+    );
+    // The controller's word uses up the id of one that was never made: a clone
+    // of it may be on its way.
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: Some(4) }), &seen(None)),
+        step("delete")
     );
     // Off the list: let go, never deleted.
     assert_eq!(
@@ -135,6 +151,88 @@ fn decisions() {
     assert_eq!(d(Some(&named), &seen(None)), step("create"));
 }
 
+/// A machine that was installed anew has none of its volumes, and what it did
+/// for them is still on the log. None of them is made again.
+#[test]
+fn a_volume_that_was_made_before_is_never_made_again_empty() {
+    let want = set(9, "pve-2", "web-1", 8192);
+    let plugin = VolumePlugin::new(NoStore, "pve-2".to_owned());
+    let next = |desired: &Desired, seen: &Observed, acted_on: u64| {
+        plugin.next(RES, Some(desired), seen, &State::Held, acted_on, true)
+    };
+    let state = |seen: &Observed| plugin.status(seen)["state"].clone();
+    // Never made: made.
+    assert_eq!(next(&want, &seen(None), 0), step("create"));
+    assert_eq!(state(&seen(None)), "absent");
+    // Made before, by this entry or an older one: said to be lost, at once.
+    for acted_on in [9, 3] {
+        assert!(matches!(
+            next(&want, &seen(None), acted_on),
+            Next::WaitFor(_)
+        ));
+        assert_eq!(state(&seen(None)), "lost");
+        assert_eq!(next(&want, &seen(None), acted_on), Next::Wait);
+        // Deleted by a person, that is written down, and then it is gone.
+        let deleted = Desired::Deleted { version: Some(10) };
+        assert_eq!(next(&deleted, &seen(None), acted_on), step("delete"));
+        assert_eq!(state(&seen(None)), "absent");
+    }
+    // Its file without its record, and its record without its file.
+    let mut file = seen(None);
+    file.file_length = Some(8192);
+    let mut only_record = seen(Some(record(8192, "web-1")));
+    only_record.file_length = None;
+    for half in [file, only_record] {
+        assert_eq!(next(&want, &half, 9), Next::Wait);
+        assert_eq!(next(&want, &half, 0), Next::Wait);
+        assert_eq!(state(&half), "lost");
+        let deleted = Desired::Deleted { version: None };
+        assert_eq!(next(&deleted, &half, 9), step("delete"));
+    }
+}
+
+/// For tests that ask a plugin nothing of its store.
+struct NoStore;
+
+impl Volumes for NoStore {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
+    async fn see(&self, volume: &VolumeId) -> Result<Observed> {
+        bail!("{volume}: no store")
+    }
+
+    async fn step(&self, step: Step) -> Result<Result<(), StepError>> {
+        bail!("{}: no store", step.volume)
+    }
+}
+
+/// A try's volume is cloned while its copy is made, and nothing else makes it.
+#[test]
+fn a_volume_of_a_try_is_never_made_empty_and_stays_when_it_is_kept() {
+    let with = |of: &str| Desired::Set {
+        version: 3,
+        value: format!(r#"{{"format":1,"host":"pve-2","owner":"web-1","length":8192{of}}}"#)
+            .into_bytes(),
+    };
+    let of_try = with(r#","try":"shop-try""#);
+    assert_eq!(d(Some(&of_try), &seen(None)), Next::Settled);
+    let mut clone = record(8192, "web-1");
+    clone.of_try = Some(nl_storage_local::OfTry {
+        copy: VolumeId::new("shop-try").unwrap(),
+        ends: 9,
+        ended: false,
+    });
+    let made = seen(Some(clone));
+    assert_eq!(d(Some(&of_try), &made), Next::Settled);
+    let gone = Desired::Deleted { version: None };
+    assert_eq!(d(Some(&gone), &made), step("delete"));
+    // The entry of an ordinary volume.
+    assert_eq!(d(Some(&with("")), &made), step("keep"));
+    assert_eq!(d(Some(&with(r#","try":"No Name""#)), &made), Next::Wait);
+}
+
 #[test]
 fn a_store_key_is_from_the_log_alone() {
     let key = |step: &str, v, i| ActionKey {
@@ -148,7 +246,159 @@ fn a_store_key_is_from_the_log_alone() {
     assert_ne!(a, store_key(&key("grow", 3, 9)).unwrap());
     assert_ne!(a, store_key(&key("create", 3, 10)).unwrap());
     assert_eq!(a.hex().len(), 34);
-    assert!(store_key(&key("snapshot", 3, 9)).is_err());
+    assert!(store_key(&key("shrink", 3, 9)).is_err());
+}
+
+/// The entry of a volume of 8192 bytes with `more` in it.
+fn with(version: u64, more: &str) -> Desired {
+    Desired::Set {
+        version,
+        value: format!(r#"{{"format":1,"host":"pve-2","owner":"web-1","length":8192{more}}}"#)
+            .into_bytes(),
+    }
+}
+
+#[test]
+fn snapshots_are_taken_and_deleted_as_the_entry_says() {
+    let name = |s: &str| VolumeId::new(s).unwrap();
+    let two = with(3, r#","snapshots":["snap-1","snap-2"]"#);
+    let mut r = record(8192, "web-1");
+    r.snapshots = vec![(name("snap-1"), 8192), (name("b-7-1"), 8192)];
+    assert_eq!(d(Some(&two), &seen(Some(r.clone()))), step("snapshot"));
+    // Not while something writes to it.
+    r.attached = true;
+    assert_eq!(d(Some(&two), &seen(Some(r.clone()))), Next::Settled);
+    r.attached = false;
+    // Before it is handed to another VM, or grown.
+    r.owner = Some(name("db"));
+    r.length = 4096;
+    assert_eq!(d(Some(&two), &seen(Some(r.clone()))), step("snapshot"));
+    // After a grow that a crash cut short: its file isn't what its record says.
+    let mut half = seen(Some(r));
+    half.file_length = Some(6144);
+    half.record.as_mut().unwrap().owner = Some(name("web-1"));
+    assert_eq!(d(Some(&two), &half), step("grow"));
+
+    // One that is asked for no more goes, and a backup's own stays.
+    let mut r = record(8192, "web-1");
+    r.snapshots = vec![(name("b-7-1"), 8192), (name("snap-1"), 8192)];
+    let none = with(3, r#","snapshots":[]"#);
+    assert_eq!(
+        d(Some(&none), &seen(Some(r.clone()))),
+        step("delete-snapshot")
+    );
+    // An entry that says nothing of them takes none away.
+    assert_eq!(d(Some(&with(3, "")), &seen(Some(r.clone()))), Next::Settled);
+    r.snapshots.pop();
+    assert_eq!(d(Some(&none), &seen(Some(r))), Next::Settled);
+}
+
+#[test]
+fn a_roll_back_is_done_once() {
+    let name = |s: &str| VolumeId::new(s).unwrap();
+    let back = with(
+        3,
+        r#","snapshots":["snap-1","snap-2"],"roll_back":{"to":"snap-1","number":12}"#,
+    );
+    let mut r = record(8192, "web-1");
+    r.snapshots = vec![(name("snap-1"), 8192)];
+    r.rolled = 5;
+    // Before the snapshot that was asked for after it.
+    assert_eq!(d(Some(&back), &seen(Some(r.clone()))), step("roll-back"));
+    // One that a crash cut short is done again, and touched by nothing else.
+    r.rolling = Some(name("snap-1"));
+    r.rolled = 12;
+    assert_eq!(d(Some(&back), &seen(Some(r.clone()))), step("roll-back"));
+    assert_eq!(d(Some(&with(3, "")), &seen(Some(r.clone()))), Next::Wait);
+    r.rolling = None;
+    assert_eq!(d(Some(&back), &seen(Some(r))), step("snapshot"));
+}
+
+#[tokio::test]
+async fn snapshots_on_a_real_store() {
+    let dir = temp("snapshots");
+    let store = Store::open(&dir, 1 << 30).unwrap();
+    let volumes = StoreVolumes(Arc::new(Mutex::new(store)));
+    let plugin = VolumePlugin::new(volumes, "pve-2".to_owned());
+    let file = dir.join("volumes").join("v1a-d0.raw");
+    let read = || std::fs::read(&file).unwrap()[..3].to_vec();
+    let write = |what: &[u8; 3]| {
+        use std::os::unix::fs::FileExt as _;
+        let file = std::fs::File::options().write(true).open(&file).unwrap();
+        file.write_all_at(what, 0).unwrap();
+    };
+    // Takes the steps that the entry needs, as the loop does.
+    let mut intent = 10;
+    let mut settle = async |desired: &Desired, version: u64| {
+        let mut steps = Vec::new();
+        loop {
+            let seen = plugin.see(RES).await.unwrap();
+            let Next::Step(s) = d(Some(desired), &seen) else {
+                return steps;
+            };
+            intent += 1;
+            let k = key(&s, version, intent);
+            let did = plugin.act(RES, &s, Some(desired), version, 5, &k).await;
+            assert_eq!(did.unwrap(), Verdict::Done, "{s}");
+            steps.push(s);
+        }
+    };
+    assert_eq!(settle(&with(3, ""), 3).await, ["create"]);
+    write(b"one");
+    let taken = with(4, r#","snapshots":["snap-1"]"#);
+    assert_eq!(settle(&taken, 4).await, ["snapshot"]);
+    write(b"two");
+    let back = with(
+        5,
+        r#","snapshots":["snap-1"],"roll_back":{"to":"snap-1","number":7}"#,
+    );
+    assert_eq!(settle(&back, 5).await, ["roll-back"]);
+    assert_eq!(read(), b"one");
+    // Asked for in every entry from then on, and not done again.
+    write(b"two");
+    let both = r#","snapshots":["snap-1","snap-2"],"roll_back":{"to":"snap-1","number":7}"#;
+    assert_eq!(settle(&with(6, both), 6).await, ["snapshot"]);
+    assert_eq!(read(), b"two");
+    let less = r#","snapshots":["snap-2"],"roll_back":{"to":"snap-1","number":7}"#;
+    assert_eq!(settle(&with(7, less), 7).await, ["delete-snapshot"]);
+    let seen = plugin.see(RES).await.unwrap();
+    let status = plugin.status(&seen);
+    assert_eq!(status["snapshots"], serde_json::json!(["snap-2"]));
+    assert_eq!(status["rolled"], 7);
+
+    // Another volume from it, which no VM has yet, and then one has.
+    let other = "storage-local.volume.v2";
+    let from = |owner: &str| {
+        Desired::Set {
+        version: 8,
+        value: format!(
+            r#"{{"format":1,"host":"pve-2","length":16384{owner},"from":{{"volume":"v1a-d0","snapshot":"snap-2"}}}}"#
+        )
+        .into_bytes(),
+    }
+    };
+    for (owner, s) in [("", "create"), (r#","owner":"db""#, "hand")] {
+        let k = ActionKey {
+            resource: other.to_owned(),
+            ..key(s, 8, 90)
+        };
+        let desired = from(owner);
+        let seen = plugin.see(other).await.unwrap();
+        assert_eq!(
+            decide(other, Some(&desired), &seen, &State::Held, "pve-2", true),
+            step(s)
+        );
+        let did = plugin.act(other, s, Some(&desired), 8, 5, &k).await;
+        assert_eq!(did.unwrap(), Verdict::Done);
+        let seen = plugin.see(other).await.unwrap();
+        assert_eq!(
+            decide(other, Some(&desired), &seen, &State::Held, "pve-2", true),
+            Next::Settled
+        );
+    }
+    let copy = std::fs::read(dir.join("volumes").join("v2.raw")).unwrap();
+    assert_eq!((&copy[..3], copy.len()), (&b"two"[..], 16_384));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn temp(name: &str) -> std::path::PathBuf {
@@ -171,10 +421,10 @@ fn key(step: &str, version: u64, intent: u64) -> ActionKey {
 async fn steps_on_a_real_store() {
     let dir = temp("store");
     let store = Store::open(&dir, 1 << 30).unwrap();
-    let plugin = VolumePlugin {
-        volumes: StoreVolumes(Arc::new(Mutex::new(store))),
-        host: "pve-2".to_owned(),
-    };
+    let plugin = VolumePlugin::new(
+        StoreVolumes(Arc::new(Mutex::new(store))),
+        "pve-2".to_owned(),
+    );
     let want = set(3, "pve-2", "web-1", 8192);
     let k = key("create", 3, 10);
     assert_eq!(
@@ -295,10 +545,7 @@ impl Volumes for Broken {
 
 #[tokio::test]
 async fn a_step_that_may_have_acted_is_an_error_for_the_loop_to_probe() {
-    let plugin = VolumePlugin {
-        volumes: Broken(StdMutex::new(0)),
-        host: "pve-2".to_owned(),
-    };
+    let plugin = VolumePlugin::new(Broken(StdMutex::new(0)), "pve-2".to_owned());
     let want = set(3, "pve-2", "web-1", 8192);
     assert!(
         plugin
@@ -359,14 +606,14 @@ async fn a_volume_from_an_image_the_cache_lacks_fetches_it_first() {
         .into_bytes(),
     };
     for ok in [true, false] {
-        let plugin = VolumePlugin {
-            volumes: Fetching {
+        let plugin = VolumePlugin::new(
+            Fetching {
                 fetched: StdMutex::new(Vec::new()),
                 steps: StdMutex::new(Vec::new()),
                 fetch_ok: ok,
             },
-            host: "pve-2".to_owned(),
-        };
+            "pve-2".to_owned(),
+        );
         let verdict = plugin
             .act(RES, "create", Some(&want), 3, 5, &key("create", 3, 1))
             .await

@@ -71,7 +71,7 @@ impl Clocks {
         clock.now
     }
 
-    fn now(&self, plugin: &str) -> u64 {
+    pub(crate) fn now(&self, plugin: &str) -> u64 {
         self.drivers.get(plugin).map_or(0, |c| c.now)
     }
 }
@@ -129,6 +129,8 @@ pub enum Reason {
     Pool { left: u64, asked: u64 },
     /// It has as many volumes as one machine may have.
     Files,
+    /// It runs another VM of the owner's with this `spread`.
+    Spread(String),
 }
 
 impl std::fmt::Display for Reason {
@@ -144,6 +146,7 @@ impl std::fmt::Display for Reason {
                 write!(f, "{left} bytes of disk left, {asked} asked")
             }
             Self::Files => write!(f, "has {MAX_FILES} volumes, the most for a machine"),
+            Self::Spread(s) => write!(f, "runs another VM of spread {s}"),
         }
     }
 }

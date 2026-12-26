@@ -10,9 +10,14 @@ pub const FIRMWARE_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 /// Read-only under `/usr`, like OVMF, and run in the guest.
 pub const FIRMWARE_BIOS: &str = "/usr/share/seabios/bios-256k.bin";
 
+/// The hot-plug ports, one for each place in a VM's disks that a disk can be
+/// added at while it runs.
+pub const HOT_PORTS: usize = crate::spec::MAX_DISKS;
+
 /// The child pool's `args_max` for the VM driver's pool (0017), which its
-/// config in the compute image sets to this. 0017's example has 128; the
-/// largest VM's command line is 128 with the screen, so this leaves room.
+/// config in the compute image sets to this (a test of the image's holds the
+/// two together). 0017's example has 128; an app's VM with 7 disks and 4 NICs
+/// has 132 already, so this leaves room.
 pub const MAX_ARGS: usize = 192;
 /// The child pool's limit on one argument.
 pub const MAX_ARG_BYTES: usize = 4096;
@@ -65,7 +70,12 @@ pub fn fd_order(spec: &VmSpec) -> Vec<Fd> {
     if spec.app.is_some() {
         out.push(Fd::Description);
     }
-    out.extend((0..spec.nics.len()).map(Fd::Nic));
+    let wired = spec
+        .nics
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.vlan.is_some());
+    out.extend(wired.map(|(i, _)| Fd::Nic(i)));
     out
 }
 
@@ -218,6 +228,13 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
                 port = port.saturating_add(1);
                 format!("ide-hd,bus=ide.{here}")
             }
+            // On the same ports, for every guest: an installer without
+            // virtio's driver still finds it, with UEFI or BIOS.
+            Bus::Cd => {
+                let here = port;
+                port = port.saturating_add(1);
+                format!("ide-cd,bus=ide.{here}")
+            }
         };
         push(&[
             "-device",
@@ -238,13 +255,19 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
         push(&["-device", "virtio-blk-pci,drive=seed,serial=cidata"]);
     }
     for (i, nic) in spec.nics.iter().enumerate() {
-        push(&["-netdev", &format!("tap,id=nic{i},fd={}", n(Fd::Nic(i)))]);
+        // With its cable out it has no peer, so what the guest sends goes nowhere.
+        let peer = if nic.vlan.is_some() {
+            push(&["-netdev", &format!("tap,id=nic{i},fd={}", n(Fd::Nic(i)))]);
+            format!("netdev=nic{i},")
+        } else {
+            String::new()
+        };
         let mtu = nic.mtu().map(|m| format!("host_mtu={m},"));
         push(&[
             "-device",
             // No option ROM: the firmware has its own virtio-net driver.
             &format!(
-                "virtio-net-pci,netdev=nic{i},mac={},{}romfile=",
+                "virtio-net-pci,{peer}mac={},{}romfile=",
                 nic.mac,
                 mtu.unwrap_or_default()
             ),
@@ -279,6 +302,17 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     // Entropy from QEMU's getrandom, not a path under /dev it cannot open.
     push(&["-object", "rng-builtin,id=rng"]);
     push(&["-device", "virtio-rng-pci,rng=rng"]);
+    // A hot-plug port for each place a disk can be added at while the guest
+    // runs (volumes-and-networks.md, "Attaching while a VM runs"): q35's root
+    // bus takes none. `hp<i>` is the place `i` in the spec's disks. Last, so
+    // that every device before keeps the PCI address it had, and a guest's
+    // names for its cards with it.
+    for i in spec.disks.len()..HOT_PORTS {
+        push(&[
+            "-device",
+            &format!("pcie-root-port,id=hp{i},chassis={}", i.saturating_add(1)),
+        ]);
+    }
     Ok(a)
 }
 

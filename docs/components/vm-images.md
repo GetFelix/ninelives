@@ -13,10 +13,9 @@ the machine that starts a VM that names it.
   raw on the person's computer, writes the image's record, and sends the
   bytes to the bucket in parts, each by a link `nl-links` signed for it.
   The store checks each part against the SHA-256 fx declared for it.
-- A VM's disk names an image by its id. Before a VM starts, its machine
+- A VM's disk names an image, and keeps the id it had. Before a VM starts, its machine
   asks `nl-links` for a link to read the image, fetches it into a cache
-  file, and checks each part and the whole against the record. The image
-  is ready once one machine's check has passed.
+  file, and checks each part and the whole against the record.
 - `nl-links` is the one service that holds the bucket's key. It signs
   links and talks to nothing but Felix: signing is a local computation.
 
@@ -38,12 +37,26 @@ the machine that starts a VM that names it.
 
 ### An image's record
 
-An image's **id** is the SHA-256 of its bytes as the VM gets them, in
-lower-case hex. Its desired entry, `images/<id>`, in the namespace of the
-tenant that uploaded it (or `system` for an image every tenant may use):
+An image has a **name** in a namespace, `public/debian-13`, and an **id**, the SHA-256 of
+its bytes as the VM gets them, in lower-case hex. The name is 1 to 64 of `a-z`, `0-9`, `-`
+and `.`, and never one that reads as an id; a namespace has each name once, and the same bytes once. The
+workload `images`, in `system`, keeps two records of each on `wl.images.out`, which is its
+view `out` too. The first says how it stands, under `image/<namespace>/<name>`:
 
 ```json
-{"name": "debian-13-genericcloud-amd64", "kind": "disk",
+{"format": 1, "id": "9f3a…", "kind": "disk", "length": 3221225472, "bytes": 431826704,
+ "owner": "p:ann", "made": 41, "state": "uploaded"}
+```
+
+`bytes` is what it takes in the bucket, `owner` who uploaded it and `made` the offset of the
+decision. `state` is `uploading`, with `upload`, the store's id of the upload, which opens
+nothing without a link; `uploaded`; or `refused`, with why: `incomplete`, after a day.
+
+The second is its **entry**, under `entry/<namespace>/<id>`: all that a machine needs to
+fetch and check it.
+
+```json
+{"format": 1, "id": "9f3a…", "name": "debian-13", "kind": "disk",
  "length": 3221225472, "present": "/////wAA…", "key": "q83k…",
  "part": 268435456, "parts": ["5d1f…", "0b77…", "…"],
  "source": {"format": "qcow2", "sha256": "7c1b…", "length": 431816704}}
@@ -58,18 +71,40 @@ tenant that uploaded it (or `system` for an image every tenant may use):
   SHA-256 of each of its parts as the store holds them, encrypted, in
   order, the last one shorter: at most 8320 for a 2 TiB image, under
   S3's 10,000.
-- `name` is a label, 1 to 64 of `a-z`, `0-9`, `-`, `.`, unique in the
-  namespace. A VM never names an image by it.
 - `source` is what was uploaded, when it was not the raw bytes: its format
   and its own SHA-256, which is what a publisher lists. fx checks that one
   before converting, when the person gives it (`--sha256`).
 
+An entry goes through admission in one request of at most 48 KiB, and grows by about 110
+bytes for each 256 MiB. So an image is at most some **100 GiB** for now, a sparse one
+somewhat more.
+
 The object is `<prefix>/images/<namespace>/<id>` in the bucket: the
 image's present blocks, each encrypted, in order. The namespace is in the
 key because the same image uploaded by two namespaces is two objects under
-two keys. The observed entry has
-`state`: `uploading`, `uploaded`, `ready`, or `refused` with a reason
-(`checksum`, `length`, `incomplete`, `quota`).
+two keys.
+
+### Requests
+
+What people ask for goes through admission in `system`, as for VMs and volumes
+([0036](../decisions/0036-one-admission-for-every-namespace.md)). The key is
+`<namespace>_<name>`, and the grant is held on it: `image.upload=public_.*` lets somebody
+upload any image to `public`. A grant is a pattern in which a `.` is any character, so a dot
+between the two would let that one reach `public-2` as well.
+
+| Type | Body | Grant | Who acts |
+|---|---|---|---|
+| `ninelives:image/create@1` | The entry's fields but `format` and `name`, and `upload` | `image.upload` | `images`: the records, or `refused` |
+| `ninelives:image/finish@1` | `id` | `image.upload` | `images`: `uploaded`, if it is who began it |
+| `ninelives:image/delete@1` | `{}` | `image.delete` | `images`: both records go |
+| `ninelives:image/upload-links@1` | `what`: `create`, `upload` (with `upload` and `first`) or `abort` (with `upload`); `id`; `request` and `key`, in base64 | `image.upload` | `nl-links` |
+| `ninelives:image/delete-link@1` | `id`, `request`, `key` | `image.delete` | `nl-links` |
+
+`images` answers each on its output `answers`, under the decision's offset, with `written`,
+`uploaded`, `deleted`, or `refused` and a word: `body`, `exists`, `has_name` (the namespace
+has the same bytes under another name), `quota`, `too_many_images`, `no_image`, `not_theirs`,
+`state` or `changed`. It reads nothing but admission's decisions, and has no clock but
+theirs.
 
 ### Encryption
 
@@ -111,7 +146,11 @@ secret source. It is backups' link service too ([vm-backup.md](vm-backup.md),
 "Keys and credentials"). It signs S3 requests with Signature Version 4's
 query form, valid for 15 minutes, and opens no connection to the bucket.
 
-A request goes on `plg.vm.images.links` with Felix's publisher stamp:
+A machine asks on `plg.vm.images.links.read`, on which only compute machines' storage-local
+may publish. A person asks through admission ([Requests](#requests)), whose decision says who
+it was and that they hold the grant: so `nl-links` needs no list of anybody's grants, and one
+stream for every namespace. It takes no request, of either kind, that is older than two
+minutes. A request has:
 
 | Field | Value |
 |---|---|
@@ -121,17 +160,15 @@ A request goes on `plg.vm.images.links` with Felix's publisher stamp:
 | upload id | for `upload` after the create, and `abort` |
 | key | an X25519 public key the requester made for this request only |
 
-`nl-links` checks the requester against the record and its grants:
+`nl-links` checks the requester against the record:
 
-- `read`: a compute machine's principal, for an image whose state is
-  `uploaded` or `ready`. Machines run any tenant's VMs; which VM may name
-  which image is checked when the VM's entry is written (below).
-- `upload` and `abort`: a principal with `image.upload` on the image's
-  namespace, for an image whose record it wrote and whose state is
+- `read`: a compute machine, for an image whose state is `uploaded`. Machines
+  run any tenant's VMs; which VM may name which image is checked when the VM
+  is made (below).
+- `upload` and `abort`: who made the image's record, while its state is
   `uploading`. Each part's link signs that part's `x-amz-checksum-sha256`
   header from the record, so the store refuses other bytes.
-- `delete`: a principal with `image.delete`, for an image whose entry is
-  gone.
+- `delete`: for an image whose entry is gone.
 
 The answer goes on `plg.vm.images.links.reply`, an in-memory stream kept
 for a minute: the request's id in the clear, so that each requester passes
@@ -172,10 +209,25 @@ A disk gains one of two sources beside `volume` (storage-local.md):
   image, grown to the volume's size, and belongs to its VM.
 - **An ISO** is named on the disk itself, read-only, and the VM sees it as
   a CD-ROM. It is shared by every VM on the machine that names it.
+  A request names it in `cds`, beside `disks`: `[{"image": "acme/netinst",
+  "boot": true}]`, two at most. vm-placement finds it by name or id as for a
+  disk's image, refuses `image_not_an_iso` for a disk's image, and keeps the id. The
+  entry's disk has `"bus": "cd"`, after the volumes, with the serial `cd0` or `cd1`.
+  vm-qemu puts it in a CD drive (`ide-cd`) on the SATA controller's ports,
+  which SATA disks and CDs share, six at most, so an installer without
+  virtio's driver finds it with UEFI or BIOS. Exactly one disk or CD is the
+  boot one: an installer's CD, then, once the system is installed, its disk,
+  by a reconfigure that takes the CD out (at the next start, or with
+  `vm/restart@1`). Admission asks for `image.read` on it.
 
-A VM may name only an image that is `uploaded` or `ready`, in its own
-tenant's namespace or in `system`: the VM controller's check when the entry
-is written. The disk carries the namespace the controller found the image
+A person names an image as `namespace/name`, or by its id as `namespace/id`, and needs
+`image.read` on it, `image.read=public_.*` for all of `public`. `vm-placement` looks the name up
+when it acts on the request, and the volume keeps the **id** it found: a name that another
+image has later changes nothing for a VM that is there. It refuses `no_image`,
+`image_not_ready` while the image isn't uploaded, `image_not_a_disk` for an ISO, and
+`image_larger` when the disk is smaller than the image.
+
+The disk carries the namespace the controller found the image
 in, so the VM driver passes it to `open-image` without deciding anything;
 storage-local checks it again when it opens the file. The VM driver opens an
 image disk from the cache only; a start whose image is not cached fails, and
@@ -208,9 +260,9 @@ for an image it does not hold:
    block, holes as zeros, last. The link and the key come in on a pipe,
    never on the command line.
 3. storage-local reads the file back, checks the whole SHA-256 against the
-   id, syncs it and renames it into place. It then marks the image `ready`
-   if it was `uploaded`, or `refused: checksum` if the parts add up to
-   other bytes than the id.
+   id, syncs it and renames it into place. If the parts add up to other bytes
+   than the id, the file goes and the volume waits, with that as the reason in
+   its record ([vm-placement.md](vm-placement.md#what-a-machine-refuses)).
 
 The cache keeps, beside each image, the namespaces it was fetched for, and
 opens an image only for one of them: a fetch is the proof, since `nl-links`
@@ -233,13 +285,14 @@ less the cache's limit.
 
 ### Limits and clean-up
 
-- **Size.** 2 TiB an image. Each namespace has an image quota (1 TiB to
-  start, a cluster setting); the controller refuses a record past it
-  (`quota`).
+- **Size.** About 100 GiB an image for now, by its entry's size; the format goes to
+  2 TiB. Each namespace has an image quota (1 TiB of the bucket to start, `images`'
+  setting `quota-gib`); it refuses a record past it (`quota`). A cluster has 4,096 images
+  at most.
 - **Unfinished uploads.** The bucket gets a lifecycle rule that aborts a
   multipart upload a day after it started (`nl-links check` reports a
-  bucket without one). The controller refuses a record still `uploading`
-  after a day (`incomplete`), and fx's next run asks for an `abort` link.
+  bucket without one). `images` refuses a record still `uploading` after a day
+  (`incomplete`), and the next upload under that name or of the same bytes takes its place.
 - **Deleted images.** `fx image delete` refuses while a VM entry names the
   image as an ISO; a cloud image's copies are the VMs' own and do not hold
   it. Once the record is gone, fx deletes the object by a `delete` link,
@@ -257,9 +310,9 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 - **G2.** An image's bytes are checked against each part's SHA-256 by the
   store when uploaded, and against the parts and the id on each machine
   before its file is used.
-- **G3.** A VM names an image only by id. A label changes nothing a VM
-  boots.
-- **G4.** A VM attaches only images of its own namespace or `system`.
+- **G3.** A volume is filled from an id. The name it was asked for by may
+  become another image's, and that changes nothing a VM boots.
+- **G4.** A VM is made only from images that whoever asks may read.
 - **G5.** An ISO a VM entry names is never deleted.
 - **G6.** No image byte, and no readable link, is kept in Felix.
 - **G7.** Only `nl-links` holds the bucket's key and the images key;
@@ -333,14 +386,3 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 - Where the cluster's secret source keeps the bucket's key and the images
   key; plugins.md had left the secret source open for every plugin. Decided in
   [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md).
-- How `nl-links` learns what a requester may do. Felix stamps the
-  principal on each request but has no call that lists a principal's
-  grants. Proposed: one request stream per purpose, so Felix's publish
-  grant is the check, as the console's `in` streams are:
-  `plg.vm.images.links.read` for compute machines' services, and
-  `plg.vm.images.links.upload.<namespace>` and `.delete.<namespace>`,
-  where `image.upload` and `image.delete` are exactly the publish grant.
-  `nl-links` then follows each namespace's two streams, which needs the
-  cluster's list of namespaces; nothing it reads lists them yet. The
-  decision code (`vm-backup`'s `links`) takes the requester's rights as
-  given, so either way fits it.

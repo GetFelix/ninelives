@@ -25,6 +25,10 @@ fn prod() -> Network {
     }
 }
 
+/// What the machines' images set aside on their own network: ranges that its
+/// router gives nobody.
+const LAN: [&str; 3] = ["192.168.1.192/26", "192.168.2.192/26", "10.30.0.0/24"];
+
 /// Another private network, on 10.30.0.0/24 and VLAN 121.
 fn lab() -> Network {
     Network {
@@ -75,6 +79,7 @@ impl Log {
             ipam: Ipam::new(7_200_000),
             offset: 0,
         };
+        l.ipam.set_lan(&LAN.map(|r| Range::read(r).unwrap()));
         l.request(0, "prod", Some(prod()));
         l
     }
@@ -160,6 +165,7 @@ fn summary(out: &[Outcome]) -> Vec<String> {
             Outcome::Released {
                 vm, nic, address, ..
             } => format!("{vm}/{nic} released {address}"),
+            Outcome::Vacant { vm, nic } => format!("{vm}/{nic} vacant"),
             Outcome::NetworkEntry { name, network, .. } => {
                 format!(
                     "network {name} {}",
@@ -622,6 +628,121 @@ fn one_lan_without_a_vlan_and_no_overlapping_ranges() {
     );
 }
 
+/// A machine knows a guest on its own network by the range it is from, so
+/// nobody gets an address there from outside it.
+#[test]
+fn a_guest_on_the_lan_has_an_address_of_the_range_set_aside() {
+    let mut l = Log::new();
+    let mut home = asked(&lab());
+    home.subnet = ip("192.168.1.0");
+    home.gateway = Some(ip("192.168.1.1"));
+    home.dns = vec![];
+    home.vlan = None;
+    let create = |first, last| {
+        let pool = (ip(first), ip(last));
+        NetworkRequest::Create(
+            Kind::Lan,
+            NetworkAsk {
+                pool,
+                ..home.clone()
+            },
+        )
+    };
+    let outside = NetworkRefusal::LanRange {
+        ranges: LAN.map(|r| Range::read(r).unwrap()).to_vec(),
+    };
+    for (first, last) in [
+        ("192.168.1.191", "192.168.1.200"),
+        ("192.168.1.100", "192.168.1.120"),
+        ("192.168.1.10", "192.168.1.254"),
+    ] {
+        let out = l.ask(1, "home", create(first, last));
+        let [Outcome::NetworkRefused { reason, .. }] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(reason, &outside);
+    }
+    l.ask(1, "home", create("192.168.1.192", "192.168.1.199"));
+    let fixed = |n, a| vec![on("home", n, Some(a))];
+    let vm = |l: &mut Log, vm: &str, n, a| summary(&l.vm(2, vm, Some(fixed(n, a))));
+    // Outside the pool, though in the network and in the range.
+    assert_eq!(vm(&mut l, "a", 1, "192.168.1.9"), ["a/0 refused NotInPool"]);
+    assert_eq!(
+        vm(&mut l, "b", 2, "192.168.1.200"),
+        ["b/0 refused NotInPool"]
+    );
+    assert_eq!(
+        vm(&mut l, "c", 3, "192.168.1.199"),
+        ["c/0 refused Infrastructure"]
+    );
+    assert_eq!(vm(&mut l, "d", 4, "192.168.1.195"), ["d/0 192.168.1.195"]);
+    // The pool grows, and who waited for that has an address.
+    let wider = |first, last| {
+        let pool = (ip(first), ip(last));
+        NetworkRequest::Change(NetworkAsk {
+            pool,
+            ..home.clone()
+        })
+    };
+    let out = summary(&l.ask(3, "home", wider("192.168.1.192", "192.168.1.209")));
+    assert_eq!(out[0], "network home refused InUse { vm: \"d\", nic: 0 }");
+    l.vm(4, "d", None);
+    let out = summary(&l.ask(5, "home", wider("192.168.1.192", "192.168.1.209")));
+    assert_eq!(
+        out,
+        [
+            "network home written",
+            "b/0 192.168.1.200",
+            "c/0 192.168.1.199"
+        ]
+    );
+    // A pool that leaves out a fixed address isn't taken, as one that leaves
+    // out any other.
+    let out = summary(&l.ask(6, "home", wider("192.168.1.201", "192.168.1.209")));
+    assert_eq!(out, ["network home refused InUse { vm: \"b\", nic: 0 }"]);
+}
+
+/// Without a range no machine takes a guest there. What there is stays until
+/// it is deleted.
+#[test]
+fn a_cluster_that_sets_no_range_aside_has_no_lan() {
+    let mut l = Log::new();
+    let mut home = asked(&lab());
+    home.vlan = None;
+    let create = NetworkRequest::Create(Kind::Lan, home.clone());
+    l.ask(1, "home", create.clone());
+    l.vm(2, "a", Some(vec![on("home", 1, None)]));
+    l.ipam.set_lan(&[]);
+    let out = summary(&l.ask(3, "home", NetworkRequest::Change(home)));
+    assert_eq!(out, ["network home refused NoLan"]);
+    assert!(l.ipam.network("home").is_some());
+    assert_eq!(l.ipam.nics("a"), [0]);
+    l.vm(4, "a", None);
+    let out = summary(&l.ask(5, "home", NetworkRequest::Delete));
+    assert_eq!(out, ["network home deleted"]);
+    let out = summary(&l.ask(6, "home", create));
+    assert_eq!(out, ["network home refused NoLan"]);
+}
+
+#[test]
+fn a_range_has_one_spelling() {
+    for ok in ["192.168.1.192/26", "10.0.0.0/8", "10.1.2.3/32"] {
+        assert_eq!(Range::read(ok).unwrap().to_string(), ok);
+    }
+    for bad in [
+        "",
+        "10.0.0.0",
+        "10.0.0.1/24",
+        "0.0.0.0/0",
+        "10.0.0.0/33",
+        "10.0.0.0/+8",
+        " 10.0.0.0/8",
+        "::/64",
+    ] {
+        assert_eq!(Range::read(bad), None, "{bad}");
+    }
+}
+
 /// Create and change have grants of their own (volumes-and-networks.md), so
 /// neither does the other's work.
 #[test]
@@ -679,6 +800,52 @@ fn a_copy_has_its_originals_range_and_addresses_and_no_way_out() {
     // Another copy of it is a network of its own again.
     l.ask(6, "two-prod", copy_of("prod", "two"));
     assert_eq!(l.ipam.networks["two-prod"].vlan, 4097);
+}
+
+/// Whoever is in a copy finds the others where they were, in whatever order
+/// its VMs come, and a new one takes nobody's place.
+#[test]
+fn a_copys_cards_have_the_addresses_that_the_originals_had() {
+    let mut l = Log::new();
+    l.vm(1, "db", Some(vec![on("prod", 1, None)]));
+    l.vm(1, "web", Some(vec![on("prod", 2, None)]));
+    l.vm(1, "fixed", Some(vec![on("prod", 3, Some("10.20.0.200"))]));
+    // One that came first may be asked for before its network is there.
+    let web = || of_copy("try-web", "try", vec![on("try-prod", 2, None)]);
+    l.at(2, web());
+    let out = l.ask(3, "try-prod", copy_of("prod", "try"));
+    assert_eq!(summary(&out)[1], "try-web/0 10.20.0.11");
+    let new = of_copy("try-new", "try", vec![on("try-prod", 9, None)]);
+    assert_eq!(summary(&l.at(4, new)), ["try-new/0 10.20.0.12"]);
+    let db = of_copy("try-db", "try", vec![on("try-prod", 1, None)]);
+    assert_eq!(summary(&l.at(5, db)), ["try-db/0 10.20.0.10"]);
+    let fixed = of_copy(
+        "try-fixed",
+        "try",
+        vec![on("try-prod", 3, Some("10.20.0.200"))],
+    );
+    assert_eq!(summary(&l.at(6, fixed)), ["try-fixed/0 10.20.0.200"]);
+    // Gone and back, it has its own once the quarantine is over, and never
+    // another's, though nobody has that one now.
+    for vm in ["try-web", "try-db", "try-new", "try-fixed"] {
+        l.at(7, of_copy(vm, "try", vec![]));
+    }
+    assert_eq!(l.ipam.on["try-prod"].kept.len(), 3);
+    let new = of_copy("try-new", "try", vec![on("try-prod", 9, None)]);
+    assert_eq!(summary(&l.at(8, new)), ["try-new/0 refused PoolFull"]);
+    let over = 8 + 7_200_000;
+    let out = l.at(over, web());
+    assert!(
+        summary(&out).contains(&"try-web/0 10.20.0.11".to_owned()),
+        "{:?}",
+        summary(&out)
+    );
+    // With the network it is forgotten.
+    for vm in ["try-web", "try-new"] {
+        l.at(over, of_copy(vm, "try", vec![]));
+    }
+    l.ask(over, "try-prod", NetworkRequest::Delete);
+    assert!(!l.ipam.on.contains_key("try-prod"));
 }
 
 #[test]
@@ -842,7 +1009,8 @@ fn copies_change_nothing_for_the_others() {
             let ordinary = |o: &Outcome| match o {
                 Outcome::Leased { vm, .. }
                 | Outcome::Refused { vm, .. }
-                | Outcome::Released { vm, .. } => !vm.contains('-'),
+                | Outcome::Released { vm, .. }
+                | Outcome::Vacant { vm, .. } => !vm.contains('-'),
                 Outcome::NetworkEntry { name, .. } | Outcome::NetworkRefused { name, .. } => {
                     !name.contains('-')
                 }
@@ -905,7 +1073,8 @@ fn many_that_wait_have_their_turn_at_the_next_records() {
     };
     assert_eq!(l.request(2, "big", Some(big)).len(), 101);
     // One that is gone meanwhile has no turn.
-    assert_eq!(l.vm(3, &vm(150), None).len(), 100);
+    let out = summary(&l.vm(3, &vm(150), None));
+    assert_eq!((out.len(), out[0].as_str()), (101, "vm150/0 vacant"));
     assert_eq!(l.vm(4, "other", None).len(), 100);
     let last = l.vm(5, "other", None);
     assert_eq!(last.len(), 99);
@@ -1019,4 +1188,96 @@ fn it_is_always_the_lowest_free_address() {
         }
     }
     assert!(picked > 5_000 && full > 500, "{picked} {full}");
+}
+
+/// A card with no address yet is on its network all the same: its VM has the
+/// number, which the next network could get.
+#[test]
+fn a_network_stays_while_a_card_waits_on_it() {
+    let mut l = Log::new();
+    l.vm(1, "a", Some(vec![ask(0, 1, Some("10.99.0.9"))]));
+    let refused = |out: Vec<Outcome>| match &out[..] {
+        [Outcome::NetworkRefused { reason, .. }] => reason.clone(),
+        other => panic!("{other:?}"),
+    };
+    let a = || NetworkRefusal::InUse {
+        vm: "a".into(),
+        nic: 0,
+    };
+    assert_eq!(refused(l.request(2, "prod", None)), a());
+    let other = Network {
+        vlan: 130,
+        ..prod()
+    };
+    assert_eq!(refused(l.request(3, "prod", Some(other.clone()))), a());
+    // What it waits for can come by a change that leaves the number.
+    let wide = Network {
+        prefix: 8,
+        subnet: ip("10.0.0.0"),
+        ..prod()
+    };
+    let out = l.request(4, "prod", Some(wide));
+    assert!(matches!(out[0], Outcome::NetworkEntry { .. }));
+    assert!(matches!(&out[1], Outcome::Leased { address, .. } if *address == ip("10.99.0.9")));
+    l.vm(5, "a", None);
+    assert!(matches!(
+        l.request(6, "prod", Some(other))[0],
+        Outcome::NetworkEntry { .. }
+    ));
+}
+
+/// The first of two cards is taken away: the other has another place, and the
+/// address it had.
+#[test]
+fn a_card_keeps_its_address_when_its_place_changes() {
+    let mut l = Log::new();
+    l.vm(1, "a", Some(vec![ask(0, 1, None), ask(1, 2, None)]));
+    let out = l.vm(2, "a", Some(vec![ask(0, 2, None)]));
+    let [
+        Outcome::Released { nic: 0, .. },
+        Outcome::Leased {
+            nic: 0,
+            mac: m,
+            address,
+            ..
+        },
+        // What was written of its old place goes, or it would name the address
+        // for good.
+        Outcome::Vacant { nic: 1, .. },
+    ] = &out[..]
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!((*m, *address), (mac(2), ip("10.20.0.11")));
+    assert_eq!(l.ipam.nics("a"), [0]);
+    // Both change places.
+    let l0 = l.vm(3, "b", Some(vec![ask(0, 3, None), ask(1, 4, None)]));
+    let l1 = l.vm(4, "b", Some(vec![ask(0, 4, None), ask(1, 3, None)]));
+    let had = |out: &[Outcome]| {
+        let mut had: Vec<_> = out
+            .iter()
+            .map(|o| match o {
+                Outcome::Leased { mac, address, .. } => (*mac, Some(*address)),
+                Outcome::Refused { .. } => ([0; 6], None),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        had.sort();
+        had
+    };
+    assert_eq!(had(&l0), had(&l1));
+    let on = &l.ipam.on["prod"];
+    assert_eq!((on.addresses.len(), on.macs.len()), (2, 2));
+    for (key, held) in &l.ipam.leases {
+        assert_eq!(&on.addresses[&held.address], key);
+        assert_eq!(&on.macs[&held.mac], key);
+    }
+    // Another card with that place is another card.
+    l.vm(5, "a", Some(vec![ask(0, 9, None)]));
+    let out = l.vm(6, "a", Some(vec![ask(0, 2, None)]));
+    assert!(
+        !out.iter().any(|o| {
+            matches!(o, Outcome::Leased { address, .. } if *address == ip("10.20.0.11"))
+        })
+    );
 }

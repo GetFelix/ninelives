@@ -72,6 +72,25 @@ fn vm_qemus_limits_and_unknown_fields_are_refused() {
         with(&|v| v["nics"][0]["network"] = json!("Prod")),
         Err(BodyError::Limit(_))
     ));
+    // A fixed address is one card's, and is one.
+    let two = |a: &str, b: &str| {
+        with(&|v| {
+            v["nics"] = json!([{"network": "prod", "address": "10.20.0.40"},
+                {"network": a, "address": b}, {"network": "prod"}, {"network": "prod"}]);
+        })
+    };
+    assert!(two("prod", "10.20.0.41").is_ok());
+    assert!(two("lab", "10.20.0.40").is_ok());
+    assert!(matches!(
+        two("prod", "10.20.0.40"),
+        Err(BodyError::Limit(_))
+    ));
+    for bad in ["10.20.0", "10.20.0.40/24", "", "fd00::1"] {
+        assert!(
+            matches!(two("prod", bad), Err(BodyError::Shape(_))),
+            "{bad}"
+        );
+    }
     // The seed takes a disk's place.
     assert!(matches!(
         with(
@@ -123,11 +142,80 @@ fn volume_bodies() {
     assert_eq!(grow(&json!({"size_gib": 200})).unwrap().size_gib, 200);
     assert!(grow(&json!({})).is_err());
     assert!(empty(&json!({})).is_ok());
-    assert!(volume_name_ok(&"a".repeat(80)) && !volume_name_ok(&"a".repeat(81)));
+    assert!(volume_name_ok(&"a".repeat(64)) && !volume_name_ok(&"a".repeat(65)));
     assert!(!volume_name_ok("") && !volume_name_ok("pg_data"));
     // A disk that names a volume adds nothing to what the VM needs.
     let ask = vm(&json!({"vcpus": 1, "memory_mib": 512,
         "disks": [{"size_gib": 2, "boot": true}, {"volume": "pgdata", "serial": "pg"}]}))
     .unwrap();
     assert_eq!(ask.need().pool_bytes, (2 << 30) + crate::VARS_BYTES);
+}
+
+/// The disks of two VMs whose long names begin alike still get names that a
+/// path takes. Which are free is for the controller to look up.
+#[test]
+fn a_disks_default_name_fits_whatever_the_vms_is() {
+    assert_eq!(default_name("web-1", 0), "web-1-disk0");
+    let long = "a".repeat(64);
+    for (vm, n) in [
+        ("a", 0),
+        (&long[..58], 0),
+        (&long, 0),
+        (&long, 12),
+        (&long, 5000),
+    ] {
+        let name = default_name(vm, n);
+        assert!(volume_name_ok(&name), "{name}");
+        assert!(name.ends_with(&format!("-disk{n}")));
+    }
+    assert_eq!(default_name(&long[..58], 7).len(), 64);
+}
+
+/// #341 piece 3: firmware, a disk's bus and a create's `start`; SATA's own
+/// limits; a reconfigure has no `start`; a body without them writes none.
+#[test]
+fn firmware_bus_and_start() {
+    let mut v = web();
+    v["firmware"] = json!("bios");
+    v["start"] = json!(false);
+    v["disks"][0]["bus"] = json!("scsi");
+    let ask = vm(&v).unwrap();
+    assert_eq!(ask.firmware, FirmwareAsk::Bios);
+    assert!(!ask.start);
+    assert_eq!(ask.disks[0].bus, BusAsk::Scsi);
+    assert_eq!(ask.disks[1].bus, BusAsk::Virtio);
+    let plain = vm(&web()).unwrap();
+    assert!(plain.start && plain.firmware == FirmwareAsk::Uefi);
+    let written = plain.write();
+    for field in ["firmware", "start"] {
+        assert!(written.get(field).is_none(), "{written}");
+    }
+    assert!(written["disks"][0].get("bus").is_none(), "{written}");
+    for (field, bad) in [("firmware", json!("coreboot")), ("start", json!("yes"))] {
+        let mut b = web();
+        b[field] = bad;
+        assert!(vm(&b).is_err(), "{field}");
+    }
+    let mut b = web();
+    b["disks"][0]["bus"] = json!("ide");
+    assert!(vm(&b).is_err());
+    // SATA: six at most, none read-only.
+    let mut b = web();
+    b["disks"] = json!([{"size_gib": 1, "boot": true, "bus": "sata"}, {"size_gib": 1, "bus": "sata", "read_only": true}]);
+    assert!(matches!(vm(&b), Err(BodyError::Limit(_))));
+    let sata: Vec<_> = (0..7)
+        .map(|i| json!({"size_gib": 1, "boot": i == 0, "bus": "sata"}))
+        .collect();
+    let mut b = web();
+    b["disks"] = json!(sata[..7]);
+    b.as_object_mut().unwrap().remove("cloud_init");
+    assert!(matches!(vm(&b), Err(BodyError::Limit(_))));
+    b["disks"] = json!(sata[..6]);
+    assert!(vm(&b).is_ok());
+    // A reconfigure takes firmware and buses, never `start`.
+    let mut r = web();
+    r["firmware"] = json!("bios");
+    assert!(reconfigure(&r).is_ok());
+    r["start"] = json!(true);
+    assert!(matches!(reconfigure(&r), Err(BodyError::Limit(_))));
 }

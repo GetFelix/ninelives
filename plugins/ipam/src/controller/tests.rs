@@ -125,7 +125,7 @@ fn a_network_by_request_and_a_vm_on_it() {
     let answer = l.ask(3, "delete", "office", json!({}));
     assert_eq!(answer["outcome"], "refused");
     assert_eq!(answer["word"], "in_use");
-    assert_eq!(answer["reason"], "card 0 of db has an address on it");
+    assert_eq!(answer["reason"], "card 0 of db is on it");
     // Its DNS servers are the network's to say, so no lease is written again.
     let mut body = office();
     body["dns"] = json!([]);
@@ -158,7 +158,7 @@ fn a_view_never_keeps_what_is_gone() {
     assert_eq!(l.vm(4, "db", Some(json!([card(0, 3)]))), ["lease/db/1"]);
     assert_eq!(l.vm(5, "db", None), ["lease/db/0"]);
     let left: Vec<&String> = l.view.keys().collect();
-    assert_eq!(left, ["network/office"]);
+    assert_eq!(left, ["network/office", "used/p:ann"]);
     // Twice the lease time later the addresses are free, and not before.
     l.vm(1_199_999, "a", Some(json!([card(0, 4)])));
     assert_eq!(l.view["lease/a/0"]["refused"]["word"], "pool_full");
@@ -250,6 +250,62 @@ fn a_copys_vm_stays_among_its_own() {
     assert_eq!(l.view["lease/try-db/0"]["refused"]["word"], "other_copy");
 }
 
+/// An app's copy brings its own networks, by an item of admission's.
+#[test]
+fn a_copys_network_is_asked_for_by_name() {
+    let mut l = Log::new();
+    l.ask(1, "create", "office", office());
+    let body = json!({"of": "office", "copy": "try"});
+    assert_eq!(l.ask(2, "copy", "try-office", body)["outcome"], "written");
+    let made = &l.view["network/try-office"];
+    assert_eq!(
+        (&made["copy"], &made["vlan"]),
+        (&json!("try"), &json!(4097))
+    );
+    assert_eq!(made["subnet"], l.view["network/office"]["subnet"]);
+    for (body, word) in [
+        (json!({"of": "none", "copy": "try"}), "no_network"),
+        (json!({"of": "office"}), "body"),
+        (json!({"of": "office", "copy": "a/b"}), "body"),
+        (json!({"of": "office", "copy": "try", "vlan": 7}), "body"),
+    ] {
+        assert_eq!(l.ask(3, "copy", "two-office", body)["word"], word);
+    }
+}
+
+/// The range is a setting, as every machine's image has it. A network that is
+/// there stays when it goes.
+#[test]
+fn a_lan_needs_a_range_set_aside() {
+    let mut l = Log::new();
+    let home = json!({"kind": "lan", "subnet": "192.168.1.0/24", "gateway": "192.168.1.1",
+        "pool": ["192.168.1.192", "192.168.1.254"]});
+    let answer = l.ask(1, "create", "home", home.clone());
+    assert_eq!(answer["word"], "no_lan");
+    let set = |l: &mut Log, lan: &str| {
+        l.settings = Settings::read([("lease-seconds", "600"), ("lan-guests", lan)]).unwrap();
+    };
+    set(&mut l, "192.168.1.128/26,192.168.1.96/27");
+    let answer = l.ask(2, "create", "home", home.clone());
+    assert_eq!(
+        (&answer["word"], &answer["reason"]),
+        (
+            &json!("lan_range"),
+            &json!(
+                "pool isn't in the range set aside for guests, 192.168.1.128/26 or 192.168.1.96/27"
+            )
+        )
+    );
+    set(&mut l, "192.168.1.192/26");
+    assert_eq!(l.ask(3, "create", "home", home)["outcome"], "written");
+    assert_eq!(l.view["network/home"]["vlan"], 0);
+    let on_it = |address: &str| json!([{"nic": 0, "mac": "02:4e:00:00:00:01", "network": "home", "address": address}]);
+    l.vm(4, "a", Some(on_it("192.168.1.9")));
+    assert_eq!(l.view["lease/a/0"]["refused"]["word"], "not_in_pool");
+    l.vm(5, "a", Some(on_it("192.168.1.200")));
+    assert_eq!(l.view["lease/a/0"]["address"], "192.168.1.200");
+}
+
 #[test]
 fn settings() {
     let read = |set: &[(&'static str, &'static str)]| Settings::read(set.iter().copied());
@@ -259,6 +315,9 @@ fn settings() {
         &[("lease-seconds", "59")],
         &[("lease-seconds", "ten")],
         &[("lease-seconds", "600"), ("vlans", "3000-3999")],
+        &[("lease-seconds", "600"), ("lan-guests", "")],
+        &[("lease-seconds", "600"), ("lan-guests", "10.0.0.0/24,")],
+        &[("lease-seconds", "600"), ("lan-guests", "10.0.0.1/24")],
     ] {
         assert!(read(bad).is_err(), "{bad:?}");
     }
@@ -273,4 +332,101 @@ fn settings() {
     l.vm(5, "b", None);
     l.vm(120_005, "c", Some(json!([card(0, 3)])));
     assert_eq!(l.view["lease/c/0"]["address"], "10.20.0.11");
+}
+
+/// volumes-and-networks.md, "Quotas".
+#[test]
+fn a_person_has_no_more_networks_than_their_quota() {
+    let mut l = Log::new();
+    let quota = |l: &mut Log, kind: &str, key: &str, body: Value| {
+        let decision = json!({"format": 1, "request": 9, "requester": "p:op", "outcome": "granted",
+            "type": format!("ninelives:quota/{kind}@1"), "key": key, "body": body});
+        let read = l.read(DECISIONS, 1, "", decision.to_string().as_bytes());
+        assert_eq!(read, Ok(Vec::new()));
+    };
+    let net = |n: u8| {
+        json!({"kind": "private", "subnet": format!("10.20.{n}.0/24"), "dns": [],
+            "pool": [format!("10.20.{n}.10"), format!("10.20.{n}.12")]})
+    };
+    let ask = |l: &mut Log, n: u8| {
+        let said = l.ask(1, "create", &format!("n{n}"), net(n));
+        said.get("word").unwrap_or(&said["outcome"]).clone()
+    };
+    let used = |n: u8| json!({"format": 1, "networks": n});
+    assert_eq!(ask(&mut l, 1), "written");
+    assert_eq!(l.view["used/p:ann"], used(1));
+    quota(&mut l, "set", "everyone", json!({"networks": 2, "vms": 0}));
+    assert_eq!(ask(&mut l, 2), "written");
+    assert_eq!(ask(&mut l, 2), "exists");
+    let said = l.ask(1, "create", "n3", net(3));
+    assert_eq!(
+        (&said["word"], &said["reason"]),
+        (
+            &json!("over_quota"),
+            &json!("that would be 3 networks in all, over the quota of 2")
+        )
+    );
+    assert_eq!(l.view["used/p:ann"], used(2));
+    // Changing one makes no more of them, and one that goes makes room.
+    let mut change = net(1);
+    change.as_object_mut().unwrap().remove("kind");
+    assert_eq!(l.ask(1, "change", "n1", change)["outcome"], "written");
+    assert_eq!(l.ask(1, "delete", "n1", json!({}))["outcome"], "deleted");
+    assert_eq!(ask(&mut l, 3), "written");
+    // Her own stands in place of everyone's.
+    quota(&mut l, "set", "p:ann", json!({"vms": 1}));
+    assert_eq!(ask(&mut l, 4), "written");
+    quota(&mut l, "delete", "p:ann", json!({}));
+    assert_eq!(ask(&mut l, 5), "over_quota");
+    quota(&mut l, "delete", "everyone", json!({}));
+    assert_eq!(ask(&mut l, 5), "written");
+    for n in 2..6 {
+        l.ask(1, "delete", &format!("n{n}"), json!({}));
+    }
+    assert!(!l.view.contains_key("used/p:ann"));
+}
+
+/// vm-ha's move of a VM's port is said to be done, on the machine it names,
+/// and taken out with vm-ha's own; the VM's leases stay as they are.
+#[test]
+fn a_port_moved_for_vm_ha() {
+    let mut log = Log::new();
+    log.ask(1, "create", "office", office());
+    log.vm(2, "web", Some(json!([card(0, 1)])));
+    let leases = log.view.clone();
+    let moved = json!({"format": 1, "from": "pve-1", "to": "pve-2"}).to_string();
+    let keys = log.read(HA, 3, "port/web", moved.as_bytes()).unwrap();
+    assert_eq!(keys, ["port/web"]);
+    assert_eq!(
+        log.view["port/web"],
+        json!({"format": 1, "machine": "pve-2"})
+    );
+    let mut without = log.view.clone();
+    without.remove("port/web");
+    assert_eq!(without, leases);
+    // Its other keys, and what doesn't read, aren't moves.
+    assert_eq!(
+        log.read(HA, 4, "report/web", b"{}").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        log.read(HA, 4, "start/v1", moved.as_bytes()).unwrap(),
+        Vec::<String>::new()
+    );
+    for bad in [
+        &b"{\"format\": 1}"[..],
+        b"{\"format\": 2, \"to\": \"x\"}",
+        b"{\"format\": 1, \"to\": \"\"}",
+    ] {
+        assert!(matches!(
+            log.read(HA, 5, "port/web", bad),
+            Err(NotTaken::Unreadable(_))
+        ));
+    }
+    assert!(matches!(
+        log.read(HA, 5, "port/a/b", moved.as_bytes()),
+        Err(NotTaken::Unreadable(_))
+    ));
+    assert_eq!(log.read(HA, 6, "port/web", b"").unwrap(), ["port/web"]);
+    assert!(!log.view.contains_key("port/web"));
 }

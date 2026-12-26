@@ -15,9 +15,14 @@
 //! - [`follow`]: a cluster looked at again and again, for a page that is live.
 //! - [`resources`]: plugins' resources, from the `desired` and `observed` caches.
 //! - [`library`]: the workload library's entries, from the `library` program's view.
+//! - [`volumes`]: volumes, folded from `vm-placement`'s records of them.
+//! - [`vms`]: a VM's description as admission last granted it, and its disks
+//!   by volume, for attaching and detaching.
 //! - [`apps`]: apps, folded from admission's decisions about them.
 //! - [`by_call`]: a what-if over a workload, put together call by call.
 //! - [`names`]: the name service's tree, and what a path names in it.
+//! - [`networks`]: networks and their leases, from the address controller's
+//!   records.
 //! - [`requests`]: the latest requests, and what admission answered.
 //! - [`path`]: the paths people type, and the streams they name.
 //! - [`formats`]: felixd's records, through felixd's own decoders.
@@ -41,14 +46,18 @@ pub mod follow;
 pub mod formats;
 pub mod library;
 pub mod names;
+pub mod networks;
 mod once;
 pub mod path;
+pub mod quotas;
 pub mod records;
 pub mod requests;
 pub mod resources;
 pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod vms;
+pub mod volumes;
 pub mod walk;
 pub mod walk_back;
 

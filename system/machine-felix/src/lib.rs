@@ -1,8 +1,10 @@
-//! How a machine's own services reach Felix (`nl-figures`, `nl-tunnel`): the
-//! environment that felixd's service has too, the token file, and the
-//! connection over mutual TLS.
+//! How a machine's own services reach Felix (`nl-credentials`, `nl-figures`,
+//! `nl-tunnel`): the environment that felixd's service has too, the token file,
+//! and the connection over mutual TLS.
 
 #![deny(unsafe_code)]
+
+pub mod log;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -110,12 +112,17 @@ fn read_token(path: &Path) -> Result<String> {
     Ok(token.to_owned())
 }
 
-/// Which joining of the cluster a machine is by, as a subject has it (0009).
-pub fn incarnation(arg: String) -> Result<String, String> {
+/// Where the join leaves which joining of the cluster a machine is by.
+pub const INCARNATION: &str = "NINELIVES_INCARNATION";
+
+/// Which joining of the cluster a machine is by, as its services' subjects have
+/// it (0009): 32 hex digits.
+pub fn incarnation(env: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let id = env(INCARNATION).unwrap_or_default();
     let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-    match arg.len() == 32 && arg.bytes().all(hex) {
-        true => Ok(arg),
-        false => Err("--incarnation is 32 of 0 to 9 and a to f".to_owned()),
+    match id.len() == 32 && id.bytes().all(hex) {
+        true => Ok(id),
+        false => Err(format!("{INCARNATION} is not 32 of 0 to 9 and a to f")),
     }
 }
 

@@ -1,12 +1,17 @@
-//! Starts workloads on a NineLives cluster, for `fx` and mission control.
+//! Starts and stops workloads on a NineLives cluster, for `fx` and mission control.
 //!
 //! - [`start()`]: starts an entry of the workload library under a new name.
 //! - [`ready()`]: whether it could, and what is missing. It writes nothing.
 //! - [`reads()`]: the part of it that is about the age of the cluster's felixd,
 //!   for a workload that is no entry.
+//! - [`stop()`](stop::stop): stops a workload.
 //! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
-//! - [`writes`]: the two things this crate can write, and nothing else (I13
+//! - [`typed`]: one typed request about a volume, a network or a VM, what
+//!   admission decided and what the controller answered.
+//! - [`vm`]: attaching and detaching, as a VM's description changed by one
+//!   disk or card.
+//! - [`writes`]: the three things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
 //!
 //! It reads through [`ninelives_reader`], so everything here also runs on that
@@ -19,6 +24,9 @@ mod ask;
 pub mod library;
 mod ready;
 mod start;
+pub mod stop;
+pub mod typed;
+pub mod vm;
 pub mod writes;
 
 pub use ask::{

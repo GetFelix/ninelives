@@ -62,6 +62,8 @@ pub(crate) struct Thing {
     pub(crate) says: String,
     /// The class of its dot: `ok`, `warn`, `bad` or `dim`.
     pub(crate) dot: &'static str,
+    /// The machine it was last seen on, for a virtual machine.
+    pub(crate) host: Option<String>,
 }
 
 /// What is known now. `None` was not read.
@@ -264,9 +266,12 @@ fn vm(name: &str) -> Vec<(&'static str, String)> {
         ),
         (
             "spec",
-            format!("cache desired key {key}: what is wanted of it"),
+            format!("cache views key vm-placement/desired/{key} in system: what is wanted of it"),
         ),
-        ("log", "its host's stream: what its driver did".to_string()),
+        (
+            "log",
+            format!("stream obs.vm-qemu in system: what its driver did, about {key}"),
+        ),
     ]
 }
 

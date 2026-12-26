@@ -1,12 +1,15 @@
 //! Programs: every program, its holder and how far behind it is, and the
 //! detail of the one picked. felixd and the code call them workloads.
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 
 use super::PageHead;
 use super::records::Records;
-use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Tally};
-use crate::feed::Feed;
+use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Stand, Tally};
+use crate::feed::{Feed, Place};
+use crate::start::Stopper;
 use crate::trail;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
 use crate::{Moment, Route};
@@ -39,7 +42,11 @@ pub(crate) fn Programs() -> Element {
     let mut tab = use_signal(|| Tab::Records);
     let rec_sel = use_signal(|| 9412u32);
     let show_hex = use_signal(|| false);
-    let mut stop_open = use_signal(|| false);
+    // The program whose Stop was pressed. By name, as the rows can move.
+    let mut confirm = use_signal(|| None::<String>);
+    let mut opener = use_signal(|| None::<Rc<MountedData>>);
+    let stopper = use_context::<Stopper>();
+    let place = use_context::<Place>();
     let state_at = use_signal(|| 9412u32);
 
     let feed = use_context::<Feed>();
@@ -101,8 +108,9 @@ pub(crate) fn Programs() -> Element {
     } else {
         "sample"
     };
+    let copies = if is_ta { "3" } else { "…" };
     let stop_req = format!(
-        "sys.intake ← {{\"format\":1,\"id\":\"{}\",\"op\":\"stop\"}}",
+        "sys.intake ← {{\"format\":1,\"id\":\"{}\",\"spec\":{{…,\"state\":\"stopped\"}},\"module_bytes\":…,\"replication_factor\":{copies}}}",
         w.name
     );
     let stop_text = format!(
@@ -114,6 +122,29 @@ pub(crate) fn Programs() -> Element {
             format!("{} lets the lease end.", w.holder)
         }
     );
+
+    let can_stop = !place.sample() && !w.system && w.stand != Stand::Stopped;
+    let last = stopper.last.read().clone();
+    let last = last.filter(|l| l.is_of(&place, &w.name));
+    let asking = stopper.asking();
+    let waits = asking && last.is_some();
+    let confirming = confirm.read().as_deref() == Some(w.name.as_str());
+    // Said only while the confirmation is closed, so an old answer is not read
+    // as the next one's.
+    let answer = last.filter(|_| !confirming).and_then(|l| {
+        let decision = l.halted.decision().map(str::to_string);
+        l.halted.said(&l.id).map(|said| (said, decision))
+    });
+    // Closes the confirmation and gives Stop the focus back.
+    let mut close = move || {
+        confirm.set(None);
+        if let Some(stop) = opener.peek().clone() {
+            spawn(async move {
+                // Failing to focus leaves the focus where it was.
+                let _ = stop.set_focus(true).await;
+            });
+        }
+    };
 
     rsx! {
         PageHead {
@@ -195,7 +226,7 @@ pub(crate) fn Programs() -> Element {
                                     let name = row.name.clone();
                                     move |_| {
                                         moment.workload.set(Some(name.clone()));
-                                        stop_open.set(false);
+                                        confirm.set(None);
                                     }
                                 },
                                 td { class: "mono",
@@ -225,9 +256,27 @@ pub(crate) fn Programs() -> Element {
         section { class: "panel",
             div { class: "panel-head",
                 h2 { class: "panel-title mono", "{w.name}" }
-                if !whole {
-                    if let Some(from) = w.written.clone() {
-                        div { class: "actions",
+                if !whole && (w.written.is_some() || can_stop) {
+                    div { class: "actions",
+                        if can_stop {
+                            button {
+                                // Not `disabled`, which would drop the focus.
+                                class: if waits { "btn off" } else { "btn" },
+                                "aria-disabled": if waits { "true" } else { "false" },
+                                onmounted: move |e| opener.set(Some(e.data())),
+                                onclick: {
+                                    let name = w.name.clone();
+                                    move |_| {
+                                        if !waits {
+                                            moment.workload.set(Some(name.clone()));
+                                            confirm.set(Some(name.clone()));
+                                        }
+                                    }
+                                },
+                                "Stop"
+                            }
+                        }
+                        if let Some(from) = w.written.clone() {
                             Link { class: "btn", to: Route::Why { from }, "Why its last output" }
                         }
                     }
@@ -236,7 +285,14 @@ pub(crate) fn Programs() -> Element {
                     div { class: "actions",
                         Link { class: "btn", to: Route::why(), "Why" }
                         Link { class: "btn", to: Route::Run {}, "Change spec" }
-                        button { class: "btn", onclick: move |_| stop_open.set(true), "Stop" }
+                        button {
+                            class: "btn",
+                            onclick: {
+                                let name = w.name.clone();
+                                move |_| confirm.set(Some(name.clone()))
+                            },
+                            "Stop"
+                        }
                     }
                 }
             }
@@ -263,7 +319,66 @@ pub(crate) fn Programs() -> Element {
                     dd { "{w.last}" }
                 }
             }
-            if stop_open() {
+            if can_stop && confirming {
+                div {
+                    class: "callout",
+                    style: "margin-top:var(--space-4)",
+                    role: "group",
+                    "aria-label": "Stop {w.name}",
+                    tabindex: "-1",
+                    onmounted: move |e| async move {
+                        let _ = e.set_focus(true).await;
+                    },
+                    onkeydown: move |e| {
+                        if e.key() == Key::Escape {
+                            close();
+                        }
+                    },
+                    div {
+                        "{w.name} stops. Its streams and records stay. If it was started with fx run, the same module, inputs and settings start it again from where it stopped. One started from the Library can't be started again from there yet."
+                    }
+                    pre { class: "code", style: "margin:var(--space-2) 0", "fx stop /proc/{w.name}" }
+                    div { class: "actions",
+                        button {
+                            class: if asking { "btn off" } else { "btn primary" },
+                            disabled: asking,
+                            onclick: {
+                                let name = w.name.clone();
+                                move |_| {
+                                    stopper.send.call(name.clone());
+                                    close();
+                                }
+                            },
+                            "Stop {w.name}"
+                        }
+                        button { class: "btn", onclick: move |_| close(), "Cancel" }
+                        if asking {
+                            span { class: "xs muted", "Another stop is waiting for its answer." }
+                        }
+                    }
+                }
+            }
+            if !place.sample() {
+                p { class: "note", role: "status",
+                    if waits {
+                        "Waiting for admission's answer…"
+                    }
+                }
+            }
+            if let Some(((fine, title, detail), decision)) = answer {
+                div {
+                    class: if fine { "callout calm" } else { "callout" },
+                    style: "margin-top:var(--space-4)",
+                    role: "alert",
+                    span { class: "strong", {title} }
+                    " {detail}"
+                    if let Some(from) = decision {
+                        " Admission's answer: "
+                        Link { class: "mono", to: Route::Why { from: from.clone() }, {from.clone()} }
+                    }
+                }
+            }
+            if whole && confirming {
                 div { class: "callout", style: "margin-top:var(--space-4)",
                     div { {stop_text} }
                     pre { class: "code", style: "margin:var(--space-2) 0", {stop_req} }
@@ -274,10 +389,10 @@ pub(crate) fn Programs() -> Element {
                             title: "This build reads no cluster, so it sends nothing",
                             "Send stop request"
                         }
-                        button { class: "btn", onclick: move |_| stop_open.set(false), "Cancel" }
+                        button { class: "btn", onclick: move |_| confirm.set(None), "Cancel" }
                     }
                     p { class: "note",
-                        "Sending is not wired up yet: this build shows the exact request and stops there."
+                        "This is sample data, so nothing is sent. This is the shape of the request."
                     }
                 }
             }

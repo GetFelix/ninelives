@@ -258,7 +258,7 @@ fn as_sent(id: &str, sent: &Value, accepted: Accepted<'_>) -> Result<()> {
 /// The fields of `sent` that `got` does not hold as they were sent. Admission
 /// adds the owner, may raise the record level, and writes felixd's defaults
 /// for what was left out, so more than was sent is no difference.
-fn differs(sent: &Value, got: &Value) -> Vec<String> {
+pub(crate) fn differs(sent: &Value, got: &Value) -> Vec<String> {
     let same = |key: &str, value: &Value| {
         let found = got.get(key);
         match (key, value) {

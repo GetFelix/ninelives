@@ -62,9 +62,8 @@ own epochs, and the old owner's requests are refused by L2 whatever their epoch.
 If the volume later comes back to a VM it was with before, an attach of an older
 claim of that VM's is no longer refused by the fence. It still can't write beside
 another one (L6).
-[0033](../decisions/0033-vm-volumes-on-xfs.md) moves volumes and cached images to an
-XFS partition, where a snapshot, a roll back and a volume from an image share blocks.
-That is not built.
+On the XFS partition of [0033](../decisions/0033-vm-volumes-on-xfs.md) a snapshot, a roll
+back, and a volume from an image or a snapshot share blocks, so each takes a moment.
 
 A volume of a **copy made for a try** ([0035](../decisions/0035-a-copy-is-promised-no-room.md))
 has a mark in its record: `try <copy> <ends> runs`. It isn't counted in what is
@@ -74,8 +73,11 @@ which to end. `Store::end_try` ends one volume and is the only place where the s
 takes data away with no step that asks for it. It refuses a volume without the mark
 (K4 in [copies-and-undo.md](copies-and-undo.md)). It writes `ended` to the record and
 empties the file, which gives the room back while a QEMU still has it open. Then the
-driver stops the VM and deletes the volume as always. Nothing makes a marked volume or
-asks the rule yet: that needs clones, so the XFS partition.
+driver stops the VM and deletes the volume as always. `nl-storage-local` looks every
+100 ms while there is such a volume, and prepares a new one only if the last look is less
+than a second old: with nobody looking, it would take the room of the others. The store is
+one's at a time, so nothing that takes seconds is done with it, such as reading a fetched
+image back to check it.
 
 ### The attach socket
 
@@ -91,11 +93,13 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
 | `open` (1) | driver | VM id, volume id (each a `u8` length and bytes), epoch (`u64`), the VM's desired version (`u64`), mode (`u8`: 0 read-write, 1 read-only), direct (`u8`) |
 | `close` (2) | driver | VM id, epoch |
 | `opened` (3) | storage-local | length (`u64`); the file as `SCM_RIGHTS` |
-| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8) |
+| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8), and for a copy: the clone is there already (9), too many pieces (10), too little free (11), a file system that can't clone (12), a try's own volume (13), nobody looks at the room (14) |
 | `closed` (5) | storage-local | (empty) |
 | `list` (6) | driver | A volume id to go on after, or empty for the start |
 | `attached` (7) | storage-local | Up to 16 volumes attached here, by volume id: VM id, volume id, epoch, version each; and whether there are more (`u8`) |
 | `open-image` (8) | driver | VM id, image id (32 bytes), the image's namespace; answered `opened` with the cached image read-only, or `refused` ([vm-images.md](vm-images.md)) |
+| `ready` (9), `clone` (10) | driver | One VM's part of a copy made for a try: VM id, epoch, the clones' VM, the copy's name, when it ends (`u64`, seconds since 1970), then up to 9 volumes, each with its clone's id. Answered `done` (11, empty) or `refused` |
+| `low` (12) | driver | (empty); answered `stand` (13): up to 60 VMs that have to stand still for want of room |
 
 - **open** checks the epoch against the highest the volume has seen for
   attaching (its own counter, beside the step counter, in the volume's
@@ -124,6 +128,16 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
   there is no epoch: a stale holder can read an ISO, never write it. An
   image the cache does not hold is refused `no such image`; the driver has
   it fetched and asks again.
+- **ready** and **clone** copy a VM's volumes
+  ([copies-and-undo.md](copies-and-undo.md#one-moment)). `ready` comes while the VM
+  runs. It checks that the volumes are this VM's and not a try's themselves, that each is
+  in 20,000 pieces at most and that the room is there (0035), brings their data to the
+  disk, and writes each clone's record and an empty file. `clone` comes with the VM
+  standing still and does one `FICLONE` for each. An empty file is a clone that was never
+  made: it isn't as long as its record, so nobody opens it. A clone is never made twice,
+  since the second would be of another moment. A VM that is off has no claim's epoch to
+  give: its part says 0, and is refused `in use` if a volume is attached after all.
+- **low** is asked every second by a driver that runs a try's VMs.
 - **list** is what the driver's `opened()` and `open_vms()` read: what
   storage-local has recorded on this machine, never the observed entries in
   Felix, which may be old, and which a machine cut off cannot read.
@@ -150,7 +164,42 @@ image"). It is refused while the image is not cached for its namespace,
 which the driver answers by having it fetched. Each step
 fenced by its claim's epoch and keyed, its outcome on the action log. The
 observed entry of a volume adds `owner`, `attached` (the epoch it is
-attached at, or none) and `hosts: [<this machine>]`.
+attached at, or none) and `hosts: [<this machine>]`. If the last step was refused, or
+failed, it has `why`, the reason in at most 200 characters, until that step is taken or
+nothing is left to do. vm-placement writes it into the records of the volume and its VM
+([vm-placement.md](vm-placement.md#what-a-machine-refuses)), and the driver tries again.
+
+**Snapshots.** A volume's desired entry lists the `snapshots` it is to have, by the ids
+that vm-placement gives them, `snap-<hex>`
+([vm-placement.md](vm-placement.md#a-volumes-snapshots)). The driver takes a missing one
+(`snapshot`) before it hands the volume to another VM, never while it is attached, and
+deletes one that is named so and isn't listed (`delete-snapshot`). Others, like those a
+backup takes for as long as it reads them, are never touched, and an entry that
+has no list touches none. `roll_back` names a snapshot and a number. The step `roll-back` is done if
+the number is higher than the record's `rolled`, the last that was finished, so an entry that
+still names an old one does nothing, also after the step's key has dropped out of the
+record. The observed entry has the volume's `snapshots` and `rolled`. An entry with `from`, a
+volume and a snapshot of it here, makes the volume a copy of that. It may have no `owner`: the
+volume is made for no VM yet, and nobody is handed it until one has it.
+
+A volume of a try has `try`, the copy's name, in its desired entry. It is never created
+from that entry, because an empty disk would look like the real one. When the entry has
+it no longer, the step `keep` takes the mark off, if there is room for the whole promise.
+The observed entry says whose it is too, and its state can be `ended`, emptied for the
+room or because its time was over, or `unmade`.
+
+**A volume that is lost.** A machine that is installed again under its old name, or whose
+volumes partition is new, has no file and no record of the volumes it had. To the store
+that looks like a volume never made. The driver knows better: the observed entry holds the
+desired version it last acted on, on the log, and a volume's first step is its create. So
+with nothing on the disk and a step done before, the state is `lost` and no step is taken.
+Its VM doesn't start. An empty disk would let the guest start on nothing, and the next
+backup would replace the good ones. The same goes for a record without its file. A file
+without its record is the other way round: it may be all that is left of somebody's disk,
+so the store refuses a create with `Unrecorded`, and no sweep takes the file. The ways on
+are a person's: delete the volume, or make another from a backup. A delete of one that
+isn't here is written down all the same: its id is used up, and the controller waits for
+that word, `deleted`, as it does for a whole volume.
 
 ## Invariants
 
@@ -165,6 +214,8 @@ attached at, or none) and `hosts: [<this machine>]`.
 - **L6.** While a descriptor that can write a volume is open anywhere on the
   machine, no other is handed for it, and the volume is neither rolled back
   nor deleted.
+- **L7.** A volume that was made is never made again. Where its record, its file or
+  both are gone, nothing takes their place, and it is reported `lost`.
 
 ## Failure modes
 
@@ -174,6 +225,9 @@ attached at, or none) and `hosts: [<this machine>]`.
 | The VM driver restarts while QEMU runs | QEMU keeps its descriptors; the new driver adopts QEMU (NineLives PR 464) and opens nothing | Attachment is QEMU's descriptors, not a session |
 | The VM driver loses track of a QEMU that still runs | A second start's `open` is refused `in use`, and its start fails until that QEMU ends | L6 |
 | An old driver claim tries to open after a new one did | Refused `fenced`; the driver drains | L3 |
+| The machine's volumes partition is new, or a record or a file is gone | The volume is `lost`; its VM doesn't start | L7. Data that is gone is said to be gone |
+| One volume's record can't be read | That volume is refused and its room stays taken; every other goes on | One bad file is one VM's trouble |
+| Power fails in a create | The file is filled under a name of its own, and gets the volume's name after the record is written. What had no record goes at the next start | Nothing half made is ever a disk |
 | `nl-storage-local` restarts mid-request | The driver's request fails and is tried again; an `open` recorded but not sent is harmless, since the next one is at the same epoch | Opens are idempotent per epoch |
 
 ## Security

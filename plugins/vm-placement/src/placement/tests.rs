@@ -74,6 +74,7 @@ fn cluster() -> Placement {
         name: "prod".to_owned(),
         vlan: Some(120),
         copy: None,
+        addr: None,
     });
     p
 }
@@ -1262,6 +1263,7 @@ fn network(name: &str, vlan: Option<u16>) -> Input {
         name: name.to_owned(),
         vlan,
         copy: None,
+        addr: None,
     }
 }
 
@@ -1448,6 +1450,66 @@ fn an_image_is_known_by_its_name_and_filled_from_by_its_id() {
         image: None,
     });
     assert_eq!(refused(&mut p, alone(10, "y")).0, "no_image");
+}
+
+/// guest-leases.md, "cloud-init": a card with ipam's lease for its MAC, on a
+/// network whose prefix is known, gets the address as a static one in its
+/// seed; DHCP before that, for a lease of another MAC, and once it goes.
+#[test]
+fn a_cards_lease_is_its_static_address_in_cloud_init() {
+    let mut p = cluster();
+    let body = json!({"vcpus": 2, "memory_mib": 2048,
+        "disks": [{"size_gib": 20, "boot": true}], "nics": [{"network": "prod"}],
+        "cloud_init": {"user": "ops", "ssh_keys": []}});
+    p.step(decision(1, "web-1", "ninelives:vm/create@1", body));
+    p.step(volume("pve-2", "v1-vars", Some(crate::VARS_BYTES), "web-1"));
+    p.step(volume("pve-2", "v1-d0", Some(20 << 30), "web-1"));
+    let networks = |p: &Placement| -> serde_json::Value {
+        let e: serde_json::Value = serde_json::from_str(&p.vm_entry_of("web-1").unwrap()).unwrap();
+        e["spec"]["cloud_init"]["networks"].clone()
+    };
+    assert_eq!(networks(&p), json!([{"dhcp": true}]));
+    let mac = [2, 0x4e, 0, 0, 0, 0];
+    let lease = |lease| Input::Lease {
+        vm: "web-1".to_owned(),
+        nic: 0,
+        lease,
+    };
+    let address = Ipv4Addr::new(10, 20, 0, 7);
+    // Leased, but the network's prefix isn't known yet: still DHCP.
+    p.step(lease(Some((mac, address))));
+    assert_eq!(networks(&p), json!([{"dhcp": true}]));
+    let addr = NetAddr {
+        prefix: 24,
+        gateway: Some(Ipv4Addr::new(10, 20, 0, 1)),
+        dns: vec![Ipv4Addr::new(10, 20, 0, 2)],
+    };
+    let out = p.step(Input::Network {
+        name: "prod".to_owned(),
+        vlan: Some(120),
+        copy: None,
+        addr: Some(addr),
+    });
+    assert_eq!(power(&out), [("vm-qemu.vm.web-1", json!("on"))]);
+    assert_eq!(
+        networks(&p),
+        json!([{"address": "10.20.0.7/24", "gateway": "10.20.0.1", "dns": ["10.20.0.2"]}])
+    );
+    // A lease for another card's MAC is no address of this one's.
+    p.step(lease(Some(([2, 0x4e, 0, 0, 0, 9], address))));
+    assert_eq!(networks(&p), json!([{"dhcp": true}]));
+    p.step(lease(Some((mac, address))));
+    p.step(lease(None));
+    assert_eq!(networks(&p), json!([{"dhcp": true}]));
+    // A lease of a VM nobody knows changes nothing.
+    assert!(
+        p.step(Input::Lease {
+            vm: "nobody".to_owned(),
+            nic: 0,
+            lease: Some((mac, address)),
+        })
+        .is_empty()
+    );
 }
 
 /// #341 piece 3: an imported VM's firmware and buses, and a create that

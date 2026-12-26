@@ -279,6 +279,31 @@ chunk's id against its bytes after decrypting and before writing; a missing
 or altered chunk stops the restore and names the chunk, and the new volumes
 are deleted.
 
+**As built: a volume from one disk of a backup.** A restore always makes a
+new volume and never writes over one (#336). It is `volume/create@1` with
+`"backup": {"vm", "id", "disk"}` in place of `image`, `disk` being the disk's
+place in the backup (plan-request-shapes.md, "Restore from a backup"), so
+placement and room are a create's. A VM comes back by restoring each of its
+disks so and making a VM that names the new volumes; restoring in place is
+a stop, a delete that keeps the volumes, and a create with the restored
+ones. On the machine the volume's entry names the backup, and
+`storage-local`:
+
+1. begins a file of the entry's length out of the store's sight
+   (`.<volume>.restore`), refused if the volume exists or there is no room;
+2. has `nl-backup restore --vm VM --backup ID --into N=FD` write the disk
+   into it, each chunk checked against its id (B3), refused when the disk is
+   longer than the volume (a longer volume reads as zeros past the disk);
+3. makes that file the volume with the create step (`CreateRestored`), which
+   flushes it and looks again at its length and the room.
+
+A restore that fails removes its file, and the volume's status says why
+(`its backup: chunk … missing or altered`, `no such backup`, …); it is tried
+again 10 minutes later, until somebody deletes the volume. A file left by a
+restore that stopped with the program goes at its next start. Not yet: the
+backup's record does not carry each disk's length, so a client sizing the
+volume reads the error or the backup's manifest.
+
 ## Invariants
 
 - **B1.** Nothing reaches the bucket unencrypted except `config`.

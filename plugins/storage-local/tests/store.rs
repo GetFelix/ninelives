@@ -1406,3 +1406,106 @@ fn a_snapshot_opens_to_read_for_a_backup() {
         Err(StepError::NoSnapshot)
     ));
 }
+
+/// A volume made from a backup: the restore writes a file out of the
+/// store's sight, and only that file, at the asked length, becomes the
+/// volume. Without it nothing is made; with a volume already there no file
+/// is begun; and one left by a stop is gone at the next start.
+#[test]
+fn a_restored_file_becomes_the_volume() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    let restored = |length| Action::CreateRestored {
+        length,
+        owner: Some(id("web-1")),
+    };
+    // No restore wrote one: refused, nothing made.
+    assert!(matches!(
+        store.step(&step("r0", 1, 1, restored(4 * MIB))),
+        Err(StepError::Mismatch(_))
+    ));
+    assert!(!file(&dir, "r0").exists());
+
+    let fd = store.restore_target(&id("r0"), 4 * MIB).unwrap();
+    let staged = dir.0.join("volumes").join(".r0.restore");
+    assert_eq!(fs::metadata(&staged).unwrap().len(), 4 * MIB);
+    std::os::unix::fs::FileExt::write_at(&fs::File::from(fd), b"from the backup", MIB).unwrap();
+    // Another length than the file's: refused, the file kept for the right one.
+    assert!(matches!(
+        store.step(&step("r0", 1, 2, restored(8 * MIB))),
+        Err(StepError::Mismatch(_))
+    ));
+    assert!(staged.exists());
+    assert_eq!(
+        store.step(&step("r0", 1, 3, restored(4 * MIB))).unwrap(),
+        Outcome::Applied
+    );
+    assert!(!staged.exists());
+    let bytes = fs::read(file(&dir, "r0")).unwrap();
+    assert_eq!(&bytes[MIB as usize..MIB as usize + 15], b"from the backup");
+    assert_eq!(record(&dir, "r0").length, 4 * MIB);
+    // The same step again is replayed, and the volume is not begun again.
+    assert_eq!(
+        store.step(&step("r0", 1, 3, restored(4 * MIB))).unwrap(),
+        Outcome::Replayed
+    );
+    assert!(matches!(
+        store.restore_target(&id("r0"), 4 * MIB),
+        Err(StepError::Exists { .. })
+    ));
+    // Too long for the room: no file begun.
+    assert!(matches!(
+        store.restore_target(&id("r1"), 128 * MIB),
+        Err(StepError::BadLength | StepError::NoRoom { .. })
+    ));
+    assert!(!dir.0.join("volumes").join(".r1.restore").exists());
+
+    // A restore under way when the program stopped: gone at the next start.
+    drop(store.restore_target(&id("r2"), 4 * MIB).unwrap());
+    drop(store);
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    assert!(!dir.0.join("volumes").join(".r2.restore").exists());
+    assert!(matches!(
+        store.step(&step("r2", 1, 1, restored(4 * MIB))),
+        Err(StepError::Mismatch(_))
+    ));
+    // Given up: the file goes.
+    drop(store.restore_target(&id("r3"), 4 * MIB).unwrap());
+    store.abandon_restore(&id("r3")).unwrap();
+    assert!(!dir.0.join("volumes").join(".r3.restore").exists());
+}
+
+/// A restore can write for hours, so its volume's length is promised from the
+/// start, once, and given back when it is given up.
+#[test]
+fn a_restore_is_promised_its_room() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    let owner = || Some(id("web-1"));
+    let other = Action::Create {
+        length: 40 * MIB,
+        owner: id("web-2"),
+    };
+    drop(store.restore_target(&id("r0"), 40 * MIB).unwrap());
+    assert_eq!(store.facts().unwrap().allocated, 40 * MIB);
+    assert!(matches!(
+        store.step(&step("d0", 1, 1, other.clone())),
+        Err(StepError::NoRoom { .. })
+    ));
+    assert!(matches!(
+        store.restore_target(&id("r1"), 40 * MIB),
+        Err(StepError::NoRoom { .. })
+    ));
+    // Begun again, and then the volume: neither is counted twice.
+    drop(store.restore_target(&id("r0"), 40 * MIB).unwrap());
+    let made = Action::CreateRestored {
+        length: 40 * MIB,
+        owner: owner(),
+    };
+    store.step(&step("r0", 1, 1, made)).unwrap();
+    assert_eq!(store.facts().unwrap().allocated, 40 * MIB);
+
+    drop(store.restore_target(&id("r2"), 20 * MIB).unwrap());
+    store.abandon_restore(&id("r2")).unwrap();
+    assert_eq!(store.facts().unwrap().allocated, 40 * MIB);
+}

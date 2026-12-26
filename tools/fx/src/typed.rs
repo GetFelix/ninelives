@@ -332,7 +332,8 @@ pub(crate) async fn describe<L: Log>(control: &L, vm: &str) -> Result<(Value, u6
     Ok((body, described.decision, described.seen))
 }
 
-/// VM `vm`'s description as admission last granted it, or why there is none.
+/// VM `vm`'s description as admission last granted it and vm-placement did
+/// not refuse it, or why there is none.
 async fn description<L: Log>(control: &L, vm: &str) -> Result<vms::Described, String> {
     Ok(match vms::described(control, vm).await.map_err(read)? {
         Found::There(described) => described,
@@ -348,6 +349,20 @@ async fn description<L: Log>(control: &L, vm: &str) -> Result<vms::Described, St
             return Err(format!(
                 "no description of VM {vm} in wl.admission.out in {CONTROL} from offset {from} \
                  on, and what is before was not read"
+            ));
+        }
+        Found::Unanswered { decision } => {
+            return Err(format!(
+                "vm-placement in {CONTROL} has not answered the decision about VM {vm} at \
+                 wl.admission.out:{decision} yet, so what {vm} has is not known; try again once \
+                 it has"
+            ));
+        }
+        Found::AnswerUnread { decision } => {
+            return Err(format!(
+                "vm-placement's answer to the decision about VM {vm} at \
+                 wl.admission.out:{decision} is further back in wl.vm-placement.out in {CONTROL} \
+                 than was read, so what {vm} has is not known"
             ));
         }
     })

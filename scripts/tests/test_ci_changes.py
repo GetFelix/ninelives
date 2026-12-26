@@ -219,7 +219,8 @@ class Compute(unittest.TestCase):
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
                   "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
                   "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "scripts/init_toolchain.py",
-                  "scripts/init-build.sh", "scripts/image_inventory.py", ".github/workflows/ci.yml"):
+                  "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
+                  "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
 
     def test_others_do_not(self):

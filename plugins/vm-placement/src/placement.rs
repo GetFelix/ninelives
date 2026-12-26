@@ -256,6 +256,9 @@ pub struct HaOut {
     pub disks: Vec<String>,
     /// It names its machine and runs on no other.
     pub stays: bool,
+    /// Its spread group, `<owner>/<spread>`, which vm-ha keeps apart where
+    /// it has a choice.
+    pub spread: Option<String>,
 }
 
 /// The grace of a VM that names its machine: a hundred years without the
@@ -267,8 +270,13 @@ impl HaOut {
     pub fn write(&self) -> Vec<u8> {
         let mut value = json!({"format": 1, "machine": self.machine, "start": self.start,
             "vcpus": self.vcpus, "memory_mib": self.memory_mib, "disks": self.disks});
-        if let (true, Some(map)) = (self.stays, value.as_object_mut()) {
-            map.insert("grace_s".to_owned(), STAYS_S.into());
+        if let Some(map) = value.as_object_mut() {
+            if self.stays {
+                map.insert("grace_s".to_owned(), STAYS_S.into());
+            }
+            if let Some(spread) = &self.spread {
+                map.insert("spread".to_owned(), spread.as_str().into());
+            }
         }
         value.to_string().into_bytes()
     }
@@ -646,6 +654,8 @@ pub struct VolumeOut {
     pub restoring: Option<String>,
     /// The snapshot it was made from, as `volume/snapshot`.
     pub from: Option<String>,
+    /// The backup's disk it was made from.
+    pub backup: Option<body::BackupAsk>,
     /// What its machine refuses to do for it now, and why. It is tried again.
     pub refused: Option<String>,
     /// Kept on two machines (0022), which volume-copies chooses.
@@ -669,6 +679,9 @@ impl VolumeOut {
                 if let Some(value) = value {
                     map.insert(name.to_owned(), json!(value));
                 }
+            }
+            if let Some(b) = &self.backup {
+                map.insert("backup".to_owned(), json!(b));
             }
             if self.deleting {
                 map.insert("deleting".to_owned(), json!(true));
@@ -836,7 +849,8 @@ impl Vol {
     /// Whether its file is made, or is to be: once a VM has had it, since a file
     /// always has a VM, or at once from a snapshot, which may be deleted later.
     fn filed(&self) -> bool {
-        self.owner.is_some() || self.rare.past.from.is_some()
+        let past = &self.rare.past;
+        self.owner.is_some() || past.from.is_some() || past.backup.is_some()
     }
 
     /// What storage-local is told of it, if anything is.
@@ -872,6 +886,7 @@ impl Vol {
             snapshots: self.rare.past.snaps.iter().map(Snap::out).collect(),
             restoring: self.restoring(),
             from: self.rare.past.from.as_ref().map(|from| from.name.clone()),
+            backup: self.rare.past.backup.clone(),
             two: self.rare.two.is_some(),
         }
     }
@@ -2249,9 +2264,17 @@ impl Placement {
         if let Err(why) = self.within(&by, &Used::default(), &quota::volume(bytes)) {
             return refused(cause, Of::Volume, name, why, Vec::new());
         }
+        // A restore is placed now, where the person says or where there is
+        // room, and its file is made at once: the disk is written into it
+        // before any VM has it (vm-backup.md, "Restore").
+        let on_now = ask
+            .backup
+            .as_ref()
+            .map(|_| ask.on.clone().unwrap_or_default());
+        let on = ask.on.as_ref().or(on_now.as_ref());
         // Placed now only when the person says where. Its file is made with
         // the first VM that uses it, since a file always has a VM.
-        let (host, passed) = match &ask.on {
+        let (host, passed) = match on {
             None if self.unplaced >= MAX_UNPLACED => {
                 return refused(cause, Of::Volume, name, Refusal::Unplaced, Vec::new());
             }
@@ -2287,7 +2310,14 @@ impl Placement {
                 owner: None,
                 written: None,
                 file: File::default(),
-                rare: Rare::default(),
+                rare: RareVol {
+                    past: Past {
+                        backup: ask.backup,
+                        ..Past::default()
+                    },
+                    ..RareVol::default()
+                }
+                .into(),
             },
         );
         Answer {
@@ -2318,7 +2348,7 @@ impl Placement {
                 Vec::new(),
             )
         };
-        if ask.from.is_some() || ask.image.is_some() {
+        if ask.from.is_some() || ask.image.is_some() || ask.backup.is_some() {
             return not("a volume of two copies from an image, a snapshot or a backup");
         }
         if ask.on.as_ref().is_some_and(|on| on.machine.is_some()) {
@@ -2759,6 +2789,7 @@ impl Placement {
                 memory_mib: u64::from(vm.ask.memory_mib),
                 disks: disks.map(|v| v.id.clone()).collect(),
                 stays: vm.ask.machine.is_some(),
+                spread: (vm.ask.spread.as_ref()).map(|s| format!("{}/{s}", vm.owner)),
             })
         };
         let (was_ha, now_ha) = (ha(was), ha(now));
@@ -2909,7 +2940,13 @@ impl Placement {
         };
         if !vm.vars_written {
             vm.vars_written = true;
-            let value = volume_entry(&vm.host, Some(name), crate::VARS_BYTES, vm.of_try());
+            let mut value = volume_entry(&vm.host, Some(name), crate::VARS_BYTES, vm.of_try());
+            // vm-ha may have started it here, or may start it back on a
+            // machine it was on: the file was elsewhere, and a new one does.
+            let two = |d: &String| self.vols.get(d).is_some_and(|v| v.rare.two.is_some());
+            if vm.disks.iter().all(two) {
+                value.insert("anew".to_owned(), json!(true));
+            }
             step.out.push(Output::Desired {
                 key: volume_key(&vm.vars),
                 value: serde_json::to_vec(&value).ok(),
@@ -3290,6 +3327,10 @@ fn vm_entry(
                 Source::Image { id, namespace } => json!({
                     "image": id, "namespace": namespace, "serial": d.serial,
                     "read_only": d.read_only, "boot": d.boot
+                }),
+                Source::Replicated { volume, start } => json!({
+                    "volume": volume, "provider": "storage-replicated", "start": start,
+                    "serial": d.serial, "read_only": d.read_only, "boot": d.boot
                 }),
             };
             // Virtio is what an entry without a bus means, so a VM's entry

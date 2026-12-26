@@ -33,6 +33,8 @@ The network is the other copy's other way to be seen: two copies can both answer
 
 Only machines that hold a current copy of every disk can run the VM without copying, and for 0022 that is the other machine in `hosts`. It prefers that machine even if the lost one is back, because the lost one may have answered writes it never flushed. If that machine has no room, the VM waits and is reported `waiting` with the reason; it is not squeezed onto a machine that would have to copy the disk first.
 
+Among the machines that can take it, one without another VM of its `spread` group (vm-placement.md, "Where a VM goes") comes first, then the one with the most memory left. Where every one has such a VM, it starts there all the same, and its report says `"apart": false`: a group that runs beside itself is better than a VM that doesn't run. A VM that names its `machine` never moves (its grace is a hundred years).
+
 ### A machine that comes back
 
 Its driver finds a higher epoch on its disks, or reads the new placement once it reaches Felix, and drains: stops the VM, removes the port, reports `fenced`. `vm-ha` takes nothing back to it on its own.
@@ -56,7 +58,7 @@ Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s
 
 | Reads | Key | Value |
 |---|---|---|
-| `wl.vm-placement.out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks", "grace_s"}`; no value once the VM is deleted |
+| `wl.vm-placement.out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks", "grace_s", "spread"?}`, `spread` the VM's group as `<owner>/<name>`; no value once the VM is deleted |
 | `wl.volume-copies.out` | `volume/<volume>` | `hosts`, the machines with a current copy. Such a volume is fenced; a disk with no record here is not |
 | `wl.ipam.out` | `port/<vm>` | `{"format": 1, "machine"}`: where the VM's port is now |
 | `obs.vm-qemu` | `vm-qemu.host.<host>` | `incarnation`, `vcpus`, `memory_mib`, from that machine's VM driver alone (0009) |
@@ -65,7 +67,7 @@ Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s
 |---|---|
 | `port/<vm>` | `{"format": 1, "from", "to"}`: move the port first |
 | `moved/<vm>`, and `start/<volume>` for each disk | `{"format": 1, "number", "machine"}`: the new start, for vm-placement and for volume-copies. A VM's is under `moved/` so that it is never read as a volume's |
-| `report/<vm>` | `{"format": 1, "state"}`: `moving` (with `to`), `moved` (`to`, `start`), `lost` (`disk`), `waiting`, `refused` |
+| `report/<vm>` | `{"format": 1, "state"}`: `moving` (with `to`), `moved` (`to`, `start`), `lost` (`disk`), `waiting`, `refused`; a move that put the VM beside another of its spread group has `"apart": false` |
 
 **The lease is the driver's voice.** felixd's leases are kept in its caches,
 not on the log, so a deterministic step can't read them. A machine has its

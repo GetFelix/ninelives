@@ -94,7 +94,9 @@ pub struct MemLog {
     pub versions: HashMap<(String, String), u64>,
     /// How long listing a cache takes.
     pub delay: std::time::Duration,
-    /// How long a page of a stream takes.
+    /// How long each question about a stream takes.
+    pub answer: std::time::Duration,
+    /// How long a page of a stream takes, on top of that.
     pub slow: HashMap<String, std::time::Duration>,
     /// What listing a cache fails with.
     pub broken: Option<ReadError>,
@@ -151,6 +153,9 @@ impl Log for MemLog {
     /// refused past it or below the oldest offset held.
     async fn page(&self, stream: &StreamRef, from: u64, end: u64) -> Result<Page, ReadError> {
         assert!(end - from <= 256);
+        if !self.answer.is_zero() {
+            tokio::time::sleep(self.answer).await;
+        }
         if let Some(slow) = self.slow.get(&stream.name) {
             tokio::time::sleep(*slow).await;
         }
@@ -199,6 +204,9 @@ impl Log for MemLog {
     }
 
     async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
+        if !self.answer.is_zero() {
+            tokio::time::sleep(self.answer).await;
+        }
         let records = self.served(stream)?;
         Ok(records.iter().map(|r| r.offset + 1).max().unwrap_or(0))
     }

@@ -1,6 +1,6 @@
 # The compute profile's users and groups in the production image, after the
-# variant's: the four services that run VMs on a worker (init.toml here),
-# each under a uid of its own, the groups two of them give the socket
+# variant's: the services that run VMs on a worker (init.toml here), each
+# under a uid of its own, the groups some of them give the socket
 # directories their peers enter, and the VM driver's pool of QEMU slots.
 
 # net-bridge's helper, which makes the bridges and taps (net-bridge.md).
@@ -17,7 +17,7 @@ name = "net-bridge"
 gid = 1301
 
 # The group of /run/ninelives/net-bridge, where the taps socket is: the VM
-# driver and the guest DHCP responder are in it (their `groups`), and
+# driver, the guest DHCP responder and the tunnel's list are in it (their `groups`), and
 # net-bridge's own gid, which /dev/net/tun is given, stays its alone.
 [[group]]
 name = "net-bridge-taps"
@@ -80,3 +80,56 @@ gid = 1306
 [[group]]
 name = "storage-local-attach"
 gid = 1307
+
+# Who is in the machines' tunnel (tunnel.md): the one uid net-bridge takes
+# the list of other machines from.
+[[user]]
+name = "tunnel"
+uid = 1308
+gid = 1308
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T100: says who is in the machines' tunnel, under a uid of its own"
+
+[[group]]
+name = "tunnel"
+gid = 1308
+
+# storage-replicated's service, the volumes on two machines
+# (storage-replicated.md).
+[[user]]
+name = "storage-replicated"
+uid = 1311
+gid = 1311
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T95: the copies of volumes on two machines, and the port their other holders reach, under a uid of its own"
+
+[[group]]
+name = "storage-replicated"
+gid = 1311
+
+# The group of /run/ninelives/storage-replicated, where its attach socket and
+# what it has promised of the partition are: the disk relay and storage-local
+# are in it. The socket answers the relay's uid alone.
+[[group]]
+name = "storage-replicated-attach"
+gid = 1312
+
+# The disk relay, between the VM driver and storage-replicated's service.
+[[user]]
+name = "disk-relay"
+uid = 1313
+gid = 1313
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T95: holds VMs' disk connections, whose bytes are the guests', with no network and no file"
+
+[[group]]
+name = "disk-relay"
+gid = 1313
+
+# The group of /run/ninelives/disk-relay: the VM driver is in it.
+[[group]]
+name = "disk-relay-attach"
+gid = 1314

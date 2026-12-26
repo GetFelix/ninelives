@@ -201,6 +201,10 @@ are a person's: delete the volume, or make another from a backup. A delete of on
 isn't here is written down all the same: its id is used up, and the controller waits for
 that word, `deleted`, as it does for a whole volume.
 
+One kind may be made anew, and its entry says so (`"anew": true`): the firmware settings of a
+VM whose disks are all of two copies. vm-ha starts such a VM on another machine when its own is
+lost, the settings' file was on the lost one, and the last step on it was that machine's.
+
 ## Invariants
 
 - **L1.** No descriptor leaves `nl-storage-local` but over the attach

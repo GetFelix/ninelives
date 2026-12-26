@@ -13,7 +13,17 @@ publish = false
 # library the join and the issuer already carry and rustls's provider for
 # the S3 connection, and rustix to read a snapshot's extents.
 [features]
-host = ["dep:ring", "dep:rustix", "dep:getrandom", "dep:rustls", "dep:nl-vm-images"]
+host = ["call", "upload", "dep:getrandom"]
+
+# What a service on the machine asks `nl-backup serve` with, and no more.
+call = ["dep:rustix"]
+
+# An image's way to the bucket by signed links, for fx on people's computers
+# too, so with nothing of Linux's.
+upload = ["dep:ring", "dep:rustls", "dep:nl-vm-images"]
+
+# A bucket on this machine, for tests alone.
+standin = ["host"]
 
 [dependencies]
 # The controller's state is a snapshot's, and the workload reads JSON records.
@@ -22,17 +32,18 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 # A driver's principal, from its machine's name and incarnation (0009).
 sha2 = { version = "0.11.3", default-features = false }
 
-[target.'cfg(target_os = "linux")'.dependencies]
 ring = { version = "0.17.14", default-features = false, optional = true }
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
-# Not used directly: ring's randomness for manifest nonces, with its
-# /dev/urandom fallback off, as in the join.
-getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"], optional = true }
 # The S3 connection, on ring, as the join's: TLS 1.2 and 1.3 against the CA
 # certificates the machine's config names.
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 # A VM image's record and the checks on its fetch (vm-images.md).
 nl-vm-images = { path = "../vm-images", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"], optional = true }
+# Not used directly: ring's randomness for manifest nonces, with its
+# /dev/urandom fallback off, as in the join.
+getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"], optional = true }
 
 [lints]
 workspace = true

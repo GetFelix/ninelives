@@ -9,7 +9,7 @@ Mission control shows a NineLives cluster on one screen, in a browser, as a
 desktop app or on a phone. Its main pages each answer a question: Overview
 (where the cluster stands and what needs you), Programs (is each program keeping
 up, with its records, lease history, effects, spec and state), Run (start new
-work: plan it against admission, then submit), Cluster (which machines are up and
+work: an entry of the Library, or a WebAssembly module of your own), Cluster (which machines are up and
 what each runs, at any past moment), Capacity (how much room is left and what
 happens if a machine is lost), Requests (what was asked for, and admission's
 answers), Why (what caused this record, the same walk as `fx why`) and Stats (how
@@ -146,8 +146,8 @@ plugin never changes a role by itself.
 - It does not fill every page from a cluster yet. The desktop build shows a
   cluster on Overview, Programs, Machines and each machine's page, Names,
   Requests, Why, Audit (one of its sources), the resource tree and the request
-  strip, starts entries from the Library and stops a program from Programs. Run
-  opens the Library and gives the `fx run` command, and starts nothing itself;
+  strip, starts entries from the Library, runs a module of the person's own from
+  Run and stops a program from Programs;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
@@ -163,7 +163,8 @@ plugin never changes a role by itself.
   page.
 - It does not write anything fx cannot: `fx run`'s spec through intake, a
   stop request for one workload, and the machine operations in 0014. In this
-  build the start of a library entry and the stop of one program are wired up.
+  build the start of a library entry, the run of a module of one's own and the
+  stop of one program are wired up.
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
 - It has no users, groups, roles, passwords, second factors or sessions of
@@ -215,7 +216,11 @@ and client certificate:
 | Requests | the last 50 on `sys.intake`, for workloads and for VMs, volumes, networks and the like, and admission's answers on `wl.admission.out`. The copies of rules and revocations that nodes write there are no requests, and are left out |
 
 It looks every two seconds, and every read is bounded, so a look costs the
-same however long the streams are. What a bound leaves out is shown as "not
+same however long the streams are. A record is read once: while a stream has
+not moved, a look asks only where it ends. After a look that took longer than
+two seconds it rests for as long as the look took. Over a link with a 20 ms
+round trip, 5,000 programs take under 10 seconds the first time and under 6
+after that, and a test holds it to both. What a bound leaves out is shown as "not
 known", and so is how far behind a workload is when an input it has read from is
 gone, or when a machine has it and it has no output stream. Lease history and
 effects are not read yet. Machine figures (CPU, memory, disk, network) need the
@@ -300,9 +305,9 @@ meanwhile. When the answer to the request itself is lost, the page says that it 
 arrived and where to look, and never that nothing was sent.
 
 The checks and the request are `ninelives-start`'s, which `fx library start`
-uses too, so both start the same thing or refuse it for the same reason. The app
-never uploads a module: when a cluster lacks one, `fx library start --module`
-puts it there.
+uses too, so both start the same thing or refuse it for the same reason. Starting
+an entry never uploads its module: when a cluster lacks one, `fx library start
+--module` puts it there.
 
 **Stopping a program.** On a cluster, the program picked on Programs has a Stop
 button, unless it is one of the cluster's own or is stopped already. Pressing it
@@ -351,8 +356,47 @@ the page says it is not running and shows the rest.
 
 **Requests** (`/activity`) lists the last 50 requests with admission's answers.
 
-**Run on a cluster** starts nothing itself yet. It leads to the Library, gives the
-`fx run` command for a module of one's own, and links to Requests.
+**Run on a cluster** leads to the Library and has a form that does what `fx run`
+does with a module of your own. You choose a `.wasm` file, of at most 64 MiB (a
+larger one is turned away before it is read), give the program a name (the
+file's is suggested), say which streams it reads and how many machines keep what
+it writes, and add the module's settings, one `name=value` a line. Under More
+are how often it saves its state, the fuel for one record and the memory it may
+use, filled with felixd's defaults.
+
+Beside the form, **Can it run?** shows what the check found. The app reads the
+module without compiling or running it: that it is a valid component, that it
+imports nothing, which workload contract it is on, and whether that contract
+takes settings. The rule and its words are felixd's, and a test of fx's holds
+the two together. Then the app looks at the cluster: whether admission runs, whether the streams exist, whether
+a program of that name already has other settings, inputs or a module, and, for
+a module that needs a recent felixd, whether the machines have it. Every reason
+is listed at once. The check is repeated when the form changes and every ten
+seconds, and Run stays off until it has passed for exactly what is typed.
+
+The app does not compile the module, unlike `fx run`: a desktop app should not
+carry a Wasm engine, and the cluster checks the module anyway. So the cluster is
+the first to run it. A module has no list of the settings it knows, and one it
+does not accept, like anything else only running it would find, shows as a failed
+program with the reason. The page says this before you press Run, and an accepted
+request does not mean the program runs well.
+
+Under it are the request as it will be sent and the `fx run` command for the
+same. `fx run` has no flag for copies or for the fields under More, so when you
+change one the page says the command would ask for the default.
+
+Run uploads the module to the `modules` cache under its sha256 and sends one
+request to `sys.intake`, both as you, then waits up to 30 seconds for
+admission's answer. The answer links to the program and to Why. When the module
+was stored and the request was refused or its answer lost, the page says so. When
+your token may not write one of the two, it names the grant: `cache.write` on the
+`modules` cache, or `stream.publish` on `sys.intake`.
+
+The upload adds no authority. It uses your own grant, the same writes `fx run`
+makes, and the module's key is the hash of its bytes: a felixd that reads it
+checks the hash, so a wrong value under a key is refused, and storing a module
+starts nothing until admission accepts a request that names it. The checks, the
+upload and the request are `ninelives-start`'s, which `fx run` calls too.
 
 A machine is lost when its entry in `nodes` goes away, which felixd lets
 happen when the machine stops renewing it. It stays listed as lost for an
@@ -367,10 +411,6 @@ in `src/pages.rs`). To see this without a
 cluster, add `?state=` and one of `ready`, `empty`, `loading`, `stale`,
 `refused` or `failed` to a page's address in the web build. It is still the
 sample, and still says so.
-
-**Writes (planned, not built).** Submit on Run writes one request to
-`sys.intake`, the same request `fx run` writes. It shows the exact request
-before it is sent, and admission decides.
 
 **Operations (designed, previewed, not sent).** Every operation on a machine
 or a VM is a request made with the person's own credentials and decided by
@@ -471,7 +511,11 @@ in the page's address (`?view=` with the filter terms), so a view is a link.
 through `src/page.rs`. The web build calls the browser's interfaces, because
 the content security policy a host sends with it
 ([`csp.txt`](../../tools/mission-control/csp.txt), 0020) lets no string run as
-code. The desktop and mobile builds use a script in the system's web view.
+code. The desktop and mobile builds use a script in the system's web view for
+the keys. They write the export themselves, to a new file in the person's
+Downloads folder, or in the home directory when there is none, that only the
+person may read, and the page says where it is. The web view could not: the
+window opens no address but the app's own, and a download has another.
 
 **Builds.** `--features web` (the default), `desktop` or `mobile`, built with
 `dx`. Keys: `[` and `]` step the moment, `L` returns to live, `Ctrl K`
@@ -495,11 +539,12 @@ until the reader can check who may read a file there.
 - I1. Every page shows that the data is a sample while it is one: the top bar
   carries a "Sample data" chip on every route.
 - I2. The web build sends nothing, and links no network client. The desktop
-  build connects to the brokers its settings name. It reads, and it writes two
-  things, each a request on `sys.intake`: one that starts an entry of the
-  library, when the person presses Start, and one that stops a program, when
-  the person confirms it. Submit is disabled in both builds, and nothing is
-  sent while the sample is open.
+  build connects to the brokers its settings name. It reads, and it writes only
+  when the person asks: a request on `sys.intake` that starts an entry of the
+  library (Start), one that stops a program (once confirmed), and, for a module
+  of the person's own (Run), the module to the `modules` cache and one request.
+  Submit on the sample's Run is disabled, and nothing is sent while the sample
+  is open.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
   the moment every other page shows, and the top-bar button returns all of
   them to live.
@@ -578,6 +623,17 @@ until the reader can check who may read a file there.
   itself. The answer is kept while the app is open, also when the person goes to
   another page or back to the connection settings, and the next start form
   shows it.
+- **A module of one's own is refused by the checks.** The page lists why, and
+  nothing is written.
+- **The token may not write the module, or may not publish the request.** The
+  page names the grant. If the module was stored before the request was refused,
+  it says that the module is stored and nothing runs from it.
+- **The upload of a module fails part way.** The page says that part of it may be
+  stored and that no request was sent. Trying again writes the same keys.
+- **The answer to a run request is lost, or does not come in 30 seconds.** The
+  page says that the module is stored, that it is not known whether anything
+  runs, and to look under Activity before trying again. It is never sent again
+  by itself. The answer is kept while the app is open.
 - **The answer to a stop is lost, or does not come in 30 seconds.** The page
   says that the program may have been asked to stop, or was asked, and to look
   under Activity before trying again. It is never sent again by itself.
@@ -600,6 +656,9 @@ holds a certificate: it shows the sample only
 Everything it shows from the log is rendered as text, never as markup, so a
 record cannot inject a page element. The Why page and the record views show
 payloads as escaped text or hex.
+
+The desktop build parses the module a person chooses, to read its imports and
+exports. It compiles and runs none of it.
 
 For teams (0016): who a person is comes from the tenant's IdP and what they
 may do from Felix's RBAC and admission's grants, so a compromised or buggy
@@ -639,12 +698,22 @@ not cover yet:
   not move, the back button returns, and `/workloads` opens Programs.
   At 1440 and 1024 px, and in the open drawer at 390, every entry has to be inside
   the window without scrolling.
+- Run a module: unit tests in `tools/start` hold the checks, the refusals and
+  the shown request to what is published, against a cluster in memory. In the
+  desktop build, tests in `src/running.rs` cover a module that is too large, not
+  WebAssembly, on a contract the form can't run, or given settings its contract
+  does not take,
+  the form becoming the request, and what each refusal leaves behind. Tests in
+  `src/run.rs` cover the form, one request at a time and the wording of each
+  outcome. The page check opens each state of the form by address
+  (`/run?state=run-refused`).
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
   them. In the desktop build a unit test reads the app's source: only
-  `src/starting.rs` may name `ninelives-start`, and it may not name an upload or
-  a publish of its own. That crate's tests hold it to a request on `sys.intake`
-  and a module. The reader's own tests hold it to calls that read.
+  `src/starting.rs` and `src/running.rs` may name `ninelives-start`, and neither
+  may name an upload or a publish of its own. That crate's tests hold it to a
+  request on `sys.intake` and a module. The reader's own tests hold it to calls
+  that read.
 - I3: a unit test on the shared moment; manually, `[` on Cluster then Why.
 - I4: a CI check compares `assets/tokens.css` with the shared file's hash
   when the shared file has a home in a repository.

@@ -1,6 +1,6 @@
 # VM image library
 
-Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. **Also decided 2026-12-25:** `nl-links`, on the storage machines, alone holds the bucket's key and signs links for images and backups alike, so no machine that runs VMs holds one; a link reaches the machine that asked over Felix, sealed so only it can read it, on a stream kept in memory for a minute; and images are encrypted in the bucket, as backups are. Everything else on this page is proposed, the encryption scheme below included. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service, fx's commands and the fetch are not.
+Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. **Also decided 2026-12-25:** `nl-links`, on the storage machines, alone holds the bucket's key and signs links for images and backups alike, so no machine that runs VMs holds one; a link reaches the machine that asked over Felix, sealed so only it can read it, on a stream kept in memory for a minute; and images are encrypted in the bucket, as backups are. Everything else on this page is proposed, the encryption scheme below included. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service in [`system/links/`](../../system/links/). and the fetch onto a machine in [`storage-local-driver`](../../plugins/storage-local-driver/) and [`vm-backup`](../../plugins/vm-backup/). `fx image upload`, `list` and `delete` are built in [`fx`](../../tools/fx/). Not yet: `fx image sweep`, and an ISO that a VM names and its machine hasn't got.
 
 ## What it does
 
@@ -140,17 +140,40 @@ bucket"), with the same cipher and a layout a range read can follow:
 
 ### Signed links (`nl-links`)
 
+*Built, [`system/links`](../../system/links/).*
+
 `nl-links` runs on the storage machines, its own user, no capabilities,
-with the bucket's key and the cluster's images key from the cluster's
-secret source. It is backups' link service too ([vm-backup.md](vm-backup.md),
-"Keys and credentials"). It signs S3 requests with Signature Version 4's
+with the bucket's key and the cluster's images key. It is backups' link service too
+([vm-backup.md](vm-backup.md), "Keys and credentials"). It signs S3 requests with Signature Version 4's
 query form, valid for 15 minutes, and opens no connection to the bucket.
+
+**Its keys** are two of the cluster's stored credentials ([credentials.md](credentials.md)),
+in the namespace `system`. It asks the core machines for them when it starts, and has them
+in memory only:
+
+| Name | Target | Value |
+|---|---|---|
+| `bucket` | `{"bucket": "https://<host>[:<port>]/<bucket>[/<prefix>]"}`, and no other bucket. Without a prefix it is `ninelives` | `<region>:<access key>:<secret key>` |
+| `images-key` | `{"cluster": "images-key"}` | 32 bytes, drawn on a core machine by `credential/make` |
+
+The address is the credential's target, so whoever may change where images go has to give the
+key again, and no key is ever used for another store. `nl-links` follows what the core
+machines say of the two. A new version of `bucket` is signed with within a second. Once every
+version is ended, it signs nothing. If a value can't be read, it says so in the init's log and
+goes on with the one before.
+
+Of `images-key` it takes the **oldest** version that isn't ended. Each image's key is wrapped
+with it, and no record says with which version, so a second version would open none of the
+images there are. `credential/end` refuses the first ([credentials.md](credentials.md)).
 
 A machine asks on `plg.vm.images.links.read`, on which only compute machines' storage-local
 may publish. A person asks through admission ([Requests](#requests)), whose decision says who
 it was and that they hold the grant: so `nl-links` needs no list of anybody's grants, and one
-stream for every namespace. It takes no request, of either kind, that is older than two
-minutes. A request has:
+stream for every namespace. It takes no decision that is older than two minutes, and a
+machine's request only as it comes. A person's waits up to 5 seconds for `images` to have
+acted on what they asked just before, four of one person's at a time. Each storage machine's `nl-links` answers every request,
+and who asked takes the first answer, so no request waits for a machine that is away. A
+request has:
 
 | Field | Value |
 |---|---|
@@ -168,14 +191,16 @@ minutes. A request has:
 - `upload` and `abort`: who made the image's record, while its state is
   `uploading`. Each part's link signs that part's `x-amz-checksum-sha256`
   header from the record, so the store refuses other bytes.
+- `create`: for an image with no entry, or one whose upload was given up.
 - `delete`: for an image whose entry is gone.
 
 The answer goes on `plg.vm.images.links.reply`, an in-memory stream kept
 for a minute: the request's id in the clear, so that each requester passes
 over the others' answers, then the answer sealed to the request's key: X25519 with an ephemeral key of
 `nl-links`'s own, HKDF-SHA256 to a ChaCha20-Poly1305 key, the request id as
-associated data. Only the requester can open it, and nothing keeps it once
-read. A refusal goes back the same way, with its reason. The answer to
+associated data. A requester follows the stream before it asks, since Felix has
+no way to read what came earlier on one that is in memory. Only the requester can
+open the answer, and nothing keeps it once read. A refusal goes back the same way, with its reason. The answer to
 `create` carries the image's new key and its wrapped form; the answers to
 `upload` and `read` carry the key.
 
@@ -183,17 +208,30 @@ read. A refusal goes back the same way, with its reason. The answer to
 
 | Command | What it does |
 |---|---|
-| `fx image upload <file> --name <name> [--kind disk\|iso] [--sha256 <hex>] [--system]` | Checks `--sha256` against the file, converts a qcow2 to raw, reads it once for the id and which blocks hold data, gets the image's key with the `create` link, reads it again to encrypt and hash the object's parts, writes the record (`uploading`), gets the part links, sends the parts (four at a time) and completes the upload, then marks it `uploaded` |
-| `fx image list` | Name, kind, length, id, state, and the VMs that name each |
-| `fx image delete <name or id>` | Removes the record, then deletes the object by a link |
+| `fx image upload <file> --name <name> [--kind disk\|iso] [--sha256 <hex>] [--store-ca <file>]` | Checks `--sha256` against the file, converts a qcow2 to raw, reads it once for the id and which blocks hold data, gets the image's key with the `create` link, reads it again to encrypt and hash the object's parts, writes the record (`uploading`), gets the part links, sends the parts (four at a time) and completes the upload, then marks it `uploaded` |
+| `fx image list` | Name, kind, length, id and state |
+| `fx image delete <name>` | Gives up an upload that never ended, removes the record, then deletes the object by a link |
 | `fx image sweep` | Lists `images/` in the bucket by a link and deletes objects no record names |
+
+`images` and `vm-placement` hear of things in their own time, so a disk asked for right after
+its image's upload can be refused as `no_image` for a moment. `fx volume create` and
+`fx vm create` ask again for up to ten seconds while the library has the image and
+`vm-placement` says it hasn't.
+
+A name is `<namespace>/<name>`, or `<name>` for `default/<name>`. fx takes an image as an ISO
+if it has a CD's volume descriptor, and as a disk otherwise. It reaches the bucket at the host in
+the link it is given, and trusts the CAs that the computer trusts, since the bucket may well be a
+cloud's, or those in `--store-ca` (`FX_STORE_CA`), for one with the cluster's own. Whoever stands
+between the two sees what whoever runs the bucket sees: names, sizes and encrypted bytes.
 
 An upload that stops can start again from its record, on any computer that
 has the file: the observed entry's `uploading` state names the writer and
 the store's upload id, which opens nothing without a link, and the `upload`
 answer has the image's key. fx asks the store which parts it holds and sends
 the rest. fx checks each part against the record before sending it, so a file
-that changed in between sends nothing under a nonce already used.
+that changed in between sends nothing under a nonce already used. Links that got too old while
+parts were sent are asked for again. An upload that the store ended and the library never heard of
+can't be told from one that was given up, so fx asks for the image to be deleted and uploaded again.
 
 ### A VM names an image
 
@@ -245,14 +283,16 @@ for an image it does not hold:
 
 1. storage-local makes a temporary file of the image's length and hands
    its descriptor, with the record, to `nl-backup`'s `image-fetch` step,
-   the machine's one process that reaches the bucket (vm-backup.md). For a
+   the machine's one process that reaches the bucket
+   ([vm-backup.md](vm-backup.md#nl-backups-socket)). For a
    volume from an image, storage-local's driver does this when the store
    refuses `create-from-image` because the cache lacks the image for the
-   namespace, then takes the step again (built:
-   `plugins/storage-local-driver/src/fetch.rs`, with the record, the read
-   over Felix and the step's child as its source).
-2. `nl-backup` asks `nl-links` for a read link and the image's key, and
-   reads the object 8 blocks at a time. Each block is opened, which checks
+   namespace, then takes the step again. The driver reads the record from
+   the library's view, and asks `nl-links` for the read link and the image's
+   key, for 30 seconds: with no answer it tries again later.
+2. `nl-backup` reads the object 8 blocks at a time, in one GET, so a large
+   image may take longer than its link is good for. If the connection breaks
+   it goes on over another, while the link still is. Each block is opened, which checks
    it, and written at its place in the image; a range with a block that
    does not open is read once more, then the fetch fails. Absent blocks
    are left as holes, so a sparse image stays sparse. Each object part's
@@ -373,6 +413,7 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 | A block opens only under its image's key, id and index; absent blocks read as zeros; a wrapped key opens only under its namespace | Unit |
 | A VM boots from an uploaded ISO and from a cloud image, each named by id | The test image, with the driver, storage-local and an S3-compatible store |
 | A fetch that stops part way leaves no cached file; the next fetch completes | Integration |
+| An image goes up through fx, `images` and `nl-links` into a bucket and comes back with the same bytes; an upload that stopped goes on; a delete leaves nothing; `nl-backup serve` brings one into the cache | Integration, against a bucket on the same machine (`nl_vm_backup::standin`) |
 | A 4 GiB image uploaded and fetched onto two machines at once, timed | The test cluster |
 
 ## Open questions

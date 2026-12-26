@@ -177,9 +177,16 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
     }
     match roll(14) {
         0..=2 => {
-            let body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
+            let mut body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
                 "disks": [{"size_gib": 1, "boot": true}, {"size_gib": 2}],
                 "cloud_init": {"user": "ann", "ssh_keys": [KEY]}});
+            // Now and then an imported system's: BIOS, SCSI and SATA, left off.
+            if roll(3) == 0 {
+                body["firmware"] = json!("bios");
+                body["start"] = json!(false);
+                body["disks"][0]["bus"] = json!("scsi");
+                body["disks"][1]["bus"] = json!("sata");
+            }
             asked(at, by, "vm/create", &vm, body)
         }
         3 | 4 => {

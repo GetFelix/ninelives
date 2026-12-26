@@ -68,7 +68,9 @@ pub struct DiskAsk {
     /// The bus the guest sees it on: `virtio` when left out, or `scsi` or
     /// `sata` for a system installed elsewhere without virtio's driver
     /// (vm-import.md, "Disks and firmware").
-    #[serde(default, skip_serializing_if = "is_default")]
+    // Never skipped when it's the default: the controller's snapshot is
+    // postcard, which reads fields by place, not by name.
+    #[serde(default)]
     pub bus: BusAsk,
 }
 
@@ -91,16 +93,8 @@ pub enum FirmwareAsk {
     Bios,
 }
 
-fn is_default<T: Default + PartialEq>(v: &T) -> bool {
-    *v == T::default()
-}
-
 fn yes() -> bool {
     true
-}
-
-fn is_yes(v: &bool) -> bool {
-    *v
 }
 
 /// Where a volume made by itself goes, when the person decides early.
@@ -184,11 +178,11 @@ pub struct VmAsk {
     pub on: BTreeSet<String>,
     /// The firmware it boots with. A reconfigure may change it; it takes
     /// effect at the VM's next start, as the rest does.
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     pub firmware: FirmwareAsk,
     /// A create's: false makes the VM and leaves it off, as an import
     /// does until it is looked at (vm-import.md). A reconfigure has none.
-    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    #[serde(default = "yes")]
     pub start: bool,
 }
 
@@ -413,6 +407,22 @@ impl VmAsk {
     pub fn write(&self) -> serde_json::Value {
         let mut body = serde_json::to_value(self).unwrap_or_default();
         without_nulls(&mut body);
+        // Nor what a request that leaves them out means.
+        if let Some(fields) = body.as_object_mut() {
+            fields.retain(|k, v| match k.as_str() {
+                "firmware" => v != "uefi",
+                "start" => v != true,
+                _ => true,
+            });
+            if let Some(serde_json::Value::Array(disks)) = fields.get_mut("disks") {
+                for disk in disks
+                    .iter_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                {
+                    disk.retain(|k, v| k != "bus" || v != "virtio");
+                }
+            }
+        }
         body
     }
 

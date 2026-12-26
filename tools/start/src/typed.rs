@@ -80,7 +80,7 @@ impl Request {
 }
 
 /// The controller that carries out a request of type `kind`, and answers it:
-/// `vm-placement` for VMs and volumes, `ipam` for networks, `images` for images,
+/// `vm-placement` for VMs, volumes and storage boxes, `ipam` for networks, `images` for images,
 /// `vm-backup` for a VM's backups. `None` for any other type.
 pub fn controller(kind: &str) -> Option<&'static str> {
     if kind == "ninelives:volume/use-copy@1" {
@@ -91,7 +91,7 @@ pub fn controller(kind: &str) -> Option<&'static str> {
     }
     let resource = kind.strip_prefix("ninelives:")?.split_once('/')?.0;
     match resource {
-        "vm" | "volume" | "quota" => Some("vm-placement"),
+        "vm" | "volume" | "quota" | "storage" => Some("vm-placement"),
         "network" => Some("ipam"),
         "image" => Some("images"),
         "backup" => Some(BACKUP),

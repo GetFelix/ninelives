@@ -70,25 +70,28 @@ pub fn key(name: &str) -> String {
     format!("{PREFIX}{name}")
 }
 
-/// The claim key of the file with id `id`.
-pub fn file_key(id: &str) -> String {
-    format!("{PLUGIN}.volume.{id}")
+/// The plugin that sees to the volumes on storage boxes (storage-box.md).
+pub const BOXES: &str = "storage-box";
+
+/// The claim key of the volume with id `id`, which `plugin` sees to.
+pub fn file_key(plugin: &str, id: &str) -> String {
+    format!("{plugin}.volume.{id}")
 }
 
-/// The stream storage-local's drivers on every machine write their events
-/// to, in [`NAMESPACE`].
-pub fn events() -> String {
-    crate::resources::events(PLUGIN)
+/// The stream `plugin`'s drivers on every machine write their events to, in
+/// [`NAMESPACE`].
+pub fn events(plugin: &str) -> String {
+    crate::resources::events(plugin)
 }
 
-/// What `vm-placement` wants of the file with id `id`, from its view
-/// `desired` in `control`, its namespace. `None` while the volume is on no
+/// What `vm-placement` wants of the volume whose claim key is `key`, from its
+/// view `desired` in `control`, its namespace. `None` while the volume is on no
 /// machine, and once its file is deleted.
 pub async fn wanted<C: Log>(
     control: &C,
-    id: &str,
+    key: &str,
 ) -> Result<Option<crate::resources::Wanted>, ReadError> {
-    crate::resources::wanted(control, WORKLOAD, &file_key(id)).await
+    crate::resources::wanted(control, WORKLOAD, key).await
 }
 
 /// The claim key of volume `id`'s record among [`COPIES_WORKLOAD`]'s
@@ -157,7 +160,7 @@ pub async fn copies<C: Log>(
 /// One volume, as `vm-placement`'s record, format 1, says:
 /// `{"format": 1, "id", "length", "owner", "made", "image"? or "from"?,
 /// "host"?, "vm"?, "deleting"?, "snapshots"?, "restoring"?, "refused"?,
-/// "copies"?}` (`nl_vm_placement::VolumeOut::write`).
+/// "copies"?, "storage"?}` (`nl_vm_placement::VolumeOut::write`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volume {
     /// Its file's name, which no other volume ever has.
@@ -188,6 +191,23 @@ pub struct Volume {
     pub restoring: Option<String>,
     /// The snapshot it was made from, as `<volume>/<snapshot>`.
     pub from: Option<String>,
+    /// The storage box it is on. `host` is then the machine that sees to it.
+    pub storage: Option<String>,
+}
+
+impl Volume {
+    /// The plugin that sees to it on its machine.
+    pub fn plugin(&self) -> &'static str {
+        match self.storage {
+            Some(_) => BOXES,
+            None => PLUGIN,
+        }
+    }
+
+    /// Its claim key.
+    pub fn file_key(&self) -> String {
+        file_key(self.plugin(), &self.id)
+    }
 }
 
 /// One of a volume's snapshots, as its record says:
@@ -245,6 +265,7 @@ pub fn decode(bytes: &[u8]) -> Result<Volume, String> {
         },
         restoring: maybe_text(&map, "restoring")?,
         from: maybe_text(&map, "from")?,
+        storage: maybe_text(&map, "storage")?,
     })
 }
 

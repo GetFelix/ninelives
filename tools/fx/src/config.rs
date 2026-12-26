@@ -120,6 +120,8 @@ pub(crate) enum Command {
     VolumeSnapshots(Box<crate::typed::Snapshots>),
     /// `fx backup list [<vm>]`: the backup controller's records, read.
     BackupList(Box<crate::backup::List>),
+    /// `fx storage list`: the storage boxes on record. It reads only.
+    StorageList(Box<crate::storage::List>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
@@ -177,11 +179,20 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
+       fx storage add <name> --nfs <address>:<path> [--user <n>] [--group <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx storage add <name> --iscsi <address>[:<port>] --target <target>
+             [--user <name> --credential <name>] [--wait-secs <n>] [--json]
+             [settings]
+       fx storage remove <name> [--wait-secs <n>] [--json] [settings]
+       fx storage list [--json] [settings]
        fx volume create <name> --size <GiB> [--copies 1|2]
              [--image <namespace>/<name>|--from <volume>/<snapshot>
               |--from-backup <vm>/<backup>[/<disk>]]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
+       fx volume create <name> --size <GiB> --storage <name> [--lun <n>]
+             [--wait-secs <n>] [--json] [settings]
        fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
        fx volume delete <name> [--wait-secs <n>] [--json] [settings]
        fx volume use-copy <volume> --machine <id> --machine-off
@@ -441,9 +452,18 @@ machine that is away may still give the value out. recovery-key makes the key
 that opens every value without the cluster, prints it once and, with --yes,
 names it at the control plane, with an operator's token.
 
+storage puts a storage box on record, a share it serves over NFS or a target
+over iSCSI, for volumes made with --storage in place of a machine
+(docs/components/storage-box.md). A volume on a share is a file there. One on
+a target is a disk that you made on the box, named by its number with --lun.
+Any machine that reaches the box can run its VM. The address is numbers, not
+a name. A target's password is stored first, with fx credential set, and
+--credential names it. NFS asks for none: who reaches the share can read it.
+remove is refused while a volume is on the box.
+
 vm create makes a VM and starts it once vm-placement has put it on a
 machine and made its new volumes there. --disk is new:<size>, a new volume,
-with ,image=<namespace>/<name>, ,name=<volume> or neither, or the name of a
+with ,image=<namespace>/<name>, ,name=<volume>, ,storage=<box> or none, or the name of a
 volume that is there; either takes ,serial=<serial>, ,boot and ,ro. The disk
 that says boot boots, or else the first, and --image fills it, so it has to
 be new. --memory is in MiB, or with M, MiB, G or GiB, such as 2GiB. --user,
@@ -631,6 +651,7 @@ pub(crate) fn parse(
         Some("undo") => return crate::undo::parse(args.as_slice(), env),
         Some("image") => return crate::image::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),
+        Some("storage") => return crate::storage::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("backup") => return crate::backup::parse(args.as_slice(), env),
         Some("vm") => {

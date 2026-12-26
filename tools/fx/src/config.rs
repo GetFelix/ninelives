@@ -62,6 +62,9 @@ pub(crate) enum Command {
     Import(Box<crate::import::Ask>),
     /// `fx cluster token|init`: an operator's Felix tokens, and `felixd init`.
     Cluster(Box<crate::cluster::Cluster>),
+    /// `fx grant`, `fx grant list` or `fx revoke`: who may ask admission
+    /// for what, as Felix rules at the control plane.
+    Grant(Box<crate::grants::Grants>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -212,6 +215,11 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx cluster init --felixd <path> --admission <path> --brokers <list>
              --server-name <name> [--namespace <ns>] [--replication-factor <n>]
              [--yes] [--token-dir <dir>] issuer settings control plane settings
+       fx grant <principal|role:name> <grant> <name-pattern> [--yes] [--json]
+             control plane settings
+       fx grant list [<principal|role:name>] [--json] control plane settings
+       fx revoke <principal|role:name> <grant> <name-pattern> [--yes] [--json]
+             control plane settings
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
@@ -376,6 +384,27 @@ make-token writes the new token's config, padded to a config partition, to
 --out, a new file only you can read; it holds the token's secret. The issuer
 logs every command with your name.
 
+grant lets a person, by the principal fx login prints, or a role assigned to
+people ask admission for something: vm.create, vm.reconfigure, vm.start,
+vm.stop, vm.delete, volume.create, volume.grow, volume.delete,
+volume.attach, network.create, network.change, network.delete,
+network.attach, network.lan, network.vlan, image.read, image.upload,
+image.delete, node.reboot, node.poweroff, node.view, library.offer,
+app.start, app.stop, app.update, alert.set, alert.delete or workload.run,
+on the names <name-pattern> matches: web-1 is that one, web-.* each that
+begins web-, and .* every one ('.' is any one character). An image is
+<namespace>_<name>, such as default_web-.*, and a program <namespace>.<id>.
+It is one Felix rule, publish on
+system.sys/ask.<grant>=<name-pattern>, which admission reads; an identity
+provider's group is refused, since admission counts no grant a group holds.
+revoke removes that rule and nothing else, and Felix ends the sessions of
+whom it reaches, who sign in again; it refuses when a group reaches it,
+since Felix would then end every session in the tenant. Without --yes each
+prints the rule and sends nothing. grant list shows every grant, or those
+one principal or role holds and through which role. All three take an
+operator's control plane token (fx cluster token --audience controlplane)
+and the control plane settings below.
+
 node replace lists, in order, every step that replaces a machine believed
 compromised: cutting it off, revoking it at the issuer and the control plane,
 rotating what it could reach, the wipe and the rejoin under a new id, with the
@@ -429,8 +458,9 @@ Issuer settings, for fx issuer and fx node replace --yes, each required:
 
 Control plane settings, for fx issuer make-token, which first grants the new
 node what only it may do (its broker its node, a worker's drivers their claim
-on it and its console service its VMs' consoles), for fx issuer remove-operator --yes, which then revokes the operator's Felix
-principal, and for fx node replace --yes: --control-plane <host:port>
+on it and its console service its VMs' consoles), for fx issuer remove-operator
+--yes, which then revokes the operator's Felix principal, for fx node replace
+--yes, and for fx grant and fx revoke: --control-plane <host:port>
 (FX_CONTROL_PLANE), whose host is the name on its certificate, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
 when it asks for a certificate.
@@ -455,8 +485,8 @@ any stopped early, or ls or cat found nothing bound or no name service, or
 cat's stream or cache entry is not there, or the request was rejected, not
 settled in time or may have been published with its answer lost, or
 admission or the name service does not run, or the cluster is not ready for
-the entry library start was given, or the issuer answered refused or not
-found; 2 for a usage, settings or connection error, a module, an entry or a
+the entry library start was given, the issuer answered refused or not
+found, or revoke found no such rule; 2 for a usage, settings or connection error, a module, an entry or a
 name request refused before anything was written, a write Felix refused, or
 an issuer answer that breaks the protocol.
 ";
@@ -486,6 +516,13 @@ pub(crate) fn parse(
             }
             return crate::cluster::parse(args.as_slice(), env)
                 .map(|c| Command::Cluster(Box::new(c)));
+        }
+        Some(word @ ("grant" | "revoke")) => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::grants::parse(args.as_slice(), word == "revoke", env)
+                .map(|g| Command::Grant(Box::new(g)));
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
         Some("undo") => return crate::undo::parse(args.as_slice(), env),

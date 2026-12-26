@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -17,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 use crate::body::vm_name_ok;
 use crate::pick::Machine;
 use crate::placement::{
-    Answer, Cause, Image, Input, NicOut, Of, Outcome, Output, Placement, where_key,
+    Answer, Cause, Image, Input, NetAddr, NicOut, Of, Outcome, Output, Placement, where_key,
 };
 use crate::read::{self, Facts};
 
@@ -152,7 +153,27 @@ struct NetworkWire {
     /// The app's copy that it is of.
     #[serde(default)]
     copy: Option<String>,
+    /// `a.b.c.d/n`, and what a guest sets beside its address.
+    #[serde(default)]
+    subnet: Option<String>,
+    #[serde(default)]
+    gateway: Option<Ipv4Addr>,
+    #[serde(default)]
+    dns: Vec<Ipv4Addr>,
 }
+
+/// A NIC's lease as ipam writes it; one it refused has no address.
+#[derive(Deserialize)]
+struct LeaseWire {
+    format: u32,
+    #[serde(default)]
+    mac: Option<String>,
+    #[serde(default)]
+    address: Option<Ipv4Addr>,
+}
+
+/// `lease/<vm>/<nic>` in ipam's output.
+const LEASE: &str = "lease/";
 
 #[derive(Deserialize)]
 struct ImageWire {
@@ -239,23 +260,57 @@ impl Controller {
     /// What ipam writes of a network. Its leases are for others.
     fn network(&mut self, read: Read) -> Result<Vec<Output>, NotTaken> {
         let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+        if let Some(of) = key.strip_prefix(LEASE) {
+            return self.lease(of, read.payload);
+        }
         let Some(name) = key.strip_prefix(NETWORK) else {
             return Ok(Vec::new());
         };
-        let (vlan, copy) = match read.payload {
-            [] => (None, None),
+        let (vlan, copy, addr) = match read.payload {
+            [] => (None, None, None),
             bytes => {
                 let wire = serde_json::from_slice(bytes)
                     .ok()
                     .filter(|n: &NetworkWire| n.format == 1)
                     .ok_or(NotTaken::Unreadable("it isn't a network"))?;
-                (Some(wire.vlan), wire.copy)
+                // A subnet that doesn't read leaves its guests on DHCP.
+                let prefix = wire
+                    .subnet
+                    .as_deref()
+                    .and_then(|s| s.split_once('/'))
+                    .and_then(|(_, p)| p.parse::<u8>().ok())
+                    .filter(|p| (1..=30).contains(p));
+                let addr = prefix.map(|prefix| NetAddr {
+                    prefix,
+                    gateway: wire.gateway,
+                    dns: wire.dns,
+                });
+                (Some(wire.vlan), wire.copy, addr)
             }
         };
         Ok(self.placement.step(Input::Network {
             name: name.to_owned(),
             vlan,
             copy,
+            addr,
+        }))
+    }
+
+    /// A card's lease, `<vm>/<nic>` in its key: with its MAC and address, or
+    /// none. A record that doesn't read is no lease, so the card keeps DHCP.
+    fn lease(&mut self, of: &str, payload: &[u8]) -> Result<Vec<Output>, NotTaken> {
+        let (vm, nic) = of
+            .rsplit_once('/')
+            .and_then(|(vm, nic)| Some((vm, nic.parse::<u8>().ok()?)))
+            .ok_or(NotTaken::Unreadable("its key"))?;
+        let lease = serde_json::from_slice::<LeaseWire>(payload)
+            .ok()
+            .filter(|l| l.format == 1)
+            .and_then(|l| Some((mac_bytes(l.mac.as_deref()?)?, l.address?)));
+        Ok(self.placement.step(Input::Lease {
+            vm: vm.to_owned(),
+            nic,
+            lease,
         }))
     }
 
@@ -501,6 +556,17 @@ fn answer(a: &Answer) -> Vec<u8> {
 
 fn bytes(value: &Value) -> Vec<u8> {
     value.to_string().into_bytes()
+}
+
+/// `aa:bb:cc:dd:ee:ff`'s bytes.
+fn mac_bytes(text: &str) -> Option<[u8; 6]> {
+    let mut out = [0u8; 6];
+    let mut parts = text.split(':');
+    for b in &mut out {
+        let part = parts.next().filter(|p| p.len() == 2)?;
+        *b = u8::from_str_radix(part, 16).ok()?;
+    }
+    parts.next().is_none().then_some(out)
 }
 
 #[cfg(test)]

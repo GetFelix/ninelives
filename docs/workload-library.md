@@ -117,9 +117,11 @@ This puts a VM wall around every third-party program, uses the VM work under way
 
 1. An entry is merged in the library's repository after review and its CI run.
 2. A release signs an index: every entry's version, hash and state, a number that only goes up, and an expiry date.
-3. The cluster gets the index and the new entries as records on `sys.library`. First through `fx library sync`, run by an operator or on a schedule. Later through a fetcher that may reach only that one address (`nl-sandbox`, [0015](decisions/0015-plugins.md), not built).
+3. The cluster gets the index and the new entries as records on `inputs.library`. First through `fx library sync`, run by an operator or on a schedule. Later through a fetcher that may reach only that one address (`nl-sandbox`, [0015](decisions/0015-plugins.md), not built).
 4. A system program, `library`, checks them (below) and writes the accepted ones to a felixd view, which is built today.
 5. Mission control watches that view, so the card appears in sessions that are already open, marked "New".
+
+Steps 1 to 3 wait for a repository and a key of its own. Until then the entries come with NineLives: the program has them built in and offers them, new ones too, when a cluster moves to an image that holds it. Steps 4 and 5 are the same.
 
 Nothing starts by itself, and nothing updates by itself.
 

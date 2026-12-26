@@ -19,7 +19,8 @@ which reads a Proxmox backup or an export from ESXi or VirtualBox
 `fx library list`, `show` and `start` ([`fx library`](#fx-library)). felixd's
 releases ship the modules of all nine entries. `fx volume` and `fx network`
 ([below](#fx-volume-and-fx-network)), and `fx vm create`, `start`, `stop`,
-`delete`, `reconfigure` and `describe` ([`fx vm`](#fx-vm)), are built against
+`delete`, `reconfigure` and `describe` ([`fx vm`](#fx-vm)), and `fx backup
+now`, `schedule` and `list` ([`fx backup`](#fx-backup)), are built against
 a log in memory: a cluster decides and carries out their requests once it
 runs a felixd with typed requests, NineLives' admission
 ([admission.md](admission.md)) and the controllers' workloads.
@@ -119,6 +120,8 @@ refused. A path names exactly one stream.
 | `fx volume attach\|detach <volume> <vm>`, `fx network attach\|detach <network> <vm>`, `fx vm reconfigure <name>` | The same, and first admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes | One `ninelives:vm/reconfigure@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network), [`fx vm`](#fx-vm) |
 | `fx network change <name>` | The same, and first `wl.ipam.out` for the network's record and admission's last 65,536 records for the latest request about it | One `ninelives:network/change@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx vm describe <name>` | Admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes, in `system` | Nothing | [`fx vm`](#fx-vm) |
+| `fx backup now\|schedule <vm>` | `wl.admission.out` and `wl.vm-backup.out` in `system` | One `ninelives:backup/now@1` or `backup/schedule@1` on `sys.intake` in `system` | [`fx backup`](#fx-backup) |
+| `fx backup list [<vm>]` | `wl.vm-backup.out` in `system`, its last 1,048,576 records | Nothing | [`fx backup`](#fx-backup) |
 | `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
@@ -1097,6 +1100,71 @@ standard error where it was granted and the `--if` to send it back with;
 TOML for `-f` would need `toml` as fx's own dependency; JSON is what the
 request carries and what `describe` prints.
 
+### `fx backup`
+
+A VM's backups, by the backup controller `vm-backup`
+([vm-backup.md](vm-backup.md), "As built: the controller's workload").
+
+```
+fx backup now web
+fx backup schedule web --every 1d --keep-last 7 --keep-weekly 4 --keep-monthly 6
+fx backup schedule web --off
+fx backup list [web] [--json]
+```
+
+**Now** and **schedule** are typed requests, sent and waited for as
+`fx volume`'s are, keyed by the VM's name: `ninelives:backup/now@1` with
+`{}`, and `ninelives:backup/schedule@1` with `{"every_s", "keep": {"last",
+"daily", "weekly", "monthly"}}`, or `{"off": true}`. Admission asks for
+`vm.backup` on the VM for both. Both bodies are read by
+`nl_vm_backup::body`, for admission and the controller alike, and fx refuses
+before connecting what it would refuse: `--every` under an hour or over a
+year (`<n>h`, `<n>d` or `<n>w`), a count over 1,000, a schedule that keeps
+nothing, `--off` beside a schedule. A count not given is 0, as the body
+reads it. The schedule belongs to the VM's name, and `--off` keeps the
+backups there are.
+
+The controller answers under `answers` on `wl.vm-backup.out`, keyed by the
+decision's offset: `asked` (its machine backs it up once no collection of
+the repository runs), `scheduled` or `unscheduled`; or `no_vm` (a backup now
+of a VM on no machine), `too_many` (past 8,192 schedules) or `invalid`. fx
+prints the last three as the controller's refusal with that word, and exits
+1, as for `vm-placement`'s. The output is `fx volume`'s, with
+`controller` `vm-backup`.
+
+**List** reads the controller's records on `wl.vm-backup.out`: `out`
+`schedule/<vm>` for each schedule and `backup/<vm>/<backup>` for each
+backup taken, with its time (when its machine's driver said it started),
+and `desired` `vm-backup.step.<step>` for each step a machine's driver is
+asked to run now: a backup, a prune of named backups, or a collection of
+the whole repository, asked or started, on which machine, within what
+deadline. A step that ended is taken out of `desired`. How it ended, and
+why one failed, is its driver's event on `obs.vm-backup`, which the
+controller takes only from that machine's driver and does not write down;
+fx does not read it, so a failed backup shows as a step gone with no
+backup. Each line names its record's offset. Text: per VM, its schedule and
+backups, oldest first, then the steps under way; with no VM named, the
+collections after them. `--json`: `namespace`, `stream`, `from`, `next`,
+`whole`, `vms` (`vm`, `schedule`, `backups`, `steps`) and `repository`.
+Everything from the log is escaped. A backup or schedule last written more
+than 1,048,576 records back is not found, and the listing says what it did
+not read.
+
+**Not a computed path yet.** A VM's backups outlive it: deleting the VM, or
+its schedule, keeps them. So they don't fit under `/vm/<name>`, which lists
+the VMs in `vm-placement`'s view, and a top-level `/backup` is a segment the
+name service would have to reserve first (`BUILT_IN`,
+[names.md](names.md#computed-paths)). `fx backup list` reads the same
+records meanwhile.
+
+**Not yet.** A backup of one volume: the request's key is a VM, and every
+volume of it is backed up. **Restore**: no request type decides one yet
+(the `backup` source on `volume/create@1` is agreed, not in admission's
+rules or `vm-placement`). **Snapshots** of a volume (`fx volume snapshot`,
+`snapshots`, `rollback`): `volume/snapshot@1` and the rest are in
+volumes-and-networks.md's table and their shapes are agreed, but no pushed
+admission rule or `vm-placement` body decides them yet.
+
 ### `fx undo`
 
 What putting a VM, a network or a volume back as it was at a moment would
@@ -1688,6 +1756,9 @@ and read on `wl.admission.out`, `wl.vm-placement.out` and `wl.ipam.out` in
 description also asks for `volume.attach` on each volume it names,
 `volume.create` on each new disk's name, `network.attach` on each network
 and `image.read` on each image. `fx vm describe` needs only the reads.
+`fx backup now` and `schedule` need the same publish, read on
+`wl.admission.out` and `wl.vm-backup.out`, and `vm.backup` on the VM;
+`fx backup list` needs only the read on `wl.vm-backup.out`.
 `fx ls` and `fx cat` need what `fx at` reads for the `names` workload
 (`workloads`, `wl.names.snap`, `wl.names.out`), and `fx cat` read on the
 target's stream or `cache.read` on its cache. `fx bind` and `fx unbind` need
@@ -1730,6 +1801,7 @@ answered by I2.
 | I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs`, `stop.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; `network attach --address` adds the card with its address, and the forms `vm-placement` refuses are refused before connecting; an answer to a description with a fixed address says where its lease is; a grant `vm-placement` refused is not what the VM has (a refused attach, then another; the same one again; a refused detach and delete; a second create), `if` is still the latest grant, and one it has not answered yet, or whose answer is further back than read, sends nothing. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; a card's fixed address by `--network <network>=<address>` equal to `vm-placement`'s body test of fixed addresses, the addresses that test refuses refused, null taken, one address asked twice on one network refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe, and what it prints of a card with a fixed address taken back as it is by `reconfigure -f` with its `--if`; size, describe and `-f` without `--if` start from the latest grant `vm-placement` did not refuse | unit |
+| `fx backup` | Each command's type, key and body; a schedule by flags equal to `nl_vm_backup::body`'s test fixtures, `--off` as `{"off": true}`, and each body those tests refuse refused before connecting (under an hour, over a year, nothing kept, a count over 1,000, `--off` with a schedule, a kind of keeping the body doesn't have); words, flags and names. In `ninelives-start`: a backup request is the backup controller's, answered on `wl.vm-backup.out`; its `no_vm`, `too_many` and `invalid` are refusals with that word, and another controller's `invalid` is not. Against `system` in memory with admission and a stand-in that answers as `nl_vm_backup::workload` does: a backup now `asked`, exit 0; `no_vm` printed as vm-backup's refusal, exit 1; admission's `no_grant` printed, exit 1, nothing reaching the controller; a schedule sent, read back from the controller's `schedule/<vm>` record by `fx backup list` as given, and `--off` taking it away. The reader folds the records `workload` writes: backups oldest first, a pruned one gone, a step's `go` its start, a step that ended gone, a machine's list not a step, keys that are no VM or id passed over, a later format said, a trimmed stream said. List text and JSON, escaped | unit |
 | `fx undo` | Paths, moments and flags, and no send without `--dry-run`; a VM compared by `vm-placement`'s own `undo` on states stepped as its workload steps them, its request's body one that `vm-placement` and `fx vm` read, a card's fixed address kept; a volume deleted, grown or as it was; a network by the address controller's own `undo`, its body read back by its `body::change` and `body::create`; the controllers' states read from postcard as their shell writes them, more bytes or others refused; a request's number and `last` found on a merge log, a refused request still a moment, one not stepped yet said, the first step of all the state it starts with; `fx at`'s held state the same bytes as a snapshot of the stepped workload; text and JSON escaped, `sent` false | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 

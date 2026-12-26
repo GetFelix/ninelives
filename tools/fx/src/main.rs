@@ -10,6 +10,7 @@
 #![deny(unsafe_code)]
 
 mod at;
+mod backup;
 mod bind;
 mod cat;
 mod cluster;
@@ -612,6 +613,7 @@ fn run(command: Command) -> ExitCode {
         },
         Command::Typed(given) => typed_request(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::BackupList(list) => backup_list(&list),
         Command::Undo(given) => undo_dry_run(&given),
         Command::Run {
             module,
@@ -1165,6 +1167,38 @@ fn vm_describe(ask: &vm::Describe) -> ExitCode {
                 out(&text, ExitCode::SUCCESS)
             }
             Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
+/// `fx backup list`: the backup controller's records, read in the namespace
+/// it runs in.
+fn backup_list(list: &backup::List) -> ExitCode {
+    if let Err(error) = conn::check_files(&list.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&list.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match backup::read(&control).await {
+            Ok(read) => {
+                let text = match list.json {
+                    true => backup::json(&read, list),
+                    false => backup::text(&read, list),
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("backup list", &error, list.json),
         }
     })
 }

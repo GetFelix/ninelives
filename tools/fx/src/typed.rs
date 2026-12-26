@@ -1,14 +1,16 @@
-//! `fx volume`, `fx network` and `fx vm`'s requests: volumes and networks
-//! made by name, given to VMs and taken back (volumes-and-networks.md,
-//! decision 0032), and VMs made, started, stopped, changed and deleted
-//! (vm-placement.md).
+//! `fx volume`, `fx network`, `fx vm` and `fx backup`'s requests: volumes
+//! and networks made by name, given to VMs and taken back
+//! (volumes-and-networks.md, decision 0032), VMs made, started, stopped,
+//! changed and deleted (vm-placement.md), and VMs backed up now or on a
+//! schedule (vm-backup.md).
 //!
 //! Each sends one typed request through `ninelives-start`, on `sys.intake`
 //! of `system`, where admission and the controllers that carry the requests
 //! out run (0019, 0031), and waits for admission's decision and the
 //! controller's answer: `vm-placement`'s for volumes and VMs, the address
-//! controller's for networks. A refusal comes back as the word a program
-//! compares and the reason a person reads, from whichever said no.
+//! controller's for networks, the backup controller's for backups. A
+//! refusal comes back as the word a program compares and the reason a
+//! person reads, from whichever said no.
 //!
 //! There is no request to attach. `attach` and `detach` read the VM's
 //! description as admission last granted it, and `vm-placement`'s records of
@@ -119,6 +121,15 @@ pub(crate) enum Ask {
         /// Whether its volumes go too.
         volumes: AfterDelete,
     },
+    /// `ninelives:backup/now@1` of VM `vm` ([`crate::backup`]).
+    BackupNow {
+        vm: String,
+    },
+    /// `ninelives:backup/schedule@1` of VM `vm`: a schedule, or none.
+    BackupSchedule {
+        vm: String,
+        schedule: crate::backup::Scheduled,
+    },
 }
 
 /// What happens to a deleted VM's volumes.
@@ -173,6 +184,8 @@ impl Ask {
             Ask::VmStart { .. } => "vm start",
             Ask::VmStop { .. } => "vm stop",
             Ask::VmDelete { .. } => "vm delete",
+            Ask::BackupNow { .. } => "backup now",
+            Ask::BackupSchedule { .. } => "backup schedule",
         }
     }
 
@@ -226,6 +239,8 @@ impl Ask {
                 };
                 request("vm/delete", name, json!({"volumes": volumes}))
             }
+            Ask::BackupNow { vm } => request("backup/now", vm, json!({})),
+            Ask::BackupSchedule { vm, schedule } => request("backup/schedule", vm, schedule.body()),
             Ask::Vm { .. } | Ask::VmWhole { .. } | Ask::NetworkChange { .. } => return None,
         })
     }
@@ -562,6 +577,16 @@ fn meaning(done: &Done, answer: &Value) -> String {
         }
         (Some("changed"), _) => ", seen by its VM from that VM's next start".to_owned(),
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),
+        (Some("asked"), _) => format!(
+            ", its machine backs it up as soon as no collection of the repository runs; fx \
+             backup list {key} shows the step, and the backup once taken"
+        ),
+        (Some("scheduled"), _) => format!(
+            ", backed up on its machine as the schedule says; fx backup list {key} shows each"
+        ),
+        (Some("unscheduled"), _) => {
+            ", no more backups by schedule; those taken are kept".to_owned()
+        }
         _ => String::new(),
     }
 }

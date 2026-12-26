@@ -19,6 +19,8 @@
 //! - [`vms`]: a VM's description as admission last granted it, and its disks
 //!   by volume, for attaching and detaching.
 //! - [`apps`]: apps, folded from admission's decisions about them.
+//! - [`backups`]: VMs' backups, schedules and the steps under way, from the
+//!   backup controller's records.
 //! - [`by_call`]: a what-if over a workload, put together call by call.
 //! - [`names`]: the name service's tree, and what a path names in it.
 //! - [`networks`]: networks and their leases, from the address controller's
@@ -36,6 +38,7 @@
 #![deny(unsafe_code)]
 
 pub mod apps;
+pub mod backups;
 pub mod by_call;
 pub mod check;
 pub mod cluster;

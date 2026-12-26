@@ -669,11 +669,27 @@ pub(crate) trait Grants {
     fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String>;
 }
 
+/// What Felix says of a grouping whose role has no rule that this member of the
+/// control plane knows of.
+const NO_RULES: &str = "role has no policies";
+/// How often [`grant`] asks again for a grouping refused so, and how long it
+/// waits before each.
+const GROUPING_TRIES: u32 = 40;
+const GROUPING_WAIT: Duration = Duration::from_millis(250);
+
 /// What adding a rule (`right` `rbac.policy.manage`) or a grouping
 /// (`rbac.assignment.manage`) answered.
 pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String> {
     match status {
         204 => Ok(()),
+        403 if body
+            .windows(NO_RULES.len())
+            .any(|w| w == NO_RULES.as_bytes()) =>
+        {
+            Err(format!(
+                "the control plane refused the grant (403): {NO_RULES}"
+            ))
+        }
         401 | 403 => Err(format!(
             "the control plane refused the grant ({status}): it needs {right} over what it grants"
         )),
@@ -943,6 +959,10 @@ pub(crate) fn with_grant_json(json: &str) -> String {
 /// nothing the first did not, and removing a rule or a grouping removes
 /// every copy of it. A driver's log comes first, since that fails where
 /// felixd isn't set up.
+///
+/// A member of the control plane that isn't its leader answers once the leader
+/// has the rule, and may apply it itself a moment later. Until then it refuses the
+/// grouping, for the role has no rule there, so that is asked again.
 pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), String> {
     if let Some(log) = &grant.log {
         grants.make_log(log)?;
@@ -950,7 +970,15 @@ pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), St
     for rule in &grant.rules {
         grants.add_rule(rule)?;
     }
-    grants.add_grouping(&grant.grouping).map_err(|e| {
+    let mut said = grants.add_grouping(&grant.grouping);
+    for _ in 0..GROUPING_TRIES {
+        if !said.as_ref().is_err_and(|e| e.contains(NO_RULES)) {
+            break;
+        }
+        std::thread::sleep(GROUPING_WAIT);
+        said = grants.add_grouping(&grant.grouping);
+    }
+    said.map_err(|e| {
         format!(
             "{e}; {} for {} was written and grants nothing without the grouping",
             grant.rights(),

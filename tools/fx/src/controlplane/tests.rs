@@ -178,6 +178,8 @@ struct FakeGrants {
     refuse_logs: bool,
     refuse_rules: bool,
     refuse_groupings: bool,
+    /// How many groupings come before this member has the rule.
+    behind: u32,
 }
 
 impl Grants for FakeGrants {
@@ -201,6 +203,11 @@ impl Grants for FakeGrants {
     fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String> {
         if self.refuse_groupings {
             return added(403, b"", "rbac.assignment.manage");
+        }
+        if let Some(left) = self.behind.checked_sub(1) {
+            self.behind = left;
+            let body = br#"{"code":"forbidden","message":"role has no policies"}"#;
+            return added(403, body, "rbac.assignment.manage");
         }
         self.sent.push(grouping.json().to_string());
         Ok(())
@@ -379,6 +386,18 @@ fn a_refused_rule_writes_no_grouping_and_a_refused_grouping_says_so() {
     );
     assert!(e.contains("node.manage over node:store-3 for role:node-store-3 was written"));
     assert_eq!(g.sent.len(), 1);
+}
+
+/// The rule is written through the leader, and the member that fx asks may apply
+/// it a moment after it answered.
+#[test]
+fn a_grouping_waits_for_the_member_that_has_not_seen_its_rule() {
+    let mut g = FakeGrants {
+        behind: 3,
+        ..FakeGrants::default()
+    };
+    grant(&mut g, &NodeGrant::new("iss", "store-3")).unwrap();
+    assert_eq!((g.behind, g.sent.len()), (0, 2));
 }
 
 #[test]

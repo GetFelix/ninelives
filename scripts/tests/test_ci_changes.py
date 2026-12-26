@@ -74,7 +74,7 @@ def arches(event: str, *files: str) -> list[str]:
 class Outputs(unittest.TestCase):
     def test_anything_but_a_pull_request_runs_everything(self):
         for event in ("push", "schedule", "workflow_dispatch"):
-            self.assertEqual(ran(event), {"run", "full", "compute", "sources", "guest_boot", "fx_cluster", *CRATES}, event)
+            self.assertEqual(ran(event), {"run", "full", "compute", "sources", "guest_boot", "fx_cluster", "failover", *CRATES}, event)
             self.assertEqual(arches(event), ["x86_64", "aarch64"])
 
     def test_docs_and_the_site_run_no_image_and_no_crate_job(self):
@@ -284,6 +284,10 @@ class Compute(unittest.TestCase):
                   "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
                   "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
+
+    def test_the_vm_cluster_test_runs_whole_when_it_changes(self):
+        self.assertTrue({"run", "compute", "failover"} <= ran("pull_request", "scripts/vm_cluster_test.py"))
+        self.assertNotIn("failover", ran("pull_request", "images/profiles/compute.toml"))
 
     def test_others_do_not(self):
         # Anything under kernel/ moves a pin and runs everything (`full`).

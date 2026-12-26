@@ -291,6 +291,12 @@ impl Vm {
         self.record.as_ref()?.as_ref().ok()
     }
 
+    /// Whether a volume of `owner` can be its: both belong to one person. When
+    /// its own is not known, that is the cluster's to say.
+    pub(crate) fn may_have(&self, owner: &str) -> bool {
+        self.record().is_none_or(|its| its.owner == owner)
+    }
+
     /// The machine it is on.
     pub(crate) fn host(&self) -> Option<&str> {
         let seen = || Some(self.run.as_ref()?.seen()?.host.as_str());

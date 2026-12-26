@@ -1,0 +1,9 @@
+{
+  "body": {
+    "how": "clean"
+  },
+  "format": 2,
+  "if": 433,
+  "key": "db",
+  "type": "ninelives:vm/stop@1"
+}

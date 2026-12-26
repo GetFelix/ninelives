@@ -163,7 +163,7 @@ fn what_was_done_says_what_comes_next() {
     assert!(rest.contains("two minutes"));
     let (_, title, rest) = told(attach(false), did(placement, "changed", None));
     assert_eq!(title, "logs is attached to db.");
-    assert_eq!(rest, "db sees it from its next start.");
+    assert!(rest.starts_with("db sees it from its next start."));
     // An outcome of a later release is told as it is.
     let (_, title, _) = told(stop(), did(placement, "queued", None));
     assert_eq!(title, "vm-placement answered: queued.");
@@ -245,6 +245,21 @@ fn ended(step: Step, sent: Sent) -> String {
     format!("{} {}", said.title, said.detail)
 }
 
+/// Admission's word for a request about what somebody else changed.
+fn changed_since() -> Sent {
+    Sent::Refused {
+        by: "admission".to_string(),
+        word: "changed_since".to_string(),
+        reason: WHY.to_string(),
+        decision: "/proc/admission@8".to_string(),
+        answer: None,
+        passed: Vec::new(),
+    }
+}
+
+/// Where the page says that a disk is handed over.
+const HANDED: &str = "Disks on db's page no longer says “not handed over yet” beside it";
+
 /// At each step: which it was, how the VM is left, and what to press next.
 #[test]
 fn a_restart_that_stops_says_where_and_what_to_press() {
@@ -259,50 +274,92 @@ fn a_restart_that_stops_says_where_and_what_to_press() {
 
     for sent in [refused(), kept()] {
         let text = ended(Step::Stop, sent);
-        assert!(text.contains("step 1 of 3. db runs as before, and logs is not attached"));
+        assert!(text.contains("step 1 of 3. It changed nothing: logs is not attached"));
         assert!(text.contains("for the next start"));
     }
     for sent in unknown() {
         let text = ended(Step::Stop, sent);
-        assert!(!text.contains("runs as before"), "{text}");
-        assert!(text.contains("If it goes off, attach logs and then press Start"));
+        assert!(!text.contains("changed nothing"), "{text}");
+        assert!(text.contains("If it goes off, attach logs"), "{text}");
+        assert!(text.contains(HANDED), "{text}");
     }
 
     let text = ended(Step::Off, waited());
     assert!(text.starts_with("db was asked to stop, and was not seen to be off. Why."));
-    assert!(text.contains("Once it is off, attach logs and then press Start"));
+    assert!(text.contains("Once it is off, attach logs") && text.contains(HANDED));
     let text = ended(Step::Off, Sent::Taken);
     assert!(text.starts_with("Somebody else started db."));
     assert!(text.contains("logs is not attached"));
 
-    for sent in [refused(), kept()] {
+    for sent in [refused(), kept(), waited()] {
         let text = ended(Step::Attach, sent);
-        assert!(text.contains("step 2 of 3. db is off, and logs is not attached"));
-        assert!(text.contains("Press Start to run db without it"));
+        assert!(text.contains("step 2 of 3. db was off before it, and logs is not attached"));
+        assert!(
+            text.contains("press Start to run it without logs"),
+            "{text}"
+        );
+        assert!(text.contains(HANDED), "{text}");
     }
-    let text = ended(Step::Attach, waited());
-    assert!(text.contains("If it is still off, press Start"), "{text}");
     for sent in unknown() {
         let text = ended(Step::Attach, sent);
         assert!(!text.contains("logs is not attached"), "{text}");
-        assert!(text.contains("db is off. Look under Disks on db's page"));
+        assert!(text.contains(HANDED), "{text}");
     }
 
     let text = ended(Step::Disk, waited());
     assert!(text.starts_with("logs is attached, and db does not have it ready. Why."));
-    assert!(text.contains("db is off") && text.contains("press Start"));
+    assert!(text.contains("db was last seen off") && text.contains(HANDED));
     let text = ended(Step::Disk, Sent::Taken);
     assert!(text.contains("logs is attached, and db sees it from its next start"));
 
     for sent in [refused(), kept()] {
         let text = ended(Step::Start, sent);
-        assert!(text.contains("step 3 of 3. db is off, with logs attached. Press Start"));
+        assert!(text.contains("step 3 of 3. db was off before it, with logs attached"));
+        assert!(text.contains("press Start"));
     }
     for sent in unknown() {
         let text = ended(Step::Start, sent);
-        assert!(!text.contains("db is off,"), "{text}");
         assert!(text.contains("If it stays off, press Start"));
     }
+}
+
+/// Nobody looked after such a refusal, and the VM may have been started by it.
+#[test]
+fn no_state_is_claimed_that_was_not_seen_after_the_refusal() {
+    for step in [Step::Stop, Step::Attach, Step::Start] {
+        let all = [refused(), changed_since(), Sent::Kept(WHY.to_string())];
+        for sent in all.into_iter().chain(unknown()) {
+            let text = ended(step, sent);
+            for claim in ["db is off", "db runs", "as before"] {
+                assert!(!text.contains(claim), "{step:?}: {text}");
+            }
+            assert!(text.contains("on its page"), "{step:?}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_request_of_somebody_else_is_said_to_be_the_reason() {
+    for (step, not) in [
+        (Step::Stop, "it was not stopped"),
+        (Step::Attach, "logs was not attached"),
+        (Step::Start, "it was not started"),
+    ] {
+        let text = ended(step, changed_since());
+        let title = format!("Somebody else asked for something about db meanwhile, so {not}.");
+        assert!(text.starts_with(&title), "{text}");
+    }
+    // By itself, the form that is opened again is made of what is there now.
+    let (_, _, rest) = told(attach(false), changed_since());
+    assert!(rest.contains("Open it again"), "{rest}");
+}
+
+/// A start before that is granted too, and the VM runs without the disk.
+#[test]
+fn an_attach_says_when_the_vm_can_be_started() {
+    let (_, _, rest) = told(attach(false), did("vm-placement", "changed", None));
+    assert!(rest.contains("sees it from its next start"));
+    assert!(rest.contains(HANDED), "{rest}");
 }
 
 #[test]

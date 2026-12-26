@@ -151,10 +151,42 @@ pub fn reconfigure(
 /// The `reconfigure` of VM `vm` that makes `change`, from what admission
 /// last granted of it, read in `control`.
 pub async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<Request, String> {
-    let described = description(control, vm).await?;
-    let volumes = Volumes::read(control).await.map_err(read)?;
-    let disks = vms::disks(&described, &volumes)?;
-    reconfigure(vm, &described, &disks, change)
+    Known::read(control, vm, None).await?.changed(vm, change)
+}
+
+/// What a change of a VM is made from. A form reads it once, and makes the
+/// request anew from it as the person types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub described: Described,
+    pub volumes: Volumes,
+}
+
+impl Known {
+    /// Reads it of `vm`, in `control`. Of volumes that were read before, only
+    /// what is new.
+    pub async fn read<L: Log>(
+        control: &L,
+        vm: &str,
+        volumes: Option<Volumes>,
+    ) -> Result<Known, String> {
+        // First, so that the volumes that it made are among those read after it.
+        let described = description(control, vm).await?;
+        let volumes = match volumes {
+            Some(mut volumes) => {
+                volumes.more(control).await.map_err(read)?;
+                volumes
+            }
+            None => Volumes::read(control).await.map_err(read)?,
+        };
+        Ok(Known { described, volumes })
+    }
+
+    /// The `reconfigure` of `vm` that makes `change`.
+    pub fn changed(&self, vm: &str, change: &Change) -> Result<Request, String> {
+        let disks = vms::disks(&self.described, &self.volumes)?;
+        reconfigure(vm, &self.described, &disks, change)
+    }
 }
 
 /// What a read in [`CONTROL`] that failed says.

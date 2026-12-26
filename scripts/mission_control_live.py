@@ -245,7 +245,7 @@ def run_module(shot, follow, asked):
     """Runs the counter's module from its file, with the form on Run."""
     # "Choose File".
     shot("9i-module", "run", "Run")
-    shot("9j-picked", (338, 505))
+    shot("9j-picked", (338, 664))
     if "*.wasm" not in (asked.read_text() if asked.exists() else ""):
         raise SystemExit("FAILED: the app did not ask for a .wasm file")
     # Over the name the file suggests, then the stream it reads.

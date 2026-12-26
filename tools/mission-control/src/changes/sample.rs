@@ -79,7 +79,7 @@ pub(crate) fn plan(ask: &Ask) -> Option<Plan> {
         Ask::Start { vm } if vm == "batch" => &[include_str!("sample/start.json")],
         ask if *ask == attach(false) => &[include_str!("sample/attach.json")],
         ask if *ask == attach(true) => &[
-            include_str!("sample/stop.json"),
+            include_str!("sample/stop-first.json"),
             include_str!("sample/restart.json"),
             include_str!("sample/start-db.json"),
         ],

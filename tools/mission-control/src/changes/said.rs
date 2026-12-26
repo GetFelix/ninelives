@@ -169,7 +169,12 @@ fn only(ask: &Ask, sent: &Sent) -> Said {
             by, word, reason, ..
         } => bad(
             format!("{} refused to {to}: {word}.", begins(by)),
-            format!("{reason} Nothing was changed."),
+            match raced(sent) {
+                true => format!(
+                    "{reason} Nothing was changed. Open it again to ask for it on what is there now."
+                ),
+                false => format!("{reason} Nothing was changed."),
+            },
         ),
         Sent::Unanswered { by, .. } => bad(
             format!("{of_it} was accepted and not answered yet."),
@@ -220,7 +225,10 @@ fn did(ask: &Ask, by: &str, outcome: &str, host: Option<&str>) -> Said {
         ),
         (Ask::Attach { volume, vm, .. }, "changed", _) => (
             format!("{volume} is attached to {vm}."),
-            format!("{vm} sees it from its next start."),
+            format!(
+                "{vm} sees it from its next start. If {vm} is off, {}.",
+                once_handed(volume, vm)
+            ),
         ),
         (Ask::Detach { volume, vm }, "changed", _) => (
             format!("{volume} is detached from {vm}."),
@@ -258,11 +266,24 @@ fn fixed(form: &Form) -> Option<String> {
     })
 }
 
-/// How an attach with a restart ended: at which step, how the VM is left, and
-/// what to press next.
+/// When a VM can be started so that it has `volume`, a disk of its. A start
+/// before that is granted too, and leaves it out.
+fn once_handed(volume: &str, vm: &str) -> String {
+    format!(
+        "press Start once Disks on {vm}'s page no longer says “not handed over yet” beside it. A start before that leaves {volume} out"
+    )
+}
+
+/// How an attach with a restart ended: at which step, how the VM was seen last,
+/// and what to press next. Nobody looked at the VM after a request that was
+/// refused or not answered, so that it is off is not said of it then.
 fn halted(step: Step, sent: &Sent, volume: &str, vm: &str) -> Said {
-    // What went wrong with the request of `what`.
-    let wrong = |what: &str, request: &str| match sent {
+    // What went wrong with the request of `what`, and what is `not` so for it.
+    let wrong = |what: &str, request: &str, not: &str| match sent {
+        Sent::Refused { reason, .. } if raced(sent) => (
+            format!("Somebody else asked for something about {vm} meanwhile, so {not}."),
+            reason.clone(),
+        ),
         Sent::Refused {
             by, word, reason, ..
         } => (
@@ -291,9 +312,11 @@ fn halted(step: Step, sent: &Sent, volume: &str, vm: &str) -> Said {
         sent,
         Sent::Unanswered { .. } | Sent::Maybe(_) | Sent::Unsettled(_)
     );
+    let handed = once_handed(volume, vm);
+    let look = format!("Look at {vm}'s state on its page.");
     let (title, why, left) = match step {
         Step::Only | Step::Look => {
-            let (_, why) = wrong("", "");
+            let (_, why) = wrong("", "", "");
             (
                 format!("{vm} was not restarted."),
                 why,
@@ -301,14 +324,14 @@ fn halted(step: Step, sent: &Sent, volume: &str, vm: &str) -> Said {
             )
         }
         Step::Stop => {
-            let (title, why) = wrong(&format!("stop {vm}"), "The stop");
+            let (title, why) = wrong(&format!("stop {vm}"), "The stop", "it was not stopped");
             let left = if open {
                 format!(
-                    "This was step 1 of 3, and nothing more was sent: {volume} is not attached. Look at {vm}'s state on its page. If it goes off, attach {volume} and then press Start."
+                    "This was step 1 of 3, and nothing more was sent: {volume} is not attached. {look} If it goes off, attach {volume}, and {handed}."
                 )
             } else {
                 format!(
-                    "This was step 1 of 3. {vm} runs as before, and {volume} is not attached. You can still attach it for the next start."
+                    "This was step 1 of 3. It changed nothing: {volume} is not attached. {look} If it runs, you can still attach {volume} for the next start."
                 )
             };
             (title, why, left)
@@ -323,25 +346,26 @@ fn halted(step: Step, sent: &Sent, volume: &str, vm: &str) -> Said {
             ),
             _ => (
                 format!("{vm} was asked to stop, and was not seen to be off."),
-                wrong("", "").1,
+                wrong("", "", "").1,
                 format!(
-                    "This was after step 1 of 3, and nothing more was sent: {volume} is not attached. Look at {vm}'s state on its page. Once it is off, attach {volume} and then press Start."
+                    "This was after step 1 of 3, and nothing more was sent: {volume} is not attached. {look} Once it is off, attach {volume}, and {handed}."
                 ),
             ),
         },
         Step::Attach => {
-            let (title, why) = wrong(&format!("attach {volume} to {vm}"), "The attach");
-            let left = match sent {
-                _ if open => format!(
-                    "This was step 2 of 3. {vm} is off. Look under Disks on {vm}'s page: once {volume} is there and handed over, press Start. If it does not come, attach it again."
-                ),
-                // Somebody else may have asked for something, such as a start.
-                Sent::Waited(_) => format!(
-                    "This was step 2 of 3. {vm} was off, and {volume} is not attached. Look at {vm}'s state on its page. If it is still off, press Start to run it without {volume}, or attach {volume} again and then press Start."
-                ),
-                _ => format!(
-                    "This was step 2 of 3. {vm} is off, and {volume} is not attached. Press Start to run {vm} without it, or attach it again and then press Start."
-                ),
+            let (title, why) = wrong(
+                &format!("attach {volume} to {vm}"),
+                "The attach",
+                &format!("{volume} was not attached"),
+            );
+            let left = if open {
+                format!(
+                    "This was step 2 of 3. {vm} was off before it. {look} If {volume} is under Disks there, {handed}. If it does not come, attach it again."
+                )
+            } else {
+                format!(
+                    "This was step 2 of 3. {vm} was off before it, and {volume} is not attached. {look} If it is still off, press Start to run it without {volume}. Or attach {volume} again, and {handed}."
+                )
             };
             (title, why, left)
         }
@@ -355,9 +379,9 @@ fn halted(step: Step, sent: &Sent, volume: &str, vm: &str) -> Said {
             ),
             _ => (
                 format!("{volume} is attached, and {vm} does not have it ready."),
-                wrong("", "").1,
+                wrong("", "", "").1,
                 format!(
-                    "This was after step 2 of 3, and {vm} is off. Look under Disks on {vm}'s page: once {volume} is handed over, press Start. Started before that, {vm} runs without it."
+                    "This was after step 2 of 3, and {vm} was last seen off. To run it with {volume}, {handed}."
                 ),
             ),
         },
@@ -373,14 +397,14 @@ fn halted(step: Step, sent: &Sent, volume: &str, vm: &str) -> Said {
                 };
             }
             _ => {
-                let (title, why) = wrong(&format!("start {vm}"), "The start");
+                let (title, why) = wrong(&format!("start {vm}"), "The start", "it was not started");
                 let left = if open {
                     format!(
-                        "This was step 3 of 3. {volume} is attached. Look at {vm}'s state on its page. If it stays off, press Start."
+                        "This was step 3 of 3. {volume} is attached. {look} If it stays off, press Start."
                     )
                 } else {
                     format!(
-                        "This was step 3 of 3. {vm} is off, with {volume} attached. Press Start to try again."
+                        "This was step 3 of 3. {vm} was off before it, with {volume} attached. {look} If it is off and is to run, press Start."
                     )
                 };
                 (title, why, left)
@@ -395,4 +419,10 @@ fn halted(step: Step, sent: &Sent, volume: &str, vm: &str) -> Said {
         },
         ..Said::default()
     }
+}
+
+/// Admission refused it because somebody else asked for something about the
+/// same thing after what it was made from.
+fn raced(sent: &Sent) -> bool {
+    matches!(sent, Sent::Refused { word, .. } if word == "changed_since")
 }

@@ -47,20 +47,43 @@ fn Said() -> Element {
     }
 }
 
-fn icon(which: Item) -> Element {
-    let attrs = |inner: Element| {
-        rsx! {
-            svg {
-                view_box: "0 0 24 24",
-                fill: "none",
-                stroke: "currentColor",
-                stroke_width: "1.8",
-                "aria-hidden": "true",
-                {inner}
-            }
+fn drawn(inner: Element) -> Element {
+    rsx! {
+        svg {
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.8",
+            "aria-hidden": "true",
+            {inner}
         }
-    };
-    attrs(match which {
+    }
+}
+
+/// The icon of a kind of thing that a plugin declares.
+fn kind_icon(noun: &str) -> Element {
+    drawn(match noun {
+        // A screen, a disk, and machines on one wire.
+        "vm" => rsx! {
+            rect { x: "3", y: "4", width: "18", height: "12", rx: "2" }
+            path { d: "M12 16v4M8 20h8" }
+        },
+        "volume" => rsx! {
+            ellipse { cx: "12", cy: "6", rx: "7", ry: "3" }
+            path { d: "M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3" }
+        },
+        "network" => rsx! {
+            rect { x: "9", y: "3", width: "6", height: "5", rx: "1" }
+            rect { x: "3", y: "16", width: "6", height: "5", rx: "1" }
+            rect { x: "15", y: "16", width: "6", height: "5", rx: "1" }
+            path { d: "M12 8v4M6 16v-4h12v4" }
+        },
+        _ => return icon(Item::Machines),
+    })
+}
+
+fn icon(which: Item) -> Element {
+    drawn(match which {
         Item::Overview => rsx! {
             rect { x: "3", y: "3", width: "7", height: "7", rx: "2" }
             rect { x: "14", y: "3", width: "7", height: "7", rx: "2" }
@@ -853,7 +876,7 @@ pub(crate) fn Shell() -> Element {
                                         to: Route::Resources { noun: k.noun.to_string() },
                                         class: if nav::lists(&route, k.noun) { "on" },
                                         onclick: move |_| tree_open.set(false),
-                                        {icon(Item::Machines)}
+                                        {kind_icon(k.noun)}
                                         {crate::ui::capitalize(k.plural)}
                                     }
                                 }

@@ -26,11 +26,12 @@
 //! the same entry for them. storage-local's refuses to make a volume of
 //! [`REFUSED_LENGTH`], as storage-local-driver says a step it refused.
 //!
-//! fx has no command for images yet, so the image is asked for as `fx image
-//! upload` will: `image/create@1` with its entry and `image/finish@1`, which
-//! the test publishes on `sys.intake` itself. No bytes go to a bucket; the
-//! stand-in machine never fetches them.
+//! `fx image upload` needs a bucket and a machine that gives out links to it,
+//! and there is neither here, so the test publishes on `sys.intake` what the
+//! command does: `image/create@1` with the image's entry, and `image/finish@1`.
+//! The stand-in machine never fetches it.
 
+#![deny(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

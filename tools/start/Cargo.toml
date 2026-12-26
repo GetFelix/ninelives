@@ -25,6 +25,9 @@ nl-library = { path = "../../library" }
 nl-credentials = { path = "../../system/credentials" }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["time"] }
+# Reads a module's imports and exports and validates it (src/contract.rs). It
+# compiles and runs nothing. At felixd-core's version.
+wasmparser = { version = "=0.262.0", default-features = false, features = ["std", "component-model", "validate", "features", "simd"] }
 
 [dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }

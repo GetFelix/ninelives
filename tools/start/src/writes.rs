@@ -287,10 +287,12 @@ mod tests {
             seen,
             [
                 "ask.rs",
+                "contract.rs",
                 "credential.rs",
                 "lib.rs",
                 "library.rs",
                 "ready.rs",
+                "run.rs",
                 "start.rs",
                 "stop.rs",
                 "typed.rs",

@@ -72,6 +72,16 @@ packages = [
 release = "trixie"
 packages = ["gcc", "libc6-dev"]
 
+# The plugins' programs a profile installs (images/profiles/*.toml, `programs`;
+# scripts/init-build.sh build --plugins): the same toolchain, and the crates of
+# their own Cargo.lock files, which take felixd's driver crates from git. Each
+# git source a lock names must be one of these, a repository at one commit, so
+# a lock that moves to another commit fails the build until it is pinned here
+# too. The commit id is what pins the code: git checks every object against it.
+[[plugins.git]]
+url = "https://github.com/GetFelix/felixd"
+rev = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1"
+
 # What the CI boot test runs the image on (docs/components/image.md, "Boot test").
 # Same snapshot, same lock, same verification as the tools. The boot job and
 # tools/boot.sh install exactly this set in the bootstrap container.

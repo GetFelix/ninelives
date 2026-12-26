@@ -108,9 +108,16 @@ struct Lab {
 impl Lab {
     /// A registry with list 1 of ana, bo and cy, good for 30 days.
     fn new() -> Self {
+        Self::with_start(|_| {})
+    }
+
+    /// [`Lab::new`], with Start changed by `edit` first.
+    fn with_start(edit: impl FnOnce(&mut crate::entry::Start)) -> Self {
         let root = Root::new();
         let disk = Disk::default();
-        let registry = Registry::create(disk.clone(), root.start()).unwrap();
+        let mut start = root.start();
+        edit(&mut start);
+        let registry = Registry::create(disk.clone(), start).unwrap();
         let (ana, bo, cy) = (
             Operator::new("ana"),
             Operator::new("bo"),
@@ -581,6 +588,23 @@ fn make_token_answers_a_config_the_join_reads() {
 }
 
 #[test]
+fn make_token_pins_the_people_root_start_pins_and_none_without_it() {
+    let mut lab = Lab::with_start(|s| s.people_root = Some([0x77; 32]));
+    let config = made(
+        lab.run("ana", &make(Role::Storage, "node-1", None, None), NOW)
+            .0,
+    );
+    assert_eq!(config.people_root(), Some(&[0x77; 32]));
+    // An issuer provisioned before it makes configs without the tag.
+    let mut lab = Lab::new();
+    let config = made(
+        lab.run("ana", &make(Role::Storage, "node-1", None, None), NOW)
+            .0,
+    );
+    assert_eq!(config.people_root(), None);
+}
+
+#[test]
 fn each_token_is_new_and_lasts_its_role_s_default_or_what_was_asked() {
     let mut lab = Lab::new();
     let first = made(
@@ -804,26 +828,38 @@ fn list_shows_nodes_by_id_with_their_last_certificate_s_end() {
 }
 
 #[test]
-fn list_shows_the_four_intermediates() {
+fn list_shows_the_five_intermediates() {
     let mut lab = Lab::new();
     let rows = page(lab.run("ana", &list(Table::Intermediates, None), NOW).0).rows;
     let expected: Vec<Row> = {
         let cas = lab.cas.read().unwrap();
-        [Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Storage]
-            .into_iter()
-            .zip([&cas.cluster, &cas.internal, &cas.raft, &cas.storage])
-            .map(|(ca, key)| Row::Intermediate {
-                ca,
-                fingerprint: Sha256::digest(key.intermediate()).into(),
-                not_after: key.not_after() * 1000,
-            })
-            .collect()
+        [
+            Ca::Cluster,
+            Ca::Internal,
+            Ca::Raft,
+            Ca::Storage,
+            Ca::Credentials,
+        ]
+        .into_iter()
+        .zip([
+            &cas.cluster,
+            &cas.internal,
+            &cas.raft,
+            &cas.storage,
+            &cas.credentials,
+        ])
+        .map(|(ca, key)| Row::Intermediate {
+            ca,
+            fingerprint: Sha256::digest(key.intermediate()).into(),
+            not_after: key.not_after() * 1000,
+        })
+        .collect()
     };
     assert_eq!(rows, expected);
     let after = lab
         .run("ana", &list(Table::Intermediates, Some(&[2])), NOW)
         .0;
-    assert_eq!(page_keys(after), [vec![3], vec![4]]);
+    assert_eq!(page_keys(after), [vec![3], vec![4], vec![5]]);
 }
 
 #[test]

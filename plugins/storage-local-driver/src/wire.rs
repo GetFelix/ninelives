@@ -81,6 +81,8 @@ struct VolumeWire {
     length: u64,
     #[serde(default)]
     image: Option<String>,
+    #[serde(default, rename = "try")]
+    of_try: Option<String>,
 }
 
 /// One volume, as the controller wants it.
@@ -96,6 +98,10 @@ pub struct Wanted {
     /// that does not read as that is left alone rather than made an empty
     /// disk ([`image_of`]).
     pub image: Option<String>,
+    /// The copy made for a try that it is of (0035). The VM driver has it
+    /// cloned while the copy is made, so one that isn't there is never made
+    /// from this entry: an empty disk in its place would look like the real one.
+    pub of_try: Option<VolumeId>,
 }
 
 /// A volume's desired entry.
@@ -117,30 +123,47 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
         owner,
         length: e.length,
         image: e.image,
+        of_try: e
+            .of_try
+            .map(|copy| VolumeId::new(&copy).map_err(|err| anyhow::anyhow!("try {copy:?}: {err}")))
+            .transpose()?,
     })
 }
 
-/// What a volume is on this machine, for its observed entry.
+/// What a volume is on this machine, for its observed entry. `lost` is a volume
+/// that was made here and isn't here now: its file is gone, or its record is.
 pub fn state(seen: &Observed) -> &'static str {
     match &seen.record {
         Some(r) if r.deleted => "deleted",
+        Some(r) if r.of_try.as_ref().is_some_and(|t| t.ended) => "ended",
+        // A clone whose moment never came: no disk.
+        Some(r) if r.of_try.is_some() && seen.file_length != Some(r.length) => "unmade",
+        Some(_) if seen.file_length.is_none() => "lost",
         Some(_) => "present",
+        None if seen.file_length.is_some() => "lost",
         None => "absent",
     }
 }
 
 /// A volume's status for its observed entry (storage-local.md): what it
 /// is, its length, its owner, the epoch it is attached at, and the machine.
-/// `absent` and `deleted` are both gone to the placement controller.
+/// Only `deleted` is gone to the placement controller. A volume of
+/// a try names its copy, and may be `ended`, emptied for the room, or `unmade`.
 pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
     match &seen.record {
-        Some(r) if !r.deleted => json!({
-            "state": "present",
-            "length": r.length,
-            "owner": r.owner.as_ref().map(VolumeId::as_str),
-            "attached": r.attached.then_some(r.attach),
-            "hosts": [host],
-        }),
+        Some(r) if !r.deleted => {
+            let mut status = json!({
+                "state": state(seen),
+                "length": r.length,
+                "owner": r.owner.as_ref().map(VolumeId::as_str),
+                "attached": r.attached.then_some(r.attach),
+                "hosts": [host],
+            });
+            if let (Some(of), Some(map)) = (&r.of_try, status.as_object_mut()) {
+                map.insert("try".to_owned(), json!(of.copy.as_str()));
+            }
+            status
+        }
         _ => json!({"state": state(seen), "hosts": [host]}),
     }
 }

@@ -45,6 +45,7 @@
 #![deny(unsafe_code)]
 
 pub mod felix;
+mod reasons;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -61,6 +62,7 @@ use felixd_driver::desired::{self, Found, Place, Tracker, Watch};
 use felixd_driver::observed::{self, Event, Events, FelixEvents, Observed, Reporter};
 use felixd_driver::reconcile::{Plugin, Resource, settle_others};
 use felixd_driver::{DRIVER_EPOCHS, DRIVER_HOST_EPOCHS, DRIVER_HOSTS, DRIVER_LEASES};
+pub use reasons::Reasons;
 use tokio::sync::{Mutex, watch};
 use tokio::task::{Id, JoinSet};
 

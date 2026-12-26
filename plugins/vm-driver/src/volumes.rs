@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Verdict};
-use nl_storage_local::VolumeId;
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
+use nl_storage_local::{Part as Clones, VolumeId};
 use nl_vm_images::ImageId;
 use nl_vm_qemu::{Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
@@ -136,6 +136,14 @@ impl StorageLocal {
             }
             (Reply::Refused(reason), _) => bail!("image {id} for {namespace}: {reason}"),
             (other, _) => bail!("image {id}: open-image answered {other:?}"),
+        }
+    }
+
+    async fn copy(&self, request: Request) -> Result<Option<Reason>> {
+        match self.ask(request).await? {
+            (Reply::Done, None) => Ok(None),
+            (Reply::Refused(reason), _) => Ok(Some(reason)),
+            (other, _) => bail!("a copy's part answered {other:?}"),
         }
     }
 
@@ -272,6 +280,31 @@ impl Volumes for StorageLocal {
             (Reply::Closed, _) => Ok(Verdict::Done),
             (Reply::Refused(reason), _) => Err(refused(vm.as_str(), reason)),
             (other, _) => bail!("VM {}: close answered {other:?}", vm.as_str()),
+        }
+    }
+
+    async fn epoch(&self, vm: &VmId) -> Result<u64> {
+        let all = self.attached().await?;
+        let its = all.iter().filter(|e| e.vm.as_str() == vm.as_str());
+        Ok(its.map(|e| e.epoch).max().unwrap_or(0))
+    }
+
+    async fn ready(&self, part: &Clones) -> Result<Option<Reason>> {
+        self.copy(Request::Ready(part.clone())).await
+    }
+
+    async fn clone_ready(&self, part: &Clones) -> Result<Option<Reason>> {
+        self.copy(Request::Clone(part.clone())).await
+    }
+
+    async fn standing(&self) -> Result<Vec<VmId>> {
+        match self.ask(Request::Low).await? {
+            (Reply::Stand(vms), None) => vms
+                .iter()
+                .map(|v| VmId::new(v.as_str()).map_err(|e| anyhow!("VM id {v:?}: {e:?}")))
+                .collect(),
+            (Reply::Refused(reason), _) => bail!("low refused: {reason}"),
+            (other, _) => bail!("low answered {other:?}"),
         }
     }
 

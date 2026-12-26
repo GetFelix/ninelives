@@ -95,7 +95,7 @@ fn stream() -> StreamRef {
 
 /// What a volume's record says, in a few words: whether it is attached,
 /// detached or being deleted, its size, whose it is, where it is, the
-/// decision that made it, its image and its id.
+/// decision that made it, its image, its id, and what its machine refuses.
 fn says(found: &kept::Found) -> String {
     let volume = match &found.volume {
         Ok(volume) => volume,
@@ -121,8 +121,11 @@ fn says(found: &kept::Found) -> String {
     let image = volume.image.as_ref().map_or_else(String::new, |image| {
         format!(", from image {}", escape(image.as_bytes()))
     });
+    let refused = volume.refused.as_ref().map_or_else(String::new, |why| {
+        format!("; its machine refuses: {}", escape(why.as_bytes()))
+    });
     format!(
-        "{}: {}, of {}, {place}, made by decision {}{image}, id {}",
+        "{}: {}, of {}, {place}, made by decision {}{image}, id {}{refused}",
         state(volume),
         size(volume.length),
         escape(volume.owner.as_bytes()),
@@ -156,6 +159,7 @@ fn record(found: &kept::Found) -> Value {
             "host": v.host,
             "vm": v.vm,
             "deleting": v.deleting,
+            "refused": v.refused,
             "stream": kept::stream(),
             "offset": found.at,
         }),

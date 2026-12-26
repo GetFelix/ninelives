@@ -153,8 +153,11 @@ fn a_vm_from_its_request_to_its_drivers_and_back() {
     let out = run.asked("vm/delete", "web", json!({"volumes": "delete"}));
     let gone = run.offset;
     assert_eq!(on(&out, To::Answers)[0].1["outcome"], "deleting");
-    assert!(on(&out, To::Out).contains(&("nics/web", &Value::Null)));
-    run.said(VMS, "b", "vm-qemu.vm.web", json!({"here": false}));
+    // Its address is another's only when it runs no more.
+    let nics = ("nics/web", &Value::Null);
+    assert!(!on(&out, To::Out).contains(&nics));
+    let out = run.said(VMS, "b", "vm-qemu.vm.web", json!({"here": false}));
+    assert!(on(&out, To::Out).contains(&nics));
     run.said(VOLUMES, "b", &vars, json!({"state": "deleted"}));
     let out = run.said(VOLUMES, "b", &d0, json!({"state": "deleted"}));
     // The answer to the same request again, once it is done.

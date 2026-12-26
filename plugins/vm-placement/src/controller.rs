@@ -142,6 +142,9 @@ struct Decision {
 struct NetworkWire {
     format: u32,
     vlan: u16,
+    /// The app's copy that it is of.
+    #[serde(default)]
+    copy: Option<String>,
 }
 
 impl Controller {
@@ -222,19 +225,20 @@ impl Controller {
         let Some(name) = key.strip_prefix(NETWORK) else {
             return Ok(Vec::new());
         };
-        let vlan = match read.payload {
-            [] => None,
+        let (vlan, copy) = match read.payload {
+            [] => (None, None),
             bytes => {
                 let wire = serde_json::from_slice(bytes)
                     .ok()
                     .filter(|n: &NetworkWire| n.format == 1)
                     .ok_or(NotTaken::Unreadable("it isn't a network"))?;
-                Some(wire.vlan)
+                (Some(wire.vlan), wire.copy)
             }
         };
         Ok(self.placement.step(Input::Network {
             name: name.to_owned(),
             vlan,
+            copy,
         }))
     }
 
@@ -367,7 +371,10 @@ fn written(output: Output) -> Written {
     let (to, key, value) = match output {
         Output::Desired { key, value } => (To::Desired, key, value),
         Output::Answer(a) => (To::Answers, a.cause.offset.to_string(), Some(answer(&a))),
-        Output::Nics { vm, nics } => (To::Out, format!("nics/{vm}"), nics.map(|n| cards(&n))),
+        Output::Nics { vm, nics, copy } => {
+            let cards = nics.map(|n| cards(&n, copy.as_deref()));
+            (To::Out, format!("nics/{vm}"), cards)
+        }
         Output::Where { vm, at } => (To::Out, where_key(&vm), at.map(|at| at.write())),
         Output::Volume { name, volume } => {
             (To::Out, format!("volume/{name}"), volume.map(|v| v.write()))
@@ -377,7 +384,7 @@ fn written(output: Output) -> Written {
 }
 
 /// A VM's cards in the form that ipam reads.
-fn cards(nics: &[NicOut]) -> Vec<u8> {
+fn cards(nics: &[NicOut], copy: Option<&str>) -> Vec<u8> {
     let nics: Vec<Value> = nics
         .iter()
         .map(|n| {
@@ -390,7 +397,11 @@ fn cards(nics: &[NicOut]) -> Vec<u8> {
             card
         })
         .collect();
-    bytes(&json!({"format": 1, "nics": nics}))
+    let mut cards = json!({"format": 1, "nics": nics});
+    if let Some((copy, cards)) = copy.zip(cards.as_object_mut()) {
+        cards.insert("copy".to_owned(), copy.into());
+    }
+    bytes(&cards)
 }
 
 fn answer(a: &Answer) -> Vec<u8> {
@@ -400,6 +411,7 @@ fn answer(a: &Answer) -> Vec<u8> {
     let of = match a.of {
         Of::Vm => "vm",
         Of::Volume => "volume",
+        Of::Copy => "copy",
     };
     said.insert(of.to_owned(), a.name.as_str().into());
     let mut on = |host: &str| said.insert("host".to_owned(), host.into());
@@ -415,6 +427,14 @@ fn answer(a: &Answer) -> Vec<u8> {
             "made"
         }
         Outcome::Changed => "changed",
+        Outcome::Copying { hosts } => {
+            said.insert("hosts".to_owned(), json!(hosts));
+            "copying"
+        }
+        Outcome::Copied { still_ms } => {
+            said.insert("still_ms".to_owned(), json!(still_ms));
+            "copied"
+        }
         Outcome::Deleting => "deleting",
         Outcome::Deleted => "deleted",
         Outcome::Refused(why) => {

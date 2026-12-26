@@ -20,6 +20,7 @@
 //!   Raft member, the address the peer list gives it.
 //! - Each root's SubjectPublicKeyInfo hashes to the fingerprint the config
 //!   pins, and the root is a P-256 CA that signed itself and is valid now.
+//!   The People root comes exactly when the config pins it (join.md, J5).
 //! - Each leaf holds the public key the join made for its kind, has exactly
 //!   that kind's extended key usages, lives at most 24 hours and 5 minutes,
 //!   and chains, valid now, through its intermediate to the root that kind
@@ -63,16 +64,22 @@ pub const ISSUER_NAME_ENV: &str = "NINELIVES_ISSUER_NAME";
 /// renewals carry the cluster key's signature (renew.md).
 pub const ATTESTED_ENV: &str = "NINELIVES_ATTESTED";
 
+/// This join's incarnation, 32 lowercase hex digits: which joining of the
+/// cluster the machine is by. Its services' subjects have it (0009), and what
+/// they report says it.
+pub const INCARNATION_ENV: &str = "NINELIVES_INCARNATION";
+
 /// The control plane's bootstrap token on a core machine: 32 random bytes
 /// in lowercase hex, made by the join and never sent anywhere
 /// (formation.md, "The cluster tenant").
 pub const BOOTSTRAP_TOKEN_ENV: &str = "FELIX_BOOTSTRAP_TOKEN";
 
 /// The `join/env` names the join itself fills, never the issuer.
-pub const JOIN_OWN_ENV: [&str; 4] = [
+pub const JOIN_OWN_ENV: [&str; 5] = [
     ISSUERS_ENV,
     ISSUER_NAME_ENV,
     ATTESTED_ENV,
+    INCARNATION_ENV,
     BOOTSTRAP_TOKEN_ENV,
 ];
 
@@ -232,16 +239,34 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
             Kind::BrokerControlPlaneClient,
             Kind::ControlPlaneApi,
             Kind::ControlPlaneRaft,
+            // Credentials are kept here alone (0034).
+            Kind::Credentials,
+            Kind::CredentialsClient,
+            Kind::FiguresClient,
+            // The system programs run here alone (0019).
+            Kind::FelixdSystemClient,
         ],
         Role::Storage => &[
             Kind::FelixdClient,
             Kind::BrokerTls,
             Kind::BrokerInternal,
             Kind::BrokerControlPlaneClient,
+            Kind::FiguresClient,
         ],
         // A worker keeps VM disks' copies (0029): every worker image
-        // carries the storage-replicated plugin, so the role decides.
-        Role::Worker => &[Kind::FelixdClient, Kind::StoragePeer],
+        // carries the storage-replicated plugin, so the role decides. The
+        // tunnel joins VMs' networks, so it is between workers too, and
+        // the drivers run VMs and their disks, and the VMs' DHCP is answered
+        // where they run.
+        Role::Worker => &[
+            Kind::FelixdClient,
+            Kind::StoragePeer,
+            Kind::FiguresClient,
+            Kind::TunnelClient,
+            Kind::VmQemuClient,
+            Kind::StorageLocalClient,
+            Kind::GuestDhcpClient,
+        ],
     }
 }
 
@@ -249,7 +274,16 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
 #[must_use]
 pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
     match kind {
-        Kind::FelixdClient | Kind::BrokerControlPlaneClient => &[EKU_CLIENT],
+        Kind::FelixdClient
+        | Kind::BrokerControlPlaneClient
+        | Kind::Credentials
+        | Kind::CredentialsClient
+        | Kind::FiguresClient
+        | Kind::TunnelClient
+        | Kind::VmQemuClient
+        | Kind::StorageLocalClient
+        | Kind::GuestDhcpClient
+        | Kind::FelixdSystemClient => &[EKU_CLIENT],
         Kind::BrokerTls | Kind::ControlPlaneApi => &[EKU_SERVER],
         Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
             &[EKU_SERVER, EKU_CLIENT]
@@ -257,7 +291,7 @@ pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
     }
 }
 
-/// Which of the four roots a kind chains to (0008, 0029).
+/// Which of the six roots a kind chains to (0008, 0029, 0034).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ca {
     /// The cluster CA.
@@ -268,6 +302,8 @@ pub enum Ca {
     Raft,
     /// The storage CA (0029).
     Storage,
+    /// The credentials CA (0034).
+    Credentials,
 }
 
 /// The CA a kind's leaf chains to.
@@ -277,7 +313,18 @@ pub fn ca_for(kind: Kind) -> Ca {
         Kind::BrokerInternal => Ca::Internal,
         Kind::ControlPlaneRaft => Ca::Raft,
         Kind::StoragePeer => Ca::Storage,
-        _ => Ca::Cluster,
+        Kind::Credentials => Ca::Credentials,
+        Kind::FelixdClient
+        | Kind::BrokerTls
+        | Kind::BrokerControlPlaneClient
+        | Kind::ControlPlaneApi
+        | Kind::CredentialsClient
+        | Kind::FiguresClient
+        | Kind::TunnelClient
+        | Kind::VmQemuClient
+        | Kind::StorageLocalClient
+        | Kind::GuestDhcpClient
+        | Kind::FelixdSystemClient => Ca::Cluster,
     }
 }
 
@@ -300,6 +347,21 @@ pub fn check(issued: &Issued, expected: &Expected<'_>) -> Result<(), Stop> {
     )?;
     let raft = check_root(&issued.raft_root, &expected.roots.raft, expected.now)?;
     let storage = check_root(&issued.storage_root, &expected.roots.storage, expected.now)?;
+    let credentials = check_root(
+        &issued.credentials_root,
+        &expected.roots.credentials,
+        expected.now,
+    )?;
+    // The People root comes exactly when the config pins it: an issuer
+    // provisioned before it sends none and makes configs without the pin,
+    // and an unpinned root is never installed.
+    match (&issued.people_root, &expected.roots.people) {
+        (Some(der), Some(pin)) => {
+            check_root(der, pin, expected.now)?;
+        }
+        (None, None) => {}
+        _ => return Err(fail(Reason::Roots)),
+    }
 
     let kinds: Vec<Kind> = issued.certs.iter().map(|c| c.kind).collect();
     if kinds != expected.keys.kinds() {
@@ -312,6 +374,7 @@ pub fn check(issued: &Issued, expected: &Expected<'_>) -> Result<(), Stop> {
             Ca::Internal => &internal,
             Ca::Raft => &raft,
             Ca::Storage => &storage,
+            Ca::Credentials => &credentials,
         };
         check_leaf(cert, &key.spki(), anchor, now).map_err(|()| fail(Reason::Certificates))?;
         if let Some(m) = &member {
@@ -441,6 +504,10 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Membe
         return Err(());
     }
     if issued.seed.as_deref().is_some_and(|s| !wire::valid_seed(s)) {
+        return Err(());
+    }
+    // The lease keys come with a broker and only with one.
+    if issued.lease_keys.is_some() != kinds_for(issued.role).contains(&Kind::BrokerTls) {
         return Err(());
     }
     let member = check_raft(issued)?;

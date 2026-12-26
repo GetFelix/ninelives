@@ -158,11 +158,12 @@ pub(crate) enum Action {
     /// Hand the read of `$DATA/join/fingerprint` to the worker thread, for
     /// the join, this service, which reports `Event::Fingerprint`.
     ReadFingerprint(&'static str),
-    /// Hand the read of `$DATA/<dir>/block` to the worker thread, for the
-    /// `config_partition` service, which reports `Event::Block`.
+    /// Hand the read of `$DATA/<dir>/block` to the worker thread, for a
+    /// `config_partition` service, which reports `Event::Block`; the block
+    /// is shown only under that service's header.
     ReadBlock {
         service: &'static str,
-        dir: &'static str,
+        block: provisioning::Provisions,
     },
     /// Hand every record so far to the worker, then `fsync` the records
     /// file and its directory; the worker reports `RecordsSynced`.
@@ -595,9 +596,12 @@ impl Machine {
                     // writing its provisioning block for the console.
                     if matches!(self.phase, Phase::Up)
                         && report == Report::Exited(End::Exit(Exit::Code(provisioning::RETRY)))
-                        && let Some(dir) = self.services.provisions(index)
+                        && let Some(block) = self.services.provisions(index)
                     {
-                        actions.push(Action::ReadBlock { service: name, dir });
+                        actions.push(Action::ReadBlock {
+                            service: name,
+                            block,
+                        });
                     }
                     if matches!(self.phase, Phase::Stopping { .. })
                         && matches!(report, Report::KilledAtDeadline | Report::Stuck)

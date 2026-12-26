@@ -170,3 +170,52 @@ fn a_disks_default_name_fits_whatever_the_vms_is() {
     }
     assert_eq!(default_name(&long[..58], 7).len(), 64);
 }
+
+/// #341 piece 3: firmware, a disk's bus and a create's `start`; SATA's own
+/// limits; a reconfigure has no `start`; a body without them writes none.
+#[test]
+fn firmware_bus_and_start() {
+    let mut v = web();
+    v["firmware"] = json!("bios");
+    v["start"] = json!(false);
+    v["disks"][0]["bus"] = json!("scsi");
+    let ask = vm(&v).unwrap();
+    assert_eq!(ask.firmware, FirmwareAsk::Bios);
+    assert!(!ask.start);
+    assert_eq!(ask.disks[0].bus, BusAsk::Scsi);
+    assert_eq!(ask.disks[1].bus, BusAsk::Virtio);
+    let plain = vm(&web()).unwrap();
+    assert!(plain.start && plain.firmware == FirmwareAsk::Uefi);
+    let written = plain.write();
+    for field in ["firmware", "start"] {
+        assert!(written.get(field).is_none(), "{written}");
+    }
+    assert!(written["disks"][0].get("bus").is_none(), "{written}");
+    for (field, bad) in [("firmware", json!("coreboot")), ("start", json!("yes"))] {
+        let mut b = web();
+        b[field] = bad;
+        assert!(vm(&b).is_err(), "{field}");
+    }
+    let mut b = web();
+    b["disks"][0]["bus"] = json!("ide");
+    assert!(vm(&b).is_err());
+    // SATA: six at most, none read-only.
+    let mut b = web();
+    b["disks"] = json!([{"size_gib": 1, "boot": true, "bus": "sata"}, {"size_gib": 1, "bus": "sata", "read_only": true}]);
+    assert!(matches!(vm(&b), Err(BodyError::Limit(_))));
+    let sata: Vec<_> = (0..7)
+        .map(|i| json!({"size_gib": 1, "boot": i == 0, "bus": "sata"}))
+        .collect();
+    let mut b = web();
+    b["disks"] = json!(sata[..7]);
+    b.as_object_mut().unwrap().remove("cloud_init");
+    assert!(matches!(vm(&b), Err(BodyError::Limit(_))));
+    b["disks"] = json!(sata[..6]);
+    assert!(vm(&b).is_ok());
+    // A reconfigure takes firmware and buses, never `start`.
+    let mut r = web();
+    r["firmware"] = json!("bios");
+    assert!(reconfigure(&r).is_ok());
+    r["start"] = json!(true);
+    assert!(matches!(reconfigure(&r), Err(BodyError::Limit(_))));
+}

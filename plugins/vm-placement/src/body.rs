@@ -65,6 +65,42 @@ pub struct DiskAsk {
     pub boot: bool,
     #[serde(default)]
     pub read_only: bool,
+    /// The bus the guest sees it on: `virtio` when left out, or `scsi` or
+    /// `sata` for a system installed elsewhere without virtio's driver
+    /// (vm-import.md, "Disks and firmware").
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub bus: BusAsk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BusAsk {
+    #[default]
+    Virtio,
+    Scsi,
+    Sata,
+}
+
+/// `uefi` when left out, or `bios` for a system installed without UEFI
+/// (SeaBIOS: no variable store).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirmwareAsk {
+    #[default]
+    Uefi,
+    Bios,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(v: &bool) -> bool {
+    *v
 }
 
 /// Where a volume made by itself goes, when the person decides early.
@@ -146,6 +182,14 @@ pub struct VmAsk {
     /// Labels the machine must carry.
     #[serde(default)]
     pub on: BTreeSet<String>,
+    /// The firmware it boots with. A reconfigure may change it; it takes
+    /// effect at the VM's next start, as the rest does.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub firmware: FirmwareAsk,
+    /// A create's: false makes the VM and leaves it off, as an import
+    /// does until it is looked at (vm-import.md). A reconfigure has none.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub start: bool,
 }
 
 /// The most VMs of one copy: an app has no more programs.
@@ -227,6 +271,15 @@ pub fn vm(value: &serde_json::Value) -> Result<VmAsk, BodyError> {
     let ask: VmAsk = parse(value)?;
     ask.check()?;
     Ok(ask)
+}
+
+/// A reconfigure's body: a create's without `start`, since a running VM
+/// takes its new spec at its next start and a stopped one stays stopped.
+pub fn reconfigure(value: &serde_json::Value) -> Result<VmAsk, BodyError> {
+    if value.get("start").is_some() {
+        return Err(BodyError::Limit("start is a create's"));
+    }
+    vm(value)
 }
 
 /// A copy's body, checked.
@@ -399,6 +452,12 @@ impl VmAsk {
         }
         if self.disks.iter().filter(|d| d.boot).count() != 1 {
             return Err(BodyError::Limit("not exactly one boot disk"));
+        }
+        let sata = || self.disks.iter().filter(|d| d.bus == BusAsk::Sata);
+        if sata().count() > nl_vm_qemu::MAX_SATA || sata().any(|d| d.read_only) {
+            return Err(BodyError::Limit(
+                "more than 6 SATA disks, or one read-only: SATA has no read-only disk",
+            ));
         }
         let mut named = BTreeSet::new();
         for d in &self.disks {

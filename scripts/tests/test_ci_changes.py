@@ -280,7 +280,7 @@ class Compute(unittest.TestCase):
                   "kernel/resolved/qemu-compute-x86_64.config", "scripts/volumes_templates.py", "init/src/volumes.rs",
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
                   "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
-                  "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "system/tunnel/Cargo.lock", "scripts/init_toolchain.py",
+                  "plugins/vm-driver/Cargo.lock", "plugins/vm-backup/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "system/tunnel/Cargo.lock", "scripts/init_toolchain.py",
                   "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
                   "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)

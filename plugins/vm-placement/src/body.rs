@@ -11,6 +11,10 @@ use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
+mod storage;
+
+pub use storage::{OnStorage, Storage, storage};
+
 /// Largest disk, in GiB.
 pub const MAX_DISK_GIB: u32 = 65_536;
 /// Most labels a create may ask a machine for.
@@ -56,6 +60,9 @@ pub struct DiskAsk {
     /// or `namespace/id`.
     #[serde(default)]
     pub image: Option<String>,
+    /// The storage box that a new volume is on, in place of a machine.
+    #[serde(default)]
+    pub storage: Option<OnStorage>,
     /// What the guest sees, `/dev/disk/by-id/virtio-<serial>`: 1 to 20 of
     /// `A-Z`, `a-z`, `0-9` and `-`. The volume's name when that fits, else the
     /// `disk<n>` a default name ends in, else the volume's id.
@@ -123,6 +130,9 @@ pub struct VolumeAsk {
     pub copies: u8,
     #[serde(default)]
     pub on: Option<OnAsk>,
+    /// The storage box that it is on, in place of a machine.
+    #[serde(default)]
+    pub storage: Option<OnStorage>,
 }
 
 fn one() -> u8 {
@@ -342,6 +352,14 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
             "on.machine is not a name, or more than 16 labels or one not a name",
         ));
     }
+    if let Some(storage) = &ask.storage {
+        storage.check()?;
+        if ask.on.is_some() || ask.copies != 1 {
+            return Err(BodyError::Limit(
+                "a volume on a storage box is on no machine, and has no copies",
+            ));
+        }
+    }
     Ok(ask)
 }
 
@@ -477,9 +495,9 @@ impl VmAsk {
                     if !volume_name_ok(v) {
                         return Err(BodyError::Limit("a disk's volume is not a volume name"));
                     }
-                    if d.image.is_some() || d.name.is_some() {
+                    if d.image.is_some() || d.name.is_some() || d.storage.is_some() {
                         return Err(BodyError::Limit(
-                            "a disk that names a volume has no image or name of its own",
+                            "a disk that names a volume has no image, name or storage of its own",
                         ));
                     }
                 }
@@ -494,6 +512,9 @@ impl VmAsk {
                 if !named.insert(n) {
                     return Err(BodyError::Limit("a volume is named twice"));
                 }
+            }
+            if let Some(storage) = &d.storage {
+                storage.check()?;
             }
             if d.image.as_deref().is_some_and(|i| !image_ok(i)) {
                 return Err(BodyError::Limit("a disk's image is not namespace/name"));
@@ -532,6 +553,7 @@ impl VmAsk {
     pub fn need(&self) -> Need {
         self.disks
             .iter()
+            .filter(|d| d.storage.is_none())
             .filter_map(|d| d.size_gib.map(|g| Need::volume(gib(g))))
             .fold(self.base(), Need::plus)
     }

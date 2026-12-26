@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::body::vm_name_ok;
-use crate::placement::{COPY, Input, Said, VM, VOLUME, id_of};
+use crate::placement::{BOXED, BoxSaid, COPY, Input, Said, VM, VOLUME, id_of};
 
 /// The format of the records this build reads.
 pub const FORMAT: u32 = 1;
@@ -32,6 +32,13 @@ fn why(status: &serde_json::Value) -> Option<String> {
     let line = |c: char| if c.is_control() { ' ' } else { c };
     let why = status.get("why")?.as_str()?;
     Some(why.chars().map(line).take(MAX_WHY).collect())
+}
+
+/// What a volume on a storage box waits for, while the box doesn't answer.
+fn waits(status: &serde_json::Value) -> Option<String> {
+    let mut of = serde_json::Map::new();
+    of.insert("why".to_owned(), status.get("waits")?.clone());
+    why(&of.into())
 }
 
 #[derive(Deserialize)]
@@ -55,6 +62,10 @@ struct ObservedWire {
 
 /// Why a volume that was made on a machine and isn't there now stays so.
 const LOST: &str = "it was made on this machine and isn't there now; delete it, or make another";
+
+/// The same of a volume on a storage box.
+const GONE: &str =
+    "it was made on its storage box and isn't there now; delete it, or bring it back";
 
 /// The most labels a machine has.
 const MAX_LABELS: usize = 64;
@@ -118,6 +129,29 @@ pub fn input(e: &Event) -> Option<Input> {
             host: e.host.clone(),
             id: id_of(&e.host, part)?.to_owned(),
             said,
+        });
+    }
+    if let Some(id) = e.resource.strip_prefix(BOXED) {
+        let state = e.status.get("state")?.as_str()?;
+        return Some(Input::Boxed {
+            host: e.host.clone(),
+            id: id.to_owned(),
+            said: BoxSaid {
+                length: match state {
+                    "present" => Some(e.status.get("length")?.as_u64()?),
+                    "absent" | "lost" => Some(0),
+                    "deleted" => None,
+                    _ => return None,
+                },
+                // Before it has read the entry there is none, and what it says
+                // is of no entry.
+                start: e.status.get("start").and_then(|s| s.as_u64()).unwrap_or(0),
+                open: e.status.get("open")?.as_bool()?,
+                why: match state {
+                    "lost" => Some(GONE.to_owned()),
+                    _ => why(&e.status).or_else(|| waits(&e.status)),
+                },
+            },
         });
     }
     if let Some(id) = e.resource.strip_prefix(VOLUME) {

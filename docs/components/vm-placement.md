@@ -39,12 +39,13 @@ All read in the workload's merge order.
 
 | Input | Read as |
 |---|---|
-| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1`, `restart@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline, and `ninelives:node/forget@1` ([A machine gone for good](#a-machine-gone-for-good)). Other types are passed over. A body that does not read is refused with its reason |
+| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1`, `restart@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; `ninelives:storage/add@1` and `remove@1`, with the storage box's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline, and `ninelives:node/forget@1` ([A machine gone for good](#a-machine-gone-for-good)). Other types are passed over. A body that does not read is refused with its reason |
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now. Its subnet's prefix, gateway and DNS servers, for cloud-init |
 | Leases (`lease/<vm>/<nic>` on `wl.ipam.out`) | The address ipam leased to each card, with the MAC it was for. A VM with a cloud-init seed gets it as a static address once there is one for its card's MAC and the network's prefix is known, and DHCP until then ([guest-leases.md](guest-leases.md#cloud-init)) |
 | Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
-| A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
+| A machine's facts (`obs.vm-qemu`, `obs.storage-local`, `obs.storage-box`) | What each driver says of its machine, [below](#a-machines-drivers) |
 | storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`). `absent` and `lost` are none of these: nothing that a VM can use, and its delete not yet taken |
+| nl-storage-box's observed volumes (`obs.storage-box`) | A volume on a storage box, under the `start` of the entry that the machine speaks of: its length, whether its disk is open there, and that it is `lost` or `deleted` |
 | vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), why it isn't as asked (`why`), and how far the machine is with its part of a copy |
 | volume-copies' volumes (`volume/<id>` on `wl.volume-copies.out`) | For each volume of two copies, the machines its copies are placed on and those whose copy is current (`hosts`), storage-replicated.md |
 | vm-ha's moves (`moved/<vm>` on `wl.vm-ha.out`) | A VM started on another machine under a newer start, since its own was lost: `{"format": 1, "number", "machine"}`. Taken only for a VM all of whose disks are of two copies, and only if newer than its start |
@@ -70,6 +71,7 @@ every two minutes:
 |---|---|
 | vm-qemu | `{"incarnation": "<32 hex digits>", "vcpus": 16, "memory_mib": 60000, "labels": ["ssd"]}`: what VMs may have, the machine's own share taken out |
 | storage-local | `{"incarnation": "<32 hex digits>", "pool_bytes": 1000000000000}` |
+| storage-box | `{"incarnation": "<32 hex digits>", "kinds": ["nfs", "iscsi"]}`. A machine without it runs every VM but those with a disk on a storage box |
 
 Before that nothing it says is taken, and no VM is placed there. A machine that was installed anew has
 another incarnation, and from its first word the one before it isn't heard.
@@ -99,7 +101,7 @@ with vm-qemu's limits: 1 to 64 vCPUs; 128 to 1048576 MiB, even; 1 to 8
 disks counting the cloud-init seed, exactly one boot disk; at most 4 NICs,
 each naming a network, and an `address` in it if it wants a certain one; labels the machine must carry. A disk is a new
 volume (`size_gib`, 1 to 65536, with `image`, as `namespace/name`, and `name`) or one that exists
-(`volume`), never both, with an optional `serial` and `bus` (`virtio` when left
+(`volume`), never both, and a new one may be on a storage box (`storage`), with an optional `serial` and `bus` (`virtio` when left
 out, or `scsi` or `sata`: at most 6 SATA disks, none read-only). `firmware` is
 `uefi` when left out, or `bios`, whose entry names no variable store (the
 volume is made all the same, so a reconfigure can turn it to UEFI). A create's
@@ -123,10 +125,12 @@ Other workloads can read `out` and nothing else of it.
 | `desired` | `vm-qemu.vm.<name>` | The entry vm-driver reads (`wire::vm_desired`): power and spec, checked with `VmSpec::check` first. Deleted with the VM |
 | `desired` | `vm-qemu.copy.<id>.<host>` | A machine's part of a copy that is being made ([copies-and-undo.md](copies-and-undo.md#one-moment)). Deleted once the copy is made or given up |
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...], "copies"?: [...]}`: the VMs whose entry is written, by name, and the parts of copies, `<id>.<host>` |
+| `desired` | `storage-box.volume.<id>`, `storage-box.host.<host>` | A volume on a storage box, and those that a machine sees to ([storage-box.md](storage-box.md#what-it-is-told)) |
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
 | `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made", "refused"?}`: the machine a VM is on, who asked for it (the decision's `requester`), the offset of the decision that made it, and [what its machine refuses](#what-a-machine-refuses). Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
-| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?, "refused"?, "copies"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it; `copies` is 2 for one kept on two machines, which has no `host`. Empty when it is gone |
+| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?, "refused"?, "copies"?, "storage"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it; `copies` is 2 for one kept on two machines, which has no `host`; `storage` is the storage box it is on, and `host` then the machine that sees to it. Empty when it is gone |
+| `out` | `storage/<name>` | `{"format": 1, "kind", "address", …, "owner", "made"}`: a storage box on record, as `storage/add` had it. Empty once it is removed |
 | `out` | `copies/<id>` | `{"format": 1, "length", "labels", "name"}`: a volume of two copies for volume-copies to place and keep, and the name an operator's `use-copy` names it by. Empty once it is deleted, when volume-copies has its files deleted |
 | `out` | `start/<id>` | `{"format": 1, "number", "machine"}`: the start a volume of two copies may be opened for, the VM's, on its machine (storage-replicated.md, `start`) |
 | `out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks"}`: what vm-ha is told of each VM, its disks by volume id. Empty when the VM is deleted |
@@ -205,6 +209,7 @@ waits for the drivers to say that nothing of it runs.
   then, with its own answer. A volume of two copies stays, detached, since its other copy
   is on another machine. The entries are written empty, the VMs' cards are given
   back to the address controller, and the names are free.
+- **Volumes on storage boxes stay,** detached, and any machine may see to them.
 - **The answer** is of `machine`, `outcome: "forgotten"`, and lists the VMs and the
   volumes that went (`vms`, `volumes`), so that the request's record says what was lost.
 - **Its drivers aren't heard again.** The controller passes over everything that the
@@ -223,7 +228,7 @@ lost this way is restored as a new VM.
    Nothing is written yet, since storage-local's file always has a VM
    (storage-local.md, L2): it is made with the first VM that uses it.
    `from` is refused as `not_supported`. No more than 4,096
-   volumes are on no machine, since no machine's room holds those back; one more
+   volumes are on no machine or on a storage box, since no machine's room holds those back; one more
    is refused as `too_many_volumes`. With `copies: 2` it is kept on two
    machines that volume-copies chooses, by `on`'s labels, and nothing of it
    is promised here: [below](#a-volume-of-two-copies).
@@ -391,6 +396,26 @@ are current. It has no machine of its own here and no file of storage-local's.
 - **Not offered for it yet:** a fill from an image, a machine chosen for it, a
   grow, or a copy of its VM for a try. A delete takes it at once, when no VM
   has it; volume-copies has its files deleted.
+
+### A volume on a storage box
+
+A box is on record by its name (`storage/add`), and a volume names it (`storage`) in
+place of a machine ([storage-box.md](storage-box.md)). It takes no room of any machine.
+
+- **A VM goes anywhere that runs `nl-storage-box`.** The others are passed over with
+  that reason. The VM's entry has the disk with `"provider": "storage-box"` and the
+  `start` that its volume's entry has.
+- **One machine at a time.** The volume's entry names its VM's machine. When the volume
+  is taken from a VM, its entry goes on naming the machine, with no VM and a new
+  `start`. The volume goes to another machine only once the first has said, under that
+  `start`, that the disk isn't open. Until then the new VM waits, and its record says
+  for which machine. One that is off holds the volume, unless it had said so before.
+  `node/forget` frees it.
+- **Deleted** by the machine that sees to it, or by another that is up if that one is
+  off and had let go. A disk on an iSCSI target is let go of, with its data.
+- **Refused:** a second volume on one disk of a target, also under another name of its
+  box; a box's removal while a volume is on it.
+- **Not offered yet:** a fill from an image, and a copy of its VM for a try.
 
 ## Not yet
 

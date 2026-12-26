@@ -4,7 +4,9 @@ use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_vm_placement::body::{self, BodyError, VmAsk};
 use serde_json::Value;
 
-use crate::{IMAGE_READ, NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, invalid, known, reads};
+use crate::{
+    IMAGE_READ, NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, invalid, known, reads, storage,
+};
 
 pub(crate) const CREATE: &str = "ninelives:vm/create@1";
 pub(crate) const START: &str = "ninelives:vm/start@1";
@@ -14,7 +16,13 @@ pub(crate) const RESTART: &str = "ninelives:vm/restart@1";
 /// The grants on what a VM's description names. Without them anybody who may
 /// make a VM could read any volume and join any network by naming it, or make
 /// a volume that somebody else is about to make and then boots from.
-pub(crate) const ALSO: &[&str] = &[NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, IMAGE_READ];
+pub(crate) const ALSO: &[&str] = &[
+    NETWORK_ATTACH,
+    VOLUME_ATTACH,
+    VOLUME_CREATE,
+    IMAGE_READ,
+    storage::USE,
+];
 
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     describe(asked, body::vm)
@@ -43,6 +51,7 @@ fn describe(
         if let Some(image) = &disk.image {
             reads(asked, image)?;
         }
+        storage::uses(asked, disk.storage.as_ref())?;
     }
     for nic in &ask.nics {
         asked.holds(NETWORK_ATTACH, &nic.network)?;

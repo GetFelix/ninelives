@@ -5,9 +5,9 @@
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_vm_placement::body;
 
-use crate::{IMAGE_READ, invalid, known, not_supported, reads};
+use crate::{IMAGE_READ, invalid, known, not_supported, reads, storage};
 
-pub(crate) const ALSO: &[&str] = &[IMAGE_READ];
+pub(crate) const ALSO: &[&str] = &[IMAGE_READ, storage::USE];
 
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
@@ -24,6 +24,7 @@ pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     if let Some(image) = &ask.image {
         reads(asked, image)?;
     }
+    storage::uses(asked, ask.storage.as_ref())?;
     known()
 }
 

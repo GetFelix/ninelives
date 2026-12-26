@@ -47,6 +47,9 @@ const GUARDED: u32 = 1;
 const NO_ENTRY: u32 = 2;
 const EXISTS: u32 = 17;
 
+mod folders;
+pub use folders::{Found, MAX_ENTRIES};
+
 /// What the box calls a file or a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handle(Vec<u8>);

@@ -133,7 +133,11 @@ A box can't tell an old holder from a new one, so two machines must never both w
 2. The service: a volume made, grown and deleted by its entry, and offered to its VM. Built.
 3. `vm-placement` and admission: the requests, and where a VM may run.
 4. fx, then the password from `nl-credentials`, then the place in the image.
-5. Backups to a share (row 25), with the same NFS client.
+5. Backups to a share (row 25), with the same NFS client. Its folders and whole files
+   (`nfs::Share::folder`, `new_file`, `write_all`, `link`, `entries`, `clock`) are built:
+   a backup repository's object is written under a name of its own, then given its real
+   name by a hard link, which the box refuses if something has it, or by a rename over
+   it; a folder's entries come with their times by the box's clock.
 
 ## Open questions
 

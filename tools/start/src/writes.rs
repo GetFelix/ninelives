@@ -207,6 +207,9 @@ mod tests {
             seen.push(file);
         }
         seen.sort();
-        assert_eq!(seen, ["ask.rs", "lib.rs", "ready.rs", "start.rs"]);
+        assert_eq!(
+            seen,
+            ["ask.rs", "lib.rs", "library.rs", "ready.rs", "start.rs"]
+        );
     }
 }

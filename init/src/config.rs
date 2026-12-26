@@ -9,7 +9,7 @@
 //! Pure: no file or system access here. `cli` reads the file.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use toml::{Table, Value};
 
@@ -188,6 +188,8 @@ pub(crate) enum Memory {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) machine: Machine,
+    /// `[guest]`: only in the image of a machine that runs VMs.
+    pub(crate) guest: Option<Guest>,
     pub(crate) mounts: Vec<MountEntry>,
     pub(crate) services: Vec<Service>,
 }
@@ -212,6 +214,62 @@ pub(crate) struct Machine {
     /// reads `$DATA/join/role` and runs no join. Only `issuer` (issuer.md,
     /// "Where it runs"); `None` on a machine the join gives its role.
     pub(crate) role: Option<Role>,
+}
+
+/// What the guests' filter needs to know (guest-network.md, "The rules").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Guest {
+    /// The ranges guests have addresses in. Nothing from one reaches the
+    /// host, whatever interface it comes in on.
+    pub(crate) subnets: Vec<Net>,
+    /// The networks the machines, Felix and its operators are on. A guest
+    /// sends nothing to them.
+    pub(crate) machines: Vec<Net>,
+    /// How long the guest DHCP responder leases an address, and so how long
+    /// a pin lasts after the last ACK.
+    pub(crate) lease_s: u32,
+}
+
+/// An IPv4 network, with no bits set past its prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Net {
+    pub(crate) addr: Ipv4Addr,
+    pub(crate) prefix: u8,
+}
+
+impl Net {
+    /// `10.20.0.0/16`, as `init.toml` writes one.
+    fn read(text: &str) -> Option<Net> {
+        let (addr, prefix) = text.split_once('/')?;
+        let plain = !prefix.is_empty()
+            && prefix.bytes().all(|b| b.is_ascii_digit())
+            && (prefix.len() == 1 || !prefix.starts_with('0'));
+        let net = Net {
+            addr: addr.parse().ok()?,
+            prefix: prefix
+                .parse()
+                .ok()
+                .filter(|p| plain && (8..=32).contains(p))?,
+        };
+        (net.addr.to_bits() & !net.mask() == 0).then_some(net)
+    }
+
+    pub(crate) fn mask(self) -> u32 {
+        u32::MAX
+            .checked_shl(32u32.saturating_sub(self.prefix.into()))
+            .unwrap_or(0)
+    }
+
+    fn overlaps(self, other: Net) -> bool {
+        let mask = self.mask() & other.mask();
+        self.addr.to_bits() & mask == other.addr.to_bits() & mask
+    }
+}
+
+impl std::fmt::Display for Net {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.addr, self.prefix)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -536,7 +594,7 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
     let top = Fields::new(
         t,
         "init.toml",
-        &["version", "machine", "mount", "service"],
+        &["version", "machine", "guest", "mount", "service"],
         p,
     );
     match top.int::<i64>("version", true, p) {
@@ -546,6 +604,7 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
     let machine = top
         .table("machine", true, p)
         .and_then(|m| parse_machine(m, p));
+    let guest = top.table("guest", false, p).map(|g| parse_guest(g, p));
     let mounts: Vec<_> = top
         .tables("mount", p)
         .into_iter()
@@ -560,6 +619,10 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
         .collect();
     Some(Config {
         machine: machine?,
+        guest: match guest {
+            None => None,
+            Some(guest) => Some(guest?),
+        },
         mounts,
         services,
     })
@@ -619,6 +682,41 @@ fn parse_machine(t: &Table, p: &mut Problems) -> Option<Machine> {
         metadata: metadata?,
         role: role?,
     })
+}
+
+fn parse_guest(t: &Table, p: &mut Problems) -> Option<Guest> {
+    let f = Fields::new(t, "guest", &["subnets", "machines", "lease_s"], p);
+    let subnets = parse_nets(&f, "subnets", p);
+    let machines = parse_nets(&f, "machines", p);
+    let lease_s = f.int("lease_s", true, p);
+    Some(Guest {
+        subnets: subnets?,
+        machines: machines?,
+        lease_s: lease_s?,
+    })
+}
+
+/// At least one IPv4 network, none twice.
+fn parse_nets(f: &Fields<'_>, key: &str, p: &mut Problems) -> Option<Vec<Net>> {
+    let items = f.strings(key, true, p)?;
+    let at = f.at(key);
+    let mut out = Vec::with_capacity(items.len());
+    for item in &items {
+        match Net::read(item) {
+            Some(net) if out.contains(&net) => p.add(&at, format!("`{item}` listed twice")),
+            Some(net) => out.push(net),
+            None => p.add(
+                &at,
+                format!(
+                    "`{item}` is not an IPv4 network of /8 to /32 with no bits after its prefix"
+                ),
+            ),
+        }
+    }
+    if items.is_empty() {
+        p.add(&at, "names no network");
+    }
+    (!out.is_empty() && out.len() == items.len()).then_some(out)
 }
 
 fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
@@ -1053,6 +1151,31 @@ fn check_network(c: &Config, p: &mut Problems) {
             p.add(
                 "machine.metadata",
                 format!("`{a}` is not a unicast address on the network"),
+            );
+        }
+    }
+    if let Some(guest) = &c.guest {
+        // The host drops what comes from a guest subnet, so a machine in one
+        // would be cut off from the others.
+        for (subnet, machines) in guest
+            .subnets
+            .iter()
+            .flat_map(|s| guest.machines.iter().map(move |m| (s, m)))
+        {
+            if subnet.overlaps(*machines) {
+                p.add(
+                    "guest.subnets",
+                    format!("{subnet} overlaps {machines}, which `machines` lists"),
+                );
+            }
+        }
+        if !(60..=86_400).contains(&guest.lease_s) {
+            p.add("guest.lease_s", "a lease is 60 to 86400 seconds");
+        }
+        if c.machine.role.is_some() {
+            p.add(
+                "guest",
+                "a machine whose role the image fixes runs no guests",
             );
         }
     }

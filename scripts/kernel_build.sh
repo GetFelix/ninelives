@@ -8,7 +8,9 @@
 #                                                        resolve a deployment profile's .config
 #                                                        (0015) into <workdir>/out-NAME, from
 #                                                        the tree a plain resolve unpacked there
-#   kernel_build.sh build   <x86_64|aarch64> <workdir>   build the kernel image from that .config
+#   kernel_build.sh build   <x86_64|aarch64> <workdir> [--profile NAME]
+#                                                        build the kernel image from that .config,
+#                                                        or from the profile's in <workdir>/out-NAME
 #
 # The tree lands in <workdir>/src, the build output in <workdir>/out. The
 # tarball and its signature are fetched into <workdir>/download, which is what
@@ -26,7 +28,7 @@ fetch_args=()
 profile=
 while (($#)); do
   case $1 in
-    --profile) [[ $cmd == resolve && -n ${2:-} ]] || { echo "--profile NAME is for resolve" >&2; exit 2; }
+    --profile) [[ -n ${2:-} ]] || { echo "--profile takes a NAME" >&2; exit 2; }
       profile=$2; shift 2 ;;
     --source) [[ $cmd == resolve && -n ${2:-} ]] || { echo "--source DIR is for resolve" >&2; exit 2; }
       fetch_args+=(--source "$(realpath -e "$2")"); shift 2 ;;
@@ -115,6 +117,12 @@ case $cmd in
     make -s -C "$src" O="$out" olddefconfig
     ;;
   build)
+    # A profile's kernel is built in the directory its resolve wrote.
+    if [[ -n $profile ]]; then
+      [[ $profile =~ ^[a-z][a-z0-9-]*$ ]] || { echo "--profile $profile: not a profile name" >&2; exit 2; }
+      out=$work/out-$profile
+      [[ -f $out/.config ]] || { echo "no config at $out: run resolve --profile $profile first" >&2; exit 1; }
+    fi
     # The rebuild runs at another time (scripts/faketime.sh) and with another
     # job count. The tarball was fetched and unpacked at real time.
     if [[ -n ${NL_FAKETIME_LIB:-} ]]; then
@@ -125,7 +133,12 @@ case $cmd in
     make -C "$src" O="$out" -j"${KERNEL_JOBS:-$(nproc)}" KCFLAGS="-ffile-prefix-map=$src/=" "$image" 2>&1 | tee "$work/build.log"
     # modpost's section mismatches must be exactly the listed ones, offsets
     # dropped, so a new one fails even where the config only warns.
+    # A profile with options of its own may have a list of its own,
+    # kernel/section-mismatches/<arch>-<profile>.txt; otherwise the arch's.
     expected=$repo/kernel/section-mismatches/$arch.txt
+    if [[ -n $profile && -f $repo/kernel/section-mismatches/$arch-$profile.txt ]]; then
+      expected=$repo/kernel/section-mismatches/$arch-$profile.txt
+    fi
     sed -n 's/^WARNING: modpost: vmlinux: section mismatch in reference: //p' "$work/build.log" \
       | sed -E 's/\+0x[0-9a-f]+//' | LC_ALL=C sort -u > "$work/mismatches"
     if [[ -f $expected ]]; then

@@ -1,9 +1,11 @@
 //! `fx library`: the workload library's entries, and starting one
 //! (docs/workload-library.md).
 //!
-//! `list` and `show` print the entries this fx was built with and read
-//! nothing else. `start` fills one in from flags, and `ninelives-start`
-//! checks the cluster, asks and waits, as it does for mission control.
+//! The entries are the cluster's own, which its `library` program keeps. This
+//! fx carries those it was built with, for a cluster that keeps none yet, one
+//! that can't be read, and for no cluster at all; what it prints says which.
+//! `start` fills one in from flags, and `ninelives-start` checks the cluster,
+//! asks and waits, as it does for mission control.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,44 +14,43 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use felixd_runtime::Runtime;
 use nl_library::entry::{Entry, Kind, Program, Setting, Source};
+use nl_library::shipped::SHIPPED;
 use nl_library::start::{Given, Stream};
-use nl_library::view::{self, State};
+use nl_library::view::{self, Shown, State};
 use nl_library::{Problem, manifest};
 use serde_json::{Value, json};
 
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::conn::Conn;
+use ninelives_reader::library::NAMESPACE;
 use ninelives_reader::path::{Space, parse_path};
-use ninelives_reader::walk::Log;
+use ninelives_reader::settings::Setting as Connection;
+use ninelives_reader::walk::{Log, ReadError};
+use ninelives_start::library::{self as here, Listed};
 use ninelives_start::writes::Intake;
 use ninelives_start::{Module, Reason, Settled, Start, Started};
 
 pub(crate) use ninelives_start::{NotStarted, Stopped};
 
 use crate::at;
+use crate::computed::read_error;
 use crate::config::{Command, WAIT_SECS, conn};
 use crate::render::{escape, escaped};
 use crate::run::{REPLICATION_FACTOR, read_module};
 
-/// The manifests in the repository's library, which every fx carries. An entry
-/// of anyone else's comes with `--entry`.
-const SHIPPED: [&str; 9] = [
-    include_str!("../../../library/entries/getfelix/check-records.toml"),
-    include_str!("../../../library/entries/getfelix/filter-and-route.toml"),
-    include_str!("../../../library/entries/getfelix/join-streams.toml"),
-    include_str!("../../../library/entries/getfelix/latest-value.toml"),
-    include_str!("../../../library/entries/getfelix/mask-fields.toml"),
-    include_str!("../../../library/entries/getfelix/only-changes.toml"),
-    include_str!("../../../library/entries/getfelix/remove-duplicates.toml"),
-    include_str!("../../../library/entries/getfelix/rolling-summary.toml"),
-    include_str!("../../../library/entries/getfelix/threshold-alert.toml"),
-];
-
 /// What `fx library` was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
-    List { json: bool },
-    Show { id: String, json: bool },
+    /// With no connection, of the entries this fx carries.
+    List {
+        json: bool,
+        conn: Option<Box<Conn>>,
+    },
+    Show {
+        id: String,
+        json: bool,
+        conn: Option<Box<Conn>>,
+    },
     Start(Box<StartAsk>),
 }
 
@@ -65,6 +66,8 @@ pub(crate) struct StartAsk {
     pub(crate) streams: BTreeMap<String, String>,
     /// The file the entry is read from, not fx's own.
     pub(crate) entry: Option<String>,
+    /// Takes the entry as this fx carries it, whatever the cluster has.
+    pub(crate) built_in: bool,
     /// The file the module is uploaded from.
     pub(crate) module: Option<String>,
     pub(crate) copies: u32,
@@ -80,7 +83,7 @@ pub(crate) fn parse(
 ) -> Result<Command, String> {
     let mut args = args.iter();
     let mut words: Vec<&str> = Vec::new();
-    let mut json = false;
+    let (mut json, mut built_in) = (false, false);
     let (mut set, mut streams) = (BTreeMap::new(), BTreeMap::new());
     let mut given: Vec<(&str, String)> = Vec::new();
     let mut once: BTreeMap<&str, String> = BTreeMap::new();
@@ -96,6 +99,10 @@ pub(crate) fn parse(
             "-h" | "--help" => return Ok(Command::Help),
             "--json" => {
                 json = true;
+                continue;
+            }
+            "--built-in" => {
+                built_in = true;
                 continue;
             }
             "--set" => pair(&mut set, arg, &value("<id>=<value>")?)?,
@@ -118,6 +125,7 @@ pub(crate) fn parse(
                     return Err(format!("{flag} given twice"));
                 }
                 given.push((flag, value("a value")?));
+                continue;
             }
             word => {
                 words.push(word);
@@ -133,6 +141,9 @@ pub(crate) fn parse(
                 "give the new app's name with --as <app>, such as --as boiler; its workload's id \
                  begins with it",
             )?;
+            if built_in && once.contains_key("--entry") {
+                return Err("give --entry or --built-in, not both".to_owned());
+            }
             let number = |value: Option<String>, flag: &str, or: u32, most: u32| match value {
                 None => Ok(or),
                 Some(value) => value
@@ -156,6 +167,7 @@ pub(crate) fn parse(
                 set,
                 streams,
                 entry: once.remove("--entry"),
+                built_in,
                 module: once.remove("--module"),
                 copies: number(once.remove("--copies"), "--copies", REPLICATION_FACTOR, 99)?,
                 wait: Duration::from_secs(wait.unwrap_or(WAIT_SECS)),
@@ -170,10 +182,14 @@ pub(crate) fn parse(
             "{} is for fx library start",
             starts.map_or("", String::as_str)
         )),
-        ["list"] => Ok(Command::Library(Ask::List { json })),
+        ["list"] => Ok(Command::Library(Ask::List {
+            json,
+            conn: any_conn(built_in, &given, env)?,
+        })),
         ["show", id] => Ok(Command::Library(Ask::Show {
             id: (*id).to_owned(),
             json,
+            conn: any_conn(built_in, &given, env)?,
         })),
         ["show", ..] => Err(format!("give one entry, {shown}")),
         _ => Err(
@@ -181,6 +197,20 @@ pub(crate) fn parse(
              <publisher>/<name> --as <app>"
                 .to_owned(),
         ),
+    }
+}
+
+/// The cluster `list` and `show` read, if any is named: with no setting at
+/// all there is none, and with some of them the rest are missing.
+fn any_conn(
+    built_in: bool,
+    given: &[(&str, String)],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<Box<Conn>>, String> {
+    let named = !given.is_empty() || Connection::ALL.iter().any(|s| env(s.var()).is_some());
+    match named && !built_in {
+        true => conn(given, env).map(Some),
+        false => Ok(None),
     }
 }
 
@@ -235,30 +265,173 @@ fn stream_name(flag: &str, text: &str) -> Result<String, String> {
 pub(crate) struct Kept {
     entry: Entry,
     manifest: String,
+    from: From,
+}
+
+/// Where an entry was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum From {
+    /// The cluster's library, which has it in this state since then.
+    Cluster { state: State, since: String },
+    /// This fx, with why it is not from the cluster when one was asked.
+    Fx { why: Option<String> },
+    /// The file given with `--entry`.
+    File,
+}
+
+impl From {
+    /// The word for programs.
+    fn word(&self) -> &'static str {
+        match self {
+            From::Cluster { .. } => "cluster",
+            From::Fx { .. } => "fx",
+            From::File => "file",
+        }
+    }
+
+    fn why(&self) -> Option<&str> {
+        match self {
+            From::Fx { why } => why.as_deref(),
+            From::Cluster { .. } | From::File => None,
+        }
+    }
 }
 
 impl Kept {
-    fn read(bytes: &[u8]) -> Result<Kept, Vec<Problem>> {
+    fn read(bytes: &[u8], from: From) -> Result<Kept, Vec<Problem>> {
         Ok(Kept {
             entry: manifest::read(bytes)?,
             // Named as a module is: by the sha256 of its bytes.
             manifest: felixd_core::module::hash(bytes),
+            from,
         })
+    }
+
+    fn of(shown: Shown) -> Kept {
+        Kept {
+            entry: shown.entry,
+            manifest: shown.manifest,
+            from: From::Cluster {
+                state: shown.state,
+                since: shown.since,
+            },
+        }
+    }
+
+    /// Why nobody may start it any more, in the publisher's words.
+    fn ended(&self) -> Option<String> {
+        let From::Cluster { state, .. } = &self.from else {
+            return None;
+        };
+        let (word, why, instead) = match state {
+            State::Offered => return None,
+            State::Withdrawn { why, instead } => ("withdrawn", why, instead),
+            State::Blocked { why, instead } => ("blocked", why, instead),
+        };
+        let why = escape(why.as_bytes());
+        let instead = instead.as_ref().map_or(String::new(), |id| {
+            format!("; {} takes its place", escape(id.as_bytes()))
+        });
+        Some(format!("{word}: {why}{instead}"))
     }
 }
 
-/// The entries fx carries, by id. A test reads each, so none is left out.
-pub(crate) fn shipped() -> Vec<Kept> {
-    let read = |text: &&str| Kept::read(text.as_bytes()).ok();
-    SHIPPED.iter().filter_map(read).collect()
+/// The entries that `list` prints.
+#[derive(Clone, Debug)]
+pub(crate) struct Shelf {
+    all: Vec<Kept>,
+    /// Entries of the cluster's this fx can't use, and why.
+    unread: Vec<(String, String)>,
+    /// As [`Kept::from`], of all of them. `None` when they are the cluster's.
+    built_in: Option<Option<String>>,
 }
 
-/// The entry `id` among those fx carries.
-pub(crate) fn find(id: &str) -> Result<Kept, String> {
-    let found = shipped().into_iter().find(|k| k.entry.id.to_string() == id);
-    found.ok_or_else(|| {
+/// The entries fx carries, by id. A test reads each, so none is left out.
+/// `why` says why they are not the cluster's, when one was asked.
+pub(crate) fn shipped(why: Option<String>) -> Shelf {
+    let from = From::Fx { why: why.clone() };
+    let read = |text: &&str| Kept::read(text.as_bytes(), from.clone()).ok();
+    Shelf {
+        all: SHIPPED.iter().filter_map(read).collect(),
+        unread: Vec::new(),
+        built_in: Some(why),
+    }
+}
+
+const NO_LIBRARY: &str = "the cluster keeps no library: the program library has not run there";
+
+/// The cluster's library, read in `control`, the namespace its program runs
+/// in, or the entries fx carries when it has none or it can't be read.
+pub(crate) async fn list<C: Log + Caches>(control: &C) -> Shelf {
+    let listed = match here::list(control).await {
+        Ok(listed) if listed.is_empty() => return shipped(Some(NO_LIBRARY.to_owned())),
+        Ok(listed) => listed,
+        Err(error) => return shipped(Some(not_read(error))),
+    };
+    let mut shelf = Shelf {
+        all: Vec::new(),
+        unread: Vec::new(),
+        built_in: None,
+    };
+    for Listed { id, read } in listed {
+        match read {
+            Ok(shown) => shelf.all.push(Kept::of(shown)),
+            Err(why) => shelf.unread.push((id, why)),
+        }
+    }
+    shelf
+}
+
+fn not_read(error: ReadError) -> String {
+    let error = read_error(felixd_core::names::VIEWS, error);
+    format!(
+        "the cluster's library in {NAMESPACE} can't be read: {}",
+        escape(error.as_bytes())
+    )
+}
+
+/// The entry `id` of the cluster's library. The one fx carries, when the
+/// cluster doesn't have it or can't be read. The latter not to start it
+/// (`starts`): the cluster may have it withdrawn or blocked.
+pub(crate) async fn entry<C: Log>(control: &C, id: &str, starts: bool) -> Result<Kept, String> {
+    let Some((publisher, name)) = id.split_once('/') else {
+        return find(id, None);
+    };
+    let why = match here::find(control, publisher, name).await {
+        Ok(Some(Listed { read, .. })) => {
+            return read.map(Kept::of).map_err(|why| {
+                format!(
+                    "the cluster's library has {}, and this fx can't use it: {}",
+                    escape(id.as_bytes()),
+                    escape(why.as_bytes())
+                )
+            });
+        }
+        Ok(None) => "the cluster's library does not have it".to_owned(),
+        // Nothing of the namespace is there, so no program ever ran in it.
+        Err(ReadError::NoStream) => NO_LIBRARY.to_owned(),
+        Err(error) if starts => {
+            return Err(format!(
+                "{}, so whether it was withdrawn isn't known; --built-in starts it as it came \
+                 with this fx",
+                not_read(error)
+            ));
+        }
+        Err(error) => not_read(error),
+    };
+    find(id, Some(why))
+}
+
+/// The entry `id` among those fx carries. `why` says why it isn't looked for
+/// in a cluster, when one was asked.
+pub(crate) fn find(id: &str, why: Option<String>) -> Result<Kept, String> {
+    let after = why
+        .as_ref()
+        .map_or(String::new(), |why| format!(", and {why}"));
+    let mut found = shipped(why).all.into_iter();
+    found.find(|k| k.entry.id.to_string() == id).ok_or_else(|| {
         format!(
-            "there is no entry {} in this fx; fx library list shows those there are",
+            "there is no entry {} in this fx{after}; fx library list shows those there are",
             escape(id.as_bytes())
         )
     })
@@ -276,7 +449,7 @@ fn from_file(path: &str, id: &str) -> Result<Kept, Vec<String>> {
             file.take(most.saturating_add(1)).read_to_end(&mut bytes)
         })
         .map_err(|e| one(e.to_string()))?;
-    let kept = Kept::read(&bytes).map_err(|problems| {
+    let kept = Kept::read(&bytes, From::File).map_err(|problems| {
         let said = problems.iter().map(|p| format!("--entry {path}: {p}"));
         said.collect::<Vec<_>>()
     })?;
@@ -295,6 +468,10 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    pub(crate) fn kept(&self) -> &Kept {
+        &self.kept
+    }
+
     fn start<'a>(&'a self, ask: &'a StartAsk) -> Start<'a> {
         Start {
             entry: &self.kept.entry,
@@ -306,13 +483,22 @@ impl Prepared {
     }
 }
 
-/// Reads what `ask` names and checks all of it that needs no cluster. Refused
-/// with everything that is wrong, one a line.
-pub(crate) fn prepare(ask: &StartAsk) -> Result<Prepared, Vec<String>> {
-    let kept = match &ask.entry {
-        Some(path) => from_file(path, &ask.id)?,
-        None => find(&ask.id).map_err(|why| vec![why])?,
-    };
+/// The entry to start, when it isn't the cluster's to say: from the file or
+/// from this fx, as `ask` says.
+pub(crate) fn given(ask: &StartAsk) -> Option<Result<Kept, Vec<String>>> {
+    match &ask.entry {
+        Some(path) => Some(from_file(path, &ask.id)),
+        None if ask.built_in => Some(find(&ask.id, None).map_err(|why| vec![why])),
+        None => None,
+    }
+}
+
+/// Reads what else `ask` names and checks all of it that needs no cluster.
+/// Refused with everything that is wrong, one a line.
+pub(crate) fn prepare(ask: &StartAsk, kept: Kept) -> Result<Prepared, Vec<String>> {
+    if let Some(ended) = kept.ended() {
+        return Err(vec![format!("{} was {ended}", kept.entry.id)]);
+    }
     let mut wrong = Vec::new();
     let module = ask.module.as_deref().and_then(|path| {
         read_module(path)
@@ -410,43 +596,85 @@ fn published(entry: &Entry) -> bool {
 }
 
 /// Every entry, for people.
-pub(crate) fn list_text(all: &[Kept]) -> String {
+pub(crate) fn list_text(shelf: &Shelf) -> String {
+    let all = &shelf.all;
     let id = |k: &Kept| k.entry.id.to_string();
     let category = |k: &Kept| k.entry.category.clone().unwrap_or_default();
     let ids = all.iter().map(|k| id(k).len()).max().unwrap_or(0);
     let categories = all.iter().map(|k| category(k).len()).max().unwrap_or(0);
     let mut out = String::new();
     for kept in all {
+        let after = match kept.ended() {
+            Some(ended) => format!(" ({ended})"),
+            None if !published(&kept.entry) => " (can't be started yet)".to_owned(),
+            None => String::new(),
+        };
         let _ = writeln!(
             out,
-            "{:ids$}  {:categories$}  {}{}",
+            "{:ids$}  {:categories$}  {}{after}",
             id(kept),
             category(kept),
             escape(kept.entry.summary.as_bytes()),
-            if published(&kept.entry) {
-                ""
-            } else {
-                " (can't be started yet)"
-            }
         );
+    }
+    for (id, why) in &shelf.unread {
+        let (id, why) = (escape(id.as_bytes()), escape(why.as_bytes()));
+        let _ = writeln!(out, "{id}: this fx can't use it: {why}");
+    }
+    if let Some(Some(why)) = &shelf.built_in {
+        let _ = writeln!(out, "these came with this fx: {why}");
     }
     out
 }
 
-pub(crate) fn list_json(all: &[Kept]) -> String {
+pub(crate) fn list_json(shelf: &Shelf) -> String {
     let one = |kept: &Kept| {
         let entry = &kept.entry;
-        json!({
+        let mut value = json!({
             "id": entry.id.to_string(),
             "version": entry.version.to_string(),
             "name": entry.name,
             "category": entry.category,
             "summary": entry.summary,
             "published": published(entry),
-        })
+        });
+        if let (Value::Object(map), Value::Object(all)) = (&mut value, whole(kept)) {
+            map.extend(all.into_iter().filter(|(k, _)| ENDED.contains(&k.as_str())));
+        }
+        value
     };
-    let entries: Vec<Value> = all.iter().map(one).collect();
-    escaped(json!({ "entries": entries, "complete": true })).to_string()
+    let entries: Vec<Value> = shelf.all.iter().map(one).collect();
+    let unread: Vec<Value> = shelf
+        .unread
+        .iter()
+        .map(|(id, why)| json!({"id": id, "why": why}))
+        .collect();
+    escaped(json!({
+        "from": if shelf.built_in.is_some() { "fx" } else { "cluster" },
+        "not-cluster": shelf.built_in.as_ref().and_then(Option::as_ref),
+        "complete": unread.is_empty(),
+        "entries": entries,
+        "unread": unread,
+    }))
+    .to_string()
+}
+
+/// The fields that only a cluster's own library has.
+const ENDED: [&str; 4] = ["state", "since", "why", "replaced-by"];
+
+/// The entry as every client of the library reads it, less what only a
+/// cluster says when it is not from one.
+fn whole(kept: &Kept) -> Value {
+    if let From::Cluster { state, since } = &kept.from {
+        return view::json(&kept.entry, state, since);
+    }
+    let mut value = view::json(&kept.entry, &State::Offered, "");
+    if let Value::Object(map) = &mut value {
+        for unknown in ENDED {
+            map.remove(unknown);
+        }
+    }
+    value
 }
 
 /// What an entry reads and takes, for people.
@@ -456,6 +684,18 @@ pub(crate) fn show_text(kept: &Kept) -> String {
     let say = |text: &str| escape(text.as_bytes());
     let _ = writeln!(out, "{} {}: {}", entry.id, entry.version, say(&entry.name));
     let _ = writeln!(out, "{}", say(&entry.summary));
+    match &kept.from {
+        From::Cluster { since, .. } => {
+            let _ = writeln!(out, "in the cluster's library since {}", say(since));
+        }
+        From::Fx { why: Some(why) } => {
+            let _ = writeln!(out, "as it came with this fx: {why}");
+        }
+        From::Fx { why: None } | From::File => {}
+    }
+    if let Some(ended) = kept.ended() {
+        let _ = writeln!(out, "{ended}");
+    }
     let category = entry.category.as_deref().unwrap_or("none");
     let _ = writeln!(out, "category {category}, licence {}", say(&entry.licence));
     let _ = writeln!(out, "needs felixd's record level {}", entry.level);
@@ -545,16 +785,13 @@ fn left_out(setting: &Setting) -> String {
     }
 }
 
-/// [`show_text`] as the JSON every client of the library reads, less what only
-/// a cluster's own library says: since when it is offered, and whether it
-/// still is.
+/// [`show_text`] as the JSON every client of the library reads.
 pub(crate) fn show_json(kept: &Kept) -> String {
-    let mut value = view::json(&kept.entry, &State::Offered, "");
+    let mut value = whole(kept);
     if let Value::Object(map) = &mut value {
-        for unknown in ["state", "since", "why", "replaced-by"] {
-            map.remove(unknown);
-        }
         map.insert("published".to_owned(), json!(published(&kept.entry)));
+        map.insert("from".to_owned(), json!(kept.from.word()));
+        map.insert("not-cluster".to_owned(), json!(kept.from.why()));
         map.insert("complete".to_owned(), json!(true));
     }
     escaped(value).to_string()
@@ -562,9 +799,16 @@ pub(crate) fn show_json(kept: &Kept) -> String {
 
 /// What was asked and how admission settled it, for people. Everything from
 /// the log is escaped (I2).
-pub(crate) fn started_text(ask: &StartAsk, s: &Started) -> String {
+pub(crate) fn started_text(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "app {} from {}", ask.app, ask.id);
+    let from = match &kept.from {
+        From::Cluster { .. } => "in the cluster's library".to_owned(),
+        From::Fx { why: None } => "as it came with this fx".to_owned(),
+        From::Fx { why: Some(why) } => format!("as it came with this fx: {why}"),
+        From::File => "from the file".to_owned(),
+    };
+    let version = kept.entry.version;
+    let _ = writeln!(out, "app {} from {} {version}, {from}", ask.app, ask.id);
     let _ = writeln!(out, "workload {}", s.id);
     let _ = writeln!(out, "module {} ({} bytes)", s.module, s.module_bytes);
     let _ = writeln!(out, "request sys.intake:{}", s.request);
@@ -609,7 +853,7 @@ pub(crate) fn started_text(ask: &StartAsk, s: &Started) -> String {
 }
 
 /// [`started_text`] as one JSON object.
-pub(crate) fn started_json(ask: &StartAsk, s: &Started) -> String {
+pub(crate) fn started_json(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
     let settled = match &s.settled {
         Settled::Accepted { decision, record } => json!({
             "outcome": "accepted",
@@ -635,6 +879,9 @@ pub(crate) fn started_json(ask: &StartAsk, s: &Started) -> String {
     let mut value = json!({
         "app": ask.app,
         "entry": ask.id,
+        "version": kept.entry.version.to_string(),
+        "from": kept.from.word(),
+        "not-cluster": kept.from.why(),
         "workload": s.id,
         "module": s.module,
         "bytes": s.module_bytes,

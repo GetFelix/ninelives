@@ -325,7 +325,14 @@ fn the_two_partitions_must_not_overlap() {
 
 #[test]
 fn a_label_outside_the_provisioning_partitions_is_never_looked_for() {
-    for label in ["ninelives-data", "ninelives-root-a", "ninelives-esp", ""] {
+    for label in [
+        "ninelives-data",
+        "ninelives-root-a",
+        "ninelives-esp",
+        crate::volumes::PARTITION,
+        "ninelives-volumes-sums",
+        "",
+    ] {
         let mut fake = issuer_disk();
         assert_eq!(failed_for(&mut fake, label), NOT_FOUND, "{label}");
         assert_eq!(fake.opens, 0, "{label}");

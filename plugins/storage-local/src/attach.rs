@@ -28,6 +28,7 @@ use rustix::net::{
 };
 
 use crate::images::ImageError;
+use crate::tries::No;
 use crate::{StepError, Store, VolumeId};
 use wire::{Entry, MAX_LIST, MAX_MESSAGE, Reason, Reply, Request};
 
@@ -243,12 +244,22 @@ pub fn answer(store: &mut Store, request: &Request) -> (Reply, Option<OwnedFd>) 
             Err(e) => (Reply::Refused(reason(&e)), None),
         },
         Request::List { after } => (list(store, after.as_ref()), None),
+        Request::Ready(part) => (done(store.ready(part)), None),
+        Request::Clone(part) => (done(store.clone_ready(part)), None),
+        Request::Low => (Reply::Stand(store.low().to_vec()), None),
         Request::OpenImage {
             image, namespace, ..
         } => match store.images().open(namespace, image) {
             Ok((fd, length)) => (Reply::Opened { length }, Some(fd)),
             Err(e) => (Reply::Refused(image_reason(&e)), None),
         },
+    }
+}
+
+fn done(result: Result<(), StepError>) -> Reply {
+    match result {
+        Ok(()) => Reply::Done,
+        Err(e) => Reply::Refused(reason(&e)),
     }
 }
 
@@ -291,14 +302,17 @@ pub fn reason(e: &StepError) -> Reason {
         StepError::RollingBack(_) | StepError::Mismatch(_) => Reason::NotReady,
         StepError::BadLength
         | StepError::NoRoom { .. }
-        | StepError::Exists { .. }
         | StepError::Shrink { .. }
         | StepError::NoSnapshot
         | StepError::TooManySnapshots
-        | StepError::OfTry
         | StepError::NotOfTry
         | StepError::Record(_)
         | StepError::Io(_) => Reason::Failed,
+        StepError::Exists { .. } => Reason::Exists,
+        StepError::OfTry => Reason::OfTry,
+        StepError::Try(No::Pieces { .. }) => Reason::Pieces,
+        StepError::Try(No::Room { .. }) => Reason::Room,
+        StepError::NoClones => Reason::NoClones,
         StepError::Image(e) => image_reason(e),
     }
 }

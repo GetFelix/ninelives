@@ -76,3 +76,32 @@ fn status_says_present_absent_or_deleted() {
     seen.record = Some(r);
     assert_eq!(status(&seen, "pve-2")["state"], "deleted");
 }
+
+#[test]
+fn a_volume_of_a_try_says_whose_and_whether_it_is_a_disk() {
+    let mut r = record(8192, "web-1");
+    let of = |ended| {
+        Some(nl_storage_local::OfTry {
+            copy: VolumeId::new("shop-try").unwrap(),
+            ends: 9,
+            ended,
+        })
+    };
+    r.of_try = of(false);
+    let mut seen = Observed {
+        volume: VolumeId::new("v1a-d0").unwrap(),
+        record: Some(r),
+        file_length: Some(8192),
+    };
+    let says = |seen: &Observed| {
+        let s = status(seen, "a");
+        (s["state"].clone(), s["try"].clone())
+    };
+    assert_eq!(says(&seen), (json!("present"), json!("shop-try")));
+    seen.file_length = Some(0);
+    assert_eq!(says(&seen), (json!("unmade"), json!("shop-try")));
+    if let Some(r) = &mut seen.record {
+        r.of_try = of(true);
+    }
+    assert_eq!(says(&seen), (json!("ended"), json!("shop-try")));
+}

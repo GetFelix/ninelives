@@ -646,7 +646,7 @@ id = "networks"
 at = "bridge"
 lane = "do"
 today = "The code for bridges, VLANs, the tunnel, guest addresses and the guest rules is written, and no cluster uses it yet. The home LAN is designed."
-records = ["0032"]
+records = ["0023", "0032"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "What a guest may do", file = "docs/components/guest-network.md" },

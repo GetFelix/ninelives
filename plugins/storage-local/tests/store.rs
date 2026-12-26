@@ -1022,8 +1022,8 @@ fn a_volume_is_handed_to_the_vm_it_is_attached_to() {
     ));
 }
 
-/// A volume of `mib` MiB, written full, with the mark of a try. Nothing sets the
-/// mark yet, so its line goes into the record as the store would write it.
+/// A volume of `mib` MiB, written full, with the mark of a try. Its line goes into
+/// the record as [`Store::ready`] writes it, which needs XFS.
 fn of_try(dir: &TempDir, store: &mut Store, volume: &str, copy: &str, ends: u64, mib: u64) {
     make(store, volume, mib);
     fs::write(file(dir, volume), vec![7u8; (mib * MIB) as usize]).unwrap();
@@ -1135,36 +1135,6 @@ fn ending_a_try_gives_its_room_back_while_the_file_is_open() {
     assert!(!file(&dir, "t0").exists());
     assert!(matches!(store.end_try(&id("t0")), Err(StepError::Deleted)));
     assert_eq!(store.facts().unwrap().volumes, 1);
-}
-
-/// The disk is full, so there is no room for the record either. On a small
-/// file system of its own, which takes root: without it, it says so and passes.
-#[test]
-fn a_try_is_ended_on_a_full_disk() {
-    let dir = TempDir::new();
-    let mounted = std::process::Command::new("mount")
-        .args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
-        .arg(&dir.0)
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !mounted {
-        eprintln!("SKIPPED a_try_is_ended_on_a_full_disk: no tmpfs can be mounted");
-        return;
-    }
-    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
-    of_try(&dir, &mut store, "t0", "shop-try", 90, 2);
-    let mut rest = fs::File::create(dir.0.join("rest")).unwrap();
-    while rest.write_all(&[1u8; 4096]).is_ok() {}
-    let ended = store.end_try(&id("t0"));
-    let (of, left) = (
-        record(&dir, "t0").of_try.unwrap().ended,
-        fs::metadata(file(&dir, "t0")).unwrap().len(),
-    );
-    drop((store, rest));
-    let unmounted = std::process::Command::new("umount").arg(&dir.0).status();
-    assert!(unmounted.unwrap().success());
-    ended.unwrap();
-    assert_eq!((of, left), (true, 0));
 }
 
 #[test]

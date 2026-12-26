@@ -97,6 +97,7 @@ impl Cluster {
                             id: id.to_owned(),
                             length: v.as_ref().map(|v| v["length"].as_u64().unwrap()),
                             owner: v.as_ref().map(|v| v["owner"].as_str().unwrap().to_owned()),
+                            has: crate::placement::Has::default(),
                             why: None,
                         }));
                     }

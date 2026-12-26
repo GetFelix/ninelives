@@ -72,6 +72,25 @@ fn vm_qemus_limits_and_unknown_fields_are_refused() {
         with(&|v| v["nics"][0]["network"] = json!("Prod")),
         Err(BodyError::Limit(_))
     ));
+    // A fixed address is one card's, and is one.
+    let two = |a: &str, b: &str| {
+        with(&|v| {
+            v["nics"] = json!([{"network": "prod", "address": "10.20.0.40"},
+                {"network": a, "address": b}, {"network": "prod"}, {"network": "prod"}]);
+        })
+    };
+    assert!(two("prod", "10.20.0.41").is_ok());
+    assert!(two("lab", "10.20.0.40").is_ok());
+    assert!(matches!(
+        two("prod", "10.20.0.40"),
+        Err(BodyError::Limit(_))
+    ));
+    for bad in ["10.20.0", "10.20.0.40/24", "", "fd00::1"] {
+        assert!(
+            matches!(two("prod", bad), Err(BodyError::Shape(_))),
+            "{bad}"
+        );
+    }
     // The seed takes a disk's place.
     assert!(matches!(
         with(

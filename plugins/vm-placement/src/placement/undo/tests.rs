@@ -460,10 +460,34 @@ fn random_vm(d: &mut Dice, p: &Placement, name: &str, fresh: &mut u32) -> Value 
     disks[boot]["boot"] = json!(true);
     let networks: Vec<&str> = (0..d.roll(3)).map(|_| *d.one(&["office", "lab"])).collect();
     let mut body = vm(*d.one(&[512, 1024, 2048]), json!(disks), &networks);
+    if d.roll(3) == 0 && !networks.is_empty() {
+        body["nics"][0]["address"] = json!(*d.one(&["10.0.0.8", "10.0.0.9"]));
+    }
     if d.roll(3) == 0 {
         body["cloud_init"] = json!({"user": *d.one(&["ann", "ben"])});
     }
     body
+}
+
+/// An address that a card asked for comes back with the card.
+#[test]
+fn a_cards_own_address_comes_back() {
+    let mut c = Cluster::new(&["a"]);
+    let disks = json!([{"size_gib": 10, "boot": true}]);
+    let mut asked = vm(1024, disks, &["office"]);
+    asked["nics"][0]["address"] = json!("10.0.0.9");
+    c.ask("db", CREATE, asked);
+    let then = c.p.clone();
+    let disks = json!([{"volume": "db-disk0", "boot": true}]);
+    c.ask("db", CHANGE, vm(1024, disks, &["office"]));
+    let u = undo(&then, &c.p, "db");
+    let [change] = &u.changes[..] else {
+        panic!("{:?}", u.changes);
+    };
+    assert_eq!(change.to_string(), "networks office -> office at 10.0.0.9");
+    assert!(u.left.is_empty() && u.refused.is_none(), "{u:?}");
+    let body = serde_json::to_value(u.request.unwrap().body).unwrap();
+    assert_eq!(body["nics"][0]["address"], "10.0.0.9");
 }
 
 /// Any history, any moment in it: what an accepted undo leaves different is

@@ -168,7 +168,8 @@ fn a_vm_is_created_started_stopped_and_deleted() {
         nics: Some(vec![NicOut {
             nic: 0,
             mac: [2, 0x4e, 0, 0, 0, 0],
-            network: "prod".to_owned()
+            network: "prod".to_owned(),
+            address: None,
         }])
     }));
     let at = wheres(&out);

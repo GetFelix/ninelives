@@ -1,7 +1,7 @@
 # 0037: Disks are encrypted from the first boot, with checksums under the encryption, and the key is sealed to the machine's TPM
 
-**Status:** Proposed, 2026-12-26. Not built, and nothing may be built on it until it is
-accepted. It chooses what [S16](../requirements.md) and
+**Status:** Accepted, 2026-12-26. Not built. A test on a real disk comes before it is the
+default (see Consequences, on synced writes). It chooses what [S16](../requirements.md) and
 [#60](https://github.com/GetFelix/ninelives/issues/60) leave open, using the measurements in
 [disk-checksums](../experiments/disk-checksums/README.md). It changes one line of S16 (see
 Consequences) and answers the open question in [data.md](../components/data.md) on who

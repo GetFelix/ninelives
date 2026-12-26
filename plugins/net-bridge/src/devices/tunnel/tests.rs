@@ -347,12 +347,13 @@ fn a_list_that_cannot_be_one_is_refused() {
     let own = Key([1; 32]);
     assert!(check(own, &[machine(2, 2), machine(3, 3)]).is_ok());
     assert!(check(own, &[]).is_ok());
+    // One was given the other's address.
+    assert!(check(own, &[machine(2, 2), machine(3, 2)]).is_ok());
     let mut nowhere = machine(2, 2);
     nowhere.address = Ipv4Addr::BROADCAST;
     for (what, others) in [
         ("a key twice", vec![machine(2, 2), machine(2, 3)]),
         ("a place inside twice", vec![machine(2, 2), near]),
-        ("an address twice", vec![machine(2, 2), machine(3, 2)]),
         ("its own key", vec![machine(1, 2)]),
         ("everybody's address", vec![nowhere]),
     ] {

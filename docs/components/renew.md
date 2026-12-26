@@ -30,6 +30,8 @@ a long-running service at that service's uid and gid
 | credentials | `renew-credentials` | credentials, credentials client | credentials client (`client.pem`), [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md) |
 | figures | `renew-figures` | figures client | figures client (`client.pem`) |
 | tunnel | `renew-tunnel` | tunnel client | tunnel client (`client.pem`) |
+| vm-qemu | `renew-vm-qemu` | VM driver client | the same (`client.pem`) |
+| storage-local | `renew-storage-local` | disk driver client | the same (`client.pem`) |
 
 `nl-renew <service> --data PATH`. The service name picks the row; nothing
 else on the command line or in the environment changes what it renews.

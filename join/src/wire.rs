@@ -144,11 +144,15 @@ pub enum Kind {
     FiguresClient,
     /// How the service that keeps the tunnel's peers reaches Felix.
     TunnelClient,
+    /// How the driver of a machine's VMs reaches Felix.
+    VmQemuClient,
+    /// How the driver of a machine's disks for VMs reaches Felix.
+    StorageLocalClient,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 13] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
@@ -160,6 +164,8 @@ impl Kind {
         Kind::CredentialsClient,
         Kind::FiguresClient,
         Kind::TunnelClient,
+        Kind::VmQemuClient,
+        Kind::StorageLocalClient,
     ];
 
     /// The kind with this wire value.
@@ -183,6 +189,8 @@ impl Kind {
             Kind::CredentialsClient => 9,
             Kind::FiguresClient => 10,
             Kind::TunnelClient => 11,
+            Kind::VmQemuClient => 12,
+            Kind::StorageLocalClient => 13,
         }
     }
 }

@@ -91,11 +91,15 @@ KIND_FILES = {
     "credentials-client": ("credentials", "client"),
     "figures-client": ("figures", "client"),
     "tunnel-client": ("tunnel", "client"),
+    "vm-qemu-client": ("vm-qemu", "client"),
+    "storage-local-client": ("storage-local", "client"),
 }
 ROLE_KINDS = {
-    "core": tuple(k for k in KIND_FILES if k not in ("storage-peer", "tunnel-client")),
+    "core": tuple(k for k in KIND_FILES if k not in
+                  ("storage-peer", "tunnel-client", "vm-qemu-client", "storage-local-client")),
     "storage": ("felixd-client", "broker-tls", "broker-internal", "broker-cp-client", "figures-client"),
-    "worker": ("felixd-client", "storage-peer", "figures-client", "tunnel-client"),
+    "worker": ("felixd-client", "storage-peer", "figures-client", "tunnel-client", "vm-qemu-client",
+               "storage-local-client"),
 }
 # nl-issuer provision's and nl-join's exits (issuer/src/main.rs, join.md).
 TEMPORARY, PERMANENT = 75, 78

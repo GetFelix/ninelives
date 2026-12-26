@@ -319,9 +319,9 @@ Issuer settings, for fx issuer and fx node replace --yes, each required:
   --operator-cert <path>     FX_OPERATOR_CERT your operator certificate, PEM
   --operator-key <path>      FX_OPERATOR_KEY  its PKCS#8 key, private to you
 
-Control plane settings, for fx issuer make-token core|storage, which grants
-the new node's group node.manage over it before making the token, for fx
-issuer remove-operator --yes, which then revokes the operator's Felix
+Control plane settings, for fx issuer make-token, which first grants the new
+node what only it may do (its broker its node, a worker's drivers their claim
+on it), for fx issuer remove-operator --yes, which then revokes the operator's Felix
 principal, and for fx node replace --yes: --control-plane <host:port>
 (FX_CONTROL_PLANE), whose host is the name on its certificate, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
@@ -805,15 +805,14 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
     if jwks && !matches!(ask, Ask::Keys { .. }) {
         return Err("--jwks is for fx issuer keys".to_owned());
     }
-    let grants = matches!(&ask, Ask::MakeToken { role, .. } if needs_grant(*role))
-        || matches!(&ask, Ask::RemoveOperator(_));
+    let grants = matches!(&ask, Ask::MakeToken { .. } | Ask::RemoveOperator(_));
     if !grants
         && given
             .iter()
             .any(|(f, _)| crate::controlplane::SETTINGS.iter().any(|(c, _)| c == f))
     {
         return Err(
-            "the control plane settings are for fx issuer make-token core|storage and \
+            "the control plane settings are for fx issuer make-token and \
              remove-operator"
                 .to_owned(),
         );
@@ -834,14 +833,6 @@ fn parse_issuer(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result
         conn,
         control_plane,
     })
-}
-
-/// Whether a token for `role` needs its node's grant at the control plane:
-/// a storage or core machine's broker manages its own node (issuer.md, Make
-/// token).
-pub(crate) fn needs_grant(role: ninelives_join::state::Role) -> bool {
-    use ninelives_join::state::Role;
-    !matches!(role, Role::Worker)
 }
 
 /// The issuer settings, from flags given or the environment.
@@ -1344,7 +1335,7 @@ mod tests {
     }
 
     #[test]
-    fn a_storage_or_core_token_takes_the_control_plane_and_no_other_command_does() {
+    fn a_token_takes_the_control_plane_and_no_other_command_does() {
         let cp = [
             "--control-plane",
             "cp.cluster.example:8443",
@@ -1391,17 +1382,22 @@ mod tests {
             panic!()
         };
         assert!(control_plane.is_none());
-        // A worker's token, or any other command, refuses them.
-        for w in [
-            &["make-token", "worker", "w-1", "--out", "/tmp/w.cfg"][..],
-            &["list", "nodes"][..],
-        ] {
+        // A worker's takes them too: its drivers claim it.
+        let mut words = vec!["make-token", "worker", "w-1", "--out", "/tmp/w.cfg"];
+        words.extend_from_slice(&cp);
+        let Command::Issuer { control_plane, .. } = parse(&issuer_args(&words), &none).unwrap()
+        else {
+            panic!()
+        };
+        assert!(control_plane.is_some());
+        // Any other command refuses them.
+        for w in [&["list", "nodes"][..], &["list", "tokens"][..]] {
             let mut words = w.to_vec();
             words.extend_from_slice(&cp);
             assert!(
                 parse(&issuer_args(&words), &none)
                     .unwrap_err()
-                    .contains("make-token core|storage")
+                    .contains("for fx issuer make-token and")
             );
         }
         // In the environment they are for the commands that take them: set,

@@ -195,12 +195,12 @@ impl Grants for FakeGrants {
 fn a_node_grant_is_one_rule_for_its_own_role_and_that_roles_grouping() {
     let g = NodeGrant::new("issuer.cluster.example", "store-3");
     assert_eq!(
-        g.rule,
-        Policy {
+        g.rules,
+        [Policy {
             subject: "role:node-store-3".to_owned(),
             object: "node:store-3".to_owned(),
             action: "node.manage".to_owned(),
-        }
+        }]
     );
     assert_eq!(
         g.grouping,
@@ -209,6 +209,52 @@ fn a_node_grant_is_one_rule_for_its_own_role_and_that_roles_grouping() {
             role: "role:node-store-3".to_owned(),
         }
     );
+}
+
+#[test]
+fn a_workers_drivers_may_claim_their_own_machine_and_no_other() {
+    let grants = NodeGrant::for_token(Role::Worker, "iss", Some("cluster"), "w1").unwrap();
+    let [vms, disks] = &grants[..] else {
+        panic!("{grants:?}")
+    };
+    for (g, plugin) in [(vms, "vm-qemu"), (disks, "storage-local")] {
+        let role = format!("role:{plugin}-node-w1");
+        assert_eq!(g.grouping.user, format!("group:iss#{plugin}-node-w1"));
+        assert_eq!(g.grouping.role, role);
+        let mut said: Vec<(String, &str)> = g
+            .rules
+            .iter()
+            .map(|r| (r.object.clone(), r.action.as_str()))
+            .collect();
+        said.sort();
+        let of = |cache: &str| format!("cache:cluster/default/{cache}/w1.{plugin}");
+        assert_eq!(
+            said,
+            [
+                (of("driver-host-epochs"), "cache.read"),
+                (of("driver-host-epochs"), "cache.write"),
+                (of("driver-hosts"), "cache.read"),
+                (of("driver-hosts"), "cache.write"),
+            ]
+        );
+        assert!(g.rules.iter().all(|r| r.subject == role));
+    }
+    assert_eq!(
+        grant_text(&grants[..1]),
+        "granted cache.read and cache.write over cache:cluster/default/driver-hosts/w1.vm-qemu \
+         and cache:cluster/default/driver-host-epochs/w1.vm-qemu to role:vm-qemu-node-w1, and \
+         role:vm-qemu-node-w1 to group:iss#vm-qemu-node-w1 at the control plane\n"
+    );
+    // Before a control plane is named the tenant isn't known.
+    let shown = NodeGrant::for_token(Role::Worker, "iss", None, "w1").unwrap();
+    assert!(preview_grant(&shown, None).contains("cache:<tenant>/default/driver-hosts/w1.vm-qemu"));
+    // The others' brokers get theirs, and no driver's.
+    for role in [Role::Core, Role::Storage] {
+        assert_eq!(
+            NodeGrant::for_token(role, "iss", Some("cluster"), "s1").unwrap(),
+            [NodeGrant::new("iss", "s1")]
+        );
+    }
 }
 
 #[test]
@@ -244,7 +290,7 @@ fn a_refused_rule_writes_no_grouping_and_a_refused_grouping_says_so() {
         ..FakeGrants::default()
     };
     let e = grant(&mut g, &NodeGrant::new("iss", "store-3")).unwrap_err();
-    assert!(e.contains("rbac.policy.manage over the node"), "{e}");
+    assert!(e.contains("rbac.policy.manage over what it grants"), "{e}");
     assert!(g.sent.is_empty());
 
     let mut g = FakeGrants {
@@ -252,7 +298,10 @@ fn a_refused_rule_writes_no_grouping_and_a_refused_grouping_says_so() {
         ..FakeGrants::default()
     };
     let e = grant(&mut g, &NodeGrant::new("iss", "store-3")).unwrap_err();
-    assert!(e.contains("rbac.assignment.manage over the node"), "{e}");
+    assert!(
+        e.contains("rbac.assignment.manage over what it grants"),
+        "{e}"
+    );
     assert!(e.contains("node.manage over node:store-3 for role:node-store-3 was written"));
     assert_eq!(g.sent.len(), 1);
 }
@@ -284,7 +333,7 @@ fn an_add_means_what_felix_says() {
 
 #[test]
 fn the_preview_names_the_grant_and_what_a_run_needs() {
-    let g = NodeGrant::new("iss", "store-3");
+    let g = [NodeGrant::new("iss", "store-3")];
     let none = preview_grant(&g, None);
     assert!(none.contains("needs --control-plane") && none.contains("makes no token"));
     let token = token_file("preview");
@@ -311,7 +360,7 @@ fn a_grant_posts_the_rule_and_the_grouping() {
     let token = token_file("grant");
     let (port, server) = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n");
     let mut cp = Https::new(&conn(port, &token)).unwrap();
-    assert_eq!(cp.add_rule(&g.rule), Ok(()));
+    assert_eq!(cp.add_rule(&g.rules[0]), Ok(()));
     let request = String::from_utf8(server.join().unwrap()).unwrap();
     assert!(request.starts_with("POST /v1/tenants/cluster/rbac/policies HTTP/1.1\r\n"));
     let body = request.rsplit("\r\n\r\n").next().unwrap();

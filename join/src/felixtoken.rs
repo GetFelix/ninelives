@@ -11,8 +11,9 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::answer::kinds_for;
 use crate::exchange::Channel;
-use crate::state::{CREDENTIALS, Data, MODE_CREDENTIAL};
+use crate::state::{CREDENTIALS, Data, MODE_CREDENTIAL, Role};
 use crate::wire::{Kind, Message, Refusal};
 
 /// The control plane's API URL (`FELIX_CONTROLPLANE_URL`).
@@ -56,9 +57,32 @@ pub enum TokenService {
     Figures,
     /// The broker token of what keeps the tunnel's peers.
     Tunnel,
+    /// The broker token of the driver of a machine's VMs.
+    VmQemu,
+    /// The broker token of the driver of a machine's disks for VMs.
+    StorageLocal,
 }
 
 impl TokenService {
+    /// Every one of them.
+    pub const ALL: [Self; 7] = [
+        Self::Felixd,
+        Self::Broker,
+        Self::Credentials,
+        Self::Figures,
+        Self::Tunnel,
+        Self::VmQemu,
+        Self::StorageLocal,
+    ];
+
+    /// Those that a machine of `role` may hold tokens for, whether or not its
+    /// image runs them.
+    pub fn of(role: Role) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(move |s| kinds_for(role).contains(&s.presents()))
+    }
+
     /// The service named on the command line, if it holds Felix tokens.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
@@ -68,6 +92,8 @@ impl TokenService {
             "credentials" => Some(Self::Credentials),
             "figures" => Some(Self::Figures),
             "tunnel" => Some(Self::Tunnel),
+            "vm-qemu" => Some(Self::VmQemu),
+            "storage-local" => Some(Self::StorageLocal),
             _ => None,
         }
     }
@@ -81,6 +107,8 @@ impl TokenService {
             Self::Credentials => "credentials",
             Self::Figures => "figures",
             Self::Tunnel => "tunnel",
+            Self::VmQemu => "vm-qemu",
+            Self::StorageLocal => "storage-local",
         }
     }
 
@@ -121,6 +149,8 @@ impl TokenService {
             Self::Credentials => Kind::CredentialsClient,
             Self::Figures => Kind::FiguresClient,
             Self::Tunnel => Kind::TunnelClient,
+            Self::VmQemu => Kind::VmQemuClient,
+            Self::StorageLocal => Kind::StorageLocalClient,
         }
     }
 

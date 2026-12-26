@@ -198,6 +198,7 @@ fn a_machine_s_services_are_in_their_own_groups() {
     for (kind, name) in [
         (Kind::CredentialsClient, "credentials"),
         (Kind::FiguresClient, "figures"),
+        (Kind::AppsClient, "apps"),
     ] {
         let token = jwt(assert_as(&mut lab, &mut a, core.leaf(kind), NOW));
         let (_, claims, signed) = open(&token, a.active());
@@ -245,6 +246,7 @@ fn a_machine_s_drivers_are_also_in_the_group_that_may_claim_it() {
             r#"["storage-local","storage-local-node-w1"]"#,
         ),
         (Kind::GuestDhcpClient, r#"["guest-dhcp"]"#),
+        (Kind::VmConsoleClient, r#"["vm-console"]"#),
     ] {
         let token = jwt(assert_as(&mut lab, &mut a, worker.leaf(kind), NOW));
         let (_, claims, _) = open(&token, a.active());

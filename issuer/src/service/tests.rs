@@ -38,7 +38,10 @@ fn the_service_names_are_the_credential_directories() {
             "vm-qemu",
             "storage-local",
             "guest-dhcp",
-            "felixd-system"
+            "felixd-system",
+            "vm-console",
+            "links",
+            "apps"
         ]
     );
 }

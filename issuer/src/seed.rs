@@ -74,13 +74,24 @@ const CLUSTER_POLICIES: [(&str, &str); 6] = [
 
 /// The namespace the system programs run in (0019).
 const SYSTEM: &str = "system";
-/// A thing's kind, its name in [`SYSTEM`], and what may be done with it.
+/// The namespace of the VMs' consoles, and of nothing else: Felix's right to
+/// make a stream is over one stream or a whole namespace, so in [`SYSTEM`] a
+/// machine that runs VMs could take the name of any program's stream.
+const CONSOLES: &str = "system-consoles";
+/// The namespace a service's rules are in.
+fn namespace(service: Service) -> &'static str {
+    match service {
+        Service::VmConsole => CONSOLES,
+        _ => SYSTEM,
+    }
+}
+/// A thing's kind, its name in its [`namespace`], and what may be done with it.
 type Rule = (&'static str, &'static str, &'static str);
 /// The machine's own services, each a group of its own (issuer.md,
 /// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator.
-const SERVICES: [(Service, &[Rule]); 7] = [
+const SERVICES: [(Service, &[Rule]); 10] = [
     // credentials.md. It reads the tenant's rules too ([`build`]).
     (
         Service::Credentials,
@@ -111,7 +122,7 @@ const SERVICES: [(Service, &[Rule]); 7] = [
     ),
     // A machine's drivers read what is wanted from vm-placement and say what
     // is there (vm-placement.md, "A machine's drivers"). Their claims are in
-    // felixd's namespace, by felixd's own role for them ([`driver_role`]).
+    // felixd's namespace, by felixd's own role for them ([`felixd_roles`]).
     (
         Service::VmQemu,
         &[
@@ -134,6 +145,12 @@ const SERVICES: [(Service, &[Rule]); 7] = [
             ),
             ("stream", "wl.vm-placement.out", "stream.subscribe"),
             ("stream", "obs.storage-local", "stream.publish"),
+            // Which image a disk is made from, and a link to read it
+            // (vm-images.md). The answers are sealed to who asked.
+            ("cache", "views/images/out/entry/*", "cache.read"),
+            ("stream", "wl.images.out", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.read", "stream.publish"),
+            ("stream", "plg.vm.images.links.reply", "stream.subscribe"),
         ],
     ),
     // Which address each VM has, from what placed it and what gave it one.
@@ -162,17 +179,53 @@ const SERVICES: [(Service, &[Rule]); 7] = [
         Service::FelixdSystem,
         &[("stream", "wl.admission.out", "stream.subscribe")],
     ),
+    // vm-console.md, in a namespace of its own ([`CONSOLES`]). Felix has no
+    // rule for the VMs of one machine alone, so each of these reaches every
+    // VM's console. It makes a VM's two streams, and can't delete one, so
+    // what `sessions` says of who was at a console stays.
+    (
+        Service::VmConsole,
+        &[
+            ("stream", "plg.vm.console.*.in", "stream.subscribe"),
+            ("stream", "plg.vm.console.*.out", "stream.publish"),
+            ("stream", "plg.vm.console.sessions", "stream.publish"),
+            ("stream", "plg.vm.console.sessions", "stream.subscribe"),
+            ("stream", "*", "stream.create"),
+        ],
+    ),
+    // vm-images.md, "Who may read and write". It gets the bucket's key from
+    // `nl-credentials` by an ask, whose answer is sealed to it.
+    (
+        Service::Links,
+        &[
+            ("stream", "wl.admission.out", "stream.subscribe"),
+            ("cache", "views/images/out/*", "cache.read"),
+            ("stream", "wl.images.out", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.read", "stream.subscribe"),
+            ("stream", "plg.vm.images.links.reply", "stream.publish"),
+            ("stream", "plg.credentials.ask", "stream.publish"),
+            ("stream", "plg.credentials.answer", "stream.subscribe"),
+        ],
+    ),
+    // It looks at how an app's programs do as a person who may look at
+    // everything does, by felixd's own roles for that ([`felixd_roles`]).
+    // This read, as above, gives it a token before those have rules.
+    (
+        Service::Apps,
+        &[("stream", "wl.admission.out", "stream.subscribe")],
+    ),
 ];
 
-/// The role that `felixd init --grant-driver` gives the rules of a plugin's
-/// drivers, as [`FELIXD_NODE_ROLE`] is felixd's own; `None` for a service
-/// that is no driver.
-fn driver_role(service: Service) -> Option<String> {
+/// The roles of felixd's own that a service is given beside its rules: a
+/// driver the one that `felixd init --grant-driver` writes the rules of, and
+/// `apps` those of a person who may look at everything, in both namespaces
+/// that programs run in.
+fn felixd_roles(service: Service) -> &'static [&'static str] {
     match service {
-        Service::VmQemu | Service::StorageLocal => {
-            Some(format!("role:felixd.default.driver-{}", service.name()))
-        }
-        _ => None,
+        Service::VmQemu => &["role:felixd.default.driver-vm-qemu"],
+        Service::StorageLocal => &["role:felixd.default.driver-storage-local"],
+        Service::Apps => &["role:felixd.system.viewer", "role:felixd.default.viewer"],
+        _ => &[],
     }
 }
 
@@ -289,13 +342,16 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
     ];
     for (service, rules) in SERVICES {
         let role = format!("role:ninelives.{}", service.name());
+        let namespace = namespace(service);
         for (thing, name, action) in rules {
             policies.push(format!(
-                r#"{{"subject":"{role}","object":"{thing}:{tenant}/{SYSTEM}/{name}","action":"{action}"}}"#
+                r#"{{"subject":"{role}","object":"{thing}:{tenant}/{namespace}/{name}","action":"{action}"}}"#
             ));
         }
         groupings.push((group(service.name()), role));
-        groupings.extend(driver_role(service).map(|role| (group(service.name()), role)));
+        for role in felixd_roles(service) {
+            groupings.push((group(service.name()), (*role).to_owned()));
+        }
     }
     policies.push(format!(
         r#"{{"subject":"role:ninelives.{}","object":"tenant:{tenant}","action":"rbac.view"}}"#,

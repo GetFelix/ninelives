@@ -33,11 +33,17 @@ pub enum Service {
     GuestDhcp,
     /// felixd for the system programs, on core machines (0019).
     FelixdSystem,
+    /// What hands VMs' consoles over, on worker machines.
+    VmConsole,
+    /// What signs links to the images' bucket, on storage machines.
+    Links,
+    /// What does the steps of an app's update, on core machines (0025).
+    Apps,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Service; 11] = [
+    pub const ALL: [Service; 14] = [
         Service::Felixd,
         Service::Broker,
         Service::ControlPlane,
@@ -49,6 +55,9 @@ impl Service {
         Service::StorageLocal,
         Service::GuestDhcp,
         Service::FelixdSystem,
+        Service::VmConsole,
+        Service::Links,
+        Service::Apps,
     ];
 
     /// The kinds this service holds, in wire order.
@@ -70,6 +79,9 @@ impl Service {
             Service::StorageLocal => &[Kind::StorageLocalClient],
             Service::GuestDhcp => &[Kind::GuestDhcpClient],
             Service::FelixdSystem => &[Kind::FelixdSystemClient],
+            Service::VmConsole => &[Kind::VmConsoleClient],
+            Service::Links => &[Kind::LinksClient],
+            Service::Apps => &[Kind::AppsClient],
         }
     }
 
@@ -86,7 +98,10 @@ impl Service {
             | Kind::VmQemuClient
             | Kind::StorageLocalClient
             | Kind::GuestDhcpClient
-            | Kind::FelixdSystemClient => Some(Service::of(kind)),
+            | Kind::FelixdSystemClient
+            | Kind::VmConsoleClient
+            | Kind::LinksClient
+            | Kind::AppsClient => Some(Service::of(kind)),
             Kind::BrokerTls
             | Kind::BrokerInternal
             | Kind::ControlPlaneApi
@@ -113,6 +128,9 @@ impl Service {
             Kind::StorageLocalClient => Service::StorageLocal,
             Kind::GuestDhcpClient => Service::GuestDhcp,
             Kind::FelixdSystemClient => Service::FelixdSystem,
+            Kind::VmConsoleClient => Service::VmConsole,
+            Kind::LinksClient => Service::Links,
+            Kind::AppsClient => Service::Apps,
         }
     }
 
@@ -133,7 +151,10 @@ impl Service {
             | Service::Figures
             | Service::Tunnel
             | Service::GuestDhcp
-            | Service::FelixdSystem => None,
+            | Service::FelixdSystem
+            | Service::VmConsole
+            | Service::Links
+            | Service::Apps => None,
         }
     }
 
@@ -166,6 +187,9 @@ impl Service {
             Service::StorageLocal => "storage-local",
             Service::GuestDhcp => "guest-dhcp",
             Service::FelixdSystem => "felixd-system",
+            Service::VmConsole => "vm-console",
+            Service::Links => "links",
+            Service::Apps => "apps",
         }
     }
 }

@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "admission", "names", "library_workload", "credentials", "figures", "figures_service", "figures_workloads", "controllers", "tunnel", "models", "volume_copies", "vm_ha", "storage_replicated", "storage_box", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "admission", "names", "library_workload", "credentials", "credentials_service", "figures", "figures_service", "figures_workloads", "controllers", "tunnel", "models", "volume_copies", "vm_ha", "storage_replicated", "storage_box", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -47,12 +47,12 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops", "admission"})
-        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
+        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup", "admission", "controllers"})
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission", "fx"})
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers"})
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
-        self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"figures_service", "tunnel"})
+        self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"credentials_service", "figures_service", "tunnel"})
         self.assertEqual(ran("pull_request", "plugins/guest-dhcp/src/lib.rs"), {"guest_dhcp"})
         self.assertEqual(ran("pull_request", "library/entries/getfelix/latest-value.toml"), {"library", "library_workload", "fx", "mission_control", "controllers", "admission"})
         self.assertEqual(ran("pull_request", "system/library/src/lib.rs"), {"library_workload"})
@@ -71,15 +71,16 @@ class Outputs(unittest.TestCase):
         # The name service is a workload of its own, in no image yet; fx and
         # mission control read names by the program's own crate.
         self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service"})
+        self.assertEqual(ran("pull_request", "system/credentials-service/src/desk.rs"), {"credentials_service"})
+        self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
         # fx's test holds the programs it starts to their specs there.
         self.assertIn("fx", ran("pull_request", "system/controllers/README.md"))
-        self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials"})
         self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission"})
-        self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
-        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
-        self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
+        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers"})
+        self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "storage_box"})
         self.assertEqual(ran("pull_request", "plugins/storage-box/src/nfs.rs"), {"storage_box"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})

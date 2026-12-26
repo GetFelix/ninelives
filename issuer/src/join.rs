@@ -414,6 +414,38 @@ fn in_prefix(net: &[u8], addr: &[u8], len: u8) -> bool {
     left == 0
 }
 
+/// `FELIX_BROKERS`: every active storage broker as `<address>:<port>`, in
+/// node id order, as many as an env value holds. `itself` is a storage
+/// machine that is joining, which counts at the address its token gives it.
+pub(crate) fn brokers(
+    state: &State,
+    policy: &Policy,
+    itself: Option<(&str, IpAddr)>,
+    now: u64,
+) -> String {
+    let mut brokers: Vec<(&str, IpAddr)> = state
+        .nodes()
+        .filter(|(_, n)| n.role == Role::Storage && n.active(now))
+        .filter(|(id, _)| itself.is_none_or(|(own, _)| own != *id))
+        .filter_map(|(id, n)| n.address.map(|a| (id, a)))
+        .chain(itself)
+        .collect();
+    brokers.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut list = String::new();
+    for (_, at) in brokers {
+        let item = socket_address(at, policy.broker_port);
+        let sep = usize::from(!list.is_empty());
+        if list.len().saturating_add(sep).saturating_add(item.len()) > MAX_ENV_VALUE {
+            break;
+        }
+        if sep == 1 {
+            list.push(',');
+        }
+        list.push_str(&item);
+    }
+    list
+}
+
 /// Check 4 without the secret, and check 5 for a fresh redemption: what a
 /// token must still be, at the Join and again at the Proof.
 fn usable(state: &State, token: &Token, req: &Request) -> Result<(), Why> {
@@ -907,7 +939,8 @@ impl<D: Disk> Joins<'_, D> {
     /// machine, at `own`, when it is one. A storage broker with no address,
     /// from a token made before storage tokens carried one, can't be reached
     /// and is left out. A storage or worker join with no broker to list
-    /// waits; a core join never does.
+    /// waits; a core join never does: its machine asks again later, with a
+    /// Fetch ([`crate::fetch`]).
     fn env(
         &self,
         node: &str,
@@ -915,30 +948,8 @@ impl<D: Disk> Joins<'_, D> {
         own: Option<IpAddr>,
         now: u64,
     ) -> Result<Vec<(String, String)>, Why> {
-        let state = self.registry.state();
-        let mut brokers: Vec<(&str, IpAddr)> = state
-            .nodes()
-            .filter(|(id, n)| *id != node && n.role == Role::Storage && n.active(now))
-            .filter_map(|(id, n)| n.address.map(|a| (id, a)))
-            .collect();
-        if role == Role::Storage
-            && let Some(at) = own
-        {
-            brokers.push((node, at));
-        }
-        brokers.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let mut list = String::new();
-        for (_, at) in brokers {
-            let item = socket_address(at, self.policy.broker_port);
-            let sep = usize::from(!list.is_empty());
-            if list.len().saturating_add(sep).saturating_add(item.len()) > MAX_ENV_VALUE {
-                break;
-            }
-            if sep == 1 {
-                list.push(',');
-            }
-            list.push_str(&item);
-        }
+        let itself = own.filter(|_| role == Role::Storage).map(|at| (node, at));
+        let list = brokers(self.registry.state(), self.policy, itself, now);
         if list.is_empty() && role != Role::Core {
             return Err(Why::NoBrokers);
         }

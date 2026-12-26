@@ -8,12 +8,19 @@ description = "VM backups: retention, the repository format and S3 (#336)"
 publish = false
 
 # Retention is pure, so the controller can run it deterministically, and
-# needs nothing. The `host` feature adds what nl-backup needs on a machine
+# needs only serde for its state. The `host` feature adds what nl-backup needs on a machine
 # (vm-backup.md): ring for HKDF, HMAC-SHA256 and ChaCha20-Poly1305, the
 # library the join and the issuer already carry and rustls's provider for
 # the S3 connection, and rustix to read a snapshot's extents.
 [features]
 host = ["dep:ring", "dep:rustix", "dep:getrandom", "dep:rustls", "dep:nl-vm-images"]
+
+[dependencies]
+# The controller's state is a snapshot's, and the workload reads JSON records.
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# A driver's principal, from its machine's name and incarnation (0009).
+sha2 = { version = "0.11.3", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ring = { version = "0.17.14", default-features = false, optional = true }

@@ -8,6 +8,11 @@ description = "vm-ha's step: a VM restarted on another machine once its own is l
 publish = false
 
 [dependencies]
+# The step's state is a snapshot's, and the workload reads JSON records.
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# A driver's principal, from its machine's name and incarnation (0009).
+sha2 = { version = "0.11.3", default-features = false }
 
 [lints]
 workspace = true

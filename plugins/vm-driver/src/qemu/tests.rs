@@ -899,11 +899,16 @@ async fn a_restarted_driver_knows_the_spec_its_qemu_runs() {
     h2.adopt().await.unwrap();
     let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 3 })).await;
     assert_eq!(seen.spec, Some(kept.clone()));
+    // And the restarts of that entry (vm/restart@1), none here: so a restart
+    // asked before it ran is still carried out after the driver's restart.
+    assert_eq!(seen.restarted, Some(0));
+    assert_eq!(h.see(&spec().id).await.unwrap().restarted, Some(0));
     // An entry kept for another version than the record's tells nothing.
     std::fs::write(h.dir(&spec().id).join("entry"), entry_text(9, entry)).unwrap();
     let h3 = again(&launcher, &h.run);
     h3.adopt().await.unwrap();
-    assert_eq!(h3.see(&spec().id).await.unwrap().spec, None);
+    let seen = h3.see(&spec().id).await.unwrap();
+    assert_eq!((seen.spec, seen.restarted), (None, None));
 }
 
 #[tokio::test]

@@ -137,6 +137,19 @@ fn the_whole_command_line() {
         "rng-builtin,id=rng",
         "-device",
         "virtio-rng-pci,rng=rng",
+        // The hot-plug ports for the places after its two disks, last.
+        "-device",
+        "pcie-root-port,id=hp2,chassis=3",
+        "-device",
+        "pcie-root-port,id=hp3,chassis=4",
+        "-device",
+        "pcie-root-port,id=hp4,chassis=5",
+        "-device",
+        "pcie-root-port,id=hp5,chassis=6",
+        "-device",
+        "pcie-root-port,id=hp6,chassis=7",
+        "-device",
+        "pcie-root-port,id=hp7,chassis=8",
     ];
     assert_eq!(a, want);
 }

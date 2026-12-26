@@ -3,10 +3,11 @@
 //! strictly: an unknown field is an error, as in every entry NineLives reads.
 //!
 //! What a person may ask for is checked here against vm-qemu's own limits;
-//! what the controller picks (a machine, MACs, volume ids, VLANs, the guest's
-//! addresses) is never in a body.
+//! what the controllers pick (a machine, MACs, volume ids, VLANs) is never in a
+//! body.
 
 use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
@@ -104,11 +105,17 @@ pub struct GrowAsk {
     pub size_gib: u32,
 }
 
-/// One NIC: the NineLives network it is on. Its VLAN is the network's.
+/// One NIC: the NineLives network it is on. Its VLAN is the network's, and its
+/// address is one that ipam gives it, or `address` if it asks for one
+/// (volumes-and-networks.md, "Networks"). Whether it can have that one is ipam's
+/// to say, which knows the network's range and who holds what.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NicAsk {
     pub network: String,
+    // Always written: a snapshot has no names, only places.
+    #[serde(default)]
+    pub address: Option<Ipv4Addr>,
 }
 
 /// What a cloud image's cloud-init is told. Its networks are NineLives'
@@ -359,6 +366,12 @@ impl VmAsk {
         }
         if self.nics.iter().any(|n| !name_ok(&n.network)) {
             return Err(BodyError::Limit("a NIC's network is not a name"));
+        }
+        let mut fixed = BTreeSet::new();
+        for n in self.nics.iter().filter(|n| n.address.is_some()) {
+            if !fixed.insert((&n.network, n.address)) {
+                return Err(BodyError::Limit("two NICs ask for one address"));
+            }
         }
         if self.on.len() > MAX_LABELS || self.on.iter().any(|l| !name_ok(l)) {
             return Err(BodyError::Limit("more than 16 labels, or one not a name"));

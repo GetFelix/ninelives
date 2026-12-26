@@ -39,7 +39,7 @@ All read in the workload's merge order.
 
 | Input | Read as |
 |---|---|
-| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
+| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline, and `ninelives:node/forget@1` ([A machine gone for good](#a-machine-gone-for-good)). Other types are passed over. A body that does not read is refused with its reason |
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now. Its subnet's prefix, gateway and DNS servers, for cloud-init |
 | Leases (`lease/<vm>/<nic>` on `wl.ipam.out`) | The address ipam leased to each card, with the MAC it was for. A VM with a cloud-init seed gets it as a static address once there is one for its card's MAC and the network's prefix is known, and DHCP until then ([guest-leases.md](guest-leases.md#cloud-init)) |
 | Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
@@ -130,7 +130,7 @@ Other workloads can read `out` and nothing else of it.
 | `out` | `copies/<id>` | `{"format": 1, "length", "labels", "name"}`: a volume of two copies for volume-copies to place and keep, and the name an operator's `use-copy` names it by. Empty once it is deleted, when volume-copies has its files deleted |
 | `out` | `start/<id>` | `{"format": 1, "number", "machine"}`: the start a volume of two copies may be opened for, the VM's, on its machine (storage-replicated.md, `start`) |
 | `out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks"}`: what vm-ha is told of each VM, its disks by volume id. Empty when the VM is deleted |
-| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume" or "copy", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
+| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
 the decision that made it: `v<hex>` for one made by itself, `v<hex>-d<i>` for
@@ -186,6 +186,35 @@ those wait for it.
 both its drivers have claimed the machine anew. If that doesn't come, because
 `nl-ops` didn't act, it is until five minutes after the request's deadline. By
 then a machine that did stop is quiet.
+
+## A machine gone for good
+
+A granted `ninelives:node/forget@1`, with the machine's name as its key and an
+empty body, says that a machine will never come back: it died, or was taken out of
+the cluster. Without it a quiet machine keeps its VMs and volumes for good, since
+nobody can tell off from gone, and a VM there can't be deleted, because its delete
+waits for the drivers to say that nothing of it runs.
+
+- **Only a quiet machine** can be forgotten. One that was heard from within five
+  minutes, that never said when it was heard from, or that is only about to stop, is
+  refused as `not_quiet`: it may still run what it has. A name with no machine and
+  nothing on it is refused as `no_machine`.
+- **What was on it goes at once.** Every VM there is deleted with every volume on the
+  machine: those made with it, those only attached to it, those its own delete was to
+  keep and those attached to nothing. A delete that was waiting for the drivers ends
+  then, with its own answer. A volume of two copies stays, detached, since its other copy
+  is on another machine. The entries are written empty, the VMs' cards are given
+  back to the address controller, and the names are free.
+- **The answer** is of `machine`, `outcome: "forgotten"`, and lists the VMs and the
+  volumes that went (`vms`, `volumes`), so that the request's record says what was lost.
+- **Its drivers aren't heard again.** The controller passes over everything that the
+  drivers it knew there publish. A machine that joins again under that name has a new
+  incarnation and so new drivers, and is a new, empty machine. If the old one does
+  come back after all, its drivers' reports are passed over and what it still runs is
+  nobody's: the operator reinstalls it.
+
+Admission grants it by `node.forget` on the machine's name. A backup of a VM that was
+lost this way is restored as a new VM.
 
 ## A volume's life
 
@@ -375,8 +404,8 @@ are current. It has no machine of its own here and no file of storage-local's.
 - **Quotas.** Admission will count each person's volumes
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). Until then
   one person can take all the room there is.
-- **A machine taken out of the cluster** stays in the list as quiet, with what it
-  had on it. No request says yet that it is gone for good.
+- **Admission's rule and `fx node forget`** for `ninelives:node/forget@1`
+  ([A machine gone for good](#a-machine-gone-for-good)). vm-placement acts on it.
 - **A drain.** felixd's `drains` cache isn't on the log, so a machine that an
   operator drains still gets VMs.
 - **`fx why` and `fx what-if`** over its answers.

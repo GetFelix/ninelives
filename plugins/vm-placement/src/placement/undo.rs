@@ -168,6 +168,7 @@ fn disks(vm: &Vm) -> Vec<DiskAsk> {
             serial: d.serial.clone(),
             boot: d.boot,
             read_only: d.read_only,
+            bus: d.bus,
         })
         .collect()
 }

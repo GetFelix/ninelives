@@ -90,7 +90,7 @@ pub const TYPES: [&str; 10] = [
 pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, BodyError>> {
     Some(match kind {
         "ninelives:vm/create@1" => body::vm(body).map(Action::Create),
-        "ninelives:vm/reconfigure@1" => body::vm(body).map(Action::Reconfigure),
+        "ninelives:vm/reconfigure@1" => body::reconfigure(body).map(Action::Reconfigure),
         "ninelives:vm/start@1" => body::start(body).map(|_| Action::Start),
         "ninelives:vm/stop@1" => body::stop(body).map(Action::Stop),
         "ninelives:vm/delete@1" => body::delete(body).map(|d| Action::Delete(d.volumes)),
@@ -1363,7 +1363,7 @@ impl Placement {
             host: host.clone(),
             owner: by,
             made: cause.offset,
-            on: true,
+            on: ask.start,
             epoch: 0,
             vars_file: File::default(),
             disks: disks.iter().map(|d| d.name().to_owned()).collect(),
@@ -2129,6 +2129,12 @@ impl Placement {
         ]
     }
 
+    /// The VM's entry as last written for its machine.
+    #[cfg(test)]
+    pub(crate) fn vm_entry_of(&self, vm: &str) -> Option<String> {
+        self.vms.get(vm).and_then(|v| v.written.clone())
+    }
+
     /// The machine a VM is on, if the controller knows the VM.
     pub fn host_of(&self, vm: &str) -> Option<&str> {
         self.vms.get(vm).map(|v| v.host.as_str())
@@ -2257,7 +2263,11 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
             .iter()
             .zip(&vm.ask.disks)
             .map(|((volume, id), d)| Disk {
-                bus: Bus::Virtio,
+                bus: match d.bus {
+                    body::BusAsk::Virtio => Bus::Virtio,
+                    body::BusAsk::Scsi => Bus::Scsi,
+                    body::BusAsk::Sata => Bus::Sata,
+                },
                 source: Source::Volume(id.clone()),
                 serial: serial(d.serial.as_deref(), volume, id),
                 read_only: d.read_only,
@@ -2265,9 +2275,14 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
             })
             .collect(),
         nics,
-        // The request has no field for either yet (#341, piece 3).
-        firmware: Firmware::Uefi {
-            vars: vm.vars.clone(),
+        // A VM with BIOS keeps its variable store's volume all the same, so
+        // a reconfigure can turn it to UEFI and back; the entry names it
+        // only for UEFI.
+        firmware: match vm.ask.firmware {
+            body::FirmwareAsk::Uefi => Firmware::Uefi {
+                vars: vm.vars.clone(),
+            },
+            body::FirmwareAsk::Bios => Firmware::Bios,
         },
         cloud_init: vm.ask.cloud_init.as_ref().map(|c| CloudInit {
             user: c.user.clone(),
@@ -2293,14 +2308,27 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
     let disks: Vec<_> = s
         .disks
         .iter()
-        .map(|d| match &d.source {
-            Source::Volume(v) => {
-                json!({"volume": v, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
+        .map(|d| {
+            let mut disk = match &d.source {
+                Source::Volume(v) => {
+                    json!({"volume": v, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
+                }
+                Source::Image { id, namespace } => json!({
+                    "image": id, "namespace": namespace, "serial": d.serial,
+                    "read_only": d.read_only, "boot": d.boot
+                }),
+            };
+            // Virtio is what an entry without a bus means, so a VM's entry
+            // reads as it did before there was a choice.
+            let bus = match d.bus {
+                Bus::Virtio => None,
+                Bus::Scsi => Some("scsi"),
+                Bus::Sata => Some("sata"),
+            };
+            if let (Some(bus), Some(map)) = (bus, disk.as_object_mut()) {
+                map.insert("bus".to_owned(), json!(bus));
             }
-            Source::Image { id, namespace } => json!({
-                "image": id, "namespace": namespace, "serial": d.serial,
-                "read_only": d.read_only, "boot": d.boot
-            }),
+            disk
         })
         .collect();
     let nics: Vec<_> = s
@@ -2315,6 +2343,10 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         "disks": disks,
         "nics": nics,
     });
+    if let (Firmware::Bios, Some(map)) = (&s.firmware, spec.as_object_mut()) {
+        map.remove("vars");
+        map.insert("firmware".to_owned(), json!("bios"));
+    }
     if let (Some(c), Some(map)) = (&s.cloud_init, spec.as_object_mut()) {
         let networks: Vec<_> = c.networks.iter().map(|_| json!({"dhcp": true})).collect();
         let mut told = json!({"user": c.user, "ssh_keys": c.ssh_keys,

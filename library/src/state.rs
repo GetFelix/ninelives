@@ -1,4 +1,4 @@
-//! The library's state, folded from `sys.library` and from the offers
+//! The library's state, folded from `inputs.library` and from the offers
 //! admission accepted (library.md): what is offered, by whom, and the entries
 //! clients read.
 //!
@@ -7,7 +7,7 @@
 //! the record and the record's append time, so a replay ends where the program
 //! did.
 //!
-//! A record on `sys.library` is one of two, and says which in its first line,
+//! A record on `inputs.library` is one of two, and says which in its first line,
 //! since a program does not see a record's key:
 //!
 //! ```text
@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 
 use crate::entry::{Entry, Id, Version};
 use crate::manifest;
-use crate::request::Offer;
+use crate::request::{self, Offer};
 use crate::text::{is_id, line_problem};
 use crate::time;
 use crate::view;
@@ -75,6 +75,8 @@ pub mod code {
     pub const UNSIGNED: u32 = 4;
     /// An accepted offer that the library does not take.
     pub const OFFER: u32 = 5;
+    /// A decision of admission's that does not read.
+    pub const DECISION: u32 = 6;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -87,6 +89,8 @@ pub struct State {
     manifests: BTreeMap<String, Kept>,
     /// Counts manifests, to tell which of the unnamed is oldest.
     seen: u64,
+    /// The hash of the shipped entries that were last taken in.
+    shipped: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,7 +118,7 @@ struct Kept {
 }
 
 impl State {
-    /// Takes `record` of `sys.library`, appended at `at` microseconds.
+    /// Takes `record` of `inputs.library`, appended at `at` microseconds.
     pub fn step(
         &mut self,
         record: &[u8],
@@ -137,6 +141,93 @@ impl State {
                 "the first line is neither manifest nor index ed25519:…",
             )),
         }
+    }
+
+    /// Offers the entries that came with this build, unless it has already:
+    /// `manifests`, each under its publisher's name. Every entry of an image
+    /// that a cluster moves to is offered this way at the next record, with no
+    /// signing key in it.
+    ///
+    /// A publisher whose signed index was taken has the last word on its own
+    /// entries, so nothing of it is taken from here. A manifest that changed
+    /// without a new version is passed over: a version means one manifest for
+    /// good (L4). One that is no longer shipped stays (L5).
+    pub fn ship(&mut self, manifests: &[&str], at: u64) -> Changes {
+        let mut all = Sha256::new();
+        for text in manifests {
+            all.update(Sha256::digest(text.as_bytes()));
+        }
+        let all = hex(&all.finalize());
+        if self.shipped.as_ref() == Some(&all) {
+            return Vec::new();
+        }
+        self.shipped = Some(all);
+        let mut lines = Vec::new();
+        for text in manifests {
+            let Ok(entry) = manifest::read(text.as_bytes()) else {
+                continue;
+            };
+            let hash = hex(&Sha256::digest(text.as_bytes()));
+            let line = Line {
+                id: entry.id.clone(),
+                version: entry.version,
+                manifest: hash.clone(),
+                state: view::State::Offered,
+            };
+            let known = self.manifest_of(&line.id, line.version).is_some();
+            if self.indexes.contains_key(&line.id.publisher) || known {
+                continue;
+            }
+            self.seen = self.seen.saturating_add(1);
+            let kept = Kept {
+                text: (*text).to_owned(),
+                entry,
+                seen: self.seen,
+            };
+            self.manifests.entry(hash).or_insert(kept);
+            lines.push(line);
+        }
+        self.list(lines, at)
+    }
+
+    /// Takes a record of admission's output, appended at `at`: a decision on
+    /// any request there is, of which only accepted offers and withdrawals
+    /// concern the library.
+    pub fn decided(
+        &mut self,
+        decision: &[u8],
+        at: u64,
+        publishers: &Publishers,
+    ) -> Result<Changes, Rejected> {
+        let unread = |why: &str| rejected(code::DECISION, why);
+        let decision: Value =
+            serde_json::from_slice(decision).map_err(|_| unread("it is not a decision"))?;
+        let text = |key: &str| decision.get(key).and_then(Value::as_str);
+        if text("outcome") != Some("granted") {
+            return Ok(Vec::new());
+        }
+        let withdraw = match text("type") {
+            Some("ninelives:library/offer@1") => false,
+            Some("ninelives:library/withdraw@1") => true,
+            _ => return Ok(Vec::new()),
+        };
+        if decision.get("format").and_then(Value::as_u64) != Some(1) {
+            return Err(unread(
+                "the decision is of a format this build doesn't know",
+            ));
+        }
+        let key = text("key").unwrap_or_default();
+        let body = decision.get("body").unwrap_or(&Value::Null);
+        // Admission checked it by its own list. Both are asked again here, by
+        // this one's.
+        let stands = |offer: &Offer| {
+            let manifest = self.manifest_of(&offer.entry, offer.version);
+            manifest.map(str::to_owned)
+        };
+        let signed = BTreeSet::new();
+        let offer = request::offer(key, body, withdraw, &signed, stands)
+            .map_err(|refused| rejected(code::OFFER, refused.detail))?;
+        self.offered(&offer, withdraw, at, publishers)
     }
 
     /// Takes an offer, or its withdrawal, that admission accepted at `at`.
@@ -171,6 +262,13 @@ impl State {
         };
         self.fits(&line).map_err(|why| rejected(code::OFFER, why))?;
         Ok(self.list([line], at))
+    }
+
+    /// How many entries it lists, how many versions of them, and how many
+    /// manifests it holds.
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let versions = self.entries.values().map(BTreeMap::len).sum();
+        (self.entries.len(), versions, self.manifests.len())
     }
 
     /// Whether `version` of `id` was offered here, and the manifest it stands
@@ -394,7 +492,15 @@ impl State {
             .filter_map(|(version, listed)| {
                 let entry = self.showable(id, *version, listed)?;
                 let since = time::text(listed.since);
-                Some((*version, view::json(entry, &listed.state, &since)))
+                let mut value = view::json(entry, &listed.state, &since);
+                // A client starts it from the manifest itself, whose hash the
+                // request names.
+                let text = &self.manifests.get(&listed.manifest)?.text;
+                if let Some(fields) = value.as_object_mut() {
+                    let manifest = json!({"sha256": listed.manifest, "text": text});
+                    fields.insert("manifest".to_owned(), manifest);
+                }
+                Some((*version, value))
             })
             .collect();
         // The newest that can be started. With none, the newest there is, so
@@ -633,7 +739,9 @@ impl State {
                 ])
             })
             .collect();
-        let lists = json!({"seen": self.seen, "indexes": indexes, "entries": entries});
+        let lists = json!({
+            "seen": self.seen, "shipped": self.shipped, "indexes": indexes, "entries": entries,
+        });
         let mut chunks = vec![lists.to_string().into_bytes()];
         chunks.extend(self.manifests.values().map(|kept| {
             let mut chunk = format!("{}\n", kept.seen).into_bytes();
@@ -649,6 +757,10 @@ impl State {
         let lists: Value = serde_json::from_slice(lists).map_err(|e| e.to_string())?;
         let mut state = State {
             seen: lists.get("seen").and_then(Value::as_u64).ok_or("seen")?,
+            shipped: lists
+                .get("shipped")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             ..State::default()
         };
         let indexes = lists.get("indexes").and_then(Value::as_object);

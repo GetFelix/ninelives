@@ -6,20 +6,34 @@ Mission control. Decision: [0024](../decisions/0024-workload-library.md). What
 an entry is for, and what people see, is in
 [workload-library](../workload-library.md). This page is how it works.
 
-**Status:** design. The first pieces need nothing else and are in `library/`:
-reading and checking a manifest and the requests, making the request that starts
-an entry, and the library's state, folded from the log (`state.rs`). `fx library
-list`, `show` and `start` use them on the entries fx is built with
-([fx.md](fx.md#fx-library)); `sync` is not built. The program
-around it that runs on the log needs felixd's settings (GetFelix/felixd#459) and
-typed requests ([#504](https://github.com/GetFelix/ninelives/issues/504)).
+**Status:** the program is built and not deployed yet
+([`system/library/`](../../system/library/)): it offers the entries that come
+with it, and those that people of the cluster offer. What it does is in
+`library/`: reading and checking a manifest and the requests, making the request
+that starts an entry, and the library's state, folded from the log (`state.rs`).
+`fx library list`, `show` and `start` use the entries fx is built with
+([fx.md](fx.md#fx-library)), and `/lib` in fx reads the program's view. Signed
+indexes and `fx library sync` wait for a key. An offer waits for admission with
+NineLives' rules ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
 ## What it does
 
-A publisher writes manifests and signs an index of them. `fx library sync`
-puts both on the stream `sys.library`. A system program, `library`, reads them
-there, checks each against the rules below, and keeps one entry for each in a
-felixd view. Clients draw the library from that view and nothing else.
+A system program, `library`, keeps one entry for each thing that can be started
+in a felixd view. Clients draw the library from that view and nothing else. An
+entry gets there in one of three ways:
+
+- **It came with NineLives.** The manifests in `library/entries/` are built into
+  the program, whose hash is in the signed image. The program offers them at the
+  first record it reads. On a new cluster that is admission's acceptance of the
+  program itself, so the library is there from the start. After an update of the
+  image it is the next decision, and new entries then show up in sessions that
+  are open.
+- **Somebody here offered it.** They put its manifest on the stream
+  `inputs.library` and ask for `library/offer`, which admission decides.
+- **A publisher signed it.** It writes manifests and signs an index of them, and
+  `fx library sync` puts both on `inputs.library`. This waits for a first key.
+
+Every manifest is checked against the rules below, wherever it came from.
 
 ## What it does not do
 
@@ -75,9 +89,9 @@ There are three forms, and no others:
 Clients get them taken apart, as `{"op": ">", "limit": 0}`, so none of them
 parses a rule.
 
-### Records on `sys.library`
+### Records on `inputs.library`
 
-A program doesn't see the key a record was published under, so each record says
+Felixd lets no workload but its own read a stream under `sys.`, hence the name. A program doesn't see the key a record was published under, so each record says
 what it is in its first line.
 
 | First line | After it |
@@ -98,7 +112,9 @@ An index is a publisher's whole list:
 
 `state` is `offered`, `withdrawn` or `blocked`. An index holds every version the
 publisher ever offered, at most 1,024. One that leaves any out is refused, so an
-entry can't disappear by a slip.
+entry can't disappear by a slip. The versions that came with NineLives count as
+offered, so the first index lists them too, and from then on the publisher's
+entries come from its index alone.
 
 Manifests that nothing names yet are kept, up to 1,024 of them; past that, the
 oldest goes.
@@ -150,13 +166,17 @@ for each key in the cache `views`:
 | `library/entry/<publisher>/<name>` | The newest version offered, as JSON. If none is offered any more, the newest there was |
 | `library/entry/<publisher>/<name>@<version>` | Each version |
 
+Beside what an entry says, each value has its `state`, `since`, and `manifest`,
+with the `sha256` and the `text` of the manifest. A client starts the entry from
+that text, which `nl-library` reads, and names the hash in the request.
+
 `index` is not a publisher's name: an id has exactly one `/`, and a manifest
 under a publisher called `index` is refused.
 
 ## Invariants
 
-- **L1.** Every entry in the view came from a manifest whose sha256 a signed
-  index, or an accepted offer, names.
+- **L1.** Every entry in the view came from a manifest that is part of the
+  program, or whose sha256 a signed index or an accepted offer names.
 - **L2.** An index whose number is not above the last accepted one from the
   same publisher changes nothing. Neither does one whose signature does not
   verify with a key listed for that publisher.
@@ -164,9 +184,10 @@ under a publisher called `index` is refused.
   key in the list offers by its index only: an accepted offer under its name
   changes nothing.
 - **L4.** A version, once offered, always means the same manifest. Another
-  hash for it is refused.
+  hash for it is refused. So an entry in `library/entries/` that changes gets a
+  new version: under the old one, a cluster keeps what it has.
 - **L5.** An entry never leaves the view. Withdrawing one changes its state.
-- **L6.** No bytes on `sys.library` stop the program. What it cannot read it
+- **L6.** No bytes on `inputs.library` stop the program. What it cannot read it
   rejects, with a reason on the log, and goes on.
 - **L7.** The check of a manifest gives the same answer wherever it runs.
 
@@ -186,9 +207,11 @@ It runs as a system program on core machines
 ([0019](../decisions/0019-system-programs-namespace.md)), with no effects, so it
 reaches nothing but its two streams.
 
-- **Who may publish to `sys.library`** is a Felix grant, held by operators.
+- **Who may publish to `inputs.library`** is a Felix grant, held by operators.
   That grant alone offers nothing: the index has to be signed.
-- **The keys** are the program's settings, by publisher. They change at a
+- **The keys** will be the program's settings, by publisher. Until there is one,
+  GetFelix is listed with none: nobody can sign for it, and nobody can offer an
+  entry under its name. They change at a
   recorded input, by an operator, and every replay sees the list each index was
   checked with. The private keys never touch a cluster.
 - **An entry gives no right.** A start is checked against the person's own
@@ -208,7 +231,8 @@ index played back, with the program.
 | Every entry kept in the repository, with the settings felixd's own README shows for it | `library/tests/entries.rs`, and `nl-library check` in CI |
 | What a person gave, against what the module would refuse | `library/tests/entries.rs` |
 | What a form becomes: felixd's own fields, a program that reads another, names too long, streams nobody may read | `library/tests/start.rs` |
-| L1 to L6 | `library/tests/state.rs`, over recorded inputs. One run of the program on a broker, once it exists |
+| L1 to L6 | `library/tests/state.rs`, over recorded inputs |
+| The program: the same outputs as the library's functions, again from a snapshot after every record, and 300 more entries within half of a step's fuel | `system/library/tests/replay.rs`, in felixd's runtime |
 | Each stream entry started, watched, killed and stopped | felixd's three-node test cluster, once the program exists |
 
 ## Open questions

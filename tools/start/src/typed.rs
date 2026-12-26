@@ -82,7 +82,7 @@ impl Request {
 pub fn controller(kind: &str) -> Option<&'static str> {
     let resource = kind.strip_prefix("ninelives:")?.split_once('/')?.0;
     match resource {
-        "vm" | "volume" => Some("vm-placement"),
+        "vm" | "volume" | "quota" => Some("vm-placement"),
         "network" => Some("ipam"),
         _ => None,
     }

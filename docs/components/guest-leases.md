@@ -132,7 +132,9 @@ the next records. A step has a limit on what it may compute, and one that ran
 into it would stop the controller for everybody.
 
 Networks and leases are records of the output `out`, on `wl.ipam.out`. felixd keeps
-the latest of each key as a view. A NIC's is `lease/<vm>/<nic>`:
+the latest of each key as a view. How many networks a person has is
+`used/<person>`, `{"format": 1, "networks": 2}`, for their
+[quota](volumes-and-networks.md#quotas). A NIC's is `lease/<vm>/<nic>`:
 
 ```json
 {"format": 1, "network": "prod", "mac": "02:4e:00:00:00:01", "address": "10.20.0.40",

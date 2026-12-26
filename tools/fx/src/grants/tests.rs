@@ -253,47 +253,30 @@ fn what_fx_writes_reaches_exactly_the_keys_admission_asks_about() {
 
 #[test]
 fn every_grant_is_named_as_admission_asks_for_it() {
-    // admission.md's table and 0036: each type's grant and the grants on
-    // what a body names.
-    let names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
-    for grant in [
-        "vm.create",
-        "vm.reconfigure",
-        "vm.start",
-        "vm.stop",
-        "vm.delete",
-        "vm.backup",
-        "volume.create",
-        "volume.grow",
-        "volume.delete",
-        "volume.attach",
-        "volume.force",
-        "volume.snapshot",
-        "volume.rollback",
-        "network.create",
-        "network.change",
-        "network.delete",
-        "network.attach",
-        "network.lan",
-        "network.vlan",
-        "image.read",
-        "image.upload",
-        "image.delete",
-        "node.reboot",
-        "node.poweroff",
-        "node.view",
-        "library.offer",
-        "app.start",
-        "app.stop",
-        "app.update",
-        "alert.set",
-        "alert.delete",
-        "quota.set",
-        "workload.run",
-    ] {
-        assert!(names.contains(&grant), "{grant}");
-    }
-    assert_eq!(names.len(), 33);
+    // Each type's grant and the grants on what a body names, read from
+    // admission's own source, so that one fx doesn't know shows here.
+    let rules = concat!(env!("CARGO_MANIFEST_DIR"), "/../../system/admission/src");
+    let mut asked_for: Vec<String> = std::fs::read_dir(rules)
+        .unwrap()
+        .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+        .flat_map(|text| {
+            let words = text.split('"').skip(1).step_by(2);
+            words.map(str::to_owned).collect::<Vec<_>>()
+        })
+        .filter(|word| {
+            let letters = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase());
+            word.split_once('.')
+                .is_some_and(|(what, does)| letters(what) && letters(does))
+        })
+        // Streams, felixd's own entry, and what the program `apps` alone holds.
+        .filter(|word| !word.starts_with("inputs."))
+        .filter(|word| !["felixd.snapshot", "app.step"].contains(&word.as_str()))
+        .collect();
+    asked_for.sort_unstable();
+    asked_for.dedup();
+    let mut names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
+    names.sort_unstable();
+    assert_eq!(names, asked_for);
     // A7: no grant's rule on every key reaches another grant's.
     for a in ACTIONS {
         for b in ACTIONS.iter().filter(|b| b.name != a.name) {

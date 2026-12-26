@@ -43,6 +43,10 @@ fn describe(
             reads(asked, image)?;
         }
     }
+    // An ISO in a CD drive is read as a disk's image is.
+    for cd in &ask.cds {
+        reads(asked, &cd.image)?;
+    }
     for nic in &ask.nics {
         asked.holds(NETWORK_ATTACH, &nic.network)?;
     }

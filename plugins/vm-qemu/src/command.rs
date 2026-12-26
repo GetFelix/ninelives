@@ -223,6 +223,13 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
                 port = port.saturating_add(1);
                 format!("ide-hd,bus=ide.{here}")
             }
+            // On the same ports, for every guest: an installer without
+            // virtio's driver still finds it, with UEFI or BIOS.
+            Bus::Cd => {
+                let here = port;
+                port = port.saturating_add(1);
+                format!("ide-cd,bus=ide.{here}")
+            }
         };
         push(&[
             "-device",

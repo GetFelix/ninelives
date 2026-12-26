@@ -280,6 +280,8 @@ impl Placement {
                 stop: None,
                 says: None,
                 leases: BTreeMap::new(),
+                // The same ISOs: they are shared, and never written.
+                cds: original.cds.clone(),
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();
             self.spec_with(new, &vm, &disks).map_err(Refusal::Spec)?;

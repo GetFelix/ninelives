@@ -1581,3 +1581,103 @@ fn firmware_buses_and_a_create_left_off() {
             .is_err()
     );
 }
+
+/// An ISO in a CD drive (vm-images.md, "A VM names an image"): found by name
+/// or id when asked for, kept by id, written as a read-only CD after the
+/// disks; an installer boots from it, and a reconfigure takes it out.
+#[test]
+fn an_iso_in_a_cd_drive() {
+    let mut p = cluster();
+    let iso = |name: &str, n: u8, ready: bool, disk: bool| Input::Image {
+        name: name.to_owned(),
+        image: Some(Image {
+            id: format!("{n:064x}"),
+            length: 600 << 20,
+            ready,
+            disk,
+        }),
+    };
+    p.step(iso("acme/netinst", 7, true, false));
+    p.step(iso("acme/half", 8, false, false));
+    p.step(image("acme/root", 9, 1 << 30));
+    let body = |cds: serde_json::Value| {
+        json!({"vcpus": 2, "memory_mib": 2048, "disks": [{"size_gib": 20}],
+            "nics": [{"network": "prod"}], "cds": cds})
+    };
+    let word = |o: Outcome| match o {
+        Outcome::Refused(r) => r.word(),
+        o => panic!("{o:?}"),
+    };
+    let ask = |p: &mut Placement, offset, cds| {
+        outcome(
+            p,
+            decision(offset, "web-1", "ninelives:vm/create@1", body(cds)),
+        )
+    };
+    assert_eq!(
+        word(ask(
+            &mut p,
+            1,
+            json!([{"image": "acme/none", "boot": true}])
+        )),
+        "no_image"
+    );
+    assert_eq!(
+        word(ask(
+            &mut p,
+            2,
+            json!([{"image": "acme/half", "boot": true}])
+        )),
+        "image_not_ready"
+    );
+    assert_eq!(
+        word(ask(
+            &mut p,
+            3,
+            json!([{"image": "acme/root", "boot": true}])
+        )),
+        "image_not_an_iso"
+    );
+    // By its id too, and as the one it boots from.
+    let by_id = format!("acme/{:064x}", 7);
+    let made = ask(&mut p, 4, json!([{"image": by_id, "boot": true}]));
+    assert!(matches!(made, Outcome::Placed { .. }), "{made:?}");
+    p.step(volume("pve-2", "v4-vars", Some(crate::VARS_BYTES), "web-1"));
+    let out = p.step(volume("pve-2", "v4-d0", Some(20 << 30), "web-1"));
+    let (_, entry) = desired(&out)
+        .into_iter()
+        .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+        .unwrap();
+    let disks = entry.unwrap()["spec"]["disks"].clone();
+    assert_eq!(disks[0]["boot"], json!(false));
+    assert_eq!(
+        disks[1],
+        json!({"image": format!("{:064x}", 7), "namespace": "acme", "serial": "cd0",
+            "read_only": true, "boot": true, "bus": "cd"})
+    );
+    // Installed: the CD out, and the disk is the boot disk at the next start.
+    let done = json!({"vcpus": 2, "memory_mib": 2048,
+        "disks": [{"volume": "web-1-disk0", "boot": true}], "nics": [{"network": "prod"}]});
+    let out = p.step(decision(5, "web-1", "ninelives:vm/reconfigure@1", done));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    let (_, entry) = desired(&out)
+        .into_iter()
+        .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+        .unwrap();
+    let disks = entry.unwrap()["spec"]["disks"].clone();
+    assert_eq!(disks.as_array().unwrap().len(), 1);
+    // The body's own limits: one boot disk or CD, two CDs at most.
+    for cds in [
+        json!([{"image": "acme/netinst", "boot": true}, {"image": "acme/netinst", "boot": true}]),
+        json!([{"image": "acme/netinst"}, {"image": "acme/netinst"}, {"image": "acme/netinst", "boot": true}]),
+        json!([{"image": "netinst", "boot": true}]),
+        json!([{"image": "acme/netinst", "boot": true, "eject": true}]),
+    ] {
+        assert!(
+            action("ninelives:vm/create@1", &body(cds.clone()))
+                .unwrap()
+                .is_err(),
+            "{cds}"
+        );
+    }
+}

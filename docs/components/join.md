@@ -1584,7 +1584,15 @@ exiting 0 and every config partition zeroed. It uses `write_config` and
 
 ## Open questions
 
-None left. Decided and moved into the design: core machines are
+- **A service that a later image brings.** A machine gets a service's certificate
+  at the join alone, and only if its image has the service. An update that brings a
+  new one leaves every machine that has joined without it until it is wiped and
+  joins again. It matters once images are updated in place. A way without a wipe: the
+  machine asks over a connection with felixd's certificate, which every role has,
+  for the kinds of its own role that it was never given. Then whoever holds that key
+  gets the machine's other certificates, and today one service's key gives no other's.
+
+Decided and moved into the design: core machines are
 internal-only ([#77](https://github.com/GetFelix/ninelives/issues/77)), core
 joins wait for an operator, the [refinements of 0008](#refinements-of-0008),
 and the root updater

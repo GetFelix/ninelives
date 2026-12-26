@@ -76,16 +76,25 @@ fn decisions() {
     assert_eq!(d(Some(&want), &seen(Some(gone.clone()))), Next::Wait);
     // A deleted entry deletes it once.
     assert_eq!(
-        d(Some(&Desired::Deleted), &seen(Some(record(8192, "web-1")))),
+        d(
+            Some(&Desired::Deleted { version: None }),
+            &seen(Some(record(8192, "web-1")))
+        ),
         step("delete")
     );
-    assert_eq!(d(Some(&Desired::Deleted), &seen(Some(gone))), Next::Wait);
-    assert_eq!(d(Some(&Desired::Deleted), &seen(None)), Next::Wait);
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: None }), &seen(Some(gone))),
+        Next::Wait
+    );
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: None }), &seen(None)),
+        Next::Wait
+    );
     // Off the list: let go, never deleted.
     assert_eq!(
         decide(
             RES,
-            Some(&Desired::Deleted),
+            Some(&Desired::Deleted { version: None }),
             &seen(Some(record(8192, "web-1"))),
             &State::Held,
             "pve-2",
@@ -226,7 +235,7 @@ async fn steps_on_a_real_store() {
             .act(
                 RES,
                 "delete",
-                Some(&Desired::Deleted),
+                Some(&Desired::Deleted { version: None }),
                 5,
                 4,
                 &key("delete", 6, 16)
@@ -240,7 +249,7 @@ async fn steps_on_a_real_store() {
             .act(
                 RES,
                 "delete",
-                Some(&Desired::Deleted),
+                Some(&Desired::Deleted { version: None }),
                 5,
                 6,
                 &key("delete", 5, 14)
@@ -267,6 +276,10 @@ async fn steps_on_a_real_store() {
 struct Broken(StdMutex<u32>);
 
 impl Volumes for Broken {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         Ok(Observed {
             volume: volume.clone(),
@@ -304,6 +317,10 @@ struct Fetching {
 }
 
 impl Volumes for Fetching {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         Ok(Observed {
             volume: volume.clone(),

@@ -3,41 +3,49 @@
 //! entries, read in log order, so a replay gives the same leases (I3).
 //!
 //! - [`Network`]: a network's subnet, pool and addresses, checked.
+//! - [`body`]: the bodies of the requests about networks, which admission
+//!   checks before the controller reads them.
 //! - [`alloc::Ipam`]: the controller's state and its step: an input record
 //!   in, the lease, refusal and release records it causes out.
 //!
-//! The workload around it, reading the streams and writing
-//! `ipam.leases`, comes with felixd's workload runtime.
+//! - [`controller::Controller`]: the same over the records of the streams it
+//!   reads and writes, which `system/controllers` makes a felixd workload of.
 
 #![deny(unsafe_code)]
 
 pub mod alloc;
+pub mod body;
+pub mod controller;
 
 use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;
 
+use serde::{Deserialize, Serialize};
+
 /// What a network is (volumes-and-networks.md, "Two kinds").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
-    /// VMs on it reach each other and nobody else: a VLAN for now, a
-    /// tunnel later.
+    /// VMs on it reach each other and nobody else: through the machines'
+    /// tunnel, or in a VLAN.
     Private,
     /// The network the machines themselves are on; at most one a cluster.
     Lan,
 }
 
-/// The number a network has inside: `0` for the LAN, 1 to 4094 for a
-/// VLAN, [`TUNNELS`] for a tunnel. 4095 is never used.
+/// The number a network has inside: `0` for the LAN, [`VLANS`] for a VLAN,
+/// [`TUNNELS`] for a tunnel. 4095 is never used.
 pub const LAN_VLAN: u16 = 0;
 
-/// The numbers of tunnels. Only a copy's network gets one for now, since
-/// net-bridge has no tunnels yet (#585) and a copy waits for them: it has its
-/// original's MAC addresses, which a switch with one table for all VLANs
-/// would mix up.
+/// The numbers of VLANs, which are what the switches know them by, so
+/// somebody names one. A copy's network never has one: it has its original's
+/// MAC addresses, which a switch with one table for all VLANs would mix up.
+pub const VLANS: RangeInclusive<u16> = 1..=4094;
+
+/// The numbers of networks that go through the tunnel. Nobody names one.
 pub const TUNNELS: RangeInclusive<u16> = 4096..=u16::MAX;
 
 /// A network (guest-leases.md, "A network"), as its desired entry has it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
     pub kind: Kind,
     pub vlan: u16,
@@ -102,8 +110,9 @@ impl Network {
     pub fn check(&self) -> Result<(), NetworkError> {
         let vlan_ok = match self.kind {
             Kind::Lan => self.vlan == LAN_VLAN,
-            Kind::Private if self.copy.is_some() => TUNNELS.contains(&self.vlan),
-            Kind::Private => (1..=4094).contains(&self.vlan),
+            Kind::Private => {
+                TUNNELS.contains(&self.vlan) || (self.copy.is_none() && VLANS.contains(&self.vlan))
+            }
         };
         if self.copy.is_some() && (self.kind != Kind::Private || self.gateway.is_some()) {
             return Err(NetworkError::Copy);

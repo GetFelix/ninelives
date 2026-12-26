@@ -29,6 +29,7 @@ button,input{font:inherit;color:inherit}
 .console{display:grid;grid-template-columns:var(--sidebar-width) minmax(0,1fr);grid-template-rows:var(--topbar-height) minmax(0,1fr) auto;grid-template-areas:"top top" "tree page" "tree strip";height:100vh;height:100dvh;overflow:hidden}
 .top{grid-area:top;z-index:3;display:flex;align-items:center;gap:var(--space-3);padding:0 var(--space-4);background:var(--panel);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;flex:none;height:100%}
+.skip{position:absolute;z-index:8;top:var(--space-3);left:var(--space-4)}.skip:not(:focus){transform:translateY(-300%)}
 .brand:hover{text-decoration:none}
 /* the brand's horizontal lockup (docs/brand), on the bar itself: no chip behind it */
 .logo{display:block;height:30px;width:auto}

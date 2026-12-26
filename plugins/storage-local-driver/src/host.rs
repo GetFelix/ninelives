@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use felixd_driver::actions::{ActionKey, Verdict};
-use nl_driver_host::{HostPlugin, OnHost};
+use nl_driver_host::{Has, HostPlugin, OnHost};
 
 use crate::plugin::{VolumePlugin, Volumes};
 use crate::wire;
@@ -17,6 +17,15 @@ use crate::wire;
 impl<V: Volumes + 'static> HostPlugin for VolumePlugin<V> {
     fn name(&self) -> &str {
         wire::PLUGIN
+    }
+
+    async fn has(&self) -> Result<Has> {
+        let mut has = Has::new();
+        has.insert(
+            "pool_bytes".to_owned(),
+            self.volumes.capacity().await?.into(),
+        );
+        Ok(has)
     }
 
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>> {

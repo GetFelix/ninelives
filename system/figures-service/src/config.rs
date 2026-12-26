@@ -3,9 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 
-use felix_client::Seed;
+use nl_machine_felix::{Felix, incarnation as id};
 
 use crate::machine::Places;
 use crate::services::Service;
@@ -39,19 +38,6 @@ pub struct Config {
     pub felix: Option<Felix>,
 }
 
-/// How to reach Felix.
-#[derive(Debug, Clone)]
-pub struct Felix {
-    pub brokers: Vec<Seed>,
-    pub server_name: String,
-    pub tenant: String,
-    pub namespace: String,
-    pub token_file: PathBuf,
-    pub ca_file: PathBuf,
-    /// The certificate and its key.
-    pub identity: Option<(PathBuf, PathBuf)>,
-}
-
 impl Config {
     pub fn from(
         args: impl IntoIterator<Item = String>,
@@ -78,53 +64,19 @@ impl Config {
                 _ => return Err(format!("no argument is called {arg}")),
             }
         }
-        let env = |key: &str| env(key).filter(|value| !value.is_empty());
-        let must = |key: &str| env(key).ok_or(format!("{key} is not set"));
-        let felix = || {
-            let brokers = must("FELIX_BROKERS")?;
-            let brokers = brokers.split(',').map(|b| b.trim().parse());
-            let cert = env("FELIX_CLIENT_CERT_FILE").map(PathBuf::from);
-            let key = env("FELIX_CLIENT_KEY_FILE").map(PathBuf::from);
-            Ok::<_, String>(Felix {
-                brokers: brokers
-                    .collect::<Result<_, _>>()
-                    .map_err(|e| format!("FELIX_BROKERS: {e}"))?,
-                server_name: must("FELIX_SERVER_NAME")?,
-                tenant: must("FELIX_AUTH_TENANT")?,
-                namespace: env("FELIX_NAMESPACE").unwrap_or_else(|| "system".to_owned()),
-                token_file: must("FELIX_AUTH_TOKEN_FILE")?.into(),
-                ca_file: must("FELIX_CA_FILE")?.into(),
-                identity: match (cert, key) {
-                    (Some(cert), Some(key)) => Some((cert, key)),
-                    (None, None) => None,
-                    _ => {
-                        return Err("FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE \
-                                    need each other"
-                            .to_owned());
-                    }
-                },
-            })
-        };
         // Without it nobody takes its reports (F1).
         if incarnation.is_none() && !print {
             return Err("--incarnation is not given".to_owned());
         }
         Ok(Config {
-            machine: must("FELIXD_NODE_ID")?,
+            machine: env("FELIXD_NODE_ID")
+                .filter(|name| !name.is_empty())
+                .ok_or("FELIXD_NODE_ID is not set")?,
             incarnation: incarnation.unwrap_or_default(),
             places,
             ports,
-            felix: if print { None } else { Some(felix()?) },
+            felix: if print { None } else { Some(Felix::from(env)?) },
         })
-    }
-}
-
-/// An incarnation, as a subject has it (0009).
-fn id(arg: String) -> Result<String, String> {
-    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-    match arg.len() == 32 && arg.bytes().all(hex) {
-        true => Ok(arg),
-        false => Err("--incarnation is 32 of 0 to 9 and a to f".to_owned()),
     }
 }
 

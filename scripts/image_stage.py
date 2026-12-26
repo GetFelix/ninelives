@@ -41,7 +41,8 @@ from this commit (scripts/init-build.sh build --issuer), at
 
 --volumes-templates DIR (a profile with volumes, which needs it) installs
 DIR's templates of the volumes partition's empty XFS (scripts/volumes_templates.py)
-in /usr/lib/ninelives/volumes, where PID 1 reads them. NL_PROFILE picks the
+in /usr/lib/ninelives/volumes, where PID 1 reads them, and the empty
+/var/lib/ninelives-volumes PID 1 mounts the partition at. NL_PROFILE picks the
 profile (base if unset): its name goes into os-release, and the test
 variant's reviewed kernel config is the profile's.
 
@@ -335,7 +336,8 @@ def main() -> int:
                   "licenses": licenses[n]}
                  for n in sorted(installed)]
     removed = remove_packages(root, keep)
-    prune_files(root, ic.for_arch(ic.load_for_target(ic.ROOT / "rootfs" / "prune.toml", target).get("prune", []), arch))
+    prune_files(root, ic.for_arch(ic.load_for_target(ic.ROOT / "rootfs" / "prune.toml", target).get("prune", [])
+                                  + ic.profile_prune(target), arch))
     write_file(root, "/etc/ld.so.conf", LD_SO_CONF)
     subprocess.run(["ldconfig", "-r", str(root)], check=True)
     for r in RESIDUE:
@@ -443,12 +445,13 @@ def main() -> int:
         origins[link] = {"type": "symlink", "mode": 0o777, "link": target, "origin": "generated", "package": "ninelives-image"}
     for link, target in TOP_LEVEL_LINKS.items():
         origins[link] = {"type": "symlink", "mode": 0o777, "link": target, "origin": "generated", "package": "ninelives-image"}
-    for mp in MOUNT_POINTS:
+    mount_points = MOUNT_POINTS + ([ic.VOLUMES_MOUNT] if profile["volumes"] else [])
+    for mp in mount_points:
         (root / mp.lstrip("/")).mkdir(parents=True, exist_ok=True)
         origins[mp] = {"type": "dir", "mode": 0o555, "origin": "generated", "package": "ninelives-image"}
 
     normalise(root, args.source_date_epoch)
-    for mp in MOUNT_POINTS:
+    for mp in mount_points:
         os.chmod(root / mp.lstrip("/"), 0o555)
 
     args.meta.mkdir(parents=True, exist_ok=True)

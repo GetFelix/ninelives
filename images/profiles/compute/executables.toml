@@ -1,0 +1,238 @@
+# The compute root's executables and libraries, in images/executables.toml's
+# format: QEMU, which the VM driver's pool runs, and the libraries it links
+# that the base root hasn't got. Each library is linked by
+# qemu-system-x86_64 or by a library it links (check_image's DT_NEEDED
+# check resolves every one); a library linked for a feature vm-qemu never
+# asks for, such as RDMA migration or VDE, is still loaded, since Debian
+# links it into the one binary.
+
+# QEMU, the machine monitor for every VM on this machine. It faces the guest,
+# so its libraries are pinned.
+[[executable]]
+path = "/usr/bin/qemu-system-x86_64"
+origin = "qemu-system-x86"
+requirement = "S1"
+needed = [
+  "libcapstone.so.5", "libgnutls.so.30", "libpixman-1.so.0", "libpng16.so.16", "libz.so.1", "libjpeg.so.62",
+  "libsasl2.so.2", "libudev.so.1", "libpmem.so.1", "libseccomp.so.2", "libfdt.so.1", "libnuma.so.1",
+  "libgio-2.0.so.0", "libgobject-2.0.so.0", "libglib-2.0.so.0", "librdmacm.so.1", "libibverbs.so.1",
+  "libzstd.so.1", "libslirp.so.0", "libvdeplug.so.2", "libbpf.so.1", "libnettle.so.8", "libgmp.so.10",
+  "libhogweed.so.6", "libfuse3.so.4", "libaio.so.1t64", "liburing.so.2", "libgmodule-2.0.so.0",
+  "libm.so.6", "libc.so.6",
+]
+
+# Linux native AIO for disk I/O (aio=native).
+[[executable]]
+path = "/usr/lib/{triplet}/libaio.so.1t64.0.2"
+origin = "libaio1t64"
+requirement = "S1"
+
+# GCC's atomics for 16-byte operations QEMU uses.
+[[executable]]
+path = "/usr/lib/{triplet}/libatomic.so.1.2.0"
+origin = "libatomic1"
+requirement = "S1"
+
+# Linked by libmount.
+[[executable]]
+path = "/usr/lib/{triplet}/libblkid.so.1.1.0"
+origin = "libblkid1"
+requirement = "S1"
+
+# virtio-net's eBPF steering loader.
+[[executable]]
+path = "/usr/lib/{triplet}/libbpf.so.1.5.0"
+origin = "libbpf1"
+requirement = "S1"
+
+# QEMU's disassembler for its monitor and logs.
+[[executable]]
+path = "/usr/lib/{triplet}/libcapstone.so.5"
+origin = "libcapstone5"
+requirement = "S1"
+
+# OpenSSL's crypto library, in QEMU's closure through libsasl2 and libbpf's dependencies.
+[[executable]]
+path = "/usr/lib/{triplet}/libcrypto.so.3"
+origin = "libssl3t64"
+requirement = "S1"
+
+# Linked by libndctl.
+[[executable]]
+path = "/usr/lib/{triplet}/libdaxctl.so.1.1.6"
+origin = "libdaxctl1"
+requirement = "S1"
+
+# Linked by libbpf.
+[[executable]]
+path = "/usr/lib/{triplet}/libelf-0.192.so"
+origin = "libelf1t64"
+requirement = "S1"
+
+# Device trees for the machine description.
+[[executable]]
+path = "/usr/lib/{triplet}/libfdt.so.1.7.2"
+origin = "libfdt1"
+requirement = "S1"
+
+# QEMU's block export over FUSE.
+[[executable]]
+path = "/usr/lib/{triplet}/libfuse3.so.3.17.2"
+origin = "libfuse3-4"
+requirement = "S1"
+
+# GLib, QEMU's main loop and I/O channels.
+[[executable]]
+path = "/usr/lib/{triplet}/libgio-2.0.so.0.8400.4"
+origin = "libglib2.0-0t64"
+requirement = "S1"
+
+# GLib, QEMU's main loop and I/O channels.
+[[executable]]
+path = "/usr/lib/{triplet}/libglib-2.0.so.0.8400.4"
+origin = "libglib2.0-0t64"
+requirement = "S1"
+
+# GLib, QEMU's main loop and I/O channels.
+[[executable]]
+path = "/usr/lib/{triplet}/libgmodule-2.0.so.0.8400.4"
+origin = "libglib2.0-0t64"
+requirement = "S1"
+
+# GLib, QEMU's main loop and I/O channels.
+[[executable]]
+path = "/usr/lib/{triplet}/libgobject-2.0.so.0.8400.4"
+origin = "libglib2.0-0t64"
+requirement = "S1"
+
+# RDMA verbs, linked for migration over RDMA.
+[[executable]]
+path = "/usr/lib/{triplet}/libibverbs.so.1.14.56.1"
+origin = "libibverbs1"
+requirement = "S1"
+
+# VNC's JPEG encoding.
+[[executable]]
+path = "/usr/lib/{triplet}/libjpeg.so.62.3.0"
+origin = "libjpeg62-turbo"
+requirement = "S1"
+
+# Linked by libndctl.
+[[executable]]
+path = "/usr/lib/{triplet}/libkmod.so.2.5.1"
+origin = "libkmod2"
+requirement = "S1"
+
+# Linked by GIO.
+[[executable]]
+path = "/usr/lib/{triplet}/libmount.so.1.1.0"
+origin = "libmount1"
+requirement = "S1"
+
+# Linked by libpmem.
+[[executable]]
+path = "/usr/lib/{triplet}/libndctl.so.6.4.21"
+origin = "libndctl6"
+requirement = "S1"
+
+# Netlink, linked by libibverbs.
+[[executable]]
+path = "/usr/lib/{triplet}/libnl-3.so.200.26.0"
+origin = "libnl-3-200"
+requirement = "S1"
+
+# Netlink, linked by libibverbs.
+[[executable]]
+path = "/usr/lib/{triplet}/libnl-route-3.so.200.26.0"
+origin = "libnl-route-3-200"
+requirement = "S1"
+
+# Guest memory placed on host NUMA nodes.
+[[executable]]
+path = "/usr/lib/{triplet}/libnuma.so.1.0.0"
+origin = "libnuma1"
+requirement = "S1"
+
+# GLib's regular expressions.
+[[executable]]
+path = "/usr/lib/{triplet}/libpcre2-8.so.0.14.0"
+origin = "libpcre2-8-0"
+requirement = "S1"
+
+# The display surface the VNC server reads.
+[[executable]]
+path = "/usr/lib/{triplet}/libpixman-1.so.0.44.0"
+origin = "libpixman-1-0"
+requirement = "S1"
+
+# Persistent-memory backends.
+[[executable]]
+path = "/usr/lib/{triplet}/libpmem.so.1.0.0"
+origin = "libpmem1"
+requirement = "S1"
+
+# Screenshots over QMP.
+[[executable]]
+path = "/usr/lib/{triplet}/libpng16.so.16.48.0"
+origin = "libpng16-16t64"
+requirement = "S1"
+
+# RDMA connection manager, linked for migration over RDMA.
+[[executable]]
+path = "/usr/lib/{triplet}/librdmacm.so.1.3.56.1"
+origin = "librdmacm1t64"
+requirement = "S1"
+
+# VNC's SASL authentication.
+[[executable]]
+path = "/usr/lib/{triplet}/libsasl2.so.2.0.25"
+origin = "libsasl2-2"
+requirement = "S1"
+
+# Linked by GIO and libmount.
+[[executable]]
+path = "/usr/lib/{triplet}/libselinux.so.1"
+origin = "libselinux1"
+requirement = "S1"
+
+# User-mode networking.
+[[executable]]
+path = "/usr/lib/{triplet}/libslirp.so.0.4.0"
+origin = "libslirp0"
+requirement = "S1"
+
+# QEMU's host device lookups.
+[[executable]]
+path = "/usr/lib/{triplet}/libudev.so.1.7.10"
+origin = "libudev1"
+requirement = "S1"
+
+# io_uring for disk I/O.
+[[executable]]
+path = "/usr/lib/{triplet}/liburing.so.2.9"
+origin = "liburing2"
+requirement = "S1"
+
+# Linked by libblkid.
+[[executable]]
+path = "/usr/lib/{triplet}/libuuid.so.1.3.0"
+origin = "libuuid1"
+requirement = "S1"
+
+# VDE networking.
+[[executable]]
+path = "/usr/lib/{triplet}/libvdeplug.so.4.0.0"
+origin = "libvdeplug2t64"
+requirement = "S1"
+
+# Compressed migration streams and images.
+[[executable]]
+path = "/usr/lib/{triplet}/libz.so.1.3.1"
+origin = "zlib1g"
+requirement = "S1"
+
+# Compressed migration streams and images.
+[[executable]]
+path = "/usr/lib/{triplet}/libzstd.so.1.5.7"
+origin = "libzstd1"
+requirement = "S1"

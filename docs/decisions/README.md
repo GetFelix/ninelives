@@ -41,6 +41,7 @@ the system does. These files say why it is built the way it is.
 | [0033](0033-vm-volumes-on-xfs.md) | VM volumes are on an XFS partition of their own, so snapshots and copies are instant and still need no capability | Accepted | Until real guests wait more than a second for a snapshot |
 | [0034](0034-credentials-are-sealed-to-the-core-machines.md) | A credential's value is sealed on the person's device to the core machines' keys, and given to one service on one machine when the log says that its work needs it | Accepted | When Felix no longer keeps every tenant's signing keys on core machines, a company needs its own secrets server as the only source, or machines have a TPM-sealed key |
 | [0035](0035-a-copy-is-promised-no-room.md) | A copy made for a try is promised no room; storage-local deletes it when the free room falls under a line, so every other promise holds | Accepted | When real guests on real disks fill the room faster than a delete gives it back, or XFS counts shared blocks once |
+| [0036](0036-one-admission-for-every-namespace.md) | One admission, in `system`, decides for every namespace, and each workload it accepts names the namespace it runs in | Proposed | When a tenant has to decide for itself what runs in its namespace, or admission's rate holds a cluster back |
 
 Decisions are measured against the
 [security and networking requirements](../requirements.md).

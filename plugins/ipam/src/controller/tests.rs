@@ -1,0 +1,276 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+/// The controller with its settings, its view and its answers, as felixd keeps
+/// them.
+struct Log {
+    controller: Controller,
+    settings: Settings,
+    offset: u64,
+    view: BTreeMap<String, Value>,
+    answers: BTreeMap<String, Value>,
+}
+
+impl Log {
+    fn new() -> Self {
+        Self {
+            controller: Controller::default(),
+            settings: Settings::read([("lease-seconds", "600")]).unwrap(),
+            offset: 0,
+            view: BTreeMap::new(),
+            answers: BTreeMap::new(),
+        }
+    }
+
+    fn read(
+        &mut self,
+        stream: &str,
+        at_ms: u64,
+        key: &str,
+        payload: &[u8],
+    ) -> Result<Vec<String>, NotTaken> {
+        self.offset += 1;
+        let written = self.controller.step(
+            &self.settings,
+            Read {
+                stream,
+                offset: self.offset,
+                at_ms,
+                key: key.as_bytes(),
+                payload,
+            },
+        )?;
+        let mut keys = Vec::new();
+        for w in written {
+            keys.push(w.key.clone());
+            match (w.to, w.value) {
+                (To::Answers, value) => {
+                    self.answers.insert(w.key, value.unwrap());
+                }
+                (To::Out, Some(value)) => {
+                    self.view.insert(w.key, value);
+                }
+                (To::Out, None) => {
+                    assert!(self.view.remove(&w.key).is_some(), "{} wasn't there", w.key);
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    /// An accepted request, and its answer.
+    fn ask(&mut self, at: u64, kind: &str, name: &str, body: Value) -> Value {
+        let decision = json!({"format": 1, "request": 40 + self.offset, "id": format!("network/{name}"),
+            "requester": "p:ann", "reads": 14, "outcome": "granted",
+            "type": format!("ninelives:network/{kind}@1"), "key": name, "body": body});
+        self.read(DECISIONS, at, "", decision.to_string().as_bytes())
+            .unwrap();
+        self.answers[&self.offset.to_string()].clone()
+    }
+
+    fn vm(&mut self, at: u64, vm: &str, nics: Option<Value>) -> Vec<String> {
+        let payload = nics.map(|n| json!({"format": 1, "nics": n}).to_string());
+        let payload = payload.unwrap_or_default();
+        self.read(PLACEMENT, at, &format!("nics/{vm}"), payload.as_bytes())
+            .unwrap()
+    }
+}
+
+fn office() -> Value {
+    json!({"kind": "private", "subnet": "10.20.0.0/24", "gateway": "10.20.0.1",
+        "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.12"]})
+}
+
+fn card(nic: u8, last: u8) -> Value {
+    json!({"nic": nic, "mac": format!("02:4e:00:00:00:{last:02x}"), "network": "office"})
+}
+
+#[test]
+fn a_network_by_request_and_a_vm_on_it() {
+    let mut l = Log::new();
+    // The VM may be there first: neither stream waits for the other.
+    assert_eq!(l.vm(1, "db", Some(json!([card(0, 1)]))), ["lease/db/0"]);
+    assert_eq!(
+        l.view["lease/db/0"],
+        json!({"format": 1, "network": "office",
+            "refused": {"word": "no_network", "reason": "there is no such network"},
+            "cause": {"stream": PLACEMENT, "offset": 1}})
+    );
+    let answer = l.ask(2, "create", "office", office());
+    assert_eq!(
+        answer,
+        json!({"format": 1, "request": 41, "network": "office", "outcome": "written"})
+    );
+    // As guest-leases.md has the two.
+    assert_eq!(
+        l.view["network/office"],
+        json!({"format": 1, "kind": "private", "vlan": 4096, "subnet": "10.20.0.0/24",
+            "gateway": "10.20.0.1", "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.11"],
+            "responder": "10.20.0.12", "cause": {"stream": DECISIONS, "offset": 2}})
+    );
+    assert_eq!(
+        l.view["lease/db/0"],
+        json!({"format": 1, "network": "office", "mac": "02:4e:00:00:00:01",
+            "address": "10.20.0.10",
+            "cause": {"stream": DECISIONS, "offset": 2}})
+    );
+    // In use, so it stays.
+    let answer = l.ask(3, "delete", "office", json!({}));
+    assert_eq!(answer["outcome"], "refused");
+    assert_eq!(answer["word"], "in_use");
+    assert_eq!(answer["reason"], "card 0 of db has an address on it");
+    // Its DNS servers are the network's to say, so no lease is written again.
+    let mut body = office();
+    body["dns"] = json!([]);
+    body.as_object_mut().unwrap().remove("kind");
+    assert_eq!(l.ask(4, "change", "office", body)["outcome"], "written");
+    assert_eq!(l.view["network/office"]["dns"], json!([]));
+
+    assert_eq!(l.vm(5, "db", None), ["lease/db/0"]);
+    let answer = l.ask(6, "delete", "office", json!({}));
+    assert_eq!(answer["outcome"], "deleted");
+    assert!(l.view.is_empty());
+}
+
+#[test]
+fn a_view_never_keeps_what_is_gone() {
+    let mut l = Log::new();
+    l.ask(1, "create", "office", office());
+    let mut fixed = card(1, 2);
+    fixed["address"] = json!("10.20.0.99");
+    l.vm(2, "db", Some(json!([card(0, 1), fixed])));
+    assert_eq!(l.view["lease/db/1"]["address"], "10.20.0.99");
+    // Another MAC is another lease, in one record and not two.
+    assert_eq!(
+        l.vm(3, "db", Some(json!([card(0, 3), card(1, 2)]))),
+        ["lease/db/0", "lease/db/1"]
+    );
+    assert_eq!(l.view["lease/db/0"]["address"], "10.20.0.11");
+    assert_eq!(l.view["lease/db/1"]["refused"]["word"], "pool_full");
+    // A card that waited has no lease to give back, and its refusal goes too.
+    assert_eq!(l.vm(4, "db", Some(json!([card(0, 3)]))), ["lease/db/1"]);
+    assert_eq!(l.vm(5, "db", None), ["lease/db/0"]);
+    let left: Vec<&String> = l.view.keys().collect();
+    assert_eq!(left, ["network/office"]);
+    // Twice the lease time later the addresses are free, and not before.
+    l.vm(1_199_999, "a", Some(json!([card(0, 4)])));
+    assert_eq!(l.view["lease/a/0"]["refused"]["word"], "pool_full");
+    l.vm(1_200_003, "z", None);
+    assert_eq!(l.view["lease/a/0"]["address"], "10.20.0.10");
+}
+
+#[test]
+fn what_is_not_for_it_is_passed_over_and_what_is_not_readable_rejected() {
+    let mut l = Log::new();
+    let decision = |kind: &str, outcome: &str| {
+        json!({"format": 1, "request": 1, "outcome": outcome, "type": kind, "key": "office",
+            "body": office()})
+        .to_string()
+    };
+    for (stream, key, payload) in [
+        (DECISIONS, "", decision("ninelives:vm/create@1", "granted")),
+        (
+            DECISIONS,
+            "",
+            decision("ninelives:network/create@1", "refused"),
+        ),
+        // Of a workload, whose decisions have no type.
+        (
+            DECISIONS,
+            "",
+            json!({"format": 1, "request": 1, "outcome": "accepted", "id": "x"}).to_string(),
+        ),
+        (
+            PLACEMENT,
+            "vm/db",
+            json!({"format": 1, "host": "a"}).to_string(),
+        ),
+    ] {
+        assert_eq!(l.read(stream, 1, key, payload.as_bytes()), Ok(vec![]));
+    }
+    let nics = |v: Value| v.to_string();
+    for (stream, key, payload) in [
+        (DECISIONS, "", "{".to_owned()),
+        (DECISIONS, "", json!({"format": 2}).to_string()),
+        (PLACEMENT, "nics/db", "[]".to_owned()),
+        (PLACEMENT, "nics/db", nics(json!({"format": 2, "nics": []}))),
+        // A field that may mean that the card is to have no address.
+        (
+            PLACEMENT,
+            "nics/db",
+            nics(json!({"format": 1, "nics": [], "new": 1})),
+        ),
+        (PLACEMENT, "nics/", nics(json!({"format": 1, "nics": []}))),
+        (
+            PLACEMENT,
+            "nics/a/b",
+            nics(json!({"format": 1, "nics": []})),
+        ),
+        (
+            PLACEMENT,
+            "nics/db",
+            nics(
+                json!({"format": 1, "nics": [{"nic": 0, "mac": "02:4E:00:00:00:01", "network": "office"}]}),
+            ),
+        ),
+        (PLACEMENT, "nics/db", " ".repeat(MAX_RECORD + 1)),
+    ] {
+        let got = l.read(stream, 1, key, payload.as_bytes());
+        assert!(
+            matches!(got, Err(NotTaken::Unreadable(_))),
+            "{key} {payload}"
+        );
+    }
+    assert_eq!(
+        l.read("other", 1, "", b""),
+        Err(NotTaken::Input("other".to_owned()))
+    );
+    assert!(l.view.is_empty() && l.answers.is_empty());
+    // Accepted all the same with a body that doesn't read: answered, so that
+    // nobody waits.
+    let answer = l.ask(2, "create", "office", json!({"kind": "wan"}));
+    assert_eq!(answer["word"], "body");
+    assert_eq!(l.ask(3, "change", "office", office())["word"], "body");
+}
+
+#[test]
+fn a_copys_vm_stays_among_its_own() {
+    let mut l = Log::new();
+    l.ask(1, "create", "office", office());
+    let nics = json!({"format": 1, "nics": [card(0, 1)], "copy": "try"}).to_string();
+    l.read(PLACEMENT, 2, "nics/try-db", nics.as_bytes())
+        .unwrap();
+    assert_eq!(l.view["lease/try-db/0"]["refused"]["word"], "other_copy");
+}
+
+#[test]
+fn settings() {
+    let read = |set: &[(&'static str, &'static str)]| Settings::read(set.iter().copied());
+    assert_eq!(read(&[("lease-seconds", "600")]).unwrap().lease_ms, 600_000);
+    for bad in [
+        &[][..],
+        &[("lease-seconds", "59")],
+        &[("lease-seconds", "ten")],
+        &[("lease-seconds", "600"), ("vlans", "3000-3999")],
+    ] {
+        assert!(read(bad).is_err(), "{bad:?}");
+    }
+    // New ones hold from the next record on: an address that is released then is
+    // free after twice the new lease time.
+    let mut l = Log::new();
+    l.ask(1, "create", "office", office());
+    l.vm(2, "a", Some(json!([card(0, 1)])));
+    l.vm(3, "b", Some(json!([card(0, 2)])));
+    l.vm(4, "a", None);
+    l.settings.lease_ms = 60_000;
+    l.vm(5, "b", None);
+    l.vm(120_005, "c", Some(json!([card(0, 3)])));
+    assert_eq!(l.view["lease/c/0"]["address"], "10.20.0.11");
+}

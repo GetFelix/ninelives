@@ -25,6 +25,8 @@ use crate::wire;
 
 /// The store's side of a volume's steps.
 pub trait Volumes: Send + Sync {
+    /// The bytes that the store may promise to volumes.
+    fn capacity(&self) -> impl Future<Output = Result<u64>> + Send;
     /// The volume's record and file, as they are now.
     fn see(&self, volume: &VolumeId) -> impl Future<Output = Result<Observed>> + Send;
     /// Takes `step`: `Ok(Err(_))` for a refusal, `Err` when whether it
@@ -59,6 +61,10 @@ impl StoreVolumes {
 }
 
 impl Volumes for StoreVolumes {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(self.store().capacity())
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         let all = self.store().probe().map_err(|e| anyhow!("probe: {e}"))?;
         Ok(all
@@ -89,6 +95,10 @@ pub struct ImageVolumes<S> {
 }
 
 impl<S: ImageSource> Volumes for ImageVolumes<S> {
+    async fn capacity(&self) -> Result<u64> {
+        self.volumes.capacity().await
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         self.volumes.see(volume).await
     }
@@ -150,7 +160,7 @@ pub fn decide(
     let record = seen.record.as_ref();
     match desired {
         None => Next::Wait,
-        Some(Desired::Deleted) => match record {
+        Some(Desired::Deleted { .. }) => match record {
             Some(r) if !r.deleted => Next::Step("delete".to_owned()),
             // Gone, or never made: reported so, and the controller takes it
             // off the list.

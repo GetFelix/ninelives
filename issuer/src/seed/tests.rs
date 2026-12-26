@@ -61,6 +61,10 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.storage-local","object":"cache:cluster/system/views/vm-placement/desired/storage-local.*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/obs.storage-local","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/vm-placement/desired/vm-qemu.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/ipam/out/.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.ipam.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
     r#"{"subject":"role:node-core-b","object":"node:core-b","action":"node.manage"}],"#,
     r#""groupings":["#,
@@ -74,6 +78,7 @@ const EXPECTED: &str = concat!(
     r#"{"user":"group:issuer.lab.example#vm-qemu","role":"role:felixd.default.driver-vm-qemu"},"#,
     r#"{"user":"group:issuer.lab.example#storage-local","role":"role:ninelives.storage-local"},"#,
     r#"{"user":"group:issuer.lab.example#storage-local","role":"role:felixd.default.driver-storage-local"},"#,
+    r#"{"user":"group:issuer.lab.example#guest-dhcp","role":"role:ninelives.guest-dhcp"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-a","role":"role:node-core-a"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-b","role":"role:node-core-b"}]}"#,
 );

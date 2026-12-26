@@ -61,11 +61,13 @@ pub enum TokenService {
     VmQemu,
     /// The broker token of the driver of a machine's disks for VMs.
     StorageLocal,
+    /// The broker token of what answers VMs' DHCP.
+    GuestDhcp,
 }
 
 impl TokenService {
     /// Every one of them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Felixd,
         Self::Broker,
         Self::Credentials,
@@ -73,6 +75,7 @@ impl TokenService {
         Self::Tunnel,
         Self::VmQemu,
         Self::StorageLocal,
+        Self::GuestDhcp,
     ];
 
     /// Those that a machine of `role` may hold tokens for, whether or not its
@@ -109,6 +112,7 @@ impl TokenService {
             Self::Tunnel => "tunnel",
             Self::VmQemu => "vm-qemu",
             Self::StorageLocal => "storage-local",
+            Self::GuestDhcp => "guest-dhcp",
         }
     }
 
@@ -151,6 +155,7 @@ impl TokenService {
             Self::Tunnel => Kind::TunnelClient,
             Self::VmQemu => Kind::VmQemuClient,
             Self::StorageLocal => Kind::StorageLocalClient,
+            Self::GuestDhcp => Kind::GuestDhcpClient,
         }
     }
 

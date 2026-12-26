@@ -83,6 +83,7 @@ impl Machine {
             Service::Tunnel => Kind::TunnelClient,
             Service::VmQemu => Kind::VmQemuClient,
             Service::StorageLocal => Kind::StorageLocalClient,
+            Service::GuestDhcp => Kind::GuestDhcpClient,
         })
     }
 

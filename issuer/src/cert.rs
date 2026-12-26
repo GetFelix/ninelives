@@ -138,7 +138,8 @@ pub fn names(
         | Kind::FiguresClient
         | Kind::TunnelClient
         | Kind::VmQemuClient
-        | Kind::StorageLocalClient => vec![principal()],
+        | Kind::StorageLocalClient
+        | Kind::GuestDhcpClient => vec![principal()],
         // A core broker is internal-only and never carries the cluster's
         // broker name, nor the address clients would dial.
         Kind::BrokerTls if role == Role::Storage => {

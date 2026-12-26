@@ -71,7 +71,7 @@ type Rule = (&'static str, &'static str, &'static str);
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator. `nl-credentials` gets its rules with its
 /// streams.
-const SERVICES: [(Service, &[Rule]); 5] = [
+const SERVICES: [(Service, &[Rule]); 6] = [
     (Service::Credentials, &[]),
     (
         Service::Figures,
@@ -112,6 +112,20 @@ const SERVICES: [(Service, &[Rule]); 5] = [
             ),
             ("stream", "wl.vm-placement.out", "stream.subscribe"),
             ("stream", "obs.storage-local", "stream.publish"),
+        ],
+    ),
+    // Which address each VM has, from what placed it and what gave it one.
+    (
+        Service::GuestDhcp,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/vm-qemu.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("cache", "views/ipam/out/.*", "cache.read"),
+            ("stream", "wl.ipam.out", "stream.subscribe"),
         ],
     ),
 ];

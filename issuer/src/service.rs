@@ -25,11 +25,13 @@ pub enum Service {
     VmQemu,
     /// The driver of a machine's disks for VMs, on worker machines.
     StorageLocal,
+    /// What answers the DHCP of a machine's VMs, on worker machines.
+    GuestDhcp,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Service; 9] = [
+    pub const ALL: [Service; 10] = [
         Service::Felixd,
         Service::Broker,
         Service::ControlPlane,
@@ -39,6 +41,7 @@ impl Service {
         Service::Tunnel,
         Service::VmQemu,
         Service::StorageLocal,
+        Service::GuestDhcp,
     ];
 
     /// The kinds this service holds, in wire order.
@@ -58,6 +61,7 @@ impl Service {
             Service::Tunnel => &[Kind::TunnelClient],
             Service::VmQemu => &[Kind::VmQemuClient],
             Service::StorageLocal => &[Kind::StorageLocalClient],
+            Service::GuestDhcp => &[Kind::GuestDhcpClient],
         }
     }
 
@@ -72,7 +76,8 @@ impl Service {
             | Kind::FiguresClient
             | Kind::TunnelClient
             | Kind::VmQemuClient
-            | Kind::StorageLocalClient => Some(Service::of(kind)),
+            | Kind::StorageLocalClient
+            | Kind::GuestDhcpClient => Some(Service::of(kind)),
             Kind::BrokerTls
             | Kind::BrokerInternal
             | Kind::ControlPlaneApi
@@ -97,6 +102,7 @@ impl Service {
             Kind::TunnelClient => Service::Tunnel,
             Kind::VmQemuClient => Service::VmQemu,
             Kind::StorageLocalClient => Service::StorageLocal,
+            Kind::GuestDhcpClient => Service::GuestDhcp,
         }
     }
 
@@ -115,7 +121,8 @@ impl Service {
             | Service::StorageReplicated
             | Service::Credentials
             | Service::Figures
-            | Service::Tunnel => None,
+            | Service::Tunnel
+            | Service::GuestDhcp => None,
         }
     }
 
@@ -133,6 +140,7 @@ impl Service {
             Service::Tunnel => "tunnel",
             Service::VmQemu => "vm-qemu",
             Service::StorageLocal => "storage-local",
+            Service::GuestDhcp => "guest-dhcp",
         }
     }
 }

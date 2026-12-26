@@ -254,7 +254,8 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
         // A worker keeps VM disks' copies (0029): every worker image
         // carries the storage-replicated plugin, so the role decides. The
         // tunnel joins VMs' networks, so it is between workers too, and
-        // the drivers run VMs and their disks.
+        // the drivers run VMs and their disks, and the VMs' DHCP is answered
+        // where they run.
         Role::Worker => &[
             Kind::FelixdClient,
             Kind::StoragePeer,
@@ -262,6 +263,7 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
             Kind::TunnelClient,
             Kind::VmQemuClient,
             Kind::StorageLocalClient,
+            Kind::GuestDhcpClient,
         ],
     }
 }
@@ -277,7 +279,8 @@ pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
         | Kind::FiguresClient
         | Kind::TunnelClient
         | Kind::VmQemuClient
-        | Kind::StorageLocalClient => &[EKU_CLIENT],
+        | Kind::StorageLocalClient
+        | Kind::GuestDhcpClient => &[EKU_CLIENT],
         Kind::BrokerTls | Kind::ControlPlaneApi => &[EKU_SERVER],
         Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
             &[EKU_SERVER, EKU_CLIENT]
@@ -316,7 +319,8 @@ pub fn ca_for(kind: Kind) -> Ca {
         | Kind::FiguresClient
         | Kind::TunnelClient
         | Kind::VmQemuClient
-        | Kind::StorageLocalClient => Ca::Cluster,
+        | Kind::StorageLocalClient
+        | Kind::GuestDhcpClient => Ca::Cluster,
     }
 }
 

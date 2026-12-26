@@ -315,7 +315,13 @@ fn the_people_root_lands_in_the_client_ca_bundle_and_no_other_file() {
 fn a_service_that_the_image_is_without_gets_no_files() {
     let w = World::new(Role::Worker);
     let disk = Disk {
-        without: &["storage-replicated", "tunnel", "vm-qemu", "storage-local"],
+        without: &[
+            "storage-replicated",
+            "tunnel",
+            "vm-qemu",
+            "storage-local",
+            "guest-dhcp",
+        ],
         ..Disk::default()
     };
     let saved = w.saved(&disk);

@@ -4,57 +4,24 @@
 //! record names as its holder, at the epoch it names.
 //!
 //! The chain says only "a storage peer". Which one may hold a volume is the
-//! record's word, which the volume's loop reads ([`Holders`]); a session
+//! record's word, which the volume's loop reads ([`crate::book::Book`]); a session
 //! whose hello names another machine, another epoch, or a volume not kept
 //! here ends unanswered.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
-use nl_storage_replicated::gate::Ticket;
-use nl_storage_replicated::keeper::{self, Caller, Ended, Volumes};
+use nl_storage_replicated::keeper::{self, Ended, Volumes};
 use nl_storage_replicated::link::{self, Credentials};
-use nl_volume_copies::Record;
 
 /// The port, where `--listen` doesn't say.
 pub const PORT: u16 = 7439;
 /// The most sessions at once: one a volume's holder keeps for each volume
 /// of which this machine has the other copy.
 pub const MAX_SESSIONS: usize = 1024;
-
-/// Each volume's holder and epoch, as its record says, read by its loop.
-#[derive(Debug, Default)]
-pub struct Holders(Mutex<BTreeMap<String, (String, u64)>>);
-
-impl Holders {
-    fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, u64)>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// What `record` says of `volume`'s holder; `None` for a deleted volume.
-    pub fn read(&self, volume: &str, record: Option<&Record>) {
-        let holder = record.and_then(|r| Some((r.holder.clone()?, r.epoch)));
-        match holder {
-            Some(h) => {
-                self.map().insert(volume.to_owned(), h);
-            }
-            None => {
-                self.map().remove(volume);
-            }
-        }
-    }
-
-    /// Whether `caller` is the volume's holder at the ticket's epoch.
-    pub fn authorize(&self, volume: &str, ticket: Ticket, caller: &dyn Caller) -> bool {
-        self.map()
-            .get(volume)
-            .is_some_and(|(holder, epoch)| *epoch == ticket.epoch && caller.is(holder))
-    }
-}
 
 /// Takes sessions on `listener` until it fails: each on a thread of its own,
 /// with the credentials under `data` read again for each, since they renew

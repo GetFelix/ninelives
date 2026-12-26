@@ -64,7 +64,7 @@ pub struct CopiesPlugin<C, A> {
     /// Where the other machines reach this machine's keeper.
     pub peer: Option<std::net::SocketAddr>,
     /// Each volume's holder as its record says, for the keeper.
-    pub holders: std::sync::Arc<crate::keeper::Holders>,
+    pub book: std::sync::Arc<crate::book::Book>,
 }
 
 impl<C: Copies, A: Asks> CopiesPlugin<C, A> {
@@ -190,11 +190,11 @@ impl<C: Copies, A: Asks> Plugin for CopiesPlugin<C, A> {
         if let Ok(volume) = wire::volume(resource) {
             match desired {
                 Some(Desired::Set { value, .. }) => {
-                    if let Ok(record) = wire::record(value) {
-                        self.holders.read(volume, Some(&record));
+                    if let Ok(read) = wire::entry(value) {
+                        self.book.read(volume, Some(read));
                     }
                 }
-                Some(Desired::Deleted { .. }) => self.holders.read(volume, None),
+                Some(Desired::Deleted { .. }) => self.book.read(volume, None),
                 None => {}
             }
         }

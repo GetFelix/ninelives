@@ -2,10 +2,12 @@
 //! the requests it publishes for the record (storage-replicated.md, "As
 //! built: the workload's records").
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, bail};
 use nl_volume_copies::{Ask, Record};
+
+use crate::book::Read;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -29,6 +31,8 @@ struct List {
 struct Entry {
     format: u32,
     record: Record,
+    #[serde(default)]
+    peers: BTreeMap<String, String>,
 }
 
 /// The volumes a machine's list names.
@@ -45,6 +49,12 @@ pub fn host_volumes(value: &[u8]) -> Result<BTreeSet<String>> {
 
 /// A volume's record, from its entry.
 pub fn record(value: &[u8]) -> Result<Record> {
+    Ok(entry(value)?.record)
+}
+
+/// A volume's entry: its record, and where the keepers of its copies take
+/// sessions.
+pub fn entry(value: &[u8]) -> Result<Read> {
     if value.len() > MAX_ENTRY {
         bail!("a volume's entry of {} bytes", value.len());
     }
@@ -52,7 +62,10 @@ pub fn record(value: &[u8]) -> Result<Record> {
     if entry.format != 1 {
         bail!("a volume's entry in format {}", entry.format);
     }
-    Ok(entry.record)
+    Ok(Read {
+        record: entry.record,
+        peers: entry.peers,
+    })
 }
 
 pub fn volume_key(volume: &str) -> String {

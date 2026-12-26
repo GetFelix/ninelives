@@ -170,3 +170,38 @@ fn a_copy_found_at_start_is_adopted_at_its_records_length() {
     store.delete("v2").unwrap();
     assert_eq!(store.on_disk().unwrap(), ["v1"]);
 }
+
+/// The holder's own copy is taken at the record's epoch, kept across a
+/// restart, and no older holder's ticket gets in after it.
+#[test]
+fn the_holder_takes_its_own_copy_at_the_records_epoch() {
+    let root = crate::copy::tests::dir("store-hold");
+    let lengths = BTreeMap::from([("v1".to_owned(), 2 * REGION)]);
+    let store = Store::open(&root, &lengths, holder_at(1)).unwrap();
+    assert!(store.hold("v1", 4).is_err());
+    store.make("v1", 2 * REGION).unwrap();
+    let (gate, copy, ticket) = store.hold("v1", 4).unwrap();
+    assert_eq!(
+        ticket,
+        Ticket {
+            epoch: 4,
+            session: 1
+        }
+    );
+    assert_eq!(copy.length(), 2 * REGION);
+    assert!(gate.enter(ticket).is_ok());
+    assert!(
+        gate.enter(Ticket {
+            epoch: 3,
+            session: 9
+        })
+        .is_err()
+    );
+    // The same epoch again is the same holder; a lower one is fenced.
+    assert!(store.hold("v1", 4).is_ok());
+    assert!(store.hold("v1", 2).is_err());
+    drop(store);
+    let store = Store::open(&root, &lengths, holder_at(1)).unwrap();
+    assert!(store.hold("v1", 3).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

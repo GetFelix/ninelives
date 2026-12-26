@@ -4,12 +4,14 @@
 //! reconcile loop, and asks the record for what it needs.
 //!
 //! This build makes and deletes copies, tells the record of each one it
-//! makes (`made`), and keeps sessions from each volume's holder on the other
-//! machine. The opens for a VM's start and the disk the VM driver attaches
-//! come next.
+//! makes (`made`), keeps sessions from each volume's holder on the other
+//! machine, and opens a volume for a VM's start here and offers its disk to
+//! the VM's QEMU. Catching up, `add` and `close` come next.
 
 #![deny(unsafe_code)]
 
+pub mod book;
+pub mod disks;
 pub mod host;
 pub mod keeper;
 pub mod plugin;

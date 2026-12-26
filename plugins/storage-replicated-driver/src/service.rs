@@ -5,7 +5,8 @@
 //! ```text
 //! nl-storage-replicated --state DIR --room-bytes N [--root DIR]
 //!                       [--label KEY=VALUE ...] [--namespace NS]
-//!                       [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR]
+//!                       [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR] [--vm-driver UID [--attach SOCKET] [--disks DIR]]
+//!                       [--vm-driver UID [--attach SOCKET] [--disks DIR]]
 //! ```
 
 use std::net::SocketAddr;
@@ -40,12 +41,20 @@ pub struct Args {
     /// The machine's data directory, with the storage peer certificate
     /// under `credentials/storage-replicated/` and the roots under `trust/`.
     pub data: PathBuf,
+    /// The VM driver's uid, on a machine that runs VMs: only it is answered
+    /// on the attach socket. With none, no disk is offered here.
+    pub vm_driver: Option<u32>,
+    /// Where the VM driver asks for a disk.
+    pub attach: PathBuf,
+    /// Where the disks' NBD sockets are.
+    pub disks: PathBuf,
 }
 
 impl Args {
     pub fn parse(argv: &[String]) -> Result<Self, String> {
         let (mut state, mut root, mut room, mut namespace) = (None, None, None, None);
         let (mut listen, mut advertise, mut data) = (None, None, None);
+        let (mut vm_driver, mut attach, mut disks) = (None, None, None);
         let mut labels: Vec<String> = Vec::new();
         let mut it = argv.iter();
         while let Some(flag) = it.next() {
@@ -64,6 +73,9 @@ impl Args {
                 "--namespace" => once(&mut namespace)?,
                 "--listen" => once(&mut listen)?,
                 "--advertise" => once(&mut advertise)?,
+                "--vm-driver" => once(&mut vm_driver)?,
+                "--attach" => once(&mut attach)?,
+                "--disks" => once(&mut disks)?,
                 "--data" => once(&mut data)?,
                 "--label" => {
                     let ok = |b: u8| b.is_ascii_alphanumeric() || b"-_.=".contains(&b);
@@ -116,10 +128,31 @@ impl Args {
                 }
             },
         };
+        let vm_driver = match vm_driver {
+            None => None,
+            Some(u) => Some(
+                u.parse::<u32>()
+                    .map_err(|_| format!("--vm-driver {u}: a uid"))?,
+            ),
+        };
+        if vm_driver.is_none() && (attach.is_some() || disks.is_some()) {
+            return Err("--attach and --disks are for --vm-driver".to_owned());
+        }
+        let attach = path(
+            "--attach",
+            attach.or_else(|| Some(crate::disks::ATTACH.to_owned())),
+        )?;
+        let disks = path(
+            "--disks",
+            disks.or_else(|| Some(crate::disks::DISKS.to_owned())),
+        )?;
         let data = data.unwrap_or_else(|| crate::keeper::data_default().display().to_string());
         Ok(Self {
             listen,
             advertise,
+            vm_driver,
+            attach,
+            disks,
             data: path("--data", Some(data))?,
             state: path("--state", state)?,
             root: path("--root", root.or_else(|| Some(ROOT.to_owned())))?,

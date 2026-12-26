@@ -179,9 +179,23 @@ machines reach the keeper; the service reports it as the machine's `peer`,
 and volume-copies hands it to each volume's holder. The machine's packet filter has to let
 the machines' own networks reach the port, and nothing else.
 
-Not built yet: the holder's side, `open` and the disk for a VM's start,
-`drop`, `add` and `close`, catching up, and a copy left on disk for a volume
-no longer listed here.
+On a machine that runs VMs (`--vm-driver UID`), the VM driver asks on
+`/run/ninelives/storage-replicated/attach`, one line of JSON:
+`{"volume", "start", "uid"}`, the start of its VM and the pool slot's uid.
+The service checks that its copy is current and that the start is the
+newest there is and names this machine, asks `open`, and waits up to 30 s
+for the record to name this machine holder at that start (V8). It then
+takes its own copy at the new epoch, and opens a session to the other copy's
+keeper if that copy is current; one that doesn't answer is dropped through
+the record before the disk is offered. The answer is
+`{"opened": {"socket", "export", "length"}}`, the NBD socket for that start
+alone, or `{"refused": {"reason"}}` with one of `unknown`, `not-current`,
+`not-newest-start`, `not-opened`, `busy` or `failed`. Asking again for the
+same start gets the same socket. The socket takes one QEMU connection at a
+time, from the slot's uid only, until the volume is over here.
+
+Not built yet: catching up, `add` and `close`, and a copy left on disk for a
+volume no longer listed here.
 
 ### Files
 

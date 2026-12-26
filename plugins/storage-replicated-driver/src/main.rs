@@ -20,11 +20,18 @@ use felixd_driver::desired::Place;
 use felixd_driver::observed::events;
 use nl_driver_host::felix::{Felix, Node};
 use nl_driver_host::{Config, SYSTEM};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
 
+use nl_storage_replicated::gate::Ticket;
 use nl_storage_replicated::keeper::Caller;
+use nl_storage_replicated::link::{self, Credentials, ToKeeper};
+use nl_storage_replicated::peer::{PeerError, PeerSession};
 use nl_storage_replicated::store::Store;
-use nl_storage_replicated_driver::keeper::{self, Holders};
+use nl_storage_replicated_driver::book::Book;
+use nl_storage_replicated_driver::disks::{self, Disks, Keepers};
+use nl_storage_replicated_driver::keeper;
 use nl_storage_replicated_driver::plugin::{Asks, Copies, CopiesPlugin};
 use nl_storage_replicated_driver::service::{Args, USAGE};
 use nl_storage_replicated_driver::wire;
@@ -63,8 +70,45 @@ impl Copies for StoreCopies {
     }
 }
 
+/// The other copies' keepers, over TLS with the storage peer certificate
+/// under the data directory, read again for each session (0029). The
+/// keeper's certificate must name the machine the record names.
+struct TlsKeepers {
+    data: PathBuf,
+}
+
+/// How long a keeper has to take the connection.
+const CONNECT_WITHIN: Duration = Duration::from_secs(3);
+
+impl Keepers for TlsKeepers {
+    type Stream = ToKeeper;
+    fn session(
+        &self,
+        machine: &str,
+        address: &str,
+        volume: &str,
+        copy: &str,
+        ticket: Ticket,
+    ) -> Result<PeerSession<ToKeeper>, PeerError> {
+        let other = |e: String| PeerError::Io(std::io::Error::other(e));
+        let config = Credentials::load(
+            &link::credentials_dir(&self.data),
+            &link::trust_file(&self.data),
+        )
+        .and_then(|c| c.holder())
+        .map_err(|e| other(e.to_string()))?;
+        let at = address
+            .parse()
+            .map_err(|_| other(format!("{machine}: {address} is no address")))?;
+        let tcp = TcpStream::connect_timeout(&at, CONNECT_WITHIN).map_err(PeerError::Io)?;
+        let stream = link::connect(config, machine, tcp).map_err(|e| other(e.to_string()))?;
+        PeerSession::open(stream, volume, copy, ticket)
+    }
+}
+
 /// The requests, on the plugin's event stream in `system`, as this machine's
 /// service: volume-copies takes them only from its principal (0009).
+#[derive(Clone)]
 struct FelixAsks {
     client: Arc<Client>,
     tenant: String,
@@ -113,8 +157,8 @@ fn main() -> ExitCode {
     };
     // No lengths yet: each copy is kept once its record is read. A session
     // is taken only from the holder its record names, as last read.
-    let holders = Arc::new(Holders::default());
-    let named = holders.clone();
+    let book = Arc::new(Book::default());
+    let named = book.clone();
     let authorize = Box::new(move |volume: &str, ticket, caller: &dyn Caller| {
         named.authorize(volume, ticket, caller)
     });
@@ -135,6 +179,19 @@ fn main() -> ExitCode {
         Ok(l) => l,
         Err(e) => return fail(&format!("listening on {}", args.listen), &e),
     };
+    // The VM driver's socket, on a machine that runs VMs.
+    let attach = match args.vm_driver {
+        None => None,
+        Some(uid) => match disks::listen(&args.attach) {
+            Ok(l) => Some((l, uid)),
+            Err(e) => {
+                return fail(
+                    &format!("the VM driver's socket {}", args.attach.display()),
+                    &e,
+                );
+            }
+        },
+    };
     let (data, kept) = (args.data.clone(), store.clone());
     let keeper = std::thread::spawn(move || keeper::serve(&listener, &data, kept));
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -144,15 +201,18 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail("tokio", &e),
     };
-    runtime.block_on(run(args, node, felix, (store, holders), keeper))
+    runtime.block_on(run(args, node, felix, (store, book), (keeper, attach)))
 }
 
 async fn run(
     args: Args,
     node: Node,
     felix: Felix,
-    (store, holders): (Arc<Store>, Arc<Holders>),
-    keeper: std::thread::JoinHandle<std::io::Result<()>>,
+    (store, book): (Arc<Store>, Arc<Book>),
+    (keeper, attach): (
+        std::thread::JoinHandle<std::io::Result<()>>,
+        Option<(UnixListener, u32)>,
+    ),
 ) -> ExitCode {
     let client = loop {
         match felix.connect().await {
@@ -163,20 +223,36 @@ async fn run(
             }
         }
     };
+    let asks = FelixAsks {
+        client: client.clone(),
+        tenant: felix.tenant.clone(),
+        host: node.host.clone(),
+    };
+    let attached = attach.map(|(listener, uid)| {
+        let disks = Arc::new(Disks::new(
+            node.host.clone(),
+            (book.clone(), store.clone()),
+            (
+                Arc::new(asks.clone()),
+                Arc::new(TlsKeepers {
+                    data: args.data.clone(),
+                }),
+            ),
+            tokio::runtime::Handle::current(),
+            args.disks.clone(),
+        ));
+        std::thread::spawn(move || disks::serve(&listener, uid, &disks))
+    });
     let plugin = Arc::new(CopiesPlugin {
         copies: StoreCopies {
             store,
             room: args.room,
         },
-        asks: FelixAsks {
-            client: client.clone(),
-            tenant: felix.tenant.clone(),
-            host: node.host.clone(),
-        },
+        asks,
         host: node.host.clone(),
         labels: args.labels.clone(),
         peer: args.advertise,
-        holders,
+        book,
     });
     let config = Config {
         host: node.host,
@@ -198,6 +274,11 @@ async fn run(
         // Without the keeper, the other copies' holders can't write here.
         if keeper.is_finished() {
             say("the keeper's listener stopped");
+            return ExitCode::FAILURE;
+        }
+        // Without it, no VM here gets a disk.
+        if attached.as_ref().is_some_and(|a| a.is_finished()) {
+            say("the VM driver's socket stopped");
             return ExitCode::FAILURE;
         }
         let ran = nl_driver_host::run(

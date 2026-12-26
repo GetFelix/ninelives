@@ -29,6 +29,9 @@ fn flags() {
             namespace: NAMESPACE.to_owned(),
             listen: "[::]:7439".parse().unwrap(),
             advertise: None,
+            vm_driver: None,
+            attach: crate::disks::ATTACH.into(),
+            disks: crate::disks::DISKS.into(),
             data: "/var/lib/ninelives".into(),
         }
     );
@@ -52,6 +55,21 @@ fn flags() {
             Some("10.0.0.2:9000".parse().unwrap()),
             "/d".into()
         )
+    );
+    let a = args(&[
+        "--state",
+        "/s",
+        "--room-bytes",
+        "1",
+        "--vm-driver",
+        "7",
+        "--disks",
+        "/d",
+    ])
+    .unwrap();
+    assert_eq!(
+        (a.vm_driver, a.attach, a.disks),
+        (Some(7), crate::disks::ATTACH.into(), "/d".into())
     );
     for bad in [
         &["--state", "/s"][..],

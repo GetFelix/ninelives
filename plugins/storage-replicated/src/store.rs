@@ -245,6 +245,24 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Takes this machine's copy of `volume` for its own holder, opened at
+    /// `epoch` by the record: raises the copy's gate to the holder's ticket,
+    /// durably, which waits for a write in hand and ends an older holder's
+    /// session here. A keeper's session at that epoch is the other copy's,
+    /// and never this machine's, so the holder's ticket is session 1.
+    pub fn hold(&self, volume: &str, epoch: u64) -> io::Result<(Arc<Gate>, Arc<CopyFile>, Ticket)> {
+        let kept = self.kept().get(volume).cloned().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("{volume}: no copy here"))
+        })?;
+        let ticket = Ticket { epoch, session: 1 };
+        kept.gate
+            .raise(ticket, |e| self.states.raise(volume, e))
+            .map_err(|r| io::Error::other(format!("{volume}: the copy's gate: {r:?}")))?;
+        Ok((kept.gate, kept.copy, ticket))
+    }
+}
+
 impl Volumes for Store {
     fn accept(
         &self,

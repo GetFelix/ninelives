@@ -26,6 +26,7 @@ fn desired(version: u64, power: Power) -> Desired {
             app: None,
         },
         stop: Stop::default(),
+        restarts: 0,
     }
 }
 
@@ -35,6 +36,8 @@ fn ready() -> History {
         crashes: 0,
         disks_open: true,
         guest_off: false,
+        restarted: Some(0),
+        attach: false,
     }
 }
 
@@ -448,4 +451,130 @@ fn a_stop_takes_its_own_way_and_time() {
         next(None, running, ready(), Claim::Held, NOW),
         Step::PowerDown(Why::Deleted)
     );
+}
+
+/// `vm/restart@1`: a QEMU started from an entry with fewer restarts is
+/// stopped by the restart's own way, then started with the newest spec; once
+/// it runs from that entry nothing more happens. A driver that doesn't know
+/// the entry it runs from restarts nothing.
+#[test]
+fn a_restart_stops_it_and_starts_it_again() {
+    let running = Qemu::Running { version: 3 };
+    let ran = |restarted| History {
+        acted: 3,
+        restarted,
+        ..ready()
+    };
+    let asked = Desired {
+        restarts: 1,
+        ..desired(4, Power::On)
+    };
+    assert_eq!(
+        next(Some(&asked), running, ran(Some(0)), Claim::Held, NOW),
+        Step::PowerDown(Why::Restart)
+    );
+    // Powering down, with the restart's own time.
+    let within = Desired {
+        stop: Stop {
+            forced: false,
+            within_ms: Some(30_000),
+        },
+        ..asked.clone()
+    };
+    let stopping = Qemu::Stopping { since: NOW };
+    assert_eq!(
+        next(Some(&within), stopping, ran(Some(0)), Claim::Held, NOW),
+        Step::WaitUntil(NOW + 30_000)
+    );
+    // Off by its stop: started again from the newest entry.
+    let off = Qemu::Exited {
+        at: NOW,
+        asked: true,
+    };
+    assert!(matches!(
+        next(Some(&asked), off, ran(Some(0)), Claim::Held, NOW),
+        Step::Start { version: 4, .. }
+    ));
+    // A forced restart pulls the plug.
+    let forced = Desired {
+        stop: Stop {
+            forced: true,
+            within_ms: None,
+        },
+        ..asked.clone()
+    };
+    assert_eq!(
+        next(Some(&forced), running, ran(Some(0)), Claim::Held, NOW),
+        Step::ForceOff(Why::Restart)
+    );
+    // Running from that entry, or one the driver doesn't know: nothing.
+    for restarted in [Some(1), Some(2), None] {
+        assert_eq!(
+            next(Some(&asked), running, ran(restarted), Claim::Held, NOW),
+            Step::Nothing,
+            "{restarted:?}"
+        );
+    }
+    // A VM wanted off isn't restarted: it is stopped as asked.
+    let off_too = Desired {
+        restarts: 1,
+        ..desired(4, Power::Off)
+    };
+    assert_eq!(
+        next(Some(&off_too), running, ran(Some(0)), Claim::Held, NOW),
+        Step::PowerDown(Why::Off)
+    );
+}
+
+/// A newer entry that only adds disks is given to the running guest; any
+/// other change, or the same version, waits for its next start.
+#[test]
+fn added_disks_are_attached_while_it_runs() {
+    let running = Qemu::Running { version: 3 };
+    let attach = History {
+        attach: true,
+        acted: 3,
+        ..ready()
+    };
+    assert_eq!(
+        next(
+            Some(&desired(4, Power::On)),
+            running,
+            attach,
+            Claim::Held,
+            NOW
+        ),
+        Step::Attach { version: 4 }
+    );
+    let other = History {
+        attach: false,
+        ..attach
+    };
+    assert_eq!(
+        next(
+            Some(&desired(4, Power::On)),
+            running,
+            other,
+            Claim::Held,
+            NOW
+        ),
+        Step::Nothing
+    );
+    let same = Qemu::Running { version: 4 };
+    assert_eq!(
+        next(Some(&desired(4, Power::On)), same, attach, Claim::Held, NOW),
+        Step::Nothing
+    );
+    // Wanted off: stopped, nothing attached.
+    assert_eq!(
+        next(
+            Some(&desired(4, Power::Off)),
+            running,
+            attach,
+            Claim::Held,
+            NOW
+        ),
+        Step::PowerDown(Why::Off)
+    );
+    assert_eq!(Step::Attach { version: 4 }.name(), "attach");
 }

@@ -23,9 +23,8 @@ it:
 - **Renew.** It renews a service's certificates while they are still current.
 - **Assert.** It signs a 60-second assertion that a service exchanges at the
   Felix control plane for its tokens.
-- **Fetch.** Retired: it handed a new core member the Raft peer token. With
-  Raft peer mTLS ([formation](formation.md)) every Fetch is
-  refused.
+- **Fetch.** It tells a machine the storage brokers as they are now. It once
+  handed a new core member the Raft peer token too, which is retired.
 - **Admin.** It takes operator commands: tokens, approvals, revocations, the
   alert feed.
 
@@ -151,8 +150,8 @@ unsynchronized, every request gets Refused(`retry`).
 | Renewed | 9 | Tag 2, repeated once per kind as in Issued's tag 9. Tag 3, the issuer's time, 8 bytes |
 | Assert | 10 | No fields |
 | Assertion | 11 | Tag 2, the JWT, 1 to 2048 ASCII bytes. Tag 3, the issuer's time, 8 bytes |
-| Fetch | 12 | Tag 2, what to fetch, 1 byte: `1` Raft peer token. Retired: always refused with `bad_request` |
-| Fetched | 13 | Tag 2, the ciphertext, 1 to 4096 bytes |
+| Fetch | 12 | Tag 2, what to fetch, 1 byte: `1` Raft peer token, retired: always refused with `bad_request`; `2` the storage brokers |
+| Fetched | 13 | Tag 2, the value, 1 to 4096 bytes: for `2` the list as `FELIX_BROKERS` has it |
 | Admin | 14 | Tag 2, the command, 1 byte. Tags 3 and up, its arguments, in [Admin commands](#admin-commands) |
 | AdminAnswer | 15 | Tag 2, the outcome, 1 byte: `1` done, `2` refused, `3` not found. Tags 3 and up, its results |
 
@@ -194,8 +193,8 @@ Decided, for the issuer's side:
   node is active while it is not revoked and holds a certificate that has
   not run out. The list is a seed list, so when it would pass the 1023 bytes
   an env value may hold, it stops at the last broker that fits. A core join
-  before any storage machine gets it empty, never not at all: felixd lists
-  it on every role, and the init refuses a machine's whole join env when a
+  before any storage machine gets it empty, never not at all, and [asks again](#fetch-the-storage-brokers)
+  later: felixd lists it on every role, and the init refuses a machine's whole join env when a
   value its role's services list is missing. `FELIXD_NODE_ID` is the node id, and so
   is `FELIX_NODE_ID` on every role that runs a broker (core and storage).
   On those roles `FELIX_NODE_ADVERTISE_ADDR` is the machine's fixed address
@@ -456,12 +455,32 @@ Decided, for assertions:
   at start if the config no longer holds that key. With no KeyActive, the
   active key is the one the config names first.
 
+### Fetch: the storage brokers
+
+A join writes `FELIX_BROKERS` once. The first core machine joins before any
+storage machine, whose token needs a formed cluster, so its list is empty;
+and a machine whose every broker was replaced has none that is left. So a
+machine's `nl-renew` sends Fetch(`2`) with its service's certificate
+([renew.md](renew.md#the-brokers)), and the issuer answers with the list
+that a join would get now. Decided:
+
+- The certificate is judged as for an Assert: a current one of an active
+  node, of a kind that is a Felix principal. A refusal counts against the
+  source as an Assert's does. No operator needs it.
+- With no active storage broker the answer is `retry` with 60 seconds, which
+  is no failed request.
+- It writes nothing and isn't counted: the list holds addresses that every
+  machine was given at its join.
+
+An older issuer reads `2` as no message it knows and answers `bad_request`,
+and the machine keeps what it has.
+
 ### Fetch: the Raft peer token
 
 Retired, following [formation](formation.md#what-a-core-machine-is-given):
 Felix 0.8.0 has Raft peer mTLS
 ([felix#2802](https://github.com/GetFelix/felix/issues/2802)), whose
-certificates name each member, so there is no peer token. Every Fetch is
+certificates name each member, so there is no peer token. Fetch(`1`) is
 answered `bad_request` and is not counted as a failed request; Store Raft
 token is answered `refused` and writes nothing. The wire still reads both,
 and the registry still reads RaftToken entries written before, so an old

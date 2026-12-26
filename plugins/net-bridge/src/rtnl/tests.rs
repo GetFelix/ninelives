@@ -287,3 +287,38 @@ fn replies_parse() {
     );
     assert!(parse(&[255, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
 }
+
+/// A link's body as the kernel gives it: `ifinfomsg`, then attributes.
+fn link(kind: u16, attributes: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut m = Message::new(RTM_NEWLINK, 0, 1).attr(IFLA_MTU, &1500u32.to_ne_bytes());
+    for (k, v) in attributes {
+        m = m.attr(*k, v);
+    }
+    let whole = m.finish();
+    let mut body = vec![0u8; 16];
+    body[2..4].copy_from_slice(&kind.to_ne_bytes());
+    body.extend_from_slice(&whole[HEADER..]);
+    body
+}
+
+#[test]
+fn a_card_is_ethernet_on_a_device() {
+    let name = (IFLA_IFNAME, &b"eth0\0"[..]);
+    let device = (IFLA_PARENT_DEV_NAME, &b"0000:00:03.0\0"[..]);
+    let made = (IFLA_LINKINFO | 0x8000, &[][..]);
+    assert_eq!(
+        card(&link(ARPHRD_ETHER, &[name, device])).as_deref(),
+        Some("eth0")
+    );
+    // The loopback, a veth's end or a bridge, and a VLAN on a card's device.
+    for (kind, attributes) in [
+        (772, &[name, device][..]),
+        (ARPHRD_ETHER, &[name, made]),
+        (ARPHRD_ETHER, &[name]),
+        (ARPHRD_ETHER, &[name, device, made]),
+        (ARPHRD_ETHER, &[device]),
+    ] {
+        assert_eq!(card(&link(kind, attributes)), None);
+    }
+    assert_eq!(card(&[1, 2]), None);
+}

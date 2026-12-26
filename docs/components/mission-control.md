@@ -667,15 +667,21 @@ exports. It compiles and runs none of it.
 For teams (0016): who a person is comes from the tenant's IdP and what they
 may do from Felix's RBAC and admission's grants, so a compromised or buggy
 mission control can do no more than the person's own token. The threats it
-adds are on the client, which the [threat model](../threat-model.md) does
-not cover yet:
+adds are on the client, in the threat model's section on
+[the person's computer](../threat-model.md#the-persons-computer) (T110 to
+T120). In short:
 
-- **A malicious script in the page** reads the token from memory. Defences:
-  no third-party script, a content security policy that allows only the
-  app's own files and the cluster's endpoints, no record rendered as markup,
-  and tokens narrowed to the pages' permissions and short lived.
-- **A stolen refresh token** (desktop, mobile) is kept in the platform key
-  store, never in a file, and is revoked with the person's Felix principal.
+- **A malicious script in the page** could press the person's buttons. It
+  cannot read the token, which stays in the app outside the page. Defences:
+  no third-party script, no record rendered as markup, and a content security
+  policy. The browser build's (`csp.txt`) allows only the app's own files. The
+  desktop build's (`DESKTOP_POLICY` in `src/main.rs`) keeps the page from
+  loading from or connecting to another computer; it has to allow inline
+  script, which Dioxus starts from. It is not a wall: T111 lists the ways out
+  that it leaves, one of which is the connect form.
+- **A stolen refresh token.** Mission Control holds none yet. Signing in will
+  keep it in the platform key store, never in a file, and it is revoked with
+  the person's Felix principal.
 - **An IdP that asserts any group** gets only grants made to
   `group:<that issuer>#...`, because Felix prefixes every group with its
   issuer; adding an issuer needs `tenant.manage`.
@@ -761,8 +767,6 @@ not cover yet:
   read the control-plane audit log.
 - Step-up sign-in (asking the IdP for a fresh login before a reimage or a
   revoke) needs Felix to check `auth_time` or `acr` at exchange.
-- The client threats above belong in the threat model; a section for clients
-  (fx and mission control) is still to write.
 - How the web build is served for a team: a static site anyone can load is
   harmless while it reads nothing, but the hosting choice matters once it
   holds credentials.

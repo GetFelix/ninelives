@@ -2,8 +2,8 @@
 """Boot a pinned Debian cloud image with a NineLives cloud-init seed (#329).
 
   guest_boot.py fetch --pins plugins/vm-qemu/guest-images.toml --out DIR
-  guest_boot.py run --image DISK.qcow2 --seed SEED.iso --log serial.log
-                    --qemu BINARY --ovmf-code F --ovmf-vars F
+  guest_boot.py run --args DRIVER.args --image DISK.qcow2 --seed SEED.iso
+                    --log serial.log --qemu BINARY --ovmf-vars F
                     [--accel auto|kvm|tcg] [--timeout SECONDS]
 
 fetch downloads the image the pin file names and Debian's SHA512SUMS from
@@ -14,12 +14,12 @@ build in the pin's index, prints the url, the sums url and the sha512 that
 build's SHA512SUMS lists, and fails, so a bump is that output pasted into
 the pin file in a reviewed pull request (check_pins.py, I12).
 
-run boots the image in qemu with UEFI (OVMF from the boot set, as
-boot_image.py), the disk with snapshot=on so the download is never written,
-the seed as a read-only virtio disk with serial cidata as the VM driver
-attaches it (plugins/vm-qemu/src/command.rs), and one virtio NIC with the
-seed's MAC on qemu's user network. The serial console goes to --log. It
-passes when the console shows what the seed asked for (verdict()), and
+run boots a copy of the image in qemu with the command line that the VM
+driver would use, from cargo run --example guest_args (plugins/vm-qemu):
+UEFI or BIOS, and the disk on virtio, SCSI or SATA. The files come in as the
+descriptors it names, as the child pool passes them (command.rs, fd_order).
+driver_args() is all that differs from it. The serial console goes to --log.
+It passes when the console shows what the seed asked for (verdict()), and
 fails on the timeout or on a cloud-init error.
 
 The seed is cargo run --example guest_seed's (plugins/vm-qemu), so the
@@ -29,11 +29,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import fcntl
 import hashlib
 import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -197,41 +200,97 @@ def verdict(log: str) -> tuple[list[str], list[str]]:
     return missing, errors
 
 
+def driver_args(lines: list[str], accel: str) -> tuple[list[str], bool]:
+    """The driver's command line for this machine, and whether it is UEFI's.
+    What changes: the network is qemu's own and not a tap, the disk is the
+    cloud image's qcow2 and not a raw volume, and without KVM the processor
+    is qemu's. A line that no longer has what is changed here is refused, so
+    this can't fall behind the driver."""
+    changes = [(r"tap,id=nic0,fd=\d+", "user,id=nic0"),
+               (r"driver=raw,node-name=disk0,(.*)", r"driver=qcow2,node-name=disk0,\1")]
+    if accel == "tcg":
+        changes += [(r"q35,accel=kvm,kernel-irqchip=split,(.*)", r"q35,accel=tcg,\1"), (r"host", "max")]
+    out = list(lines)
+    for pattern, to in changes:
+        found = [i for i, line in enumerate(out) if re.fullmatch(pattern, line)]
+        if len(found) != 1:
+            raise ValueError(f"{len(found)} arguments match {pattern}, not 1")
+        out[found[0]] = re.sub(pattern, to, out[found[0]])
+    return out, any("pflash1=" in line for line in out)
+
+
+def spawn(cmd: list[str], fds: list[int]) -> subprocess.Popen:
+    """Starts cmd with fds as the pool passes them: the first is 0, the
+    others 3 and up."""
+    # Out of the way of the numbers they get.
+    high = [fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 100) for fd in fds]
+    numbers = [0, *range(3, 2 + len(fds))]
+
+    def place() -> None:
+        for fd, number in zip(high, numbers):
+            os.dup2(fd, number)
+
+    try:
+        return subprocess.Popen(cmd, preexec_fn=place, pass_fds=numbers[1:])
+    finally:
+        for fd in high:
+            os.close(fd)
+
+
 def run(args: argparse.Namespace) -> int:
     kvm_ok = os.access("/dev/kvm", os.R_OK | os.W_OK)
     accel = {"auto": "kvm" if kvm_ok else "tcg"}.get(args.accel, args.accel)
     if accel == "kvm" and not kvm_ok:
         fail("--accel kvm, but /dev/kvm is not usable")
     timeout = args.timeout or TIMEOUTS[accel]
+    try:
+        driver, uefi = driver_args(args.args.read_text().splitlines(), accel)
+    except ValueError as e:
+        fail(f"{args.args}: {e}")
     args.log.parent.mkdir(parents=True, exist_ok=True)
-    args.log.write_bytes(b"")
-    with tempfile.TemporaryDirectory() as d:
-        vars_copy = pathlib.Path(d) / "vars.fd"
-        shutil.copyfile(args.ovmf_vars, vars_copy)
-        cmd = [
-            args.qemu, "-machine", f"q35,accel={accel}", "-cpu", "host" if accel == "kvm" else "max",
-            "-smp", "2", "-m", "1024", "-nodefaults", "-display", "none", "-monitor", "none",
-            "-no-reboot", "-serial", f"file:{args.log}",
-            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={args.ovmf_code}",
-            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
-            "-drive", f"file={args.image},if=none,id=root,format=qcow2,snapshot=on",
-            "-device", "virtio-blk-pci,drive=root",
-            # As the VM driver attaches the seed (command.rs).
-            "-drive", f"file={args.seed},if=none,id=seed,format=raw,readonly=on",
-            "-device", "virtio-blk-pci,drive=seed,serial=cidata",
-            "-netdev", "user,id=n0",
-            "-device", f"virtio-net-pci,netdev=n0,mac={MAC}",
-            "-device", "virtio-rng-pci",
-        ]
+    with contextlib.ExitStack() as stack, open(args.log, "wb") as log:
+        d = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(dir=args.work)))
+
+        def listener(name: str) -> socket.socket:
+            s = stack.enter_context(socket.socket(socket.AF_UNIX))
+            s.bind(str(d / name))
+            s.listen(1)
+            return s
+
+        def opened(path: pathlib.Path, flags: int) -> int:
+            fd = os.open(path, flags)
+            stack.callback(os.close, fd)
+            return fd
+
+        control, console = listener("control"), listener("console")
+        fds = [control.fileno(), console.fileno()]
+        if uefi:
+            shutil.copyfile(args.ovmf_vars, d / "vars.fd")
+            fds.append(opened(d / "vars.fd", os.O_RDWR))
+        shutil.copyfile(args.image, d / "disk.qcow2")
+        fds.append(opened(d / "disk.qcow2", os.O_RDWR | os.O_DIRECT))
+        fds.append(opened(args.seed, os.O_RDONLY))
+        # Waiting when qemu starts, so that no line is missed.
+        reader = stack.enter_context(socket.socket(socket.AF_UNIX))
+        reader.connect(str(d / "console"))
+        reader.settimeout(2)
+        cmd = [args.qemu, *driver]
         print(" ".join(cmd), flush=True)
         start = time.monotonic()
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
-        missing, errors = ["nothing read yet"], []
+        proc = spawn(cmd, fds)
+        missing, errors, seen = ["nothing read yet"], [], b""
         try:
             while time.monotonic() - start < timeout:
-                time.sleep(2)
-                missing, errors = verdict(args.log.read_text(errors="replace"))
-                if errors or not missing or proc.poll() is not None:
+                try:
+                    got = reader.recv(1 << 16)
+                except TimeoutError:
+                    got = None
+                if got:
+                    seen += got
+                    log.write(got)
+                    log.flush()
+                missing, errors = verdict(seen.decode(errors="replace"))
+                if errors or not missing or got == b"" or proc.poll() is not None:
                     break
         finally:
             if proc.poll() is None:
@@ -242,13 +301,13 @@ def run(args: argparse.Namespace) -> int:
                     proc.kill()
                     proc.wait()
         secs = time.monotonic() - start
-    print(f"guest-boot accel={accel} seconds={secs:.0f}")
+    print(f"guest-boot {args.args.stem} accel={accel} seconds={secs:.0f}")
     for e in errors:
         print(f"guest-boot error on the console: {e}")
     for m in missing:
         print(f"guest-boot missing: {m}")
     ok = not errors and not missing
-    print(f"guest-boot-result {'pass' if ok else 'fail'}")
+    print(f"guest-boot-result {args.args.stem} {'pass' if ok else 'fail'}")
     return 0 if ok else 1
 
 
@@ -259,12 +318,13 @@ def main() -> int:
     f.add_argument("--pins", type=pathlib.Path, required=True)
     f.add_argument("--out", type=pathlib.Path, required=True)
     r = sub.add_parser("run")
+    r.add_argument("--args", type=pathlib.Path, required=True, help="guest_args' output")
     r.add_argument("--image", type=pathlib.Path, required=True)
     r.add_argument("--seed", type=pathlib.Path, required=True)
     r.add_argument("--log", type=pathlib.Path, required=True)
     r.add_argument("--qemu", required=True)
-    r.add_argument("--ovmf-code", type=pathlib.Path, required=True)
     r.add_argument("--ovmf-vars", type=pathlib.Path, required=True)
+    r.add_argument("--work", type=pathlib.Path, help="where the copy of the disk goes, not on a tmpfs")
     r.add_argument("--accel", choices=["auto", "kvm", "tcg"], default="auto")
     r.add_argument("--timeout", type=float)
     args = ap.parse_args()

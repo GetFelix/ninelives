@@ -225,12 +225,18 @@ fn a_node_grant_is_one_rule_for_its_own_role_and_that_roles_grouping() {
 #[test]
 fn a_workers_services_get_their_own_machine_and_no_other() {
     let grants = NodeGrant::for_token(Role::Worker, "iss", Some("cluster"), "w1").unwrap();
-    let [vms, disks, console] = &grants[..] else {
+    let [vms, disks, copies, console] = &grants[..] else {
         panic!("{grants:?}")
     };
-    for (g, plugin) in [(vms, "vm-qemu"), (disks, "storage-local")] {
-        let role = format!("role:{plugin}-node-w1");
-        assert_eq!(g.grouping.user, format!("group:iss#{plugin}-node-w1"));
+    let drivers: [(_, _, &[&str]); 3] = [
+        (vms, "vm-qemu", &["vm-qemu"]),
+        // The backups' steps are done by the program that has the volumes.
+        (disks, "storage-local", &["storage-local", "vm-backup"]),
+        (copies, "storage-replicated", &["storage-replicated"]),
+    ];
+    for (g, service, plugins) in drivers {
+        let role = format!("role:{service}-node-w1");
+        assert_eq!(g.grouping.user, format!("group:iss#{service}-node-w1"));
         assert_eq!(g.grouping.role, role);
         let mut said: Vec<(String, &str)> = g
             .rules
@@ -238,16 +244,20 @@ fn a_workers_services_get_their_own_machine_and_no_other() {
             .map(|r| (r.object.clone(), r.action.as_str()))
             .collect();
         said.sort();
-        let of = |cache: &str| format!("cache:cluster/default/{cache}/w1.{plugin}");
-        assert_eq!(
-            said,
-            [
-                (of("driver-host-epochs"), "cache.read"),
-                (of("driver-host-epochs"), "cache.write"),
-                (of("driver-hosts"), "cache.read"),
-                (of("driver-hosts"), "cache.write"),
-            ]
-        );
+        let mut own: Vec<(String, &str)> = plugins
+            .iter()
+            .flat_map(|plugin| {
+                let of = |cache: &str| format!("cache:cluster/default/{cache}/w1.{plugin}");
+                [
+                    (of("driver-host-epochs"), "cache.read"),
+                    (of("driver-host-epochs"), "cache.write"),
+                    (of("driver-hosts"), "cache.read"),
+                    (of("driver-hosts"), "cache.write"),
+                ]
+            })
+            .collect();
+        own.sort();
+        assert_eq!(said, own);
         assert!(g.rules.iter().all(|r| r.subject == role));
     }
     // And the streams of its own VMs' consoles.
@@ -273,6 +283,10 @@ fn a_workers_services_get_their_own_machine_and_no_other() {
          role:vm-qemu-node-w1 to group:iss#vm-qemu-node-w1, with its stream \
          drv.w1.vm-qemu.actions at the control plane\n"
     );
+    assert!(grant_text(&grants[1..2]).ends_with(
+        ", with its streams drv.w1.storage-local.actions and drv.w1.vm-backup.actions at the \
+         control plane\n"
+    ));
     // Before a control plane is named the tenant isn't known.
     let shown = NodeGrant::for_token(Role::Worker, "iss", None, "w1").unwrap();
     assert!(preview_grant(&shown, None).contains("cache:<tenant>/default/driver-hosts/w1.vm-qemu"));
@@ -314,15 +328,15 @@ fn a_grant_writes_exactly_the_rule_then_the_grouping() {
 #[test]
 fn a_drivers_log_is_made_before_its_grant() {
     let grants = NodeGrant::for_token(Role::Worker, "iss", Some("cluster"), "w1").unwrap();
-    for (g, plugin) in grants.iter().zip(DRIVERS) {
+    for (g, (_, plugins)) in grants.iter().zip(DRIVERS) {
         let mut fake = FakeGrants::default();
         assert_eq!(grant(&mut fake, g), Ok(()));
-        let log = DriverLog {
+        let logs = plugins.iter().map(|plugin| DriverLog {
             stream: format!("drv.w1.{plugin}.actions"),
             like: format!("obs.{plugin}"),
-        };
-        assert_eq!(fake.logs, [log]);
-        assert_eq!(fake.sent.len(), 5);
+        });
+        assert!(fake.logs.iter().cloned().eq(logs));
+        assert_eq!(fake.sent.len(), plugins.len() * 4 + 1);
 
         let mut fake = FakeGrants {
             refuse_logs: true,
@@ -331,7 +345,7 @@ fn a_drivers_log_is_made_before_its_grant() {
         assert!(grant(&mut fake, g).unwrap_err().contains("fx cluster init"));
         assert!(fake.sent.is_empty());
     }
-    assert_eq!(NodeGrant::new("iss", "s1").log, None);
+    assert_eq!(NodeGrant::new("iss", "s1").logs, []);
 }
 
 /// As Felix 0.8.1 answers for a stream that `felixd init` made.

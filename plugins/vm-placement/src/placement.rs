@@ -918,7 +918,7 @@ impl Placement {
                 Some(n) => n.clone(),
                 None => {
                     let free = (i..)
-                        .map(|n| format!("{vm}-disk{n}"))
+                        .map(|n| body::default_name(vm, n))
                         .find(|n| !taken.contains(n) && !self.vols.contains_key(n))
                         .unwrap_or_default();
                     taken.insert(free.clone());

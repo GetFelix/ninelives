@@ -33,8 +33,9 @@ impl std::fmt::Display for BodyError {
     }
 }
 
-/// Longest volume name: `<vm>-disk<n>` fits for every VM name.
-pub const MAX_VOLUME_NAME: usize = 80;
+/// Longest volume name, the same as a VM's: each is one segment of a path, and a
+/// path takes no longer one.
+pub const MAX_VOLUME_NAME: usize = 64;
 
 /// One disk a person asks for (volumes-and-networks.md, "Attaching"): a new
 /// volume made for the VM (`size_gib`, with `image` and `name`), or one that
@@ -47,7 +48,7 @@ pub struct DiskAsk {
     /// A volume that exists, by its name.
     #[serde(default)]
     pub volume: Option<String>,
-    /// The new volume's name; `<vm>-disk<n>` when left out.
+    /// The new volume's name; [`default_name`] when left out.
     #[serde(default)]
     pub name: Option<String>,
     /// A NineLives image to fill a new volume from (#328), as `namespace/id`.
@@ -241,12 +242,22 @@ pub fn vm_name_ok(s: &str) -> bool {
     name_ok(s)
 }
 
-/// A volume's name: 1 to 80 of `a-z`, `0-9` and `-`.
+/// A volume's name: 1 to 64 of `a-z`, `0-9` and `-`.
 pub fn volume_name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_VOLUME_NAME
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The name of a VM's `n`th disk that wasn't given one: `<vm>-disk<n>`, with as
+/// much of a long VM's name as fits.
+pub fn default_name(vm: &str, n: usize) -> String {
+    let end = format!("-disk{n}");
+    let room = MAX_VOLUME_NAME.saturating_sub(end.len());
+    let mut name: String = vm.chars().take(room).collect();
+    name.push_str(&end);
+    name
 }
 
 /// A disk serial vm-qemu takes.

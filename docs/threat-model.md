@@ -5,7 +5,9 @@ what stops them. Every component design cites the threats here that it
 answers ([CONTRIBUTING.md](../CONTRIBUTING.md#component-designs)), and every
 mitigation names the [requirement](requirements.md) that checks it.
 
-This page covers the image and the machine: the kernel, the init, the
+It also covers the two programs people run on their own computers, `fx` and
+Mission Control ([below](#the-persons-computer)). The rest of
+this page covers the image and the machine: the kernel, the init, the
 services it starts, how a machine joins, how the image is built, signed,
 booted and updated. Felix and felixd are in scope as components the image
 ships and configures, at the versions pinned in
@@ -89,6 +91,7 @@ These are assumptions, not threats we defend against:
 | X6 | **Compromised CI or release pipeline** | Control of a workflow, a runner, a maintainer's GitHub account, or (from M4) a signing key | Publish an image that machines accept |
 | X7 | **Physical access** | The disk (stolen, decommissioned, or a cloud snapshot), the console, or a device port | Read the data partition, change what boots |
 | X8 | **Hostile VM guest** | Root inside a VM, which its tenant controls by design, with the guest's virtual devices and its network | Escape to the host, reach other guests' disks and networks, the host's and Felix's ports, or another tenant's secrets through shared hardware |
+| X10 | **Attacker on the person's computer** | Another account on the computer, the lost or stolen computer itself, or a file the person was sent, such as a module or a replaced copy of the app | Take the person's credentials, or have the person's own tools ask for something the person did not mean |
 
 X2 is treated as X3 for felixd. A plugin's host part that is compromised is X3
 at that part's uid, with the capabilities and devices its plugin needs. X3 is analysed at the service's own uid in
@@ -558,6 +561,28 @@ against them ([0015](decisions/0015-plugins.md)).
 | T54 | DMA from a device | X7 | B1 | IOMMU on in strict mode, through the hardening config | S2 |
 | T55 | Firmware or bootloader implants, cold-boot memory reads | X7 | B1 | None | accepted (hardware and firmware are trusted) |
 | T56 | Read another service's or workload's memory through CPU flaws | X2, X3 | B2, B3 | Current microcode, kernel mitigations on | gap: S17 |
+
+### The person's computer
+
+`fx` and Mission Control run on a person's own computer, as that person. They
+hold the person's token and certificate and nothing else, so the worst either
+can do is what the person may do: read by their Felix grants, and ask
+admission. Two things are new here. What they show was partly written by
+workloads (X2) and guests (X8), and their files are outside the image. An
+attacker who runs as the person has what the person has; that is accepted
+(T117).
+
+| # | Threat | X | B | Mitigation | Check |
+|---|---|---|---|---|---|
+| T110 | A record, name or label attacks what shows it: markup or script in Mission Control's window, escape sequences in `fx`'s terminal, characters that turn or hide the text beside them | X2, X8 | B4 | Mission Control puts text into the page as text, never as markup, and replaces control, direction and invisible characters. `fx` escapes everything but printable ASCII (its I2). | Unit tests of both |
+| T111 | A script gets into Mission Control's page all the same, through a bug in the app or a crate. It could press the person's buttons and read what is on screen, but not the token, which stays in the app outside the page | X2, X5 | B4 | A content security policy. In the browser build it allows no script but the app's own files, and there are no credentials there ([0020](decisions/0020-browser-read-path.md)). In the desktop build it stops the page from loading from or connecting to another computer; inline script stays allowed, because Dioxus starts from one, and a page can still have the system's browser open an address. | `scripts/mission_control_pages.py` serves every page under the browser policy; a unit test and the live check for the desktop's. Partly a gap: the address |
+| T112 | Another account on the computer reads the token or the key | X10 | B4 | Both refuse a token or key file that others can read or that is not the person's own. The settings Mission Control keeps name those files and never hold what is in them. Signing in keeps the refresh token in the system's key store ([sign-in](components/sign-in.md)). | Unit tests; sign-in is not built in Mission Control |
+| T113 | A computer is lost, or a token is copied off it | X10 | B4 | Tokens are short lived, and an operator can revoke the principal: `fx` and Mission Control then stop reading and say why. Where the cluster asks for client certificates, a token works only with one issued to its principal. | S10, S19; the live check revokes a token with the app open |
+| T114 | Pose as the cluster to collect a person's token, or show them a false one | X1 | B1 | The brokers' certificate is checked against the CA file and the name in the person's settings before the token is sent, and there is no setting that skips it. A broker that is really the cluster's and is compromised can still show false records (T26). | S10; upstream gap for T26 |
+| T115 | The person is sent a hostile module and runs it | X10, X2 | B3 | Admission decides who may run what, and the module gets what any workload gets (T11 to T13). `fx` can also run a module on the person's computer: with no imports, and under fuel and memory limits. Mission Control has no Wasm engine. | Unit tests; the engine in `fx` is patched on deadline (S9) |
+| T116 | A replaced copy of `fx` or Mission Control | X5, X6 | B6 | None yet. Neither is released; both are built from this repository. A release needs checksums and a build provenance attestation ([#620](https://github.com/GetFelix/ninelives/issues/620)). Without a signing account, macOS cannot check who made the app. | gap: S12 |
+| T117 | A program that runs as the person uses their credentials, or drives the app | X10 | B4 | None: it is the person as far as the computer can tell. Every request is a record with the principal's name, so what it asked for can be found. | accepted |
+| T118 | Formulas in an exported audit run when it is opened in a spreadsheet | X2 | B4 | A cell that begins with a formula character gets a `'` before it, and is quoted. | Unit tests in `src/audit.rs` |
 
 ### Denial of service
 

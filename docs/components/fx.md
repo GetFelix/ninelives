@@ -1279,7 +1279,7 @@ certificate, CA-pinned TLS 1.3), S19 (each person their own credentials). T2
 (fake broker), T14 (submissions go through admission), T27 (forged outputs:
 `why` shows Felix's recorded publisher beside the claimed node, and does not
 vouch for content). A record crafted to attack the reader's terminal is
-answered by I2.
+answered by I2. The threats to a person's own computer are T110 to T118.
 
 ## Test plan
 

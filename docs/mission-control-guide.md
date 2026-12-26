@@ -149,7 +149,7 @@ or key file.
 
 ## Find your way around
 
-![Overview on a three-machine cluster: a sidebar with the pages and a tree of names, tiles for programs and machines, a Needs you list that says node-1 stopped reporting, and the latest requests along the bottom](images/mission-control/overview.png)
+![Overview on a three-machine cluster: a sidebar with the pages and a tree of names, tiles for programs and machines, a Needs you list that says node-2 stopped reporting, and the latest requests along the bottom](images/mission-control/overview.png)
 
 Overview is the first page. The tiles say how many programs run, how many machines
 report, which program is furthest behind its input, and how many requests wait for

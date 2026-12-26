@@ -258,7 +258,7 @@ fn changed_since() -> Sent {
 }
 
 /// Where the page says that a disk is handed over.
-const HANDED: &str = "Disks on db's page no longer says “not handed over yet” beside it";
+const HANDED: &str = "Disks on db's page lists it without “not handed over yet”";
 
 /// At each step: which it was, how the VM is left, and what to press next.
 #[test]

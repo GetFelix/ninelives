@@ -514,7 +514,8 @@ you choose:
   1. The app looks first at what would refuse the attach, since a refusal after the stop
      leaves the VM off: a volume that is somebody else's, on another machine or being
      deleted, one that its last VM still has open, more disks than a VM takes, a serial that
-     is used already, and a disk of the VM that its machine refuses something of. Then it
+     is used already, and a disk of the VM that its machine refuses something of. The last can
+     hold back a restart that would have worked, and the page gives the machine's reason. Then it
      sends the stop, and waits up to three minutes until the VM's machine says that it is
      off, or that it crashed.
   2. It sends the attach, only if nobody else asked for something about the VM meanwhile. Then

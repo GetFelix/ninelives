@@ -12,8 +12,8 @@ use ninelives_start::describe::{self, Flags};
 use ninelives_start::given;
 use ninelives_start::restart::{self, Halted, Restart, Waits};
 use ninelives_start::typed::{self, CONTROL, Request, Settled};
-use ninelives_start::vm::Change;
 pub(crate) use ninelives_start::vm::Known;
+use ninelives_start::vm::{self, Change};
 use ninelives_start::{Stopped, connect as as_writer};
 
 use crate::changes::form::{self, Form, Part};
@@ -344,22 +344,29 @@ pub(crate) async fn look(
     known.map(Rc::new).map_err(|why| sentence(&why))
 }
 
+/// The VM and what an attach or a detach changes of it.
+fn change(ask: &Ask) -> Option<(&str, Change)> {
+    match ask {
+        Ask::Attach {
+            volume, vm, serial, ..
+        } => {
+            let change = Change::AttachVolume {
+                volume: volume.clone(),
+                serial: Some(serial.clone()).filter(|s| !s.is_empty()),
+            };
+            Some((vm, change))
+        }
+        Ask::Detach { volume, vm } => Some((vm, Change::DetachVolume(volume.clone()))),
+        _ => None,
+    }
+}
+
 /// An attach or a detach is the VM's description whole, with one disk more or
 /// less, so it is made from the one admission granted last. It reads nothing,
 /// so it can be made anew at each key.
 pub(crate) fn planned(known: &Known, ask: &Ask) -> Result<Plan, String> {
-    let (vm, change) = match ask {
-        Ask::Attach {
-            volume, vm, serial, ..
-        } => (
-            vm,
-            Change::AttachVolume {
-                volume: volume.clone(),
-                serial: Some(serial.clone()).filter(|s| !s.is_empty()),
-            },
-        ),
-        Ask::Detach { volume, vm } => (vm, Change::DetachVolume(volume.clone())),
-        _ => return Err("There is nothing to look at for this.".to_string()),
+    let Some((vm, change)) = change(ask) else {
+        return Err("There is nothing to look at for this.".to_string());
     };
     let Ask::Attach {
         volume,
@@ -387,7 +394,7 @@ pub(crate) fn planned(known: &Known, ask: &Ask) -> Result<Plan, String> {
             laid(&given::vm_start(vm)),
         ],
         ready: Some(Ready::Restart(Restart {
-            vm: vm.clone(),
+            vm: vm.to_string(),
             volume: volume.clone(),
             serial,
             shown: request,
@@ -414,13 +421,20 @@ pub(crate) async fn send(on: connect::Form, plan: Plan, mut tell: impl FnMut(Ste
     };
     let control = reader.beside(CONTROL);
     match ready {
-        Ready::One(request) => tell(
-            Step::Only,
-            match typed::send(&control, &intake, &request, WAIT).await {
-                Ok(sent) => answered(&sent),
-                Err(why) => stopped(why),
-            },
-        ),
+        Ready::One(request) => {
+            // The form can have been open for long. A restart looks by itself.
+            if let Some((vm, change)) = change(&plan.ask)
+                && let Err(why) = vm::still(&control, vm, &change, &request).await
+            {
+                let why = format!("{} Open the form again.", sentence(&why));
+                return tell(Step::Only, Sent::Kept(why));
+            }
+            let sent = typed::send(&control, &intake, &request, WAIT).await;
+            tell(
+                Step::Only,
+                sent.map_or_else(stopped, |sent| answered(&sent)),
+            );
+        }
         Ready::Restart(asked) => {
             let done = |at, sent: Option<&typed::Sent>| {
                 tell(step(at), sent.map_or(Sent::Seen, answered));

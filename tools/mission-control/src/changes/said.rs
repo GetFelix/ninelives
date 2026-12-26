@@ -270,7 +270,7 @@ fn fixed(form: &Form) -> Option<String> {
 /// before that is granted too, and leaves it out.
 fn once_handed(volume: &str, vm: &str) -> String {
     format!(
-        "press Start once Disks on {vm}'s page no longer says “not handed over yet” beside it. A start before that leaves {volume} out"
+        "press Start once Disks on {vm}'s page lists it without “not handed over yet”. A start before that leaves {volume} out"
     )
 }
 

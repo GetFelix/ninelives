@@ -1216,6 +1216,24 @@ fn check(c: &Config, p: &mut Problems) {
             }
         }
     }
+    // Nor does it go to a group that lets other services in: one with a
+    // `run_dir` that others enter gives that a group of its own.
+    for s in &c.services {
+        let pool = s.children.iter().map(|p| (&p.group_devices, p.gid));
+        for (devices, gid) in std::iter::once((&s.group_devices, s.gid)).chain(pool) {
+            if !devices.is_empty()
+                && let Some(o) = c.services.iter().find(|o| o.groups.contains(&gid))
+            {
+                p.add(
+                    &format!("service {}", s.name),
+                    format!(
+                        "`group_devices` go to {gid}, which {} has in its `groups`",
+                        o.name
+                    ),
+                );
+            }
+        }
+    }
     // One partition, one holder: the join on a cluster machine, or the
     // provisioning service on an issuer.
     let partitions = c

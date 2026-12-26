@@ -467,6 +467,132 @@ fn a_reply_whose_checksum_the_kernel_has_not_filled_in_is_leased() {
     };
 }
 
+/// What the init does on a machine whose guests are on the machines' own
+/// network (init.md, boot step 7): a bridge `nll0` with the NIC's MAC, and
+/// the NIC its port, both up. Each request is acknowledged.
+fn lan_bridge(nl: &mut Netlink, nic: &Link) {
+    fn attr(m: &mut Vec<u8>, t: u16, v: &[u8]) {
+        m.extend_from_slice(&((4 + v.len()) as u16).to_ne_bytes());
+        m.extend_from_slice(&t.to_ne_bytes());
+        m.extend_from_slice(v);
+        while !m.len().is_multiple_of(4) {
+            m.push(0);
+        }
+    }
+    fn request(kind: u16, flags: u16, index: u32, attrs: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut m = vec![0u8; 16];
+        m[4..6].copy_from_slice(&kind.to_ne_bytes());
+        m[6..8].copy_from_slice(&(rtnl::NLM_F_REQUEST | rtnl::NLM_F_ACK | flags).to_ne_bytes());
+        let mut ifinfo = [0u8; 16];
+        ifinfo[4..8].copy_from_slice(&index.to_ne_bytes());
+        m.extend_from_slice(&ifinfo);
+        for (t, v) in attrs {
+            attr(&mut m, *t, v);
+        }
+        let len = m.len() as u32;
+        m[..4].copy_from_slice(&len.to_ne_bytes());
+        m
+    }
+    let mut info = Vec::new();
+    attr(&mut info, 1, b"bridge"); // IFLA_INFO_KIND
+    nl.call(request(
+        rtnl::RTM_NEWLINK,
+        rtnl::NLM_F_CREATE | 0x200,
+        0,
+        &[
+            (3, b"nll0\0".to_vec()),        // IFLA_IFNAME
+            (1, nic.mac.unwrap().to_vec()), // IFLA_ADDRESS
+            (18 | 0x8000, info),            // IFLA_LINKINFO
+        ],
+    ))
+    .unwrap();
+    let bridge = nl
+        .links()
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == "nll0")
+        .unwrap();
+    // RTM_SETLINK, IFLA_MASTER.
+    nl.call(request(
+        19,
+        0,
+        nic.index,
+        &[(10, bridge.index.to_ne_bytes().to_vec())],
+    ))
+    .unwrap();
+    nl.call(rtnl::link_up(0, nic.index)).unwrap();
+}
+
+/// On a machine whose guests are on the machines' own network the lease
+/// is the bridge's, as `--nic any` finds it there: the NIC under it, a
+/// port, gets nothing, and the server sees the NIC's MAC as before.
+#[test]
+fn on_the_lan_any_leases_on_nll0_and_not_on_its_nic() {
+    let Some(()) = in_netns(|| {
+        let mut nl = Netlink::new().unwrap();
+        veth(&mut nl, "nlc0", "nls0");
+        let links = nl.links().unwrap();
+        let nic = links.iter().find(|l| l.name == "nlc0").unwrap().clone();
+        let s = links.iter().find(|l| l.name == "nls0").unwrap().clone();
+        nl.call(rtnl::link_up(0, s.index)).unwrap();
+        lan_bridge(&mut nl, &nic);
+        let links = nl.links().unwrap();
+        let bridge = links.iter().find(|l| l.name == "nll0").unwrap().clone();
+        assert_eq!(bridge.mac, nic.mac);
+        let any = Selector::new(["any"]).unwrap();
+        // A veth sits on no device, so only the bridge is anyone's port here.
+        let chosen: Vec<&str> = links
+            .iter()
+            .filter(|l| any.chosen(l))
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(chosen, ["nll0"]);
+
+        let server = Server {
+            sock: sys::packet_socket(s.index, wire::SERVER_PORT).unwrap(),
+            mac: s.mac.unwrap(),
+            via_stack: None,
+        };
+        let parser_path = temp("parse");
+        let listener = listen_at(&parser_path).unwrap();
+        let caller = rustix::process::geteuid().as_raw();
+        std::thread::spawn(move || serve(&listener, caller, &mut io::sink()));
+        let log = Log::default();
+        let mut applier = Applier::start(
+            Netlink::new().unwrap(),
+            &any,
+            |n| n.links(),
+            |n, index| n.call(rtnl::link_up(0, index)),
+            &parser_path,
+            &temp("resolv.conf"),
+            Box::new(log.clone()),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while addresses(&mut nl, bridge.index).is_empty() {
+            assert!(Instant::now() < deadline, "no lease: {}", log.text());
+            applier.turn(Duration::from_millis(50)).unwrap();
+            server.answer(|_| true);
+        }
+        assert_eq!(
+            addresses(&mut nl, bridge.index),
+            vec![(LEASED.parse().unwrap(), 24)]
+        );
+        assert!(addresses(&mut nl, nic.index).is_empty());
+        assert_eq!(
+            routes(&mut nl, bridge.index),
+            vec![(Ipv4Addr::UNSPECIFIED, 0, SERVER_IP.parse().unwrap(), 100)]
+        );
+        assert!(
+            log.text().contains("network: nll0 lease 10.77.9.20/24"),
+            "{}",
+            log.text()
+        );
+    }) else {
+        return;
+    };
+}
+
 /// A connection from a uid that is not the applier's is closed before
 /// anything it sent is answered.
 #[test]

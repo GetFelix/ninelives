@@ -180,6 +180,7 @@ impl Run {
     /// An app of a database with two disks on pve-1 and a web server on pve-2,
     /// as large as their machines have room for one more of.
     fn app(&mut self) {
+        self.step(crate::placement::tests::image("library/debian", 1, 1 << 30));
         let db = json!({"vcpus": 2, "memory_mib": 4096,
             "disks": [{"size_gib": 20, "boot": true, "image": "library/debian"},
                 {"size_gib": 40, "name": "shop-data"}],
@@ -331,7 +332,7 @@ fn an_app_on_two_machines_is_copied_a_phase_at_a_time() {
     assert_eq!(desired[0], (key("pve-1"), None));
     assert_eq!(desired[1], (key("pve-2"), None));
     let volume = json!({"format": 1, "host": "pve-1", "owner": "shop-try-db", "try": id,
-        "length": 20u64 << 30, "image": "library/debian"});
+        "length": 20u64 << 30, "image": format!("library/{:064x}", 1)});
     let volumes: BTreeMap<_, _> = desired[2..].iter().cloned().collect();
     assert_eq!(volumes.len(), 5);
     assert_eq!(volumes[&format!("{VOLUME}v{at:x}-c1")], Some(volume));

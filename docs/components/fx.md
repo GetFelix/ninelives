@@ -109,7 +109,7 @@ refused. A path names exactly one stream.
 | `fx bind <path> <target>`, `fx unbind <path>` | `workloads` (whether `names` runs); the name service's decision on `wl.names.out` | One request on `sys.names.in` | names.md, slice 3 |
 | `fx ls`, `fx cat`, `fx at`, `fx why` on `/vm`, `/vol` and `/node` | `views` (vm-placement's view `desired`), the drivers' `obs.vm-qemu` and `obs.storage-local` and, for `/vol` and a spec too large for the cache, `wl.vm-placement.out`, all in `system`; `observed`, `nodes`, `drains` and `leases`; `sys.facts`; for `at` and `why`, `wl.vm-placement.out` in `system` or `sys.facts` back from a point | Nothing | #505 ([Computed paths](#computed-paths)) |
 | `fx ls`, `fx cat`, `fx why` on `/net` | `wl.ipam.out` in `system`, its last 1,048,576 records | Nothing | #582 ([Computed paths](#computed-paths)) |
-| The same on `/lib` and `/app` | `views` and `wl.library.out` in `system`; `wl.admission.out`, its last 65,536 records | Nothing | #505 |
+| The same on `/lib` and `/app` | `views`, `wl.library.out` and `wl.admission.out`, its last 65,536 records, in `system` | Nothing | #505 |
 | `fx why <path>@<offset>` | The record, the claim of its epoch, the spec record that claim names, the merge log entry for a step with several inputs or bound effects, and the same for each upstream workload | Nothing | 1 |
 | `fx at <offset\|time> /proc/<id> inspect` | The workload's spec, its first claim, the nearest snapshot, the modules and the inputs after the snapshot, as `felixd replay --to` does | Nothing | 2 |
 | `fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...` | Admission's decision on `wl.admission.out` | The module to `modules`, one request on `sys.intake` | 3 |
@@ -695,8 +695,10 @@ separate writing adapter:
    module that refuses them would be accepted and then fail on every node.
    A module on contract 0.6 goes by names, which `fx run` has none of to give,
    so it is refused: run it with `felixd run`.
-2. Check that admission runs: `workloads` holds its entry. Without it a
-   request would wait forever. If `workloads` holds an entry for `<id>`,
+2. Find the admission that decides for the namespace connected to: its own,
+   when its `workloads` holds an entry for one, else the one in `system`
+   ([0036](../decisions/0036-one-admission-for-every-namespace.md)). Without
+   either a request would wait forever. If `workloads` holds an entry for `<id>`,
    check the request against it as above. Check that the inputs exist.
 3. Read where `wl.admission.out` and `sys.specs` end, past their tails, so
    the decision and the record are after them.
@@ -713,17 +715,22 @@ separate writing adapter:
    content's hashes, so an upload changes nothing a reader trusts: a wrong
    value under a hash is refused on read.
 6. Publish one request (felixd-core's `admission::Request`, replication
-   factor 3) on `sys.intake` with a conditional publish at its tail, as
+   factor 3) on that admission's `sys.intake` with a conditional publish at its tail, as
    felixd does; a refused write carries the new tail and is tried again
    there. A submitter may publish to `sys.intake` but not read it, so its
    tail comes from a conditional publish at an offset no stream reaches,
    which Felix refuses with the tail and writes nothing for (Felix
    0.8.0-preview.4 and later, which fx's client needs anyway). A write whose answer is lost is not retried, and fx says the
-   request may have been published.
+   request may have been published. A request to `system` names the namespace
+   the workload runs in and asks for record level 20, which brought that name:
+   an admission from before it would start the workload in `system`, so step 4
+   refuses to ask it.
 7. Wait up to `--wait-secs` (60 by default) for the decision naming the
    request's offset. On acceptance, check that the accepted spec is the one
    asked for (an older admission module drops what it does not know), then
-   wait for the spec record admission's projector writes for it.
+   wait for the spec record admission's projector writes for it. The decision
+   is where the admission is, `system/wl.admission.out`, and the record where
+   the workload runs.
 
 **Output.** Text: the module's hash and size, the request's offset, then the
 decision: accepted with its spec record's offset, or rejected with admission's
@@ -747,7 +754,8 @@ like any other, with the workload's spec and the state `stopped` (felixd's
    nothing is asked, and the exit status is 0.
 2. Read the spec record the entry names, and the decision that record names.
    The decision holds the request as admission accepted it, with the module's
-   size and the replication factor, so a stop needs no read of `modules`.
+   size and the replication factor, so a stop needs no read of `modules`. The
+   record says so when the decision is in `system`.
 3. Publish it again with the state `stopped` and without the owner, which
    admission writes itself. It goes as JSON, so that a field of a newer felixd
    than the one fx links is kept.
@@ -1162,7 +1170,8 @@ For a record at offset `o` on workload `W`'s output stream:
    the `sys.specs` offset of the spec it ran.
 3. Read that spec record. It gives the inputs, the module that ran input `s`
    (after upgrades) and, for a record admission's projector wrote, the
-   `wl.admission.out` offset of the decision that admitted it. If the claim
+   `wl.admission.out` offset of the decision that admitted it, with the
+   namespace that is in when it is another. If the claim
    was not found or names no spec, the spec comes from the `workloads` cache
    instead, and the output says so, because the cache holds the current spec,
    not necessarily the one that ran.
@@ -1633,7 +1642,8 @@ without the fields this fx does not know.
 - **I13.** fx writes only through two adapters, which have four write
   methods between them and no other. `ninelives-start` has a cache put on
   `modules`, a conditional publish on `sys.intake`, and a conditional publish
-  on `sys.intake` in `system` for a typed request. fx's own `intake.rs`
+  on `sys.intake` in `system` for a typed request, and for a workload that
+  the admission there decides. fx's own `intake.rs`
   has a conditional publish on `sys.names.in`. Tests fail if either's source
   calls anything else. `fx volume`, `fx network` and `fx vm` use the third,
   and only through `ninelives-start`'s `typed.rs`: one request, written only
@@ -1763,7 +1773,9 @@ the workload's inputs, merge log, response stream, output stream,
 later stored and for an archive that 0.2.0-preview.6 or later wrote. Unlike `felixd replay`, they need no publish grant.
 `fx run` needs felixd's submitter role: publish on `sys.intake`, read on
 `sys.specs` and `wl.admission.out`, write on `cache:t/n/modules`, read on
-`workloads`. No control plane right: fx never creates a stream.
+`workloads`. No control plane right: fx never creates a stream. Where the admission
+in `system` decides, `sys.intake` and `wl.admission.out` are the ones there, as is
+`workloads`, and whoever asks holds `workload.run` on `<namespace>.<id>`.
 `fx stop` needs `workloads`, `sys.specs` and `wl.admission.out` of that, and publish on
 `sys.intake`.
 `fx library start` needs the same as `fx run`, and read on each stream it is given. With

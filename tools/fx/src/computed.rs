@@ -85,7 +85,7 @@ impl Asked {
             Asked::Vol(_) => Some(ninelives_reader::volumes::NAMESPACE),
             Asked::Net(_) => Some(ninelives_reader::networks::NAMESPACE),
             Asked::Lib(_) => Some(ninelives_reader::library::NAMESPACE),
-            Asked::App(_) => None,
+            Asked::App(_) => Some(ninelives_reader::apps::NAMESPACE),
         }
     }
 

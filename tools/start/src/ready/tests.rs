@@ -10,7 +10,8 @@ use serde_json::json;
 
 use super::*;
 use crate::start::tests::{
-    Admission, Cluster, NEW, OLD, alert, asked, decided_record, given, node, put, put_keyed, wasm,
+    Admission, Cluster, NEW, OLD, alert, asked, decided_record, given, here, node, put, put_keyed,
+    wasm,
 };
 
 /// A look at a cluster that can start the alert, with `change` made.
@@ -18,7 +19,7 @@ fn look(change: impl FnOnce(&Cluster)) -> Ready {
     let cluster = Cluster::new(Admission::Decides);
     change(&cluster);
     let (entry, given) = (alert(), given(Stream::New));
-    run(ready(&cluster, &asked(&entry, &given), None)).unwrap()
+    run(ready(here(&cluster), &asked(&entry, &given), None)).unwrap()
 }
 
 #[test]
@@ -216,7 +217,7 @@ fn a_named_stream_is_looked_for_twice() {
             .insert("readings".to_owned(), times);
         drop(log);
         let (entry, given) = (alert(), given(Stream::Named("readings".to_owned())));
-        let found = run(ready(&cluster, &asked(&entry, &given), None)).unwrap();
+        let found = run(ready(here(&cluster), &asked(&entry, &given), None)).unwrap();
         assert_eq!(found.reasons.len(), reasons, "{:?}", found.reasons);
     }
 }
@@ -228,7 +229,9 @@ fn a_mistyped_stream_is_said_and_a_new_name_is_free() {
     let (entry, given) = (alert(), given(Stream::Named("readngs".to_owned())));
     let (found, took) = run(async {
         let began = tokio::time::Instant::now();
-        let found = ready(&cluster, &asked(&entry, &given), None).await.unwrap();
+        let found = ready(here(&cluster), &asked(&entry, &given), None)
+            .await
+            .unwrap();
         (found, began.elapsed())
     });
     let says: Vec<String> = found.reasons.iter().map(ToString::to_string).collect();
@@ -291,7 +294,7 @@ fn look_keyed(change: impl FnOnce(&mut MemLog, &[String]), give: bool) -> Ready 
     let (mut entry, given) = (alert(), given(Stream::New));
     entry.programs[0].module.clone_from(&module.hash);
     let module = give.then_some(&module);
-    run(ready(&cluster, &asked(&entry, &given), module)).unwrap()
+    run(ready(here(&cluster), &asked(&entry, &given), module)).unwrap()
 }
 
 #[test]

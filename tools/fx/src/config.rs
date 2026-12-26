@@ -263,7 +263,8 @@ vm-placement's that asked for it. at is not built for /net.
 version of a library entry, from the library program's view in system;
 at reads its history on wl.library.out and why walks back from the output
 it was folded from. /app/<name> is an app admission accepted: spec is the
-decision that set what it holds, on wl.admission.out, and /app/<name>/<program>
+decision that set what it holds, on wl.admission.out in system, and
+/app/<name>/<program>
 is the workload /proc/<name>-<program> or the VM /vm/<name>-<program>, which
 fx reads in its place. A stopped app is still listed.
 
@@ -302,7 +303,8 @@ reading the streams the --in paths name, and waits up to 60 seconds (or
 --wait-secs) for admission to decide and record it. Admission decides under
 the cluster's policy, as you: a workload is changed only by its owner. It
 writes the module to the modules cache and one request to sys.intake, and
-nothing else. --set gives the module a setting, and the module is run on them
+nothing else. In a namespace with no admission of its own, such as default, the
+one in system decides, and the request goes there and names the namespace. --set gives the module a setting, and the module is run on them
 here first, so one that refuses them is refused before anything is sent. Anyone
 who may read the cluster's specs can read a setting, so it is no place for a
 secret. Everything else is felixd's default, so it refuses a workload whose spec

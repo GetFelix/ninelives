@@ -668,7 +668,12 @@ fn run(command: Command) -> ExitCode {
                     reads,
                     wait,
                 };
-                match run::run(&felix, &intake, &ask, &file).await {
+                let system = felix.beside(typed::CONTROL);
+                let place = match run::Place::find(conn.namespace.as_str(), &felix, &system).await {
+                    Ok(place) => place,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                match run::run(place, &intake, &ask, &file).await {
                     Ok(submitted) => {
                         let text = if json {
                             let mut j = render::run_json(&submitted);
@@ -692,7 +697,7 @@ fn run(command: Command) -> ExitCode {
                     }
                     Err(run::Stopped::Unsettled { request, why }) => request_stopped(
                         "run",
-                        &format!("the request at sys.intake:{request}: {why:#}"),
+                        &format!("{}: {why:#}", asked_at(place.elsewhere(), request)),
                         Some(request),
                         json,
                     ),
@@ -724,7 +729,12 @@ fn run(command: Command) -> ExitCode {
                     Ok(connected) => connected,
                     Err(error) => return fail(&format!("{error:#}")),
                 };
-                match stop::stop(&felix, &intake, &id, wait).await {
+                let system = felix.beside(typed::CONTROL);
+                let place = match run::Place::find(conn.namespace.as_str(), &felix, &system).await {
+                    Ok(place) => place,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                match stop::stop(place, &intake, &id, wait).await {
                     Ok(answer) => {
                         let text = if json {
                             stop::json(&id, &answer) + "\n"
@@ -746,7 +756,7 @@ fn run(command: Command) -> ExitCode {
                     }
                     Err(stop::Stopped::Unsettled { request, why }) => request_stopped(
                         "stop",
-                        &format!("the request at sys.intake:{request}: {why:#}"),
+                        &format!("{}: {why:#}", asked_at(place.elsewhere(), request)),
                         Some(request),
                         json,
                     ),
@@ -754,6 +764,13 @@ fn run(command: Command) -> ExitCode {
             })
         }
     }
+}
+
+/// Where a request is, with the namespace when it isn't the one connected to.
+fn asked_at(elsewhere: Option<&str>, request: u64) -> String {
+    let of = elsewhere.map(|namespace| format!("{namespace}/"));
+    let of = of.unwrap_or_default();
+    format!("the request at {of}sys.intake:{request}")
 }
 
 /// Runs `go` on a connection to the cluster, on a runtime of its own.
@@ -801,7 +818,8 @@ fn app_program(
     let found = std::cell::RefCell::new(None);
     let slot = &found;
     let code = connected(conn, |felix| async move {
-        let target = computed::apps::followed(&felix, path).await;
+        let system = felix.beside(ninelives_reader::apps::NAMESPACE);
+        let target = computed::apps::followed(&system, path).await;
         slot.replace(target);
         ExitCode::SUCCESS
     });
@@ -1030,7 +1048,12 @@ fn library_start(ask: &library::StartAsk) -> ExitCode {
             }
         };
         use library::{NotStarted, Stopped};
-        match library::start(&felix, &intake, ask, &prepared).await {
+        let system = felix.beside(typed::CONTROL);
+        let place = match run::Place::find(ask.conn.namespace.as_str(), &felix, &system).await {
+            Ok(place) => place,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        match library::start(place, &intake, ask, &prepared).await {
             Ok(started) => {
                 let text = if json {
                     let mut j = library::started_json(ask, prepared.kept(), &started);
@@ -1065,7 +1088,7 @@ fn library_start(ask: &library::StartAsk) -> ExitCode {
                 }
                 Stopped::Unsettled { request, why } => request_stopped(
                     command,
-                    &format!("the request at sys.intake:{request}: {why:#}"),
+                    &format!("{}: {why:#}", asked_at(place.elsewhere(), request)),
                     Some(request),
                     json,
                 ),

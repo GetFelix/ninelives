@@ -19,6 +19,7 @@ use ninelives_reader::cluster::Caches;
 use ninelives_reader::error::said;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::{self, Log, ReadError};
+pub(crate) use ninelives_start::Place;
 use ninelives_start::writes::Intake;
 use ninelives_start::{Accepted, Module};
 
@@ -193,7 +194,7 @@ pub(crate) fn spec_of(id: &str, module: &str, inputs: Vec<String>) -> WorkloadSp
 
 /// Asks admission to run `module` as `ask.id`, and waits for it to settle.
 pub(crate) async fn run<L: Log + Caches, I: Intake>(
-    log: &L,
+    place: Place<'_, L>,
     intake: &I,
     ask: &Ask,
     module: &Module,
@@ -202,29 +203,25 @@ pub(crate) async fn run<L: Log + Caches, I: Intake>(
     if let Err(invalid) = spec::validate_inputs(&ask.id, &spec.inputs) {
         return Err(Stopped::Unasked(anyhow::anyhow!("{invalid}")));
     }
-    let admission = log
-        .cache_get(names::WORKLOADS, names::ADMISSION)
-        .await
-        .map_err(said)
-        .context("read admission's entry in the workloads cache")
-        .map_err(Stopped::Unasked)?;
-    if admission.is_none() {
+    if !place.decided().await.map_err(Stopped::Unasked)? {
         return Err(Stopped::NoAdmission(anyhow::anyhow!(
-            "admission does not run in this namespace (the workloads cache has no entry for \
-             it), so nothing would decide the request; nothing was written"
+            "no admission decides for this namespace (the workloads cache has no entry for one), \
+             so nothing would decide the request; nothing was written"
         )));
     }
+    let log = place.runs();
     unchanged_otherwise(log, &ask.id, &spec)
         .await
         .map_err(Stopped::Unasked)?;
     inputs_exist(log, &ask.id, &spec.inputs)
         .await
         .map_err(Stopped::Unasked)?;
-    let unchecked = reads(log, spec.reads).await.map_err(Stopped::Unasked)?;
+    let unchecked = reads(place, spec.reads).await.map_err(Stopped::Unasked)?;
     let bytes = module.len();
     let request = Request::new(&ask.id, spec.clone(), bytes, REPLICATION_FACTOR).encode();
+    let request = serde_json::from_slice(&request).map_err(|e| Stopped::Unasked(e.into()))?;
     let (request, settled) =
-        ninelives_start::ask(log, intake, Some(module), request, ask.wait, |accepted| {
+        ninelives_start::ask(place, intake, Some(module), request, ask.wait, |accepted| {
             as_sent(&spec, accepted)
         })
         .await?;
@@ -242,11 +239,11 @@ pub(crate) async fn run<L: Log + Caches, I: Intake>(
 /// does before a request (felixd #65). An older one drops the settings and
 /// goes on, and the workload would run without them. Gives what could not be
 /// checked. A spec that needs no level is read whole by every felixd.
-async fn reads<L: Log + Caches>(log: &L, needs: u32) -> Result<Vec<String>> {
+async fn reads<L: Log + Caches>(place: Place<'_, L>, needs: u32) -> Result<Vec<String>> {
     if needs == 0 {
         return Ok(Vec::new());
     }
-    let found = ninelives_start::reads(log, needs).await?;
+    let found = ninelives_start::reads(place, needs).await?;
     if !found.reasons.is_empty() {
         let reasons: Vec<String> = found.reasons.iter().map(ToString::to_string).collect();
         bail!("{}; nothing was written", reasons.join("; "));

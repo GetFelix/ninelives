@@ -10,8 +10,8 @@
 //! A program's path is the other path: fx reads that one in its place, so
 //! `fx cat /app/receipts/db/state` is `fx cat /vm/receipts-db/state`. An app
 //! that was stopped is still listed, since stopping deletes nothing it
-//! started. Admission is felixd's own and answers in the namespace connected
-//! to, so all of it is read there.
+//! started. The one admission in `system` answers for them, so all of it is read
+//! there, and a program in the namespace connected to.
 
 use anyhow::{Result, anyhow};
 

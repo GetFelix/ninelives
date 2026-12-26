@@ -3,7 +3,8 @@
 //! It has three write methods: a cache put on `modules`, under a key the
 //! module store names by the content's hash, a conditional publish on
 //! `sys.intake`, and a conditional publish on `sys.intake` of the namespace
-//! the controllers run in, for a typed request. Tests fail if this file calls
+//! the controllers run in, for a typed request and for a workload that the
+//! admission there decides. Tests fail if this file calls
 //! anything else that writes, or if another file names the client.
 
 use std::sync::Arc;
@@ -39,9 +40,11 @@ pub trait Intake {
     /// Stores `value` under `key` in the `modules` cache.
     async fn put_module(&self, key: &str, value: Vec<u8>) -> Result<(), WriteError>;
 
-    /// Publishes `payload` on `sys.intake` if its next offset is `expected`.
+    /// Publishes `payload` on `sys.intake` of the namespace `to`, whose
+    /// admission decides it, if its next offset is `expected`.
     async fn publish_request(
         &self,
+        to: &str,
         payload: Vec<u8>,
         expected: u64,
     ) -> Result<Published, WriteError>;
@@ -96,9 +99,14 @@ impl Intake for Submitter {
 
     async fn publish_request(
         &self,
+        to: &str,
         payload: Vec<u8>,
         expected: u64,
     ) -> Result<Published, WriteError> {
+        if to != self.namespace {
+            // The one other namespace that decides for this one.
+            return self.publish_typed(payload, expected).await;
+        }
         let publish = self.client.publish_if(
             &self.tenant,
             &self.system,
@@ -252,6 +260,7 @@ mod tests {
                 "ask.rs",
                 "lib.rs",
                 "library.rs",
+                "place.rs",
                 "ready.rs",
                 "start.rs",
                 "stop.rs",

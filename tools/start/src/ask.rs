@@ -10,9 +10,10 @@ use felixd_core::{module, names, output};
 use ninelives_reader::error::{failed, said};
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::{self, Log};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::time::Instant;
 
+use crate::place::Place;
 use crate::writes::{Intake, Published, WriteError};
 
 /// The pause between reads of a program's output while waiting. As felixd's.
@@ -46,11 +47,17 @@ impl Module {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Settled {
     /// Accepted by the decision at `decision` on `wl.admission.out`, and
-    /// recorded at `record` on `sys.specs`.
-    Accepted { decision: u64, record: u64 },
+    /// recorded at `record` on `sys.specs` where the workload runs.
+    Accepted {
+        decision: u64,
+        /// The namespace the decision is in, when it isn't the workload's.
+        decided_in: Option<&'static str>,
+        record: u64,
+    },
     /// Rejected by the decision at `decision`.
     Rejected {
         decision: u64,
+        decided_in: Option<&'static str>,
         reason: String,
         detail: String,
     },
@@ -83,18 +90,19 @@ pub struct Accepted<'a> {
     pub recorded: bool,
 }
 
-/// Uploads `module` when one is given, publishes `request` on `sys.intake`,
-/// and waits up to `wait` for the decision and, once accepted, for the spec
+/// Uploads `module` when one is given, publishes `request` on the `sys.intake`
+/// of whichever admission decides in `place`, saying there where the workload
+/// runs, and waits up to `wait` for the decision and, once accepted, for the spec
 /// record. `as_asked` refuses an accepted spec that is not what was asked
 /// for: an admission module older than the request drops what it does not
 /// know, and accepts the rest.
 ///
 /// Returns the request's offset and how it was settled.
 pub async fn ask<L: Log, I: Intake>(
-    log: &L,
+    place: Place<'_, L>,
     intake: &I,
     module: Option<&Module>,
-    request: Vec<u8>,
+    request: Map<String, Value>,
     wait: Duration,
     as_asked: impl Fn(Accepted<'_>) -> Result<()>,
 ) -> Result<(u64, Settled), Stopped> {
@@ -103,24 +111,30 @@ pub async fn ask<L: Log, I: Intake>(
     // Read before the request is published, so its decision and record are
     // after both.
     let from = Tails {
-        decisions: tail(log, &decisions).await.map_err(Stopped::Unasked)?,
-        specs: tail(log, &specs).await.map_err(Stopped::Unasked)?,
+        decisions: tail(place.decides, &decisions)
+            .await
+            .map_err(Stopped::Unasked)?,
+        specs: tail(place.runs, &specs).await.map_err(Stopped::Unasked)?,
     };
     if let Some(module) = module {
         put_module(intake, module).await.map_err(Stopped::Unasked)?;
     }
+    let request = Value::Object(place.asked(request)).to_string();
     let offset = publish_at_tail(
         names::INTAKE,
-        &decisions.name,
-        request,
-        async |payload, expected| intake.publish_request(payload, expected).await,
+        &place.decisions(),
+        request.into_bytes(),
+        async |payload, expected| {
+            let to = place.intake();
+            intake.publish_request(to, payload, expected).await
+        },
     )
     .await
     .map_err(|unpublished| match unpublished {
         Unpublished::Not(why) => Stopped::Unasked(why),
         Unpublished::Maybe { asked_at, why } => Stopped::MayHaveAsked { asked_at, why },
     })?;
-    let settled = settle(log, offset, from, wait, as_asked)
+    let settled = settle(place, offset, from, wait, as_asked)
         .await
         .map_err(|why| Stopped::Unsettled {
             request: offset,
@@ -235,7 +249,7 @@ pub async fn publish_at_tail(
 
 /// The decision naming the request, then the spec record for it.
 async fn settle<L: Log>(
-    log: &L,
+    place: Place<'_, L>,
     request: u64,
     from: Tails,
     wait: Duration,
@@ -245,53 +259,75 @@ async fn settle<L: Log>(
         .checked_add(wait)
         .context("the clock is at its end")?;
     let decisions = decisions_stream();
-    let ((decision, json), decision_at) =
-        wait_for(log, &decisions, from.decisions, deadline, |payload| {
+    let ((decision, mut decided), decision_at) = wait_for(
+        place.decides,
+        &decisions,
+        from.decisions,
+        deadline,
+        |payload| {
             let Ok(output::Record::Output(_, addressed)) = output::decode(payload) else {
                 return None;
             };
             Decision::decode(addressed.payload)
                 .ok()
                 .filter(|d| d.request == request)
-                .map(|d| (d, spec_json(addressed.payload)))
-        })
-        .await?
-        .with_context(|| {
-            format!(
-                "admission has not decided the request at sys.intake:{request} within {} seconds; \
+                .map(|d| (d, json(addressed.payload)))
+        },
+    )
+    .await?
+    .with_context(|| {
+        format!(
+            "admission has not decided the request at sys.intake:{request} within {} seconds; \
                  is it running?",
-                wait.as_secs()
-            )
-        })?;
-    let at = format!("{}:{decision_at}", decisions.name);
+            wait.as_secs()
+        )
+    })?;
+    let at = format!("{}:{decision_at}", place.decisions());
+    let decided_in = place.elsewhere();
     match decision.outcome {
         // A request for a workload is refused by felixd's own reasons, which
         // give no word of a type's rule.
         Outcome::Rejected { reason, detail, .. } => {
             return Ok(Settled::Rejected {
                 decision: decision_at,
+                decided_in,
                 reason: reason.to_string(),
                 detail,
             });
         }
-        Outcome::Accepted { spec, .. } => as_asked(Accepted {
-            at: &at,
-            spec: &spec,
-            json: &json,
-            recorded: false,
-        })?,
+        Outcome::Accepted { spec, .. } => {
+            let runs = decided.get("namespace").and_then(Value::as_str);
+            if !place.is(runs) {
+                bail!(
+                    "admission accepted the request at {at} for {}, and not for the namespace it \
+                     names, because its module is older than this. Have an operator stop it there, \
+                     and update admission's module",
+                    runs.unwrap_or("the namespace admission runs in")
+                );
+            }
+            as_asked(Accepted {
+                at: &at,
+                spec: &spec,
+                json: &spec_of(&mut decided),
+                recorded: false,
+            })?;
+        }
         Outcome::Granted { .. } | Outcome::Stopped { .. } => bail!(
             "admission's answer at {at} is not one to a request for a workload; is admission's \
              module one of this felixd?"
         ),
     }
     let specs = StreamRef::named(names::SPECS);
-    let ((record, json), record_at) = wait_for(log, &specs, from.specs, deadline, |payload| {
-        SpecRecord::decode(payload)
-            .ok()
-            .filter(|r| r.admitted == Some(decision_at))
-            .map(|r| (r, spec_json(payload)))
-    })
+    let find = |payload: &[u8]| {
+        let record = SpecRecord::decode(payload).ok()?;
+        let whole = json(payload);
+        // Two namespaces' decisions can have the same offset.
+        let named = whole.get("admitted_in").and_then(Value::as_str);
+        let this = record.admitted == Some(decision_at) && named == decided_in;
+        this.then_some((record, whole))
+    };
+    let ((record, mut whole), record_at) =
+        wait_for(place.runs, &specs, from.specs, deadline, find)
     .await?
     .with_context(|| {
         format!(
@@ -310,21 +346,24 @@ async fn settle<L: Log>(
     as_asked(Accepted {
         at: &format!("{}:{record_at}", names::SPECS),
         spec: &record.spec,
-        json: &json,
+        json: &spec_of(&mut whole),
         recorded: true,
     })?;
     Ok(Settled::Accepted {
         decision: decision_at,
+        decided_in,
         record: record_at,
     })
 }
 
-/// The `spec` of a decision or a spec record, with every field it holds.
-fn spec_json(record: &[u8]) -> Value {
-    serde_json::from_slice::<Value>(record)
-        .ok()
-        .and_then(|mut record| record.get_mut("spec").map(Value::take))
-        .unwrap_or_default()
+/// A decision or a spec record with every field it holds.
+fn json(record: &[u8]) -> Value {
+    serde_json::from_slice(record).unwrap_or_default()
+}
+
+/// The `spec` of one, taken out of it.
+fn spec_of(record: &mut Value) -> Value {
+    record.get_mut("spec").map(Value::take).unwrap_or_default()
 }
 
 /// The first record on `stream` from `from` that `find` takes, waiting until

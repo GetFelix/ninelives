@@ -12,7 +12,8 @@ use std::time::Duration;
 use dioxus::prelude::*;
 use ninelives_reader::conn::Conn;
 use ninelives_reader::felix::Felix;
-use ninelives_start::{NotStarted, Reason, Settled, Start, Started, Stopped};
+use ninelives_start::typed::CONTROL;
+use ninelives_start::{NotStarted, Place, Reason, Settled, Start, Started, Stopped};
 use nl_library::Entry;
 use nl_library::start::Given;
 use sha2::{Digest, Sha256};
@@ -129,7 +130,12 @@ async fn once(conn: &Conn, felix: &RefCell<Option<Felix>>, entry: &Entry, form: 
     let given = given(entry, &form);
     let manifest = manifest(entry);
     let start = start(entry, &form, &given, &manifest);
-    match ninelives_start::ready(&reader, &start, None).await {
+    let system = reader.beside(CONTROL);
+    let looked = match Place::find(&conn.namespace, &reader, &system).await {
+        Ok(place) => ninelives_start::ready(place, &start, None).await,
+        Err(why) => Err(why),
+    };
+    match looked {
         Ok(ready) => {
             felix.replace(Some(reader));
             Look::Found {
@@ -153,7 +159,12 @@ pub(crate) async fn send(on: connect::Form, ask: Ask) -> Sent {
     let given = given(&ask.entry, &ask.form);
     let manifest = manifest(&ask.entry);
     let start = start(&ask.entry, &ask.form, &given, &manifest);
-    answer(ninelives_start::start(&reader, &intake, &start, None, WAIT).await)
+    let system = reader.beside(CONTROL);
+    let place = match Place::find(&conn.namespace, &reader, &system).await {
+        Ok(place) => place,
+        Err(why) => return Sent::Kept(sentence(&format!("{why:#}"))),
+    };
+    answer(ninelives_start::start(place, &intake, &start, None, WAIT).await)
 }
 
 fn answer(answer: Result<Started, NotStarted>) -> Sent {

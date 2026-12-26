@@ -286,7 +286,11 @@ fn step_text(out: &mut String, at: &str, meta: &Meta, step: &Step) {
         };
         let admitted = spec
             .admitted
-            .map(|a| format!(", admitted at wl.admission.out@{a}"))
+            .as_ref()
+            .map(|a| {
+                let stream = decisions(a.namespace.as_deref());
+                format!(", admitted at {}@{}", escape(stream.as_bytes()), a.at)
+            })
             .unwrap_or_default();
         let _ = writeln!(
             out,
@@ -445,7 +449,16 @@ fn step_json(step: &Step) -> Value {
             SpecFrom::Record(offset) => json!({ "record": format!("sys.specs@{offset}") }),
             SpecFrom::Cache => json!("workloads-cache"),
         };
-        json!({ "from": from, "module": s.module, "inputs": s.inputs, "admitted": s.admitted })
+        let admitted = s.admitted.as_ref();
+        let mut spec = json!({
+            "from": from, "module": s.module, "inputs": s.inputs, "admitted": admitted.map(|a| a.at),
+        });
+        if let (Some(namespace), Value::Object(spec)) =
+            (admitted.and_then(|a| a.namespace.as_ref()), &mut spec)
+        {
+            spec.insert("admitted_in".to_owned(), escape(namespace.as_bytes()).into());
+        }
+        spec
     });
     let via = step.via.as_ref().map(|v| match v {
         Via::Single { input } => json!({ "input": input.to_string() }),
@@ -951,20 +964,27 @@ pub(crate) fn run_text(s: &Submitted) -> String {
 /// What admission answered, as the line that says so.
 pub(crate) fn settled_text(out: &mut String, settled: &Settled) {
     match settled {
-        Settled::Accepted { decision, record } => {
+        Settled::Accepted {
+            decision,
+            decided_in,
+            record,
+        } => {
             let _ = writeln!(
                 out,
-                "accepted by wl.admission.out:{decision}, recorded at sys.specs:{record}"
+                "accepted by {}:{decision}, recorded at sys.specs:{record}",
+                decisions(*decided_in)
             );
         }
         Settled::Rejected {
             decision,
+            decided_in,
             reason,
             detail,
         } => {
             let _ = writeln!(
                 out,
-                "rejected by wl.admission.out:{decision}: {}: {}",
+                "rejected by {}:{decision}: {}: {}",
+                decisions(*decided_in),
                 escape(reason.as_bytes()),
                 escape(detail.as_bytes())
             );
@@ -972,10 +992,23 @@ pub(crate) fn settled_text(out: &mut String, settled: &Settled) {
     }
 }
 
-/// [`settled_text`] as the fields of a JSON object.
+/// The stream a decision is on, with its namespace when that isn't the one
+/// connected to.
+fn decisions(decided_in: Option<&str>) -> String {
+    match decided_in {
+        Some(namespace) => format!("{namespace}/wl.admission.out"),
+        None => "wl.admission.out".to_owned(),
+    }
+}
+
+/// [`settled_text`] as the fields of a JSON object, with `decided_in` when the
+/// decision is in another namespace than the one connected to.
 pub(crate) fn settled_json(settled: &Settled) -> Value {
-    match settled {
-        Settled::Accepted { decision, record } => json!({
+    let (Settled::Accepted { decided_in, .. } | Settled::Rejected { decided_in, .. }) = settled;
+    let mut value = match settled {
+        Settled::Accepted {
+            decision, record, ..
+        } => json!({
             "outcome": "accepted",
             "decision": decision,
             "record": record,
@@ -984,13 +1017,18 @@ pub(crate) fn settled_json(settled: &Settled) -> Value {
             decision,
             reason,
             detail,
+            ..
         } => json!({
             "outcome": "rejected",
             "decision": decision,
             "reason": reason,
             "detail": detail,
         }),
+    };
+    if let (Some(namespace), Value::Object(fields)) = (decided_in, &mut value) {
+        fields.insert("decided_in".to_owned(), (*namespace).into());
     }
+    value
 }
 
 /// [`run_text`] as one JSON object.
@@ -1036,6 +1074,7 @@ mod tests {
             bytes: 9,
             request: 4,
             settled: Settled::Accepted {
+                decided_in: None,
                 decision: 7,
                 record: 12,
             },
@@ -1061,6 +1100,7 @@ mod tests {
         assert_eq!(j["unchecked"][0], "whether a machine\\x1b can run it");
         submitted.unchecked.clear();
         submitted.settled = Settled::Rejected {
+            decided_in: None,
             decision: 7,
             reason: "not_owner".to_owned(),
             detail: "owned by bob\x1b[2J".to_owned(),

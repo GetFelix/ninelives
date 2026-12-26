@@ -3,7 +3,7 @@
 use ninelives_reader::testing::run;
 
 use super::*;
-use crate::start::tests::{Admission, Cluster, ME, other};
+use crate::start::tests::{Admission, Cluster, ME, here, other};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -51,15 +51,15 @@ fn asked(cluster: &Cluster) -> Value {
 fn it_asks_for_what_was_accepted_with_the_state_stopped() {
     for before in [stats(), set()] {
         let cluster = running(&before, ME, Admission::Decides);
-        let shown = run(request(&cluster, "stats")).unwrap().unwrap();
+        let shown = run(request(here(&cluster), "stats")).unwrap().unwrap();
         assert!(cluster.nothing_written());
-        let answer = run(stop(&cluster, &cluster, "stats", WAIT)).unwrap();
+        let answer = run(stop(here(&cluster), &cluster, "stats", WAIT)).unwrap();
         let Answer::Asked { settled, .. } = answer else {
             panic!("{answer:?}");
         };
         assert!(matches!(settled, Settled::Accepted { .. }), "{settled:?}");
         let sent = asked(&cluster);
-        assert_eq!(sent, shown);
+        assert_eq!(sent, Value::Object(shown));
         assert_eq!(sent["spec"]["state"], "stopped");
         assert_eq!(sent["spec"].get("owner"), None);
         for field in ["module", "output", "settings"] {
@@ -72,7 +72,7 @@ fn it_asks_for_what_was_accepted_with_the_state_stopped() {
         // Recorded, it is stopped, and is not asked for again.
         point(&cluster, |_| {});
         let requests = cluster.intake.borrow().len();
-        let answer = run(stop(&cluster, &cluster, "stats", WAIT)).unwrap();
+        let answer = run(stop(here(&cluster), &cluster, "stats", WAIT)).unwrap();
         assert_eq!(answer, Answer::Already);
         assert_eq!(cluster.intake.borrow().len(), requests);
     }
@@ -81,7 +81,7 @@ fn it_asks_for_what_was_accepted_with_the_state_stopped() {
 #[test]
 fn somebody_elses_is_admissions_to_refuse() {
     let cluster = running(&stats(), "bob", Admission::Decides);
-    let answer = run(stop(&cluster, &cluster, "stats", WAIT)).unwrap();
+    let answer = run(stop(here(&cluster), &cluster, "stats", WAIT)).unwrap();
     let Answer::Asked {
         settled: Settled::Rejected { reason, .. },
         ..
@@ -95,7 +95,7 @@ fn somebody_elses_is_admissions_to_refuse() {
 #[test]
 fn nothing_is_asked_that_admission_would_not_decide_as_meant() {
     let refused = |cluster: &Cluster, id: &str, said: &str| {
-        let Err(Stopped::Unasked(why)) = run(stop(cluster, cluster, id, WAIT)) else {
+        let Err(Stopped::Unasked(why)) = run(stop(here(cluster), cluster, id, WAIT)) else {
             panic!("{id} was asked for");
         };
         assert!(format!("{why:#}").contains(said), "{why:#}");
@@ -112,13 +112,13 @@ fn nothing_is_asked_that_admission_would_not_decide_as_meant() {
 
     let cluster = running(&stats(), ME, Admission::Decides);
     cluster.log.borrow_mut().cache.remove(names::ADMISSION);
-    refused(&cluster, "stats", "admission does not run");
+    refused(&cluster, "stats", "no admission decides");
 }
 
 #[test]
 fn a_spec_that_lost_something_is_said() {
     let cluster = running(&set(), ME, Admission::OldModule);
-    let stopped = run(stop(&cluster, &cluster, "stats", WAIT));
+    let stopped = run(stop(here(&cluster), &cluster, "stats", WAIT));
     let Err(Stopped::Unsettled { why, .. }) = stopped else {
         panic!("{stopped:?}");
     };
@@ -134,7 +134,7 @@ fn a_lost_answer_is_not_asked_for_twice() {
     let cluster = running(&stats(), ME, Admission::Decides);
     let before = cluster.intake.borrow().len();
     cluster.lose.set(true);
-    let stopped = run(stop(&cluster, &cluster, "stats", WAIT));
+    let stopped = run(stop(here(&cluster), &cluster, "stats", WAIT));
     assert!(
         matches!(stopped, Err(Stopped::MayHaveAsked { .. })),
         "{stopped:?}"

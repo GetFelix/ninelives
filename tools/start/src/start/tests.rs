@@ -25,7 +25,7 @@ const ALERT: &str = include_str!("../../../../library/entries/getfelix/threshold
 const JOIN: &str = include_str!("../../../../library/entries/getfelix/join-streams.toml");
 const MANIFEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OUT: &str = "wl.admission.out";
-const ID: &str = "boiler-alert";
+pub(crate) const ID: &str = "boiler-alert";
 pub(crate) const ME: &str = "alice";
 /// What a felixd with settings reads, and the one before it.
 pub(crate) const NEW: u32 = 12;
@@ -192,6 +192,59 @@ impl Cluster {
         offset
     }
 
+    /// Has every decision so far say that admission reads level `reads`.
+    pub(crate) fn reads(&self, reads: u32) {
+        self.redecide(|_, decision| decision["reads"] = json!(reads));
+    }
+
+    /// Makes `change` to each decision, given its offset.
+    fn redecide(&self, mut change: impl FnMut(u64, &mut Value)) {
+        let mut log = self.log.borrow_mut();
+        for record in log.streams.get_mut(OUT).unwrap() {
+            let output::Record::Output(header, decided) = output::decode(&record.payload).unwrap()
+            else {
+                panic!("not a decision");
+            };
+            let mut decision = serde_json::from_slice(decided.payload).unwrap();
+            change(record.offset, &mut decision);
+            record.payload = decided_record(header.header.input_offset, &decision);
+        }
+    }
+
+    /// Has the last decision be for `namespace`, whose log is `there`, and its
+    /// spec recorded there, as an admission that decides for several does.
+    pub(crate) fn moved(&self, namespace: &str, there: &Cluster) {
+        let last = self.log.borrow().streams[OUT].len() as u64 - 1;
+        self.redecide(|at, decision| {
+            if at == last {
+                decision["namespace"] = json!(namespace);
+            }
+        });
+        let specs = self
+            .log
+            .borrow_mut()
+            .streams
+            .get_mut(names::SPECS)
+            .unwrap()
+            .pop();
+        let mut record: Value = serde_json::from_slice(&specs.unwrap().payload).unwrap();
+        record["admitted_in"] = json!("system");
+        let mut log = there.log.borrow_mut();
+        let at = log.streams[names::SPECS].len() as u64;
+        log.put(names::SPECS, at, record.to_string().into_bytes());
+    }
+
+    /// Points `workloads` at the last spec record, as the projector does.
+    pub(crate) fn point(&self) {
+        let mut log = self.log.borrow_mut();
+        let last = log.streams[names::SPECS].last().unwrap();
+        let mut record: Value = serde_json::from_slice(&last.payload).unwrap();
+        let mut spec = record["spec"].take();
+        spec["record"] = json!(last.offset);
+        let id = record["id"].as_str().unwrap().to_owned();
+        log.cache.insert(id, spec.to_string().into_bytes());
+    }
+
     pub(crate) fn nothing_written(&self) -> bool {
         self.puts.borrow().is_empty() && self.publishes.borrow().is_empty()
     }
@@ -247,7 +300,7 @@ impl Intake for Untouched {
         panic!("it was written")
     }
 
-    async fn publish_request(&self, _: Vec<u8>, _: u64) -> Result<Published, WriteError> {
+    async fn publish_request(&self, _: &str, _: Vec<u8>, _: u64) -> Result<Published, WriteError> {
         panic!("it was written")
     }
 }
@@ -305,9 +358,11 @@ impl Intake for Cluster {
 
     async fn publish_request(
         &self,
+        to: &str,
         payload: Vec<u8>,
         expected: u64,
     ) -> Result<Published, WriteError> {
+        assert_eq!(to, HERE);
         self.publishes.borrow_mut().push(expected);
         if self.others.get() > 0 {
             self.others.set(self.others.get() - 1);
@@ -332,6 +387,14 @@ impl Intake for Cluster {
     }
 }
 
+/// The namespace the workloads run in.
+const HERE: &str = "default";
+
+/// It, with an admission of its own.
+pub(crate) fn here<L>(log: &L) -> Place<'_, L> {
+    Place::own(HERE, log)
+}
+
 fn try_start(
     cluster: &Cluster,
     entry: &Entry,
@@ -340,7 +403,7 @@ fn try_start(
 ) -> Result<Started, NotStarted> {
     let asked = asked(entry, given);
     let wait = Duration::from_secs(60);
-    run(start(cluster, cluster, &asked, module, wait))
+    run(start(here(cluster), cluster, &asked, module, wait))
 }
 
 pub(crate) fn asked<'a>(entry: &'a Entry, given: &'a Given) -> Start<'a> {
@@ -384,6 +447,7 @@ fn an_entry_starts_as_one_workload() {
             output: "wl.boiler-alert.out".to_owned(),
             request: 2,
             settled: Settled::Accepted {
+                decided_in: None,
                 decision: 2,
                 record: 2
             },
@@ -436,6 +500,7 @@ fn a_rejection_is_admissions_reason_and_detail() {
     let started = try_start(&cluster, &alert(), &theirs, None).unwrap();
     let Settled::Rejected {
         decision,
+        decided_in: None,
         reason,
         detail,
     } = started.settled
@@ -516,7 +581,7 @@ fn i13_nothing_is_written_when_the_cluster_is_not_ready() {
         assert!(cluster.nothing_written(), "{word}");
         // The check alone says the same.
         let entry = alert();
-        let found = run(ready(&cluster, &asked(&entry, &named), None)).unwrap();
+        let found = run(ready(here(&cluster), &asked(&entry, &named), None)).unwrap();
         assert_eq!(found.reasons, reasons);
     }
 }
@@ -547,7 +612,7 @@ fn i13_an_entry_that_can_never_start_is_refused_before_a_read() {
         let (entry, given) = (entry(&text), given(Stream::New));
         let asked = asked(&entry, &given);
         let wait = Duration::from_secs(60);
-        match run(start(&Untouched, &Untouched, &asked, module, wait)) {
+        match run(start(here(&Untouched), &Untouched, &asked, module, wait)) {
             Err(NotStarted::NotReady(reasons)) => assert_eq!(reasons[0].word(), word),
             other => panic!("{word}: {other:?}"),
         }
@@ -563,7 +628,7 @@ fn i13_everything_wrong_with_the_form_is_said_at_once_and_nothing_is_written() {
     let entry = alert();
     let asked = asked(&entry, &wrong);
     let wait = Duration::from_secs(60);
-    match run(start(&Untouched, &Untouched, &asked, None, wait)) {
+    match run(start(here(&Untouched), &Untouched, &asked, None, wait)) {
         Err(NotStarted::Form(problems)) => {
             let at: Vec<&str> = problems.iter().map(|p| p.at.as_str()).collect();
             assert_eq!(
@@ -767,7 +832,10 @@ fn i13_a_start_looks_at_every_chunk_and_uploads_a_module_that_lacks_one() {
         // A page that asks often looks at the last chunk only.
         let new = given(Stream::New);
         let asked = asked(&entry, &new);
-        assert_eq!(run(ready(&cluster, &asked, None)).unwrap().reasons, []);
+        assert_eq!(
+            run(ready(here(&cluster), &asked, None)).unwrap().reasons,
+            []
+        );
         match try_start(&cluster, &entry, &new, None) {
             Err(NotStarted::NotReady(reasons)) => {
                 let [Reason::BadModule { why }] = reasons.as_slice() else {
@@ -803,7 +871,14 @@ fn i13_a_module_that_refuses_its_settings_is_not_asked_for() {
         let asked = asked(&entry, &new);
         let begin = |given: Option<&Module>, takes: &dyn Fn(&Module) -> Result<()>| {
             let wait = Duration::from_secs(60);
-            run(start_checked(cluster, cluster, &asked, given, wait, takes))
+            run(start_checked(
+                here(cluster),
+                cluster,
+                &asked,
+                given,
+                wait,
+                takes,
+            ))
         };
         let refuses = |held: &Module| {
             assert_eq!((&held.hash, &held.bytes), (&module.hash, &module.bytes));
@@ -829,7 +904,7 @@ fn try_start_again(cluster: &Cluster, entry: &Entry) {
         ..asked(entry, &new)
     };
     let wait = Duration::from_secs(60);
-    let started = run(start(cluster, cluster, &again, None, wait)).unwrap();
+    let started = run(start(here(cluster), cluster, &again, None, wait)).unwrap();
     assert!(matches!(started.settled, Settled::Accepted { .. }));
 }
 

@@ -5,6 +5,7 @@
 //! - [`reads()`]: the part of it that is about the age of the cluster's felixd,
 //!   for a workload that is no entry.
 //! - [`stop()`](stop::stop): stops a workload.
+//! - [`Place`]: where a workload runs, and whose admission decides there.
 //! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
 //! - [`typed`]: one typed request about a volume, a network or a VM, what
@@ -22,6 +23,7 @@
 
 mod ask;
 pub mod library;
+mod place;
 mod ready;
 mod start;
 pub mod stop;
@@ -33,6 +35,7 @@ pub use ask::{
     Accepted, Module, Settled, Stopped, Unpublished, ask, decisions_stream, publish_at_tail,
     put_module, wait_for,
 };
+pub use place::Place;
 pub use ready::{Ready, Reason, reads, ready};
 pub use start::{NotStarted, Read, Start, Started, start, start_checked};
 pub use writes::connect;

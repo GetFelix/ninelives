@@ -28,14 +28,14 @@ use ninelives_reader::settings::Setting as Connection;
 use ninelives_reader::walk::{Log, ReadError};
 use ninelives_start::library::{self as here, Listed};
 use ninelives_start::writes::Intake;
-use ninelives_start::{Module, Reason, Settled, Start, Started};
+use ninelives_start::{Module, Place, Reason, Settled, Start, Started};
 
 pub(crate) use ninelives_start::{NotStarted, Stopped};
 
 use crate::computed::read_error;
 use crate::config::{Command, WAIT_SECS, conn};
 use crate::instance::Instance;
-use crate::render::{escape, escaped};
+use crate::render::{escape, escaped, settled_json, settled_text};
 use crate::run::{REPLICATION_FACTOR, read_module};
 
 /// What `fx library` was asked to do.
@@ -577,7 +577,7 @@ pub(crate) fn by_flag(problem: &Problem) -> String {
 
 /// Starts what was prepared, and waits for admission.
 pub(crate) async fn start<L: Log + Caches, I: Intake>(
-    log: &L,
+    place: Place<'_, L>,
     intake: &I,
     ask: &StartAsk,
     prepared: &Prepared,
@@ -588,7 +588,7 @@ pub(crate) async fn start<L: Log + Caches, I: Intake>(
     let takes = |held: &Module| {
         configured(held, &start).context("the cluster's copy of the entry's module")
     };
-    ninelives_start::start_checked(log, intake, &start, module, ask.wait, takes).await
+    ninelives_start::start_checked(place, intake, &start, module, ask.wait, takes).await
 }
 
 fn published(entry: &Entry) -> bool {
@@ -813,39 +813,22 @@ pub(crate) fn started_text(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
     let _ = writeln!(out, "workload {}", s.id);
     let _ = writeln!(out, "module {} ({} bytes)", s.module, s.module_bytes);
     let _ = writeln!(out, "request sys.intake:{}", s.request);
-    match &s.settled {
-        Settled::Accepted { decision, record } => {
-            let _ = writeln!(
-                out,
-                "accepted by wl.admission.out:{decision}, recorded at sys.specs:{record}"
-            );
-            for read in &s.reads {
-                let stream = escape(read.stream.as_bytes());
-                let _ = if read.new {
-                    writeln!(
-                        out,
-                        "reads {} from {stream}, a new and empty stream: send its records there. \
-                         An operator has to grant whoever sends them publish on it",
-                        read.name
-                    )
-                } else {
-                    writeln!(out, "reads {} from {stream}", read.name)
-                };
-            }
-            let _ = writeln!(out, "writes {}", s.output);
+    settled_text(&mut out, &s.settled);
+    if let Settled::Accepted { .. } = s.settled {
+        for read in &s.reads {
+            let stream = escape(read.stream.as_bytes());
+            let _ = if read.new {
+                writeln!(
+                    out,
+                    "reads {} from {stream}, a new and empty stream: send its records there. An \
+                     operator has to grant whoever sends them publish on it",
+                    read.name
+                )
+            } else {
+                writeln!(out, "reads {} from {stream}", read.name)
+            };
         }
-        Settled::Rejected {
-            decision,
-            reason,
-            detail,
-        } => {
-            let _ = writeln!(
-                out,
-                "rejected by wl.admission.out:{decision}: {}: {}",
-                escape(reason.as_bytes()),
-                escape(detail.as_bytes())
-            );
-        }
+        let _ = writeln!(out, "writes {}", s.output);
     }
     for unchecked in &s.unchecked {
         let _ = writeln!(out, "not checked: {}", escape(unchecked.as_bytes()));
@@ -855,23 +838,7 @@ pub(crate) fn started_text(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
 
 /// [`started_text`] as one JSON object.
 pub(crate) fn started_json(ask: &StartAsk, kept: &Kept, s: &Started) -> String {
-    let settled = match &s.settled {
-        Settled::Accepted { decision, record } => json!({
-            "outcome": "accepted",
-            "decision": decision,
-            "record": record,
-        }),
-        Settled::Rejected {
-            decision,
-            reason,
-            detail,
-        } => json!({
-            "outcome": "rejected",
-            "decision": decision,
-            "reason": reason,
-            "detail": detail,
-        }),
-    };
+    let settled = settled_json(&s.settled);
     let reads: Vec<Value> = s
         .reads
         .iter()

@@ -202,7 +202,11 @@ pub struct Apps {
     pub whole: bool,
 }
 
-/// The stream admission answers on, in the namespace connected to.
+/// The namespace of the one admission that decides about apps (decisions 0031
+/// and 0036). Their programs run in the namespaces their requests name.
+pub const NAMESPACE: &str = crate::resources::SYSTEM;
+
+/// The stream admission answers on, in [`NAMESPACE`].
 pub fn stream() -> String {
     names::output_stream(names::ADMISSION)
 }

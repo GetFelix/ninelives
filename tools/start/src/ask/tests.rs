@@ -16,7 +16,7 @@ impl Intake for Modules {
         Ok(())
     }
 
-    async fn publish_request(&self, _: Vec<u8>, _: u64) -> Result<Published, WriteError> {
+    async fn publish_request(&self, _: &str, _: Vec<u8>, _: u64) -> Result<Published, WriteError> {
         panic!("an upload publishes nothing")
     }
 }

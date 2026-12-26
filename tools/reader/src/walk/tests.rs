@@ -19,6 +19,26 @@ fn step(hop: &Hop) -> &Step {
     }
 }
 
+/// One admission can decide for several namespaces, and its records say where.
+#[test]
+fn a_decision_in_another_namespace_is_named_with_it() {
+    let mut log = pipeline();
+    let record = log.streams.get_mut("sys.specs").unwrap().last_mut();
+    let record = record.unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&record.payload).unwrap();
+    json["admitted_in"] = "system".into();
+    record.payload = json.to_string().into_bytes();
+    let w = walk(&log, "/proc/alerts@1");
+    let there = Admitted {
+        at: 3,
+        namespace: Some("system".to_owned()),
+    };
+    assert_eq!(
+        step(&w.hops[0]).spec.as_ref().unwrap().admitted,
+        Some(there)
+    );
+}
+
 #[test]
 fn i5_walks_through_a_merge_log_and_one_input_to_the_source() {
     let log = pipeline();
@@ -34,7 +54,11 @@ fn i5_walks_through_a_merge_log_and_one_input_to_the_source() {
     assert_eq!(spec.from, SpecFrom::Record(11));
     // Step 6 is after the upgrade at 5.
     assert_eq!(spec.module, module('b'));
-    assert_eq!(spec.admitted, Some(3));
+    let here = Admitted {
+        at: 3,
+        namespace: None,
+    };
+    assert_eq!(spec.admitted, Some(here));
     match alerts.via.as_ref().unwrap() {
         Via::Merge {
             entry,

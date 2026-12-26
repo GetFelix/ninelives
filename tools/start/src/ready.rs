@@ -24,6 +24,7 @@ use nl_library::Entry;
 use nl_library::start::{SETTINGS_LEVEL, Stream, level};
 
 use crate::ask::{Module, decisions_stream};
+use crate::place::Place;
 use crate::start::Start;
 
 /// How far back a look goes for admission's latest decision, as felixd's.
@@ -125,8 +126,8 @@ impl std::fmt::Display for Reason {
                 "the module given has the sha256 {given}, and the entry names {named}"
             ),
             Reason::NoAdmission => f.write_str(
-                "admission does not run in this namespace (the workloads cache has no entry for \
-                 it, or one that is stopped), so nothing would decide the request",
+                "no admission decides for this namespace (the workloads cache has no entry for \
+                 one, or one that is stopped), so nothing would decide the request",
             ),
             Reason::AdmissionReads { reads, needs } => write!(
                 f,
@@ -227,11 +228,11 @@ pub(crate) fn never(entry: &Entry, module: Option<&Module>) -> Vec<Reason> {
 /// Of a module in chunks this looks at one, as a page asks often and they may
 /// be 64 MiB. [`start()`](crate::start()) looks at all of them.
 pub async fn ready<L: Log + Caches>(
-    log: &L,
+    place: Place<'_, L>,
     start: &Start<'_>,
     module: Option<&Module>,
 ) -> Result<Ready> {
-    let (found, _) = look(log, start, module, Chunks::Last).await?;
+    let (found, _) = look(place, start, module, Chunks::Last).await?;
     Ok(found)
 }
 
@@ -249,7 +250,7 @@ pub(crate) enum Chunks {
 /// As [`ready`], reading `chunks` of the module. It gives the cluster's copy
 /// too when all of it was read and the caller has none.
 pub(crate) async fn look<L: Log + Caches>(
-    log: &L,
+    place: Place<'_, L>,
     start: &Start<'_>,
     module: Option<&Module>,
     chunks: Chunks,
@@ -264,22 +265,24 @@ pub(crate) async fn look<L: Log + Caches>(
     if !found.reasons.is_empty() {
         return Ok((found, None));
     }
+    let log = place.runs;
     let held = held(log, &program.module, module.is_some(), chunks).await?;
     let mut needs = level(start.entry, start.given);
     if held.keyed {
         needs = needs.max(module::KEYED_READS);
     }
-    let runs = admission(log, needs, &mut found).await?;
+    let needs = place.level(needs);
+    let runs = admission(place.decides, needs, &mut found).await?;
     found.module_bytes = held.bytes;
     found.keyed = held.keyed;
     found.reasons.extend(held.reason);
     found.unchecked.extend(held.unchecked);
     let holder = if runs {
-        holder(log, &mut found).await
+        holder(place.decides, &mut found).await
     } else {
         None
     };
-    nodes(log, needs, holder, &mut found).await;
+    nodes(place, needs, holder, &mut found).await;
     let id = nl_library::start::id(start.app, &program.name);
     // An id that is not one is the form's problem, and no key to look up.
     let new = names::validate_id(&id).is_ok() && !taken(log, &id, &mut found).await?;
@@ -299,14 +302,15 @@ pub(crate) async fn look<L: Log + Caches>(
 
 /// Whether admission, the machine that runs it and one more that is up know
 /// records of level `needs`. For a request that is no library entry's.
-pub async fn reads<L: Log + Caches>(log: &L, needs: u32) -> Result<Ready> {
+pub async fn reads<L: Log + Caches>(place: Place<'_, L>, needs: u32) -> Result<Ready> {
     let mut found = Ready::default();
-    let holder = if admission(log, needs, &mut found).await? {
-        holder(log, &mut found).await
+    let needs = place.level(needs);
+    let holder = if admission(place.decides, needs, &mut found).await? {
+        holder(place.decides, &mut found).await
     } else {
         None
     };
-    nodes(log, needs, holder, &mut found).await;
+    nodes(place, needs, holder, &mut found).await;
     Ok(found)
 }
 
@@ -540,7 +544,13 @@ const NOBODY: &str = "whether anything decides the request: no machine seems to 
 
 /// Whether a machine that is up can run records of level `needs`, and
 /// `holder`, which runs admission, is up and can record them.
-async fn nodes<L: Caches>(log: &L, needs: u32, holder: Option<String>, found: &mut Ready) {
+async fn nodes<L: Caches>(
+    place: Place<'_, L>,
+    needs: u32,
+    holder: Option<String>,
+    found: &mut Ready,
+) {
+    let log = place.runs;
     let nodes = log.entries(names::NODES).await;
     let both = match nodes {
         Ok(nodes) => log.entries(names::DRAINS).await.map(|d| (nodes, d)),
@@ -596,13 +606,31 @@ async fn nodes<L: Caches>(log: &L, needs: u32, holder: Option<String>, found: &m
         Some(_) => {}
     }
     let Some(holder) = holder else { return };
-    match nodes.get(&holder) {
+    let decides = match place.elsewhere() {
+        None => nodes.get(&holder).map(|(reads, _)| *reads),
+        // It is a node of the namespace that decides, and need not be one here.
+        Some(_) => match place.decides.entries(names::NODES).await {
+            Ok(nodes) => nodes.get(&holder).map(|node| match NodeInfo::decode(node) {
+                Ok(info) => info.reads,
+                Err(DecodeError::UnknownVersion(_)) => u32::MAX,
+                Err(_) => 0,
+            }),
+            Err(why) => {
+                let why = said(why);
+                let why = format!("whether the machine that runs admission is up: {why:#}");
+                found.unchecked.push(why);
+                return;
+            }
+        },
+    };
+    // Of its own namespace's machines it is said already when it is so of all.
+    let said = place.elsewhere().is_none() && newest.is_none_or(|n| n < needs);
+    match decides {
         None => found.unchecked.push(NOBODY.to_owned()),
-        // Said already when it is so of every machine.
-        Some((reads, _)) if *reads < needs && newest.is_some_and(|n| n >= needs) => {
+        Some(reads) if reads < needs && !said => {
             found.reasons.push(Reason::AdmissionNodeReads {
                 node: holder,
-                reads: *reads,
+                reads,
                 needs,
             });
         }

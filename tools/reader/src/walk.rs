@@ -390,7 +390,17 @@ pub struct SpecFound {
     /// The module that ran this step.
     pub module: String,
     pub inputs: Vec<String>,
-    pub admitted: Option<u64>,
+    pub admitted: Option<Admitted>,
+}
+
+/// The decision a spec record names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Admitted {
+    /// Its offset on `wl.admission.out`.
+    pub at: u64,
+    /// The namespace that stream is in, when it isn't the record's: one
+    /// admission can decide for several (decision 0036).
+    pub namespace: Option<String>,
 }
 
 /// Which input record the step consumed (I5).
@@ -960,7 +970,7 @@ fn claim_in(records: &[Rec], epoch: u64) -> Option<Option<Claim>> {
 async fn spec_for<L: Log>(
     log: &L,
     step: &Step,
-) -> Result<(SpecFrom, WorkloadSpec, Option<u64>), Stop> {
+) -> Result<(SpecFrom, WorkloadSpec, Option<Admitted>), Stop> {
     if let Some(offset) = step.claim.as_ref().and_then(|c| c.spec) {
         let at = At {
             stream: StreamRef::named("sys.specs"),
@@ -975,7 +985,16 @@ async fn spec_for<L: Log>(
                 step.workload
             )));
         }
-        return Ok((SpecFrom::Record(offset), record.spec, record.admitted));
+        // felixd-core at this pin reads past the field.
+        let named = |payload: &[u8]| {
+            let record: serde_json::Value = serde_json::from_slice(payload).ok()?;
+            Some(record.get("admitted_in")?.as_str()?.to_owned())
+        };
+        let admitted = record.admitted.map(|at| Admitted {
+            at,
+            namespace: named(&rec.payload),
+        });
+        return Ok((SpecFrom::Record(offset), record.spec, admitted));
     }
     let value = log
         .cache_get("workloads", &step.workload)

@@ -55,6 +55,7 @@ mod tests {
             settled,
         };
         let accepted = asked(Settled::Accepted {
+            decided_in: None,
             decision: 3,
             record: 5,
         });
@@ -72,6 +73,7 @@ mod tests {
             })
         );
         let rejected = asked(Settled::Rejected {
+            decided_in: None,
             decision: 3,
             reason: "not_owner".to_owned(),
             detail: "it is bob\u{1b}'s".to_owned(),

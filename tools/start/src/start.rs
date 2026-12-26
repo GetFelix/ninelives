@@ -22,6 +22,7 @@ use nl_library::{Entry, Problem};
 use serde_json::Value;
 
 use crate::ask::{Accepted, Module, Settled, Stopped, ask};
+use crate::place::Place;
 use crate::ready::{Chunks, Reason, look, never};
 use crate::writes::Intake;
 
@@ -136,13 +137,13 @@ pub enum NotStarted {
 /// It checks the form and all that [`ready()`](crate::ready()) does itself, and
 /// every chunk of the module, and writes nothing when either says no.
 pub async fn start<L: Log + Caches, I: Intake>(
-    log: &L,
+    place: Place<'_, L>,
     intake: &I,
     start: &Start<'_>,
     module: Option<&Module>,
     wait: Duration,
 ) -> Result<Started, NotStarted> {
-    start_checked(log, intake, start, module, wait, |_| Ok(())).await
+    start_checked(place, intake, start, module, wait, |_| Ok(())).await
 }
 
 /// As [`start()`], for a caller with a Wasm engine. Without `module`, `takes`
@@ -150,7 +151,7 @@ pub async fn start<L: Log + Caches, I: Intake>(
 /// settings of [`Start::spec`]. A module that refuses them would be accepted
 /// and then fail on every machine.
 pub async fn start_checked<L: Log + Caches, I: Intake>(
-    log: &L,
+    place: Place<'_, L>,
     intake: &I,
     start: &Start<'_>,
     module: Option<&Module>,
@@ -166,7 +167,7 @@ pub async fn start_checked<L: Log + Caches, I: Intake>(
     if !problems.is_empty() {
         return Err(NotStarted::Form(problems));
     }
-    let (found, held) = look(log, start, module, Chunks::All)
+    let (found, held) = look(place, start, module, Chunks::All)
         .await
         .map_err(unasked)?;
     if !found.reasons.is_empty() {
@@ -187,8 +188,10 @@ pub async fn start_checked<L: Log + Caches, I: Intake>(
         .map_err(NotStarted::Form)?;
     let sent = request.get("spec").cloned().unwrap_or_default();
     let id = id(start.app, &program.name);
-    let payload = serde_json::to_vec(&request).map_err(|e| unasked(e.into()))?;
-    let (offset, settled) = ask(log, intake, upload, payload, wait, |accepted| {
+    let Value::Object(request) = request else {
+        return Err(unasked(anyhow!("the entry makes no request")));
+    };
+    let (offset, settled) = ask(place, intake, upload, request, wait, |accepted| {
         as_sent(&id, &sent, accepted)
     })
     .await

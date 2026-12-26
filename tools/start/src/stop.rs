@@ -15,9 +15,10 @@ use felixd_core::{names, output};
 use ninelives_reader::error::{failed, said};
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::{self, Log};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::ask::{Accepted, Settled, Stopped, ask, decisions_stream};
+use crate::place::Place;
 use crate::start::differs;
 use crate::writes::Intake;
 
@@ -38,17 +39,16 @@ pub enum Answer {
 /// A change that admission accepts between the read here and the request is
 /// undone by it: the workload stops as it was before the change.
 pub async fn stop<L: Log, I: Intake>(
-    log: &L,
+    place: Place<'_, L>,
     intake: &I,
     id: &str,
     wait: Duration,
 ) -> Result<Answer, Stopped> {
-    let Some(request) = request(log, id).await.map_err(Stopped::Unasked)? else {
+    let Some(request) = request(place, id).await.map_err(Stopped::Unasked)? else {
         return Ok(Answer::Already);
     };
     let sent = request.get("spec").cloned().unwrap_or_default();
-    let payload = serde_json::to_vec(&request).map_err(|e| Stopped::Unasked(e.into()))?;
-    let (request, settled) = ask(log, intake, None, payload, wait, |accepted| {
+    let (request, settled) = ask(place, intake, None, request, wait, |accepted| {
         as_sent(id, &sent, accepted)
     })
     .await?;
@@ -57,11 +57,11 @@ pub async fn stop<L: Log, I: Intake>(
 
 /// The request [`stop`] sends for workload `id`, or `None` when it is stopped
 /// already. It writes nothing.
-pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
+pub async fn request<L: Log>(place: Place<'_, L>, id: &str) -> Result<Option<Map<String, Value>>> {
     if names::is_system(id) {
         bail!("{id} is one of the cluster's own programs, which only an operator stops");
     }
-    let Some(found) = entry(log, id).await? else {
+    let Some(found) = entry(place.runs, id).await? else {
         bail!("there is no workload {id}");
     };
     let now = WorkloadSpec::decode(&found).map_err(|e| {
@@ -70,9 +70,9 @@ pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
     if now.state == WorkloadState::Stopped {
         return Ok(None);
     }
-    if entry(log, names::ADMISSION).await?.is_none() {
+    if entry(place.decides, names::ADMISSION).await?.is_none() {
         bail!(
-            "admission does not run in this namespace, so nothing would decide the request; \
+            "no admission decides for this namespace, so nothing would decide the request; \
              nothing was written"
         );
     }
@@ -87,7 +87,8 @@ pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
         )
     };
     let at = now.record.ok_or_else(by_operator)?;
-    let record = SpecRecord::decode(&one(log, &specs, at).await?).map_err(|e| {
+    let recorded = one(place.runs, &specs, at).await?;
+    let record = SpecRecord::decode(&recorded).map_err(|e| {
         anyhow!(
             "the spec record at {}:{at} does not read: {e:?}",
             specs.name
@@ -101,6 +102,17 @@ pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
     }
     let at = record.admitted.ok_or_else(by_operator)?;
     let decisions = decisions_stream();
+    // A record says so when its decision is another namespace's. One from
+    // before that was decided here.
+    let recorded: Value = serde_json::from_slice(&recorded).unwrap_or_default();
+    let decided_in = recorded.get("admitted_in").and_then(Value::as_str);
+    let log = match decided_in {
+        None => place.runs,
+        Some(namespace) if place.elsewhere() == Some(namespace) => place.decides,
+        Some(namespace) => bail!(
+            "workload {id} was decided in {namespace}, where this doesn't look; nothing was written"
+        ),
+    };
     let decided = one(log, &decisions, at).await?;
     let unread = || format!("the decision at {}:{at} does not read", decisions.name);
     let Ok(output::Record::Output(_, addressed)) = output::decode(&decided) else {
@@ -120,13 +132,19 @@ pub async fn request<L: Log>(log: &L, id: &str) -> Result<Option<Value>> {
         spec.remove(field);
     }
     spec.insert("state".to_owned(), json!("stopped"));
-    Ok(Some(json!({
-        "format": 1,
-        "id": id,
-        "spec": spec,
-        "module_bytes": bytes,
-        "replication_factor": copies,
-    })))
+    let request = [
+        ("format", json!(1)),
+        ("id", json!(id)),
+        ("spec", Value::Object(spec)),
+        ("module_bytes", bytes),
+        ("replication_factor", copies),
+    ];
+    Ok(Some(
+        request
+            .map(|(k, v)| (k.to_owned(), v))
+            .into_iter()
+            .collect(),
+    ))
 }
 
 /// Workload `id`'s entry in the `workloads` cache.

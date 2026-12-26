@@ -278,6 +278,7 @@ impl Placement {
                 refused: None,
                 guest_off: false,
                 says: None,
+                leases: BTreeMap::new(),
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();
             self.spec_with(new, &vm, &disks).map_err(Refusal::Spec)?;

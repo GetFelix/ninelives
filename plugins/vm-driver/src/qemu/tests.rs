@@ -54,6 +54,8 @@ pub(super) struct Qemus {
     /// Slots whose guest a write with no room on the host stopped
     /// (`io-error`), each with how many more `cont`s still find none.
     pub(super) full: Mutex<BTreeMap<u16, u32>>,
+    /// Commands QEMU answers with an error.
+    pub(super) refused: Mutex<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -115,6 +117,9 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                     }
                 }
                 let reply = match command {
+                    _ if qemus.refused.lock().unwrap().iter().any(|c| c == command) => {
+                        serde_json::json!({"error": {"class": "GenericError", "desc": "no"}, "id": id})
+                    }
                     "query-status" => {
                         let paused = qemus.paused.lock().unwrap().contains(&slot);
                         let full = qemus.full.lock().unwrap().contains_key(&slot);
@@ -281,6 +286,10 @@ impl Volumes for FakeVolumes {
     }
     async fn opened(&self, vm: &VmId) -> Result<Option<u64>> {
         Ok(self.open.lock().unwrap().get(vm.as_str()).copied())
+    }
+    async fn disk(&self, _: &VmId, _: &nl_vm_qemu::Disk, _: u64, e: u64) -> Result<OwnedFd> {
+        self.check(e)?;
+        Ok(null())
     }
     async fn fds(&self, spec: &VmSpec, _: u64, e: u64) -> Result<(Option<OwnedFd>, Vec<OwnedFd>)> {
         self.check(e)?;
@@ -909,6 +918,78 @@ async fn a_restarted_driver_knows_the_spec_its_qemu_runs() {
     h3.adopt().await.unwrap();
     let seen = h3.see(&spec().id).await.unwrap();
     assert_eq!((seen.spec, seen.restarted), (None, None));
+}
+
+/// volumes-and-networks.md, "Attaching while a VM runs": the added disk goes
+/// to the running QEMU, which then counts as running the newer entry, also
+/// for a driver that restarts; one QEMU won't take is left for the next start.
+#[tokio::test]
+async fn an_added_disk_is_given_to_the_running_qemu() {
+    let (h, launcher) = host("attach");
+    let entry = |disks: &str| {
+        format!(
+            r#"{{"format":1,"power":"on","spec":{{"vcpus":2,"memory_mib":256,"vars":"web-1-vars","disks":[{{"volume":"web-1-boot","serial":"boot","boot":true}}{disks}]}}}}"#
+        )
+        .into_bytes()
+    };
+    let spec_of = |version, entry: &[u8]| {
+        crate::wire::vm_desired(&spec().id, version, entry)
+            .unwrap()
+            .spec
+    };
+    let (three, four) = (
+        entry(""),
+        entry(r#",{"volume":"web-1-data","serial":"data"}"#),
+    );
+    h.start_entry(&spec_of(3, &three), &three, 3, 5, &key("start"))
+        .await
+        .unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    launcher.0.commands.lock().unwrap().clear();
+    let wanted = spec_of(4, &four);
+    assert_eq!(
+        h.attach(&wanted, &four, 4, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let asked = launcher.0.commands.lock().unwrap().clone();
+    for step in ["add-fd", "blockdev-add", "device_add"] {
+        assert!(asked.iter().any(|c| c == step), "{asked:?}");
+    }
+    let seen = h.see(&spec().id).await.unwrap();
+    assert_eq!(seen.qemu, Qemu::Running { version: 4 });
+    assert_eq!(seen.spec, Some(wanted.clone()));
+    // The same step again went through already.
+    assert_eq!(
+        h.attach(&wanted, &four, 4, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let h2 = again(&launcher, &h.run);
+    h2.adopt().await.unwrap();
+    let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 4 })).await;
+    assert_eq!(seen.spec, Some(wanted));
+    // QEMU refuses the next one: it waits, and is not asked again.
+    launcher
+        .0
+        .refused
+        .lock()
+        .unwrap()
+        .push("device_add".to_owned());
+    let five = entry(
+        r#",{"volume":"web-1-data","serial":"data"},{"volume":"web-1-logs","serial":"logs"}"#,
+    );
+    assert_eq!(
+        h2.attach(&spec_of(5, &five), &five, 5, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Failed
+    );
+    let seen = h2.see(&spec().id).await.unwrap();
+    assert_eq!(seen.qemu, Qemu::Running { version: 4 });
+    assert_eq!(seen.attach_refused, Some(5));
 }
 
 #[tokio::test]

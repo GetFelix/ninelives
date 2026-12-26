@@ -99,6 +99,7 @@ impl Store {
                 attached: false,
                 snapshots: Vec::new(),
                 rolling: None,
+                rolled: 0,
                 keys: Default::default(),
             };
             self.write_record(to, &record)?;

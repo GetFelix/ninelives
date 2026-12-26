@@ -37,6 +37,7 @@ fn ready() -> History {
         disks_open: true,
         guest_off: false,
         restarted: Some(0),
+        attach: false,
     }
 }
 
@@ -523,4 +524,57 @@ fn a_restart_stops_it_and_starts_it_again() {
         next(Some(&off_too), running, ran(Some(0)), Claim::Held, NOW),
         Step::PowerDown(Why::Off)
     );
+}
+
+/// A newer entry that only adds disks is given to the running guest; any
+/// other change, or the same version, waits for its next start.
+#[test]
+fn added_disks_are_attached_while_it_runs() {
+    let running = Qemu::Running { version: 3 };
+    let attach = History {
+        attach: true,
+        acted: 3,
+        ..ready()
+    };
+    assert_eq!(
+        next(
+            Some(&desired(4, Power::On)),
+            running,
+            attach,
+            Claim::Held,
+            NOW
+        ),
+        Step::Attach { version: 4 }
+    );
+    let other = History {
+        attach: false,
+        ..attach
+    };
+    assert_eq!(
+        next(
+            Some(&desired(4, Power::On)),
+            running,
+            other,
+            Claim::Held,
+            NOW
+        ),
+        Step::Nothing
+    );
+    let same = Qemu::Running { version: 4 };
+    assert_eq!(
+        next(Some(&desired(4, Power::On)), same, attach, Claim::Held, NOW),
+        Step::Nothing
+    );
+    // Wanted off: stopped, nothing attached.
+    assert_eq!(
+        next(
+            Some(&desired(4, Power::Off)),
+            running,
+            attach,
+            Claim::Held,
+            NOW
+        ),
+        Step::PowerDown(Why::Off)
+    );
+    assert_eq!(Step::Attach { version: 4 }.name(), "attach");
 }

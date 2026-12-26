@@ -25,7 +25,7 @@ pub(in crate::placement) fn whole(p: &Placement, lists: &mut BTreeMap<String, Li
         }
     }
     for (name, vm) in &p.vms {
-        let Some(of) = &vm.copy else {
+        let Some(of) = &vm.rare.copy else {
             assert_ne!(vm.phase, Phase::Cloning);
             continue;
         };
@@ -39,15 +39,15 @@ pub(in crate::placement) fn whole(p: &Placement, lists: &mut BTreeMap<String, Li
             _ => {}
         }
         let volumes = vm.disks.iter().filter_map(|d| p.vols.get(d));
-        for id in volumes.filter_map(|v| v.of_try.as_ref()) {
+        for id in volumes.filter_map(|v| v.rare.of_try.as_ref()) {
             assert_eq!(*id, copy.id);
         }
     }
     // A clone made for a try is a disk of a VM of that copy, always.
     for (name, vol) in &p.vols {
-        if vol.of_try.is_some() {
+        if vol.rare.of_try.is_some() {
             let vm = &p.vms[vol.attached.as_ref().unwrap()];
-            assert_eq!(vm.of_try(), vol.of_try.as_deref());
+            assert_eq!(vm.of_try(), vol.rare.of_try.as_deref());
             assert!(vm.disks.contains(name));
         }
     }
@@ -189,7 +189,7 @@ impl Run {
         for (host, id, length, owner) in there {
             let (length, owner) = (Some(length), Some(owner));
             #[rustfmt::skip]
-            self.step(Input::Volume { host, id, length, owner, why: None });
+            self.step(Input::Volume { host, id, length, owner, has: Has::default(), why: None });
             out.append(&mut self.out);
         }
         self.out = out;
@@ -271,7 +271,7 @@ impl Run {
                 Whose::Vars(vm) => self.p.vms[vm].host.clone(),
             };
             let deleting = match whose {
-                Whose::Volume(name) => self.p.vols[name].deleting.is_some(),
+                Whose::Volume(name) => self.p.vols[name].rare.deleting.is_some(),
                 Whose::Vars(vm) => matches!(
                     self.p.vms[vm].phase,
                     Phase::Deleting {
@@ -287,7 +287,7 @@ impl Run {
         for (host, id) in gone {
             let (length, owner) = (None, None);
             #[rustfmt::skip]
-            self.step(Input::Volume { host, id, length, owner, why: None });
+            self.step(Input::Volume { host, id, length, owner, has: Has::default(), why: None });
             assert_eq!(self.answers(), []);
             states.extend(self.states());
         }
@@ -603,7 +603,7 @@ fn a_copy_that_is_kept_is_promised_its_room() {
     let host = "pve-1".to_owned();
     run.step(Input::Ended { host, id });
     assert_eq!(run.desired(), []);
-    let why = run.p.vms["shop-try-db"].says.clone().unwrap();
+    let why = run.p.vms["shop-try-db"].rare.says.clone().unwrap();
     assert!(why.starts_with("its disk shop-try-db-disk1: "), "{why}");
     assert!(run.p.vms.values().all(|vm| vm.phase == Phase::Live));
     // It is as any app now: its disks grow, and stay without their VM.

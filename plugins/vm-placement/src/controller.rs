@@ -18,8 +18,8 @@ use sha2::{Digest as _, Sha256};
 use crate::body::vm_name_ok;
 use crate::pick::Machine;
 use crate::placement::{
-    Answer, Cause, Copied, FORGET, Image, Input, NetAddr, NicOut, Of, Outcome, Output, Placement,
-    where_key,
+    Answer, COUNTED, Cause, Copied, FORGET, Image, Input, NetAddr, NicOut, Of, Outcome, Output,
+    Placement, where_key,
 };
 use crate::read::{self, Facts};
 
@@ -259,6 +259,18 @@ impl Controller {
             };
             return Ok(self.stops(&host, deadline, read.at_ms));
         }
+        let cause = Cause {
+            stream: read.stream.to_owned(),
+            offset: read.offset,
+            request: decision.request,
+        };
+        if let Some(key) = &decision.key
+            && let Some(out) = self
+                .placement
+                .quota(cause.clone(), &kind, key, &decision.body)
+        {
+            return Ok(out);
+        }
         let Some(action) = crate::placement::action(&kind, &decision.body) else {
             return Ok(Vec::new());
         };
@@ -288,11 +300,7 @@ impl Controller {
             return Ok(out);
         }
         Ok(self.placement.step(Input::Decision {
-            cause: Cause {
-                stream: read.stream.to_owned(),
-                offset: read.offset,
-                request: decision.request,
-            },
+            cause,
             by,
             of: Of::kind(&kind),
             name,
@@ -579,6 +587,14 @@ fn written(output: Output) -> Written {
             (To::Out, format!("nics/{vm}"), cards)
         }
         Output::Where { vm, at } => (To::Out, where_key(&vm), at.map(|at| at.write())),
+        Output::Quota { key, quota } => {
+            let quota = quota.map(|q| bytes(&q.record()));
+            (To::Out, format!("quota/{key}"), quota)
+        }
+        Output::Used { person, used } => {
+            let used = used.map(|u| bytes(&u.record(&COUNTED)));
+            (To::Out, format!("used/{person}"), used)
+        }
         Output::Volume { name, volume } => {
             (To::Out, format!("volume/{name}"), volume.map(|v| v.write()))
         }
@@ -630,6 +646,7 @@ fn answer(a: &Answer) -> Vec<u8> {
         Of::Vm => "vm",
         Of::Volume => "volume",
         Of::Copy => "copy",
+        Of::Quota => "quota",
         Of::Machine => "machine",
     };
     said.insert(of.to_owned(), a.name.as_str().into());
@@ -656,6 +673,10 @@ fn answer(a: &Answer) -> Vec<u8> {
         }
         Outcome::Deleting => "deleting",
         Outcome::Deleted => "deleted",
+        Outcome::Taking => "taking",
+        Outcome::Taken => "taken",
+        Outcome::Restoring => "restoring",
+        Outcome::Restored => "restored",
         Outcome::Forgotten { vms, volumes } => {
             said.insert("vms".to_owned(), json!(vms));
             said.insert("volumes".to_owned(), json!(volumes));

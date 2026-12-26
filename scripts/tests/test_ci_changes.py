@@ -49,6 +49,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops", "admission"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup", "links", "storage_local_driver", "vm_driver", "admission", "controllers"})
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission", "fx", "fx_cluster"})
+        # Who keeps to a quota, who decides on one, and who shows it.
+        self.assertEqual(ran("pull_request", "plugins/quota/src/lib.rs"),
+                         {"ipam", "vm_placement", "vm_driver", "controllers", "admission", "fx", "fx_cluster", "mission_control"})
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})

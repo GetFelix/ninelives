@@ -719,7 +719,7 @@ jobs:
           persist-credentials: false
       - name: unsafe only in mod sys (0005)
         working-directory: .
-        run: python3 scripts/check_unsafe.py plugins/ipam
+        run: python3 scripts/check_unsafe.py plugins/ipam plugins/quota
       - name: Toolchain
         # Installs the version rust-toolchain.toml pins.
         run: rustup toolchain install
@@ -729,6 +729,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
         run: cargo test --locked
+      # What the controllers count quotas with, which has no job of its own.
+      - name: nl-quota
+        working-directory: plugins/quota
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -741,6 +748,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: cargo deny
+        run: cargo deny --locked check
+      - name: cargo deny, nl-quota
+        working-directory: plugins/quota
         run: cargo deny --locked check
 
   vm-backup:

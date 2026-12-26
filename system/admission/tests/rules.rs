@@ -175,6 +175,13 @@ fn every_type_needs_its_own_grant() {
         ("vm/delete", "db", json!({"volumes": "keep"})),
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
+        ("volume/snapshot", "pgdata", json!({"name": "monday"})),
+        ("volume/rollback", "pgdata", json!({"name": "monday"})),
+        (
+            "volume/delete-snapshot",
+            "pgdata",
+            json!({"name": "monday"}),
+        ),
         ("volume/delete", "pgdata", json!({})),
         (
             "volume/use-copy",
@@ -229,6 +236,8 @@ fn every_type_needs_its_own_grant() {
         ("backup/now", "db", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
+        ("quota/set", "everyone", json!({"vms": 5})),
+        ("quota/delete", "everyone", json!({})),
     ];
     assert_eq!(bodies.len(), TYPES.len());
     let mut admission = Admission::anas();
@@ -323,6 +332,23 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
     assert_eq!(admission.ask(BEN, "vm/create", "web-1", vm()), "no_grant");
 }
 
+/// What a volume held is as much a person's as the volume: another one made
+/// from it needs a grant there too.
+#[test]
+fn a_volume_from_a_snapshot_needs_a_grant_on_the_volume_it_is_of() {
+    let grants: &[&str] = &["volume.create=.*", "volume.snapshot=pgdata"];
+    let mut admission = Admission::new(&[(ANA, grants)]);
+    let from = |from: &str| json!({"size_gib": 20, "from": from});
+    let asked = admission.ask(ANA, "volume/create", "copy", from("pgdata/monday"));
+    assert_eq!(asked, "ok");
+    let asked = admission.all(ANA, "volume/create", "copy", from("mail/monday"));
+    assert_eq!(word(&asked[0]), "no_grant");
+    assert!(detail(&asked[0]).contains("volume.snapshot on mail"));
+    let name = json!({"name": "monday"});
+    let asked = admission.ask(ANA, "volume/rollback", "pgdata", name);
+    assert_eq!(asked, "no_grant");
+}
+
 /// Who may upload to one namespace may not to another, and what `images` or
 /// `nl-links` would not read is refused here.
 #[test]
@@ -390,10 +416,11 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
     let long = json!({"how": "clean", "within_s": 3601});
     assert_eq!(admission.ask(ANA, "vm/stop", "db", long), "invalid_body");
     let from = json!({"size_gib": 20, "from": "pgdata@monday"});
-    assert_eq!(
-        admission.ask(ANA, "volume/create", "v", from),
-        "not_supported"
-    );
+    let asked = admission.ask(ANA, "volume/create", "v", from);
+    assert_eq!(asked, "invalid_body");
+    let named = json!({"name": "Monday"});
+    let asked = admission.ask(ANA, "volume/snapshot", "pgdata", named);
+    assert_eq!(asked, "invalid_body");
     // Until a machine has the service that keeps the copies.
     let copies = json!({"size_gib": 20, "copies": 2});
     assert_eq!(
@@ -618,6 +645,25 @@ fn a_rule_about_machines_needs_a_view_of_them() {
     assert_eq!(delete("none"), "no_such");
     assert_eq!(delete("busy"), "ok");
     assert_eq!(delete("busy"), "no_such");
+}
+
+#[test]
+fn a_quota_is_an_operator_s_to_set_for_a_person_or_everyone() {
+    let mut admission = Admission::new(&[
+        ("p:op", &["quota.set=.*"]),
+        (ANA, &["vm.create=.*", "volume.create=.*"]),
+    ]);
+    let ana = "6d".repeat(32);
+    let mut set = |who: &str, of: &str, body: Value| admission.ask(who, "quota/set", of, body);
+    assert_eq!(set(ANA, &ana, json!({"vms": 100})), "no_grant");
+    assert_eq!(set("p:op", &ana, json!({"vms": 3})), "ok");
+    assert_eq!(set("p:op", "ana", json!({"vms": 3})), "invalid_key");
+    assert_eq!(set("p:op", "everyone", json!({})), "invalid_body");
+    assert_eq!(set("p:op", "everyone", json!({"cpus": 3})), "invalid_body");
+    let mut delete = |of: &str| admission.ask("p:op", "quota/delete", of, json!({}));
+    assert_eq!(delete("everyone"), "no_such");
+    assert_eq!(delete(&ana), "ok");
+    assert_eq!(delete(&ana), "no_such");
 }
 
 fn workload(id: &str, state: &str) -> Value {

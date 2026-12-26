@@ -696,16 +696,37 @@ fn snapshot_and_roll_back() {
         .step(&step("d0", 1, 4, Action::Grow { length: 24 * MIB }))
         .unwrap();
     store
-        .step(&step("d0", 1, 5, Action::RollBack { name: name("s1") }))
+        .step(&step(
+            "d0",
+            1,
+            5,
+            Action::RollBack {
+                name: name("s1"),
+                number: 1,
+            },
+        ))
         .unwrap();
     assert_eq!(read_at(&file(&dir, "d0"), MIB, 6), b"before");
     assert_eq!(fs::metadata(file(&dir, "d0")).unwrap().len(), 16 * MIB);
     assert_eq!(record(&dir, "d0").length, 16 * MIB);
     assert!(opened(&mut store, "d0", false).is_ok());
+    let back = |name: &str, number| Action::RollBack {
+        name: id(name),
+        number,
+    };
     assert!(matches!(
-        store.step(&step("d0", 1, 6, Action::RollBack { name: name("s9") })),
+        store.step(&step("d0", 1, 6, back("s9", 2))),
         Err(StepError::NoSnapshot)
     ));
+    // Asked for again under another key, as after a restart: what was written
+    // since stays. The next one a person asks for is another.
+    assert_eq!(record(&dir, "d0").rolled, 1);
+    write_at(&file(&dir, "d0"), MIB, b"later!");
+    store.step(&step("d0", 1, 9, back("s1", 1))).unwrap();
+    assert_eq!(read_at(&file(&dir, "d0"), MIB, 6), b"later!");
+    store.step(&step("d0", 1, 10, back("s1", 2))).unwrap();
+    assert_eq!(read_at(&file(&dir, "d0"), MIB, 6), b"before");
+    assert_eq!(record(&dir, "d0").rolled, 2);
 
     store
         .step(&step(
@@ -726,6 +747,71 @@ fn snapshot_and_roll_back() {
             Action::DeleteSnapshot { name: name("s1") },
         ))
         .unwrap();
+}
+
+#[test]
+fn a_volume_is_made_from_a_snapshot() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    let create = Action::Create {
+        length: 8 * MIB,
+        owner: id("web-1"),
+    };
+    store.step(&step("d0", 1, 1, create)).unwrap();
+    write_at(&file(&dir, "d0"), MIB, b"before");
+    let snap = Action::Snapshot { name: name("s1") };
+    store.step(&step("d0", 1, 2, snap)).unwrap();
+    write_at(&file(&dir, "d0"), MIB, b"after!");
+
+    let from = |volume: &str, snapshot: &str, length, owner: Option<&str>| {
+        let (volume, snapshot, owner) = (id(volume), id(snapshot), owner.map(id));
+        Action::CreateFromSnapshot {
+            length,
+            owner,
+            volume,
+            snapshot,
+        }
+    };
+    // Larger than the snapshot, and for no VM yet: nobody is handed it.
+    let made = || from("d0", "s1", 16 * MIB, None);
+    store.step(&step("d1", 1, 1, made())).unwrap();
+    assert_eq!(read_at(&file(&dir, "d1"), MIB, 6), b"before");
+    assert_eq!(fs::metadata(file(&dir, "d1")).unwrap().len(), 16 * MIB);
+    assert_eq!(record(&dir, "d1").owner, None);
+    assert!(matches!(
+        store.attach(&id("d1"), &id("web-1"), 5, 1, false, false),
+        Err(StepError::Owner)
+    ));
+    // Asked for again: what is in it stays, also once a VM has it.
+    write_at(&file(&dir, "d1"), MIB, b"own");
+    store.step(&step("d1", 1, 2, made())).unwrap();
+    let hand = Action::Hand { owner: id("db-1") };
+    store.step(&step("d1", 1, 3, hand)).unwrap();
+    store
+        .attach(&id("d1"), &id("db-1"), 5, 1, false, false)
+        .unwrap();
+    assert_eq!(read_at(&file(&dir, "d1"), MIB, 3), b"own");
+
+    // Too small for it, of no snapshot, of no volume: refused, with no file.
+    for (n, action) in [
+        from("d0", "s1", 4 * MIB, Some("web-1")),
+        from("d0", "s2", 8 * MIB, Some("web-1")),
+        from("d9", "s1", 8 * MIB, Some("web-1")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let why = store.step(&step("d2", 1, 1, action)).unwrap_err();
+        match (n, why) {
+            (0, StepError::BadLength) | (1 | 2, StepError::NoSnapshot) => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(!file(&dir, "d2").exists());
+    }
+    // It has nothing to do with the snapshot any more.
+    let gone = Action::DeleteSnapshot { name: name("s1") };
+    store.step(&step("d0", 1, 3, gone)).unwrap();
+    assert_eq!(read_at(&file(&dir, "d1"), MIB, 3), b"own");
 }
 
 #[test]
@@ -880,7 +966,15 @@ fn a_roll_back_that_stopped_halfway_is_finished_first() {
     assert!(snap(&dir, "d0", "s1").exists());
 
     store
-        .step(&step("d0", 1, 7, Action::RollBack { name: name("s1") }))
+        .step(&step(
+            "d0",
+            1,
+            7,
+            Action::RollBack {
+                name: name("s1"),
+                number: 1,
+            },
+        ))
         .unwrap();
     assert_eq!(record(&dir, "d0").rolling, None);
     assert!(opened(&mut store, "d0", false).is_ok());
@@ -914,7 +1008,10 @@ fn a_roll_back_says_so_before_it_replaces_the_file() {
     // be written, so the volume's file must not have been replaced.
     let blocker = dir.0.join("state").join(".d0.tmp");
     fs::create_dir(&blocker).unwrap();
-    let back = || Action::RollBack { name: name("s1") };
+    let back = || Action::RollBack {
+        name: name("s1"),
+        number: 1,
+    };
     assert!(store.step(&step("d0", 1, 3, back())).is_err());
     assert_eq!(read_at(&file(&dir, "d0"), 0, 3), b"new");
     assert!(!dir.0.join("volumes").join(".d0.tmp").exists());
@@ -1027,7 +1124,10 @@ fn a_file_a_qemu_still_has_goes_to_nobody_else() {
     // back or a delete is not.
     let snap = || Action::Snapshot { name: id("s1") };
     store.step(&step("web-1-root", 3, 2, snap())).unwrap();
-    let back = || Action::RollBack { name: id("s1") };
+    let back = || Action::RollBack {
+        name: id("s1"),
+        number: 1,
+    };
     in_use(store.step(&step("web-1-root", 3, 3, back())).map(drop));
     in_use(
         store

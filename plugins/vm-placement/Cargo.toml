@@ -8,6 +8,7 @@ description = "ninelives:vm-qemu's placement controller: admitted VM requests to
 publish = false
 
 [dependencies]
+nl-quota = { path = "../quota" }
 nl-vm-qemu = { path = "../vm-qemu" }
 serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }

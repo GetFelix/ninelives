@@ -9,7 +9,7 @@ use serde_json::json;
 use super::*;
 use crate::pick::PLUGINS;
 
-fn cause(offset: u64) -> Cause {
+pub(super) fn cause(offset: u64) -> Cause {
     Cause {
         stream: "wl.admission.out".to_owned(),
         offset,
@@ -122,6 +122,7 @@ fn volume(host: &str, id: &str, length: Option<u64>, owner: &str) -> Input {
         id: id.to_owned(),
         length,
         owner: length.map(|_| owner.to_owned()),
+        has: Has::default(),
         why: None,
     }
 }
@@ -695,10 +696,10 @@ fn where_a_volume_is_decides_where_its_vm_goes() {
         made(&mut p, 3, "two", json!({"size_gib": 1, "copies": 2})),
         Outcome::Made { host: None }
     );
-    assert!(matches!(
-        made(&mut p, 3, "c", json!({"size_gib": 1, "from": "a@before"})),
-        Outcome::Refused(Refusal::NotOffered(_))
-    ));
+    assert_eq!(
+        made(&mut p, 3, "c", json!({"size_gib": 1, "from": "a/before"})),
+        Outcome::Refused(Refusal::NoSnapshot("a/before".to_owned()))
+    );
     assert_eq!(
         made(
             &mut p,
@@ -923,14 +924,27 @@ pub(super) fn whole(p: &Placement) {
         };
         let e = promised.entry(host.clone()).or_default();
         e.need = e.need.plus(v.need());
-        if v.owner.is_some() && !v.file.gone {
+        if v.filed() && !v.file.gone {
             let l = lists.entry(host.clone()).or_default();
             l.volumes.insert(v.id.clone());
         }
     }
     copies::tests::whole(p, &mut lists);
+    snapshots::tests::whole(p);
     assert_eq!(p.promised, promised);
-    let unplaced = p.vols.values().filter(|v| v.host.is_none()).count();
+    let mut used: BTreeMap<String, Used> = BTreeMap::new();
+    let vms = p.vms.values().map(|vm| (&vm.owner, vm.used()));
+    let vols = p.vols.values().map(|v| (&v.by, v.used()));
+    for (person, one) in vms.chain(vols).filter(|(_, one)| !one.is_none()) {
+        let all = used.entry(person.clone()).or_default();
+        *all = all.plus(&one);
+    }
+    assert_eq!(p.used, used);
+    let unplaced = p
+        .vols
+        .values()
+        .filter(|v| v.host.is_none() && v.rare.two.is_none());
+    let unplaced = unplaced.count();
     assert_eq!(p.unplaced as usize, unplaced);
     assert_eq!(p.files, files);
     let some = |l: &BTreeMap<String, Lists>| -> Vec<(String, Lists)> {
@@ -962,7 +976,7 @@ fn no_step_leaves_anything_out() {
     let mut told: Vec<(String, Option<serde_json::Value>)> = Vec::new();
     let mut hosts: BTreeMap<String, String> = BTreeMap::new();
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for offset in 0..12_000 {
+    for offset in 0..24_000 {
         let mut some = || match roll(6) {
             0 => format!("try{}-a", roll(2)),
             n => format!("vm{n}"),
@@ -980,7 +994,24 @@ fn no_step_leaves_anything_out() {
         };
         let plain =
             json!({"vcpus": 1, "memory_mib": 256, "disks": [{"size_gib": 2, "boot": true}]});
-        let out = match roll(26) {
+        if roll(40) == 0 {
+            // One that some of what is there may be over already.
+            let quota = json!({"vms": roll(4), "volumes_gib": roll(12)});
+            let gone = roll(8) != 0;
+            let kind = if gone {
+                nl_quota::DELETE
+            } else {
+                nl_quota::SET
+            };
+            assert_eq!(
+                p.quota(cause(offset), kind, "everyone", &quota)
+                    .unwrap()
+                    .len(),
+                2
+            );
+        }
+        let had = p.used.clone();
+        let out = match roll(32) {
             0 | 1 => p.step(decision(offset, &name, "ninelives:vm/create@1", vm(""))),
             2 => p.step(decision(offset, &name, "ninelives:vm/create@1", plain)),
             3 => {
@@ -1038,6 +1069,24 @@ fn no_step_leaves_anything_out() {
                 let body = json!({"volumes": "keep"});
                 p.step(decision(offset, &name, "ninelives:vm/delete@1", body))
             }
+            14..=18 => {
+                let of = [volume, format!("{name}-disk0")];
+                let of = &of[usize::try_from(roll(2)).unwrap()];
+                let snap = format!("s{}", roll(3));
+                let named = json!({"name": snap});
+                let (kind, key, body) = match roll(8) {
+                    0..=2 => ("snapshot", of.clone(), named),
+                    3 | 4 => ("rollback", of.clone(), named),
+                    5 => ("delete-snapshot", of.clone(), named),
+                    _ => {
+                        let from = format!("{of}/{snap}");
+                        let body = json!({"size_gib": 1 + roll(3), "from": from});
+                        ("create", format!("d{}", roll(5)), body)
+                    }
+                };
+                let kind = format!("ninelives:volume/{kind}@1");
+                p.step(decision(offset, &key, &kind, body))
+            }
             // A driver does one thing it was told, not always the oldest.
             _ if told.is_empty() => continue,
             _ => {
@@ -1057,7 +1106,10 @@ fn no_step_leaves_anything_out() {
                         json!({"state": "ended"})
                     }
                     (Some(v), false) => {
-                        json!({"state": "present", "length": v["length"], "owner": v["owner"]})
+                        json!({"state": "present", "length": v["length"], "owner": v["owner"],
+                               "attached": (roll(8) == 0).then_some(1),
+                               "snapshots": v.get("snapshots").unwrap_or(&json!([])),
+                               "rolled": v.get("roll_back").map_or(&json!(0), |b| &b["number"])})
                     }
                     (None, false) => json!({"state": "deleted"}),
                 };
@@ -1070,6 +1122,10 @@ fn no_step_leaves_anything_out() {
             }
         };
         whole(&p);
+        for (person, has) in &p.used {
+            let had = had.get(person).copied().unwrap_or_default();
+            assert_eq!(p.quotas.of(person).allows(&had, &had, has), Ok(()));
+        }
         for o in out {
             match o {
                 Output::Desired { key, value } if !key.contains(".host.") => {
@@ -1120,6 +1176,15 @@ fn no_step_leaves_anything_out() {
         "copying",
         "copied",
         "given_up",
+        "over_quota",
+        "Taking",
+        "Taken",
+        "Restoring",
+        "Restored",
+        "running",
+        "not_ready",
+        "no_snapshot",
+        "snapshot_exists",
     ] {
         assert!(
             counts.get(what).is_some_and(|n| *n >= 10),
@@ -1581,6 +1646,93 @@ fn firmware_buses_and_a_create_left_off() {
             .unwrap()
             .is_err()
     );
+}
+
+fn used(vms: u64, memory_mib: u64, volumes: u64, volumes_gib: u64) -> Used {
+    Used {
+        vms,
+        vcpus: 2 * vms,
+        memory_mib,
+        volumes,
+        volumes_gib,
+        networks: 0,
+    }
+}
+
+fn set(p: &mut Placement, of: &str, quota: serde_json::Value) {
+    assert!(p.quota(cause(0), nl_quota::SET, of, &quota).is_some());
+}
+
+/// volumes-and-networks.md, "Quotas".
+#[test]
+fn what_would_take_a_person_over_their_quota_is_refused() {
+    let mut p = cluster();
+    let first = p.step(create(1, "web", 2048, 10));
+    let has = Output::Used {
+        person: "ann".to_owned(),
+        used: Some(used(1, 2048, 1, 10)),
+    };
+    assert!(first.contains(&has));
+    // It is less than she has, and that stays as it is.
+    set(&mut p, "everyone", json!({"memory_mib": 1024}));
+    let web = |offset, memory_mib| {
+        let disks = json!([{"volume": "web-disk0", "boot": true}]);
+        let kind = "ninelives:vm/reconfigure@1";
+        vm(offset, "web", kind, memory_mib, disks)
+    };
+    let over =
+        |what, would, limit| Outcome::Refused(Refusal::OverQuota(Over { what, would, limit }));
+    let memory = |would| over(nl_quota::What::MemoryMib, would, 1024);
+    assert_eq!(outcome(&mut p, web(2, 2050)), memory(2050));
+    assert_eq!(outcome(&mut p, web(3, 1536)), Outcome::Changed);
+    assert_eq!(outcome(&mut p, web(4, 2048)), memory(2048));
+
+    // Every way to have more of a volume, and another person is not her.
+    set(&mut p, "ann", json!({"volumes": 2, "volumes_gib": 30}));
+    let volume = |offset, name, kind: &str, gib: u32| {
+        let kind = format!("ninelives:volume/{kind}@1");
+        decision(offset, name, &kind, json!({"size_gib": gib}))
+    };
+    let gib = |would| over(nl_quota::What::VolumesGib, would, 30);
+    assert_eq!(outcome(&mut p, volume(5, "d", "create", 21)), gib(31));
+    let made = Outcome::Made { host: None };
+    assert_eq!(outcome(&mut p, volume(6, "d", "create", 19)), made);
+    assert_eq!(outcome(&mut p, volume(7, "d", "grow", 21)), gib(31));
+    assert_eq!(
+        outcome(&mut p, volume(8, "d", "grow", 20)),
+        Outcome::Changed
+    );
+    let third = over(nl_quota::What::Volumes, 3, 2);
+    assert_eq!(outcome(&mut p, create(9, "db", 512, 1)), third);
+    let mut disks = json!([{"volume": "web-disk0", "boot": true}, {"size_gib": 1}]);
+    let kind = "ninelives:vm/reconfigure@1";
+    assert_eq!(
+        outcome(&mut p, vm(10, "web", kind, 512, disks.clone())),
+        third
+    );
+    // One that she has is no more than she has.
+    disks[1] = json!({"volume": "d"});
+    assert_eq!(
+        outcome(&mut p, vm(11, "web", kind, 512, disks)),
+        Outcome::Changed
+    );
+    let mut bens = create(12, "bens", 1024, 40);
+    if let Input::Decision { by, .. } = &mut bens {
+        *by = "ben".to_owned();
+    }
+    assert!(matches!(outcome(&mut p, bens), Outcome::Placed { .. }));
+
+    // A volume is counted until it is gone.
+    p.step(vm(
+        13,
+        "web",
+        kind,
+        512,
+        json!([{"volume": "web-disk0", "boot": true}]),
+    ));
+    let gone = decision(14, "d", "ninelives:volume/delete@1", json!({}));
+    assert_eq!(outcome(&mut p, gone), Outcome::Deleting);
+    assert_eq!(p.used["ann"], used(1, 512, 2, 30));
 }
 
 /// An ISO in a CD drive (vm-images.md, "A VM names an image"): found by name

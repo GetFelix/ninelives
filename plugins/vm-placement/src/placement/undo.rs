@@ -198,7 +198,7 @@ fn available<'a>(
     let is = now
         .vols
         .get(name)
-        .filter(|v| v.deleting.is_none())
+        .filter(|v| v.rare.deleting.is_none())
         .ok_or_else(|| Left::VolumeGone(name.to_owned()))?;
     if was.is_none_or(|w| w.id != is.id) {
         return Err(Left::VolumeReplaced(name.to_owned()));

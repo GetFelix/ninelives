@@ -84,10 +84,9 @@ its machine's felixd agent is a node of. So a driver has three rights in `system
 | `stream.subscribe` | `wl.vm-placement.out`, where a driver checks each entry of the view before it acts on it |
 | `stream.publish` | `obs.<plugin>` |
 
-These take the place of the reports that 0019 has each machine write outside
-`system` and a core service, `nl-gather`, copy in with the machine's name. The
-broker now puts the publisher's name on each record itself, which says the same
-with no service between.
+A machine that is broken into can speak for no other, but it can flood these
+streams, and then requests wait
+([0019](../decisions/0019-system-programs-namespace.md#consequences)).
 
 The request bodies are in the table in
 [plan-request-shapes](https://github.com/GetFelix/ninelives/issues/504)

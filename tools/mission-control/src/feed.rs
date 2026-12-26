@@ -56,6 +56,8 @@ pub(crate) struct Feed {
     /// Every part of every page has something to show. A cluster fills only
     /// what is below; [`crate::pages::waits`] says what the rest waits for.
     pub(crate) whole: bool,
+    /// The newest felixd whose records this app reads. The sample has none.
+    pub(crate) reads_up_to: Option<&'static str>,
     pub(crate) machines: Signal<Read<Vec<Host>>>,
     pub(crate) workloads: Signal<Read<Vec<Workload>>>,
     /// Requests and what admission answered, newest first.
@@ -80,6 +82,7 @@ impl Feed {
         };
         Feed {
             whole: state.is_none(),
+            reads_up_to: None,
             machines: Signal::new(s.of(hosts, "cache.read on nodes")),
             workloads: Signal::new(s.of(workloads, "cache.read on workloads")),
             requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
@@ -94,6 +97,7 @@ impl Feed {
     pub(crate) fn unread() -> Feed {
         Feed {
             whole: false,
+            reads_up_to: None,
             machines: Signal::new(Read::Loading),
             workloads: Signal::new(Read::Loading),
             requests: Signal::new(Read::Loading),
@@ -118,11 +122,14 @@ impl Feed {
             self.machines.read(),
             self.requests.read(),
         );
-        together(&[
+        let mut all = together(&[
             ("programs", &|what| w.notice(what)),
             ("machines", &|what| m.notice(what)),
             ("requests", &|what| r.notice(what)),
-        ])
+        ]);
+        let hosts = m.value().map_or(&[][..], Vec::as_slice);
+        all.extend(self.reads_up_to.and_then(|known| ahead(hosts, known)));
+        all
     }
 }
 
@@ -368,6 +375,36 @@ pub(crate) struct Notice {
     pub(crate) bad: bool,
 }
 
+/// What to say when a machine runs a felixd newer than `known`. Records it
+/// writes in a new form are said to be unreadable where they are shown; this
+/// says why, and what to do.
+fn ahead(hosts: &[Host], known: &str) -> Option<Notice> {
+    let versions = hosts.iter().filter_map(|h| match &h.report {
+        Report::Read(says) => Some((release(&says.version)?, &says.version)),
+        _ => None,
+    });
+    let (newest, name) = versions.max()?;
+    (newest > release(known)?).then(|| Notice {
+        title: format!("This cluster runs felixd {name}, which is newer than this app."),
+        detail: format!(
+            "The app reads what felixd {known} and earlier write. Something may be missing or shown as not readable. A newer version of the app reads it."
+        ),
+        bad: false,
+    })
+}
+
+/// `1.2.3` or `1.2.3-preview.4` in the order of releases: a preview comes
+/// before the release it leads to.
+fn release(version: &str) -> Option<([u32; 3], u32)> {
+    let (numbers, preview) = match version.split_once("-preview.") {
+        Some((numbers, n)) => (numbers, n.parse().ok()?),
+        None => (version, u32::MAX),
+    };
+    let mut parts = numbers.split('.').map(|n| n.parse::<u32>().ok());
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some((numbers, preview))
+}
+
 /// A thing that is read, and its notice under a given name.
 type Named<'a> = (&'a str, &'a dyn Fn(&str) -> Option<Notice>);
 
@@ -544,6 +581,42 @@ mod tests {
             assert_eq!(read.map(|r| r.value().is_some()), Some(shows), "{name}");
         }
         assert_eq!(State::named("live"), None);
+    }
+
+    #[test]
+    fn a_cluster_newer_than_the_app_is_said() {
+        let mut hosts = crate::data::hosts();
+        // The sample's machines run 0.2.0, and one of them is lost.
+        assert!(ahead(&hosts, "0.2.0").is_none());
+        assert!(ahead(&hosts, "0.2.1-preview.1").is_none());
+        let said = ahead(&hosts, "0.2.0-preview.5").unwrap();
+        assert!(said.title.contains("felixd 0.2.0,"), "{}", said.title);
+        assert!(!said.bad);
+        // One machine is enough, as in the middle of an upgrade.
+        let says = hosts.iter_mut().find_map(|h| match &mut h.report {
+            Report::Read(says) => Some(says),
+            _ => None,
+        });
+        says.unwrap().version = "0.10.0".to_string();
+        let said = ahead(&hosts, "0.9.0").unwrap();
+        assert!(said.title.contains("0.10.0"), "{}", said.title);
+        assert!(ahead(&[], "0.9.0").is_none());
+    }
+
+    #[test]
+    fn releases_are_in_order_and_other_words_are_none() {
+        let order = [
+            "0.1.1",
+            "0.2.0-preview.5",
+            "0.2.0-preview.10",
+            "0.2.0",
+            "0.10.0",
+        ];
+        let all: Vec<_> = order.map(|v| release(v).unwrap()).into();
+        assert!(all.is_sorted());
+        for odd in ["", "0.2", "0.2.0.1", "0.2.x", "0.2.0-rc.1", "a build"] {
+            assert!(release(odd).is_none(), "{odd}");
+        }
     }
 
     #[test]

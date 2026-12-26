@@ -16,6 +16,19 @@ pub const MAX_KEYS: usize = 64;
 /// the capacity bounds them long before this does.
 pub const MAX_SNAPSHOTS: usize = 16;
 
+/// The mark of a copy made for a try (0035): the volume is promised no room
+/// and may be deleted for it. Set when the volume is made and never later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfTry {
+    /// The copy the volume is a part of, which ends whole.
+    pub copy: VolumeId,
+    /// When it ends by itself, in seconds since 1970.
+    pub ends: u64,
+    /// Ended: the file was emptied to give its room back, or is about to be.
+    /// Nobody opens it any more, and all that is left is to delete it.
+    pub ended: bool,
+}
+
 /// One volume's record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
@@ -28,6 +41,8 @@ pub struct Record {
     /// The VM the volume belongs to, set when it is made: it is handed to
     /// that VM's QEMU only (storage-local.md, L2).
     pub owner: Option<VolumeId>,
+    /// Set on a volume of a copy made for a try.
+    pub of_try: Option<OfTry>,
     /// The highest epoch an attach or a detach carried, 0 if none ever did.
     /// Either below it is refused (L3).
     pub attach: u64,
@@ -82,6 +97,14 @@ impl Record {
         if let Some(owner) = &self.owner {
             s.push_str(&format!("owner {owner}\n"));
         }
+        if let Some(t) = &self.of_try {
+            s.push_str(&format!(
+                "try {} {} {}\n",
+                t.copy,
+                t.ends,
+                if t.ended { "ended" } else { "runs" }
+            ));
+        }
         if self.attach > 0 || self.attached {
             s.push_str(&format!(
                 "attach {} {} {}\n",
@@ -131,14 +154,38 @@ impl Record {
         let mut rolling = None;
         let mut keys = VecDeque::new();
         let mut owner = None;
+        let mut of_try = None;
         let mut attach = None;
         for line in lines {
             let later = !snapshots.is_empty() || rolling.is_some() || !keys.is_empty();
             if let Some(name) = line.strip_prefix("owner ") {
-                if owner.is_some() || attach.is_some() || later {
+                if owner.is_some() || of_try.is_some() || attach.is_some() || later {
                     return Err(bad("a second or late owner"));
                 }
                 owner = Some(VolumeId::new(name).map_err(|e| bad(&format!("owner: {e}")))?);
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("try ") {
+                if of_try.is_some() || attach.is_some() || later {
+                    return Err(bad("a second or late try"));
+                }
+                let mut fields = rest.splitn(3, ' ');
+                let (Some(copy), Some(ends), Some(now)) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    return Err(bad("expected a try's copy, end and state"));
+                };
+                of_try = Some(OfTry {
+                    copy: VolumeId::new(copy).map_err(|e| bad(&format!("try: {e}")))?,
+                    ends: ends
+                        .parse()
+                        .map_err(|_| bad("a try's end is not a number"))?,
+                    ended: match now {
+                        "ended" => true,
+                        "runs" => false,
+                        _ => return Err(bad("a try is not runs or ended")),
+                    },
+                });
                 continue;
             }
             if let Some(rest) = line.strip_prefix("attach ") {
@@ -210,6 +257,9 @@ impl Record {
         if deleted && !snapshots.is_empty() {
             return Err(bad("a deleted volume with snapshots"));
         }
+        if of_try.is_some() && !snapshots.is_empty() {
+            return Err(bad("a try with snapshots"));
+        }
         if !text.is_empty() && !text.ends_with('\n') {
             return Err(bad("no final newline"));
         }
@@ -219,6 +269,7 @@ impl Record {
             length,
             deleted,
             owner,
+            of_try,
             attach,
             version,
             attached,

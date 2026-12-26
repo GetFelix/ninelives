@@ -712,6 +712,15 @@ impl Books {
             .find_map(|(hash, n)| is_most(n, self.cores.len()).then_some(hash))
     }
 
+    /// The core machines that have this hash in their books.
+    pub fn with(&self, name: &Name, version: u32, hash: &Hash) -> BTreeSet<&str> {
+        let said = self.said.get(&(name.clone(), version));
+        let said = said.into_iter().flatten();
+        said.filter(|(_, said)| said.hash == Some(*hash))
+            .map(|(node, _)| node.as_str())
+            .collect()
+    }
+
     /// Whether every core machine says that the version is ended (C9).
     /// Otherwise the ones that don't.
     pub fn not_ended(&self, name: &Name, version: u32) -> BTreeSet<&str> {

@@ -1,0 +1,64 @@
+[package]
+name = "nl-credentials-service"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "nl-credentials, the service on each core machine that keeps the credentials' books and gives a value to the service that needs it (credentials.md, 0034, #613)"
+publish = false
+
+[[bin]]
+name = "nl-credentials"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+bytes = "1.12.1"
+felix-client = "0.8.1"
+# How Felix's rules are read, and what admission's output holds. felixd's main
+# after the tag v0.2.0-preview.5, which doesn't have the rules yet.
+felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "50901bb54e54ecee8d7be153c66dbe38dabd14a9" }
+nl-credentials = { path = "../credentials" }
+nl-machine-felix = { path = "../machine-felix" }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "rand"] }
+# The control plane's rules over mutual TLS, as `nl-credentials` has it.
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std"] }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# The tests' certificates, which are the library's own.
+aws-lc-rs = { version = "1.20.0", default-features = false }
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+[profile.release]
+overflow-checks = true

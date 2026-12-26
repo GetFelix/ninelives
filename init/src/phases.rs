@@ -15,6 +15,7 @@
 use std::time::Duration;
 
 use crate::config::{self, ALL_ROLES, Kind};
+use crate::provisioning;
 use crate::service::{self, Service, latest_starts};
 
 /// One service that runs on this machine, this boot. The machine picks
@@ -41,9 +42,9 @@ pub(crate) struct Spec {
     pub(crate) holds_certificate: bool,
     /// It runs on first boot only: the join.
     pub(crate) first_boot: bool,
-    /// The `config_partition` service's `state_dir`, where it writes its
-    /// provisioning block; `None` for every other service.
-    pub(crate) provisions: Option<&'static str>,
+    /// Where a `config_partition` service writes its provisioning block,
+    /// and the block's header; `None` for every other service.
+    pub(crate) provisions: Option<provisioning::Provisions>,
 }
 
 impl Spec {
@@ -124,8 +125,9 @@ pub(crate) struct Phases {
     /// The highest phase whose services have been started.
     started: Option<u8>,
     shutdown: Option<Shutdown>,
-    /// Whether the config partition holder's launcher has been released.
-    released: bool,
+    /// Whether each provisioning partition holder's launcher has been
+    /// released, by index.
+    released: Vec<bool>,
 }
 
 impl Phases {
@@ -136,6 +138,7 @@ impl Phases {
             .map(|s| Service::new(s.kind, s.stop_timeout_s, s.run_timeout_s))
             .collect();
         let dropped = vec![false; specs.len()];
+        let released = vec![false; specs.len()];
         Phases {
             specs,
             services,
@@ -146,7 +149,7 @@ impl Phases {
             dropped,
             started: None,
             shutdown: None,
-            released: false,
+            released,
         }
     }
 
@@ -235,14 +238,14 @@ impl Phases {
         self.specs.get(index).is_some_and(|s| s.first_boot)
     }
 
-    /// The `state_dir` of the service at `index`, if it is the
+    /// Where the service at `index` writes its block, if it is a
     /// `config_partition` service.
-    pub(crate) fn provisions(&self, index: usize) -> Option<&'static str> {
+    pub(crate) fn provisions(&self, index: usize) -> Option<provisioning::Provisions> {
         self.specs.get(index).and_then(|s| s.provisions)
     }
 
-    /// Whether the service at `index` holds the config partition when
-    /// boot opened it: the join, or the `config_partition` service.
+    /// Whether the service at `index` holds a provisioning partition when
+    /// boot opened it: the join, or a `config_partition` service.
     fn holds_config_partition(&self, index: usize) -> bool {
         self.specs
             .get(index)
@@ -272,11 +275,15 @@ impl Phases {
         if let Some(service) = self.services.get_mut(index) {
             let done = service.handle(now, event);
             actions.extend(done.into_iter().map(|a| Action::Service(index, a)));
-            // The join, or the `config_partition` service, has exited 0 and
-            // its group is empty: its launcher, the only holder of the
-            // config partition after PID 1, is let go, once.
-            if !self.released && holder && service.done() {
-                self.released = true;
+            // The join, or a `config_partition` service, has exited 0 and
+            // its group is empty: its launcher, the only holder of its
+            // partition after PID 1, is let go, once.
+            if holder
+                && service.done()
+                && let Some(released) = self.released.get_mut(index)
+                && !*released
+            {
+                *released = true;
                 actions.push(Action::Service(index, service::Action::Release));
             }
         }

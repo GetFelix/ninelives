@@ -5,12 +5,16 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-The desktop app shows a real cluster on Overview, Programs, Names, Requests, Why,
-the resource tree and the request strip, and starts entries of the workload
-library there. Run opens the Library and gives the `fx run` command. The web build shows a fixed sample cluster (`src/data.rs`), marked
-"Sample data" in the top bar of every page, and sends nothing. Submit on Run and
-Stop on a program show the request they would write and are switched off in
-both.
+The desktop app shows a real cluster on Overview, Programs, Machines, Names,
+Requests, Why, Audit (requests only), the resource tree and the request strip.
+It starts entries of the workload library there and stops a program on Programs.
+Machines and each machine's page only read: draining and the other operations
+come later. Run also runs a WebAssembly module of your own: it checks it without
+compiling it (the app carries no Wasm engine, so the cluster is the first to run
+it), shows the request, and sends it as `fx run` does. The web build
+shows a fixed sample cluster (`src/data.rs`), marked "Sample data" in the top bar
+of every page, and sends nothing. There, Submit on Run and Stop on a program show
+a request and are switched off.
 
 ## Connecting to a cluster
 
@@ -47,18 +51,18 @@ the token instead.
 | Library (`/library`, `/library/<publisher>/<name>`) | What can be started without writing code, by category and with a search, and what each entry may see and be told |
 | Start (`/library/<publisher>/<name>/start`) | The form that starts an entry: its name, records and settings, what the cluster still lacks, the `fx library start` command that does the same, and admission's answer |
 | Names (`/names/<path>`) | What is at a path of the tree of names: a directory, or what a name is bound to, by whom and in whose view ([names.md](../../docs/components/names.md)) |
-| Run | Start new work: plan it against admission, then submit. On a cluster, for now, the way to the Library and the `fx run` command |
+| Run | Start new work. On a cluster, the way to the Library, and a form that runs a module of your own as `fx run` does: check, request, admission's answer. On the sample, a spec to plan |
 | Requests, under Activity (`/activity`) | What was asked for, and admission's answers: the last 50 on a cluster |
 | Why, under Activity (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
 | Stats | How the last hour, day or week went; each machine's CPU, memory, disk and network; alert rules, whether each is firing now, and where they notify |
-| Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set |
+| Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set. On a cluster: what each machine says of itself and how it stands, those needing attention first, read only |
 | Cluster, under Machines | Which machines are up and what each runs, at any past moment |
 | Capacity, under Machines | How much room is left, and what happens if a machine is lost |
-| Node (`/machines/<id>`) | One machine: summary, programs, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only |
+| Node (`/machines/<id>`) | One machine: summary, programs, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only. On a cluster: the machine's facts, the programs it holds and the virtual machines last seen on it |
 | A plugin's resources (`/r/<noun>`, `/r/<noun>/<name>`) | Drawn from the plugin's declarations ([docs/plugins.md](../../docs/plugins.md#fx-and-mission-control)): the list with its declared columns, and a resource's page with its declared sections, each drawn by a widget (fields, table, history, why, console), and its actions previewed as a request and admission's grant check. The sample has VMs, volumes and networks; VMs also sit under their host in the tree |
 | Create (`/run/<noun>`) | A create wizard on Run: steps from the plugin's create action, fields from its request schema, then the request and admission's answer: the grant, the name, the image and whether a machine serving the plugin has room |
 | Access | The tenant's roles and who holds them, what you can do and which grant you lack, and how sign-in works |
-| Audit, under Activity | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read |
+| Audit, under Activity | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read. On a cluster it reads only the requests on `sys.intake` and admission's answers, and says so |
 
 The Machines table's filter, sort, columns and grouping are in its address,
 so a view is a link.
@@ -86,7 +90,8 @@ and `horizontal-light.svg`; change those first.
 
 Needs the toolchain `rust-toolchain.toml` pins, the `wasm32-unknown-unknown`
 target and `dx` (`cargo install dioxus-cli`, 0.7). On Linux the desktop build
-also needs the WebKitGTK 4.1 development packages.
+also needs the WebKitGTK 4.1 development packages. There, Run asks for the module
+file through the desktop's file portal, or `zenity` where there is no portal.
 
 ```sh
 cargo test --locked
@@ -133,6 +138,9 @@ Xcode and has not been built yet.
 - `src/follow.rs`: fills that from a cluster, in the desktop build only.
 - `src/names.rs`: the tree of names, and what each path shows.
   `src/names/read.rs` takes it from a cluster, in the desktop build only.
+- `src/run.rs`: the form that runs a module of one's own, and what became of
+  the request. `src/running.rs` checks the module and asks the cluster, in the
+  desktop build only.
 - `src/trail.rs`: what Why shows, and a workload's last records. `src/walk.rs` reads it from a cluster, in the
   desktop build only.
 - `src/library.rs`: the workload library's entries in the pages' words. `nl-library` reads and checks them. `src/library/find.rs` groups and searches them. `src/library/form.rs` is what a person fills in to start one, `src/start.rs` what became of it, and `src/starting.rs` asks the cluster, in the desktop build only.
@@ -141,5 +149,6 @@ Xcode and has not been built yet.
 - `src/access.rs`: grants, Felix's matching rules, what each control needs,
   and the role templates.
 - `src/audit.rs`: the merged timeline, its filter and the export.
+  `src/auditing.rs` reads a cluster's requests for it, in the desktop build only.
 - `src/plan.rs`: a bulk machine action planned as admission would.
 - `src/view.rs`: a table view as an address.

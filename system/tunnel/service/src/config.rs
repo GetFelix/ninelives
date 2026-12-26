@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use nl_machine_felix::{ENVIRONMENT, Felix, incarnation};
+use nl_machine_felix::{ENVIRONMENT, Felix, INCARNATION, incarnation};
 use nl_tunnel_list::is_name;
 
 /// Where the image puts net-bridge's socket.
@@ -12,13 +12,12 @@ const SOCKET: &str = "/run/ninelives/net-bridge/taps";
 pub fn usage() -> String {
     format!(
         "\
-usage: nl-tunnel --incarnation ID [--net-bridge SOCKET]
+usage: nl-tunnel [--net-bridge SOCKET]
 
-  --incarnation ID     which joining of the cluster the machine is by, as its
-                       certificates name it: 32 hex digits
   --net-bridge SOCKET  net-bridge's socket, {SOCKET} if not given
 
-From the environment: FELIXD_NODE_ID, the machine's name, and {ENVIRONMENT}."
+From the environment: FELIXD_NODE_ID, the machine's name, {INCARNATION}, which
+joining of the cluster it is by, and {ENVIRONMENT}."
     )
 }
 
@@ -35,13 +34,11 @@ impl Config {
         args: impl IntoIterator<Item = String>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Config, String> {
-        let mut id = None;
         let mut net_bridge = PathBuf::from(SOCKET);
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
-                "--incarnation" => id = Some(incarnation(value()?)?),
                 "--net-bridge" => net_bridge = value()?.into(),
                 _ => return Err(format!("no argument is called {arg}")),
             }
@@ -52,7 +49,7 @@ impl Config {
         }
         Ok(Config {
             machine,
-            incarnation: id.ok_or("--incarnation is not given")?,
+            incarnation: incarnation(&env)?,
             net_bridge,
             felix: Felix::from(env)?,
         })

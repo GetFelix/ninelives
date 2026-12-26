@@ -25,8 +25,10 @@ repeated) has to hold under scrutiny. These rules exist so it does.
    to built or from built to running, moves its line on the
    [architecture page](https://ninelives.getfelix.dev/architecture/) too:
    `python3 site/scripts/ship.py <thing> runs <path>`
-   ([how](site/README.md#the-architecture-pages)). CI reminds you, and
-   doesn't fail for it.
+   ([how](site/README.md#the-architecture-pages)). One that meets a
+   milestone's check, or makes the roadmap's summary wrong, edits
+   `site/data/milestones.toml`. CI reminds you, and doesn't fail for it, so
+   the review looks for both.
 6. **CI decides.** `main` requires the `CI ok` check, which passes only when
    every job does. Pull requests are squash-merged.
 

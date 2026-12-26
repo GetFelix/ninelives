@@ -179,12 +179,30 @@ fn a_batch_sends_what_the_store_lacks_and_an_upload_completes() {
     let fake = Fake::default();
     let mut etags = vec![None; parts.parts.len()];
     assert_eq!(complete_body(&parts, &etags), None);
-    send_batch(&fake, &image, &parts, &links(0, total), 0, &mut etags).unwrap();
+    send_batch(
+        &fake,
+        &image,
+        &parts,
+        &links(0, total),
+        0,
+        &mut etags,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(fake.puts.lock().unwrap().len(), total as usize);
 
     // Started again: nothing is sent twice.
     let mut again = vec![None; parts.parts.len()];
-    send_batch(&fake, &image, &parts, &links(0, total), 0, &mut again).unwrap();
+    send_batch(
+        &fake,
+        &image,
+        &parts,
+        &links(0, total),
+        0,
+        &mut again,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(fake.puts.lock().unwrap().len(), total as usize);
     assert_eq!(again, etags);
 
@@ -196,14 +214,22 @@ fn a_batch_sends_what_the_store_lacks_and_an_upload_completes() {
     fake.held.lock().unwrap().get_mut(&2).unwrap().1 = [0; 32];
     let mut fresh = vec![None; parts.parts.len()];
     assert!(matches!(
-        send_batch(&fake, &image, &parts, &links(0, total), 0, &mut fresh),
+        send_batch(
+            &fake,
+            &image,
+            &parts,
+            &links(0, total),
+            0,
+            &mut fresh,
+            &mut |_| {}
+        ),
         Err(UploadError::Held(2))
     ));
     // A batch whose links do not add up.
     let mut short = links(0, total);
     short.links.pop();
     assert!(matches!(
-        send_batch(&fake, &image, &parts, &short, 0, &mut fresh),
+        send_batch(&fake, &image, &parts, &short, 0, &mut fresh, &mut |_| {}),
         Err(UploadError::Link)
     ));
     std::fs::remove_file(path).unwrap();
@@ -259,7 +285,15 @@ fn a_file_that_changed_since_the_record_sends_nothing() {
     let mut etags = vec![None; parts.parts.len()];
     let total = parts.parts.len() as u32;
     assert!(matches!(
-        send_batch(&fake, &image, &parts, &links(0, total), 0, &mut etags),
+        send_batch(
+            &fake,
+            &image,
+            &parts,
+            &links(0, total),
+            0,
+            &mut etags,
+            &mut |_| {}
+        ),
         Err(UploadError::Changed)
     ));
     assert!(!fake.puts.lock().unwrap().contains(&1));

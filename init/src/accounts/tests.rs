@@ -382,3 +382,26 @@ fn a_role_variant_runs_as_its_services_user() {
         ["passwd: uid 1102 is both felix-broker's and felix-broker-storage's"]
     );
 }
+
+/// A `run_dir`'s own group is a needed group, and must be in /etc/group.
+#[test]
+fn a_run_dirs_group_is_needed_and_must_exist() {
+    let with = |group: &str| {
+        let text = format!(
+            "{}\nrun_dir = {{ mode = 0o750, gid = 1150 }}\n",
+            VALID.trim_end()
+        );
+        let c = config::load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+        let a = parse(PASSWD.as_bytes(), format!("{GROUP}{group}").as_bytes()).unwrap();
+        compare(&c, &a).0
+    };
+    let found = with("peers:x:1150:\n");
+    assert!(!found.iter().any(|f| f.contains("peers")), "{found:#?}");
+    let found = with("");
+    assert!(
+        found
+            .iter()
+            .any(|f| f.contains("group has no gid 1150 for its `run_dir`")),
+        "{found:#?}"
+    );
+}

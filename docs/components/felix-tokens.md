@@ -30,6 +30,7 @@ tenant this exchanges into, is [formation.md](formation.md).
 |---|---|---|---|---|---|---|
 | broker | `renew-broker` | Broker control-plane client (`cp-client.pem`) | `felix-controlplane` | `credentials/broker/node.jwt` (`FELIX_NODE_TOKEN_FILE`) | `credentials/broker/node-refresh.jwt` (`FELIX_NODE_REFRESH_TOKEN_FILE`) | The broker |
 | felixd | `renew-felixd` | felixd client (`client.pem`) | `felix-broker` | `credentials/felixd/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/felixd/refresh.jwt` (`FELIXD_REFRESH_TOKEN_FILE`) | felixd ([felixd#276](https://github.com/GetFelix/felixd/issues/276), released) |
+| credentials, felixd-system and vm-console (which have [two](#two-tokens-for-one-service)), figures, tunnel, vm-qemu, storage-local, storage-replicated, guest-dhcp, links, apps | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
 
 The control plane holds no Felix principal and gets no token. The
 renewal design already says the broker's helper connects to the issuer
@@ -39,14 +40,51 @@ the control-plane client certificate, because that is the one whose
 ([issuer design](issuer.md#assertions)). So `renew-broker` holds two
 client configurations.
 
+### Two tokens for one service
+
+`felixd-system` is the felixd of a core machine that runs the system programs
+([0019](../decisions/0019-system-programs-namespace.md)). Any core machine's
+may hold the lease of `system`'s admission, and the one that does writes what
+admission accepted: records at the brokers, and streams at the control plane.
+Felix's tokens are for one or the other, so this service has a pair of files
+for each, on one certificate:
+
+| Token | Audience | Token file | Refresh file |
+|---|---|---|---|
+| For the brokers | `felix-broker` | `credentials/felixd-system/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `refresh.jwt` |
+| For the control plane | `felix-controlplane` | `credentials/felixd-system/controlplane.jwt` (`FELIX_CONTROLPLANE_TOKEN_FILE`) | `controlplane-refresh.jwt` |
+
+`renew-felixd-system` refreshes both, since felixd refreshes only its broker
+token and there is no use in two that take turns.
+
+`nl-credentials` has two in the same way: it reads the tenant's rules at the control
+plane on its own machine ([credentials.md](credentials.md#which-machines-are-core)), with
+`credentials/credentials/control.jwt` and `control-refresh.jwt`. Felix ties a refresh
+token to one audience and answers 400 to a refresh for another, so one chain can't serve
+both. An assertion buys either.
+
+`nl-vm-console` is the third, with the same two file names in `credentials/vm-console/`.
+Nobody else makes the streams of a VM's console, so it does, at the control plane. Its
+right there is `stream.create` over the namespace `system-consoles` and no more
+([formation.md](formation.md#the-cluster-tenant)).
+
+Decided: `felixd-system` is one principal, in two groups. felixd's own setup keeps a node and
+admission on two principals, so that a node that is broken into can't write
+what admission alone may. In `system` every node is a core machine that runs
+admission when its turn comes, so the one process would hold both credentials
+on every one of them, and the second principal would keep nothing from anyone.
+It would cost a second certificate for the brokers, which felixd has no
+setting for. Each group has one of felixd's roles: `felixd-core` the node role,
+as 0019 has it, and `felixd-system` admission's.
+
 ## When it exchanges
 
 A helper exchanges only when its service has no working chain. The
 service owns its tokens after the first exchange: Felix spends a refresh
 token when it is used, and a second user of the same file would present a
 spent one, which Felix treats as a replay and answers by revoking the
-whole chain. So the helper never refreshes, and it writes the files only
-when the service plainly cannot.
+whole chain. So for the broker and felixd the helper never refreshes, and it
+writes the files only when the service plainly cannot.
 
 The helper checks every 60 seconds, alongside its certificate schedule.
 The chain is dead when any of these holds:
@@ -60,6 +98,32 @@ signature: it is used only to time the helper's own action, never to trust
 anything. A broker and felixd refresh well before `exp`, so a token 10
 minutes past `exp` with an unchanged refresh file means the service tried
 and failed (the chain ended, was revoked, or the files were lost).
+
+## The services that don't refresh
+
+`nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp`, `nl-vm-console`, `nl-links`,
+`nl-apps`, the machine's drivers and `felixd-system` read their token file each time Felix asks them for a token, and do no more. Their helper is the only one that
+spends the refresh token. At its check each minute it:
+
+- **exchanges** when a file is missing, or the refresh file holds no token;
+- **refreshes** once the token has 5 minutes or less left, a third of the 900
+  seconds that Felix gives one: `POST {control plane}/v1/tenants/{t}/token/refresh`
+  with the refresh token and the audience, over TLS with the service's
+  certificate, and the answer written as an exchange's is. Right after an
+  exchange as well, because that first token lives only as long as the
+  assertion did, a minute;
+- **exchanges after a refresh that Felix refused** with 400, 401 or 403: the
+  token was spent, ran out or was revoked. If the chain was never refreshed yet,
+  the principal itself is the likelier cause, and it waits as after any other
+  failure, so that a revoked machine doesn't use up its assertions;
+- **tries again in a minute** when nobody answered. That costs the issuer nothing.
+
+An answer that was lost on the way does no harm: Felix 0.8.1 takes the same
+refresh token again for a moment, and after that the helper exchanges.
+
+One more process with its own certificate and key per service would be the
+other way, and each service doing it itself a third. This one adds no code to
+them, and the helper already has all it needs.
 
 ## One exchange
 
@@ -111,7 +175,7 @@ Added to the renewal design's [Privileges](renew.md#privileges):
 
 | | |
 |---|---|
-| Landlock write | The two token files are in `$DATA/credentials/<service>`, which it already writes |
+| Landlock write | The token files are in `$DATA/credentials/<service>`, which it already writes |
 | Network | TCP to the control plane's API port (8443), beside the issuer's 7443 |
 | Seccomp | No new calls: the exchange is the same TLS client as Assert |
 

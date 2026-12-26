@@ -42,7 +42,10 @@ fn a_vm_entry() {
         (Some("vm-7f3c-vars"), &Source::Volume("vm-7f3c-data".into()))
     );
     assert_eq!(d.spec.nics[1].mac.to_string(), "52:54:00:12:34:57");
-    assert_eq!((d.spec.nics[0].vlan, d.spec.nics[1].vlan), (120, 4094));
+    assert_eq!(
+        (d.spec.nics[0].vlan, d.spec.nics[1].vlan),
+        (Some(120), Some(4094))
+    );
     let c = d.spec.cloud_init.unwrap();
     assert_eq!(
         c.networks,
@@ -60,6 +63,43 @@ fn a_vm_entry() {
     let d = vm_desired(&id(), 1, off.as_bytes()).unwrap();
     assert_eq!(d.power, Power::Off);
     assert!(d.spec.nics.is_empty() && d.spec.cloud_init.is_none());
+    // A stop with nothing asked is the default: the power button and the
+    // driver's own time.
+    assert_eq!(d.stop, nl_vm_qemu::Stop::default());
+}
+
+/// vm/stop@1's `how` and `within_s`, which vm-placement writes only when
+/// the stop asked for one of them; an hour at most.
+#[test]
+fn a_stops_way_and_time() {
+    let base: serde_json::Value = serde_json::from_str(VM).unwrap();
+    let read = |stop: serde_json::Value| {
+        let mut v = base.clone();
+        v["power"] = "off".into();
+        v["stop"] = stop;
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+    };
+    let forced = read(serde_json::json!({"how": "forced"})).unwrap().stop;
+    assert!(forced.forced && forced.within_ms.is_none());
+    let within = read(serde_json::json!({"how": "clean", "within_s": 30}))
+        .unwrap()
+        .stop;
+    assert_eq!(
+        within,
+        nl_vm_qemu::Stop {
+            forced: false,
+            within_ms: Some(30_000)
+        }
+    );
+    assert!(read(serde_json::json!({"how": "clean", "within_s": 3600})).is_ok());
+    for bad in [
+        serde_json::json!({"how": "clean", "within_s": 3601}),
+        serde_json::json!({"how": "gentle"}),
+        serde_json::json!({"within_s": 5}),
+        serde_json::json!({"how": "forced", "now": true}),
+    ] {
+        assert!(read(bad.clone()).is_err(), "{bad}");
+    }
 }
 
 /// An entry from before there was a choice reads as it did, so no VM restarts
@@ -96,6 +136,15 @@ fn firmware_and_buses() {
     assert!(read(&v).is_err());
 }
 
+/// A card with its cable out says so.
+#[test]
+fn a_card_on_no_network() {
+    let mut v: serde_json::Value = serde_json::from_str(VM).unwrap();
+    v["spec"]["nics"][0]["vlan"] = serde_json::Value::Null;
+    let d = vm_desired(&id(), 1, v.to_string().as_bytes()).unwrap();
+    assert_eq!((d.spec.nics[0].vlan, d.spec.nics.len()), (None, 2));
+}
+
 #[test]
 fn refused_vm_entries() {
     let base: serde_json::Value = serde_json::from_str(VM).unwrap();
@@ -111,8 +160,8 @@ fn refused_vm_entries() {
     assert!(with(&|v| v["spec"]["vcpus"] = 0.into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "01:00:5e:00:00:01".into()).is_err());
     assert!(with(&|v| v["spec"]["nics"][0]["mac"] = "52:54:00:12:34".into()).is_err());
-    // Every NIC names its network: a VLAN from 1 to 4094, or a tunnel.
-    assert!(with(&|v| v["spec"]["nics"][0]["vlan"] = 0.into()).is_err());
+    // Every NIC names its network: the machines' own, a VLAN, or a tunnel.
+    assert!(with(&|v| v["spec"]["nics"][0]["vlan"] = 0.into()).is_ok());
     assert!(with(&|v| v["spec"]["nics"][1]["vlan"] = 4095.into()).is_err());
     assert!(
         with(&|v| v["spec"]["nics"][0]
@@ -183,24 +232,74 @@ fn keys() {
 #[test]
 fn statuses() {
     assert_eq!(
-        status(Qemu::Running { version: 3 }, true)["state"],
+        status(Qemu::Running { version: 3 }, true, false, false, false)["state"],
         "running"
     );
-    assert_eq!(status(Qemu::Running { version: 3 }, true)["version"], 3);
+    assert_eq!(
+        status(Qemu::Running { version: 3 }, true, false, false, false)["version"],
+        3
+    );
     assert_eq!(
         status(
             Qemu::Exited {
                 at: 1,
                 asked: false
             },
-            true
+            true,
+            false,
+            false,
+            false
         )["state"],
         "crashed"
     );
-    assert_eq!(status(Qemu::Fenced, true)["state"], "fenced");
+    assert_eq!(
+        status(Qemu::Fenced, true, false, false, false)["state"],
+        "fenced"
+    );
+    // A copy's VM that waits for room runs, and says why it does nothing.
+    let stands = status(Qemu::Running { version: 3 }, true, true, false, false);
+    assert_eq!(
+        (&stands["state"], &stands["paused"]),
+        (&"running".into(), &"room".into())
+    );
+    assert!(
+        status(Qemu::Fenced, true, false, false, false)
+            .get("paused")
+            .is_none()
+    );
+    // A guest that powered itself off is stopped, and says by whom.
+    let off = status(
+        Qemu::Exited { at: 1, asked: true },
+        true,
+        false,
+        false,
+        true,
+    );
+    assert_eq!(
+        (&off["state"], &off["by"]),
+        (&"stopped".into(), &"guest".into())
+    );
+    assert!(
+        status(Qemu::Absent, false, false, false, false)
+            .get("by")
+            .is_none()
+    );
+    // A guest QEMU holds still after a write found no room says so, and
+    // runs: it goes on once there is room.
+    let full = status(Qemu::Running { version: 3 }, true, false, true, false);
+    assert_eq!(
+        (&full["state"], &full["paused"]),
+        (&"running".into(), &"disk-full".into())
+    );
     // Whether anything of it is here, for the placement controller.
-    assert_eq!(status(Qemu::Absent, false)["here"], false);
-    assert_eq!(status(Qemu::Running { version: 3 }, true)["here"], true);
+    assert_eq!(
+        status(Qemu::Absent, false, false, false, false)["here"],
+        false
+    );
+    assert_eq!(
+        status(Qemu::Running { version: 3 }, true, false, false, false)["here"],
+        true
+    );
 }
 
 const APP_VM: &str = r#"{
@@ -258,4 +357,72 @@ fn an_app_entry_that_does_not_hold() {
         r#""cloud_init": {"user": "ops", "host_name": "web-1", "networks": []}, "app":"#,
     );
     assert!(vm_desired(&id(), 2, both.as_bytes()).is_err());
+}
+
+/// A disk of two copies names its provider and the start it is opened for;
+/// a provider without its start, another provider, or either on an image is
+/// no entry.
+#[test]
+fn a_disk_of_two_copies_names_its_provider_and_start() {
+    let data = r#"{"volume": "vm-7f3c-data", "serial": "v-data"}"#;
+    let two =
+        r#"{"volume": "v1f-d1", "provider": "storage-replicated", "start": 3, "serial": "v-data"}"#;
+    let d = vm_desired(&id(), 2, APP_VM.replace(data, two).as_bytes()).unwrap();
+    assert_eq!(
+        d.spec.disks[2].source,
+        Source::Replicated {
+            volume: "v1f-d1".into(),
+            start: 3
+        }
+    );
+    for disk in [
+        r#"{"volume": "v1f-d1", "provider": "storage-replicated", "serial": "v-data"}"#,
+        r#"{"volume": "v1f-d1", "start": 3, "serial": "v-data"}"#,
+        r#"{"volume": "v1f-d1", "provider": "ceph", "start": 3, "serial": "v-data"}"#,
+        r#"{"image": "abababababababababababababababababababababababababababababababab", "namespace": "acme", "provider": "storage-replicated", "start": 3, "serial": "v-data", "read_only": true}"#,
+    ] {
+        assert!(
+            vm_desired(&id(), 2, APP_VM.replace(data, disk).as_bytes()).is_err(),
+            "{disk}"
+        );
+    }
+}
+
+/// An ISO on a CD drive: `bus: cd` with an image, read-only; with a volume it
+/// doesn't read, since a CD drive is never written.
+#[test]
+fn an_iso_on_a_cd_drive() {
+    let mut v: serde_json::Value = serde_json::from_str(VM).unwrap();
+    let iso = serde_json::json!({"image": "cd".repeat(32), "namespace": "acme", "serial": "cd0",
+        "bus": "cd", "read_only": true});
+    v["spec"]["disks"].as_array_mut().unwrap().push(iso.clone());
+    let d = vm_desired(&id(), 1, v.to_string().as_bytes()).unwrap();
+    let cd = d.spec.disks.last().unwrap();
+    assert_eq!(cd.bus, nl_vm_qemu::Bus::Cd);
+    assert!(matches!(&cd.source, Source::Image { namespace, .. } if namespace == "acme"));
+    let mut written = v.clone();
+    let last = written["spec"]["disks"].as_array().unwrap().len() - 1;
+    written["spec"]["disks"][last]["read_only"] = false.into();
+    assert!(vm_desired(&id(), 1, written.to_string().as_bytes()).is_err());
+}
+
+/// vm/restart@1: the entry counts the restarts asked for, none if it doesn't say.
+#[test]
+fn an_entrys_restarts() {
+    let mut v: serde_json::Value = serde_json::from_str(VM).unwrap();
+    assert_eq!(
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+            .unwrap()
+            .restarts,
+        0
+    );
+    v["restarts"] = 3.into();
+    assert_eq!(
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+            .unwrap()
+            .restarts,
+        3
+    );
+    v["restarts"] = (-1).into();
+    assert!(vm_desired(&id(), 1, v.to_string().as_bytes()).is_err());
 }

@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
 
 use nl_vm_placement::controller::{
-    Controller, DECISIONS, NETWORKS, NotTaken, Read, Settings, To, principal,
+    Controller, DECISIONS, IMAGES, NETWORKS, NotTaken, Read, Settings, To, principal,
 };
 use runtime::{Limits, Module, Record, T, Taken, Workload, chance, run, step};
 use serde_json::{Value, json};
@@ -28,6 +28,8 @@ const INC: &str = "0123456789abcdef0123456789abcdef";
 const KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ann@laptop";
 const SET: &[(&str, &str)] = &[("issuer", ISSUER)];
+
+const COPY: &str = "vm-qemu.copy.";
 
 fn module() -> &'static Module {
     static BUILT: OnceLock<Module> = OnceLock::new();
@@ -52,7 +54,9 @@ fn network(name: &str, vlan: u16) -> Record {
         stream: NETWORKS,
         at: T,
         key: format!("network/{name}"),
-        payload: json!({"format": 1, "vlan": vlan}).to_string(),
+        payload: json!({"format": 1, "vlan": vlan, "subnet": "10.7.0.0/24",
+            "gateway": "10.7.0.1", "dns": ["10.7.0.2"]})
+        .to_string(),
         publisher: None,
     }
 }
@@ -91,9 +95,36 @@ struct Drivers {
     /// Where each resource is.
     on: BTreeMap<String, String>,
     say: VecDeque<Record>,
+    /// The card that ipam last leased an address to, by its VM.
+    leased: BTreeMap<String, String>,
+}
+
+/// ipam's lease of an address to the VM's first card.
+fn lease(vm: &str, mac: &str) -> Record {
+    let last = mac.bytes().fold(0, u8::wrapping_add).max(10);
+    Record {
+        stream: NETWORKS,
+        at: T,
+        key: format!("lease/{vm}/0"),
+        payload: json!({"format": 1, "mac": mac, "address": format!("10.7.0.{last}")}).to_string(),
+        publisher: None,
+    }
 }
 
 impl Drivers {
+    /// ipam's leases, for a run without it: one for each new first card.
+    fn lease(&mut self, out: &[(String, String, String)]) {
+        for (_, key, value) in out {
+            let entry: Value = serde_json::from_str(value).unwrap_or_default();
+            if let Some(vm) = key.strip_prefix("vm-qemu.vm.")
+                && let Some(mac) = entry["spec"]["nics"][0]["mac"].as_str()
+                && self.leased.insert(vm.to_owned(), mac.to_owned()).as_deref() != Some(mac)
+            {
+                self.say.push_back(lease(vm, mac));
+            }
+        }
+    }
+
     fn told(&mut self, out: &[(String, String, String)]) {
         for (_, vm, at) in out.iter().filter(|(_, k, _)| k.starts_with("vm/")) {
             if let Ok(at) = serde_json::from_str::<Value>(at) {
@@ -109,14 +140,28 @@ impl Drivers {
             if let Some(host) = value.as_ref().and_then(|v| v["host"].as_str()) {
                 self.on.insert(key.clone(), host.to_owned());
             }
+            if let Some((_, host)) = key.strip_prefix(COPY).and_then(|k| k.split_once('.')) {
+                self.on.insert(key.clone(), host.to_owned());
+            }
+            // Of a copy that was given up: nothing was ever written of it.
+            let Some(on) = self.on.get(key) else {
+                continue;
+            };
             let status = match (value, key.starts_with("vm-qemu.")) {
+                (Some(v), _) if key.starts_with(COPY) => match v["do"].as_str().unwrap() {
+                    "ready" => json!({"state": "ready", "here": true}),
+                    "clone" => json!({"state": "cloned", "here": true}),
+                    _ => json!({"state": "done", "still_ms": 8, "here": true}),
+                },
+                (None, _) if key.starts_with(COPY) => json!({"state": "new", "here": false}),
                 (v, true) => json!({"state": "running", "here": v.is_some()}),
                 (Some(v), false) => {
-                    json!({"state": "present", "length": v["length"], "owner": v["owner"]})
+                    json!({"state": "present", "length": v["length"], "owner": v["owner"],
+                        "snapshots": v["snapshots"], "rolled": v["roll_back"]["number"]})
                 }
                 (None, false) => json!({"state": "deleted"}),
             };
-            self.say.push_back(said(&self.on[key], key, &status));
+            self.say.push_back(said(on, key, &status));
         }
     }
 }
@@ -156,17 +201,45 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
         let body = json!({"boot": "x", "deadline": T / 1000 + at * 10 + 60});
         return asked(at, by, "node/reboot", "b", body);
     }
-    let nics = json!([{"network": "prod"}, {"network": "lab"}]);
-    match roll(12) {
+    if roll(20) == 0 {
+        let what = ["vms", "volumes_gib"][usize::try_from(roll(2)).unwrap()];
+        return match roll(3) {
+            0 => asked(
+                at,
+                by,
+                "quota/set",
+                "everyone",
+                json!({ what: 2 + roll(6) }),
+            ),
+            _ => asked(at, by, "quota/delete", "everyone", json!({})),
+        };
+    }
+    // Late, since a machine that is gone for good isn't heard again.
+    if at > 900 && at.is_multiple_of(20) {
+        let host = ["a", "b", "c"][at as usize / 20 % 3];
+        return asked(at, by, "node/forget", host, json!({}));
+    }
+    let mut nics = json!([{"network": "prod"}, {"network": "lab"}]);
+    if roll(3) == 0 {
+        nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
+    }
+    let bus = ["virtio", "scsi", "sata"][at as usize % 3];
+    match roll(17) {
         0..=2 => {
-            let body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
+            let mut body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
                 "disks": [{"size_gib": 1, "boot": true}, {"size_gib": 2}],
                 "cloud_init": {"user": "ann", "ssh_keys": [KEY]}});
+            // Now and then an imported system's: BIOS, SCSI and SATA, left off.
+            if roll(3) == 0 {
+                body["firmware"] = json!("bios");
+                body["start"] = json!(false);
+                body["disks"][0]["bus"] = json!("scsi");
+                body["disks"][1]["bus"] = json!("sata");
+            }
             asked(at, by, "vm/create", &vm, body)
         }
         3 | 4 => {
-            let disks =
-                json!([{"volume": format!("{vm}-disk0"), "boot": true}, {"volume": volume}]);
+            let disks = json!([{"volume": format!("{vm}-disk0"), "boot": true, "bus": bus}, {"volume": volume}]);
             let body = json!({"vcpus": 2, "memory_mib": 2048, "nics": nics, "disks": disks,
                 "on": ["ssd"]});
             asked(at, by, "vm/reconfigure", &vm, body)
@@ -176,7 +249,16 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
             asked(at, by, "vm/delete", &vm, json!({"volumes": volumes}))
         }
         6 => asked(at, by, "vm/start", &vm, json!({})),
-        7 => asked(at, by, "vm/stop", &vm, json!({"how": "clean"})),
+        7 => {
+            let how = [
+                json!({"how": "clean"}),
+                json!({"how": "forced"}),
+                json!({"how": "clean", "within_s": 30}),
+            ];
+            // A stop, or a restart with the same ways.
+            let kind = ["vm/stop", "vm/restart"][(at / 3) as usize % 2];
+            asked(at, by, kind, &vm, how[at as usize % how.len()].clone())
+        }
         8 | 9 => asked(at, by, "volume/create", &volume, json!({"size_gib": 3})),
         10 => asked(
             at,
@@ -185,7 +267,28 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
             &volume,
             json!({"size_gib": 4 + roll(4)}),
         ),
-        _ => asked(at, by, "volume/delete", &volume, json!({})),
+        11 => asked(at, by, "volume/delete", &volume, json!({})),
+        12 => {
+            let vms = json!({"try-1": {"of": vm}, "try-2": {"of": format!("vm{}", roll(8))}});
+            let body = json!({"ends": 9, "vms": vms, "networks": {}});
+            asked(at, by, "vm/copy", "try", body)
+        }
+        13..=15 => {
+            let of = [volume, format!("{vm}-disk1")][at as usize % 2].clone();
+            let name = json!({"name": format!("s{}", roll(2))});
+            let from = json!({"size_gib": 4, "from": format!("{of}/s{}", roll(2))});
+            match roll(7) {
+                0..=2 => asked(at, by, "volume/snapshot", &of, name),
+                3 | 4 => asked(at, by, "volume/rollback", &of, name),
+                5 => asked(at, by, "volume/delete-snapshot", &of, name),
+                _ => asked(at, by, "volume/create", &format!("d{}", roll(6)), from),
+            }
+        }
+        _ if roll(3) == 0 => asked(at, by, "vm/keep", "try", json!({})),
+        _ => {
+            let vm = format!("try-{}", 1 + roll(2));
+            asked(at, by, "vm/delete", &vm, json!({"volumes": "delete"}))
+        }
     }
 }
 
@@ -202,8 +305,9 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         first.extend(machine(host, 16, 16_384));
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
-    let (mut quiet, mut stops) = (0, 0);
-    for n in 0..900 {
+    let (mut quiet, mut stops, mut copied, mut taken) = (0, 0, 0, 0);
+    let (mut over, mut fixed, mut gone) = (0, 0, 0);
+    for n in 0..1_200 {
         let mut record = match first.pop_front() {
             Some(first) => first,
             // A machine says what it has, or has been quiet for a while.
@@ -231,16 +335,33 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                 answers += out.iter().filter(|(name, ..)| name == "answers").count();
                 running += out.iter().filter(|(.., v)| v.contains("\"spec\":")).count();
                 quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
+                copied += out.iter().filter(|(.., v)| v.contains("copied")).count();
+                over += out.iter().filter(|(.., v)| v.contains("quota of")).count();
+                taken += out.iter().filter(|(.., v)| v.contains("\"taken\"")).count();
                 stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
+                gone += out
+                    .iter()
+                    .filter(|(.., v)| v.contains("\"forgotten\""))
+                    .count();
+                fixed += out.iter().filter(|(.., v)| v.contains("/24\"")).count();
                 drivers.told(&out);
+                drivers.lease(&out);
             }
             Err(_) => rejected += 1,
         }
     }
     assert!(
-        answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 5,
-        "{answers} {running} {rejected} {quiet} {stops}"
+        answers > 300
+            && running > 30
+            && rejected > 20
+            && quiet > 5
+            && stops > 3
+            && copied > 2
+            && taken > 3
+            && over > 9,
+        "{answers} {running} {rejected} {quiet} {stops} {copied} {taken} {over}"
     );
+    assert!(fixed > 10 && gone > 0, "{fixed} {gone}");
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
     assert_eq!(seen, controller.inspect());
@@ -265,6 +386,7 @@ fn it_starts_only_with_an_issuer_and_stops_at_a_stream_it_doesnt_know() {
 struct System {
     vms: Workload,
     addresses: Workload,
+    images: Workload,
     drivers: Drivers,
     offset: u64,
     /// The latest record of each key that ipam wrote, and vm-placement.
@@ -277,16 +399,18 @@ impl System {
         while let Some(record) = all.pop_front().or_else(|| self.drivers.say.pop_front()) {
             self.offset += 1;
             let own = record.stream == "wl.vm-placement.out";
-            if !own && record.stream != NETWORKS {
+            if !own {
                 let out = run(&mut self.vms, self.offset, &record).unwrap();
                 self.drivers.told(&out);
                 self.keep("vm-placement", "wl.vm-placement.out", out, &mut all);
-            } else if !own {
-                run(&mut self.vms, self.offset, &record).unwrap();
             }
             if [DECISIONS, "wl.vm-placement.out"].contains(&record.stream) {
                 let out = run(&mut self.addresses, self.offset, &record).unwrap();
                 self.keep("ipam", NETWORKS, out, &mut all);
+            }
+            if record.stream == DECISIONS {
+                let out = run(&mut self.images, self.offset, &record).unwrap();
+                self.keep("images", IMAGES, out, &mut all);
             }
         }
     }
@@ -328,9 +452,11 @@ impl System {
 #[test]
 fn a_network_and_a_vm_by_request() {
     let addresses = Module::build("nl-ipam-workload");
+    let images = Module::build("nl-images-workload");
     let mut system = System {
         vms: module().load(SET).unwrap(),
         addresses: addresses.load(&[("lease-seconds", "600")]).unwrap(),
+        images: images.load(&[]).unwrap(),
         drivers: Drivers::default(),
         offset: 0,
         seen: BTreeMap::new(),
@@ -341,10 +467,30 @@ fn a_network_and_a_vm_by_request() {
     let prod = json!({"kind": "private", "subnet": "10.7.0.0/24",
         "pool": ["10.7.0.10", "10.7.0.250"]});
     system.put(asked(1, "p:ann", "network/create", "prod", prod));
+    let id = "ab".repeat(32);
+    let debian = json!({"id": id, "kind": "disk", "length": 8 << 20, "present": "Dw==",
+        "key": "BwcH".repeat(20), "part": 256 << 20, "parts": [id], "upload": "up-1"});
+    system.put(asked(
+        1,
+        "p:ann",
+        "image/create",
+        "public_debian-13",
+        debian,
+    ));
+    let finish = json!({"id": id});
+    system.put(asked(
+        1,
+        "p:ann",
+        "image/finish",
+        "public_debian-13",
+        finish,
+    ));
     let disk = json!({"size_gib": 5});
     system.put(asked(2, "p:ann", "volume/create", "data", disk));
     let web = json!({"vcpus": 1, "memory_mib": 1024, "nics": [{"network": "prod"}],
-        "disks": [{"size_gib": 1, "boot": true}, {"volume": "data"}]});
+        "disks": [{"size_gib": 1, "boot": true, "image": "public/debian-13"},
+            {"volume": "data"}],
+        "cloud_init": {"user": "ann", "ssh_keys": [KEY]}});
     system.put(asked(3, "p:ann", "vm/create", "web", web));
 
     let entry = system
@@ -358,6 +504,11 @@ fn a_network_and_a_vm_by_request() {
         (&lease["mac"], &made["vlan"])
     );
     assert_eq!(lease["address"], "10.7.0.10");
+    // The guest is told its lease as a static address.
+    assert_eq!(
+        entry["spec"]["cloud_init"]["networks"][0]["address"],
+        "10.7.0.10/24"
+    );
     assert_eq!(entry["spec"]["disks"].as_array().unwrap().len(), 2);
     assert_eq!(
         system
@@ -365,13 +516,99 @@ fn a_network_and_a_vm_by_request() {
             .unwrap()["vms"],
         json!(["web"])
     );
+    let filled = system.seen.iter().filter(|((output, key), value)| {
+        output == "vm-placement desired"
+            && key.starts_with("storage-local.volume.")
+            && value.contains(&format!("\"image\":\"public/{id}\""))
+    });
+    assert_eq!(filled.count(), 1);
     let data = system.get("vm-placement out", "volume/data").unwrap();
     assert_eq!((&data["vm"], &data["host"]), (&json!("web"), &json!("a")));
 
+    // The same VM with an address of its own, outside the pool.
+    let web = json!({"vcpus": 1, "memory_mib": 1024,
+        "nics": [{"network": "prod", "address": "10.7.0.5"}],
+        "disks": [{"volume": "web-disk0", "boot": true}, {"volume": "data"}]});
+    system.put(asked(4, "p:ann", "vm/reconfigure", "web", web));
+    let now = system.get("ipam out", "lease/web/0").unwrap();
+    assert_eq!(
+        (&now["address"], &now["mac"]),
+        (&json!("10.7.0.5"), &lease["mac"])
+    );
+
+    // A copy of it, on a copy of its network: the same card and address, on
+    // another number.
+    let copy = json!({"ends": 9, "vms": {"try-web": {"of": "web"}},
+        "networks": {"prod": "try-prod"}});
+    system.put(asked(8, "p:ann", "vm/copy", "try", copy));
+    assert_eq!(
+        system.get("vm-placement desired", "vm-qemu.vm.try-web"),
+        None
+    );
+    let of = json!({"of": "prod", "copy": "try"});
+    system.put(asked(8, "p:ann", "network/copy", "try-prod", of));
+    let entry = system
+        .get("vm-placement desired", "vm-qemu.vm.try-web")
+        .unwrap();
+    let vlan =
+        |name: &str| system.get("ipam out", &format!("network/{name}")).unwrap()["vlan"].clone();
+    assert_ne!(vlan("try-prod"), vlan("prod"));
+    let theirs = system.get("ipam out", "lease/try-web/0").unwrap();
+    assert_eq!(entry["spec"]["nics"][0]["vlan"], vlan("try-prod"));
+    for field in ["mac", "address"] {
+        assert_eq!(theirs[field], now[field]);
+    }
+    system.put(asked(
+        9,
+        "p:ann",
+        "vm/delete",
+        "try-web",
+        json!({"volumes": "delete"}),
+    ));
+    system.put(asked(9, "p:ann", "network/delete", "try-prod", json!({})));
+
+    // Its volume at a moment, back to it, and another volume from it.
+    system.put(asked(
+        10,
+        "p:ann",
+        "vm/stop",
+        "web",
+        json!({"how": "clean"}),
+    ));
+    let before = json!({"name": "before"});
+    let ask = |kind, body: &Value| asked(11, "p:ann", kind, "data", body.clone());
+    system.put(ask("volume/snapshot", &before));
+    system.put(ask("volume/rollback", &before));
+    let from = json!({"size_gib": 6, "from": "data/before"});
+    system.put(asked(12, "p:ann", "volume/create", "more", from));
+    system.put(ask("volume/delete-snapshot", &before));
+    let done = |outcome: &str| {
+        let is = format!("\"outcome\":\"{outcome}\"");
+        let mut answers = system
+            .seen
+            .iter()
+            .filter(|((o, _), _)| o.ends_with("answers"));
+        answers.any(|(_, v)| v.contains(&is) && v.contains("\"volume\":\"data\""))
+    };
+    assert!(done("taken") && done("restored") && done("deleted"));
+    let more = system.get("vm-placement out", "volume/more").unwrap();
+    assert_eq!(
+        (&more["from"], &more["host"]),
+        (&json!("data/before"), &json!("a"))
+    );
+    system.put(asked(13, "p:ann", "volume/delete", "more", json!({})));
+
     let body = json!({"volumes": "delete"});
-    system.put(asked(4, "p:ann", "vm/delete", "web", body));
-    system.put(asked(5, "p:ann", "volume/delete", "data", json!({})));
-    system.put(asked(6, "p:ann", "network/delete", "prod", json!({})));
+    system.put(asked(5, "p:ann", "vm/delete", "web", body));
+    system.put(asked(6, "p:ann", "volume/delete", "data", json!({})));
+    system.put(asked(7, "p:ann", "network/delete", "prod", json!({})));
+    system.put(asked(
+        7,
+        "p:ann",
+        "image/delete",
+        "public_debian-13",
+        json!({}),
+    ));
     let left: Vec<_> = system
         .seen
         .iter()
@@ -424,6 +661,19 @@ fn a_large_cluster_stays_far_below_the_limits() {
         all.concat()
     };
     step(&mut workload, network("prod", 3000));
+    // As many images as the library has at most.
+    for n in 0..4_096u64 {
+        let image = json!({"format": 1, "id": format!("{n:064x}"), "kind": "disk",
+            "length": 3u64 << 30, "state": "uploaded"});
+        let record = Record {
+            stream: IMAGES,
+            at: T,
+            key: format!("image/public/debian-{n}"),
+            payload: image.to_string(),
+            publisher: None,
+        };
+        step(&mut workload, record);
+    }
     for host in 0..200 {
         for record in machine(&format!("m{host:03}"), 64, 65_536) {
             step(&mut workload, record);
@@ -431,7 +681,8 @@ fn a_large_cluster_stays_far_below_the_limits() {
     }
     let body = |mib: u64| {
         json!({"vcpus": 2, "memory_mib": mib, "nics": [{"network": "prod"}],
-            "disks": [{"size_gib": 10, "boot": true}, {"size_gib": 20}, {"size_gib": 30}],
+            "disks": [{"size_gib": 10, "boot": true, "image": "public/debian-4095"},
+                {"size_gib": 20}, {"size_gib": 30}],
             "cloud_init": {"user": "ann", "ssh_keys": [KEY, KEY, KEY]}})
     };
     for vm in 0..5_000u64 {

@@ -1,14 +1,15 @@
 //! What the VM driver reads from the placement controller's view `desired`,
 //! as JSON, and what it writes as a VM's status in its observed entry.
 //!
-//! Two kinds of desired entry concern it:
+//! Three kinds of desired entry concern it:
 //!
 //! - `vm-qemu.host.<host>`, which the placement controller writes: the VMs
 //!   placed on the host, by id. The driver follows this one key and claims
 //!   each VM it lists, so it needs no listing of the cache.
 //! - `vm-qemu.vm.<id>`, one per VM: its power state and spec.
+//! - `vm-qemu.copy.<copy>.<host>`, this host's part of a copy ([`crate::copy`]).
 //!
-//! Both are read strictly: an unknown field, a format other than this
+//! All are read strictly: an unknown field, a format other than this
 //! build's, or a spec `VmSpec::check` refuses is an error, and the driver
 //! acts on nothing from that entry.
 
@@ -16,8 +17,8 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, Result, bail};
 use nl_vm_qemu::{
-    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Qemu, Source, VmId,
-    VmSpec,
+    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Qemu, Source, Stop,
+    VmId, VmSpec,
 };
 use serde::Deserialize;
 
@@ -52,17 +53,28 @@ pub fn vm_of(key: &str) -> Option<VmId> {
 struct HostEntry {
     format: u32,
     vms: Vec<String>,
+    /// This machine's part of copies being made ([`crate::copy`]), each as its
+    /// key has it.
+    #[serde(default)]
+    copies: Vec<String>,
+}
+
+/// The copies a host's entry lists, by key.
+pub fn host_copies(bytes: &[u8]) -> Result<Vec<String>> {
+    let copies = host_entry(bytes)?.copies;
+    if copies.len() > MAX_VMS {
+        bail!("host entry lists {} copies, over {MAX_VMS}", copies.len());
+    }
+    let one = |copy: &String| {
+        anyhow::ensure!(crate::copy::listed(copy), "{copy:?} is no copy");
+        Ok(crate::copy::key(copy))
+    };
+    copies.iter().map(one).collect()
 }
 
 /// The VMs a host's entry lists, sorted, each once.
 pub fn host_vms(bytes: &[u8]) -> Result<Vec<VmId>> {
-    if bytes.len() > MAX_ENTRY {
-        bail!("host entry is {} bytes, over {MAX_ENTRY}", bytes.len());
-    }
-    let e: HostEntry = serde_json::from_slice(bytes).context("a host entry")?;
-    if e.format != FORMAT {
-        bail!("host entry format {}, this build reads {FORMAT}", e.format);
-    }
+    let e = host_entry(bytes)?;
     if e.vms.len() > MAX_VMS {
         bail!("host entry lists {} VMs, over {MAX_VMS}", e.vms.len());
     }
@@ -76,11 +88,42 @@ pub fn host_vms(bytes: &[u8]) -> Result<Vec<VmId>> {
     Ok(vms)
 }
 
+fn host_entry(bytes: &[u8]) -> Result<HostEntry> {
+    if bytes.len() > MAX_ENTRY {
+        bail!("host entry is {} bytes, over {MAX_ENTRY}", bytes.len());
+    }
+    let e: HostEntry = serde_json::from_slice(bytes).context("a host entry")?;
+    if e.format != FORMAT {
+        bail!("host entry format {}, this build reads {FORMAT}", e.format);
+    }
+    Ok(e)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 enum PowerWire {
     On,
     Off,
+}
+
+/// The longest a stop may give a guest to power down: an hour.
+pub const MAX_STOP_S: u32 = 3600;
+
+/// vm/stop@1's `how` and `within_s`, which vm-placement writes beside an
+/// off power only when the stop asked for either.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopWire {
+    how: HowWire,
+    #[serde(default)]
+    within_s: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum HowWire {
+    Clean,
+    Forced,
 }
 
 /// `uefi` where the entry says nothing, as every entry did before there was
@@ -101,7 +144,12 @@ enum BusWire {
     Virtio,
     Scsi,
     Sata,
+    /// A CD drive with an ISO in it (vm-images.md).
+    Cd,
 }
+
+/// The provider of a volume of two copies.
+pub const REPLICATED: &str = "storage-replicated";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +164,13 @@ struct DiskWire {
     /// controller checked; only with `image`.
     #[serde(default)]
     namespace: Option<String>,
+    /// `storage-replicated` for a volume of two copies, with the start it is
+    /// opened for (vm-placement.md, "A volume of two copies"); none for
+    /// storage-local's.
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    start: Option<u64>,
     #[serde(default)]
     bus: BusWire,
     serial: String,
@@ -129,7 +184,14 @@ struct DiskWire {
 #[serde(deny_unknown_fields)]
 struct NicWire {
     mac: String,
-    vlan: u16,
+    /// `null` is a card with its cable out. It has to be there: an entry that
+    /// says nothing is a mistake.
+    #[serde(deserialize_with = "number_or_null")]
+    vlan: Option<u16>,
+}
+
+fn number_or_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    Option::deserialize(d)
 }
 
 #[derive(Deserialize)]
@@ -155,6 +217,8 @@ struct CloudInitWire {
     #[serde(default)]
     ssh_keys: Vec<String>,
     host_name: String,
+    #[serde(default)]
+    instance: Option<String>,
     networks: Vec<NetWire>,
 }
 
@@ -185,6 +249,12 @@ struct VmEntry {
     format: u32,
     power: PowerWire,
     spec: SpecWire,
+    #[serde(default)]
+    stop: Option<StopWire>,
+    /// How many restarts were asked for: a QEMU started from an entry with
+    /// fewer is stopped by `stop` and started again.
+    #[serde(default)]
+    restarts: u64,
 }
 
 fn mac(s: &str) -> Result<Mac> {
@@ -241,6 +311,10 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             user: c.user,
             ssh_keys: c.ssh_keys,
             host_name: c.host_name,
+            instance: c
+                .instance
+                .map(|i| VmId::new(&i).map_err(|e| anyhow::anyhow!("instance {i:?}: {e}")))
+                .transpose()?,
             networks: c
                 .networks
                 .into_iter()
@@ -258,8 +332,17 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .into_iter()
             .map(|d| {
                 let source = match (d.volume, d.image, d.namespace) {
-                    (Some(v), None, None) => Source::Volume(v),
-                    (None, Some(id), Some(namespace)) => Source::Image { id, namespace },
+                    (Some(v), None, None) => match (d.provider.as_deref(), d.start) {
+                        (None, None) => Source::Volume(v),
+                        (Some(REPLICATED), Some(start)) => Source::Replicated { volume: v, start },
+                        _ => bail!(
+                            "disk {:?}: a provider other than {REPLICATED}, or one without its start",
+                            d.serial
+                        ),
+                    },
+                    (None, Some(id), Some(namespace)) if d.provider.is_none() && d.start.is_none() => {
+                        Source::Image { id, namespace }
+                    }
                     _ => bail!(
                         "disk {:?} names neither or both of a volume and an image, \
                          or an image without its namespace",
@@ -272,6 +355,7 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
                         BusWire::Virtio => Bus::Virtio,
                         BusWire::Scsi => Bus::Scsi,
                         BusWire::Sata => Bus::Sata,
+                        BusWire::Cd => Bus::Cd,
                     },
                     serial: d.serial,
                     read_only: d.read_only,
@@ -303,6 +387,18 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
     };
     spec.check()
         .map_err(|e| anyhow::anyhow!("VM {}: {e}", id.as_str()))?;
+    let stop = match e.stop {
+        None => Stop::default(),
+        Some(s) => {
+            if s.within_s.is_some_and(|w| w > MAX_STOP_S) {
+                bail!("VM {}: a stop's within_s is over {MAX_STOP_S}", id.as_str());
+            }
+            Stop {
+                forced: matches!(s.how, HowWire::Forced),
+                within_ms: s.within_s.map(|w| u64::from(w).saturating_mul(1000)),
+            }
+        }
+    };
     Ok(Desired {
         version,
         power: match e.power {
@@ -310,15 +406,27 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             PowerWire::Off => Power::Off,
         },
         spec,
+        stop,
+        restarts: e.restarts,
     })
 }
 
 /// A VM's status for its observed entry: what QEMU is doing, the desired
 /// version it runs, and whether anything of it is on this machine (`here`:
 /// a QEMU, a fence or open volumes), which the placement controller waits
-/// for to be false before it deletes the VM's volumes. No times: when
-/// something was seen is the log's order.
-pub fn status(qemu: Qemu, here: bool) -> serde_json::Value {
+/// for to be false before it deletes the VM's volumes. `stands` says that it is
+/// a copy's and stands still for want of room (0035), as `"paused": "room"`;
+/// `full`, that a write failed with no room on the machine and QEMU holds the
+/// guest still until there is (`"paused": "disk-full"`); `by_guest`, that its
+/// guest powered itself off (`"by": "guest"`), which vm-placement takes as a
+/// stop. No times: when something was seen is the log's order.
+pub fn status(
+    qemu: Qemu,
+    here: bool,
+    stands: bool,
+    full: bool,
+    by_guest: bool,
+) -> serde_json::Value {
     use serde_json::json;
     let mut v = match qemu {
         Qemu::Absent => json!({ "state": "stopped" }),
@@ -331,6 +439,14 @@ pub fn status(qemu: Qemu, here: bool) -> serde_json::Value {
     };
     if let Some(map) = v.as_object_mut() {
         map.insert("here".to_owned(), json!(here));
+        if full {
+            map.insert("paused".to_owned(), json!("disk-full"));
+        } else if stands {
+            map.insert("paused".to_owned(), json!("room"));
+        }
+        if by_guest {
+            map.insert("by".to_owned(), json!("guest"));
+        }
     }
     v
 }

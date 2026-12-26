@@ -90,9 +90,9 @@ pub enum OrderError {
     Certificate,
 }
 
-/// The four CAs' rotations.
+/// The five CAs' rotations.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Rotations([Rotation; 4]);
+pub struct Rotations([Rotation; 5]);
 
 /// The CA a leaf's [`ninelives_join::answer::Ca`] names.
 #[must_use]
@@ -102,6 +102,7 @@ pub fn wire_ca(ca: ninelives_join::answer::Ca) -> Ca {
         ninelives_join::answer::Ca::Internal => Ca::Internal,
         ninelives_join::answer::Ca::Raft => Ca::Raft,
         ninelives_join::answer::Ca::Storage => Ca::Storage,
+        ninelives_join::answer::Ca::Credentials => Ca::Credentials,
     }
 }
 
@@ -114,22 +115,24 @@ impl Rotations {
     /// One CA's rotation.
     #[must_use]
     pub fn get(&self, ca: Ca) -> &Rotation {
-        let [cluster, internal, raft, storage] = &self.0;
+        let [cluster, internal, raft, storage, credentials] = &self.0;
         match ca {
             Ca::Cluster => cluster,
             Ca::Internal => internal,
             Ca::Raft => raft,
             Ca::Storage => storage,
+            Ca::Credentials => credentials,
         }
     }
 
     fn get_mut(&mut self, ca: Ca) -> &mut Rotation {
-        let [cluster, internal, raft, storage] = &mut self.0;
+        let [cluster, internal, raft, storage, credentials] = &mut self.0;
         match ca {
             Ca::Cluster => cluster,
             Ca::Internal => internal,
             Ca::Raft => raft,
             Ca::Storage => storage,
+            Ca::Credentials => credentials,
         }
     }
 
@@ -270,6 +273,7 @@ fn ca_name(ca: Ca) -> &'static str {
         Ca::Internal => "internal",
         Ca::Raft => "raft",
         Ca::Storage => "storage",
+        Ca::Credentials => "credentials",
     }
 }
 
@@ -346,6 +350,7 @@ fn pin(start: &Start, ca: Ca) -> &Hash {
         Ca::Internal => &start.roots.internal,
         Ca::Raft => &start.roots.raft,
         Ca::Storage => &start.roots.storage,
+        Ca::Credentials => &start.roots.credentials,
     }
 }
 
@@ -403,12 +408,18 @@ pub fn load(
     keys: &dyn Keys,
     start: &Start,
     rotations: &Rotations,
-    provisioned: [Provisioned; 4],
+    provisioned: [Provisioned; 5],
 ) -> Result<Cas, LoadError> {
-    let mut built = Vec::with_capacity(4);
-    for (ca, p) in [Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Storage]
-        .into_iter()
-        .zip(provisioned)
+    let mut built = Vec::with_capacity(5);
+    for (ca, p) in [
+        Ca::Cluster,
+        Ca::Internal,
+        Ca::Raft,
+        Ca::Storage,
+        Ca::Credentials,
+    ]
+    .into_iter()
+    .zip(provisioned)
     {
         let r = rotations.get(ca);
         let slot = |slot: &Slot| -> Result<CaKey, LoadError> {
@@ -460,15 +471,16 @@ pub fn load(
             prepared,
         });
     }
-    let [c, i, r, s]: [Built; 4] = built
+    let [c, i, r, s, p]: [Built; 5] = built
         .try_into()
         .map_err(|_| LoadError::Certificate(Ca::Cluster))?;
-    let mut cas = Cas::new(c.active, i.active, r.active, s.active);
+    let mut cas = Cas::new(c.active, i.active, r.active, s.active, p.active);
     for b in [
         (c.ca, c.superseded, c.prepared),
         (i.ca, i.superseded, i.prepared),
         (r.ca, r.superseded, r.prepared),
         (s.ca, s.superseded, s.prepared),
+        (p.ca, p.superseded, p.prepared),
     ] {
         cas.restore(b.0, b.1, b.2);
     }

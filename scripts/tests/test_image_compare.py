@@ -160,13 +160,14 @@ class Compare(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("kernel: System.map is missing", (report / "summary.txt").read_text())
 
-    def issuer(self, tmp, issuer_b=b"n", drop=False):
+    def issuer(self, tmp, issuer_b=b"n", drop=False, people_b=b"p"):
         dirs = {}
         for n, data in (("na", b"n"), ("nb", issuer_b)):
             d = tmp / n
             d.mkdir()
             if not (drop and n == "nb"):
                 (d / "nl-issuer").write_bytes(data)
+            (d / "nl-people").write_bytes(people_b if n == "nb" else b"p")
             dirs[n] = d
         return ["--issuer-a", str(dirs["na"]), "--issuer-b", str(dirs["nb"])]
 
@@ -179,12 +180,20 @@ class Compare(unittest.TestCase):
             if text:
                 self.assertIn(text, (report / "summary.txt").read_text())
 
+    def test_nl_people_is_compared_beside_nl_issuer(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda t=tmp: __import__("shutil").rmtree(t, ignore_errors=True))
+        code, report = self.run_compare(outputs(), outputs(),
+                                        extra=self.kernel_and_init(tmp) + self.issuer(tmp, people_b=b"P"))
+        self.assertEqual(code, 1)
+        self.assertIn("differs: issuer/nl-people", (report / "summary.txt").read_text())
+
     def join(self, tmp, renew_b=b"r", drop=None):
         dirs = {n: tmp / n for n in ("ja", "jb")}
         for n, d in dirs.items():
             d.mkdir()
             for name, data in (("nl-join", b"j"), ("nl-tpm", b"t"), ("nl-renew", renew_b if n == "jb" else b"r"),
-                               ("nl-form", b"f"), ("nl-network", b"n")):
+                               ("nl-form", b"f"), ("nl-network", b"n"), ("nl-credentials", b"c"), ("nl-links", b"l")):
                 if not (n == "jb" and name == drop):
                     (d / name).write_bytes(data)
         return ["--join-a", str(dirs["ja"]), "--join-b", str(dirs["jb"])]
@@ -192,7 +201,8 @@ class Compare(unittest.TestCase):
     def test_the_join_s_programs_are_compared_too(self):
         for rb, drop, code_want, text in ((b"r", None, 0, None), (b"R", None, 1, "differs: join/nl-renew"),
                                           (b"r", "nl-tpm", 1, "join: nl-tpm is missing"),
-                                          (b"r", "nl-network", 1, "network: nl-network is missing")):
+                                          (b"r", "nl-network", 1, "network: nl-network is missing"),
+                                          (b"r", "nl-credentials", 1, "programs: nl-credentials is missing")):
             tmp = pathlib.Path(tempfile.mkdtemp())
             self.addCleanup(lambda t=tmp: __import__("shutil").rmtree(t, ignore_errors=True))
             code, report = self.run_compare(outputs(), outputs(), extra=self.kernel_and_init(tmp) + self.join(tmp, rb, drop))

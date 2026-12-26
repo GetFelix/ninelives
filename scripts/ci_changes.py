@@ -17,8 +17,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   aarch64, or the workflows themselves. Everything else waits for the next
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
-- one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `library_workload`, `credentials`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+- one per Rust crate job, the names in CRATES: the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.
@@ -29,6 +28,9 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
   scripts, and boot-run.sh and the boot set it prepares qemu from.
+- `fx_cluster`: fx's volumes, networks and VMs on a broker
+  (scripts/fx_e2e.py): fx and what it reads with, the two controllers and
+  their crates, admission, the script, and the felix and felixd pins.
 
 Anything but a pull request runs everything. `lint` and `python` always
 run and are not listed.
@@ -40,12 +42,15 @@ import sys
 
 # What goes into an image, and the scripts that build, boot and check it.
 # join/ is in every image since #5 (nl-join, nl-tpm, nl-renew, nl-form), and
-# network/ since the network service (nl-network). issuer/ is the issuer
+# network/ since the network service (nl-network). Of the production image's
+# own programs (nl-credentials, nl-links), what decides which crates the image
+# build vendors for them: their code has its crate's own job. issuer/ is the issuer
 # image's nl-issuer, and the formation test's ceremony, which boots it
 # beside the production image (scripts/formation_test.py, with the DHCP
 # server and the join test's pieces it uses).
 IMAGE = re.compile(
-    r"^(kernel/|images/|rootfs/|init/|join/|network/|issuer/|boot/|tools/(image|boot)\.sh$|"
+    r"^(kernel/|images/|rootfs/|init/|join/|network/|system/(credentials-service|links)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"issuer/|boot/|tools/(image|boot)\.sh$|"
     r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"
     r"image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|"
     r"fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh)|"
@@ -53,9 +58,14 @@ IMAGE = re.compile(
 
 # The compute profile's own inputs, beyond what every image build reads: the
 # profile, the kernel options it adds, the volumes partition (its templates
-# and PID 1's side), and the scripts that make a profile's image differ.
+# and PID 1's side), the scripts that make a profile's image differ, and the
+# pins of the plugins' programs it installs (their locks and toolchains, and
+# the build that vendors them): a lock that names an unpinned source fails
+# only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$)|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|disk-relay|guest-dhcp|vm-qemu|qemu|tunnel)\.toml$)|"
+    r"(plugins/(net-bridge|guest-dhcp|vm-driver|storage-local-driver|storage-replicated-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening)\.py$|"
     r"scripts/(image-build|kernel_build)\.sh$|tools/image\.sh$|\.github/workflows/ci\.yml$)")
@@ -74,18 +84,19 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 # files outside them its tests read.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
-    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/names/|plugins/vm-import/|images/components\.toml$)"),
+    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/(names|credentials|credentials-service|links|views|machine-felix)/|system/controllers/README\.md$|plugins/(vm-import|vm-images|vm-backup|vm-placement|ipam|quota|vm-qemu)/|images/components\.toml$)"),
     "mission_control": re.compile(
-        r"^(tools/(mission-control|reader|start)/|system/names/|library/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live|policy)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
+        r"^(tools/(mission-control|reader|start)/|system/(names|credentials)/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live|policy)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),
-    "ipam": re.compile(r"^plugins/ipam/"),
+    # The job also tests plugins/quota/ by itself.
+    "ipam": re.compile(r"^plugins/(ipam|quota)/"),
     "vm_images": re.compile(r"^plugins/vm-images/"),
     "vm_import": re.compile(r"^plugins/vm-import/"),
     "vm_runner": re.compile(r"^plugins/vm-runner/"),
     "vm_console": re.compile(r"^plugins/vm-console/"),
-    "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge)/"),
+    "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge|driver-host)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
     "network": re.compile(r"^network/"),
     "library": re.compile(r"^library/"),
@@ -93,19 +104,28 @@ CRATES = {
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
-    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|vm-placement|storage-local|storage-local-driver|vm-images|net-bridge|driver-host|vm-console)/"),
+    "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|quota|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|driver-host|vm-console)|system/views)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
-    "storage_local_driver": re.compile(r"^plugins/(storage-local|storage-local-driver|driver-host|vm-images)/"),
-    "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
+    "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
+    "storage_replicated_driver": re.compile(
+        r"^(plugins/(storage-replicated|storage-replicated-driver|volume-copies|driver-host)/|scripts/replicated_kill_test\.py$)"
+    ),
+    "vm_placement": re.compile(r"^plugins/(vm-placement|quota|vm-qemu)/"),
+    # NineLives' admission checks each request with the crate that acts on it.
+    "admission": re.compile(
+        r"^(system/(admission|credentials|figures)|plugins/(ipam|quota|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
+    ),
     "names": re.compile(r"^system/names/"),
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
+    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix)/"),
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
+    "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
-    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|plugins/(ipam|vm-placement|vm-qemu))/"),
-    "tunnel": re.compile(r"^(system/(tunnel|machine-felix)|plugins/net-bridge)/"),
+    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|quota|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies))/"),
+    "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),
     "vm_ha": re.compile(r"^plugins/vm-ha/"),
@@ -121,6 +141,12 @@ CRATES = {
 GUEST_BOOT = re.compile(
     r"^(plugins/vm-qemu/|scripts/(guest_boot\.py|boot-run\.sh|bootstrap\.sh|image_lock\.py|fetch_image\.py)$|"
     r"tools/guest-boot\.sh$|images/(tools\.toml|debian\.lock)$)")
+
+# What the fx cluster test runs: fx, the controllers' workloads and the crates
+# they decide with, NineLives' admission, its script, and the pins it fetches.
+FX_CLUSTER = re.compile(
+    r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list)/|plugins/(ipam|quota|vm-placement|vm-qemu|vm-images)/|"
+    r"scripts/fx_e2e\.py$|images/(components|tools)\.toml$)")
 
 # The source archive's inputs, and what it is made with.
 SOURCES = re.compile(
@@ -141,7 +167,9 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     def touched(pattern: re.Pattern) -> bool:
         return everything or any(pattern.match(f) for f in files)
 
-    run = touched(IMAGE)
+    # A compute input that no other image reads (a plugin program's lock)
+    # still needs the init and the join, which the compute image waits for.
+    run = touched(IMAGE) or touched(COMPUTE)
     full = run and touched(FULL)
     out = {
         "run": run,
@@ -154,6 +182,7 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     out["compute"] = run and (full or touched(COMPUTE))
     out["sources"] = common or touched(SOURCES)
     out["guest_boot"] = common or touched(GUEST_BOOT)
+    out["fx_cluster"] = common or touched(FX_CLUSTER)
     return {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in out.items()}
 
 

@@ -2,6 +2,7 @@ use super::*;
 
 const ENV: &[(&str, &str)] = &[
     ("FELIXD_NODE_ID", "core-2"),
+    ("NINELIVES_INCARNATION", ID),
     ("FELIX_BROKERS", "10.0.0.1:5000, core-3.internal:5000"),
     ("FELIX_SERVER_NAME", "broker.internal"),
     ("FELIX_AUTH_TENANT", "cluster"),
@@ -25,8 +26,6 @@ fn from(args: &[&str], without: &[&str]) -> Result<Config, String> {
 #[test]
 fn as_the_image_starts_it() {
     let args = [
-        "--incarnation",
-        ID,
         "--data",
         "/var/lib/ninelives",
         "--slots",
@@ -69,29 +68,29 @@ fn what_it_does_not_start_with() {
             ],
             "two ports for felixd",
         ),
-        (&[], "--incarnation is not given"),
-        (&["--incarnation", &ID[1..]], "32 of 0 to 9"),
-        (
-            &["--incarnation", "0F1e2d3c4b5a69788796a5b4c3d2e1f0"],
-            "32 of 0 to 9",
-        ),
         (&["--data"], "--data needs a value"),
         (&["--verbose"], "no argument is called --verbose"),
     ] {
         let got = from(args, &[]).unwrap_err();
         assert!(got.contains(why), "{got}");
     }
-    let one = from(&["--incarnation", ID], &["FELIX_CLIENT_KEY_FILE"]).unwrap_err();
+    let one = from(&[], &["FELIX_CLIENT_KEY_FILE"]).unwrap_err();
     assert!(one.contains("need each other"), "{one}");
     for missing in ["FELIXD_NODE_ID", "FELIX_CA_FILE", "FELIX_BROKERS"] {
-        let got = from(&["--incarnation", ID], &[missing]).unwrap_err();
+        let got = from(&[], &[missing]).unwrap_err();
         assert_eq!(got, format!("{missing} is not set"));
     }
+    let got = from(&[], &["NINELIVES_INCARNATION"]).unwrap_err();
+    assert!(got.starts_with("NINELIVES_INCARNATION is not 32"), "{got}");
 }
 
 /// To look at a machine's figures there is no need for a cluster.
 #[test]
 fn printing_needs_no_felix() {
-    let config = from(&["--print"], &["FELIX_BROKERS", "FELIX_CA_FILE"]).unwrap();
+    let config = from(
+        &["--print"],
+        &["FELIX_BROKERS", "FELIX_CA_FILE", "NINELIVES_INCARNATION"],
+    )
+    .unwrap();
     assert!(config.felix.is_none());
 }

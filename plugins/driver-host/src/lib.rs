@@ -44,6 +44,10 @@
 
 #![deny(unsafe_code)]
 
+pub mod felix;
+mod reasons;
+pub mod room;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io::Write as _;
@@ -55,10 +59,11 @@ use felix_client::Client;
 use felixd_core::lease::{Lease, LeaseTiming};
 use felixd_driver::actions::{self, ActionKey, ActionLog, Verdict};
 use felixd_driver::claim::{self, Claim, Claimer, State, Store as _, Tokens};
-use felixd_driver::desired::{self, Found, Place, Tracker, Watch};
+use felixd_driver::desired::{self, Found, Place, Source, Tracker, Watch};
 use felixd_driver::observed::{self, Event, Events, FelixEvents, Observed, Reporter};
 use felixd_driver::reconcile::{Plugin, Resource, settle_others};
 use felixd_driver::{DRIVER_EPOCHS, DRIVER_HOST_EPOCHS, DRIVER_HOSTS, DRIVER_LEASES};
+pub use reasons::Reasons;
 use tokio::sync::{Mutex, watch};
 use tokio::task::{Id, JoinSet};
 
@@ -85,6 +90,13 @@ pub trait HostPlugin: Plugin + 'static {
     fn has(&self) -> impl Future<Output = Result<Has>> + Send;
     /// The resource keys a list entry's value names.
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>>;
+    /// The key that `key`'s desired entry is under. A resource that several
+    /// machines have a part of at once is each machine's own: its key, which
+    /// its claim is on, names the machine, and the entry they all read
+    /// doesn't.
+    fn desired_key<'a>(&self, key: &'a str) -> &'a str {
+        key
+    }
     /// What of `key` is on this host now.
     fn on_host(&self, key: &str) -> impl Future<Output = Result<OnHost>> + Send;
     /// The keys of every resource with something on this host.
@@ -580,6 +592,19 @@ fn desired_source(client: &Arc<Client>, config: &Config) -> desired::Felix {
     }
 }
 
+/// Desired state as a resource's loop reads it: by the resource's own key,
+/// from the entry its plugin says it is under ([`HostPlugin::desired_key`]).
+pub struct Entries<P, S> {
+    plugin: Arc<P>,
+    source: S,
+}
+
+impl<P: HostPlugin, S: Source> Source for Entries<P, S> {
+    async fn get(&self, key: &str) -> Result<Found> {
+        self.source.get(self.plugin.desired_key(key)).await
+    }
+}
+
 /// A claim being held: its state, the switch that stops holding it, and
 /// the holder, which hands the claim back.
 type Holding = (
@@ -599,7 +624,7 @@ fn start_hold(claimer: &Claimer<claim::Felix>, claim: Claim) -> Holding {
 }
 
 type Running<P> = (
-    Resource<P, actions::Felix, observed::Felix, FelixEvents, desired::Felix>,
+    Resource<P, actions::Felix, observed::Felix, FelixEvents, Entries<P, desired::Felix>>,
     Watch,
 );
 
@@ -614,7 +639,10 @@ impl<P: HostPlugin> FelixResources<P> {
         .await?;
         let resource = Resource::new(
             self.plugin.clone(),
-            desired_source(&self.client, &self.config),
+            Entries {
+                plugin: self.plugin.clone(),
+                source: desired_source(&self.client, &self.config),
+            },
             self.log.clone(),
             entry,
             self.reporter.clone(),
@@ -624,7 +652,7 @@ impl<P: HostPlugin> FelixResources<P> {
         .await?;
         let watch = Watch::open(
             desired_source(&self.client, &self.config),
-            Tracker::from(&claim.key, resource.acted_on),
+            Tracker::from(self.plugin.desired_key(&claim.key), resource.acted_on),
         )
         .await
         .with_context(|| format!("following {}", claim.key))?;

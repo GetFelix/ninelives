@@ -1,62 +1,44 @@
-//! `/vm`, `/vol` and `/node` against two in-memory logs, the namespace
-//! connected to and vm-placement's (`system`), holding what vm-placement,
-//! vm-qemu's and storage-local's drivers and felixd write: desired and
-//! observed entries, the controller's `desired` outputs, a host's events,
-//! `nodes` and `sys.facts`.
+//! `/vm` and `/node` against two in-memory logs, the namespace connected to
+//! and vm-placement's (`system`), holding what vm-placement, vm-qemu's
+//! driver and felixd write: vm-placement's view `desired`, observed entries,
+//! the controller's `desired` outputs, the drivers' events on `obs.vm-qemu`,
+//! `nodes` and `sys.facts`, in the shapes of drivers/controller-view
+//! ([`ninelives_reader::testing::drivers`]). `/vol` is in
+//! `volumes/tests.rs`.
 
 #![allow(clippy::arithmetic_side_effects)]
 
 use felixd_core::lease::Lease;
 use felixd_core::output::{Addressed, OutputHeader};
+use ninelives_reader::testing::drivers::{self, put_view, view_elsewhere, view_entry};
 use ninelives_reader::testing::{MemLog, claim, run};
 
 use super::*;
 
 const PLACEMENT: &str = "wl.vm-placement.out";
-const EVENTS: &str = "obs.h1.vm-qemu";
-const VOLUME_EVENTS: &str = "obs.h1.storage-local";
+const EVENTS: &str = drivers::VM_EVENTS;
 
-/// A volume's desired entry, as vm-placement writes it.
-fn volume_entry(owner: &str, length: u64) -> Vec<u8> {
-    format!(r#"{{"format":1,"host":"h1","owner":"{owner}","length":{length}}}"#).into_bytes()
-}
-
-fn put(log: &mut MemLog, cache: &str, key: &str, value: &[u8]) {
+pub(super) fn put(log: &mut MemLog, cache: &str, key: &str, value: &[u8]) {
     log.caches
         .insert((cache.to_owned(), key.to_owned()), value.to_vec());
 }
 
 fn vm_entry(power: &str) -> Vec<u8> {
-    format!(r#"{{"format":1,"power":"{power}","spec":{{"vcpus":2}}}}"#).into_bytes()
+    drivers::vm_entry(power)
 }
 
-fn observed_entry(state: &str, host: &str, acted_on: u64) -> Vec<u8> {
-    format!(
-        r#"{{"format":1,"value":{{"status":{{"state":"{state}","here":true}},"acted_on":{acted_on},"epoch":3,"host":"{host}"}}}}"#
-    )
-    .into_bytes()
+pub(super) fn observed_entry(state: &str, host: &str, acted_on: u64) -> Vec<u8> {
+    drivers::observed(&drivers::vm_status(state), acted_on, 3, host)
 }
 
-fn event(resource: &str, state: &str) -> Vec<u8> {
-    format!(
-        r#"{{"format":1,"value":{{"resource":"{resource}","observed":{{"status":{{"state":"{state}"}},"acted_on":1,"epoch":3,"host":"h1"}}}}}}"#
-    )
-    .into_bytes()
+pub(super) fn event(resource: &str, state: &str) -> Vec<u8> {
+    drivers::event(resource, &drivers::vm_status(state), 1, 3, "h1")
 }
 
 /// vm-placement's `desired` output keyed `key`, at step `step`; an empty
 /// value deletes it.
-fn desired_out(step: u64, key: &str, value: &[u8]) -> Vec<u8> {
-    let header = OutputHeader {
-        input_offset: step,
-        index: 0,
-    };
-    let addressed = Addressed {
-        name: "desired",
-        key: Some(key.as_bytes()),
-        payload: value,
-    };
-    output::encode_addressed(header, 2, addressed).unwrap()
+pub(super) fn desired_out(step: u64, key: &str, value: &[u8]) -> Vec<u8> {
+    drivers::desired_out(step, key, value)
 }
 
 fn other_out(step: u64) -> Vec<u8> {
@@ -73,10 +55,9 @@ fn other_out(step: u64) -> Vec<u8> {
 }
 
 /// web-1 runs on h1; db-1 is placed and no driver has seen it; old-1 was
-/// made, then deleted, and h1's driver still reports it. web-1's disk
-/// v1f-d0 is present on h1 and its variable store v1f-vars is asked for;
-/// v0e-d0 was made and deleted. stray-1 and v9-d0 are in the `desired`
-/// cache of the namespace connected to, where no controller writes. node-a
+/// made, then deleted, and h1's driver still reports it. stray-1 is in the
+/// `views` cache of the namespace connected to, where no controller
+/// writes, and in the old `desired` cache of `system`. node-a
 /// and node-b are up, node-b draining; node-a holds `stats`.
 /// The two namespaces read: the one connected to, `log`, where drivers and
 /// machines write, and `control`, vm-placement's (`system`).
@@ -88,25 +69,33 @@ struct Cluster {
 fn cluster() -> Cluster {
     let mut log = MemLog::default();
     let mut control = MemLog::default();
-    put(&mut control, "desired", "vm-qemu.vm.web-1", &vm_entry("on"));
+    put_view(
+        &mut control,
+        "vm-qemu.vm.web-1",
+        view_entry(4, &vm_entry("on")),
+    );
     put(
         &mut log,
         "observed",
         "vm-qemu.vm.web-1",
         &observed_entry("running", "h1", 4),
     );
-    put(&mut control, "desired", "vm-qemu.vm.db-1", &vm_entry("on"));
+    put_view(
+        &mut control,
+        "vm-qemu.vm.db-1",
+        view_entry(5, &vm_entry("on")),
+    );
+    put_view(&mut control, "vm-qemu.vm.old-1", view_entry(6, b""));
     put(
         &mut log,
         "observed",
         "vm-qemu.vm.old-1",
         &observed_entry("stopping", "h1", 6),
     );
-    put(
+    put_view(
         &mut control,
-        "desired",
         "vm-qemu.host.h1",
-        br#"{"format":1,"vms":["web-1"]}"#,
+        view_entry(4, &drivers::host_list(&["web-1"])),
     );
 
     control.put(PLACEMENT, 0, claim(2, None, "node-a"));
@@ -133,50 +122,26 @@ fn cluster() -> Cluster {
     );
     control.put(PLACEMENT, 6, desired_out(14, "vm-qemu.vm.old-1", b""));
 
-    let d0 = volume_entry("web-1", 20 << 30);
-    let vars = volume_entry("web-1", 540_672);
-    put(&mut control, "desired", "storage-local.volume.v1f-d0", &d0);
+    put_view(
+        &mut log,
+        "vm-qemu.vm.stray-1",
+        view_entry(1, &vm_entry("on")),
+    );
     put(
         &mut control,
         "desired",
-        "storage-local.volume.v1f-vars",
-        &vars,
+        "vm-qemu.vm.stray-1",
+        &vm_entry("on"),
     );
-    let present = observed_entry("present", "h1", 7);
-    put(
-        &mut log,
-        "observed",
-        "storage-local.volume.v1f-d0",
-        &present,
-    );
-    control.put(
-        PLACEMENT,
-        7,
-        desired_out(15, "storage-local.volume.v1f-d0", &d0),
-    );
-    let old = volume_entry("old-1", 1 << 30);
-    control.put(
-        PLACEMENT,
-        8,
-        desired_out(16, "storage-local.volume.v0e-d0", &old),
-    );
-    control.put(
-        PLACEMENT,
-        9,
-        desired_out(17, "storage-local.volume.v0e-d0", b""),
-    );
-    log.put(
-        VOLUME_EVENTS,
-        0,
-        event("storage-local.volume.v1f-d0", "present"),
-    );
-    put(&mut log, "desired", "vm-qemu.vm.stray-1", &vm_entry("on"));
-    put(&mut log, "desired", "storage-local.volume.v9-d0", &old);
 
-    log.put(EVENTS, 0, event("vm-qemu.vm.web-1", "starting"));
-    log.put(EVENTS, 1, event("vm-qemu.vm.old-1", "running"));
-    log.put(EVENTS, 2, event("vm-qemu.vm.web-1", "running"));
-    log.put(EVENTS, 3, b"not json".to_vec());
+    // Every machine's vm-qemu driver writes here, in system: h1 says what it
+    // has first, then what it sees.
+    control.put(EVENTS, 0, drivers::vm_machine_event("h1"));
+    control.put(EVENTS, 1, event("vm-qemu.vm.web-1", "starting"));
+    control.put(EVENTS, 2, event("vm-qemu.vm.old-1", "running"));
+    control.put(EVENTS, 3, event("vm-qemu.vm.web-1", "running"));
+    control.put(EVENTS, 4, b"not json".to_vec());
+    control.put(EVENTS, 5, event("vm-qemu.vm.web-10", "running"));
 
     let node = br#"{"version":"0.2.0-preview.4","max_workloads":8,"held":1}"#;
     put(&mut log, "nodes", "node-a", node);
@@ -235,6 +200,7 @@ pub(super) fn names_of(listing: &Listing) -> Vec<String> {
             Item::Resource { name, .. } => name.clone(),
             Item::File { file, .. } => file.word().to_owned(),
             Item::Entry { name, .. } | Item::Link { name, .. } => name.clone(),
+            Item::Described { name, .. } => name.clone(),
         })
         .collect()
 }
@@ -249,12 +215,10 @@ fn paths_under_vm_and_node_are_parsed_and_others_are_not_computed_here() {
     assert_eq!(path("/vm/web-1/spec").file, Some(File::Spec));
     assert_eq!(path("/node/node-a/log").file, Some(File::Log));
     assert_eq!(path("/node/").dir, Dir::Node);
-    assert_eq!(path("/vol/v1f-d0/log").file, Some(File::Log));
-    assert_eq!(path("/vol/v1f-d0").control(), Some("system"));
     assert_eq!(path("/vm").control(), Some("system"));
     assert_eq!(path("/node").control(), None);
     for not_here in [
-        "/net", "/net/lab", "/app/x", "/lib/", "/svc/vm", "/proc/x", "vm",
+        "/net", "/net/lab", "/app/x", "/lib/", "/vol/pg", "/svc/vm", "/proc/x", "vm",
     ] {
         assert!(parse(not_here).is_none(), "{not_here:?}");
     }
@@ -266,20 +230,18 @@ fn paths_under_vm_and_node_are_parsed_and_others_are_not_computed_here() {
         "/node/node-a/spec",
         "/node/a b",
         "/vm//",
-        "/vol/V1",
-        "/vol/v1f-d0/status",
     ] {
         assert!(parse(bad).unwrap().is_err(), "{bad:?}");
     }
-    let error = parse("/vol/V1").unwrap().unwrap_err();
+    let error = parse("/vm/Web").unwrap().unwrap_err();
     assert!(
-        error.contains("a storage-local volume is named by its id"),
+        error.contains("a vm-qemu vm is named by its name"),
         "{error}"
     );
+    assert!(matches!(asked("/vol/pg"), Some(Ok(Asked::Vol(_)))));
+    assert!(matches!(asked("/net/office"), Some(Ok(Asked::Net(_)))));
     assert!(built("vm") && built("vol") && built("node") && built("lib") && built("app"));
-    for not_built in ["net", "proc"] {
-        assert!(!built(not_built), "{not_built}");
-    }
+    assert!(built("net") && !built("proc"));
 }
 
 #[test]
@@ -292,7 +254,7 @@ fn ls_vm_lists_the_vms_desired_with_what_was_observed() {
         "/vm/  computed: vm-qemu's vms\n\
          db-1/  wants on; not observed yet\n\
          web-1/  wants on; running on h1 (acted on desired version 4)\n\
-         vm: 2 from desired keys vm-qemu.vm.* in system, each with its observed entry here\n"
+         vm: 2 from views keys vm-placement/desired/vm-qemu.vm.* in system, each with its observed entry here\n"
     );
     // The same records the reader lists for mission control.
     let listed = run(resources::list(
@@ -310,7 +272,10 @@ fn a_deleted_vm_has_no_path() {
     let c = cluster();
     let error = ls_of(&c, "/vm/old-1").unwrap_err();
     assert!(
-        error.starts_with("no vm-qemu vm old-1: desired in system has no entry"),
+        error.starts_with(
+            "no vm-qemu vm old-1: vm-placement's view desired in system has no value for \
+             vm-qemu.vm.old-1"
+        ),
         "{error}"
     );
     assert!(error.contains("fx at <time> /vm/old-1"), "{error}");
@@ -334,12 +299,14 @@ fn a_vms_directory_says_what_each_name_points_at() {
     );
     assert!(
         shown.contains(
-            "\nspec  cache desired key vm-qemu.vm.web-1  (what vm-placement wants, from its desired outputs)\n"
+            "\nspec  cache views key vm-placement/desired/vm-qemu.vm.web-1  (what vm-placement wants, from its desired outputs)\n"
         ),
         "{shown}"
     );
     assert!(
-        shown.contains("\nlog  stream obs.h1.vm-qemu  (the records about vm-qemu.vm.web-1)\n"),
+        shown.contains(
+            "\nlog  stream obs.vm-qemu in system  (the records about vm-qemu.vm.web-1)\n"
+        ),
         "{shown}"
     );
     // One name alone.
@@ -349,27 +316,43 @@ fn a_vms_directory_says_what_each_name_points_at() {
 }
 
 #[test]
-fn a_vm_desired_and_not_observed_has_a_spec_and_no_state_or_log_yet() {
+fn a_vm_wanted_and_not_observed_has_a_spec_and_no_state_or_events_yet() {
     let c = cluster();
     let shown = text(&ls_of(&c, "/vm/db-1").unwrap());
     assert!(
         shown.contains("(what vm-qemu's driver last saw, not written yet)"),
         "{shown}"
     );
-    assert!(shown.contains("\nlog  no stream yet"), "{shown}");
+    // The drivers' one stream is there before any driver says a word of it.
+    assert!(
+        shown.contains("\nlog  stream obs.vm-qemu in system"),
+        "{shown}"
+    );
     let spec = cat_of(&c, "/vm/db-1/spec").unwrap();
     let cat::Shown::Value { cache, key, value } = &spec.shown else {
         panic!("a value");
     };
     assert_eq!(
         (cache.as_str(), key.as_str()),
-        ("desired", "vm-qemu.vm.db-1")
+        ("views", "vm-placement/desired/vm-qemu.vm.db-1")
     );
     assert_eq!(value.kept, vm_entry("on"));
+    assert!(
+        cat::text(&spec).starts_with(
+            "/vm/db-1/spec  cache views key vm-placement/desired/vm-qemu.vm.db-1  (computed: what \
+             vm-placement wants, from its desired outputs, folded from wl.vm-placement.out@5)\n"
+        ),
+        "{}",
+        cat::text(&spec)
+    );
     let error = cat_of(&c, "/vm/db-1/state").unwrap_err();
     assert!(error.contains("no state yet"), "{error}");
-    let error = cat_of(&c, "/vm/db-1/log").unwrap_err();
-    assert!(error.contains("no log yet"), "{error}");
+    let log = cat_of(&c, "/vm/db-1/log").unwrap();
+    let cat::Shown::Records { records, tail, .. } = &log.shown else {
+        panic!("records");
+    };
+    assert!(records.is_empty());
+    assert_eq!(*tail, 6);
 }
 
 #[test]
@@ -397,15 +380,24 @@ fn cat_shows_a_vms_state_spec_and_the_log_records_about_it() {
         panic!("records");
     };
     assert_eq!(stream.name, EVENTS);
+    // Not the machine's own word, old-1's, the record that does not read or
+    // web-10's.
     let offsets: Vec<u64> = records.iter().map(|r| r.offset).collect();
-    assert_eq!(offsets, [0, 2]);
+    assert_eq!(offsets, [1, 3]);
+    assert_eq!(
+        records
+            .first()
+            .and_then(|r| r.meta.publisher.as_ref())
+            .map(|p| p.kept.clone()),
+        Some(b"obs.vm-qemu-writer".to_vec())
+    );
     // The last one only.
     let one = run(cat(&c.log, &c.control, &path("/vm/web-1/log"), 1)).unwrap();
     let cat::Shown::Records { records, .. } = &one.shown else {
         panic!("records");
     };
     assert_eq!(records.len(), 1);
-    assert_eq!(records.first().map(|r| r.offset), Some(2));
+    assert_eq!(records.first().map(|r| r.offset), Some(3));
     // JSON says how it was resolved.
     let j: Value = serde_json::from_str(&cat::json(&events)).unwrap();
     assert_eq!(j["through"]["kind"], "computed");
@@ -608,17 +600,29 @@ fn why_walks_back_from_the_output_that_set_the_spec() {
 }
 
 #[test]
-fn why_says_when_the_entry_has_no_output_behind_it() {
+fn a_spec_too_large_for_the_cache_is_read_from_the_output_it_names() {
     let mut c = cluster();
-    put(
-        &mut c.control,
-        "desired",
-        "vm-qemu.vm.hand-1",
-        &vm_entry("on"),
+    put_view(&mut c.control, "vm-qemu.vm.big-1", view_elsewhere(7));
+    c.control.put(
+        PLACEMENT,
+        7,
+        desired_out(15, "vm-qemu.vm.big-1", &vm_entry("off")),
     );
-    let error = why_of(&c, "/vm/hand-1").unwrap_err();
+    let spec = cat_of(&c, "/vm/big-1/spec").unwrap();
+    let cat::Shown::Value { value, .. } = &spec.shown else {
+        panic!("a value");
+    };
+    assert_eq!(value.kept, vm_entry("off"));
+    assert!(text(&ls_of(&c, "/vm").unwrap()).contains("\nbig-1/  wants off; not observed yet\n"));
+    let (_, start) = why_of(&c, "/vm/big-1").unwrap();
+    assert_eq!(start.path(), "/proc/vm-placement@7");
+    // Once Felix no longer holds the record, the VM is still there, and its
+    // spec is said to be out of reach.
+    c.control.floors.insert(PLACEMENT.to_owned(), 8);
+    assert!(names_of(&ls_of(&c, "/vm").unwrap()).contains(&"big-1".to_owned()));
+    let error = cat_of(&c, "/vm/big-1/spec").unwrap_err();
     assert!(
-        error.contains("something other than vm-placement wrote it"),
+        error.contains("wl.vm-placement.out@7, which Felix no longer holds"),
         "{error}"
     );
 }
@@ -643,7 +647,9 @@ fn json_lists_entries_in_fx_ls_shape_and_strings_from_the_log_are_escaped() {
     assert!(!j.to_string().contains('\u{1b}'));
     let one: Value = serde_json::from_str(&json(&ls_of(&c, "/vm/web-1").unwrap())).unwrap();
     assert_eq!(one["entries"][1]["path"], "/vm/web-1/spec");
-    assert_eq!(one["entries"][1]["points"]["cache"], "desired");
+    assert_eq!(one["entries"][1]["points"]["cache"], "views");
+    assert_eq!(one["entries"][2]["points"]["stream"], "obs.vm-qemu");
+    assert_eq!(one["entries"][2]["points"]["namespace"], "system");
 }
 
 #[test]
@@ -653,107 +659,18 @@ fn every_kind_is_in_a_reserved_directory() {
         assert!(built(kind.dir), "{}", kind.dir);
     }
     assert!(nl_names::BUILT_IN.contains(&NODE));
+    assert!(nl_names::BUILT_IN.contains(&volumes::TOP));
     assert!(nl_names::BUILT_IN.contains(&library::TOP));
     assert!(nl_names::BUILT_IN.contains(&apps::TOP));
 }
 
 #[test]
-fn ls_vol_lists_volumes_by_id_with_their_vm_and_size() {
-    let c = cluster();
-    let listing = ls_of(&c, "/vol").unwrap();
-    assert_eq!(names_of(&listing), ["v1f-d0", "v1f-vars"]);
-    assert_eq!(
-        text(&listing),
-        "/vol/  computed: storage-local's volumes\n\
-         v1f-d0/  of web-1, 20 GiB, on h1; present on h1 (acted on desired version 7)\n\
-         v1f-vars/  of web-1, 540672 bytes, on h1; not observed yet\n\
-         vol: 2 from desired keys storage-local.volume.* in system, each with its observed entry here\n"
-    );
-    // The same records the reader lists for mission control.
-    let kind = resources::kind_in("vol").unwrap();
-    let listed = run(resources::list(&c.control, &c.log, kind)).unwrap();
-    let names: Vec<&String> = listed.resources.keys().collect();
-    assert_eq!(names, ["v1f-d0", "v1f-vars"]);
-}
-
-#[test]
-fn a_volumes_names_point_at_storage_locals_records() {
-    let c = cluster();
-    let shown = text(&ls_of(&c, "/vol/v1f-d0").unwrap());
-    assert!(
-        shown.contains(
-            "\nstate  cache observed key storage-local.volume.v1f-d0  (what storage-local's driver last saw)\n"
-        ),
-        "{shown}"
-    );
-    assert!(
-        shown.contains(
-            "\nspec  cache desired key storage-local.volume.v1f-d0  (what vm-placement wants, from its desired outputs)\n"
-        ),
-        "{shown}"
-    );
-    assert!(
-        shown.contains(
-            "\nlog  stream obs.h1.storage-local  (the records about storage-local.volume.v1f-d0)\n"
-        ),
-        "{shown}"
-    );
-    let spec = cat_of(&c, "/vol/v1f-d0/spec").unwrap();
-    let cat::Shown::Value { cache, value, .. } = &spec.shown else {
-        panic!("a value");
-    };
-    assert_eq!(cache, "desired");
-    assert_eq!(value.kept, volume_entry("web-1", 20 << 30));
-    let events = cat_of(&c, "/vol/v1f-d0/log").unwrap();
-    let cat::Shown::Records {
-        stream, records, ..
-    } = &events.shown
-    else {
-        panic!("records");
-    };
-    assert_eq!(stream.name, VOLUME_EVENTS);
-    assert_eq!(records.len(), 1);
-    assert!(cat_of(&c, "/vol/v1f-vars/state").is_err());
-}
-
-#[test]
-fn a_deleted_volume_has_no_path_and_at_still_shows_it() {
-    let c = cluster();
-    let error = ls_of(&c, "/vol/v0e-d0").unwrap_err();
-    assert!(
-        error.starts_with("no storage-local volume v0e-d0"),
-        "{error}"
-    );
-    let before = at_of(&c, 8, "/vol/v0e-d0").unwrap();
-    assert!(matches!(
-        before.found,
-        Found::Record {
-            offset: 8,
-            deleted: false,
-            ..
-        }
-    ));
-    let after = at_of(&c, 9, "/vol/v0e-d0/spec").unwrap();
-    assert!(matches!(
-        after.found,
-        Found::Record {
-            offset: 9,
-            deleted: true,
-            ..
-        }
-    ));
-    let (_, start) = why_of(&c, "/vol/v1f-d0").unwrap();
-    assert_eq!(start.offset, 7);
-    assert!(why_of(&c, "/vol/v0e-d0").is_err());
-}
-
-#[test]
 fn desired_is_read_in_the_control_namespace_only() {
     let c = cluster();
-    // stray-1 and v9-d0 are in the desired cache of the namespace connected
-    // to, where no controller writes: neither has a path.
+    // stray-1 is in the views cache of the namespace connected to, where
+    // no controller writes, and in system's old desired cache, which
+    // nothing writes any more: it has no path.
     assert!(!names_of(&ls_of(&c, "/vm").unwrap()).contains(&"stray-1".to_owned()));
-    assert!(!names_of(&ls_of(&c, "/vol").unwrap()).contains(&"v9-d0".to_owned()));
     assert!(ls_of(&c, "/vm/stray-1").is_err());
     assert!(cat_of(&c, "/vm/stray-1/spec").is_err());
     // Nothing in the control namespace: no VMs, whatever the other holds.
@@ -762,7 +679,6 @@ fn desired_is_read_in_the_control_namespace_only() {
         control: MemLog::default(),
     };
     assert!(ls_of(&empty, "/vm").unwrap().items.is_empty());
-    assert!(ls_of(&empty, "/vol").unwrap().items.is_empty());
     // A spec's history is on the control namespace's stream.
     let swapped = Cluster {
         log: cluster().control,

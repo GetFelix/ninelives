@@ -379,6 +379,7 @@ fn nothing_new_goes_to_a_machine_that_is_quiet() {
     run.at_ms = start;
     let three = placed(&run.asked("vm/create", "three", web()));
     assert_eq!(three["host"], "a");
+    assert_eq!(three["passed"][0]["host"], "b");
     // Back again.
     run.at_ms = start + crate::pick::QUIET_MS + 2;
     says(&mut run, "b", &["storage-local"]);

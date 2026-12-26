@@ -61,12 +61,12 @@ too large to write again. It waits for a way to hold a daemon.
 | Entry | Holds |
 |---|---|
 | `storage-box.host.<machine>` | `volumes`, the ids of the volumes that the machine is to see to |
-| `storage-box.volume.<id>` | `host`, `length`, `at`, `for` (a VM and one start of it), and `deleting` |
+| `storage-box.volume.<id>` | `host`, `length`, `at`, `start`, the `vm` that has it, and `deleting` |
 
 ```json
 {"format": 1, "host": "w1", "length": 536870912000,
  "at": {"kind": "nfs", "address": "10.0.0.5", "path": "/volume1/vms", "file": "nl-7f3a-v12.raw"},
- "for": {"vm": "web", "start": 4}}
+ "start": 4, "vm": "web"}
 ```
 
 For iSCSI, `at` has `kind`, `address` with its port, `target`, `lun`, and maybe `sign_in`:
@@ -96,9 +96,11 @@ A box can't tell an old holder from a new one, so two machines must never both w
 
 - The service serves a volume to one start of one VM, and only while its entry names
   this machine and that start.
-- The volume moves to another machine only after this one says that it has let go: the
-  service holds the volume's claim, and gives it up when the volume is off its list and no
-  disk of it is open. If this one is silent, only once it is shown to be off
+- `start` is a new number for each VM that gets the volume, and when it is taken from one.
+  An entry without a `vm` lets nobody open it. The volume moves to another machine only
+  after this one has said, with that entry's `start`, that the disk isn't open. The service
+  also holds the volume's claim, and gives it up only when no disk of it is open.
+- If the machine is silent, the volume moves only once the machine is shown to be off
   ([#333](https://github.com/GetFelix/ninelives/issues/333)).
 - A machine that is only cut off from the log goes on with what it has. Silence never
   stops a VM.

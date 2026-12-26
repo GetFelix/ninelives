@@ -181,7 +181,7 @@ fn who_gets_no_disk() {
     assert_eq!(b.open(7), no(Reason::Unknown));
     b.know(|k| k.wanted.as_mut().unwrap().deleting = true);
     assert_eq!(b.open(7), no(Reason::Unknown));
-    b.know(|k| k.wanted.as_mut().unwrap().for_ = None);
+    b.know(|k| k.wanted.as_mut().unwrap().vm = None);
     assert_eq!(b.open(7), no(Reason::NotNewestStart));
     b.disks.book.forget("v1f");
     assert_eq!(b.open(7), no(Reason::Unknown));

@@ -216,7 +216,7 @@ impl<B: Boxes> Disks<B> {
         let known = self.book.of(volume);
         let wanted = known.wanted.filter(|w| w.host == self.host && !w.deleting);
         let wanted = wanted.ok_or(Reason::Unknown)?;
-        if wanted.for_.as_ref().map(|f| f.start) != Some(start) {
+        if wanted.vm.is_none() || wanted.start != start {
             return Err(Reason::NotNewestStart);
         }
         let there = matches!(known.found, Found::There(l) if l >= wanted.length);

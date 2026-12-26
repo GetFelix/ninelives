@@ -11,9 +11,12 @@
 //!
 //! The claim is what lets one machine at a time have a volume. It is let go
 //! of, once the volume is off this machine's list, only when no disk of it is
-//! open here, and vm-placement gives it to another machine only after that.
+//! open here. vm-placement gives it to another machine only once this one has
+//! said, under an entry that names no VM, that the disk isn't open: its `start`
+//! in the report is that entry's. After that nothing here can open it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
@@ -105,6 +108,9 @@ pub fn status(seen: &Seen, host: &str) -> serde_json::Value {
         if let Some(length) = length {
             map.insert("length".to_owned(), length.into());
         }
+        if let Some(wanted) = &seen.known.wanted {
+            map.insert("start".to_owned(), wanted.start.into());
+        }
         if let Some(waits) = &seen.waits {
             map.insert("waits".to_owned(), waits.as_str().into());
         }
@@ -138,10 +144,13 @@ impl<B: Boxes> Plugin for BoxPlugin<B> {
 
     async fn see(&self, resource: &str) -> Result<Seen> {
         let volume = volume(resource)?;
+        // The entry first, and what is open after: a disk that isn't open now
+        // can't be opened any more for a start before the entry's.
+        let known = self.book.of(volume);
         let (open, waits) = self.disks.open_here(volume);
         Ok(Seen {
             volume: volume.to_owned(),
-            known: self.book.of(volume),
+            known,
             open,
             waits,
         })
@@ -162,12 +171,14 @@ impl<B: Boxes> Plugin for BoxPlugin<B> {
     ) -> Next {
         let next = decide(&self.host, desired, seen, claim, acted_on, placed);
         // The VM driver's requests are held against this round's read.
+        let wanted = match desired {
+            Some(Desired::Set { value, .. }) => wire::wanted(value).ok(),
+            _ => None,
+        };
+        let new = wanted != seen.known.wanted;
         self.book.change(&seen.volume, |known| {
             known.held = *claim == State::Held && placed;
-            known.wanted = match desired {
-                Some(Desired::Set { value, .. }) => wire::wanted(value).ok(),
-                _ => None,
-            };
+            known.wanted = wanted;
         });
         // A disk may have been asked for since this round looked. Its opening is
         // written down before the book is read, and the book was changed just
@@ -175,6 +186,11 @@ impl<B: Boxes> Plugin for BoxPlugin<B> {
         let lets_go = next == Next::Release || next == Next::Step("delete".to_owned());
         if lets_go && self.disks.open_here(&seen.volume).0 {
             return Next::Wait;
+        }
+        // What was seen is from before this entry. The report that vm-placement
+        // waits for is the next round's.
+        if new && matches!(next, Next::Settled | Next::Wait) {
+            return Next::WaitFor(Duration::ZERO);
         }
         if matches!(next, Next::Settled | Next::Release) {
             self.reasons.clear(&seen.volume);

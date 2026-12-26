@@ -8,7 +8,7 @@ pub(crate) fn nfs(length: u64) -> Value {
     json!({"format": 1, "host": "a", "length": length,
         "at": {"kind": "nfs", "address": "10.0.0.5", "path": "/volume1/vms", "user": 1000,
             "group": 100, "file": "nl-0a1b2c3d-v1f.raw"},
-        "for": {"vm": "web", "start": 7}})
+        "vm": "web", "start": 7})
 }
 
 fn read(v: &Value) -> Result<Wanted> {
@@ -26,18 +26,12 @@ fn a_volumes_entry() {
             gid: 100
         }
     );
-    assert_eq!(
-        w.for_,
-        Some(For {
-            vm: "web".to_owned(),
-            start: 7
-        })
-    );
-    let iscsi = json!({"format": 1, "host": "a", "length": 512, "deleting": true,
+    assert_eq!((w.vm.as_deref(), w.start), (Some("web"), 7));
+    let iscsi = json!({"format": 1, "host": "a", "length": 512, "deleting": true, "start": 8,
         "at": {"kind": "iscsi", "address": "[fd00::5]:3260", "target": "iqn.2005-10.org.x:vms",
             "lun": 3, "sign_in": {"user": "nl", "credential": "san-login"}}});
     let w = read(&iscsi).unwrap();
-    assert!(w.deleting && w.for_.is_none());
+    assert!(w.deleting && w.vm.is_none() && w.start == 8);
     assert!(matches!(w.at, Where::Iscsi { lun: 3, .. }));
 }
 

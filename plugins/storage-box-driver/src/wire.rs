@@ -2,8 +2,8 @@
 //! says of a volume:
 //!
 //! - `storage-box.host.<host>`: the volumes this machine is to see to, by id.
-//! - `storage-box.volume.<id>`: one of them: where it is, how long, and the
-//!   start of the VM that it is to be opened for.
+//! - `storage-box.volume.<id>`: one of them: where it is, how long, which VM
+//!   has it, and the start that it is to be opened for.
 //!
 //! Both are read strictly: an unknown field or another format is an error,
 //! and nothing is done from such an entry.
@@ -149,14 +149,6 @@ impl Where {
     }
 }
 
-/// The VM that has the volume, and the start of it that may open it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct For {
-    pub vm: String,
-    pub start: u64,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VolumeWire {
@@ -164,8 +156,9 @@ struct VolumeWire {
     host: String,
     length: u64,
     at: Where,
-    #[serde(default, rename = "for")]
-    for_: Option<For>,
+    start: u64,
+    #[serde(default)]
+    vm: Option<String>,
     #[serde(default)]
     deleting: bool,
 }
@@ -177,7 +170,11 @@ pub struct Wanted {
     pub host: String,
     pub length: u64,
     pub at: Where,
-    pub for_: Option<For>,
+    /// The start that it may be opened for, new for each VM that gets it and
+    /// when it is taken from one.
+    pub start: u64,
+    /// The VM that has it. With none, nothing opens it.
+    pub vm: Option<String>,
     /// It is to be deleted. The entry stays until that is done, since it says
     /// where the volume is.
     pub deleting: bool,
@@ -199,7 +196,8 @@ pub fn wanted(bytes: &[u8]) -> Result<Wanted> {
         host: e.host,
         length: e.length,
         at: e.at,
-        for_: e.for_,
+        start: e.start,
+        vm: e.vm,
         deleting: e.deleting,
     })
 }

@@ -48,8 +48,16 @@ impl Bench {
         self.version += 1;
     }
 
-    /// One round, as the loop has it: what was next, and the status then.
+    /// One round, as the loop has it: what was next, and the status then. A
+    /// round that only read a new entry is followed by another at once.
     async fn round(&mut self) -> (Next, Value) {
+        match self.one_round().await {
+            (Next::WaitFor(Duration::ZERO), _) => self.one_round().await,
+            other => other,
+        }
+    }
+
+    async fn one_round(&mut self) -> (Next, Value) {
         let desired = Desired::Set {
             version: self.version,
             value: self.entry.to_string().into_bytes(),
@@ -93,7 +101,7 @@ async fn a_volume_from_its_entry_to_its_delete() {
     assert_eq!(next, step("make"));
     assert_eq!(
         status,
-        json!({"state": "present", "open": false, "hosts": ["a"], "length": LENGTH})
+        json!({"state": "present", "open": false, "hosts": ["a"], "length": LENGTH, "start": 7})
     );
     assert_eq!(b.round().await.0, Next::Settled);
     b.change(|e| e["length"] = json!(2 * LENGTH));
@@ -165,6 +173,17 @@ async fn an_open_disk_keeps_the_volume_here() {
     };
     let disks = b.plugin.disks.clone();
     assert!(matches!(disks.answer(&open), Reply::Opened { .. }));
+    // Taken from its VM, which still runs with it: the report says so under the
+    // new start, and vm-placement waits.
+    b.change(|e| {
+        e.as_object_mut().unwrap().remove("vm");
+        e["start"] = json!(8);
+    });
+    let (next, status) = b.round().await;
+    assert_eq!(
+        (next, &status["start"], &status["open"]),
+        (Next::Settled, &json!(8), &json!(true))
+    );
     b.change(|e| e["deleting"] = json!(true));
     let (next, status) = b.round().await;
     assert_eq!((next, &status["open"]), (Next::Wait, &json!(true)));
@@ -176,6 +195,8 @@ async fn an_open_disk_keeps_the_volume_here() {
         start: 7,
     };
     assert_eq!(disks.answer(&close), Reply::Closed);
+    let again = disks.answer(&open);
+    assert!(matches!(again, Reply::Refused { .. }), "{again:?}");
     assert_eq!(b.round().await.0, Next::Release);
     assert!(b.shelf.files().contains_key(FILE));
 }

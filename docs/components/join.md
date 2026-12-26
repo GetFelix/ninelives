@@ -591,7 +591,8 @@ empty, counting active storage brokers plus the redeeming machine itself
 when it is a storage machine, so the first storage machine is never refused.
 Core joins never wait on storage: a core machine's join takes an empty
 broker list, and its felixd simply cannot connect, and is restarted with
-backoff, until a storage broker exists.
+backoff, until a storage broker exists and its renewal helper has fetched
+the list ([renew.md](renew.md#the-brokers)).
 
 `FELIX_BROKERS` is written once, into `$DATA/join/env`, and is only a seed
 list. felixd passes it to Felix's client as seeds
@@ -600,9 +601,9 @@ and the client asks the broker it reaches for the current brokers on every
 connect and reconnect, never dropping the seeds
 ([multi-node client](https://github.com/GetFelix/felix/blob/v0.7.2/docs/multi-node-client.md#discovery)).
 So brokers added later are learned from the cluster. A machine whose every
-seed broker has since been retired cannot connect after a restart; the
-issuer lists every active storage broker to make that unlikely, and a
-refreshed seed list is the formation design's to add if it proves needed.
+seed broker has since been retired could not connect after a restart, so
+each service's renewal helper keeps a newer list beside its credentials,
+which its launcher uses at the next start.
 
 **One machine for development.** Decided: development and test images may
 run a single machine that is both core and a client-serving broker, so

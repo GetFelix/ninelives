@@ -24,6 +24,9 @@ pub(crate) trait BootOps {
     fn read_config(&mut self) -> Result<Vec<u8>, i32>;
     /// Step 4: finds, mounts and opens the data partition (`data::mount`).
     fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure>;
+    /// Step 4 after it: the mounted data partition grown to its disk
+    /// (`data::grow`); whether it was smaller.
+    fn grow_data(&mut self, machine: &Machine) -> Result<bool, Failure>;
     /// Whether the mounted data partition has no `file`, a path beneath
     /// `$DATA` looked up without links: `join/role` on a first boot, whose
     /// join has not run, or a `config_partition` service's file. Only
@@ -178,10 +181,24 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     let mut degraded = None;
     if emergency.is_none()
         && let Some(c) = config
-        && let Err(f) = ops.mount_data(&c.machine)
     {
-        ops.record(&booting(f.step, f.errno));
-        degraded = Some(f);
+        match ops.mount_data(&c.machine) {
+            Err(f) => {
+                ops.record(&booting(f.step, f.errno));
+                degraded = Some(f);
+            }
+            // A machine whose data partition couldn't grow has what it had,
+            // so it goes on; the record says why.
+            Ok(()) => match ops.grow_data(&c.machine) {
+                Ok(false) => {}
+                Ok(true) => ops.record(&Record {
+                    step: Some(data::grow::STEP),
+                    result: Some("grown"),
+                    ..Record::new(MachineState::Booting)
+                }),
+                Err(f) => ops.record(&booting(f.step, f.errno)),
+            },
+        }
     }
     // Step 4 on a first boot: the config partition, for the join, which
     // alone reads and writes it, as fd 3 (init.md, "The join's config

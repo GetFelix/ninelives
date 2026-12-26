@@ -82,6 +82,7 @@ impl MoveHost {
 impl Hypervisor for MoveHost {
     async fn see(&self, _: &VmId) -> Result<Seen> {
         Ok(Seen {
+            restarted: None,
             qemu: *self.qemu.lock().unwrap(),
             crashes: 0,
             disks_open: *self.disks_open.lock().unwrap(),
@@ -350,6 +351,7 @@ async fn a_drain_that_does_nothing_is_tried_again_after_a_while() {
 #[test]
 fn what_runs_here() {
     let seen = |qemu, disks_open| Seen {
+        restarted: None,
         qemu,
         crashes: 0,
         disks_open,

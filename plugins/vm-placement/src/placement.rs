@@ -37,6 +37,8 @@ pub enum Action {
     Reconfigure(VmAsk),
     Start,
     Stop(StopAsk),
+    /// Off by the ask's way, then on again with the newest spec.
+    Restart(StopAsk),
     Delete(Volumes),
     VolumeCreate(VolumeAsk),
     /// Grow to this many GiB.
@@ -46,6 +48,8 @@ pub enum Action {
     Copy(CopyAsk),
     /// A copy that was made for a try is to stay.
     Keep,
+    /// The machine is gone for good: what was on it is deleted at once.
+    Forget,
 }
 
 /// What a request is about. A VM, a volume and a copy may have the same name.
@@ -55,6 +59,8 @@ pub enum Of {
     Volume,
     /// An app's copy, all its VMs together.
     Copy,
+    /// A machine, by its name.
+    Machine,
 }
 
 impl Of {
@@ -62,6 +68,7 @@ impl Of {
     pub fn kind(kind: &str) -> Self {
         match kind {
             "ninelives:vm/copy@1" | "ninelives:vm/keep@1" => Self::Copy,
+            FORGET => Self::Machine,
             kind if kind.starts_with("ninelives:volume/") => Self::Volume,
             _ => Self::Vm,
         }
@@ -70,11 +77,12 @@ impl Of {
 
 /// The request types this controller acts on. A volume's snapshots and roll
 /// backs come with 0033's XFS partition.
-pub const TYPES: [&str; 10] = [
+pub const TYPES: [&str; 11] = [
     "ninelives:vm/create@1",
     "ninelives:vm/reconfigure@1",
     "ninelives:vm/start@1",
     "ninelives:vm/stop@1",
+    "ninelives:vm/restart@1",
     "ninelives:vm/delete@1",
     "ninelives:volume/create@1",
     "ninelives:volume/grow@1",
@@ -85,6 +93,11 @@ pub const TYPES: [&str; 10] = [
     "ninelives:vm/keep@1",
 ];
 
+/// That a machine is gone for good (vm-placement.md, "A machine gone for good").
+/// The controller reads it beside the requests that stop a machine, which are
+/// not this controller's to answer; this one is.
+pub const FORGET: &str = "ninelives:node/forget@1";
+
 /// An accepted decision's type and body, read. `None` for a type that is
 /// not this controller's, which it passes over without an answer.
 pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, BodyError>> {
@@ -93,12 +106,14 @@ pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, Bod
         "ninelives:vm/reconfigure@1" => body::reconfigure(body).map(Action::Reconfigure),
         "ninelives:vm/start@1" => body::start(body).map(|_| Action::Start),
         "ninelives:vm/stop@1" => body::stop(body).map(Action::Stop),
+        "ninelives:vm/restart@1" => body::stop(body).map(Action::Restart),
         "ninelives:vm/delete@1" => body::delete(body).map(|d| Action::Delete(d.volumes)),
         "ninelives:volume/create@1" => body::volume(body).map(Action::VolumeCreate),
         "ninelives:volume/grow@1" => body::grow(body).map(|g| Action::VolumeGrow(g.size_gib)),
         "ninelives:volume/delete@1" => body::empty(body).map(|_| Action::VolumeDelete),
         "ninelives:vm/copy@1" => body::copy(body).map(Action::Copy),
         "ninelives:vm/keep@1" => body::empty(body).map(|_| Action::Keep),
+        FORGET => body::empty(body).map(|_| Action::Forget),
         _ => return None,
     })
 }
@@ -130,6 +145,16 @@ pub enum Input {
         vlan: Option<u16>,
         /// The app's copy that the network is of.
         copy: Option<String>,
+        /// What a guest on it sets beside its address, for cloud-init's
+        /// static addressing (guest-leases.md, "cloud-init").
+        addr: Option<NetAddr>,
+    },
+    /// ipam leased `address` to the VM's card `nic`, whose MAC is `mac`, or
+    /// has no lease for it (`None`: none yet, refused, or released).
+    Lease {
+        vm: String,
+        nic: u8,
+        lease: Option<([u8; 6], Ipv4Addr)>,
     },
     /// An image of the library, by `namespace/name`, or its going.
     Image { name: String, image: Option<Image> },
@@ -246,6 +271,11 @@ pub enum Refusal {
     OfCopy(String),
     /// The copy was begun and given up, and why. Nothing of it is left.
     GivenUp(String),
+    /// No machine of that name, and nothing on one.
+    NoMachine,
+    /// The machine was heard from lately, or is only about to stop: it may
+    /// still run what it has.
+    NotQuiet,
 }
 
 impl std::fmt::Display for Refusal {
@@ -291,6 +321,10 @@ impl std::fmt::Display for Refusal {
             Self::NotReady(what) => write!(f, "{what} is still being made"),
             Self::OfCopy(what) => write!(f, "{what} is an app's copy's"),
             Self::GivenUp(why) => write!(f, "the copy was given up: {why}"),
+            Self::NoMachine => f.write_str("no such machine"),
+            Self::NotQuiet => f.write_str(
+                "it was heard from within five minutes, or is only about to stop, so it may still run what it has",
+            ),
         }
     }
 }
@@ -329,6 +363,8 @@ impl Refusal {
             Self::NotReady(_) => "not_ready",
             Self::OfCopy(_) => "of_copy",
             Self::GivenUp(_) => "given_up",
+            Self::NoMachine => "no_machine",
+            Self::NotQuiet => "not_quiet",
         }
     }
 }
@@ -360,6 +396,11 @@ pub enum Outcome {
     Deleting,
     /// Every driver reports it gone.
     Deleted,
+    /// The machine is gone for good, and with it these VMs and volumes.
+    Forgotten {
+        vms: Vec<String>,
+        volumes: Vec<String>,
+    },
     Refused(Refusal),
 }
 
@@ -631,6 +672,15 @@ struct Vm {
     stop: Option<StopAsk>,
     /// What its record says is refused: that, or what is of one of its disks.
     says: Option<String>,
+    /// ipam's lease for each card, by its place: the MAC it was for and the
+    /// address. A card whose lease is for its MAC gets the address as a
+    /// static one in cloud-init.
+    #[serde(default)]
+    leases: BTreeMap<u8, ([u8; 6], Ipv4Addr)>,
+    /// How many restarts were asked for. Its entry says so once it is written
+    /// with every disk there, so a restart after an attach takes the new disk.
+    #[serde(default)]
+    restarts: u64,
 }
 
 impl Vm {
@@ -728,6 +778,16 @@ struct Net {
     vlan: u16,
     /// The app's copy that it is of.
     copy: Option<String>,
+    #[serde(default)]
+    addr: Option<NetAddr>,
+}
+
+/// A network's prefix length, gateway and DNS servers, as ipam writes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetAddr {
+    pub prefix: u8,
+    pub gateway: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
 }
 
 /// The controller. One for every VM, since a workload per VM would use up
@@ -930,11 +990,40 @@ impl Placement {
                     self.machines.remove(&host);
                 }
             },
-            Input::Network { name, vlan, copy } => match vlan {
+            Input::Lease { vm, nic, lease } => {
+                let had = self.vms.get(&vm).map(|v| v.leases.get(&nic).copied());
+                if let Some(had) = had
+                    && had != lease
+                    && let Some(v) = self.vm_mut(&mut step, &vm)
+                {
+                    match lease {
+                        Some(l) => v.leases.insert(nic, l),
+                        None => v.leases.remove(&nic),
+                    };
+                }
+            }
+            Input::Network {
+                name,
+                vlan,
+                copy,
+                addr,
+            } => match vlan {
                 Some(vlan) => {
-                    let net = Net { vlan, copy };
+                    let net = Net { vlan, copy, addr };
                     let of = net.copy.clone();
                     let was = self.networks.insert(name.clone(), net.clone());
+                    if was.as_ref().map(|w| &w.addr) != Some(&net.addr) {
+                        // Its cards' static addresses in cloud-init change.
+                        let on: Vec<String> = self
+                            .vms
+                            .iter()
+                            .filter(|(_, v)| v.ask.nics.iter().any(|n| n.network == name))
+                            .map(|(vm, _)| vm.clone())
+                            .collect();
+                        for vm in on {
+                            self.touch_vm(&mut step, &vm);
+                        }
+                    }
                     if was != Some(net) {
                         self.rewire(&name, &mut step);
                     }
@@ -1044,7 +1133,7 @@ impl Placement {
     ) -> Answer {
         let name_ok = match of {
             Of::Volume => body::volume_name_ok(&name),
-            Of::Vm | Of::Copy => body::vm_name_ok(&name),
+            Of::Vm | Of::Copy | Of::Machine => body::vm_name_ok(&name),
         };
         if !name_ok {
             return refused(cause, of, name, Refusal::Name, Vec::new());
@@ -1069,6 +1158,7 @@ impl Placement {
             Action::VolumeDelete => self.volume_delete(&cause, &name, step),
             Action::Copy(ask) => return self.copy(cause, by, name, &ask, step),
             Action::Keep => self.keep_copy(&name, step),
+            Action::Forget => self.forget(&cause, &name, step),
             _ if !self.vms.contains_key(&name) => Err(Refusal::NoSuchVm),
             _ if deleting => Err(Refusal::Deleting),
             _ if cloning => Err(Refusal::NotReady(name.clone())),
@@ -1084,6 +1174,17 @@ impl Placement {
                 }
                 Ok(Outcome::Changed)
             }
+            Action::Restart(ask) => {
+                // One more than the entry the driver started it from: it is
+                // stopped by the ask's way and started again, with what a
+                // reconfigure changed since. A VM that is off is started.
+                if let Some(vm) = self.vm_mut(step, &name) {
+                    vm.on = true;
+                    vm.stop = Some(ask);
+                    vm.restarts = vm.restarts.saturating_add(1);
+                }
+                Ok(Outcome::Changed)
+            }
             Action::Delete(volumes) => {
                 self.take_off(&name, &cause, volumes, true, step);
                 Ok(Outcome::Deleting)
@@ -1096,6 +1197,71 @@ impl Placement {
             outcome: outcome.unwrap_or_else(Outcome::Refused),
             passed: Vec::new(),
         }
+    }
+
+    /// The machine `host` is gone for good. It is quiet, so nothing of it is
+    /// heard: its VMs and volumes are deleted here at once, without waiting for
+    /// drivers that will never say so, and their names are free. Its VMs' own
+    /// deletes and its volumes' end as they would have.
+    fn forget(&mut self, cause: &Cause, host: &str, step: &mut Step) -> Result<Outcome, Refusal> {
+        let on = |h: &str| h == host;
+        let vms: Vec<String> = (self.vms.iter())
+            .filter(|(_, v)| on(&v.host))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let vols: Vec<String> = (self.vols.iter())
+            .filter(|(_, v)| v.host.as_deref().is_some_and(on))
+            .map(|(n, _)| n.clone())
+            .collect();
+        match self.machines.get(host) {
+            None if vms.is_empty() && vols.is_empty() => return Err(Refusal::NoMachine),
+            Some(m) if !matches!(m.closed(&self.clocks), Some(Reason::Quiet { .. })) => {
+                return Err(Refusal::NotQuiet);
+            }
+            _ => {}
+        }
+        self.machines.remove(host);
+        // Every volume there goes with the VM it is attached to, or by itself.
+        let mut alone = Vec::new();
+        for name in &vols {
+            let Some(v) = self.vol_mut(step, name) else {
+                continue;
+            };
+            v.file.gone = true;
+            v.file.there = None;
+            match v.attached.clone() {
+                Some(vm) => v.made_for = Some(vm),
+                None if v.deleting.is_none() => alone.push((name.clone(), v.id.clone())),
+                None => {}
+            }
+        }
+        for name in &vms {
+            let live = self
+                .vms
+                .get(name)
+                .is_some_and(|v| !matches!(v.phase, Phase::Deleting { .. }));
+            if live {
+                self.take_off(name, cause, Volumes::Delete, false, step);
+            }
+            if let Some(vm) = self.vm_mut(step, name) {
+                vm.vars_file.gone = true;
+                vm.vars_file.there = None;
+                // A disk that its delete was to keep is on the machine too.
+                if let Phase::Deleting { gone, volumes, .. } = &mut vm.phase {
+                    *gone = true;
+                    *volumes = Volumes::Delete;
+                }
+            }
+        }
+        for (name, id) in &alone {
+            self.touch_vol(step, name);
+            self.vols.remove(name);
+            step.out.push(Output::Desired {
+                key: volume_key(id),
+                value: None,
+            });
+        }
+        Ok(Outcome::Forgotten { vms, volumes: vols })
     }
 
     /// Takes the VM `name` off its machine. Its volumes go once nothing of it is
@@ -1385,6 +1551,8 @@ impl Placement {
             guest_off: false,
             stop: None,
             says: None,
+            leases: BTreeMap::new(),
+            restarts: 0,
             ask,
         };
         let next_mac = self.cards(&mut vm, &[], &vlans);
@@ -2111,12 +2279,41 @@ impl Placement {
                     .unwrap_or_default(),
             })
             .collect();
-        spec(name, vm, &ids)
+        spec(name, vm, &ids, &[])
     }
 
     /// The VM's entry, in the form vm-driver reads (`wire::vm_desired`).
     fn vm_entry(&self, name: &str, vm: &Vm) -> Result<String, String> {
-        vm_entry(name, vm, &self.ids(vm.disks.iter().map(String::as_str)))
+        let ids = self.ids(vm.disks.iter().map(String::as_str));
+        vm_entry(name, vm, &ids, &self.addressing(vm))
+    }
+
+    /// Each card's addressing in cloud-init: its lease as a static address
+    /// once ipam has given one for its MAC on a network whose prefix is
+    /// known, DHCP until then (guest-leases.md, "cloud-init").
+    fn addressing(&self, vm: &Vm) -> Vec<Addressing> {
+        vm.ask
+            .nics
+            .iter()
+            .zip(&vm.nics)
+            .enumerate()
+            .map(|(i, (ask, (mac, _)))| {
+                let lease = u8::try_from(i).ok().and_then(|i| vm.leases.get(&i));
+                let addr = self
+                    .networks
+                    .get(&ask.network)
+                    .and_then(|n| n.addr.as_ref());
+                match (lease, addr) {
+                    (Some((for_mac, address)), Some(a)) if for_mac == mac => Addressing::Static {
+                        address: *address,
+                        prefix: a.prefix,
+                        gateway: a.gateway,
+                        dns: a.dns.clone(),
+                    },
+                    _ => Addressing::Dhcp,
+                }
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -2254,7 +2451,13 @@ fn serial(asked: Option<&str>, volume: &str, id: &str) -> String {
 
 /// The spec vm-qemu will be given, with each disk's volume name and id,
 /// checked as the driver checks it.
-fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, String> {
+/// `addressing` is each card's, by its place; a card past its end gets DHCP.
+fn spec(
+    name: &str,
+    vm: &Vm,
+    disks: &[(String, String)],
+    addressing: &[Addressing],
+) -> Result<VmSpec, String> {
     let id = VmId::new(name).map_err(|e| e.to_string())?;
     let nics = vm
         .nics
@@ -2303,7 +2506,9 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
                 .copy
                 .as_ref()
                 .and_then(|copy| VmId::new(&copy.instance).ok()),
-            networks: vm.nics.iter().map(|_| Addressing::Dhcp).collect(),
+            networks: (0..vm.nics.len())
+                .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
+                .collect(),
         }),
         // The create body's `app` (app-runner.md) comes with admission's
         // checks of it (#504).
@@ -2314,8 +2519,13 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
 }
 
 /// The VM's entry, in the form vm-driver reads (`wire::vm_desired`).
-fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, String> {
-    let s = spec(name, vm, disks)?;
+fn vm_entry(
+    name: &str,
+    vm: &Vm,
+    disks: &[(String, String)],
+    addressing: &[Addressing],
+) -> Result<String, String> {
+    let s = spec(name, vm, disks, addressing)?;
     let disks: Vec<_> = s
         .disks
         .iter()
@@ -2359,7 +2569,19 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         map.insert("firmware".to_owned(), json!("bios"));
     }
     if let (Some(c), Some(map)) = (&s.cloud_init, spec.as_object_mut()) {
-        let networks: Vec<_> = c.networks.iter().map(|_| json!({"dhcp": true})).collect();
+        let networks: Vec<_> = c
+            .networks
+            .iter()
+            .map(|a| match a {
+                Addressing::Dhcp => json!({"dhcp": true}),
+                Addressing::Static {
+                    address,
+                    prefix,
+                    gateway,
+                    dns,
+                } => json!({"address": format!("{address}/{prefix}"), "gateway": gateway, "dns": dns}),
+            })
+            .collect();
         let mut told = json!({"user": c.user, "ssh_keys": c.ssh_keys,
             "host_name": c.host_name, "networks": networks});
         if let (Some(instance), Some(told)) = (&c.instance, told.as_object_mut()) {
@@ -2368,18 +2590,22 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         map.insert("cloud_init".to_owned(), told);
     }
     let mut entry = json!({"format": 1, "power": power(vm.on), "spec": spec});
-    set_stop(&mut entry, vm.on, vm.stop);
+    if let (true, Some(map)) = (vm.restarts > 0, entry.as_object_mut()) {
+        map.insert("restarts".to_owned(), vm.restarts.into());
+    }
+    set_stop(&mut entry, vm.stop);
     Ok(entry.to_string())
 }
 
-/// The stop's way and time beside an off power, only when it asked for one
-/// (vm-qemu's reconcile): an ordinary stop's entry stays as every driver
-/// reads it.
-fn set_stop(entry: &mut serde_json::Value, on: bool, stop: Option<StopAsk>) {
+/// The stop's way and time, only when it asked for one (vm-qemu's
+/// reconcile): beside an off power, or beside an on one after a restart, which
+/// is the one time that a VM wanted on has a stop. An ordinary stop's entry
+/// stays as every driver reads it.
+fn set_stop(entry: &mut serde_json::Value, stop: Option<StopAsk>) {
     let Some(map) = entry.as_object_mut() else {
         return;
     };
-    match stop.filter(|s| !on && s.told()) {
+    match stop.filter(|s| s.told()) {
         Some(s) => {
             // Written out here: the ask is in the state too, whose snapshots
             // have no names, so serde must write each of its fields there.
@@ -2407,7 +2633,7 @@ fn with_power(entry: &str, on: bool, stop: Option<StopAsk>) -> Option<String> {
     entry
         .as_object_mut()?
         .insert("power".to_owned(), json!(power(on)));
-    set_stop(&mut entry, on, stop);
+    set_stop(&mut entry, stop);
     Some(entry.to_string())
 }
 

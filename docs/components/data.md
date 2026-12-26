@@ -15,10 +15,10 @@ The image build writes an empty ext4 filesystem onto the data partition,
 with every feature and option fixed by `images/data-mke2fs.conf` and
 `scripts/image_assemble.py`, and with its UUID, directory hash seed and
 times derived from the target's seed and `SOURCE_DATE_EPOCH`, so two builds
-of one commit write the same bytes. On the machine nothing creates, checks,
-grows or repairs the filesystem. PID 1 mounts it once, before it drops root
-([init design](init.md#boot-as-root), step 4), and from then on services
-write only inside their own directories.
+of one commit write the same bytes. On the machine nothing creates, checks
+or repairs the filesystem. Before it drops root PID 1 mounts it and
+[grows it](#growing) to a larger disk ([init design](init.md#boot-as-root),
+step 4), and from then on services write only inside their own directories.
 
 The choice is where the filesystem is made. Making it on the machine at
 first boot would put `mke2fs` and its libraries in the root, run them before
@@ -28,8 +28,8 @@ mountable. Making it in the build costs nothing on the machine and is
 checked by the same rebuild comparison as every other byte of the image.
 What it gives up is listed under [Security](#security) and
 [Open questions](#open-questions): every machine of a release shares the
-filesystem UUID and directory hash seed, the filesystem cannot grow with
-the disk before M6, and encryption at M4 brings formatting onto the
+filesystem UUID and directory hash seed, a grown filesystem keeps the small
+journal it was made with, and encryption at M4 brings formatting onto the
 machine anyway.
 
 ## What it does not do
@@ -42,9 +42,9 @@ machine anyway.
   kernel will not mount leaves the machine `degraded`
   ([init design](init.md#failure-modes)), and the machine is replaced
   (S25), not fixed.
-- **No growth before M6.** The filesystem is exactly the target's
-  `data_mib`. A disk larger than the image leaves the rest unused. Growing
-  is in [Open questions](#open-questions).
+- **No growing where it isn't the last.** On the compute image the volumes
+  partitions lie behind it, so it keeps the target's `data_mib` there. See
+  [Growing](#growing).
 - **No encryption before M4.** The partition is plaintext until S16, as the
   [threat model](../threat-model.md) says (T52).
 - **No other filesystem.** ext4 is already in the kernel
@@ -78,7 +78,7 @@ below.
 
 | Property | Value | Why |
 |---|---|---|
-| Features | `has_journal`, `ext_attr`, `resize_inode`, `dir_index`, `filetype`, `extent`, `64bit`, `flex_bg`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`, `extra_isize`, `metadata_csum`, `quota`, `project`, and no others | ext4's usual set plus project quotas. Every feature is kernel parser code an offline writer can reach (T68), so none is added without a reason: no `inline_data`, `encrypt`, `casefold`, `ea_inode`, `large_dir`, `mmp`, `verity`, `bigalloc`, `meta_bg` or `orphan_file`. `resize_inode` keeps M6's online growth cheap. |
+| Features | `has_journal`, `ext_attr`, `resize_inode`, `dir_index`, `filetype`, `extent`, `64bit`, `flex_bg`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`, `extra_isize`, `metadata_csum`, `quota`, `project`, and no others | ext4's usual set plus project quotas. Every feature is kernel parser code an offline writer can reach (T68), so none is added without a reason: no `inline_data`, `encrypt`, `casefold`, `ea_inode`, `large_dir`, `mmp`, `verity`, `bigalloc`, `meta_bg` or `orphan_file`. `resize_inode` keeps [growing](#growing) cheap. |
 | Quota | Project quota tracked from the start (`quotatype=prjquota`); user and group quota off | The init gives every service directory a project id and a limit ([init design](init.md#boot-as-root), step 5) |
 | Block and inode size | 4096 and 256 bytes; one inode per 16 KiB | A 256-byte inode holds the project id |
 | Reserved blocks | 2% | A backstop: the init mounts with `resuid` set to its own uid, so it can still write records once services fill the disk. Its own project quota is the real bound. |
@@ -95,6 +95,41 @@ PID 1 mounts it at `data_mount` with
 ([init design](init.md#boot-as-root), step 4). The error behavior comes from
 the superblock.
 
+### Growing
+
+The image's filesystem is `data_mib` large and a machine's disk is larger. A
+storage machine keeps its streams here: with the image's 128 MiB it was full
+as soon as the namespace `system` had its caches and programs, and Felix
+stopped the shard on the failed write.
+
+After the mount, at every boot, PID 1 looks at the partition table of the
+root's disk (`init/src/data/grow.rs`). If the data partition is the last one
+and there is a MiB or more behind it:
+
+1. it writes the larger table, in the order and with the checks of
+   [the volumes'](volumes-partition.md#the-partition-table), and tells the
+   kernel the partition's new length (`BLKPG`);
+2. it grows the mounted filesystem with `EXT4_IOC_RESIZE_FS`. The kernel does
+   it, group by group in its journal, and leaves one that fills its partition
+   as it is. No program for it is in the root.
+
+A cut before the table's header leaves the old table; one after it, a
+filesystem smaller than its partition, which the next boot grows. Nothing is
+moved, so what the partition holds is never written over. A disk that is made
+larger later is used from the next boot on.
+
+Decided: a machine that can't grow goes on with what it has. It is recorded
+(`data partition: partition table` or `data partition: grow`, with the error)
+and isn't `degraded`, since the partition is as good as it was.
+
+PID 1 does it, not a helper with `CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE`: it
+writes the same table for the volumes already, and the filesystem takes one
+call.
+
+Two things stay as the build made them. The journal is the one of a 128 MiB
+filesystem. And on the compute image the partition doesn't grow, since the
+volumes begin right behind it.
+
 ## Invariants
 
 - **D1.** Two builds of one commit and target write the same data
@@ -105,7 +140,7 @@ the superblock.
   has 256-byte inodes and a project quota inode, and has the label, UUID,
   hash seed and times the build derives, filling exactly `data_mib` MiB.
 - **D3.** The root holds no program that creates, checks, resizes or edits
-  an ext4 filesystem.
+  an ext4 filesystem. Growing is the kernel's.
 - **D4.** The filesystem is only ever mounted with `nosuid`, `nodev`,
   `noexec` and `prjquota`.
 
@@ -117,7 +152,8 @@ the superblock.
 | Metadata corruption at run time | The kernel remounts read-only; services' writes fail; the init counts its dropped records ([init design](init.md#failure-modes)) | A machine whose disk is corrupt is replaced (S25). Writing on would spread the damage. |
 | Disk full | Each service's project quota stops it alone; the reserved 2% keeps the init able to record | The init's design bounds each writer. |
 | Partition missing or unmountable | `degraded`; never formatted ([init design](init.md#failure-modes)) | Formatting on the machine is exactly what this design rules out. |
-| The image's `data_mib` is too small for the workload | Services hit their quotas or the disk fills | qemu targets set `data_mib`; see [Open questions](#open-questions). |
+| Power cut while growing | The old size, the new one, or the new partition with a smaller filesystem on it; the next boot goes on | [Growing](#growing) |
+| The disk is too small for the workload | Services hit their quotas or the disk fills | A larger disk is used from the next boot on, where the partition is the last. |
 | A new e2fsprogs or profile change adds a feature | The image check fails the build | The feature list is exact. |
 
 ## Security
@@ -158,6 +194,8 @@ S11 (where credentials and records live), S16 later. **Threats.** T68
 | The rebuild comparison of the raw image | `image-compare`, CI | D1 |
 | The executables allowlist holds no `mke2fs`, `e2fsck`, `resize2fs`, `tune2fs` or `debugfs` | `check_image.py`, CI | D3 |
 | Mount with the init's options; `/proc/self/mountinfo` shows them; a project quota stops a writer; the init writes into the reserved blocks after a service filled the disk | qemu, once the init mounts the partition ([#48](https://github.com/GetFelix/ninelives/issues/48)) | D4, quotas, reserved blocks |
+| The table for a larger disk, for one as large as the image, for a partition that isn't the last, damaged tables; the boot after a cut at each step | Unit (`volumes/table/tests.rs`, `data/grow.rs`) | [Growing](#growing) |
+| A storage machine on a 12 GiB disk: the partition and the filesystem fill it, and stay so | The cluster test with VMs | [Growing](#growing) |
 | Corrupt one metadata block in a copy and boot: the filesystem goes read-only or fails to mount, and the machine is `degraded` | qemu fault test ([#50](https://github.com/GetFelix/ninelives/issues/50)) | the corruption rows |
 
 ## Open questions
@@ -165,5 +203,5 @@ S11 (where credentials and records live), S16 later. **Threats.** T68
 | Question | Proposal | Decides | Needed by |
 |---|---|---|---|
 | Encryption at rest needs a key that exists only on the machine, so the filesystem inside it cannot come from the build | At M4 a short-lived program formats the opened mapping on first boot. It runs under its own uid with no capabilities and writes only the one device node PID 1 hands it; the build-time filesystem is then dropped. | [#60](https://github.com/GetFelix/ninelives/issues/60) | M4 |
-| Growing the partition and filesystem to the disk on clouds | Before the drop, extend the last GPT entry to the disk's end and grow ext4 online with `EXT4_IOC_RESIZE_FS`, from a helper that holds only `CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE`; or build cloud images at the disk's size | Cloud images ([#13](https://github.com/GetFelix/ninelives/issues/13)) | M6 |
-| Is 128 MiB enough for the M1 join test's Felix in qemu? | Measure in the first M1 cluster test and raise `data_mib` in the qemu targets if not | First-boot join ([#5](https://github.com/GetFelix/ninelives/issues/5)) | M1 |
+| Room for the data partition on the compute image, where the volumes lie behind it | A larger `data_mib` for the profile, or the volumes moved back when the machine first boots, before they hold anything | A machine that runs VMs and keeps streams | A cluster of one machine |
+| A journal as large as the disk deserves | Measure a storage machine's writes on the small one first | Felix's writes on a real disk | Bare metal |

@@ -59,8 +59,9 @@ fn samples() -> Vec<Message> {
             time: Duration::from_millis(1_765_779_204_000),
         },
         Message::Fetch(Fetch::RaftToken),
+        Message::Fetch(Fetch::Brokers),
         Message::Fetched {
-            ciphertext: vec![0x77; 200],
+            value: vec![0x77; 200],
         },
         Message::Certify,
         Message::Certified {
@@ -1110,7 +1111,11 @@ fn assert_and_fetch_take_only_their_own_fields() {
         body(&Message::Fetch(Fetch::RaftToken)),
         records(&[(1, &[12]), (2, &[1])])
     );
-    for other in [0u8, 2, 255] {
+    assert_eq!(
+        body(&Message::Fetch(Fetch::Brokers)),
+        records(&[(1, &[12]), (2, &[2])])
+    );
+    for other in [0u8, 3, 255] {
         assert_eq!(
             err(&records(&[(1, &[12]), (2, &[other])])),
             MessageError::BadFetch(other)
@@ -1165,19 +1170,13 @@ fn an_assertion_is_visible_ascii_within_its_bound() {
 
 #[test]
 fn fetched_holds_one_to_4096_bytes() {
-    for n in [1, MAX_CIPHERTEXT] {
-        let m = Message::Fetched {
-            ciphertext: vec![9; n],
-        };
+    for n in [1, MAX_FETCHED] {
+        let m = Message::Fetched { value: vec![9; n] };
         assert_eq!(body(&m), records(&[(1, &[13]), (2, &vec![9; n])]));
     }
-    for n in [0, MAX_CIPHERTEXT + 1] {
+    for n in [0, MAX_FETCHED + 1] {
         assert_eq!(
-            Message::Fetched {
-                ciphertext: vec![9; n]
-            }
-            .encode()
-            .unwrap_err(),
+            Message::Fetched { value: vec![9; n] }.encode().unwrap_err(),
             MessageError::Unencodable
         );
         assert_eq!(

@@ -752,6 +752,138 @@ impl Grants for Https {
     }
 }
 
+/// The calls `fx grant` and `fx revoke` make: the tenant's rules and role
+/// assignments read whole, and one rule added or removed. Tests use a fake.
+pub(crate) trait Rbac {
+    /// Every rule of the tenant the caller may see (`rbac.view`).
+    fn rules(&mut self) -> Result<Vec<Policy>, String>;
+    /// Every role assignment of the tenant the caller may see.
+    fn groupings(&mut self) -> Result<Vec<Grouping>, String>;
+    /// Adds `rule` (`rbac.policy.manage`).
+    fn add(&mut self, rule: &Policy) -> Result<(), String>;
+    /// Removes `rule` and every copy of it (`rbac.policy.manage`). Felix
+    /// revokes its subject and whoever reaches it through role assignments
+    /// in the same write.
+    fn remove(&mut self, rule: &Policy) -> Result<(), String>;
+}
+
+/// What the control plane answered a call of [`Rbac`] that `doing` names,
+/// such as "add a rule".
+pub(crate) fn rbac_answer(status: u16, body: &[u8], doing: &str) -> Result<Vec<u8>, String> {
+    match status {
+        200 | 204 => Ok(body.to_vec()),
+        401 => Err(format!(
+            "the control plane refused fx's token (401) to {doing}: it ran out or was revoked; \
+             get a new one with fx cluster token --audience controlplane"
+        )),
+        403 => Err(format!(
+            "the control plane refused to {doing} (403): only an operator may, with their own \
+             control plane token from fx cluster token --audience controlplane, which holds \
+             rbac.view and rbac.policy.manage over the tenant. A person's own token holds neither"
+        )),
+        404 => Err(format!(
+            "the control plane found nothing to {doing}: no such tenant, or no such rule"
+        )),
+        _ => {
+            let shown = body.get(..body.len().min(200)).unwrap_or_default();
+            Err(format!(
+                "the control plane answered {status} to {doing}: {}",
+                escape(shown)
+            ))
+        }
+    }
+}
+
+/// The rules in a `GET rbac/policies` answer: a bare array of objects with
+/// `subject`, `object` and `action`.
+pub(crate) fn rules_of(body: &[u8]) -> Result<Vec<Policy>, String> {
+    let field = |item: &serde_json::Value, name: &str| {
+        item.get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    listing(body, "rules")?
+        .iter()
+        .map(|item| {
+            let rule = || {
+                Some(Policy {
+                    subject: field(item, "subject")?,
+                    object: field(item, "object")?,
+                    action: field(item, "action")?,
+                })
+            };
+            rule().ok_or_else(|| {
+                "the control plane listed a rule without its three fields".to_owned()
+            })
+        })
+        .collect()
+}
+
+/// The role assignments in a `GET rbac/groupings` answer: a bare array of
+/// objects with `user` and `role`.
+pub(crate) fn groupings_of(body: &[u8]) -> Result<Vec<Grouping>, String> {
+    let field = |item: &serde_json::Value, name: &str| {
+        item.get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    listing(body, "role assignments")?
+        .iter()
+        .map(|item| {
+            let grouping = || {
+                Some(Grouping {
+                    user: field(item, "user")?,
+                    role: field(item, "role")?,
+                })
+            };
+            grouping().ok_or_else(|| {
+                "the control plane listed a role assignment without its user and role".to_owned()
+            })
+        })
+        .collect()
+}
+
+fn listing(body: &[u8], what: &str) -> Result<Vec<serde_json::Value>, String> {
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Array(items)) => Ok(items),
+        _ => Err(format!(
+            "the control plane's list of {what} is not a JSON array"
+        )),
+    }
+}
+
+impl Rbac for Https {
+    fn rules(&mut self) -> Result<Vec<Policy>, String> {
+        // No `limit` or `cursor`: Felix answers every rule at once, as a
+        // bare array.
+        let path = format!("/v1/tenants/{}/rbac/policies", self.conn.tenant);
+        let (status, answer) = self.request("GET", &path, "")?;
+        rules_of(&rbac_answer(status, &answer, "list the tenant's rules")?)
+    }
+
+    fn groupings(&mut self) -> Result<Vec<Grouping>, String> {
+        let path = format!("/v1/tenants/{}/rbac/groupings", self.conn.tenant);
+        let (status, answer) = self.request("GET", &path, "")?;
+        groupings_of(&rbac_answer(
+            status,
+            &answer,
+            "list the tenant's role assignments",
+        )?)
+    }
+
+    fn add(&mut self, rule: &Policy) -> Result<(), String> {
+        let path = format!("/v1/tenants/{}/rbac/policies", self.conn.tenant);
+        let (status, answer) = self.request("POST", &path, &rule.json().to_string())?;
+        rbac_answer(status, &answer, "add a rule").map(drop)
+    }
+
+    fn remove(&mut self, rule: &Policy) -> Result<(), String> {
+        let path = format!("/v1/tenants/{}/rbac/policies", self.conn.tenant);
+        let (status, answer) = self.request("DELETE", &path, &rule.json().to_string())?;
+        rbac_answer(status, &answer, "remove a rule").map(drop)
+    }
+}
+
 /// The grant in words.
 fn grant_words(grant: &NodeGrant) -> String {
     let log = match &grant.log {

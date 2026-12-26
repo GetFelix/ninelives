@@ -2212,7 +2212,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build tools, toolchain and crates from the pins
-        run: scripts/init-build.sh prepare --work /__w/_temp/init
+        run: scripts/init-build.sh prepare --work /__w/_temp/init --plugins
       - name: Build
         run: scripts/init-build.sh build --work /__w/_temp/init
       # After the production init is copied out, so nothing of it changes:
@@ -2231,6 +2231,10 @@ jobs:
       # (network.md); it goes in the join's artifact.
       - name: Build nl-network
         run: scripts/init-build.sh build --work /__w/_temp/init --network
+      # The production image's own program (image_common.PRODUCTION_PROGRAMS),
+      # from its crate's Cargo.lock, in the join's artifact too.
+      - name: Build nl-credentials
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-credentials
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2260,6 +2264,7 @@ jobs:
             /__w/_temp/init/out/nl-renew
             /__w/_temp/init/out/nl-form
             /__w/_temp/init/out/nl-network
+            /__w/_temp/init/out/nl-credentials
           if-no-files-found: error
 
   # Build B of the kernel (image.md, "Reproducibility"): the x86_64 kernel again
@@ -2348,7 +2353,7 @@ jobs:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 100
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
       issuer: ${{ steps.issuer.outputs.artifact-id }}
@@ -2367,7 +2372,7 @@ jobs:
           path: other/checkout
       - name: Build tools, toolchain and crates from the pins
         working-directory: other/checkout
-        run: scripts/init-build.sh prepare --work /__w/_temp/init-other
+        run: scripts/init-build.sh prepare --work /__w/_temp/init-other --plugins
       - name: libfaketime from the lock
         working-directory: other/checkout
         run: |
@@ -2409,6 +2414,13 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --network
+      - name: Build nl-credentials, one job, cargo 400 days ahead
+        timeout-minutes: 40
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --plugins nl-credentials
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2433,6 +2445,7 @@ jobs:
             /__w/_temp/init-other/out/nl-renew
             /__w/_temp/init-other/out/nl-form
             /__w/_temp/init-other/out/nl-network
+            /__w/_temp/init-other/out/nl-credentials
           if-no-files-found: error
 
   # Builds the x86_64 qemu production image from this commit: fetch and
@@ -2463,7 +2476,8 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -2479,7 +2493,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -2658,7 +2672,7 @@ jobs:
       - name: Build tools, toolchain and the plugins' crates from the pins
         run: scripts/init-build.sh prepare --work /__w/_temp/init --plugins
       - name: Build nl-net-bridge, nl-guest-dhcp, nl-vm-driver and nl-storage-local
-        run: scripts/init-build.sh build --work /__w/_temp/init --plugins
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-net-bridge nl-guest-dhcp nl-vm-driver nl-storage-local
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: programs-compute-x86_64
@@ -2710,7 +2724,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_PROFILE: compute
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
@@ -2799,7 +2813,8 @@ jobs:
         with:
           name: init-x86_64-rebuild
           path: ${{ runner.temp }}/rebuild-in/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64-rebuild
@@ -2818,7 +2833,7 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-form" "$RUNNER_TEMP/rebuild-in/join/nl-network"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-form" "$RUNNER_TEMP/rebuild-in/join/nl-network" "$RUNNER_TEMP/rebuild-in/join/nl-credentials"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
@@ -3039,7 +3054,8 @@ jobs:
         with:
           name: init-test-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -3052,7 +3068,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -3375,7 +3391,8 @@ jobs:
         with:
           name: init-test-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -3393,7 +3410,7 @@ jobs:
           NL_VARIANT: test
           FELIXD_COMMIT: ${{ needs.felixd-main.outputs.commit }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/felixd/felixd" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --felixd "$RUNNER_TEMP/image/felixd/felixd" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -3512,7 +3529,8 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -3525,7 +3543,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -3605,7 +3623,8 @@ jobs:
         with:
           name: init-x86_64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-x86_64
@@ -3622,7 +3641,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
@@ -3719,7 +3738,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build tools, toolchain and crates from the pins
-        run: scripts/init-build.sh prepare --work /__w/_temp/init
+        run: scripts/init-build.sh prepare --work /__w/_temp/init --plugins
       - name: Build
         run: scripts/init-build.sh build --work /__w/_temp/init
       # After the production init is copied out, as on x86_64: the test
@@ -3737,6 +3756,10 @@ jobs:
       # (network.md); it goes in the join's artifact.
       - name: Build nl-network
         run: scripts/init-build.sh build --work /__w/_temp/init --network
+      # The production image's own program (image_common.PRODUCTION_PROGRAMS),
+      # from its crate's Cargo.lock, in the join's artifact too.
+      - name: Build nl-credentials
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins nl-credentials
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -3766,6 +3789,7 @@ jobs:
             /__w/_temp/init/out/nl-renew
             /__w/_temp/init/out/nl-form
             /__w/_temp/init/out/nl-network
+            /__w/_temp/init/out/nl-credentials
           if-no-files-found: error
 
   kernel-rebuild-aarch64:
@@ -3843,7 +3867,7 @@ jobs:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 100
     outputs:
       artifact: ${{ steps.up.outputs.artifact-id }}
       issuer: ${{ steps.issuer.outputs.artifact-id }}
@@ -3863,7 +3887,7 @@ jobs:
           path: other/checkout
       - name: Build tools, toolchain and crates from the pins
         working-directory: other/checkout
-        run: scripts/init-build.sh prepare --work /__w/_temp/init-other
+        run: scripts/init-build.sh prepare --work /__w/_temp/init-other --plugins
       - name: libfaketime from the lock
         working-directory: other/checkout
         run: |
@@ -3905,6 +3929,13 @@ jobs:
           . scripts/faketime.sh
           faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
           RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --network
+      - name: Build nl-credentials, one job, cargo 400 days ahead
+        timeout-minutes: 40
+        working-directory: other/checkout
+        run: |
+          . scripts/faketime.sh
+          faketime_on "$(cat "$RUNNER_TEMP/faketime.path")" 400
+          RUSTC="$RUNNER_TEMP/real-clock-rustc" scripts/init-build.sh build --work /__w/_temp/init-other --plugins nl-credentials
       - id: up
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -3929,6 +3960,7 @@ jobs:
             /__w/_temp/init-other/out/nl-renew
             /__w/_temp/init-other/out/nl-form
             /__w/_temp/init-other/out/nl-network
+            /__w/_temp/init-other/out/nl-credentials
           if-no-files-found: error
 
   image-aarch64:
@@ -3957,7 +3989,8 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -3973,7 +4006,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -4089,7 +4122,8 @@ jobs:
         with:
           name: init-aarch64-rebuild
           path: ${{ runner.temp }}/rebuild-in/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64-rebuild
@@ -4108,7 +4142,7 @@ jobs:
           NL_BUILD_UID: "2345"
         run: |
           export TZ=Pacific/Kiritimati USER=builder LOGNAME=builder HOME=/home/builder
-          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-form" "$RUNNER_TEMP/rebuild-in/join/nl-network"
+          chmod +x "$RUNNER_TEMP/rebuild-in/init/init" "$RUNNER_TEMP/rebuild-in/join/nl-join" "$RUNNER_TEMP/rebuild-in/join/nl-tpm" "$RUNNER_TEMP/rebuild-in/join/nl-renew" "$RUNNER_TEMP/rebuild-in/join/nl-form" "$RUNNER_TEMP/rebuild-in/join/nl-network" "$RUNNER_TEMP/rebuild-in/join/nl-credentials"
           # One CPU where the first build had every one the runner has.
           echo "cpus: $(taskset -c 0 nproc), the first build: $(nproc)"
           NL_CPUS=0 rebuild/src/other-checkout/tools/image.sh \
@@ -4307,7 +4341,8 @@ jobs:
         with:
           name: init-test-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -4320,7 +4355,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: test
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init-test" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init-test" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -4412,7 +4447,8 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -4425,7 +4461,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: development
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"
       - name: Hand the build's files to the runner user
@@ -4509,7 +4545,8 @@ jobs:
         with:
           name: init-aarch64
           path: ${{ runner.temp }}/image/init
-      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5).
+      # nl-join, nl-tpm, nl-renew, nl-form and nl-network, which every image installs (#5),
+      # and nl-credentials, which the production one does.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: join-aarch64
@@ -4526,7 +4563,7 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ needs.kernel-changes.outputs.epoch }}
           NL_VARIANT: issuer
         run: |
-          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/issuer/nl-issuer" "$RUNNER_TEMP/image/issuer/nl-people" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network" "$RUNNER_TEMP/image/join/nl-credentials"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --issuer "$RUNNER_TEMP/image/issuer/nl-issuer" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work"

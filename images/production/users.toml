@@ -80,6 +80,20 @@ requirement = "S6, S24: the system programs' felixd, and its renewal helper, und
 name = "felixd-system"
 gid = 1107
 
+# The credential service (credentials.md): what it holds opens every stored
+# password, so nothing else runs as it but its renewal helper.
+[[user]]
+name = "credentials"
+uid = 1108
+gid = 1108
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: the credential service, and its renewal helper, under a uid of their own (#613)"
+
+[[group]]
+name = "credentials"
+gid = 1108
+
 # nl-tpm (attested-join.md, "Who opens the TPM"), the only process that
 # opens the TPM after the join.
 [[user]]

@@ -86,7 +86,7 @@ class Profiles(unittest.TestCase):
 
     def test_its_programs_are_pinned_executables_of_its_own(self):
         # Each program the profile installs is in its executables.toml, with
-        # its libraries pinned, and only there: the base image has none.
+        # its libraries pinned, and only there: no other image has one.
         compute = ic.load_profile("compute")
         own = ic.load_toml(ic.IMAGES / "profiles" / "compute" / "executables.toml")["executable"]
         paths = {e["path"] for e in own}
@@ -94,6 +94,24 @@ class Profiles(unittest.TestCase):
             self.assertIn(f"{ic.JOIN_DIR}/{name}", paths, name)
         base = {e["path"] for e in ic.load_toml(ic.IMAGES / "executables.toml")["executable"]}
         self.assertFalse({f"{ic.JOIN_DIR}/{n}" for n in ic.PROGRAMS} & base)
+
+    def test_every_profiles_production_image_has_the_credential_service(self):
+        path = f"{ic.JOIN_DIR}/nl-credentials"
+        for profile in (ic.BASE_PROFILE, ic.load_profile("compute")):
+            for variant in ic.VARIANTS:
+                has = variant == "production"
+                programs = ic.variant_programs(variant, profile)
+                self.assertEqual("nl-credentials" in programs, has, variant)
+                self.assertEqual(programs[has:], profile["programs"], variant)
+                for arch in profile["arch"]:
+                    target = ic.load_toml(ic.target_path(arch))
+                    listed = [e for e in ic.for_arch(ic.variant_executables(variant, target, profile=profile), arch)
+                              if e["path"] == path]
+                    self.assertEqual(len(listed), has, (variant, arch))
+        # No profile installs it by itself, which would put it in there twice.
+        (self.dir / "p.toml").write_text('profile = "p"\nprograms = ["nl-credentials"]\n')
+        with self.assertRaises(ValueError):
+            ic.load_profile("p", self.dir)
 
     def test_nl_profile_picks_it(self):
         old = os.environ.get("NL_PROFILE")

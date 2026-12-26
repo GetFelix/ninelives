@@ -13,4 +13,4 @@ Programs that run on the log: the scheduler and the name service (M5). The `fx` 
 | [`machine-felix/`](machine-felix/) | How a machine's own services reach Felix, for `nl-credentials`, `nl-figures` and `nl-tunnel` |
 | [`controllers/`](controllers/) | The felixd workloads around the cluster's controllers: `ipam`, for networks and addresses ([guest-leases.md](../docs/components/guest-leases.md)), and `tunnel`, for which machines private networks go to. What each decides is in a crate of its own. Built and replay-tested; not deployed yet |
 | [`credentials/`](credentials/) | Stored passwords and keys ([credentials.md](../docs/components/credentials.md)): sealing a value, who may set one, the core machines' books and the rules for giving it to a service, as a library |
-| [`credentials-service/`](credentials-service/) | `nl-credentials`, the service that does it on each core machine. Built and tried on a broker with three of them; in no image yet |
+| [`credentials-service/`](credentials-service/) | `nl-credentials`, the service that does it on each core machine. Built and tried on a broker with three of them; in the production image, on core machines |

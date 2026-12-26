@@ -293,7 +293,8 @@ class Variants(unittest.TestCase):
     # The production image's own services (#5, #6): the join, then Felix,
     # felixd, their renewal helpers and nl-tpm.
     PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
-                  "renew-felixd-system", "control-plane", "form", "broker", "broker-storage", "felixd", "felixd-system"]
+                  "renew-felixd-system", "renew-credentials", "control-plane", "form", "broker", "broker-storage", "felixd",
+                  "felixd-system", "credentials"]
 
     def test_production_adds_the_join_and_felix(self):
         config = ic.tomllib.loads(ic.variant_init_config("production").decode())
@@ -317,7 +318,7 @@ class Variants(unittest.TestCase):
         for s in config["service"]:
             owner = s.get("renews", s.get("role_variant_of", s["name"]))
             self.assertIn((owner, s["uid"], s["gid"]), users, s["name"])
-        programs = ["join", "tpm", "renew", "felix-controlplane", "form", "felix-broker", "felixd"]
+        programs = ["join", "tpm", "renew", "felix-controlplane", "form", "felix-broker", "felixd", "credentials"]
         self.assertEqual(ic.variant_files("production"),
                          {**self.EVERY, **self.network(),
                           **{f"/usr/lib/ninelives/seccomp/{p}.bpf": ic.image_seccomp.compile_profile(p, ic.target_arch())
@@ -536,7 +537,7 @@ class Variants(unittest.TestCase):
         names = [p["name"] for p in ic.variant_packages("development")]
         self.assertEqual(names, [p["name"] for p in ic.variant_packages("production")] + ["dash"])
         paths = [e["path"] for e in ic.variant_executables("development", target)]
-        self.assertEqual(paths, [e["path"] for e in ic.variant_executables("production", target)] + ["/usr/bin/dash"])
+        self.assertEqual(paths, [e["path"] for e in ic.variant_executables("test", target)] + ["/usr/bin/dash"])
         # The other variants hold no shell and add no package or executable.
         for variant in ("production", "test"):
             self.assertEqual(ic.variant_shells(variant, target), (set(), set()))
@@ -591,7 +592,7 @@ class Variants(unittest.TestCase):
             t = {"triplet": f"{arch}-linux-gnu", "ld_so": ld_so}
             entries = ic.for_arch(ic.variant_executables("issuer", t), arch)
             self.assertEqual([e["path"] for e in entries],
-                             [e["path"] for e in ic.for_arch(ic.variant_executables("production", t), arch)]
+                             [e["path"] for e in ic.for_arch(ic.variant_executables("test", t), arch)]
                              + [ic.ISSUER_BIN, ic.PEOPLE_BIN])
             # The loader is DT_NEEDED on x86_64 only.
             self.assertEqual(entries[-2]["needed"], needed)

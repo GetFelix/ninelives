@@ -73,6 +73,8 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service"})
         self.assertEqual(ran("pull_request", "system/credentials-service/src/desk.rs"), {"credentials_service"})
+        # In the production image: the crates it is built from are the image's too.
+        self.assertEqual(ran("pull_request", "system/credentials-service/Cargo.lock"), {"credentials_service", "run"})
         self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
@@ -112,7 +114,7 @@ class Outputs(unittest.TestCase):
     def test_an_image_change_runs_x86_64_and_waits_for_main_for_aarch64(self):
         for f in ("init/src/main.rs", "images/init.toml", "scripts/image_stage.py", "scripts/fault_image.py",
                   "tools/boot.sh", "rootfs/x", "join/src/renewd.rs", "network/src/client.rs",
-                  "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
+                  "system/credentials-service/Cargo.lock", "issuer/src/serve.rs", "scripts/formation_test.py", "scripts/dhcp_server.py", "scripts/join_test.py"):
             self.assertIn("run", ran("pull_request", f), f)
             self.assertNotIn("full", ran("pull_request", f), f)
             self.assertEqual(arches("pull_request", f), ["x86_64"], f)
@@ -132,9 +134,12 @@ class Outputs(unittest.TestCase):
         # The regex the kernel-changes job ran inline before #276, kept whole.
         # join/ was added with #5, when the images started holding its programs,
         # and network/ with the network service's; issuer/ and the formation
-        # test's scripts with the formation test (#6), and the volumes
-        # partition's templates with the compute image (#584).
-        before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
+        # test's scripts with the formation test (#6), the volumes partition's
+        # templates with the compute image (#584), and the credential service's
+        # lock with the service (#613).
+        before = (r"^(kernel/|images/|rootfs/|init/|join/|network/|"
+                  r"system/credentials-service/(Cargo\.lock|rust-toolchain\.toml)$|"
+                  r"issuer/|boot/|tools/(image|boot)\.sh$|scripts/(arch\.sh|base_image\.py|"
                   r"bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|image[-_a-z]*\.(py|sh)|"
                   r"init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|fetch_image\.py|"
                   r"sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh)|"

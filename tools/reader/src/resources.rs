@@ -1,20 +1,27 @@
-//! Resources of plugins' kinds, read from felixd's `desired` and `observed`
-//! caches (docs/components/names.md, "Computed paths"; #505).
+//! Resources of plugins' kinds: what a controller wants of each, from its
+//! view in felixd's `views` cache, and what its driver saw, from the
+//! `observed` cache (docs/components/names.md, "Computed paths"; #505).
 //!
-//! A controller writes what it wants of each resource to `desired`, under
-//! the resource's claim key `<plugin>.<noun>.<name>`, and the driver that
-//! holds the resource writes what it found to `observed` under the same key
-//! (felixd's docs/driver-workloads.md). A resource exists while its desired
-//! entry does: a deleted one has no entry, so it is not listed, whatever its
-//! driver still reports while it tears it down.
+//! A controller writes what it wants of each resource as a `desired` output
+//! keyed by the resource's claim key `<plugin>.<noun>.<name>`, and felixd
+//! folds those outputs into its view `desired`, under
+//! `<controller>/desired/<key>` in `views` (felixd's `views::entry_key`).
+//! That is where the drivers read it (felixd-driver's `Place::View`). The
+//! driver that holds the resource writes what it found to `observed` under
+//! the claim key, and an event for each change to `obs.<plugin>`, the
+//! plugin's one stream for every machine, keyed by the resource and naming it
+//! in its `resource` field (felixd's docs/driver-workloads.md). A resource
+//! exists while its view entry has a value: a deleted one has an entry with
+//! none, so it is not listed, whatever its driver still reports while it
+//! tears it down.
 //!
-//! The two caches are read in two namespaces, each where its writers run
-//! (names.md, "Where a kind's records are"): `desired`, and the output
-//! stream of the workload that fills it, in the kind's control namespace
-//! ([`Kind::control`], `system` for vm-placement's, 0019); `observed`, and
-//! the drivers' event streams, in the namespace the reader is connected to,
-//! where machines' felixd agents and their drivers hold claims. Callers pass
-//! a reader of each: [`crate::felix::Felix::beside`] makes the first.
+//! The records are read in two namespaces, each where its writers run
+//! (names.md, "Where a kind's records are"): the view, the controller's
+//! output stream and the drivers' event stream in the kind's control
+//! namespace ([`Kind::control`], `system` for vm-placement's, 0019);
+//! `observed` in the namespace the reader is connected to, where machines'
+//! felixd agents and their drivers hold claims. Callers pass a reader of
+//! each: [`crate::felix::Felix::beside`] makes the first.
 //!
 //! fx's computed paths read through here, and so can mission control's
 //! resource tree, so both list the same resources from the same records.
@@ -22,11 +29,13 @@
 use std::collections::BTreeMap;
 
 use felixd_core::names;
+use felixd_core::output::{self, Record as OutRecord};
+use felixd_core::views::{self, Entry as ViewEntry, Value as ViewValue};
 use serde_json::Value;
 
 use crate::cluster::Caches;
-use crate::path::valid_id;
-use crate::walk::{Log, ReadError};
+use crate::path::{StreamRef, valid_id};
+use crate::walk::{self, Log, ReadError};
 
 /// One resource kind as a plugin declares it (docs/plugins.md, "What a
 /// declaration says"): its noun and the directory its resources appear in.
@@ -40,17 +49,19 @@ pub struct Kind {
     pub plugin: &'static str,
     /// The declaration's `noun`, the second part of the key.
     pub noun: &'static str,
-    /// The control workload whose `desired` outputs felixd puts in the
-    /// `desired` cache, so a resource's spec is on its output stream.
+    /// The control workload whose `desired` outputs felixd keeps as its view
+    /// `desired`, so a resource's spec is on its output stream.
     pub desired_by: &'static str,
-    /// The namespace `desired_by` runs in, which holds `desired` and that
-    /// workload's output stream: `system` for NineLives' own programs
-    /// (0019), a plugin's `plugin.<id>` for its own controllers (0015).
+    /// The namespace `desired_by` runs in, which holds its view, its output
+    /// stream and the drivers' event stream: `system` for NineLives' own
+    /// programs (0019), a plugin's `plugin.<id>` for its own controllers
+    /// (0015).
     pub control: &'static str,
 }
 
-/// The output name a controller writes desired entries under
-/// (docs/components/vm-placement.md, "Outputs").
+/// The output a controller writes desired entries under, and so the name
+/// of the view the drivers read (docs/components/vm-placement.md,
+/// "Outputs").
 pub const DESIRED_OUTPUT: &str = "desired";
 
 /// The namespace NineLives' system programs run in (0019).
@@ -80,13 +91,14 @@ pub fn kind_in(dir: &str) -> Option<&'static Kind> {
 }
 
 impl Kind {
-    /// The key of resource `name` in `desired` and `observed`.
+    /// The claim key of resource `name`: its key in `observed`, on the
+    /// drivers' event stream and among its controller's `desired` outputs.
     pub fn key(&self, name: &str) -> String {
         format!("{}.{}.{name}", self.plugin, self.noun)
     }
 
-    /// The resource a key names, if it is one of this kind's keys and its
-    /// name is felixd's id rule, which every path segment also allows.
+    /// The resource a claim key names, if it is one of this kind's keys and
+    /// its name is felixd's id rule, which every path segment also allows.
     pub fn name_of<'a>(&self, key: &'a str) -> Option<&'a str> {
         let name = key
             .strip_prefix(self.plugin)?
@@ -96,17 +108,55 @@ impl Kind {
         valid_id(name).then_some(name)
     }
 
-    /// The stream the plugin's driver on `host` writes its events to.
-    pub fn events(&self, host: &str) -> String {
-        format!("obs.{host}.{}", self.plugin)
+    /// The `views` key of resource `name`'s entry in its controller's view.
+    pub fn view_key(&self, name: &str) -> String {
+        view_key(self.desired_by, &self.key(name))
+    }
+
+    /// The stream the plugin's drivers on every machine write their events
+    /// to, in [`Kind::control`].
+    pub fn events(&self) -> String {
+        events(self.plugin)
+    }
+
+    /// The controller's output stream, in [`Kind::control`].
+    pub fn outputs(&self) -> String {
+        names::output_stream(self.desired_by)
     }
 }
 
-/// One resource: what the controllers want and what its driver last saw.
+/// The `views` key of claim key `key` in controller `by`'s view `desired`
+/// (felixd's `views::entry_key`).
+pub fn view_key(by: &str, key: &str) -> String {
+    views::entry_key(by, DESIRED_OUTPUT, key)
+}
+
+/// The stream `plugin`'s drivers write their events to, one for every
+/// machine (felixd-driver's `observed::events`).
+pub fn events(plugin: &str) -> String {
+    format!("obs.{plugin}")
+}
+
+/// Whether a record on a driver event stream is about claim key `key`:
+/// felixd-driver's event envelope, format 1, `{resource, observed}`. The
+/// record's own Felix key is the same resource key; this reader takes the
+/// field, which every event carries.
+pub fn event_about(payload: &[u8], key: &str) -> bool {
+    serde_json::from_slice::<Value>(payload).is_ok_and(|v| {
+        v.get("format").and_then(Value::as_u64) == Some(1)
+            && v.pointer("/value/resource").and_then(Value::as_str) == Some(key)
+    })
+}
+
+/// One resource: what its controller wants and what its driver last saw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resource {
-    /// Its `desired` entry, never empty.
+    /// The `desired` output its view entry holds. Empty only when the output
+    /// was too large for the cache and Felix no longer holds its record.
     pub desired: Vec<u8>,
+    /// The offset of that output on the controller's output stream: the
+    /// desired version a driver acts on.
+    pub at: u64,
     /// Its `observed` entry, if its driver has written one.
     pub observed: Option<Vec<u8>>,
 }
@@ -115,8 +165,93 @@ pub struct Resource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listed {
     pub resources: BTreeMap<String, Resource>,
-    /// Keys of the kind whose name is no path segment, left out.
+    /// Keys of the kind whose name is no path segment, or whose view entry
+    /// does not decode, left out.
     pub unnamed: usize,
+}
+
+/// What a controller wants of one key, from its view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    /// The offset of the output on the controller's output stream.
+    pub at: u64,
+    /// The output's payload. Empty only when it was too large for the cache
+    /// and Felix no longer holds its record.
+    pub value: Vec<u8>,
+}
+
+/// What a view entry holds: an output's payload, a payload kept only on the
+/// output stream, or a deleted key.
+enum Held {
+    Value(Wanted),
+    Elsewhere(u64),
+    Deleted,
+}
+
+fn held(bytes: &[u8]) -> Option<Held> {
+    let entry = ViewEntry::decode(bytes).ok()?;
+    Some(match entry.value {
+        ViewValue::Payload(value) if !value.is_empty() => Held::Value(Wanted {
+            at: entry.at,
+            value,
+        }),
+        ViewValue::Payload(_) | ViewValue::Deleted => Held::Deleted,
+        ViewValue::Elsewhere => Held::Elsewhere(entry.at),
+    })
+}
+
+/// The `desired` output keyed `key` at offset `at` of controller `by`'s
+/// output stream, for a view entry too large for the cache. Empty when Felix
+/// no longer holds the record, or it is not that output.
+async fn elsewhere<C: Log>(
+    control: &C,
+    by: &str,
+    key: &str,
+    at: u64,
+) -> Result<Vec<u8>, ReadError> {
+    let stream = StreamRef::named(&names::output_stream(by));
+    let records = match walk::read(control, &stream, at, at.saturating_add(1)).await {
+        Ok(records) => records,
+        Err(ReadError::Trimmed { .. } | ReadError::NotWritten) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let payload = records.iter().find_map(|rec| {
+        let OutRecord::Output(_, addressed) = output::decode(&rec.payload).ok()? else {
+            return None;
+        };
+        (addressed.name == DESIRED_OUTPUT && addressed.key == Some(key.as_bytes()))
+            .then(|| addressed.payload.to_vec())
+    });
+    Ok(payload.unwrap_or_default())
+}
+
+/// What a view entry wants, with a payload too large for the cache read
+/// from its output record. `None` for a deleted key and one that does not
+/// decode.
+async fn resolve<C: Log>(
+    control: &C,
+    by: &str,
+    key: &str,
+    bytes: &[u8],
+) -> Result<Option<Wanted>, ReadError> {
+    Ok(match held(bytes) {
+        Some(Held::Value(wanted)) => Some(wanted),
+        Some(Held::Elsewhere(at)) => Some(Wanted {
+            at,
+            value: elsewhere(control, by, key, at).await?,
+        }),
+        Some(Held::Deleted) | None => None,
+    })
+}
+
+/// What controller `by` wants of claim key `key`, from its view `desired`
+/// in `control`, its namespace. `None` when the view has no value for it:
+/// never written, or deleted.
+pub async fn wanted<C: Log>(control: &C, by: &str, key: &str) -> Result<Option<Wanted>, ReadError> {
+    match control.cache_get(names::VIEWS, &view_key(by, key)).await? {
+        Some(bytes) => resolve(control, by, key, &bytes).await,
+        None => Ok(None),
+    }
 }
 
 /// The power a desired entry asks for: `on` or `off`. `None` for an entry of
@@ -162,32 +297,42 @@ pub fn observed(bytes: &[u8]) -> Result<Observed, String> {
     })
 }
 
-/// Every resource of `kind`: each key of the kind in `desired`, read in
-/// `control`, the kind's control namespace, with its entry in `observed`,
-/// read in `drivers`, the namespace connected to. An empty desired value is
-/// taken as deleted, as felixd's views mark a deleted key, though a cache
-/// delete leaves no key.
-pub async fn list<C: Caches, D: Caches>(
+/// Every resource of `kind`: each of the kind's keys in its controller's
+/// view, read in `control`, the kind's control namespace, with its entry in
+/// `observed`, read in `drivers`, the namespace connected to.
+pub async fn list<C: Log + Caches, D: Caches>(
     control: &C,
     drivers: &D,
     kind: &Kind,
 ) -> Result<Listed, ReadError> {
-    let desired = control.entries(names::DESIRED).await?;
+    let all = control.entries(names::VIEWS).await?;
     let mut listed = Listed::default();
-    let prefix = kind.key("");
-    let mine = desired
-        .iter()
-        .filter(|(key, value)| key.starts_with(&prefix) && !value.is_empty());
-    for (key, value) in mine {
-        match kind.name_of(key) {
-            Some(name) => {
+    let prefix = views::prefix(kind.desired_by, DESIRED_OUTPUT);
+    let mine = kind.key("");
+    for (view_key, value) in all.range(prefix.clone()..) {
+        let Some(key) = view_key.strip_prefix(&prefix) else {
+            break;
+        };
+        if !key.starts_with(&mine) {
+            continue;
+        }
+        let name = kind.name_of(key);
+        let wanted = match held(value) {
+            Some(Held::Deleted) => continue,
+            Some(_) if name.is_none() => None,
+            Some(_) => resolve(control, kind.desired_by, key, value).await?,
+            None => None,
+        };
+        match (name, wanted) {
+            (Some(name), Some(wanted)) => {
                 let resource = Resource {
-                    desired: value.clone(),
+                    desired: wanted.value,
+                    at: wanted.at,
                     observed: None,
                 };
                 listed.resources.insert(name.to_owned(), resource);
             }
-            None => listed.unnamed = listed.unnamed.saturating_add(1),
+            _ => listed.unnamed = listed.unnamed.saturating_add(1),
         }
     }
     if listed.resources.is_empty() {
@@ -202,8 +347,8 @@ pub async fn list<C: Caches, D: Caches>(
 }
 
 /// Resource `name` of `kind`, with two key reads and no listing, each in
-/// the namespace [`list`] reads it in. `None` when it has no desired entry:
-/// never made, or deleted.
+/// the namespace [`list`] reads it in. `None` when its controller's view
+/// holds no value for it: never made, or deleted.
 pub async fn one<C: Log, D: Log>(
     control: &C,
     drivers: &D,
@@ -211,13 +356,16 @@ pub async fn one<C: Log, D: Log>(
     name: &str,
 ) -> Result<Option<Resource>, ReadError> {
     let key = kind.key(name);
-    let desired = match control.cache_get(names::DESIRED, &key).await? {
-        Some(value) if !value.is_empty() => value,
-        _ => return Ok(None),
+    let Some(wanted) = wanted(control, kind.desired_by, &key).await? else {
+        return Ok(None);
     };
     let observed = drivers.cache_get(names::OBSERVED, &key).await?;
     let observed = observed.filter(|v| !v.is_empty());
-    Ok(Some(Resource { desired, observed }))
+    Ok(Some(Resource {
+        desired: wanted.value,
+        at: wanted.at,
+        observed,
+    }))
 }
 
 #[cfg(test)]

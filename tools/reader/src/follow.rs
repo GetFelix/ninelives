@@ -280,6 +280,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
+    use crate::testing::drivers;
     use crate::testing::names::{put_change, running};
     use crate::testing::{MemLog, run};
 
@@ -314,8 +315,8 @@ mod tests {
     fn each_look_has_the_names_and_the_resources() {
         let mut log = running();
         put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
-        let key = ("desired".to_owned(), "vm-qemu.vm.db".to_owned());
-        log.caches.insert(key, b"{}".to_vec());
+        let entry = drivers::view_entry(3, &drivers::vm_entry("on"));
+        drivers::put_view(&mut log, "vm-qemu.vm.db", entry);
         let news = heard(&log, Duration::from_secs(5), true);
         let of = |at: u64| {
             let mine = news.iter().filter(move |(t, _)| *t == at);

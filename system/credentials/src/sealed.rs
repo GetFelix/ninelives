@@ -11,7 +11,7 @@ use rustls::crypto::aws_lc_rs::hpke::DH_KEM_P256_HKDF_SHA256_AES_256;
 use rustls::crypto::hpke::{EncapsulatedSecret, Hpke as _, HpkePrivateKey, HpkePublicKey};
 use zeroize::Zeroizing;
 
-use crate::codec::{In, Out, Unreadable};
+use crate::codec::{In, Out, Unreadable, unhex};
 use crate::name::Name;
 use crate::target::Targets;
 
@@ -77,6 +77,11 @@ impl PublicKey {
     pub fn new(point: &[u8]) -> Option<PublicKey> {
         let point: [u8; 65] = point.try_into().ok()?;
         (point.first() == Some(&4)).then_some(PublicKey(point))
+    }
+
+    /// As a rule of the cluster names the recovery key.
+    pub fn from_hex(text: &str) -> Option<PublicKey> {
+        PublicKey::new(&unhex(text)?)
     }
 
     pub fn as_bytes(&self) -> &[u8] {

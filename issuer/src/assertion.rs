@@ -372,7 +372,9 @@ impl Assertions {
     /// The subject and groups of a machine service's assertion, from its
     /// certificate: current, unrefused, unexpired, of a Felix principal's
     /// kind.
-    fn service<D: Disk>(
+    /// The Felix principal a machine's current certificate names, and its
+    /// groups.
+    pub(crate) fn service<D: Disk>(
         registry: &mut Registry<D>,
         cas: &Cas,
         client: &[u8],
@@ -483,7 +485,7 @@ fn operator<D: Disk>(
     })
 }
 
-enum Refuse {
+pub(crate) enum Refuse {
     Why(Why, Duration),
     Stop(Stop),
 }

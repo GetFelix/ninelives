@@ -28,8 +28,23 @@ fn a_vm_and_a_volume_from_their_events() {
             name: "web-1".to_owned(),
             here: false,
             why: None,
+            guest_off: false,
         })
     );
+    // Its guest powered itself off.
+    let off = event(&bytes(
+        "vm-qemu.vm.web-1",
+        4,
+        json!({"state": "stopped", "here": true, "by": "guest"}),
+    ))
+    .unwrap();
+    assert!(matches!(
+        input(&off),
+        Some(Input::Vm {
+            guest_off: true,
+            ..
+        })
+    ));
     // A status that does not say whether anything is here says nothing.
     let old = event(&bytes("vm-qemu.vm.web-1", 4, json!({"state": "stopped"}))).unwrap();
     assert_eq!(input(&old), None);
@@ -44,9 +59,19 @@ fn a_vm_and_a_volume_from_their_events() {
         Some(Input::Volume {
             length: Some(8192),
             owner: Some(ref o),
+            ref has,
             ..
-        }) if o == "web-1"
+        }) if o == "web-1" && *has == Has::default()
     ));
+    let bytes_of = |more: serde_json::Value| bytes("storage-local.volume.v1a-d0", 2, more);
+    let full = bytes_of(json!({"state": "present", "length": 8192, "owner": "web-1",
+        "attached": 5, "snapshots": ["snap-3", "b-7-0"], "rolled": 12, "hosts": ["pve-2"]}));
+    let Some(Input::Volume { has, .. }) = input(&event(&full).unwrap()) else {
+        panic!("not a volume");
+    };
+    assert!(has.open);
+    assert_eq!(has.snapshots, ["snap-3", "b-7-0"]);
+    assert_eq!(has.rolled, 12);
     // Why it isn't as it was asked to be, on one line and not too long.
     let why = "no\nroom".to_owned() + &"x".repeat(900);
     for (key, status) in [

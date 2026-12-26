@@ -186,6 +186,8 @@ fn App() -> Element {
     // first screen: a request that was sent still gets its answer.
     let starter = start::use_starter(cluster);
     use_context_provider(|| starter);
+    let stopper = start::use_stopper(cluster);
+    use_context_provider(|| stopper);
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );

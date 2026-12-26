@@ -7,6 +7,7 @@ use crate::config::{self, Config, Machine, Service};
 use crate::data;
 use crate::devices;
 use crate::iocost;
+use crate::lan;
 use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
 use crate::ptp;
@@ -23,6 +24,9 @@ pub(crate) trait BootOps {
     fn read_config(&mut self) -> Result<Vec<u8>, i32>;
     /// Step 4: finds, mounts and opens the data partition (`data::mount`).
     fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure>;
+    /// Step 4 after it: the mounted data partition grown to its disk
+    /// (`data::grow`); whether it was smaller.
+    fn grow_data(&mut self, machine: &Machine) -> Result<bool, Failure>;
     /// Whether the mounted data partition has no `file`, a path beneath
     /// `$DATA` looked up without links: `join/role` on a first boot, whose
     /// join has not run, or a `config_partition` service's file. Only
@@ -65,6 +69,9 @@ pub(crate) trait BootOps {
     fn ctrl_alt_del_off(&mut self) -> Result<(), i32>;
     fn set_hostname(&mut self, name: &str) -> Result<(), i32>;
     fn loopback_up(&mut self) -> Result<(), i32>;
+    /// Makes `nll0` with the NIC as its port (`lan`), and returns the
+    /// NIC's name.
+    fn lan_bridge(&mut self) -> Result<String, Failure>;
     /// Soft and hard `RLIMIT_CORE` to 0.
     fn no_core_dumps(&mut self) -> Result<(), i32>;
     /// Raises the hard `RLIMIT_NOFILE` to at least `max`, never lowering it
@@ -174,10 +181,24 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     let mut degraded = None;
     if emergency.is_none()
         && let Some(c) = config
-        && let Err(f) = ops.mount_data(&c.machine)
     {
-        ops.record(&booting(f.step, f.errno));
-        degraded = Some(f);
+        match ops.mount_data(&c.machine) {
+            Err(f) => {
+                ops.record(&booting(f.step, f.errno));
+                degraded = Some(f);
+            }
+            // A machine whose data partition couldn't grow has what it had,
+            // so it goes on; the record says why.
+            Ok(()) => match ops.grow_data(&c.machine) {
+                Ok(false) => {}
+                Ok(true) => ops.record(&Record {
+                    step: Some(data::grow::STEP),
+                    result: Some("grown"),
+                    ..Record::new(MachineState::Booting)
+                }),
+                Err(f) => ops.record(&booting(f.step, f.errno)),
+            },
+        }
     }
     // Step 4 on a first boot: the config partition, for the join, which
     // alone reads and writes it, as fd 3 (init.md, "The join's config
@@ -393,6 +414,28 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
                 step: "loopback up",
                 errno,
             });
+        }
+    }
+    // Step 7 on a machine whose guests may be on the machines' own network:
+    // `nll0`, with the NIC as its port, before the network service leases on
+    // it. Without it the NIC is left as it was and keeps the machine's
+    // address, so only guests on the LAN are lost: `degraded`, and an
+    // earlier reason stays the reason.
+    if emergency.is_none()
+        && let Some(c) = config
+        && lan::wanted(c)
+    {
+        match ops.lan_bridge() {
+            Ok(port) => ops.record(&Record {
+                step: Some(lan::STEP),
+                action: Some(String::leak(port)),
+                result: Some("made"),
+                ..Record::new(MachineState::Booting)
+            }),
+            Err(f) => {
+                ops.record(&booting(f.step, f.errno));
+                degraded.get_or_insert(f);
+            }
         }
     }
 

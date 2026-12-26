@@ -2,6 +2,7 @@
 (images/profiles/, docs/components/volumes-partition.md)."""
 import os
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -162,6 +163,61 @@ class ProfileLists(unittest.TestCase):
         self.assertIn("/usr/bin/qemu-system-x86_64", execs)
         self.assertNotIn("/usr/bin/qemu-system-x86_64",
                          {e["path"] for e in ic.variant_executables("production", self.target, profile=ic.BASE_PROFILE)})
+
+    def test_the_compute_services_are_the_production_images_only(self):
+        # [guest] in every variant; the four services and their users only
+        # where a join gives them a role and Felix's settings.
+        services = ("net-bridge", "storage-local", "guest-dhcp", "vm-qemu")
+        for variant in ("production", "test", "development"):
+            config = ic.tomllib.loads(ic.variant_init_config(variant, profile=self.compute).decode())
+            names = {s["name"] for s in config["service"]}
+            self.assertEqual(config["guest"]["lease_s"], 600, variant)
+            users = {u["name"] for u in ic.variant_users(variant, profile=self.compute)["user"]}
+            if variant == "production":
+                self.assertLessEqual(set(services), names)
+                self.assertLessEqual(set(services), users)
+                self.assertEqual(ic.uid_range_problems(ic.variant_users(variant, profile=self.compute), config), [])
+            else:
+                self.assertFalse(set(services) & names, variant)
+                self.assertFalse(set(services) & users, variant)
+        base = ic.tomllib.loads(ic.variant_init_config("production", profile=ic.BASE_PROFILE).decode())
+        self.assertNotIn("guest", base)
+
+    def test_the_pool_takes_the_longest_command_line_vm_qemu_writes(self):
+        # vm-qemu checks every command line it writes against MAX_ARGS, and
+        # the pool refuses one over its args_max: the two must be the same.
+        text = (ic.ROOT / "plugins" / "vm-qemu" / "src" / "command.rs").read_text()
+        most = int(re.search(r"^pub const MAX_ARGS: usize = (\d+);$", text, re.M).group(1))
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        pool = next(s for s in config["service"] if s["name"] == "vm-qemu")["children"]
+        self.assertEqual(pool["args_max"], most)
+
+    def test_the_responders_lease_is_the_guests(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        dhcp = next(s for s in config["service"] if s["name"] == "guest-dhcp")
+        at = dhcp["exec"].index("--lease-seconds")
+        self.assertEqual(int(dhcp["exec"][at + 1]), config["guest"]["lease_s"])
+
+    def test_the_joins_list_is_every_services_join_env(self):
+        for profile in (ic.BASE_PROFILE, self.compute):
+            config = ic.tomllib.loads(ic.variant_init_config("production", profile=profile).decode())
+            join = next(s for s in config["service"] if s.get("first_boot"))
+            listed = join["exec"][join["exec"].index(ic.JOIN_ENV_FLAG) + 1].split(",")
+            want = sorted({n for s in config["service"] for n in s.get("join_env", [])}, key=str.encode)
+            self.assertEqual(listed, want)
+        self.assertIn("NINELIVES_INCARNATION", listed)
+
+    def test_with_join_env_rewrites_only_the_joins_list(self):
+        text = (b'[[service]]\nname = "join"\nfirst_boot = true\nexec = ["/j", "--join-env", "A"]\n'
+                b'[[service]]\nname = "s"\njoin_env = ["B", "A"]\n')
+        self.assertIn(b'"--join-env", "A,B"', ic.with_join_env(text))
+        same = text.replace(b'"A"]\n[[', b'"A,B"]\n[[')
+        self.assertEqual(ic.with_join_env(same), same)
+        no_join = b'[[service]]\nname = "s"\njoin_env = ["B"]\n'
+        self.assertEqual(ic.with_join_env(no_join), no_join)
+        twice = text + b'# "--join-env", "A"\n'
+        with self.assertRaises(ValueError):
+            ic.with_join_env(twice)
 
     def test_removals_add_the_profiles_and_drop_what_it_keeps(self):
         removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")

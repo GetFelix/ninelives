@@ -17,6 +17,7 @@ use crate::machine::Failure;
 
 #[cfg(all(target_os = "linux", not(test)))]
 pub(crate) mod linux;
+pub(crate) mod table;
 #[cfg(test)]
 mod tests;
 
@@ -386,6 +387,14 @@ pub(crate) trait VolumesOps {
     /// and writing and only by PID 1, with its length in bytes, or `None`
     /// when the disk has none.
     fn open(&mut self) -> Result<Option<(Self::Part, u64)>, i32>;
+    /// The root's disk, opened for reading and writing, with its size in
+    /// sectors of 512 bytes.
+    fn disk(&mut self) -> Result<(Self::Part, u64), i32>;
+    /// The disk's first [`table::HEAD`] bytes.
+    fn head(&mut self, disk: &mut Self::Part) -> Result<Vec<u8>, i32>;
+    /// Tells the kernel of the partitions the disk's new table has. It kept
+    /// the old ones, since the root is on the same disk.
+    fn resized(&mut self, disk: &mut Self::Part, plan: &table::Plan) -> Result<(), i32>;
     /// Its first block.
     fn first_block(&mut self, part: &mut Self::Part) -> Result<[u8; BLOCK], i32>;
     /// What `$DATA` says: [`MADE`] there, not there, or can't be told.
@@ -432,6 +441,7 @@ impl Outcome {
 /// The steps a failure names; each leaves the machine `degraded`.
 pub(crate) const OPEN: &str = "volumes: open";
 pub(crate) const READ: &str = "volumes: read";
+pub(crate) const TABLE: &str = "volumes: partition table";
 pub(crate) const LOST_WRITE: &str = "volumes: marker after made";
 pub(crate) const NO_RECORD: &str = "volumes: made unreadable";
 pub(crate) const NOT_OURS: &str = "volumes: not ours";
@@ -485,19 +495,39 @@ impl Degraded {
     }
 }
 
-/// The step: what is on the partition, what `$DATA` says, then, as
+/// The partition grown to its disk, once: only while it holds the marker and
+/// was never made, so nothing on the disk behind it is moved after that. The
+/// partition's length now, in bytes.
+fn fit<O: VolumesOps>(ops: &mut O, length: u64) -> Result<u64, Failure> {
+    let fail = |errno| Failure { step: TABLE, errno };
+    let (mut disk, sectors) = ops.disk().map_err(fail)?;
+    let head = ops.head(&mut disk).map_err(fail)?;
+    let Some(plan) = table::plan(&head, sectors).map_err(|_| fail(EUCLEAN))? else {
+        return Ok(length);
+    };
+    table::write(&mut disk, &plan.table).map_err(fail)?;
+    ops.resized(&mut disk, &plan).map_err(fail)?;
+    Ok(plan.volumes.length)
+}
+
+/// The step: what is on the partition, what `$DATA` says, for one that is
+/// new the partition table ([`fit`]), then, as
 /// [`decide`] says, the write (V2's order, then `made`), the mount and the
 /// grow. Every failure stops it, leaves what is on the disk as it is, and
 /// is the machine's reason to be `degraded`. The partition is closed before
 /// the mount, which wants it to itself.
 pub(crate) fn run(ops: &mut impl VolumesOps, dirs: &[Dir]) -> Result<Outcome, Failure> {
     let fail = |step| move |errno| Failure { step, errno };
-    let Some((mut part, length)) = ops.open().map_err(fail(OPEN))? else {
+    let Some((mut part, mut length)) = ops.open().map_err(fail(OPEN))? else {
         return Ok(Outcome::Absent);
     };
     let first = ops.first_block(&mut part).map_err(fail(READ))?;
     let made = ops.made();
-    let wrote = match decide(found(&first), made, length) {
+    let found = found(&first);
+    if (found, made) == (Found::Marker, Made::No) {
+        length = fit(ops, length)?;
+    }
+    let wrote = match decide(found, made, length) {
         Action::Degraded(why) => return Err(why.failure()),
         Action::Write => {
             let power = pick(length).ok_or(Degraded::TooSmall.failure())?;

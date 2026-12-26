@@ -156,10 +156,14 @@ policy drop. In order, with names matched as prefixes:
 | A responder port | UDP 67 to 68, option 53 = 5 (ACK), unicast, to a guest port | add a pin, accept |
 | A responder port | UDP 67 to 68, or ARP, to a guest port | accept |
 | The uplink or a tunnel port | UDP source port 67 | drop |
-| The uplink or a tunnel port | Anything else, to a guest port | accept |
+| The uplink or a tunnel port | IPv4 that the kernel can read, or ARP, to a guest port | accept |
 
 So the responder sends nothing to the uplink and hears nothing from it: two
-machines with guests on one VLAN each answer their own.
+machines with guests on one VLAN each answer their own. Nothing else reaches a
+guest from the network: no IPv6, so a router on the VLAN gives a guest no
+address or route of its own, and no frame that the kernel can't read as IPv4,
+which a DHCP client reading whole frames might take for one. The LAN's rules
+below do the same.
 
 ARP and IPv4 are matched by the EtherType in the frame, not by the kernel's
 idea of the packet's protocol, so a frame a guest tagged with a VLAN of its
@@ -375,7 +379,7 @@ addresses), T90 (the helper's reach, bounded by G1).
 | The `bridge nl-guests` table for a compute config, the host's input rules, and that a batch reaches no other table. *Built:* `init/src/firewall/guests/tests.rs` | Unit, beside the firewall's | G2, G4, G6 as rules |
 | Two machines with the whole filter, a guest on each and WireGuard between them, and a third computer beside them: the guests reach each other; a program, root's too, gets "not permitted" for the tunnel and for both its ports; a VXLAN packet the third computer sends as if it were a machine goes nowhere; a machine whose filter is gone reaches no port of the other through the tunnel that it reaches beside it, and its guest answers no DHCP. *Built:* `init/tests/firewall.rs` | Root, in network namespaces, on a kernel with WireGuard | G6, G8 |
 | What the kernel holds after loading equals what `init firewall print` prints, and its expressions are the ones `nft` builds from that text. *Built:* `init/tests/firewall.rs` | Root, in a network namespace | The batch is what loads |
-| Real frames on a bridge with two guests, a responder and an uplink: DHCP reaches the responder alone; an offer or an ACK to everybody pins nothing, an ACK to one port pins it; another address, another MAC, a machine's address, metadata, a VLAN tag, IPv6 and a DHCP answer from a guest or the uplink go nowhere; the host answers none of them, and does without the rules. *Built:* `init/tests/firewall.rs` | Root, in a network namespace | G2, G3, G4, G6 |
+| Real frames on a bridge with two guests, a responder and an uplink: DHCP reaches the responder alone; an offer or an ACK to everybody pins nothing, an ACK to one port pins it; another address, another MAC, a machine's address, metadata, a VLAN tag, IPv6 and a DHCP answer from a guest or the uplink go nowhere; from the uplink, ARP and IPv4 reach a guest, and IPv6 and IPv4 that the kernel can't read don't; the host answers none of them, and does without the rules. *Built:* `init/tests/firewall.rs` | Root, in a network namespace | G2, G3, G4, G6 |
 | The helper's attempt to open `NETLINK_NETFILTER` is refused | qemu, as for the DHCP client | G1 |
 | Real frames on `nll0` with a machine's own address, three guests, the responder and the network: a guest reaches a laptop, the laptop the guest, and a guest another; none reaches the machine, its own or another's guest, also by way of a router; a laptop still does; nobody but the responder answers a guest's DHCP; an address outside the ranges, though pinned, sends nothing; without the rules the machine hears all of them. *Built:* `init/tests/firewall.rs` | Root, in a network namespace | G2, G4, G6, G9 |
 | Two guests on two tenants' VLANs: neither reaches the other, the host, Felix's ports or 169.254.169.254; one that sends with the other's MAC or address, a static address, or as a DHCP server gets nothing through | qemu, three machines (#346's done criterion) | G2, G4, G6 |

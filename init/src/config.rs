@@ -43,13 +43,17 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// the most each may hold (init.md, "Programs it starts" and "What each
 /// service keeps"). Everything else holds none. The firewall holds its
 /// capability during early boot only, so it must be phase 0.
-pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
+pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 4] = [
     ("firewall", 0, &["CAP_NET_ADMIN"]),
     ("time", 1, &["CAP_SYS_TIME"]),
     // The DHCP applier (network.md): `CAP_NET_RAW` only until its packet
     // sockets are open, which it drops itself; no port to bind, so no
     // `CAP_NET_BIND_SERVICE`. Its parser holds nothing.
     ("network", 1, &["CAP_NET_ADMIN", "CAP_NET_RAW"]),
+    // net-bridge's helper on a compute machine (net-bridge.md): bridges,
+    // VLANs, the tunnel's port and taps. It opens /dev/net/tun as its
+    // group's (`group_devices`); creating a tap still needs the capability.
+    ("net-bridge", 4, &["CAP_NET_ADMIN"]),
 ];
 
 /// Directories on the data partition that belong to the init and the join
@@ -340,6 +344,10 @@ pub(crate) struct Service {
     pub(crate) state_dir: Option<String>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) join_env: Vec<String>,
+    /// `brokers_file = "<path>"`: where the service's renewal helper keeps
+    /// the storage brokers as they are now, read by the launcher at each
+    /// start in place of the join's `FELIX_BROKERS` ([`crate::brokers`]).
+    pub(crate) brokers_file: Option<String>,
     pub(crate) ambient: Vec<String>,
     pub(crate) seccomp: String,
     pub(crate) landlock: Landlock,
@@ -791,7 +799,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 37] = [
+const SERVICE_KEYS: [&str; 38] = [
     "name",
     "roles",
     "phase",
@@ -802,6 +810,7 @@ const SERVICE_KEYS: [&str; 37] = [
     "state_dir",
     "env",
     "join_env",
+    "brokers_file",
     "ambient",
     "seccomp",
     "landlock",
@@ -862,6 +871,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let state_dir = f.string("state_dir", false, p);
     let env = parse_env(&f, p);
     let join_env = f.strings("join_env", false, p).unwrap_or_default();
+    let brokers_file = f.string("brokers_file", false, p);
     let ambient = f.strings("ambient", false, p).unwrap_or_default();
     let seccomp = f.string("seccomp", true, p);
     let landlock = f
@@ -921,6 +931,7 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         state_dir,
         env,
         join_env,
+        brokers_file,
         ambient,
         seccomp: seccomp?,
         landlock: landlock?,
@@ -1308,6 +1319,15 @@ fn check(c: &Config, p: &mut Problems) {
     check_network(c, p);
 }
 
+/// The guests' network helper, by its name or by the program it runs, so a
+/// service of another name that runs it counts too.
+fn is_net_bridge(s: &Service) -> bool {
+    s.name == "net-bridge"
+        || s.exec
+            .first()
+            .is_some_and(|e| e.rsplit('/').next() == Some("nl-net-bridge"))
+}
+
 /// The packet filter's inputs (firewall.md): who connects where (S18), what
 /// is open to other machines (S7), and who reaches cloud metadata.
 fn check_network(c: &Config, p: &mut Problems) {
@@ -1353,6 +1373,18 @@ fn check_network(c: &Config, p: &mut Problems) {
                     format!("{range} is no part of a network that `guest.machines` lists"),
                 );
             }
+        }
+    }
+    // net-bridge makes the bridges, VLANs and taps that guests' frames cross,
+    // and only the guests' table (`[guest]`) keeps those frames in their
+    // place: without it a guest would reach every machine and service on the
+    // network the machine is on, and its own host.
+    if c.guest.is_none() {
+        for s in c.services.iter().filter(|s| is_net_bridge(s)) {
+            p.add(
+                &format!("service {}", s.name),
+                "net-bridge makes guests' devices, so the image needs the `[guest]` rules",
+            );
         }
     }
     // Each port with the service that listens on it, and the service whose
@@ -1871,6 +1903,7 @@ fn check_env(s: &Service, at: &str, p: &mut Problems) {
     if !s.join_env.is_empty() && !s.ambient.is_empty() {
         p.add(at, "`join_env` is refused on a service with capabilities");
     }
+    check_brokers_file(s, at, p);
     // Every value goes to the launcher in one `start` datagram.
     if crate::launch::start_max_len(&s.join_env) > crate::launch::MAX_DATAGRAM {
         p.add(
@@ -1879,6 +1912,31 @@ fn check_env(s: &Service, at: &str, p: &mut Problems) {
                 "`join_env` is too long: at 1 KiB a value, a start would not fit in {} bytes",
                 crate::launch::MAX_DATAGRAM
             ),
+        );
+    }
+}
+
+/// `brokers_file` is `brokers` in a directory of credentials that the
+/// service itself reads, so the launcher, inside the service's Landlock
+/// rules, can read it too; and only a service that takes the join's list has
+/// one to replace.
+fn check_brokers_file(s: &Service, at: &str, p: &mut Problems) {
+    let Some(file) = &s.brokers_file else { return };
+    if !s.join_env.iter().any(|n| n == crate::brokers::NAME) {
+        p.add(
+            at,
+            "`brokers_file` replaces `FELIX_BROKERS`, which is not in `join_env`",
+        );
+    }
+    let mut rules = s.landlock.read.iter().chain(&s.landlock.write);
+    let own = file
+        .strip_suffix(crate::brokers::FILE)
+        .and_then(|dir| dir.strip_suffix('/'))
+        .is_some_and(|dir| dir.contains("/credentials/") && rules.any(|r| r == dir));
+    if !own {
+        p.add(
+            at,
+            "`brokers_file` must be `brokers` in a credentials directory that `landlock` lets it read",
         );
     }
 }
@@ -1902,7 +1960,7 @@ fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
     let Some((_, phase, allowed)) = entry else {
         p.add(
             at,
-            "only the firewall, time and network services may hold capabilities",
+            "only the firewall, time, network and net-bridge services may hold capabilities",
         );
         return;
     };
@@ -1938,6 +1996,16 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
         for path in paths {
             check_path(path, &format!("{at}.landlock.{list}"), p);
         }
+    }
+    // Without one the launcher's `execve` is refused on the machine, and
+    // the service fails for good at its first start.
+    if let Some(program) = s.exec.first()
+        && !l.execute.iter().any(|dir| under(program, dir))
+    {
+        p.add(
+            at,
+            format!("no Landlock `execute` rule covers its program `{program}`"),
+        );
     }
     for path in &l.write {
         // A rule covers everything below it, so `/` would grant /proc too.
@@ -1978,8 +2046,9 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
 }
 
 /// `nl-tpm` (attested-join.md, "Who opens the TPM"): a long-running service
-/// on core machines whose `--callers` are exactly the renewal helpers'
-/// uids, so the config stays the one place the list is written.
+/// on core machines whose `--callers` are exactly the uids of the renewal
+/// helpers that run there, so the config stays the one place the list is
+/// written. A helper of the workers' services alone has nothing it signs.
 fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
     if s.first_boot || s.kind != Kind::LongRunning || s.roles != [Role::Core] {
         p.add(at, "nl-tpm is a long-running service on core machines only");
@@ -1987,7 +2056,7 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
     let mut helpers: Vec<u32> = c
         .services
         .iter()
-        .filter(|h| h.renews.is_some())
+        .filter(|h| h.renews.is_some() && h.roles.iter().any(|r| s.roles.contains(r)))
         .map(|h| h.uid)
         .collect();
     helpers.sort_unstable();
@@ -2014,7 +2083,7 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
         p.add(
             at,
             format!(
-                "nl-tpm's `--callers` must be the renewal helpers' uids, `{}`",
+                "nl-tpm's `--callers` must be the uids of its machines' renewal helpers, `{}`",
                 want.join(",")
             ),
         );

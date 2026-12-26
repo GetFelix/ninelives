@@ -6,15 +6,16 @@ Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-co
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
 The desktop app shows a real cluster on Overview, Programs, Machines, Volumes, Names,
-Requests, Why, Audit (requests only), the resource tree and the request strip,
-and starts entries of the workload library there. Machines and each machine's
-page only read: draining and the other operations come later. Volumes and
-each volume's page only read too. They show what the cluster's records hold, which is not
-yet the room used, snapshots or history. A cluster's virtual machines have no page of their own yet, and its
-networks are not shown. Run opens the Library and gives the `fx run` command. The web build shows a fixed sample cluster (`src/data.rs`), marked
-"Sample data" in the top bar of every page, and sends nothing. Submit on Run and
-Stop on a program show the request they would write and are switched off in
-both.
+Requests, Why, Audit (requests only), the resource tree and the request strip.
+It starts entries of the workload library there and stops a program on Programs.
+Machines and each machine's page only read: draining and the other operations
+come later. Volumes and each volume's page only read too. They show what the
+cluster's records hold, which is not yet the room used, snapshots or history. A
+cluster's virtual machines have no page of their own yet, and its networks are
+not shown. Run opens the Library and gives the `fx run` command. The web build
+shows a fixed sample cluster (`src/data.rs`), marked "Sample data" in the top bar
+of every page, and sends nothing. There, Submit on Run and Stop on a program show
+a request and are switched off.
 
 ## Connecting to a cluster
 

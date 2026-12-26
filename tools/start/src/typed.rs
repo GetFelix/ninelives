@@ -24,7 +24,7 @@ use anyhow::{Context, Result};
 use felixd_core::{names, output};
 use ninelives_reader::error::said;
 use ninelives_reader::path::StreamRef;
-use ninelives_reader::walk::{self, Log};
+use ninelives_reader::walk::{self, Live, Log, Records};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
@@ -152,9 +152,20 @@ pub async fn send<L: Log, R: Requests>(
         )));
     };
     let answers = StreamRef::named(&names::output_stream(controller));
-    let found = send_for(control, intake, request, wait, &answers, |record, at| {
-        answer(record, &at.to_string())
-    })
+    // Read before the request is published, so its answer is after this. A
+    // controller that has written nothing yet has no stream.
+    let from = tail(control, &answers).await.map_err(Stopped::Unasked)?;
+    let found = send_with(
+        control,
+        intake,
+        request,
+        wait,
+        async |decision, deadline| {
+            let key = decision.to_string();
+            let find = |record: &[u8]| answer(record, &key);
+            answered(control, &answers, from, deadline, find).await
+        },
+    )
     .await?;
     let settled = match found.settled {
         For::Refused {
@@ -193,15 +204,12 @@ pub enum For<T> {
         word: Option<String>,
         detail: String,
     },
-    /// Admission granted it at `decision`, and what was found, with its offset,
-    /// if it came within the wait.
-    Granted {
-        decision: u64,
-        found: Option<(T, u64)>,
-    },
+    /// Admission granted it at `decision`, and what was found, if it came
+    /// within the wait.
+    Granted { decision: u64, found: Option<T> },
 }
 
-/// What [`send_for`] got.
+/// What [`send_live`] got.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentFor<T> {
     /// The request's offset on `sys.intake` in [`CONTROL`].
@@ -209,24 +217,56 @@ pub struct SentFor<T> {
     pub settled: For<T>,
 }
 
-/// As [`send`], for a request that somebody else answers: the first record on
-/// `answers` that `find` takes, which is given the decision's offset too.
-pub async fn send_for<L: Log, R: Requests, T>(
+/// As [`send`], for a request that is answered on `answers`, a stream kept in
+/// memory: the first record there that `find` takes.
+pub async fn send_live<L: Log + Live, R: Requests, T>(
     control: &L,
     intake: &R,
     request: &Request,
     wait: Duration,
     answers: &StreamRef,
-    find: impl Fn(&[u8], u64) -> Option<T>,
+    find: impl Fn(&[u8]) -> Option<T>,
+) -> Result<SentFor<T>, Stopped> {
+    // Followed before the request is published, since what came before one
+    // follows such a stream can't be read.
+    let mut coming = control
+        .follow(answers)
+        .await
+        .map_err(said)
+        .with_context(|| format!("follow {}", answers.name))
+        .map_err(Stopped::Unasked)?;
+    let found = async |_, deadline| {
+        let find = async {
+            loop {
+                let record = coming.next().await.map_err(said)?;
+                if let Some(found) = find(&record) {
+                    return Ok(found);
+                }
+            }
+        };
+        match tokio::time::timeout_at(deadline, find).await {
+            Ok(found) => found.map(Some),
+            Err(_) => Ok(None),
+        }
+    };
+    send_with(control, intake, request, wait, found).await
+}
+
+/// Publishes the request and waits for admission's decision, and once granted
+/// for what `find` gets, from the decision's offset and when to stop.
+async fn send_with<L: Log, R: Requests, T>(
+    control: &L,
+    intake: &R,
+    request: &Request,
+    wait: Duration,
+    find: impl AsyncFnOnce(u64, Instant) -> Result<Option<T>>,
 ) -> Result<SentFor<T>, Stopped> {
     let decisions = StreamRef::named(&names::output_stream(names::ADMISSION));
-    // Read before the request is published, so its decision and answer are
-    // after both. A controller that has written nothing yet has no stream.
+    // Read before the request is published, so its decision is after this.
     let from_decisions = tail(control, &decisions)
         .await
         .map_err(Stopped::Unasked)?
         .unwrap_or(0);
-    let from_answers = tail(control, answers).await.map_err(Stopped::Unasked)?;
     let offset = publish_at_tail(
         names::INTAKE,
         &decisions.name,
@@ -269,13 +309,10 @@ pub async fn send_for<L: Log, R: Requests, T>(
             word,
             detail,
         },
-        Decided::Granted => {
-            let find = |record: &[u8]| find(record, decision);
-            let found = answered(control, answers, from_answers, deadline, find)
-                .await
-                .map_err(unsettled)?;
-            For::Granted { decision, found }
-        }
+        Decided::Granted => For::Granted {
+            decision,
+            found: find(decision, deadline).await.map_err(unsettled)?,
+        },
     };
     Ok(SentFor {
         request: offset,

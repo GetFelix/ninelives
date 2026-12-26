@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use felixd_core::output::{self, Addressed, OutputHeader};
 use ninelives_reader::testing::{MemLog, run};
-use ninelives_reader::walk::{Page, ReadError};
+use ninelives_reader::walk::{Page, ReadError, Records as Coming};
 use ninelives_start::writes::{Published, WriteError};
 use nl_links::answer::{Links as Signing, Waiting};
 use nl_links::ask::Ask as Asked;
@@ -42,6 +42,8 @@ struct World {
     bucket: Bucket,
     links: Signing,
     log: RefCell<MemLog>,
+    /// What nl-links answered, on the stream that is kept in memory.
+    replies: Replies,
     images: RefCell<Controller>,
     view: View,
     asked: RefCell<Vec<String>>,
@@ -85,6 +87,7 @@ impl World {
             bucket,
             links,
             log: RefCell::default(),
+            replies: Replies::default(),
             images: RefCell::default(),
             view: View::default(),
             asked: RefCell::default(),
@@ -214,6 +217,36 @@ impl Log for World {
     }
 }
 
+type Replies = std::rc::Rc<RefCell<Vec<Vec<u8>>>>;
+
+/// The replies from the one after those that were there.
+struct Following(Replies, usize);
+
+impl Live for World {
+    type Records = Following;
+
+    async fn follow(&self, stream: &StreamRef) -> Result<Following, ReadError> {
+        assert_eq!(stream.name, REPLY);
+        let from = self.replies.borrow().len();
+        Ok(Following(self.replies.clone(), from))
+    }
+}
+
+impl Coming for Following {
+    async fn next(&mut self) -> Result<Vec<u8>, ReadError> {
+        loop {
+            let reply = self.0.borrow().get(self.1).cloned();
+            match reply {
+                Some(reply) => {
+                    self.1 += 1;
+                    return Ok(reply);
+                }
+                None => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    }
+}
+
 impl Requests for World {
     async fn publish_typed(
         &self,
@@ -235,9 +268,7 @@ impl Requests for World {
         let decision = self.granted(&request, offset);
         if let Some(ask) = Asked::of_decision(&decision) {
             let reply = self.links.answer(&self.view, &ask).await.unwrap();
-            let mut log = self.log.borrow_mut();
-            let at = next(&log, REPLY);
-            log.put(REPLY, at, reply);
+            self.replies.borrow_mut().push(reply);
         }
         Ok(Published::Written(offset))
     }

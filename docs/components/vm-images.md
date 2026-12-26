@@ -181,8 +181,9 @@ The answer goes on `plg.vm.images.links.reply`, an in-memory stream kept
 for a minute: the request's id in the clear, so that each requester passes
 over the others' answers, then the answer sealed to the request's key: X25519 with an ephemeral key of
 `nl-links`'s own, HKDF-SHA256 to a ChaCha20-Poly1305 key, the request id as
-associated data. Only the requester can open it, and nothing keeps it once
-read. A refusal goes back the same way, with its reason. The answer to
+associated data. A requester follows the stream before it asks, since Felix has
+no way to read what came earlier on one that is in memory. Only the requester can
+open the answer, and nothing keeps it once read. A refusal goes back the same way, with its reason. The answer to
 `create` carries the image's new key and its wrapped form; the answers to
 `upload` and `read` carry the key.
 
@@ -194,6 +195,11 @@ read. A refusal goes back the same way, with its reason. The answer to
 | `fx image list` | Name, kind, length, id and state |
 | `fx image delete <name>` | Gives up an upload that never ended, removes the record, then deletes the object by a link |
 | `fx image sweep` | Lists `images/` in the bucket by a link and deletes objects no record names |
+
+`images` and `vm-placement` hear of things in their own time, so a disk asked for right after
+its image's upload can be refused as `no_image` for a moment. `fx volume create` and
+`fx vm create` ask again for up to ten seconds while the library has the image and
+`vm-placement` says it hasn't.
 
 A name is `<namespace>/<name>`, or `<name>` for `default/<name>`. fx takes an image as an ISO
 if it has a CD's volume descriptor, and as a disk otherwise. It reaches the bucket at the host in

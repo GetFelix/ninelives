@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 use ninelives_reader::cluster::Caches;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::settings::Setting as Connection;
-use ninelives_reader::walk::Log;
+use ninelives_reader::walk::{Live, Log};
 use ninelives_start::typed::{self as sent, For, Request, Settled};
 use ninelives_start::writes::Requests;
 
@@ -405,6 +405,15 @@ async fn shown<L: Log>(control: &L, name: &Name) -> Result<Option<Shown>, String
     }
 }
 
+/// Whether the library has the image that `name` says, uploaded.
+pub(crate) async fn there<L: Log>(control: &L, name: &str) -> bool {
+    let Ok(name) = Name::parse(name) else {
+        return false;
+    };
+    let shown = shown(control, &name).await;
+    shown.is_ok_and(|shown| shown.is_some_and(|shown| matches!(shown.state, State::Uploaded)))
+}
+
 /// The name that the image `id` has in the namespace of `name`, unless its
 /// upload was given up.
 async fn named<L: Log>(control: &L, name: &Name, id: &ImageId) -> Result<Option<String>, String> {
@@ -478,7 +487,7 @@ fn refused(what: &str, by: &str, word: &str, detail: &str) -> String {
     )
 }
 
-impl<L: Log, R: Requests> Cluster<'_, L, R> {
+impl<L: Log + Live, R: Requests> Cluster<'_, L, R> {
     /// Asks `images`, which has to answer with `outcome`.
     async fn asked(
         &self,
@@ -548,11 +557,11 @@ impl<L: Log, R: Requests> Cluster<'_, L, R> {
             body: body::write_links(&links).ok_or("only a machine reads an image")?,
         };
         let replies = StreamRef::named(REPLY);
-        let mine = |record: &[u8], _| {
+        let mine = |record: &[u8]| {
             let (request, sealed) = split_reply(record)?;
             (*request == id).then(|| sealed.to_vec())
         };
-        let sent = sent::send_for(
+        let sent = sent::send_live(
             self.control,
             self.intake,
             &request,
@@ -577,7 +586,7 @@ impl<L: Log, R: Requests> Cluster<'_, L, R> {
                 ));
             }
             For::Granted {
-                found: Some((sealed, _)),
+                found: Some(sealed),
                 ..
             } => sealed,
         };
@@ -671,7 +680,7 @@ pub(crate) struct Uploaded {
 }
 
 /// Uploads the image, or goes on with an upload of it.
-pub(crate) async fn upload<L: Log, R: Requests>(
+pub(crate) async fn upload<L: Log + Live, R: Requests>(
     cluster: &Cluster<'_, L, R>,
     given: &Upload,
     say: &Say,
@@ -736,7 +745,7 @@ pub(crate) async fn upload<L: Log, R: Requests>(
 }
 
 /// Begins an upload at the store and makes the image's record.
-async fn begin<L: Log, R: Requests>(
+async fn begin<L: Log + Live, R: Requests>(
     cluster: &Cluster<'_, L, R>,
     name: &Name,
     ready: &Arc<Ready>,
@@ -789,7 +798,7 @@ async fn begin<L: Log, R: Requests>(
 
 /// Sends what the store hasn't got yet, a thousand parts at a time, and ends
 /// the upload there.
-async fn send<L: Log, R: Requests>(
+async fn send<L: Log + Live, R: Requests>(
     cluster: &Cluster<'_, L, R>,
     name: &Name,
     ready: &Arc<Ready>,
@@ -811,7 +820,10 @@ async fn send<L: Log, R: Requests>(
         let store = Store::of(batch.links.first(), tls)?;
         let have = etags.iter().filter(|e| e.is_some()).count();
         if have == 0 {
-            say(&format!("sending it, in {total} parts of at most 256 MiB"));
+            let parts = if total == 1 { "part" } else { "parts" };
+            say(&format!(
+                "sending it, in {total} {parts} of at most 256 MiB"
+            ));
         }
         let said = say.clone();
         let last =
@@ -873,7 +885,7 @@ async fn send<L: Log, R: Requests>(
 }
 
 /// Deletes the image's record, and then its bytes.
-pub(crate) async fn delete<L: Log, R: Requests>(
+pub(crate) async fn delete<L: Log + Live, R: Requests>(
     cluster: &Cluster<'_, L, R>,
     name: &Name,
     store_ca: Option<&Path>,

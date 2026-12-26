@@ -126,6 +126,12 @@ same schedule back up with nothing else saved.
   issuer's, and a helper that stopped would leave the operator to restart
   every machine to use it. With no window the machine is re-enrolled.
 
+- **The service has a directory and no certificate:** the machine joined with
+  an image that had no such service, so the join installed none and there is
+  nothing to renew. The helper says so, in words that name the service, and
+  looks again in an hour. The machine has to
+  [join again](join.md#wipe-and-rejoin-s25).
+
 The clock is the machine's wall clock, read as the join reads it: no
 renewal is attempted while it is unsynchronized, since neither the
 schedule nor the check of the issuer's certificate means anything then.

@@ -186,7 +186,7 @@ fn day() -> Vec<Record> {
         ask("app/start", "shop", app("shop", 3)),
         ask("node/reboot", "core-1", stop.clone()),
         ask("node/reboot", "core-2", stop),
-        ask("library/offer", "acme.importer", offer),
+        ask("library/offer", "acme_importer", offer),
         ask("alert/set", "busy", alert),
         ask("app/stop", "shop", json!({})),
         ask("app/start", "shop", app("shop", 3)),

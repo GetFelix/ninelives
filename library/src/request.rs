@@ -48,7 +48,9 @@ pub struct Offer {
 }
 
 /// A `library/offer@1` or `library/withdraw@1` request for `key`, which is
-/// `publisher.entry`.
+/// `publisher_entry`. Neither part may hold a `_`. A dot between them would be
+/// any character in a grant's pattern, so `acme..*` would reach a publisher
+/// `acmex`.
 ///
 /// `signed` holds the publishers whose entries come from an index they sign. An
 /// offer under one of those names would pass for theirs, so it is refused
@@ -64,12 +66,12 @@ pub fn offer(
 ) -> Result<Offer, Refused> {
     let mut body = Body::new(body)?;
     let entry = key
-        .split_once('.')
+        .split_once('_')
         .and_then(|(publisher, name)| Id::new(publisher, name));
     let Some(entry) = entry else {
         return refused(
             "invalid_key",
-            format!("{} is not publisher.entry", shown(key)),
+            format!("{} is not publisher_entry", shown(key)),
         );
     };
     let offer = Offer {

@@ -1,8 +1,11 @@
-//! How a machine's own services reach Felix (`nl-figures`, `nl-tunnel`): the
-//! environment that felixd's service has too, the token file, and the
-//! connection over mutual TLS.
+//! How a machine's own services reach Felix (`nl-figures`, `nl-tunnel`,
+//! `nl-links`): the environment that felixd's service has too, the token file,
+//! and the connection over mutual TLS. [`trouble`] is what they say in the
+//! init's log.
 
 #![deny(unsafe_code)]
+
+pub mod trouble;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

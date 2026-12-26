@@ -5,7 +5,7 @@ use nl_tunnel_list::{Key, Place};
 use tokio::sync::watch;
 
 use crate::bridge::NetBridge;
-use crate::trouble::{Trouble, say};
+use crate::trouble::{say, trouble};
 
 /// Hands net-bridge the other machines, each time they change.
 pub async fn over(
@@ -17,7 +17,7 @@ pub async fn over(
     // Those that net-bridge has. It keeps them itself, so after a start of this
     // service the first list is handed over whatever it says.
     let mut has: Option<Vec<Place>> = None;
-    let mut trouble = Trouble::new("net-bridge doesn't have the newest list");
+    let mut trouble = trouble("net-bridge doesn't have the newest list");
     loop {
         let key = *keys.borrow_and_update();
         let others = {

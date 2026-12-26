@@ -1,0 +1,41 @@
+# cargo deny for nl-links, the service, as for the drivers: it links
+# felix-client, so it takes fx's license list.
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+# fx's list: the init's, and the permissive licenses felix-client's TLS and
+# QUIC stack adds.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "MIT-0",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# The images, the backups and the connection to Felix, by path.
+allow-wildcard-paths = true
+skip = [
+    # sha2 0.10 under felixd-core, beside quinn's rand at 0.3, as in fx.
+    { crate = "cpufeatures@0.2.17", reason = "sha2 0.10 under felixd-core" },
+    # ring 0.17 signs, seals and wraps the images' keys, beside the 0.4 that
+    # felix-client's ahash and quinn's rand take, as in fx.
+    { crate = "getrandom@0.2.17", reason = "ring 0.17, beside ahash's and rand's 0.4" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# felixd-core, which is not published to crates.io.
+allow-git = ["https://github.com/GetFelix/felixd"]

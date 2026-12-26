@@ -8,6 +8,7 @@
 
 pub mod body;
 pub mod controller;
+pub mod shown;
 #[cfg(test)]
 mod tests;
 

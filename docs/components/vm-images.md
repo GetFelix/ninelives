@@ -1,6 +1,6 @@
 # VM image library
 
-Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. **Also decided 2026-12-25:** `nl-links`, on the storage machines, alone holds the bucket's key and signs links for images and backups alike, so no machine that runs VMs holds one; a link reaches the machine that asked over Felix, sealed so only it can read it, on a stream kept in memory for a minute; and images are encrypted in the bucket, as backups are. Everything else on this page is proposed, the encryption scheme below included. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service, fx's commands and the fetch are not.
+Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. **Also decided 2026-12-25:** `nl-links`, on the storage machines, alone holds the bucket's key and signs links for images and backups alike, so no machine that runs VMs holds one; a link reaches the machine that asked over Felix, sealed so only it can read it, on a stream kept in memory for a minute; and images are encrypted in the bucket, as backups are. Everything else on this page is proposed, the encryption scheme below included. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service in [`system/links/`](../../system/links/). fx's commands and the fetch over Felix are not.
 
 ## What it does
 
@@ -140,6 +140,9 @@ bucket"), with the same cipher and a layout a range read can follow:
 
 ### Signed links (`nl-links`)
 
+*Built, [`system/links`](../../system/links/): its keys come from files until it asks
+[`nl-credentials`](credentials.md) for them.*
+
 `nl-links` runs on the storage machines, its own user, no capabilities,
 with the bucket's key and the cluster's images key from the cluster's
 secret source. It is backups' link service too ([vm-backup.md](vm-backup.md),
@@ -149,8 +152,11 @@ query form, valid for 15 minutes, and opens no connection to the bucket.
 A machine asks on `plg.vm.images.links.read`, on which only compute machines' storage-local
 may publish. A person asks through admission ([Requests](#requests)), whose decision says who
 it was and that they hold the grant: so `nl-links` needs no list of anybody's grants, and one
-stream for every namespace. It takes no request, of either kind, that is older than two
-minutes. A request has:
+stream for every namespace. It takes no decision that is older than two minutes, and a
+machine's request only as it comes. A person's waits up to 5 seconds for `images` to have
+acted on what they asked just before. Each storage machine's `nl-links` answers every request,
+and who asked takes the first answer, so no request waits for a machine that is away. A
+request has:
 
 | Field | Value |
 |---|---|
@@ -168,6 +174,7 @@ minutes. A request has:
 - `upload` and `abort`: who made the image's record, while its state is
   `uploading`. Each part's link signs that part's `x-amz-checksum-sha256`
   header from the record, so the store refuses other bytes.
+- `create`: for an image with no entry, or one whose upload was given up.
 - `delete`: for an image whose entry is gone.
 
 The answer goes on `plg.vm.images.links.reply`, an in-memory stream kept

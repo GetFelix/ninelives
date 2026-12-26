@@ -7,7 +7,7 @@ use crate::report::*;
 
 /// The example of the design.
 fn example() -> Value {
-    json!({"format": 1, "machine": "core-2", "boot": "2c91a4d8", "span_ms": 10003, "ago_ms": 0,
+    json!({"format": 1, "machine": "core-2", "boot": "2c91a4d8", "up_ms": 86_410_250, "span_ms": 10003, "ago_ms": 0,
         "node": {"cpu": 312, "mem": 640, "mem_kib": 65_536_000, "data": 410,
                  "rd": 1_200_000, "wr": 5_200_000, "rx": 900_000, "tx": 450_000},
         "vms": {"shop": {"cpu": 87, "mem_kib": 8_388_608, "rd": 0, "wr": 40960, "rx": 1200, "tx": 900}},
@@ -46,6 +46,7 @@ fn what_is_no_report() {
         assert_eq!(with(key, value), Err(Refused::Span), "{key}");
     }
     for (key, value) in [
+        ("up_ms", json!(null)),
         ("span_ms", json!(-1)),
         ("span_ms", json!(1.5)),
         ("machine", json!(1)),
@@ -110,4 +111,28 @@ fn a_flood_ends_with_the_minute() {
     let admitted = (0..100).filter(|n| flood.admits(60_000 + n)).count();
     assert_eq!(admitted, 14);
     assert!(flood.admits(120_000));
+}
+
+/// The answer to the second report was lost, so it was sent again.
+#[test]
+fn what_is_sent_again_counts_once() {
+    let mut repeats = Repeats::default();
+    let mut admits = |boot: &str, up_ms: u64| {
+        repeats.admits(&Report {
+            boot: boot.to_owned(),
+            up_ms,
+            ..Report::default()
+        })
+    };
+    let sent = [
+        ("a", 0),
+        ("a", 10),
+        ("a", 20),
+        ("a", 10),
+        ("a", 20),
+        ("a", 30),
+    ];
+    let counts = sent.map(|(boot, up)| admits(boot, up));
+    assert_eq!(counts, [true, true, true, false, false, true]);
+    assert!(admits("b", 5), "it started again");
 }

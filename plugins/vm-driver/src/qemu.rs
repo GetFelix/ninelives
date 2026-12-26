@@ -83,14 +83,14 @@ pub trait Volumes: Send + Sync {
     ) -> impl Future<Output = Result<Verdict>> + Send;
     /// The desired version the VM's volumes are open for, if they are.
     fn opened(&self, vm: &VmId) -> impl Future<Output = Result<Option<u64>>> + Send;
-    /// For a start: the firmware variable store, then each of `spec`'s
+    /// For a start: the firmware variable store, if the VM has one, then each of `spec`'s
     /// disks in its order, each opened as its disk is (read-only or not).
     fn fds(
         &self,
         spec: &VmSpec,
         version: u64,
         epoch: u64,
-    ) -> impl Future<Output = Result<(OwnedFd, Vec<OwnedFd>)>> + Send;
+    ) -> impl Future<Output = Result<(Option<OwnedFd>, Vec<OwnedFd>)>> + Send;
     /// Closes them, fenced by `epoch`. A refusal means that a newer holder
     /// has them, so there is nothing of this host's left to close.
     fn close(
@@ -1044,7 +1044,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         let mut control = Some(control);
         let mut console = Some(console);
         let mut app = app;
-        let mut vars = Some(vars);
+        let mut vars = vars;
         let mut disks = disks.into_iter();
         let mut seed = seed;
         let mut taps = taps.into_iter();

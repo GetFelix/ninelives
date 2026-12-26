@@ -10,7 +10,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 import ci_changes as cc  # noqa: E402
 
-CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "admission", "names", "library_workload", "credentials", "figures", "figures_service", "figures_workloads", "controllers", "tunnel", "models", "volume_copies", "vm_ha", "storage_replicated", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
+CRATES = ["init", "fx", "mission_control", "storage_local", "ops", "vm_backup", "ipam", "vm_images", "vm_import", "vm_runner", "vm_console", "net_bridge", "guest_dhcp", "network", "library", "web", "vm_qemu", "security_relay", "vm_driver", "vm_placement", "admission", "names", "library_workload", "credentials", "figures", "figures_service", "figures_workloads", "controllers", "tunnel", "models", "volume_copies", "vm_ha", "storage_replicated", "storage_box", "driver_host", "storage_local_driver", "join", "fuzz", "issuer"]
 # Crate jobs that run on an arm runner, with their crate's own output.
 CRATE_ARM = ["init-aarch64"]
 
@@ -80,7 +80,8 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
         self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
         self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
-        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})
+        self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "storage_box"})
+        self.assertEqual(ran("pull_request", "plugins/storage-box/src/nfs.rs"), {"storage_box"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
         # The VM driver runs on the shared host loop.

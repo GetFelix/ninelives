@@ -136,6 +136,11 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                         });
                         serde_json::json!({"return": {}, "id": id})
                     }
+                    "query-blockstats" => serde_json::json!({"return": [
+                        {"qdev": "/machine/system.flash0", "stats": {"rd_bytes": 4096, "wr_bytes": 0}},
+                        {"qdev": "/machine/peripheral-anon/device[0]/virtio-backend",
+                         "stats": {"rd_bytes": 1000 + u64::from(slot), "wr_bytes": 200}},
+                    ], "id": id}),
                     _ => serde_json::json!({"return": {}, "id": id}),
                 };
                 if writeln!(stream, "{reply}").is_err() {
@@ -894,11 +899,16 @@ async fn a_restarted_driver_knows_the_spec_its_qemu_runs() {
     h2.adopt().await.unwrap();
     let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 3 })).await;
     assert_eq!(seen.spec, Some(kept.clone()));
+    // And the restarts of that entry (vm/restart@1), none here: so a restart
+    // asked before it ran is still carried out after the driver's restart.
+    assert_eq!(seen.restarted, Some(0));
+    assert_eq!(h.see(&spec().id).await.unwrap().restarted, Some(0));
     // An entry kept for another version than the record's tells nothing.
     std::fs::write(h.dir(&spec().id).join("entry"), entry_text(9, entry)).unwrap();
     let h3 = again(&launcher, &h.run);
     h3.adopt().await.unwrap();
-    assert_eq!(h3.see(&spec().id).await.unwrap().spec, None);
+    let seen = h3.see(&spec().id).await.unwrap();
+    assert_eq!((seen.spec, seen.restarted), (None, None));
 }
 
 #[tokio::test]
@@ -1283,4 +1293,62 @@ async fn each_start_limits_its_slot_from_the_spec() {
     s.memory_mib = 130;
     s.vcpus = 1;
     assert_eq!(Limits::of(&s).memory, (130 + 512 + 9) << 20);
+}
+
+/// figures.md: a running VM's slot and vCPUs, its disks' bytes from QMP and
+/// its taps' from their counters; a stopping one has none.
+#[tokio::test]
+async fn a_running_vms_figures() {
+    let (h, _launcher) = host("figures");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let net = h.run.join("net");
+    for (tap, tx, rx) in [("nlt1a2b", "300\n", "40\n"), ("nlt3c", "5\n", "6\n")] {
+        std::fs::create_dir_all(net.join(tap).join("statistics")).unwrap();
+        std::fs::write(net.join(tap).join("statistics/tx_bytes"), tx).unwrap();
+        std::fs::write(net.join(tap).join("statistics/rx_bytes"), rx).unwrap();
+    }
+    // The fake's taps are no tun devices, so the start knows no names and
+    // the VM has no network figures; the file here names two.
+    assert!(!h.dir(&id).join("taps").exists());
+    assert_eq!(h.figures(&net).await[0].network, None);
+    std::fs::write(h.dir(&id).join("taps"), "nlt1a2b\nnlt3c").unwrap();
+    let figures = h.figures(&net).await;
+    let slot = figures[0].slot;
+    assert_eq!(
+        figures,
+        [Figures {
+            vm: id.as_str().to_owned(),
+            slot,
+            vcpus: Some(spec().vcpus),
+            disks: Some((1000 + u64::from(slot), 200)),
+            network: Some((305, 46)),
+        }]
+    );
+    // A name that isn't a tap's, or a counter that can't be read: no
+    // network figures, never a short sum or a path out of the directory.
+    for names in ["../etc\n", "nlt1a2b\nnlt9"] {
+        std::fs::write(h.dir(&id).join("taps"), names).unwrap();
+        assert_eq!(h.figures(&net).await[0].network, None, "{names}");
+    }
+    h.power_down(&id, &key("power-down")).await.unwrap();
+    assert!(h.figures(&net).await.is_empty());
+}
+
+#[test]
+fn a_taps_name_is_net_bridges() {
+    for good in ["nlt0", "nlt0123456789ab"] {
+        assert!(is_tap_name(good), "{good}");
+    }
+    for bad in [
+        "nlt",
+        "eth0",
+        "nlt../x",
+        "nltg",
+        "nlt0123456789abc",
+        "nlb120",
+    ] {
+        assert!(!is_tap_name(bad), "{bad}");
+    }
 }

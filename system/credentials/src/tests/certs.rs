@@ -128,7 +128,7 @@ impl Ca {
     }
 
     pub(super) fn root(&self) -> Root {
-        Root::new(&self.root).unwrap()
+        Root::new([self.root.as_slice()]).unwrap()
     }
 
     /// A new key with a certificate of this CA.

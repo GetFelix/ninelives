@@ -20,6 +20,7 @@
 pub mod copy;
 pub mod host;
 pub mod machine;
+pub mod metrics;
 pub mod plugin;
 pub mod pool;
 pub mod qemu;

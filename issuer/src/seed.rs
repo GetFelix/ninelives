@@ -13,7 +13,7 @@
 use std::fmt;
 use std::fmt::Write as _;
 
-use ninelives_join::felixtoken::check_tenant;
+use ninelives_join::felixtoken::{MACHINES_ACTION, MACHINES_ROLE, MachineIs, check_tenant};
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::wire;
 
@@ -79,10 +79,22 @@ type Rule = (&'static str, &'static str, &'static str);
 /// The machine's own services, each a group of its own (issuer.md,
 /// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
 /// it does: Felix gives no token to a principal with no rights, so these are
-/// here and not left to an operator. `nl-credentials` gets its rules with its
-/// streams.
+/// here and not left to an operator.
 const SERVICES: [(Service, &[Rule]); 7] = [
-    (Service::Credentials, &[]),
+    // credentials.md. It reads the tenant's rules too ([`build`]).
+    (
+        Service::Credentials,
+        &[
+            ("stream", "wl.admission.out", "stream.subscribe"),
+            ("stream", "plg.credentials.says", "stream.publish"),
+            ("stream", "plg.credentials.says", "stream.subscribe"),
+            ("stream", "plg.credentials.ask", "stream.subscribe"),
+            ("stream", "plg.credentials.answer", "stream.publish"),
+            ("stream", "plg.credentials.out", "stream.publish"),
+            ("cache", "credentials", "cache.read"),
+            ("cache", "credentials", "cache.write"),
+        ],
+    ),
     (
         Service::Figures,
         &[("stream", "inputs.figures", "stream.publish")],
@@ -285,6 +297,10 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         groupings.push((group(service.name()), role));
         groupings.extend(driver_role(service).map(|role| (group(service.name()), role)));
     }
+    policies.push(format!(
+        r#"{{"subject":"role:ninelives.{}","object":"tenant:{tenant}","action":"rbac.view"}}"#,
+        Service::Credentials.name(),
+    ));
     for f in inputs.founders {
         let node = plain(&f.node)?;
         if !wire::valid_node_id(node) {
@@ -293,6 +309,10 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         let role = format!("role:node-{node}");
         policies.push(format!(
             r#"{{"subject":"{role}","object":"node:{node}","action":"node.manage"}}"#
+        ));
+        policies.push(format!(
+            r#"{{"subject":"{MACHINES_ROLE}","object":"{}","action":"{MACHINES_ACTION}"}}"#,
+            MachineIs::Core.object(tenant, node),
         ));
         groupings.push((group(&format!("node-{node}")), role));
     }

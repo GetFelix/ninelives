@@ -938,7 +938,7 @@ fn config_with_a_service() -> String {
          uid = 1001\n\
          gid = 1001\n\
          seccomp = \"/usr/lib/ninelives/seccomp/one.bpf\"\n\
-         landlock = {{ read = [\"/usr\"] }}\n\
+         landlock = {{ execute = [\"/usr\"], read = [\"/usr\"] }}\n\
          stop_timeout_s = 10\n\
          cgroup = {{ cpu_weight = 200, memory_min = \"0\", memory_low = \"16M\", \
          memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n",

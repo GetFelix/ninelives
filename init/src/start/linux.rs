@@ -20,6 +20,7 @@ use super::{
     Accepted, ChildOps, Exec, FAILURE_LEN, Heard, Limit, READY, Starts, encode_failure, exec,
     heard, set_up_child,
 };
+use crate::brokers;
 use crate::config::Service;
 use crate::firewall::Scope;
 use crate::launch::{self, MAX_DATAGRAM, Reply, Step, Value};
@@ -251,6 +252,14 @@ pub(crate) fn start(
         step,
         errno: e.raw_os_error(),
     };
+    // Newer storage brokers than the join's, if the service's helper has
+    // left any.
+    let kept = launcher
+        .service
+        .brokers_file
+        .as_deref()
+        .and_then(brokers::linux::kept);
+    let values = &brokers::over(values, kept.as_deref().and_then(brokers::list));
     // A NUL or an unknown limit, which `init check` refuses already.
     let Some(built) = exec(launcher.service, launcher.data, values, scope) else {
         return fail(Step::Execve, Errno::INVAL);

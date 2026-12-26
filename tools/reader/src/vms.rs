@@ -17,11 +17,13 @@
 //! felixd-core at the release this crate pins knows no `granted` decision,
 //! so decisions are read as JSON, as [`crate::apps`] reads them.
 
+use std::collections::BTreeSet;
+
 use felixd_core::{names, output};
 use serde_json::{Map, Value};
 
 use crate::path::StreamRef;
-use crate::volumes::Volumes;
+use crate::volumes::{self, Volumes};
 use crate::walk::{self, Log, ReadError, Rec};
 
 /// The types that set a VM's description.
@@ -29,6 +31,9 @@ pub const CREATE: &str = "ninelives:vm/create@1";
 pub const RECONFIGURE: &str = "ninelives:vm/reconfigure@1";
 /// The type that deletes it.
 pub const DELETE: &str = "ninelives:vm/delete@1";
+
+/// The output `vm-placement` answers each decision under, by its offset.
+const ANSWERS: &str = "answers";
 
 /// How many of admission's latest records a look reads back over. A VM last
 /// changed further back is not found; the look says so.
@@ -57,7 +62,8 @@ pub enum Found {
     Deleted {
         decision: u64,
     },
-    /// No granted decision about it, from the stream's first record.
+    /// No granted decision about it that `vm-placement` didn't refuse, from
+    /// the stream's first record.
     Never,
     /// None from this offset on, and nothing before is read: the look read
     /// back [`SCAN`] records, or Felix had trimmed the rest.
@@ -152,30 +158,87 @@ async fn scan<C: Log, T>(
     Ok(Scanned::Never)
 }
 
-/// VM `vm`'s description, read back from the end of admission's decisions in
-/// `control`, the namespace admission and `vm-placement` run in.
-pub async fn described<C: Log>(control: &C, vm: &str) -> Result<Found, ReadError> {
-    let mut seen = None;
-    let scanned = scan(control, "vm", vm, |granted, offset| {
-        let seen = *seen.get_or_insert(granted.request);
-        match granted.kind.as_str() {
-            CREATE | RECONFIGURE => Some(Found::There(Described {
-                body: granted.body,
-                decision: offset,
-                seen,
-            })),
-            // What is granted about the name after a delete is refused
-            // by vm-placement, as there is no VM.
-            DELETE => Some(Found::Deleted { decision: offset }),
-            _ => None,
+/// Whether `vm-placement` refused the granted decision at `decision`: what
+/// the latest answer to it says, on `wl.vm-placement.out` in `control`, read
+/// back over at most [`SCAN`] records. `false` when no answer to it is
+/// there, as one not carried out yet.
+async fn refused<C: Log>(control: &C, decision: u64) -> Result<bool, ReadError> {
+    let stream = StreamRef::named(&volumes::stream());
+    let Some(tail) = walk::known_tail(control, &stream).await? else {
+        return Ok(false);
+    };
+    let key = decision.to_string();
+    let floor = tail.saturating_sub(SCAN);
+    let mut hi = tail;
+    while hi > floor {
+        let mut lo = hi.saturating_sub(PAGE).max(floor);
+        let records = match walk::read(control, &stream, lo, hi).await {
+            Err(ReadError::Trimmed { oldest }) if oldest >= hi => return Ok(false),
+            Err(ReadError::Trimmed { oldest }) if oldest > lo => {
+                lo = oldest;
+                walk::read(control, &stream, lo, hi).await?
+            }
+            read => read?,
+        };
+        let trimmed = lo > hi.saturating_sub(PAGE).max(floor);
+        for record in records.iter().rev() {
+            let Ok(output::Record::Output(_, said)) = output::decode(&record.payload) else {
+                continue;
+            };
+            if said.name == ANSWERS && said.key == Some(key.as_bytes()) {
+                let answer: Option<Value> = serde_json::from_slice(said.payload).ok();
+                return Ok(answer
+                    .is_some_and(|a| a.get("outcome").and_then(Value::as_str) == Some("refused")));
+            }
         }
-    })
-    .await?;
-    Ok(match scanned {
-        Scanned::Hit(found) => found,
-        Scanned::Never => Found::Never,
-        Scanned::Unread { from } => Found::Unread { from },
-    })
+        if trimmed {
+            return Ok(false);
+        }
+        hi = lo;
+    }
+    Ok(false)
+}
+
+/// VM `vm`'s description, read back from the end of admission's decisions in
+/// `control`, the namespace admission and `vm-placement` run in. One that
+/// `vm-placement` refused, as a reconfigure that names a volume it hasn't
+/// got, changed nothing and is passed over.
+pub async fn described<C: Log>(control: &C, vm: &str) -> Result<Found, ReadError> {
+    let mut passed = BTreeSet::new();
+    loop {
+        let mut seen = None;
+        let scanned = scan(control, "vm", vm, |granted, offset| {
+            let seen = *seen.get_or_insert(granted.request);
+            if passed.contains(&offset) {
+                return None;
+            }
+            match granted.kind.as_str() {
+                CREATE | RECONFIGURE => Some(Found::There(Described {
+                    body: granted.body,
+                    decision: offset,
+                    seen,
+                })),
+                // What is granted about the name after a delete is refused
+                // by vm-placement, as there is no VM.
+                DELETE => Some(Found::Deleted { decision: offset }),
+                _ => None,
+            }
+        })
+        .await?;
+        let found = match scanned {
+            Scanned::Hit(found) => found,
+            Scanned::Never => return Ok(Found::Never),
+            Scanned::Unread { from } => return Ok(Found::Unread { from }),
+        };
+        let decision = match &found {
+            Found::There(Described { decision, .. }) | Found::Deleted { decision } => *decision,
+            Found::Never | Found::Unread { .. } => return Ok(found),
+        };
+        if !refused(control, decision).await? {
+            return Ok(found);
+        }
+        passed.insert(decision);
+    }
 }
 
 /// The `request` of the latest granted decision about `key` of `resource`,

@@ -342,7 +342,7 @@ async fn description<L: Log>(control: &L, vm: &str) -> Result<vms::Described, St
             ));
         }
         Found::Never => {
-            return Err(format!("admission in {CONTROL} has granted no VM {vm}"));
+            return Err(format!("there is no VM {vm}: admission in {CONTROL} granted none, or vm-placement refused it"));
         }
         Found::Unread { from } => {
             return Err(format!(

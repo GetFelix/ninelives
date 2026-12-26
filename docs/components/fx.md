@@ -945,7 +945,8 @@ waits for it.
 **Attaching** has no request of its own: what a VM has is its description.
 fx reads the latest granted `vm/create@1` or `vm/reconfigure@1` about the VM
 from admission's last 65,536 records, and `vm-placement`'s records of the
-volumes. A reconfigure names every disk the VM keeps by its volume, so a
+volumes. One that `vm-placement` answered with a refusal changed nothing, so
+fx passes over it to the one before. A reconfigure names every disk the VM keeps by its volume, so a
 disk the description made new is named as `vm-placement` named it: the
 volume whose id is `v<hex>-d<i>`, from that decision's offset and the disk's
 place. fx adds or takes out the one disk or card and sends the description

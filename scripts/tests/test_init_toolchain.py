@@ -187,7 +187,7 @@ class Crates(unittest.TestCase):
                                                ic.ROOT / crate / "rust-toolchain.toml"), [])
 
 
-REV = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
+REV = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1"
 FELIXD = f"git+https://github.com/GetFelix/felixd?rev={REV}#{REV}"
 
 

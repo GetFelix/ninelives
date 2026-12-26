@@ -23,6 +23,14 @@ Apart from its own and its owner's workload streams, a workload that somebody
 asks for reads no other stream there: the rest of `system` is what the machines
 say of everybody's VMs, volumes and networks.
 
+The cluster's own programs do read it, and each other's outputs. felixd runs
+nothing in a namespace with admission but what admission accepted, so an operator
+starts them by a request too, and the policy has a table of them
+(`PROGRAMS`): the id each runs under, the streams it may read and the effects it
+may ask for. The id is what the rule goes by. Whoever asked first owns an id for
+good, and an operator asks for these when the cluster is set up, before anybody
+else holds a right in `system`. When that operator goes, the programs stay.
+
 felixd's own module decides requests about workloads. This one is built from the
 same code (`felixd_core::admission`), decides those the same way, and has a table
 of [rules](#requests) beside it. A cluster runs one or the other, and can go from

@@ -9,11 +9,11 @@
     clippy::arithmetic_side_effects
 )]
 
+use felixd_core::admission::overlapping_grants;
 use felixd_core::admission::{Decision, Outcome, Owners, Reason, Request, TypedRequest};
-use felixd_core::admission::{overlapping_grants, step};
-use felixd_core::revocations::Grant;
+use felixd_core::revocations::{Grant, Revocation};
 use felixd_core::rules::Rules;
-use nl_admission::{TYPES, policy};
+use nl_admission::{PROGRAMS, TYPES, step};
 use nl_vm_placement::placement;
 use serde_json::{Value, json};
 
@@ -66,7 +66,6 @@ impl Admission {
     fn step(&mut self, who: &str, payload: &[u8]) -> Vec<Decision> {
         self.offset += 1;
         step(
-            &policy(),
             &mut self.owners,
             self.offset,
             self.now * 1_000_000,
@@ -620,8 +619,6 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
     }
 }
 
-/// An app doesn't take what somebody started by itself, and gives up nothing
-/// that is its own.
 /// In `system` those are what the machines say of everybody's VMs, volumes and
 /// networks.
 #[test]
@@ -639,6 +636,94 @@ fn a_program_reads_no_stream_but_its_own() {
     }
 }
 
+/// What `who` hears that asks for a workload `id` that reads `inputs`.
+fn reads(admission: &mut Admission, who: &str, id: &str, inputs: &[&str]) -> Outcome {
+    let asked = workload(id, "running")["workload"].take();
+    let mut asked: Request = serde_json::from_value(asked).unwrap();
+    asked.spec.inputs = inputs.iter().map(|i| (*i).to_owned()).collect();
+    admission.step(who, &asked.encode())[0].outcome.clone()
+}
+
+fn refused(outcome: &Outcome, why: Reason) -> bool {
+    matches!(outcome, Outcome::Rejected { reason, .. } if *reason == why)
+}
+
+/// They read each other's streams, so neither could be first if a stream had
+/// to be its owner's already.
+#[test]
+fn an_operator_starts_the_clusters_own_programs_in_any_order() {
+    for programs in [
+        PROGRAMS.iter().collect::<Vec<_>>(),
+        PROGRAMS.iter().rev().collect(),
+    ] {
+        let mut admission = Admission::new(&[]);
+        for program in &programs {
+            let outcome = reads(&mut admission, ANA, program.id, program.reads);
+            assert!(
+                matches!(outcome, Outcome::Accepted { .. }),
+                "{}: {outcome:?}",
+                program.id
+            );
+        }
+        for program in &programs {
+            let taken = reads(&mut admission, BEN, program.id, program.reads);
+            assert!(refused(&taken, Reason::NotOwner), "{taken:?}");
+        }
+    }
+}
+
+#[test]
+fn a_program_of_the_clusters_reads_its_own_list_and_no_more() {
+    for program in PROGRAMS {
+        let own = format!("wl.{}.", program.id);
+        for other in PROGRAMS {
+            let more = other.reads.iter().filter(|s| !program.reads.contains(s));
+            for stream in more.filter(|s| !s.starts_with(&own)) {
+                let mut admission = Admission::new(&[]);
+                let outcome = reads(&mut admission, ANA, program.id, &[stream]);
+                assert!(
+                    refused(&outcome, Reason::NotReader),
+                    "{} reads {stream}: {outcome:?}",
+                    program.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_alerts_may_ask_for_the_alarm() {
+    const ALARM: &str = "felixd:time/alarm@0.1.0";
+    for (id, may) in [("alerts", true), ("ipam", false), ("nosy", false)] {
+        let mut admission = Admission::new(&[]);
+        let asked = workload(id, "running")["workload"].take();
+        let mut asked: Request = serde_json::from_value(asked).unwrap();
+        asked.spec.effects.kinds.insert(ALARM.to_owned());
+        let outcome = admission.step(ANA, &asked.encode())[0].outcome.clone();
+        let accepted = matches!(outcome, Outcome::Accepted { .. });
+        assert_eq!(accepted, may, "{id}: {outcome:?}");
+        if !may {
+            assert!(refused(&outcome, Reason::EffectNotAllowed), "{outcome:?}");
+        }
+    }
+}
+
+/// The cluster keeps its own programs when the operator who set it up goes;
+/// what else that operator ran and may read no more stops.
+#[test]
+fn an_operator_who_goes_leaves_the_clusters_programs_running() {
+    let mut admission = Admission::new(&[]);
+    for program in PROGRAMS {
+        let outcome = reads(&mut admission, ANA, program.id, program.reads);
+        assert!(matches!(outcome, Outcome::Accepted { .. }), "{outcome:?}");
+    }
+    let now = i64::try_from(admission.now).unwrap();
+    let gone = Revocation::of(1, ANA, now, &[], &[]);
+    assert_eq!(admission.step(COPIER, &gone.encode()), []);
+}
+
+/// An app doesn't take what somebody started by itself, and gives up nothing
+/// that is its own.
 #[test]
 fn an_app_does_not_take_what_is_there() {
     let mut admission = Admission::anas();

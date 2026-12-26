@@ -274,6 +274,7 @@ pub struct Command {
 }
 
 pub const USAGE: &str = "usage: nl-backup --config PATH [--timeout SECS] STEP
+       nl-backup serve --config PATH --socket PATH --peer UID
 steps:
   check
   back-up --vm VM --backup ID --time SECS --spec-fd FD --disk SERIAL=FD...

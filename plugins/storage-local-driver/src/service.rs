@@ -5,12 +5,12 @@
 //! ```text
 //! nl-storage-local --state DIR --vm-driver UID
 //!                  [--root DIR] [--attach SOCKET] [--capacity-bytes N]
-//!                  [--image-limit-bytes N] [--namespace NS]
+//!                  [--image-limit-bytes N] [--namespace NS] [--backup SOCKET]
 //! ```
 
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: nl-storage-local --state DIR --vm-driver UID [--root DIR] [--attach SOCKET] [--capacity-bytes N] [--image-limit-bytes N] [--namespace NS]
+pub const USAGE: &str = "usage: nl-storage-local --state DIR --vm-driver UID [--root DIR] [--attach SOCKET] [--capacity-bytes N] [--image-limit-bytes N] [--namespace NS] [--backup SOCKET]
 From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The store's directory on the volumes partition, which the init mounts at
@@ -30,11 +30,13 @@ pub struct Args {
     pub capacity: Option<u64>,
     pub image_limit: Option<u64>,
     pub namespace: String,
+    /// `nl-backup serve`'s socket. Without it no image is fetched here.
+    pub backup: Option<PathBuf>,
 }
 
 impl Args {
     pub fn parse(argv: &[String]) -> Result<Self, String> {
-        const FLAGS: [&str; 7] = [
+        const FLAGS: [&str; 8] = [
             "--state",
             "--vm-driver",
             "--root",
@@ -42,6 +44,7 @@ impl Args {
             "--capacity-bytes",
             "--image-limit-bytes",
             "--namespace",
+            "--backup",
         ];
         let mut seen: Vec<(&str, &str)> = Vec::new();
         let mut it = argv.iter();
@@ -93,6 +96,9 @@ impl Args {
             capacity: bytes("--capacity-bytes")?,
             image_limit: bytes("--image-limit-bytes")?,
             namespace,
+            backup: get("--backup")
+                .map(|_| path("--backup", None))
+                .transpose()?,
         })
     }
 }

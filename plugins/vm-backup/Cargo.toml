@@ -13,11 +13,17 @@ publish = false
 # library the join and the issuer already carry and rustls's provider for
 # the S3 connection, and rustix to read a snapshot's extents.
 [features]
-host = ["dep:ring", "dep:rustix", "dep:getrandom", "dep:rustls", "dep:nl-vm-images"]
+host = ["call", "dep:ring", "dep:getrandom", "dep:rustls", "dep:nl-vm-images"]
+
+# What a service on the machine asks `nl-backup serve` with, and no more.
+call = ["dep:rustix"]
+
+# A bucket on this machine, for tests alone.
+standin = ["host"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ring = { version = "0.17.14", default-features = false, optional = true }
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"], optional = true }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net"], optional = true }
 # Not used directly: ring's randomness for manifest nonces, with its
 # /dev/urandom fallback off, as in the join.
 getrandom = { version = "0.2.17", default-features = false, features = ["linux_disable_fallback"], optional = true }

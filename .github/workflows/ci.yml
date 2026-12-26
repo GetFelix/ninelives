@@ -692,10 +692,15 @@ jobs:
       - name: rustfmt
         run: cargo fmt --check
       - name: clippy
-        # Both the controller's pure build and nl-backup's (the host feature).
-        run: cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked --all-targets --features host -- -D warnings
+        # The controller's pure build, what a caller of nl-backup has, nl-backup's
+        # own, and with the tests' bucket.
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --features call -- -D warnings
+          cargo clippy --locked --features host -- -D warnings
+          cargo clippy --locked --all-targets --features standin -- -D warnings
       - name: test
-        run: cargo test --locked --features host
+        run: cargo test --locked --features standin
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -1241,16 +1246,18 @@ jobs:
           persist-credentials: false
       - name: unsafe only in mod sys (0005)
         working-directory: .
-        run: python3 scripts/check_unsafe.py system/links
+        run: |
+          python3 scripts/check_unsafe.py system/links
+          python3 scripts/check_unsafe.py system/views
       - name: Toolchain
         # Installs the version rust-toolchain.toml pins.
         run: rustup toolchain install
       - name: rustfmt
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: test
-        run: cargo test --locked
+        run: cargo test --locked --workspace
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:

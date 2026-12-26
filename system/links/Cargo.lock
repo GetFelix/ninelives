@@ -635,6 +635,7 @@ dependencies = [
  "felix-client",
  "felixd-core",
  "nl-machine-felix",
+ "nl-views",
  "nl-vm-backup",
  "nl-vm-images",
  "ring",
@@ -648,6 +649,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+]
+
+[[package]]
+name = "nl-views"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
 ]
 
 [[package]]

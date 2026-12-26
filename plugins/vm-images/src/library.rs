@@ -18,6 +18,10 @@ use crate::present::Present;
 use crate::record::{base64, unbase64};
 use crate::{Entry, ImageId, Kind, Source, SourceFormat, parts};
 
+/// The workload that keeps the records, and its output for everybody else.
+pub const IMAGES: &str = "images";
+pub const OUT: &str = "out";
+
 /// The longest body of a request and the longest entry, as JSON. An image's
 /// checksums and its list of blocks grow with it: about 110 bytes for each 256
 /// MiB, so this is an image of some 100 GiB.

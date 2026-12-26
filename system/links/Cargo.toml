@@ -15,6 +15,8 @@ felix-client = "0.8.1"
 felixd-core = { version = "=0.2.0-preview.6", git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
 # The connection to Felix, as the machine's other services have it.
 nl-machine-felix = { path = "../machine-felix" }
+# An image's record, from the library's view.
+nl-views = { path = "../views" }
 # Who may have which link, and S3's signatures.
 nl-vm-backup = { path = "../../plugins/vm-backup", features = ["host"] }
 # What is asked, the images' records, and the sealed answers.
@@ -30,7 +32,7 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 workspace = true
 
 [workspace]
-members = ["."]
+members = [".", "../views"]
 resolver = "3"
 
 [workspace.lints.rust]

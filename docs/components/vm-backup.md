@@ -114,6 +114,22 @@ Each step is a driver step under 0013: fenced, keyed, with an outcome on
 the action log. A backup's record on the log (VM, backup id, time, manifest
 key, bytes uploaded) is what retention plans over and what `fx why` shows.
 
+#### `nl-backup`'s socket
+
+`storage-local` holds the descriptors and has no way out of the machine, and
+`nl-backup` is the other way round. So neither starts the other: `nl-backup serve` listens on a socket, `/run/ninelives/nl-backup/steps`, and does a step for
+each connection, at most four at a time.
+
+- The caller sends the step's command line in one message, with its descriptors beside it. They are
+  3, 4 and so on, in the order they were sent. `--config` is `nl-backup`'s own and is refused.
+- The answer is the status that the step's process would have exited with, and its output.
+- It serves one user, `storage-local`'s, by the uid that the kernel gives, and closes a connection of
+  anybody else's before reading from it.
+
+A connection that ends without an answer says nothing about the step, which is then looked for in the
+bucket (`has`) or done again. A caller that goes away doesn't stop its step: that ends by its own
+`--timeout`.
+
 ### The controller
 
 `plugins/vm-backup`'s `controller` is the step, over the log's time alone

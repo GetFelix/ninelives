@@ -34,3 +34,18 @@ origin = "nl-links (this commit)"
 arches = ["aarch64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]
+
+# What reports a machine's figures (figures.md), on every machine.
+[[executable]]
+path = "/usr/lib/ninelives/nl-figures"
+origin = "nl-figures-service (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-figures"
+origin = "nl-figures-service (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6"]

@@ -250,7 +250,10 @@ kernel policy and templates. A profile also names the architectures it is built 
 its directory `images/profiles/<name>/` may add to the image's lists: `packages.toml`,
 `executables.toml`, `users.toml`, `init.toml` (services and `[guest]`), `production/init.toml`
 and `production/users.toml` (the production variant's only: a joined machine's services), and `removals.toml`,
-`prune.toml` and `public-keys.toml` for what its packages pull in and its root doesn't need. Each
+`prune.toml` and `public-keys.toml` for what its packages pull in and its root doesn't need. A
+service in a profile's `init.toml` with the name of one already in the config takes its place
+(`image_common.without_services`): the compute profile's `figures` is the base worker's with
+the VM driver's metrics port. Each
 architecture's lock resolves every profile built for it. The only profile so far is `compute`,
 x86_64 only: QEMU (`qemu-system-x86_64`, OVMF and SeaBIOS) for the VM driver's pool, trimmed to
 the devices and firmware vm-qemu's command line uses, with its own root and raw size limits;
@@ -498,8 +501,9 @@ servers (`images/symlinks.toml`). A change under
 `join/` runs the x86_64 image jobs, as one under `init/` does.
 
 Two kinds of program are not in every image (`image_common.PROGRAMS`). The
-production variant of every profile installs `nl-credentials` and `nl-links`
-(`PRODUCTION_PROGRAMS`; [credentials.md](credentials.md), [vm-images.md](vm-images.md)),
+production variant of every profile installs `nl-credentials`, `nl-links` and `nl-figures`
+(`PRODUCTION_PROGRAMS`; [credentials.md](credentials.md), [vm-images.md](vm-images.md),
+[figures.md](figures.md)),
 which only a joined machine runs. A profile may install plugins' programs, which it lists
 as `programs` in `images/profiles/<name>.toml`: the compute profile's
 `nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver`, `nl-storage-local`,

@@ -23,7 +23,9 @@ From the environment: FELIXD_NODE_ID, the machine's name,
 NINELIVES_INCARNATION, which joining of the cluster it is by, and FELIX_BROKERS,
 FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE, FELIX_CA_FILE,
 FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE as felixd has them.
-FELIX_NAMESPACE is the namespace that inputs.figures is in, `system` if not given.";
+FELIX_NAMESPACE is the namespace that inputs.figures is in, `system` if not given.
+NL_FIGURES_PORTS lists more ports, as SERVICE=ADDR separated by spaces: an image
+gives one program the ports of each role so.";
 
 #[derive(Debug)]
 pub struct Config {
@@ -60,6 +62,12 @@ impl Config {
                 _ => return Err(format!("no argument is called {arg}")),
             }
         }
+        for one in env(PORTS).unwrap_or_default().split_whitespace() {
+            let (service, addr) = port(one)?;
+            if ports.insert(service, addr).is_some() {
+                return Err(format!("two ports for {}", service.name()));
+            }
+        }
         Ok(Config {
             machine: env("FELIXD_NODE_ID")
                 .filter(|name| !name.is_empty())
@@ -75,6 +83,10 @@ impl Config {
         })
     }
 }
+
+/// More ports than `--port` gives, by the environment: a role variant in init's
+/// config runs its service's `exec` and differs from it only there.
+const PORTS: &str = "NL_FIGURES_PORTS";
 
 /// `broker=127.0.0.1:9100`. An address off the machine is refused: the service
 /// connects to nothing there but Felix (S18).

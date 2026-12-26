@@ -925,7 +925,7 @@ fn in_library<T>(
     conn: &conn::Conn,
     read: impl AsyncFnOnce(&felix::Felix) -> T,
 ) -> Result<T, String> {
-    conn::check_files(conn)?;
+    ready(conn)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

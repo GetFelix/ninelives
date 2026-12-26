@@ -271,6 +271,14 @@ impl BootOps for Linux {
         mounted
     }
 
+    fn grow_data(&mut self, machine: &Machine) -> Result<bool, Failure> {
+        let data = self.data.as_ref().ok_or(Failure {
+            step: data::grow::STEP,
+            errno: Errno::BADF.raw_os_error(),
+        })?;
+        data::grow::run(&mut data::grow::linux::Linux(data), &machine.data_partition)
+    }
+
     fn absent(&mut self, file: &str) -> bool {
         self.data
             .as_ref()
@@ -406,6 +414,10 @@ impl BootOps for Linux {
         )
         .map_err(|e| e.raw_os_error())?;
         sys::loopback_up(&sock).map_err(|e| e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()))
+    }
+
+    fn lan_bridge(&mut self) -> Result<String, Failure> {
+        crate::lan::linux::make()
     }
 
     fn no_core_dumps(&mut self) -> Result<(), i32> {

@@ -12,13 +12,17 @@ use serde_json::json;
 
 use crate::body::{self, BodyError, CopyAsk, Need, NicAsk, StopAsk, VmAsk, VolumeAsk, Volumes};
 use crate::pick::{self, Clocks, Machine, Promised, Reason};
+use crate::rare::{Few, Rare};
 
 mod copies;
+mod snapshots;
 pub mod undo;
 
 pub use copies::Said;
 pub(crate) use copies::{COPY, id_of};
 use copies::{Copy, OfCopy};
+pub use snapshots::{Has, MAX_SNAPSHOTS, SnapshotOut};
+use snapshots::{Past, Snap, Told};
 
 /// Where an input came from: the stream and the offset, which `fx why`
 /// follows back to the request.
@@ -37,15 +41,24 @@ pub enum Action {
     Reconfigure(VmAsk),
     Start,
     Stop(StopAsk),
+    /// Off by the ask's way, then on again with the newest spec.
+    Restart(StopAsk),
     Delete(Volumes),
     VolumeCreate(VolumeAsk),
     /// Grow to this many GiB.
     VolumeGrow(u32),
     VolumeDelete,
+    /// Take a snapshot of this name.
+    Snapshot(String),
+    /// Make the volume what the snapshot of this name holds.
+    RollBack(String),
+    DeleteSnapshot(String),
     /// Every VM of an app's copy.
     Copy(CopyAsk),
     /// A copy that was made for a try is to stay.
     Keep,
+    /// The machine is gone for good: what was on it is deleted at once.
+    Forget,
 }
 
 /// What a request is about. A VM, a volume and a copy may have the same name.
@@ -55,6 +68,8 @@ pub enum Of {
     Volume,
     /// An app's copy, all its VMs together.
     Copy,
+    /// A machine, by its name.
+    Machine,
 }
 
 impl Of {
@@ -62,43 +77,59 @@ impl Of {
     pub fn kind(kind: &str) -> Self {
         match kind {
             "ninelives:vm/copy@1" | "ninelives:vm/keep@1" => Self::Copy,
+            FORGET => Self::Machine,
             kind if kind.starts_with("ninelives:volume/") => Self::Volume,
             _ => Self::Vm,
         }
     }
 }
 
-/// The request types this controller acts on. A volume's snapshots and roll
-/// backs come with 0033's XFS partition.
-pub const TYPES: [&str; 10] = [
+/// The request types this controller acts on.
+pub const TYPES: [&str; 14] = [
     "ninelives:vm/create@1",
     "ninelives:vm/reconfigure@1",
     "ninelives:vm/start@1",
     "ninelives:vm/stop@1",
+    "ninelives:vm/restart@1",
     "ninelives:vm/delete@1",
     "ninelives:volume/create@1",
     "ninelives:volume/grow@1",
     "ninelives:volume/delete@1",
+    "ninelives:volume/snapshot@1",
+    "ninelives:volume/rollback@1",
+    "ninelives:volume/delete-snapshot@1",
     // Items of an app's request (copies-and-undo.md). No person asks for one by
     // itself.
     "ninelives:vm/copy@1",
     "ninelives:vm/keep@1",
 ];
 
+/// That a machine is gone for good (vm-placement.md, "A machine gone for good").
+/// The controller reads it beside the requests that stop a machine, which are
+/// not this controller's to answer; this one is.
+pub const FORGET: &str = "ninelives:node/forget@1";
+
 /// An accepted decision's type and body, read. `None` for a type that is
 /// not this controller's, which it passes over without an answer.
 pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, BodyError>> {
     Some(match kind {
         "ninelives:vm/create@1" => body::vm(body).map(Action::Create),
-        "ninelives:vm/reconfigure@1" => body::vm(body).map(Action::Reconfigure),
+        "ninelives:vm/reconfigure@1" => body::reconfigure(body).map(Action::Reconfigure),
         "ninelives:vm/start@1" => body::start(body).map(|_| Action::Start),
         "ninelives:vm/stop@1" => body::stop(body).map(Action::Stop),
+        "ninelives:vm/restart@1" => body::stop(body).map(Action::Restart),
         "ninelives:vm/delete@1" => body::delete(body).map(|d| Action::Delete(d.volumes)),
         "ninelives:volume/create@1" => body::volume(body).map(Action::VolumeCreate),
         "ninelives:volume/grow@1" => body::grow(body).map(|g| Action::VolumeGrow(g.size_gib)),
         "ninelives:volume/delete@1" => body::empty(body).map(|_| Action::VolumeDelete),
+        "ninelives:volume/snapshot@1" => body::snapshot(body).map(|s| Action::Snapshot(s.name)),
+        "ninelives:volume/rollback@1" => body::snapshot(body).map(|s| Action::RollBack(s.name)),
+        "ninelives:volume/delete-snapshot@1" => {
+            body::snapshot(body).map(|s| Action::DeleteSnapshot(s.name))
+        }
         "ninelives:vm/copy@1" => body::copy(body).map(Action::Copy),
         "ninelives:vm/keep@1" => body::empty(body).map(|_| Action::Keep),
+        FORGET => body::empty(body).map(|_| Action::Forget),
         _ => return None,
     })
 }
@@ -130,7 +161,19 @@ pub enum Input {
         vlan: Option<u16>,
         /// The app's copy that the network is of.
         copy: Option<String>,
+        /// What a guest on it sets beside its address, for cloud-init's
+        /// static addressing (guest-leases.md, "cloud-init").
+        addr: Option<NetAddr>,
     },
+    /// ipam leased `address` to the VM's card `nic`, whose MAC is `mac`, or
+    /// has no lease for it (`None`: none yet, refused, or released).
+    Lease {
+        vm: String,
+        nic: u8,
+        lease: Option<([u8; 6], Ipv4Addr)>,
+    },
+    /// An image of the library, by `namespace/name`, or its going.
+    Image { name: String, image: Option<Image> },
     /// storage-local on `host` observed a volume at `length` bytes and
     /// handed to `owner`, or gone.
     Volume {
@@ -138,6 +181,8 @@ pub enum Input {
         id: String,
         length: Option<u64>,
         owner: Option<String>,
+        /// Whether a VM has it open, its snapshots and the last roll back.
+        has: Has,
         /// Why it isn't as it was asked to be, if the machine refused that.
         why: Option<String>,
     },
@@ -149,6 +194,9 @@ pub enum Input {
         here: bool,
         /// Why it isn't as it was asked to be, if the machine refused that.
         why: Option<String>,
+        /// Its guest powered itself off (`"by": "guest"`): taken as a stop,
+        /// so its entry says off and a start turns it on again.
+        guest_off: bool,
     },
     /// vm-qemu on `host` said how far it is with its part of the copy `id`.
     Copied {
@@ -159,6 +207,78 @@ pub enum Input {
     /// storage-local on `host` ended the volume `id`, which is a copy's: its time
     /// was over, or the machine needed the room (0035).
     Ended { host: String, id: String },
+    /// volume-copies' record of the volume of two copies `id` (0022), or its
+    /// going.
+    Copies { id: String, copies: Option<Copied> },
+    /// vm-ha started the VM on another machine, under a new start, since its
+    /// own was lost (vm-ha.md).
+    Moved {
+        vm: String,
+        number: u64,
+        machine: String,
+    },
+}
+
+/// What volume-copies says of a volume of two copies.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Copied {
+    /// The machines its copies are to be kept on.
+    pub placed: BTreeSet<String>,
+    /// The machines whose copy is current, where it may be attached.
+    pub hosts: BTreeSet<String>,
+}
+
+impl Copied {
+    /// Where a VM may use it: a machine with a current copy, or, before any
+    /// copy is made, one its copies go to.
+    fn machines(&self) -> &BTreeSet<String> {
+        if self.hosts.is_empty() {
+            &self.placed
+        } else {
+            &self.hosts
+        }
+    }
+}
+
+/// What vm-ha is told of a VM (vm-ha.md): where it runs, under which start,
+/// what it needs, and its disks' volume ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HaOut {
+    pub machine: String,
+    pub start: u64,
+    pub vcpus: u32,
+    pub memory_mib: u64,
+    pub disks: Vec<String>,
+    /// It names its machine and runs on no other.
+    pub stays: bool,
+}
+
+/// The grace of a VM that names its machine: a hundred years without the
+/// machine before vm-ha would start it on another.
+const STAYS_S: u64 = 100 * 365 * 86_400;
+
+impl HaOut {
+    /// The record's value.
+    pub fn write(&self) -> Vec<u8> {
+        let mut value = json!({"format": 1, "machine": self.machine, "start": self.start,
+            "vcpus": self.vcpus, "memory_mib": self.memory_mib, "disks": self.disks});
+        if let (true, Some(map)) = (self.stays, value.as_object_mut()) {
+            map.insert("grace_s".to_owned(), STAYS_S.into());
+        }
+        value.to_string().into_bytes()
+    }
+}
+
+/// What the library says of an image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    /// The SHA-256 of its bytes, in hex: what a machine fetches it by.
+    pub id: String,
+    pub length: u64,
+    /// All of it is in the bucket.
+    pub ready: bool,
+    /// It is a disk's bytes, and not a CD's.
+    pub disk: bool,
 }
 
 /// Why a request was refused. Each is final for that request: the person
@@ -185,6 +305,39 @@ pub enum Refusal {
     VolumeExists(String),
     /// No volume of that name.
     NoVolume(String),
+    /// No image of that name or id.
+    NoImage(String),
+    /// The image isn't all there: its upload is under way, or was never finished.
+    ImageNotReady(String),
+    /// The image is a CD's, which no disk is filled from.
+    ImageNotDisk(String),
+    /// The image is a disk's, which no CD drive takes.
+    ImageNotIso(String),
+    /// The disk is smaller than the image that is to fill it.
+    ImageLarger {
+        image: String,
+        length: u64,
+    },
+    /// The volume has a snapshot of that name.
+    SnapshotExists(String),
+    /// The volume has no snapshot of that name.
+    NoSnapshot(String),
+    /// The volume has [`MAX_SNAPSHOTS`].
+    TooManySnapshots,
+    /// The volume is smaller than the snapshot that is to fill it.
+    SnapshotLarger {
+        snapshot: String,
+        length: u64,
+    },
+    /// The snapshot is on this machine, and the volume was to go elsewhere.
+    SnapshotOn(String),
+    /// The VM that has the volume isn't off.
+    Running {
+        volume: String,
+        vm: String,
+    },
+    /// No VM has had the volume yet, so there is nothing in it.
+    NoDisk(String),
     /// The volume is attached to this VM.
     Attached {
         volume: String,
@@ -218,6 +371,22 @@ pub enum Refusal {
     OfCopy(String),
     /// The copy was begun and given up, and why. Nothing of it is left.
     GivenUp(String),
+    /// The VM's machine keeps no copy of this volume of two copies.
+    NotWithCopies(String),
+    /// No machine of that name, and nothing on one.
+    NoMachine,
+    /// The machine was heard from lately, or is only about to stop: it may
+    /// still run what it has.
+    NotQuiet,
+    /// The machine the VM names can't take it, and why.
+    NoRoomOnNamed(String, Reason),
+    /// The machine the VM names has no facts, or is about to stop.
+    NamedDown(String),
+    /// Its volumes are on one machine and it names another.
+    NotNamed(String, String),
+    /// A reconfigure names another machine than the one the VM runs on, and
+    /// nothing moves a VM.
+    Moves(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -234,6 +403,30 @@ impl std::fmt::Display for Refusal {
             Self::Name => f.write_str("the name is not one this request takes"),
             Self::VolumeExists(v) => write!(f, "a volume named {v} exists"),
             Self::NoVolume(v) => write!(f, "no volume {v}"),
+            Self::NoImage(i) => write!(f, "no image {i}"),
+            Self::ImageNotReady(i) => write!(f, "the image {i} isn't uploaded yet"),
+            Self::ImageNotDisk(i) => write!(f, "the image {i} is a CD's and not a disk's"),
+            Self::ImageNotIso(i) => write!(f, "the image {i} is a disk's and not a CD's"),
+            Self::ImageLarger { image, length } => write!(
+                f,
+                "the image {image} needs a disk of {} GiB",
+                length.div_ceil(1 << 30)
+            ),
+            Self::SnapshotExists(s) => write!(f, "a snapshot named {s} exists"),
+            Self::NoSnapshot(s) => write!(f, "no snapshot {s}"),
+            Self::TooManySnapshots => {
+                write!(f, "it has {MAX_SNAPSHOTS} snapshots, the most a volume can")
+            }
+            Self::SnapshotLarger { snapshot, length } => write!(
+                f,
+                "the snapshot {snapshot} needs a disk of {} GiB",
+                length.div_ceil(1 << 30)
+            ),
+            Self::SnapshotOn(host) => write!(f, "the snapshot is on {host}"),
+            Self::Running { volume, vm } => {
+                write!(f, "{vm} has {volume} open: it has to be off for this")
+            }
+            Self::NoDisk(v) => write!(f, "{v} is empty: no VM has had it yet"),
             Self::Attached { volume, vm } => write!(f, "{volume} is attached to {vm}"),
             Self::NotTheirs(v) => write!(f, "{v} isn't its owner's"),
             Self::Apart(a, b) => write!(f, "its volumes are on {a} and {b}"),
@@ -255,6 +448,19 @@ impl std::fmt::Display for Refusal {
             Self::NotReady(what) => write!(f, "{what} is still being made"),
             Self::OfCopy(what) => write!(f, "{what} is an app's copy's"),
             Self::GivenUp(why) => write!(f, "the copy was given up: {why}"),
+            Self::NotWithCopies(v) => write!(f, "no machine it can run on keeps a copy of {v}"),
+            Self::NoMachine => f.write_str("no such machine"),
+            Self::NotQuiet => f.write_str(
+                "it was heard from within five minutes, or is only about to stop, so it may still run what it has",
+            ),
+            Self::NoRoomOnNamed(host, r) => write!(f, "it names {host}, which {r}"),
+            Self::NamedDown(host) => {
+                write!(f, "it names {host}, which is off or about to stop")
+            }
+            Self::NotNamed(at, named) => {
+                write!(f, "its volumes are on {at}, and it names {named}")
+            }
+            Self::Moves(host) => write!(f, "it runs on {host}, and nothing moves a VM yet"),
         }
     }
 }
@@ -274,6 +480,18 @@ impl Refusal {
             Self::Name => "name",
             Self::VolumeExists(_) => "volume_exists",
             Self::NoVolume(_) => "no_volume",
+            Self::NoImage(_) => "no_image",
+            Self::ImageNotReady(_) => "image_not_ready",
+            Self::ImageNotDisk(_) => "image_not_a_disk",
+            Self::ImageNotIso(_) => "image_not_an_iso",
+            Self::ImageLarger { .. } => "image_larger",
+            Self::SnapshotExists(_) => "snapshot_exists",
+            Self::NoSnapshot(_) => "no_snapshot",
+            Self::TooManySnapshots => "too_many_snapshots",
+            Self::SnapshotLarger { .. } => "snapshot_larger",
+            Self::SnapshotOn(_) => "snapshot_elsewhere",
+            Self::Running { .. } => "running",
+            Self::NoDisk(_) => "no_disk",
             Self::Attached { .. } => "attached",
             Self::NotTheirs(_) => "not_theirs",
             Self::Apart(..) => "apart",
@@ -289,6 +507,13 @@ impl Refusal {
             Self::NotReady(_) => "not_ready",
             Self::OfCopy(_) => "of_copy",
             Self::GivenUp(_) => "given_up",
+            Self::NotWithCopies(_) => "not_with_copies",
+            Self::NoMachine => "no_machine",
+            Self::NotQuiet => "not_quiet",
+            Self::NoRoomOnNamed(..) => "no_room_on",
+            Self::NamedDown(_) => "machine_down",
+            Self::NotNamed(..) => "not_named",
+            Self::Moves(_) => "moves",
         }
     }
 }
@@ -320,6 +545,17 @@ pub enum Outcome {
     Deleting,
     /// Every driver reports it gone.
     Deleted,
+    /// A snapshot is asked for, then there.
+    Taking,
+    Taken,
+    /// A roll back is asked for, then done.
+    Restoring,
+    Restored,
+    /// The machine is gone for good, and with it these VMs and volumes.
+    Forgotten {
+        vms: Vec<String>,
+        volumes: Vec<String>,
+    },
     Refused(Refusal),
 }
 
@@ -391,8 +627,16 @@ pub struct VolumeOut {
     pub vm: Option<String>,
     /// It goes once its machine reports so.
     pub deleting: bool,
+    /// Its snapshots, the oldest first.
+    pub snapshots: Vec<SnapshotOut>,
+    /// The snapshot that is being put in its place.
+    pub restoring: Option<String>,
+    /// The snapshot it was made from, as `volume/snapshot`.
+    pub from: Option<String>,
     /// What its machine refuses to do for it now, and why. It is tried again.
     pub refused: Option<String>,
+    /// Kept on two machines (0022), which volume-copies chooses.
+    pub two: bool,
 }
 
 impl VolumeOut {
@@ -406,6 +650,8 @@ impl VolumeOut {
                 ("host", &self.host),
                 ("vm", &self.vm),
                 ("refused", &self.refused),
+                ("restoring", &self.restoring),
+                ("from", &self.from),
             ] {
                 if let Some(value) = value {
                     map.insert(name.to_owned(), json!(value));
@@ -413,6 +659,13 @@ impl VolumeOut {
             }
             if self.deleting {
                 map.insert("deleting".to_owned(), json!(true));
+            }
+            if !self.snapshots.is_empty() {
+                let all: Vec<_> = self.snapshots.iter().map(SnapshotOut::write).collect();
+                map.insert("snapshots".to_owned(), json!(all));
+            }
+            if self.two {
+                map.insert("copies".to_owned(), json!(2));
             }
         }
         v.to_string().into_bytes()
@@ -445,6 +698,25 @@ pub enum Output {
         name: String,
         volume: Option<VolumeOut>,
     },
+    /// A volume of two copies for volume-copies to place and keep, by its id:
+    /// its length, the labels its machines need, and its name, which an
+    /// operator's `use-copy` names it by; `None` once it is deleted.
+    Copies {
+        id: String,
+        make: Option<(u64, BTreeSet<String>, String)>,
+    },
+    /// The start a volume of two copies is to be opened for, by its id: the
+    /// VM's start and its machine (storage-replicated.md, `start`).
+    Start {
+        id: String,
+        number: u64,
+        machine: String,
+    },
+    /// What vm-ha is told of a VM, or the VM gone (`None`).
+    Ha {
+        vm: String,
+        ha: Option<HaOut>,
+    },
 }
 
 /// What storage-local says of a file.
@@ -458,6 +730,7 @@ struct File {
     epoch: u64,
     /// Why storage-local doesn't do what is asked for it.
     refused: Option<String>,
+    has: Rare<Has>,
 }
 
 impl File {
@@ -478,7 +751,9 @@ struct Vol {
     by: String,
     made: u64,
     bytes: u64,
-    image: Option<String>,
+    /// The image that fills it, as the person named it, and the id that the name
+    /// had then: another image may have the name later.
+    image: Option<(String, String)>,
     /// Its machine: the first VM that used it decided, or the person.
     host: Option<String>,
     /// The VM it was made with, until it is detached from it or attached to
@@ -489,23 +764,44 @@ struct Vol {
     /// The VM storage-local hands it to: the one it was last attached to.
     /// Its entry is written once it has one, since a file always has a VM.
     owner: Option<String>,
+    /// What its entry says, once it is written.
+    written: Option<Told>,
+    file: File,
+    rare: Rare<RareVol>,
+}
+
+/// What few volumes have.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct RareVol {
     /// Its delete: the request's cause and whether the answer is the
     /// volume's own, rather than the VM's it was made for.
     deleting: Option<(Cause, bool)>,
-    /// The owner and the length that its entry has, and whether it is a try's,
-    /// once it is written. Its machine and image never change.
-    written: Option<(String, u64, bool)>,
-    file: File,
+    /// Its snapshots.
+    past: Past,
     /// The id of the copy made for a try that it is a clone for (0035). No room
     /// is promised to it.
     of_try: Option<String>,
+    /// Kept on two machines by volume-copies (0022), which chooses them by
+    /// these labels. No machine of its own, no file of storage-local's, and
+    /// no room promised here.
+    two: Option<BTreeSet<String>>,
+}
+
+impl Few for RareVol {
+    const NONE: &'static Self = &Self {
+        deleting: None,
+        past: Past::NEW,
+        of_try: None,
+        two: None,
+    };
 }
 
 impl Vol {
     /// What it takes of its machine.
     fn need(&self) -> Need {
-        let need = Need::volume(self.bytes);
-        match &self.of_try {
+        let snaps = self.rare.past.snaps.iter().map(|s| Need::volume(s.bytes));
+        let need = snaps.fold(Need::volume(self.bytes), Need::plus);
+        match &self.rare.of_try {
             Some(_) => Need {
                 pool_bytes: 0,
                 ..need
@@ -514,17 +810,46 @@ impl Vol {
         }
     }
 
+    /// Whether its file is made, or is to be: once a VM has had it, since a file
+    /// always has a VM, or at once from a snapshot, which may be deleted later.
+    fn filed(&self) -> bool {
+        self.owner.is_some() || self.rare.past.from.is_some()
+    }
+
+    /// What storage-local is told of it, if anything is.
+    fn entry(&self, told: &Told) -> Option<Vec<u8>> {
+        let host = self.host.as_deref()?;
+        if !self.filed() || self.rare.deleting.is_some() {
+            return None;
+        }
+        let (owner, of_try) = (self.owner.as_deref(), self.rare.of_try.as_deref());
+        let mut entry = volume_entry(host, owner, self.bytes, of_try);
+        // As storage-local fetches it: in the namespace, by its id.
+        let image = self.image.as_ref();
+        if let Some((namespace, id)) =
+            image.and_then(|(name, id)| Some((name.split_once('/')?.0, id)))
+        {
+            entry.insert("image".to_owned(), json!(format!("{namespace}/{id}")));
+        }
+        self.tell_snapshots(told, &mut entry);
+        serde_json::to_vec(&entry).ok()
+    }
+
     fn out(&self) -> VolumeOut {
         VolumeOut {
             id: self.id.clone(),
             bytes: self.bytes,
-            image: self.image.clone(),
+            image: self.image.as_ref().map(|(name, _)| name.clone()),
             owner: self.by.clone(),
             made: self.made,
             host: self.host.clone(),
             vm: self.attached.clone(),
-            deleting: self.deleting.is_some(),
+            deleting: self.rare.deleting.is_some(),
             refused: self.file.refused.clone(),
+            snapshots: self.rare.past.snaps.iter().map(Snap::out).collect(),
+            restoring: self.restoring(),
+            from: self.rare.past.from.as_ref().map(|from| from.name.clone()),
+            two: self.rare.two.is_some(),
         }
     }
 }
@@ -576,11 +901,50 @@ struct Vm {
     /// The VM entry last written, if any. Text, since a snapshot takes a list
     /// of bytes one by one, and thousands of these would use up its fuel.
     written: Option<String>,
+    /// ipam's lease for each card, by its place: the MAC it was for and the
+    /// address. A card whose lease is for its MAC gets the address as a
+    /// static one in cloud-init.
+    #[serde(default)]
+    leases: BTreeMap<u8, ([u8; 6], Ipv4Addr)>,
+    /// Its start: a number higher than any before it, new whenever it is told
+    /// which machine to run on or gets a disk of two copies, which is opened
+    /// for that start alone (storage-replicated.md).
+    start: u64,
+    rare: Rare<RareVm>,
+}
+
+/// What few VMs have.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct RareVm {
     copy: Option<OfCopy>,
     /// Why vm-qemu doesn't do what is asked for it.
     refused: Option<String>,
+    /// Its machine said last that its guest powered it off. The driver says so
+    /// until it starts the VM, so only the first time turns it off here.
+    guest_off: bool,
+    /// How the last stop was asked for, while the VM is wanted off; a start
+    /// clears it.
+    stop: Option<StopAsk>,
     /// What its record says is refused: that, or what is of one of its disks.
     says: Option<String>,
+    /// The ISO in each of its CD drives, by `ask.cds`' order: the image's id
+    /// and namespace, as found when it was asked for (vm-images.md, G3).
+    cds: Vec<(String, String)>,
+    /// How many restarts were asked for. Its entry says so once it is written
+    /// with every disk there, so a restart after an attach takes the new disk.
+    restarts: u64,
+}
+
+impl Few for RareVm {
+    const NONE: &'static Self = &Self {
+        copy: None,
+        refused: None,
+        guest_off: false,
+        stop: None,
+        says: None,
+        cds: Vec::new(),
+        restarts: 0,
+    };
 }
 
 impl Vm {
@@ -591,7 +955,7 @@ impl Vm {
             host: self.host.clone(),
             owner: self.owner.clone(),
             made: self.made,
-            refused: self.says.clone(),
+            refused: self.rare.says.clone(),
         })
     }
 
@@ -609,7 +973,7 @@ impl Vm {
 
     /// The id of the copy made for a try that it is of.
     fn of_try(&self) -> Option<&str> {
-        let copy = self.copy.as_ref()?;
+        let copy = self.rare.copy.as_ref()?;
         copy.trying.then_some(copy.id.as_str())
     }
 }
@@ -621,7 +985,7 @@ enum Resolved {
         name: String,
         id: String,
         bytes: u64,
-        image: Option<String>,
+        image: Option<(String, String)>,
     },
     Existing(String),
 }
@@ -660,10 +1024,13 @@ enum Whose {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Lists {
     /// The VMs whose entry is written, by name.
+    #[serde(deserialize_with = "crate::sorted::set")]
     vms: BTreeSet<String>,
     /// Its part of each copy that is being made, as its key has it.
+    #[serde(deserialize_with = "crate::sorted::set")]
     copies: BTreeSet<String>,
     /// Every volume there, by id, until storage-local reports it gone.
+    #[serde(deserialize_with = "crate::sorted::set")]
     volumes: BTreeSet<String>,
 }
 
@@ -678,6 +1045,16 @@ struct Net {
     vlan: u16,
     /// The app's copy that it is of.
     copy: Option<String>,
+    #[serde(default)]
+    addr: Option<NetAddr>,
+}
+
+/// A network's prefix length, gateway and DNS servers, as ipam writes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetAddr {
+    pub prefix: u8,
+    pub gateway: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
 }
 
 /// The controller. One for every VM, since a workload per VM would use up
@@ -687,6 +1064,9 @@ pub struct Placement {
     clocks: Clocks,
     machines: BTreeMap<String, Machine>,
     networks: BTreeMap<String, Net>,
+    /// The library's images, by `namespace/name`.
+    #[serde(deserialize_with = "crate::sorted::deserialize")]
+    images: BTreeMap<String, Image>,
     #[serde(deserialize_with = "crate::sorted::deserialize")]
     vms: BTreeMap<String, Vm>,
     /// Every volume, by name.
@@ -708,6 +1088,11 @@ pub struct Placement {
     #[serde(deserialize_with = "crate::sorted::deserialize")]
     files: BTreeMap<String, Whose>,
     lists: BTreeMap<String, Lists>,
+    /// What volume-copies says of each volume of two copies, by its id.
+    #[serde(deserialize_with = "crate::sorted::deserialize")]
+    copied: BTreeMap<String, Copied>,
+    /// The highest start given to any VM, by this or by vm-ha.
+    starts: u64,
 }
 
 /// The `desired` key of a volume, a VM and a machine's list.
@@ -877,11 +1262,40 @@ impl Placement {
                     self.machines.remove(&host);
                 }
             },
-            Input::Network { name, vlan, copy } => match vlan {
+            Input::Lease { vm, nic, lease } => {
+                let had = self.vms.get(&vm).map(|v| v.leases.get(&nic).copied());
+                if let Some(had) = had
+                    && had != lease
+                    && let Some(v) = self.vm_mut(&mut step, &vm)
+                {
+                    match lease {
+                        Some(l) => v.leases.insert(nic, l),
+                        None => v.leases.remove(&nic),
+                    };
+                }
+            }
+            Input::Network {
+                name,
+                vlan,
+                copy,
+                addr,
+            } => match vlan {
                 Some(vlan) => {
-                    let net = Net { vlan, copy };
+                    let net = Net { vlan, copy, addr };
                     let of = net.copy.clone();
                     let was = self.networks.insert(name.clone(), net.clone());
+                    if was.as_ref().map(|w| &w.addr) != Some(&net.addr) {
+                        // Its cards' static addresses in cloud-init change.
+                        let on: Vec<String> = self
+                            .vms
+                            .iter()
+                            .filter(|(_, v)| v.ask.nics.iter().any(|n| n.network == name))
+                            .map(|(vm, _)| vm.clone())
+                            .collect();
+                        for vm in on {
+                            self.touch_vm(&mut step, &vm);
+                        }
+                    }
                     if was != Some(net) {
                         self.rewire(&name, &mut step);
                     }
@@ -894,23 +1308,42 @@ impl Placement {
                     self.rewire(&name, &mut step);
                 }
             },
+            Input::Image { name, image } => match image {
+                Some(image) => {
+                    self.images.insert(name, image);
+                }
+                None => {
+                    self.images.remove(&name);
+                }
+            },
             Input::Volume {
                 host,
                 id,
                 length,
                 owner,
+                has,
                 why,
-            } => self.reported(&mut step, &host, &id, length.map(|l| (l, owner)), why),
+            } => {
+                let there = length.map(|l| (l, owner));
+                self.reported(&mut step, &host, &id, there, has, why);
+            }
             Input::Vm {
                 host,
                 name,
                 here,
                 why,
+                guest_off,
             } => {
                 if let Some(vm) = self.vm_mut(&mut step, &name)
                     && vm.host == host
                 {
-                    vm.refused = why;
+                    vm.rare.refused = why;
+                    // As a stop asked of the machine: the entry follows what
+                    // the guest did, and a start is a change again (F6).
+                    if guest_off && !vm.rare.guest_off && vm.phase == Phase::Live {
+                        vm.on = false;
+                    }
+                    vm.rare.guest_off = guest_off;
                     if let Phase::Deleting { gone, .. } = &mut vm.phase {
                         *gone = !here;
                     }
@@ -918,6 +1351,23 @@ impl Placement {
             }
             Input::Copied { host, id, said } => self.copied(&mut step, &host, &id, said),
             Input::Ended { host, id } => self.ended(&mut step, &host, &id),
+            Input::Copies { id, copies } => {
+                match copies {
+                    Some(c) => self.copied.insert(id.clone(), c),
+                    None => self.copied.remove(&id),
+                };
+                // Its VM may be waiting for a copy on its machine.
+                if let Some(Whose::Volume(volume)) = self.files.get(&id).cloned()
+                    && let Some(vm) = self.vols.get(&volume).and_then(|v| v.attached.clone())
+                {
+                    self.touch_vm(&mut step, &vm);
+                }
+            }
+            Input::Moved {
+                vm,
+                number,
+                machine,
+            } => self.moved(&mut step, &vm, number, machine),
         }
         self.settle(&mut step);
         step.out
@@ -931,6 +1381,7 @@ impl Placement {
         host: &str,
         id: &str,
         there: Option<(u64, Option<String>)>,
+        has: Has,
         why: Option<String>,
     ) {
         // Whose turn it may be now: the VM that waits for it, or its delete.
@@ -941,7 +1392,7 @@ impl Placement {
                 if let Some(vm) = vol.and_then(|v| v.attached.as_ref()) {
                     self.touch_vm(step, vm);
                 }
-                vol.is_some_and(|v| v.deleting.is_some())
+                vol.is_some_and(|v| v.rare.deleting.is_some())
             }
             Some(Whose::Vars(vm)) => {
                 self.touch_vm(step, vm);
@@ -961,6 +1412,7 @@ impl Placement {
         if let Some(file) = self.file_mut(host, id) {
             file.gone = there.is_none() && deleting;
             file.there = there;
+            file.has = has.into();
             file.refused = why;
         }
     }
@@ -976,7 +1428,7 @@ impl Placement {
     ) -> Answer {
         let name_ok = match of {
             Of::Volume => body::volume_name_ok(&name),
-            Of::Vm | Of::Copy => body::vm_name_ok(&name),
+            Of::Vm | Of::Copy | Of::Machine => body::vm_name_ok(&name),
         };
         if !name_ok {
             return refused(cause, of, name, Refusal::Name, Vec::new());
@@ -999,22 +1451,47 @@ impl Placement {
             Action::VolumeCreate(ask) => return self.volume_create(cause, by, name, ask, step),
             Action::VolumeGrow(gib) => self.volume_grow(&name, gib, step),
             Action::VolumeDelete => self.volume_delete(&cause, &name, step),
+            Action::Snapshot(snap) => self.snapshot(&cause, &name, snap, step),
+            Action::RollBack(snap) => self.roll_back(&cause, &name, &snap, step),
+            Action::DeleteSnapshot(snap) => self.snapshot_delete(&cause, &name, &snap, step),
             Action::Copy(ask) => return self.copy(cause, by, name, &ask, step),
             Action::Keep => self.keep_copy(&name, step),
+            Action::Forget => self.forget(&cause, &name, step),
             _ if !self.vms.contains_key(&name) => Err(Refusal::NoSuchVm),
             _ if deleting => Err(Refusal::Deleting),
             _ if cloning => Err(Refusal::NotReady(name.clone())),
             Action::Reconfigure(ask) => self.reconfigure(&cause, &name, ask, step),
             Action::Start | Action::Stop(_) => {
-                let on = matches!(action, Action::Start);
+                let stop = match action {
+                    Action::Stop(ask) => Some(ask),
+                    _ => None,
+                };
                 if let Some(vm) = self.vm_mut(step, &name) {
-                    vm.on = on;
+                    vm.on = stop.is_none();
+                    vm.rare.stop = stop;
+                }
+                Ok(Outcome::Changed)
+            }
+            Action::Restart(ask) => {
+                // One more than the entry the driver started it from: it is
+                // stopped by the ask's way and started again, with what a
+                // reconfigure changed since. A VM that is off is started.
+                if let Some(vm) = self.vm_mut(step, &name) {
+                    vm.on = true;
+                    vm.rare.stop = Some(ask);
+                    vm.rare.restarts = vm.rare.restarts.saturating_add(1);
                 }
                 Ok(Outcome::Changed)
             }
             Action::Delete(volumes) => {
-                self.take_off(&name, &cause, volumes, true, step);
-                Ok(Outcome::Deleting)
+                let needed = self.needed(&name).filter(|_| volumes == Volumes::Delete);
+                match needed {
+                    Some(copy) => Err(Refusal::NotReady(copy)),
+                    None => {
+                        self.take_off(&name, &cause, volumes, true, step);
+                        Ok(Outcome::Deleting)
+                    }
+                }
             }
         };
         Answer {
@@ -1024,6 +1501,72 @@ impl Placement {
             outcome: outcome.unwrap_or_else(Outcome::Refused),
             passed: Vec::new(),
         }
+    }
+
+    /// The machine `host` is gone for good. It is quiet, so nothing of it is
+    /// heard: its VMs and volumes are deleted here at once, without waiting for
+    /// drivers that will never say so, and their names are free. Its VMs' own
+    /// deletes and its volumes' end as they would have.
+    fn forget(&mut self, cause: &Cause, host: &str, step: &mut Step) -> Result<Outcome, Refusal> {
+        let on = |h: &str| h == host;
+        let vms: Vec<String> = (self.vms.iter())
+            .filter(|(_, v)| on(&v.host))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let vols: Vec<String> = (self.vols.iter())
+            .filter(|(_, v)| v.host.as_deref().is_some_and(on))
+            .map(|(n, _)| n.clone())
+            .collect();
+        match self.machines.get(host) {
+            None if vms.is_empty() && vols.is_empty() => return Err(Refusal::NoMachine),
+            Some(m) if !matches!(m.closed(&self.clocks), Some(Reason::Quiet { .. })) => {
+                return Err(Refusal::NotQuiet);
+            }
+            _ => {}
+        }
+        self.machines.remove(host);
+        // Every volume there goes with the VM it is attached to, or by itself.
+        let mut alone = Vec::new();
+        for name in &vols {
+            let Some(v) = self.vol_mut(step, name) else {
+                continue;
+            };
+            v.file.gone = true;
+            v.file.there = None;
+            match v.attached.clone() {
+                Some(vm) => v.made_for = Some(vm),
+                None if v.rare.deleting.is_none() => alone.push((name.clone(), v.id.clone())),
+                None => {}
+            }
+        }
+        for name in &vms {
+            let live = self
+                .vms
+                .get(name)
+                .is_some_and(|v| !matches!(v.phase, Phase::Deleting { .. }));
+            if live {
+                self.take_off(name, cause, Volumes::Delete, false, step);
+            }
+            if let Some(vm) = self.vm_mut(step, name) {
+                vm.vars_file.gone = true;
+                vm.vars_file.there = None;
+                // A disk that its delete was to keep is on the machine too.
+                if let Phase::Deleting { gone, volumes, .. } = &mut vm.phase {
+                    *gone = true;
+                    *volumes = Volumes::Delete;
+                }
+            }
+        }
+        for (name, id) in &alone {
+            self.touch_vol(step, name);
+            self.give_up_snapshots(name, step);
+            self.vols.remove(name);
+            step.out.push(Output::Desired {
+                key: volume_key(id),
+                value: None,
+            });
+        }
+        Ok(Outcome::Forgotten { vms, volumes: vols })
     }
 
     /// Takes the VM `name` off its machine. Its volumes go once nothing of it is
@@ -1065,7 +1608,7 @@ impl Placement {
         let net = self.networks.get(name).cloned();
         let mut changed = Vec::new();
         for (vm, v) in self.vms.iter().filter(|(_, v)| v.phase == Phase::Live) {
-            let copy = v.copy.as_ref().map(|c| &c.name);
+            let copy = v.rare.copy.as_ref().map(|c| &c.name);
             let on = net.as_ref().filter(|n| n.copy.as_ref() == copy);
             let on = on.map(|n| n.vlan);
             let cards = v.ask.nics.iter().zip(&v.nics);
@@ -1126,7 +1669,7 @@ impl Placement {
                 let vol = self
                     .vols
                     .get(v)
-                    .filter(|vol| vol.deleting.is_none())
+                    .filter(|vol| vol.rare.deleting.is_none())
                     .ok_or_else(|| Refusal::NoVolume(v.clone()))?;
                 if vol.by != owner {
                     return Err(Refusal::NotTheirs(v.clone()));
@@ -1141,7 +1684,7 @@ impl Placement {
                 }
                 // A clone made for a try goes with its copy.
                 let copy = self.vms.get(vm).and_then(Vm::of_try);
-                if vol.of_try.is_some() && vol.of_try.as_deref() != copy {
+                if vol.rare.of_try.is_some() && vol.rare.of_try.as_deref() != copy {
                     return Err(Refusal::OfCopy(v.clone()));
                 }
                 if let Some(h) = &vol.host {
@@ -1167,14 +1710,68 @@ impl Placement {
                     free
                 }
             };
+            let bytes = body::gib(d.size_gib.unwrap_or(0));
             disks.push(Resolved::New {
                 name,
                 id: format!("v{offset:x}-d{i}"),
-                bytes: body::gib(d.size_gib.unwrap_or(0)),
-                image: d.image.clone(),
+                bytes,
+                image: self.fill(d.image.as_deref(), bytes)?,
             });
         }
         Ok((disks, host))
+    }
+
+    /// The ISO in each CD drive that `ask` names: its id and namespace. One
+    /// that isn't there, isn't uploaded or is a disk's is refused.
+    fn isos(&self, ask: &VmAsk) -> Result<Vec<(String, String)>, Refusal> {
+        ask.cds
+            .iter()
+            .map(|cd| {
+                let i = self.image_named(&cd.image)?;
+                if !i.ready {
+                    return Err(Refusal::ImageNotReady(cd.image.clone()));
+                }
+                if i.disk {
+                    return Err(Refusal::ImageNotIso(cd.image.clone()));
+                }
+                let ns = cd.image.split_once('/').map_or("", |(ns, _)| ns);
+                Ok((i.id.clone(), ns.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The image `namespace/name`, or `namespace/id`.
+    fn image_named(&self, name: &str) -> Result<&Image, Refusal> {
+        let by_id = || {
+            let (ns, id) = name.split_once('/')?;
+            let mut all = self.images.iter();
+            let is = |(n, i): &(&String, &Image)| {
+                i.id == id && n.split_once('/').is_some_and(|(of, _)| of == ns)
+            };
+            all.find(is).map(|(_, i)| i)
+        };
+        let found = self.images.get(name).or_else(by_id);
+        found.ok_or_else(|| Refusal::NoImage(name.to_owned()))
+    }
+
+    /// The image that is to fill a volume of `bytes`, with its id. It is named by
+    /// `namespace/name`, or by `namespace/id`.
+    fn fill(&self, image: Option<&str>, bytes: u64) -> Result<Option<(String, String)>, Refusal> {
+        let Some(name) = image else { return Ok(None) };
+        let i = self.image_named(name)?;
+        if !i.ready {
+            return Err(Refusal::ImageNotReady(name.to_owned()));
+        }
+        if !i.disk {
+            return Err(Refusal::ImageNotDisk(name.to_owned()));
+        }
+        if i.length > bytes {
+            return Err(Refusal::ImageLarger {
+                image: name.to_owned(),
+                length: i.length,
+            });
+        }
+        Ok(Some((name.to_owned(), i.id.clone())))
     }
 
     /// What `disks` add to a machine: the new volumes, and those not placed
@@ -1185,7 +1782,8 @@ impl Placement {
             .filter_map(|d| match d {
                 Resolved::New { bytes, .. } => Some(*bytes),
                 Resolved::Existing(n) => {
-                    let volume = self.vols.get(n).filter(|v| v.host.is_none())?;
+                    let volume = self.vols.get(n);
+                    let volume = volume.filter(|v| v.host.is_none() && v.rare.two.is_none())?;
                     Some(volume.bytes)
                 }
             })
@@ -1200,6 +1798,97 @@ impl Placement {
         self.machines
             .get(host)
             .is_some_and(|m| m.closed(&self.clocks).is_some())
+    }
+
+    /// The machine for a new VM of `owner`'s that needs `need`: the one its
+    /// volumes are on (`fixed`), the one it names, or the best of the others,
+    /// none of which may run another VM of its `spread`. A disk of two copies
+    /// leaves only the machines that have one.
+    #[allow(clippy::type_complexity)]
+    fn place(
+        &self,
+        fixed: Option<String>,
+        need: Need,
+        owner: &str,
+        ask: &VmAsk,
+        disks: &[Resolved],
+    ) -> Result<(String, Vec<(String, Reason)>), (Refusal, Vec<(String, Reason)>)> {
+        let none = |r: Refusal| (r, Vec::new());
+        let allowed = self.with_copies(disks).map_err(none)?;
+        let spread = self.spread_on(owner, ask.spread.as_deref(), None);
+        let spread_reason = || Reason::Spread(ask.spread.clone().unwrap_or_default());
+        let named = match (fixed, &ask.machine) {
+            (Some(host), Some(named)) if host != *named => {
+                return Err(none(Refusal::NotNamed(host, named.clone())));
+            }
+            (Some(host), _) if self.is_closed(&host) => {
+                return Err(none(Refusal::MachineDown(host)));
+            }
+            (None, Some(named)) if !self.machines.contains_key(named) || self.is_closed(named) => {
+                return Err(none(Refusal::NamedDown(named.clone())));
+            }
+            (Some(host), _) => Some(host),
+            (None, named) => named.clone(),
+        };
+        if let Some(host) = named {
+            if allowed.as_ref().is_some_and(|a| !a.contains(&host)) {
+                return Err(none(Refusal::NotWithCopies(self.lacking(disks, &host))));
+            }
+            let fits = self.fits_on(&host, Need::default(), need, &ask.on);
+            let fits = fits.and_then(|()| match spread.contains(&host) {
+                true => Err(Refusal::NoRoomOn(host.clone(), spread_reason())),
+                false => Ok(()),
+            });
+            return match fits {
+                Ok(()) => Ok((host, Vec::new())),
+                Err(Refusal::NoRoomOn(h, r)) if ask.machine.is_some() => {
+                    Err(none(Refusal::NoRoomOnNamed(h, r)))
+                }
+                Err(r) => Err(none(r)),
+            };
+        }
+        let may = |h: &String| allowed.as_ref().is_none_or(|a| a.contains(h));
+        let (host, mut passed) = if spread.is_empty() && allowed.is_none() {
+            self.choose(&self.machines, need, &ask.on)
+        } else {
+            let others: BTreeMap<String, Machine> = (self.machines.iter())
+                .filter(|(h, _)| may(h) && !spread.contains(*h))
+                .map(|(h, m)| (h.clone(), m.clone()))
+                .collect();
+            self.choose(&others, need, &ask.on)
+        };
+        // Listed by name, as `choose` lists the rest.
+        for h in (self.machines.keys()).filter(|h| may(h) && spread.contains(*h)) {
+            passed.push((h.clone(), spread_reason()));
+        }
+        passed.sort_by(|a, b| a.0.cmp(&b.0));
+        match host {
+            Some(host) => Ok((host, passed)),
+            None => Err((Refusal::NoRoom, passed)),
+        }
+    }
+
+    /// The machines that run a VM of `owner`'s with this `spread`, besides
+    /// `except`. A copy's VMs don't count: they run beside their originals.
+    fn spread_on(
+        &self,
+        owner: &str,
+        spread: Option<&str>,
+        except: Option<&str>,
+    ) -> BTreeSet<String> {
+        let Some(spread) = spread else {
+            return BTreeSet::new();
+        };
+        (self.vms.iter())
+            .filter(|(name, vm)| {
+                Some(name.as_str()) != except
+                    && vm.owner == owner
+                    && vm.rare.copy.is_none()
+                    && !matches!(vm.phase, Phase::Deleting { .. })
+                    && vm.ask.spread.as_deref() == Some(spread)
+            })
+            .map(|(_, vm)| vm.host.clone())
+            .collect()
     }
 
     fn choose(
@@ -1246,30 +1935,21 @@ impl Placement {
         let checked = self
             .vlans(&ask, None)
             .and_then(|vlans| Ok((vlans, self.resolve(&name, &by, &ask, cause.offset)?)));
-        let (vlans, (disks, fixed)) = match checked {
-            Ok(c) => c,
-            Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
-        };
-        let need = ask.base().plus(self.added(&disks));
-        let (host, passed) = match fixed {
-            Some(host) if self.is_closed(&host) => {
-                let down = Refusal::MachineDown(host);
-                return refused(cause, Of::Vm, name, down, Vec::new());
-            }
-            Some(host) => match self.fits_on(&host, Need::default(), need, &ask.on) {
-                Ok(()) => (host, Vec::new()),
+        let (vlans, (disks, fixed), cds) =
+            match checked.and_then(|(v, d)| Ok((v, d, self.isos(&ask)?))) {
+                Ok(c) => c,
                 Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
-            },
-            None => match self.choose(&self.machines, need, &ask.on) {
-                (Some(host), passed) => (host, passed),
-                (None, passed) => return refused(cause, Of::Vm, name, Refusal::NoRoom, passed),
-            },
+            };
+        let need = ask.base().plus(self.added(&disks));
+        let (host, passed) = match self.place(fixed, need, &by, &ask, &disks) {
+            Ok(placed) => placed,
+            Err((r, passed)) => return refused(cause, Of::Vm, name, r, passed),
         };
         let mut vm = Vm {
             host: host.clone(),
             owner: by,
             made: cause.offset,
-            on: true,
+            on: ask.start,
             epoch: 0,
             vars_file: File::default(),
             disks: disks.iter().map(|d| d.name().to_owned()).collect(),
@@ -1278,11 +1958,16 @@ impl Placement {
             nics: Vec::new(),
             phase: Phase::Live,
             written: None,
-            copy: None,
-            refused: None,
-            says: None,
+            leases: BTreeMap::new(),
+            rare: RareVm {
+                cds,
+                ..RareVm::default()
+            }
+            .into(),
+            start: 0,
             ask,
         };
+        vm.start = self.next_start();
         let next_mac = self.cards(&mut vm, &[], &vlans);
         if let Err(e) = self.spec_with(&name, &vm, &disks) {
             return refused(cause, Of::Vm, name, Refusal::Spec(e), passed);
@@ -1338,16 +2023,17 @@ impl Placement {
                             made_for: Some(vm.to_owned()),
                             attached: Some(vm.to_owned()),
                             owner: Some(vm.to_owned()),
-                            deleting: None,
                             written: None,
                             file: File::default(),
-                            of_try: None,
+                            rare: Rare::default(),
                         },
                     );
                 }
                 Resolved::Existing(name) => {
                     if let Some(v) = self.vol_mut(step, &name) {
-                        v.host.get_or_insert_with(|| host.to_owned());
+                        if v.rare.two.is_none() {
+                            v.host.get_or_insert_with(|| host.to_owned());
+                        }
                         if v.made_for.as_deref() != Some(vm) {
                             v.made_for = None;
                         }
@@ -1414,12 +2100,27 @@ impl Placement {
         step: &mut Step,
     ) -> Result<Outcome, Refusal> {
         let vm = self.vms.get(name).ok_or(Refusal::NoSuchVm)?;
-        let vlans = self.vlans(&ask, vm.copy.as_ref().map(|c| c.name.as_str()))?;
+        let vlans = self.vlans(&ask, vm.rare.copy.as_ref().map(|c| c.name.as_str()))?;
         let (disks, fixed) = self.resolve(name, &vm.owner, &ask, cause.offset)?;
+        let cds = self.isos(&ask)?;
         if let Some(h) = fixed
             && h != vm.host
         {
             return Err(Refusal::Apart(vm.host.clone(), h));
+        }
+        if let Some(allowed) = self.with_copies(&disks)?
+            && !allowed.contains(&vm.host)
+        {
+            return Err(Refusal::NotWithCopies(self.lacking(&disks, &vm.host)));
+        }
+        // Nothing moves a VM: what it names is where it runs.
+        if ask.machine.as_ref().is_some_and(|m| *m != vm.host) {
+            return Err(Refusal::Moves(vm.host.clone()));
+        }
+        if let Some(s) = &ask.spread
+            && (self.spread_on(&vm.owner, Some(s), Some(name))).contains(&vm.host)
+        {
+            return Err(Refusal::NoRoomHere(Reason::Spread(s.clone())));
         }
         let base = Vm {
             ask: ask.clone(),
@@ -1434,7 +2135,9 @@ impl Placement {
             });
         }
         let mut next = vm.clone();
+        let had: BTreeSet<String> = vm.disks.iter().cloned().collect();
         next.ask = ask;
+        next.rare.cds = cds;
         next.disks = disks.iter().map(|d| d.name().to_owned()).collect();
         let detached: Vec<String> = vm
             .disks
@@ -1442,7 +2145,7 @@ impl Placement {
             .filter(|d| !next.disks.contains(d))
             .cloned()
             .collect();
-        let of_try = |d: &&String| self.vols.get(*d).is_some_and(|v| v.of_try.is_some());
+        let of_try = |d: &&String| self.vols.get(*d).is_some_and(|v| v.rare.of_try.is_some());
         if detached.iter().any(|d| of_try(&d)) {
             return Err(Refusal::NotOffered("a copy without one of its disks"));
         }
@@ -1457,6 +2160,15 @@ impl Placement {
                 v.attached = None;
                 v.made_for = None;
             }
+        }
+        // A disk of two copies that is new to it is opened for a new start,
+        // since the volume's own newest may be another VM's.
+        let new_two = self
+            .two_of(next.disks.iter())
+            .into_iter()
+            .any(|d| !had.contains(d));
+        if new_two {
+            next.start = self.next_start();
         }
         self.attach(step, name, (&next.owner, cause.offset), &next.host, disks);
         self.touch_vm(step, name);
@@ -1482,24 +2194,23 @@ impl Placement {
             );
         }
         if ask.copies > 1 {
-            return refused(
-                cause,
-                Of::Volume,
-                name,
-                Refusal::NotOffered("two copies"),
-                Vec::new(),
-            );
-        }
-        if ask.from.is_some() {
-            return refused(
-                cause,
-                Of::Volume,
-                name,
-                Refusal::NotOffered("a volume from a snapshot or a backup"),
-                Vec::new(),
-            );
+            return self.two_copies(cause, by, name, ask, step);
         }
         let bytes = body::gib(ask.size_gib);
+        if let Some(from) = &ask.from {
+            let made = self.create_from(&cause, by, &name, from, bytes, ask.on.as_ref(), step);
+            return Answer {
+                cause,
+                of: Of::Volume,
+                name,
+                outcome: made.unwrap_or_else(Outcome::Refused),
+                passed: Vec::new(),
+            };
+        }
+        let image = match self.fill(ask.image.as_deref(), bytes) {
+            Ok(image) => image,
+            Err(why) => return refused(cause, Of::Volume, name, why, Vec::new()),
+        };
         // Placed now only when the person says where. Its file is made with
         // the first VM that uses it, since a file always has a VM.
         let (host, passed) = match &ask.on {
@@ -1531,15 +2242,14 @@ impl Placement {
                 by,
                 made: cause.offset,
                 bytes,
-                image: ask.image,
+                image,
                 host: host.clone(),
                 made_for: None,
                 attached: None,
                 owner: None,
-                deleting: None,
                 written: None,
                 file: File::default(),
-                of_try: None,
+                rare: Rare::default(),
             },
         );
         Answer {
@@ -1551,14 +2261,173 @@ impl Placement {
         }
     }
 
+    /// A volume of two copies (0022): volume-copies chooses its machines, by
+    /// the labels of `on`, and nothing of it is promised here.
+    fn two_copies(
+        &mut self,
+        cause: Cause,
+        by: String,
+        name: String,
+        ask: VolumeAsk,
+        step: &mut Step,
+    ) -> Answer {
+        let not = |what| {
+            refused(
+                cause.clone(),
+                Of::Volume,
+                name.clone(),
+                Refusal::NotOffered(what),
+                Vec::new(),
+            )
+        };
+        if ask.from.is_some() || ask.image.is_some() {
+            return not("a volume of two copies from an image, a snapshot or a backup");
+        }
+        if ask.on.as_ref().is_some_and(|on| on.machine.is_some()) {
+            return not("a volume of two copies on a machine chosen for it");
+        }
+        let labels = ask.on.map(|on| on.labels).unwrap_or_default();
+        self.touch_vol(step, &name);
+        self.vols.insert(
+            name.clone(),
+            Vol {
+                id: format!("v{:x}", cause.offset),
+                by,
+                made: cause.offset,
+                bytes: body::gib(ask.size_gib),
+                image: None,
+                host: None,
+                made_for: None,
+                attached: None,
+                owner: None,
+                written: None,
+                file: File::default(),
+                rare: RareVol {
+                    two: Some(labels),
+                    ..RareVol::default()
+                }
+                .into(),
+            },
+        );
+        Answer {
+            cause,
+            of: Of::Volume,
+            name,
+            outcome: Outcome::Made { host: None },
+            passed: Vec::new(),
+        }
+    }
+
+    /// The machines a VM with these disks may run on, for their volumes of two
+    /// copies: those with a copy of each. None if it has none of them.
+    fn with_copies(&self, disks: &[Resolved]) -> Result<Option<BTreeSet<String>>, Refusal> {
+        let mut allowed: Option<BTreeSet<String>> = None;
+        for d in disks {
+            let Resolved::Existing(name) = d else {
+                continue;
+            };
+            let Some(v) = self.vols.get(name).filter(|v| v.rare.two.is_some()) else {
+                continue;
+            };
+            let here = self
+                .copied
+                .get(&v.id)
+                .map(Copied::machines)
+                .filter(|m| !m.is_empty())
+                .ok_or_else(|| Refusal::NotReady(name.clone()))?;
+            let next: BTreeSet<String> = match &allowed {
+                None => here.clone(),
+                Some(a) => a.intersection(here).cloned().collect(),
+            };
+            if next.is_empty() {
+                return Err(Refusal::NotWithCopies(name.clone()));
+            }
+            allowed = Some(next);
+        }
+        Ok(allowed)
+    }
+
+    /// The first of `disks` of two copies with no copy on `host`.
+    fn lacking(&self, disks: &[Resolved], host: &str) -> String {
+        let names = disks.iter().filter_map(|d| match d {
+            Resolved::Existing(n) => Some(n),
+            Resolved::New { .. } => None,
+        });
+        let lacks = |name: &&String| {
+            let id = self.vols.get(*name).map(|v| v.id.as_str());
+            let copied = id.and_then(|id| self.copied.get(id));
+            !copied.is_some_and(|c| c.machines().contains(host))
+        };
+        let first = self.two_of(names).into_iter().find(lacks);
+        first.cloned().unwrap_or_default()
+    }
+
+    /// The disks of two copies among `disks`, by name.
+    fn two_of<'a>(&self, disks: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+        disks
+            .filter(|d| self.vols.get(*d).is_some_and(|v| v.rare.two.is_some()))
+            .collect()
+    }
+
+    /// A start higher than any given before.
+    fn next_start(&mut self) -> u64 {
+        self.starts = self.starts.saturating_add(1);
+        self.starts
+    }
+
+    /// vm-ha started `name` on `machine` under the start `number`, since its
+    /// machine was lost. Only a VM whose every disk is of two copies moves,
+    /// and only to a start newer than its own: one older is of a time before
+    /// a placement vm-ha had not seen.
+    fn moved(&mut self, step: &mut Step, name: &str, number: u64, machine: String) {
+        let Some(vm) = self.vms.get(name).filter(|vm| vm.phase == Phase::Live) else {
+            return;
+        };
+        let all_two = vm
+            .disks
+            .iter()
+            .all(|d| self.vols.get(d).is_some_and(|v| v.rare.two.is_some()));
+        if number <= vm.start || !all_two || vm.rare.copy.is_some() {
+            return;
+        }
+        self.starts = self.starts.max(number);
+        let Some(vm) = self.vm_mut(step, name) else {
+            return;
+        };
+        if vm.host != machine {
+            // Its firmware settings were a file on the lost machine: a new one
+            // is made on this one, and the VM is told to start once it is
+            // there.
+            vm.host = machine;
+            vm.vars_written = false;
+            vm.vars_file = File::default();
+            vm.written = None;
+            vm.epoch = 0;
+            vm.rare.refused = None;
+        }
+        vm.start = number;
+        let at = vm.at();
+        step.out.push(Output::Where {
+            vm: name.to_owned(),
+            at,
+        });
+    }
+
     fn volume_grow(&mut self, name: &str, gib: u32, step: &mut Step) -> Result<Outcome, Refusal> {
         let v = self
             .vols
             .get(name)
-            .filter(|v| v.deleting.is_none())
+            .filter(|v| v.rare.deleting.is_none())
             .ok_or_else(|| Refusal::NoVolume(name.to_owned()))?;
-        if v.of_try.is_some() {
+        if v.rare.of_try.is_some() {
             return Err(Refusal::NotOffered("a larger volume in a copy"));
+        }
+        if v.rare.two.is_some() {
+            return Err(Refusal::NotOffered("a larger volume of two copies"));
+        }
+        // The snapshot that is being taken has the length it was asked at.
+        if v.busy() {
+            return Err(Refusal::NotReady(name.to_owned()));
         }
         let bytes = body::gib(gib);
         if bytes <= v.bytes {
@@ -1586,7 +2455,7 @@ impl Placement {
         let v = self
             .vol_mut(step, name)
             .ok_or_else(|| Refusal::NoVolume(name.to_owned()))?;
-        if v.deleting.is_some() {
+        if v.rare.deleting.is_some() {
             return Err(Refusal::Deleting);
         }
         if let Some(vm) = &v.attached {
@@ -1595,15 +2464,27 @@ impl Placement {
                 vm: vm.clone(),
             });
         }
-        if v.owner.is_none() {
-            // No file was ever made.
+        // A volume that is being made from one of its snapshots needs it still.
+        if let Some(copy) = v
+            .rare
+            .past
+            .snaps
+            .iter()
+            .find_map(|s| s.copies.first().cloned())
+        {
+            return Err(Refusal::NotReady(self.name_of(&copy)));
+        }
+        if !v.filed() || v.rare.two.is_some() {
+            // No file was ever made, or its copies are volume-copies' to
+            // delete.
             self.vols.remove(name);
             return Ok(Outcome::Deleted);
         }
-        v.deleting = Some((cause.clone(), true));
+        v.rare.deleting = Some((cause.clone(), true));
         v.written = None;
         let key = volume_key(&v.id);
         step.out.push(Output::Desired { key, value: None });
+        self.give_up_snapshots(name, step);
         Ok(Outcome::Deleting)
     }
 
@@ -1611,26 +2492,21 @@ impl Placement {
     /// VM's once all its volumes are there at their sizes and handed to it, the
     /// steps of each delete, each volume's record, and each machine's lists.
     fn settle(&mut self, step: &mut Step) {
+        self.settle_snapshots(step);
         for name in step.vols.keys() {
             let Some(v) = self.vols.get_mut(name) else {
                 continue;
             };
-            let (Some(host), Some(owner), None) = (&v.host, &v.owner, &v.deleting) else {
+            let told = v.told();
+            if v.written.as_ref() == Some(&told) {
                 continue;
-            };
-            let says = (owner.clone(), v.bytes, v.of_try.is_some());
-            if v.written.as_ref() != Some(&says) {
+            }
+            if let Some(entry) = v.entry(&told) {
                 step.out.push(Output::Desired {
                     key: volume_key(&v.id),
-                    value: Some(volume_entry(
-                        host,
-                        owner,
-                        v.bytes,
-                        v.image.as_deref(),
-                        v.of_try.as_deref(),
-                    )),
+                    value: Some(entry),
                 });
-                v.written = Some(says);
+                v.written = Some(told);
             }
         }
         // Volumes deleted by their own request, once storage-local reports
@@ -1638,7 +2514,7 @@ impl Placement {
         let mut over = Vec::new();
         for name in step.vols.keys() {
             if let Some(v) = self.vols.get(name)
-                && let Some((cause, true)) = &v.deleting
+                && let Some((cause, true)) = &v.rare.deleting
                 && v.file.gone
             {
                 over.push((Of::Volume, name.clone(), cause.clone()));
@@ -1719,8 +2595,34 @@ impl Placement {
         let mut lists: BTreeMap<String, Lists> = BTreeMap::new();
         for (name, was) in mem::take(&mut step.vols) {
             let now = self.vols.get(&name).cloned();
-            let unplaced =
-                |v: &Option<Vol>| u32::from(v.as_ref().is_some_and(|v| v.host.is_none()));
+            let unplaced = |v: &Option<Vol>| {
+                u32::from(
+                    v.as_ref()
+                        .is_some_and(|v| v.host.is_none() && v.rare.two.is_none()),
+                )
+            };
+            // A volume of two copies is volume-copies' to make and to delete.
+            let two = |v: &Option<Vol>| {
+                let v = v.as_ref().filter(|v| v.rare.deleting.is_none())?;
+                Some((v.id.clone(), v.bytes, v.rare.two.clone()?))
+            };
+            let (was_two, now_two) = (two(&was), two(&now));
+            if was_two != now_two {
+                if let Some((id, ..)) = &was_two
+                    && now_two.as_ref().map(|n| &n.0) != Some(id)
+                {
+                    step.out.push(Output::Copies {
+                        id: id.clone(),
+                        make: None,
+                    });
+                }
+                if let Some((id, bytes, labels)) = now_two {
+                    step.out.push(Output::Copies {
+                        id,
+                        make: Some((bytes, labels, name.clone())),
+                    });
+                }
+            }
             self.unplaced = self
                 .unplaced
                 .saturating_add(unplaced(&now))
@@ -1734,7 +2636,7 @@ impl Placement {
             }
             if let Some(now) = &now {
                 // One with no file yet isn't listed.
-                if now.owner.is_some() && !now.file.gone {
+                if now.filed() && !now.file.gone {
                     self.list(&mut lists, now.host.as_ref(), &now.id);
                 }
                 self.promise(now.host.as_ref(), |p| {
@@ -1752,8 +2654,9 @@ impl Placement {
         let touched: Vec<String> = vms.keys().cloned().collect();
         for (name, was) in vms {
             let now = self.vms.get(&name).cloned();
+            self.tell_ha(&name, was.as_ref(), now.as_ref(), step);
             if now.is_none()
-                && let Some(copy) = was.as_ref().and_then(|was| was.copy.as_ref())
+                && let Some(copy) = was.as_ref().and_then(|was| was.rare.copy.as_ref())
             {
                 self.left_copy(&copy.name, &name);
             }
@@ -1788,6 +2691,47 @@ impl Placement {
         self.write_lists(lists, &mut step.out);
     }
 
+    /// What vm-ha is told of the VM `name`, and the start each of its disks of
+    /// two copies is to be opened for, where they changed.
+    fn tell_ha(&self, name: &str, was: Option<&Vm>, now: Option<&Vm>, step: &mut Step) {
+        let ha = |vm: Option<&Vm>| {
+            let vm = vm.filter(|vm| vm.phase == Phase::Live)?;
+            let disks = vm.disks.iter().filter_map(|d| self.vols.get(d));
+            Some(HaOut {
+                machine: vm.host.clone(),
+                start: vm.start,
+                vcpus: u32::from(vm.ask.vcpus),
+                memory_mib: u64::from(vm.ask.memory_mib),
+                disks: disks.map(|v| v.id.clone()).collect(),
+                stays: vm.ask.machine.is_some(),
+            })
+        };
+        let (was_ha, now_ha) = (ha(was), ha(now));
+        if was_ha != now_ha {
+            step.out.push(Output::Ha {
+                vm: name.to_owned(),
+                ha: now_ha,
+            });
+        }
+        let Some(vm) = now.filter(|vm| vm.phase == Phase::Live && vm.start > 0) else {
+            return;
+        };
+        let same =
+            was.filter(|w| w.phase == Phase::Live && w.start == vm.start && w.host == vm.host);
+        for disk in self.two_of(vm.disks.iter()) {
+            if same.is_some_and(|w| w.disks.contains(disk)) {
+                continue;
+            }
+            if let Some(v) = self.vols.get(disk) {
+                step.out.push(Output::Start {
+                    id: v.id.clone(),
+                    number: vm.start,
+                    machine: vm.host.clone(),
+                });
+            }
+        }
+    }
+
     /// Writes the record of the VM `name` again if its machine refuses something
     /// else now, for itself or for one of its disks.
     fn tell_refused(&mut self, name: String, step: &mut Step) {
@@ -1801,11 +2745,11 @@ impl Placement {
         let vars = vm.vars_file.refused.as_ref();
         let vars = vars.map(|why| format!("its firmware settings: {why}"));
         // A VM waits for its disks before it starts.
-        let says = disks.chain(vars).next().or_else(|| vm.refused.clone());
+        let says = disks.chain(vars).next().or_else(|| vm.rare.refused.clone());
         if let Some(vm) = self.vms.get_mut(&name)
-            && vm.says != says
+            && vm.rare.says != says
         {
-            vm.says = says;
+            vm.rare.says = says;
             step.out.push(Output::Where {
                 at: vm.at(),
                 vm: name,
@@ -1890,7 +2834,14 @@ impl Placement {
     fn has_disks(&self, name: &str, vm: &Vm) -> bool {
         let there = |disk: &String| {
             let volume = self.vols.get(disk);
-            volume.is_some_and(|v| v.host.as_ref() == Some(&vm.host) && v.file.ready(v.bytes, name))
+            volume.is_some_and(|v| match &v.rare.two {
+                // A current copy on its machine: there is one only once both
+                // are made, or once the VM opened it there.
+                Some(_) => (self.copied.get(&v.id)).is_some_and(|c| c.hosts.contains(&vm.host)),
+                None => {
+                    v.host.as_ref() == Some(&vm.host) && v.file.ready(v.bytes, name) && !v.busy()
+                }
+            })
         };
         vm.vars_file.ready(crate::VARS_BYTES, name) && vm.disks.iter().all(there)
     }
@@ -1903,10 +2854,10 @@ impl Placement {
         };
         if !vm.vars_written {
             vm.vars_written = true;
-            let value = volume_entry(&vm.host, name, crate::VARS_BYTES, None, vm.of_try());
+            let value = volume_entry(&vm.host, Some(name), crate::VARS_BYTES, vm.of_try());
             step.out.push(Output::Desired {
                 key: volume_key(&vm.vars),
-                value: Some(value),
+                value: serde_json::to_vec(&value).ok(),
             });
         }
         let Some(vm) = self.vms.get(name) else {
@@ -1916,8 +2867,13 @@ impl Placement {
             self.vm_entry(name, vm).ok()
         } else {
             // Its new disks are on their way. A start or stop does not wait
-            // for them: it is written at once, on the spec the VM has.
-            vm.written.as_deref().and_then(|w| with_power(w, vm.on))
+            // for them: it is written at once, on the spec the VM has. Only a
+            // start waits for a snapshot or a roll back, which is of a volume
+            // that nothing writes to.
+            let busy = |disk: &String| self.vols.get(disk).is_some_and(Vol::busy);
+            let waits = vm.on && vm.disks.iter().any(busy);
+            let written = vm.written.as_deref().filter(|_| !waits);
+            written.and_then(|w| with_power(w, vm.on, vm.rare.stop))
         };
         let Some(entry) = entry.filter(|e| vm.written.as_ref() != Some(e)) else {
             return;
@@ -1952,10 +2908,11 @@ impl Placement {
             };
             let made_for_it = volumes == Volumes::Delete && v.made_for.as_deref() == Some(name);
             // A clone made for a try has no room of its own to stay in.
-            if made_for_it || v.of_try.is_some() {
-                v.deleting = Some((cause.clone(), false));
+            if made_for_it || v.rare.of_try.is_some() {
+                v.rare.deleting = Some((cause.clone(), false));
                 v.written = None;
                 doomed.push(v.id.clone());
+                self.give_up_snapshots(d, step);
             } else {
                 v.attached = None;
                 v.made_for = None;
@@ -2001,12 +2958,44 @@ impl Placement {
                     .unwrap_or_default(),
             })
             .collect();
-        spec(name, vm, &ids)
+        spec(name, vm, &ids, &[])
     }
 
     /// The VM's entry, in the form vm-driver reads (`wire::vm_desired`).
     fn vm_entry(&self, name: &str, vm: &Vm) -> Result<String, String> {
-        vm_entry(name, vm, &self.ids(vm.disks.iter().map(String::as_str)))
+        let two: BTreeSet<String> = (self.two_of(vm.disks.iter()).into_iter())
+            .filter_map(|d| self.vols.get(d).map(|v| v.id.clone()))
+            .collect();
+        let ids = self.ids(vm.disks.iter().map(String::as_str));
+        vm_entry(name, vm, &ids, &two, &self.addressing(vm))
+    }
+
+    /// Each card's addressing in cloud-init: its lease as a static address
+    /// once ipam has given one for its MAC on a network whose prefix is
+    /// known, DHCP until then (guest-leases.md, "cloud-init").
+    fn addressing(&self, vm: &Vm) -> Vec<Addressing> {
+        vm.ask
+            .nics
+            .iter()
+            .zip(&vm.nics)
+            .enumerate()
+            .map(|(i, (ask, (mac, _)))| {
+                let lease = u8::try_from(i).ok().and_then(|i| vm.leases.get(&i));
+                let addr = self
+                    .networks
+                    .get(&ask.network)
+                    .and_then(|n| n.addr.as_ref());
+                match (lease, addr) {
+                    (Some((for_mac, address)), Some(a)) if for_mac == mac => Addressing::Static {
+                        address: *address,
+                        prefix: a.prefix,
+                        gateway: a.gateway,
+                        dns: a.dns.clone(),
+                    },
+                    _ => Addressing::Dhcp,
+                }
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -2028,6 +3017,12 @@ impl Placement {
             self.vms.len(),
             self.vols.len(),
         ]
+    }
+
+    /// The VM's entry as last written for its machine.
+    #[cfg(test)]
+    pub(crate) fn vm_entry_of(&self, vm: &str) -> Option<String> {
+        self.vms.get(vm).and_then(|v| v.written.clone())
     }
 
     /// The machine a VM is on, if the controller knows the VM.
@@ -2073,32 +3068,35 @@ fn refused(
     }
 }
 
+/// A volume's entry, before what fills it and its snapshots.
 fn volume_entry(
     host: &str,
-    owner: &str,
+    owner: Option<&str>,
     bytes: u64,
-    image: Option<&str>,
     of_try: Option<&str>,
-) -> Vec<u8> {
-    let mut v = json!({"format": 1, "host": host, "owner": owner, "length": bytes});
-    for (name, value) in [("image", image), ("try", of_try)] {
-        if let (Some(value), Some(map)) = (value, v.as_object_mut()) {
-            map.insert(name.to_owned(), json!(value));
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut entry = serde_json::Map::new();
+    entry.insert("format".to_owned(), json!(1));
+    entry.insert("host".to_owned(), json!(host));
+    entry.insert("length".to_owned(), json!(bytes));
+    for (name, value) in [("owner", owner), ("try", of_try)] {
+        if let Some(value) = value {
+            entry.insert(name.to_owned(), json!(value));
         }
     }
-    serde_json::to_vec(&v).unwrap_or_default()
+    entry
 }
 
 fn nics_out(name: &str, vm: &Vm) -> Output {
     // A copy's card on a network of others has its cable out and wants no
     // address.
     let wired = |network: &String, vlan: Option<u16>| {
-        let copy = vm.copy.as_ref();
+        let copy = vm.rare.copy.as_ref();
         vlan.is_some() || copy.is_none_or(|copy| copy.networks.contains(network))
     };
     Output::Nics {
         vm: name.to_owned(),
-        copy: vm.copy.as_ref().map(|copy| copy.name.clone()),
+        copy: vm.rare.copy.as_ref().map(|copy| copy.name.clone()),
         nics: Some(
             vm.nics
                 .iter()
@@ -2136,7 +3134,13 @@ fn serial(asked: Option<&str>, volume: &str, id: &str) -> String {
 
 /// The spec vm-qemu will be given, with each disk's volume name and id,
 /// checked as the driver checks it.
-fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, String> {
+/// `addressing` is each card's, by its place; a card past its end gets DHCP.
+fn spec(
+    name: &str,
+    vm: &Vm,
+    disks: &[(String, String)],
+    addressing: &[Addressing],
+) -> Result<VmSpec, String> {
     let id = VmId::new(name).map_err(|e| e.to_string())?;
     let nics = vm
         .nics
@@ -2156,27 +3160,52 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
             .iter()
             .zip(&vm.ask.disks)
             .map(|((volume, id), d)| Disk {
-                bus: Bus::Virtio,
+                bus: match d.bus {
+                    body::BusAsk::Virtio => Bus::Virtio,
+                    body::BusAsk::Scsi => Bus::Scsi,
+                    body::BusAsk::Sata => Bus::Sata,
+                },
                 source: Source::Volume(id.clone()),
                 serial: serial(d.serial.as_deref(), volume, id),
                 read_only: d.read_only,
                 boot: d.boot,
             })
+            // The CDs after the disks, `cd0` and `cd1` to the guest.
+            .chain(vm.rare.cds.iter().zip(&vm.ask.cds).enumerate().map(
+                |(i, ((id, namespace), cd))| Disk {
+                    bus: Bus::Cd,
+                    source: Source::Image {
+                        id: id.clone(),
+                        namespace: namespace.clone(),
+                    },
+                    serial: format!("cd{i}"),
+                    read_only: true,
+                    boot: cd.boot,
+                },
+            ))
             .collect(),
         nics,
-        // The request has no field for either yet (#341, piece 3).
-        firmware: Firmware::Uefi {
-            vars: vm.vars.clone(),
+        // A VM with BIOS keeps its variable store's volume all the same, so
+        // a reconfigure can turn it to UEFI and back; the entry names it
+        // only for UEFI.
+        firmware: match vm.ask.firmware {
+            body::FirmwareAsk::Uefi => Firmware::Uefi {
+                vars: vm.vars.clone(),
+            },
+            body::FirmwareAsk::Bios => Firmware::Bios,
         },
         cloud_init: vm.ask.cloud_init.as_ref().map(|c| CloudInit {
             user: c.user.clone(),
             ssh_keys: c.ssh_keys.clone(),
             host_name: c.host_name.clone().unwrap_or_else(|| name.to_owned()),
             instance: vm
+                .rare
                 .copy
                 .as_ref()
                 .and_then(|copy| VmId::new(&copy.instance).ok()),
-            networks: vm.nics.iter().map(|_| Addressing::Dhcp).collect(),
+            networks: (0..vm.nics.len())
+                .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
+                .collect(),
         }),
         // The create body's `app` (app-runner.md) comes with admission's
         // checks of it (#504).
@@ -2187,19 +3216,47 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
 }
 
 /// The VM's entry, in the form vm-driver reads (`wire::vm_desired`).
-fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, String> {
-    let s = spec(name, vm, disks)?;
+fn vm_entry(
+    name: &str,
+    vm: &Vm,
+    disks: &[(String, String)],
+    two: &BTreeSet<String>,
+    addressing: &[Addressing],
+) -> Result<String, String> {
+    let s = spec(name, vm, disks, addressing)?;
     let disks: Vec<_> = s
         .disks
         .iter()
-        .map(|d| match &d.source {
-            Source::Volume(v) => {
-                json!({"volume": v, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
+        .map(|d| {
+            let mut disk = match &d.source {
+                Source::Volume(v) => {
+                    json!({"volume": v, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
+                }
+                Source::Image { id, namespace } => json!({
+                    "image": id, "namespace": namespace, "serial": d.serial,
+                    "read_only": d.read_only, "boot": d.boot
+                }),
+            };
+            // Virtio is what an entry without a bus means, so a VM's entry
+            // reads as it did before there was a choice.
+            let bus = match d.bus {
+                Bus::Virtio => None,
+                Bus::Scsi => Some("scsi"),
+                Bus::Sata => Some("sata"),
+                Bus::Cd => Some("cd"),
+            };
+            // Opened through storage-replicated's service on the machine, for
+            // the VM's start alone (storage-replicated.md).
+            if let (Source::Volume(v), Some(map)) = (&d.source, disk.as_object_mut())
+                && two.contains(v)
+            {
+                map.insert("provider".to_owned(), json!("storage-replicated"));
+                map.insert("start".to_owned(), json!(vm.start));
             }
-            Source::Image { id, namespace } => json!({
-                "image": id, "namespace": namespace, "serial": d.serial,
-                "read_only": d.read_only, "boot": d.boot
-            }),
+            if let (Some(bus), Some(map)) = (bus, disk.as_object_mut()) {
+                map.insert("bus".to_owned(), json!(bus));
+            }
+            disk
         })
         .collect();
     let nics: Vec<_> = s
@@ -2214,8 +3271,24 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         "disks": disks,
         "nics": nics,
     });
+    if let (Firmware::Bios, Some(map)) = (&s.firmware, spec.as_object_mut()) {
+        map.remove("vars");
+        map.insert("firmware".to_owned(), json!("bios"));
+    }
     if let (Some(c), Some(map)) = (&s.cloud_init, spec.as_object_mut()) {
-        let networks: Vec<_> = c.networks.iter().map(|_| json!({"dhcp": true})).collect();
+        let networks: Vec<_> = c
+            .networks
+            .iter()
+            .map(|a| match a {
+                Addressing::Dhcp => json!({"dhcp": true}),
+                Addressing::Static {
+                    address,
+                    prefix,
+                    gateway,
+                    dns,
+                } => json!({"address": format!("{address}/{prefix}"), "gateway": gateway, "dns": dns}),
+            })
+            .collect();
         let mut told = json!({"user": c.user, "ssh_keys": c.ssh_keys,
             "host_name": c.host_name, "networks": networks});
         if let (Some(instance), Some(told)) = (&c.instance, told.as_object_mut()) {
@@ -2223,19 +3296,51 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         }
         map.insert("cloud_init".to_owned(), told);
     }
-    Ok(json!({"format": 1, "power": power(vm.on), "spec": spec}).to_string())
+    let mut entry = json!({"format": 1, "power": power(vm.on), "spec": spec});
+    if let (true, Some(map)) = (vm.rare.restarts > 0, entry.as_object_mut()) {
+        map.insert("restarts".to_owned(), vm.rare.restarts.into());
+    }
+    set_stop(&mut entry, vm.rare.stop);
+    Ok(entry.to_string())
+}
+
+/// The stop's way and time, only when it asked for one (vm-qemu's
+/// reconcile): beside an off power, or beside an on one after a restart, which
+/// is the one time that a VM wanted on has a stop. An ordinary stop's entry
+/// stays as every driver reads it.
+fn set_stop(entry: &mut serde_json::Value, stop: Option<StopAsk>) {
+    let Some(map) = entry.as_object_mut() else {
+        return;
+    };
+    match stop.filter(|s| s.told()) {
+        Some(s) => {
+            // Written out here: the ask is in the state too, whose snapshots
+            // have no names, so serde must write each of its fields there.
+            let mut stop = serde_json::Map::new();
+            stop.insert("how".to_owned(), json!(s.how));
+            if let Some(within) = s.within_s {
+                stop.insert("within_s".to_owned(), within.into());
+            }
+            map.insert("stop".to_owned(), stop.into());
+        }
+        None => {
+            map.remove("stop");
+        }
+    }
 }
 
 fn power(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
-/// `entry`, a VM's entry as [`vm_entry`] wrote it, with its power set.
-fn with_power(entry: &str, on: bool) -> Option<String> {
+/// `entry`, a VM's entry as [`vm_entry`] wrote it, with its power and stop
+/// set.
+fn with_power(entry: &str, on: bool, stop: Option<StopAsk>) -> Option<String> {
     let mut entry: serde_json::Value = serde_json::from_str(entry).ok()?;
     entry
         .as_object_mut()?
         .insert("power".to_owned(), json!(power(on)));
+    set_stop(&mut entry, stop);
     Some(entry.to_string())
 }
 

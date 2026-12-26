@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::body::vm_name_ok;
-use crate::placement::{COPY, Input, Said, VM, VOLUME, id_of};
+use crate::placement::{COPY, Has, Input, Said, VM, VOLUME, id_of};
 
 /// The format of the records this build reads.
 pub const FORMAT: u32 = 1;
@@ -101,6 +101,7 @@ pub fn input(e: &Event) -> Option<Input> {
             name: name.to_owned(),
             here,
             why: why(&e.status),
+            guest_off: e.status.get("by").and_then(|b| b.as_str()) == Some("guest"),
         });
     }
     if let Some(part) = e.resource.strip_prefix(COPY) {
@@ -146,6 +147,15 @@ pub fn input(e: &Event) -> Option<Input> {
             id: id.to_owned(),
             length,
             owner,
+            has: Has {
+                open: e.status.get("attached").is_some_and(|a| !a.is_null()),
+                snapshots: (e.status.get("snapshots").and_then(|s| s.as_array()))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect(),
+                rolled: (e.status.get("rolled").and_then(|r| r.as_u64())).unwrap_or(0),
+            },
             why: match state {
                 "lost" => Some(LOST.to_owned()),
                 _ => why(&e.status),

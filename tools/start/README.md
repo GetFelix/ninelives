@@ -1,8 +1,9 @@
 # ninelives-start
 
-Starts a workload on a NineLives cluster and says what became of it. It
-holds what a start may write to Felix, what is checked before, and the wait
-for admission's answer. It is a library on the user's own computer:
+Starts a workload on a NineLives cluster and says what became of it, and
+sends the typed requests that make volumes, networks and VMs, attach them
+and change them. It holds what a start may write to Felix, what is checked before, and the wait
+for admission's answer and the controller's. It is a library on the user's own computer:
 [`fx`](../fx/) uses it for `fx run` and `fx library start`, and mission
 control's desktop app uses it for the same two things, running a module of your
 own and starting an entry of the
@@ -19,6 +20,9 @@ thing and give the same reasons.
 | `run::look(log, ask, module, caller)`, `run::run(log, intake, ask, module, caller, upload)` | A module of one's own, as `fx run`: every reason it would be refused, writing nothing; then the checks again, the upload and one request. The caller checks the module first |
 | `contract::read(bytes)`, `contract::check_settings(contract, settings)` | A module's workload contract, read without compiling it, or why felixd would not load it |
 | `ask(log, intake, module, request, wait, as_asked)` | One request on `sys.intake` and its answer, for a caller that makes its own request |
+| `typed::send(control, intake, request, wait)` | One typed request on `sys.intake` in `system`, admission's decision, and the answer of the controller that carries it out (`vm-placement` or `ipam`), keyed by the decision's offset; a refusal's word and reason |
+| `vm::reconfigure(vm, described, disks, change)` | The `ninelives:vm/reconfigure@1` that attaches or detaches one volume or network, or sets another number of vCPUs or MiB: the VM's description whole, each disk by its volume, with `if` |
+| `vm::by_volume(described, disks)` | The description as a reconfigure names it, every disk by its volume, for `fx vm describe` |
 
 A `Reason` is a word for programs (`Reason::word`) and a sentence for people
 (its `Display`). `Ready::unchecked` lists what could not be checked, such as
@@ -26,10 +30,12 @@ the machines when the person may not list them; a start goes ahead with those.
 
 ## What it promises
 
-- It has two writes: a module's hash-named values in the `modules` cache, and
-  one conditional publish on `sys.intake`. Tests read the source for any
-  other, and for any file but `ask.rs` that calls them (I13 of
-  [fx.md](../../docs/components/fx.md)). A refused start writes nothing.
+- It has three writes: a module's hash-named values in the `modules` cache,
+  one conditional publish on `sys.intake`, and one on `sys.intake` in
+  `system` for a typed request. Tests read the source for any other, for any
+  file but `ask.rs` that calls the first two, and any but `typed.rs` that
+  calls the third (I13 of [fx.md](../../docs/components/fx.md)). A refused
+  start writes nothing.
 - A request whose answer was lost is never sent again.
 - What admission accepted is compared, as JSON, with what was sent. An older
   felixd drops settings it does not know, and the start says so.

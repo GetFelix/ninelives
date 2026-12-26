@@ -38,7 +38,7 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
-tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "signal", "sync", "time", "io-util"] }
 tracing = "0.1.44"
 # The service's log lines, to stderr for the init (tracing's own).
 tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "std"] }

@@ -243,6 +243,44 @@ fn bios_and_the_buses() {
     assert_eq!(on(Bus::Sata, MAX_SATA, false), Ok(()));
     assert_eq!(on(Bus::Sata, MAX_SATA + 1, false), Err(SpecError::Sata));
     assert_eq!(on(Bus::Sata, 2, true), Err(SpecError::Sata));
+    // A CD drive takes a SATA port, holds an image and is read-only.
+    let cd = |id: &str| Disk {
+        bus: Bus::Cd,
+        source: Source::Image {
+            id: id.repeat(32),
+            namespace: "acme".into(),
+        },
+        serial: format!("cd{id}"),
+        read_only: true,
+        boot: false,
+    };
+    let mut s = good();
+    s.disks.push(cd("a1"));
+    assert_eq!(s.check(), Ok(()));
+    let mut full = good();
+    full.disks = (0..MAX_SATA)
+        .map(|i| Disk {
+            bus: Bus::Sata,
+            source: Source::Volume(format!("v{i}")),
+            serial: format!("d{i}"),
+            read_only: false,
+            boot: i == 0,
+        })
+        .collect();
+    full.disks.push(cd("a2"));
+    assert_eq!(full.check(), Err(SpecError::Sata));
+    let mut written = good();
+    written.disks.push(Disk {
+        read_only: false,
+        ..cd("a3")
+    });
+    assert_eq!(written.check(), Err(SpecError::Image));
+    let mut volume = good();
+    volume.disks.push(Disk {
+        source: Source::Volume("v9".into()),
+        ..cd("a4")
+    });
+    assert_eq!(volume.check(), Err(SpecError::Image));
 }
 
 #[test]
@@ -296,4 +334,40 @@ fn an_app_s_description_disk_and_shared_images() {
     }
     .image();
     assert_eq!(full.len(), MAX_DESCRIPTION);
+}
+
+/// What can be added to a running guest: volumes on virtio after its disks,
+/// none of them the boot disk, and nothing else changed.
+#[test]
+fn disks_a_running_guest_can_be_given() {
+    let running = good();
+    let disk = |v: &str, bus, boot| Disk {
+        bus,
+        source: Source::Volume(v.into()),
+        serial: v.to_owned(),
+        read_only: false,
+        boot,
+    };
+    let mut more = running.clone();
+    more.disks.push(disk("data", Bus::Virtio, false));
+    more.disks.push(disk("logs", Bus::Virtio, false));
+    let kept = running.disks.len();
+    assert_eq!(added_disks(&running, &more), Some(vec![kept, kept + 1]));
+    // Nothing added, or one taken away: not this.
+    assert_eq!(added_disks(&running, &running), None);
+    assert_eq!(added_disks(&more, &running), None);
+    // Another bus, a boot disk, or something else changed too.
+    let mut scsi = running.clone();
+    scsi.disks.push(disk("data", Bus::Scsi, false));
+    assert_eq!(added_disks(&running, &scsi), None);
+    let mut boot = running.clone();
+    boot.disks.push(disk("data", Bus::Virtio, true));
+    assert_eq!(added_disks(&running, &boot), None);
+    let mut bigger = more.clone();
+    bigger.memory_mib *= 2;
+    assert_eq!(added_disks(&running, &bigger), None);
+    // An existing disk changed beside the new one.
+    let mut moved = more.clone();
+    moved.disks[0].read_only = !moved.disks[0].read_only;
+    assert_eq!(added_disks(&running, &moved), None);
 }

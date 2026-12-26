@@ -56,6 +56,16 @@ pub enum Action {
         image: ImageId,
         namespace: VolumeId,
     },
+    /// Make the volume a copy of another's snapshot, grown to this length
+    /// (volumes-and-networks.md): for the VM `owner`, or for none yet, so that
+    /// it keeps what it holds from when it was asked for. Repeating it is as
+    /// repeating [`Action::Create`] is.
+    CreateFromSnapshot {
+        length: u64,
+        owner: Option<VolumeId>,
+        volume: VolumeId,
+        snapshot: VolumeId,
+    },
     /// Grow the volume to this length. Growing to its length is not an
     /// error; shrinking is, since the guest's filesystem may use the end.
     Grow { length: u64 },
@@ -78,7 +88,9 @@ pub enum Action {
     /// for one more copy while it runs, and fails cleanly without it. One
     /// interrupted while it replaced the file leaves a volume that takes only
     /// a roll back or a delete, and is not opened, until one of them is done.
-    RollBack { name: VolumeId },
+    /// `number` is higher for each that a person asks for, and one no higher
+    /// than the last that was finished is already done.
+    RollBack { name: VolumeId, number: u64 },
     /// Remove a snapshot. Removing one that is not there is not an error.
     DeleteSnapshot { name: VolumeId },
     /// Make the volume `owner`'s, the VM it is now attached to (0032): from
@@ -93,6 +105,16 @@ pub enum Action {
     /// it. One that has ended can't be kept. Keeping an ordinary one is not an
     /// error.
     Keep,
+}
+
+/// What a new volume is filled with.
+#[derive(Debug, Clone, Copy)]
+enum Of<'a> {
+    Nothing,
+    /// The image, cached for this namespace.
+    Image(&'a ImageId, &'a VolumeId),
+    /// The volume's snapshot of this name.
+    Snapshot(&'a VolumeId, &'a VolumeId),
 }
 
 /// One driver step (0013): the volume, the fence epoch the driver's lease
@@ -491,17 +513,31 @@ impl Store {
             }
         }
         match &step.action {
-            Action::Create { length, owner } => self.create(step, record, *length, owner, None),
+            Action::Create { length, owner } => {
+                self.create(step, record, *length, Some(owner), Of::Nothing)
+            }
             Action::CreateFromImage {
                 length,
                 owner,
                 image,
                 namespace,
-            } => self.create(step, record, *length, owner, Some((image, namespace))),
+            } => {
+                let of = Of::Image(image, namespace);
+                self.create(step, record, *length, Some(owner), of)
+            }
+            Action::CreateFromSnapshot {
+                length,
+                owner,
+                volume,
+                snapshot,
+            } => {
+                let of = Of::Snapshot(volume, snapshot);
+                self.create(step, record, *length, owner.as_ref(), of)
+            }
             Action::Grow { length } => self.grow(step, record, *length),
             Action::Delete => self.delete(step, record),
             Action::Snapshot { name } => self.snapshot(step, record, name),
-            Action::RollBack { name } => self.roll_back(step, record, name),
+            Action::RollBack { name, number } => self.roll_back(step, record, name, *number),
             Action::DeleteSnapshot { name } => self.delete_snapshot(step, record, name),
             Action::Hand { owner } => self.hand(step, record, owner),
             Action::Keep => self.keep(step, record),
@@ -528,8 +564,8 @@ impl Store {
         step: &Step,
         record: Option<Record>,
         length: u64,
-        owner: &VolumeId,
-        image: Option<(&ImageId, &VolumeId)>,
+        owner: Option<&VolumeId>,
+        of: Of<'_>,
     ) -> Result<Outcome, StepError> {
         self.check_length(length)?;
         if let Some(r) = record {
@@ -537,7 +573,7 @@ impl Store {
                 return Err(StepError::Deleted);
             }
             Self::settled(&r)?;
-            if r.owner.as_ref() != Some(owner) {
+            if r.owner.as_ref() != owner {
                 return Err(StepError::Owner);
             }
             if r.length != length {
@@ -553,17 +589,19 @@ impl Store {
             return Err(StepError::Unrecorded);
         }
         self.check_room(length)?;
-        // The image first, so a create it refuses leaves no file behind.
-        let source = match image {
-            Some((id, namespace)) => {
-                let (fd, image_length) = self.images.open(namespace, id)?;
-                if image_length > length {
-                    return Err(StepError::BadLength);
-                }
-                Some((fd, image_length))
+        // Its source first, so a create that is refused for it leaves no file.
+        let source = match of {
+            Of::Nothing => None,
+            Of::Image(id, namespace) => Some(self.images.open(namespace, id)?),
+            Of::Snapshot(volume, name) => {
+                let of = self.read_record(volume)?;
+                let of = of.ok_or(StepError::NoSnapshot)?;
+                Some(self.open_snapshot_file(volume, &of, name)?)
             }
-            None => None,
         };
+        if source.as_ref().is_some_and(|(_, has)| *has > length) {
+            return Err(StepError::BadLength);
+        }
         // Filled under a name of its own. The record comes before the volume's
         // own name, so a file under that name always had a record, and one that
         // has none now is never taken for a create's leftover.
@@ -578,13 +616,14 @@ impl Store {
             epoch: step.epoch,
             length,
             deleted: false,
-            owner: Some(owner.clone()),
+            owner: owner.cloned(),
             of_try: None,
             attach: 0,
             version: 0,
             attached: false,
             snapshots: Vec::new(),
             rolling: None,
+            rolled: 0,
             keys: Default::default(),
         };
         let outcome = self.commit(step, Some(fresh), length, false)?;
@@ -592,7 +631,8 @@ impl Store {
         Ok(outcome)
     }
 
-    /// A create's file, `length` long: empty, or a copy of an image's.
+    /// A create's file, `length` long: empty, or a copy of an image's or a
+    /// snapshot's.
     fn fill(
         &self,
         id: &VolumeId,
@@ -605,8 +645,8 @@ impl Store {
             OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             PRIVATE,
         )?;
-        if let Some((image, image_length)) = source {
-            copy_sparse(&image, &fd, image_length)?;
+        if let Some((of, has)) = source {
+            copy_sparse(&of, &fd, has)?;
         }
         ftruncate(&fd, length)?;
         fsync(&fd)?;
@@ -817,19 +857,17 @@ impl Store {
         self.commit(step, Some(r), length, false)
     }
 
-    fn roll_back(
-        &mut self,
-        step: &Step,
-        record: Option<Record>,
+    /// The snapshot `name` of the volume `id`, whose record is `r`, and its
+    /// length: only as long as the record has it.
+    fn open_snapshot_file(
+        &self,
+        id: &VolumeId,
+        r: &Record,
         name: &VolumeId,
-    ) -> Result<Outcome, StepError> {
-        let mut r = Self::live(record)?;
+    ) -> Result<(OwnedFd, u64), StepError> {
         let Some(&(_, length)) = r.snapshots.iter().find(|(n, _)| n == name) else {
             return Err(StepError::NoSnapshot);
         };
-        self.check_room(length.saturating_sub(r.length))?;
-        let id = &step.volume;
-        self.unused(id)?;
         let src = match openat(
             &self.snapshots,
             snapshot_file(id, name),
@@ -849,6 +887,25 @@ impl Store {
                 "{id}@{name}: file is {have} bytes, record {length}"
             )));
         }
+        Ok((src, length))
+    }
+
+    fn roll_back(
+        &mut self,
+        step: &Step,
+        record: Option<Record>,
+        name: &VolumeId,
+        number: u64,
+    ) -> Result<Outcome, StepError> {
+        let mut r = Self::live(record)?;
+        if r.rolling.is_none() && r.rolled >= number {
+            let length = r.length;
+            return self.commit(step, Some(r), length, false);
+        }
+        let id = &step.volume;
+        let (src, length) = self.open_snapshot_file(id, &r, name)?;
+        self.check_room(length.saturating_sub(r.length))?;
+        self.unused(id)?;
         // The record says so before the file changes, because the file alone
         // cannot: one of the same length looks like the old one, and a longer
         // one like a grow to finish.
@@ -862,6 +919,7 @@ impl Store {
             || self.write_record(id, &r),
         )?;
         r.rolling = None;
+        r.rolled = r.rolled.max(number);
         self.commit(step, Some(r), length, false)
     }
 
@@ -930,6 +988,7 @@ impl Store {
             attached: false,
             snapshots: Vec::new(),
             rolling: None,
+            rolled: 0,
             keys: Default::default(),
         });
         r.length = length;

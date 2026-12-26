@@ -38,6 +38,23 @@ pub enum Service {
     Links,
 }
 
+impl Service {
+    const ALL: [Service; 3] = [Service::Storage, Service::Http, Service::Links];
+
+    /// As its principal names it (0009).
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Storage => "storage-remote",
+            Service::Http => "felixd-http",
+            Service::Links => "links",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Service> {
+        Service::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
 impl Target {
     pub fn ceph(mut monitors: Vec<SocketAddr>) -> Option<Target> {
         monitors.sort_unstable();

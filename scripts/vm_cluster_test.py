@@ -65,7 +65,9 @@ GRANTS = ("network.create", "network.vlan", "network.attach", "volume.create", "
           "vm.create", "vm.start", "vm.stop")
 # The VLAN: the host is its gateway, and the VM has the first of the pool.
 VLAN, SUBNET, GATEWAY, ADDRESS, LAST = 120, "10.20.0.0/24", "10.20.0.1", "10.20.0.10", "10.20.0.19"
-USER = "operator"
+# Not a name that Debian has a group of, such as operator: cloud-init couldn't make
+# the user then, and nobody could log in.
+USER = "ops"
 HOSTS, HOSTS_MARK = pathlib.Path("/etc/hosts"), " # vm_cluster_test\n"
 KEPT = "/var/lib/kept"
 # Seconds with KVM; SLOW times as long without.

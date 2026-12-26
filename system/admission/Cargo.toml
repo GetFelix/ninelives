@@ -20,6 +20,7 @@ nl-figures = { path = "../figures" }
 nl-ipam = { path = "../../plugins/ipam" }
 nl-library = { path = "../../library" }
 nl-ops = { path = "../../ops" }
+nl-quota = { path = "../../plugins/quota" }
 nl-vm-backup = { path = "../../plugins/vm-backup", default-features = false }
 nl-vm-images = { path = "../../plugins/vm-images", default-features = false, features = ["library"] }
 nl-vm-placement = { path = "../../plugins/vm-placement" }

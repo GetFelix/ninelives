@@ -52,6 +52,8 @@ publishers for it too.
 `wl.vm-ha.out` too, and `vm-placement` `wl.volume-copies.out` and `wl.vm-ha.out`. Without them
 those streams don't exist, and a workload waits for each of its inputs, so the table leaves
 them out. `fx cluster init` starts neither until a machine has storage-replicated's service.
+The same goes for `obs.storage-box`, which `vm-placement` reads once machines run
+`nl-storage-box`: before that no machine takes a volume on a storage box.
 
 `tunnel` reads `inputs.tunnel`, with the setting `issuer`, no effects and the view `out`. Its
 input is written by the machines and not by admission, so felixd's own admission takes it.

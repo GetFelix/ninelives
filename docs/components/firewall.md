@@ -41,6 +41,10 @@ name = "form"
 connect_local = ["tcp/9095"]        # this machine only: out on loopback
 ```
 
+A machine that runs VMs also has a `[guest]` table: the networks guests get
+addresses in, the machines' own, and the guests' lease time
+([guest-network.md](guest-network.md#the-rules)).
+
 The ports here are illustrative; the image's Felix ports come with the
 Felix release it ships ([#6](https://github.com/GetFelix/ninelives/issues/6)).
 
@@ -65,7 +69,10 @@ Felix release it ships ([#6](https://github.com/GetFelix/ninelives/issues/6)).
 ## The ruleset
 
 One table, `inet ninelives`, so one ruleset covers IPv4 and IPv6, with three
-base chains whose policy is drop. `init firewall print` shows it as `nft list
+base chains whose policy is drop. With `[guest]` its input chain begins with
+the rules that drop what comes from guests, and a second table, `bridge
+nl-guests`, says what guests may send to each other
+([guest-network.md](guest-network.md#the-rules)). `init firewall print` shows it as `nft list
 ruleset` would; this is the first-boot ruleset of the unit tests' config:
 
 ```
@@ -191,12 +198,14 @@ into with `init filters`, each as the nfnetlink batch the kernel takes, at
 ([init.md](init.md#filters-compiled-at-build-time)). `init firewall load
 <dir> <scope>` reads that scope's batch from `<dir>`, checks it (whole
 messages in sequence, nf_tables messages of family `inet` for table
-`ninelives` alone, each asking for an acknowledgement, between the batch's
-begin and end), and sends it. A file that fails the check is refused with
+`ninelives`, then none but those of family `bridge` for table `nl-guests`,
+each asking for an acknowledgement, between the batch's begin and end), and
+sends it. A file that fails the check is refused with
 exit 1 before a socket is opened. The batch:
 
 1. `NEWTABLE inet ninelives` (create if absent), `DELTABLE`, `NEWTABLE`,
-   then the three chains and every rule.
+   then the three chains and every rule. With `[guest]`, the same for `bridge
+   nl-guests`, with its set before its chains.
 2. The kernel applies a batch whole or not at all, so no packet ever sees
    half a ruleset, and a failed load leaves whatever was loaded before.
 3. Every message but the batch markers asks for an acknowledgement. The
@@ -238,7 +247,8 @@ Once it exits no process holds `CAP_NET_ADMIN` with access to
   `nft -c --debug=netlink` builds from the printed rules. Both go through
   libnftnl's one printer, so a payload offset, a byte order or a register
   the init gets wrong shows even where `nft list` would print the same
-  text. That comparison requires `nft` when the root tests run.
+  text. That comparison requires `nft` when the root tests run. The guests'
+  table is held to both, and tried with real frames.
 - Still to come with the services ([#48](https://github.com/GetFelix/ninelives/issues/48)):
   the qemu tests S7 and S18 name, a scan from outside the machine and a
   connection to an unlisted address from each service's uid.

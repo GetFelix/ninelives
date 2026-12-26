@@ -154,6 +154,15 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "2
 quota = "1G"
 "#;
 
+/// [`VALID`] on a machine that runs VMs.
+pub(crate) fn guest_config() -> String {
+    with(
+        "[[mount]]",
+        "[guest]\nsubnets = [\"10.20.0.0/16\", \"172.16.0.0/12\"]\n\
+         machines = [\"10.77.0.0/20\", \"192.0.2.7/32\"]\nlease_s = 600\n\n[[mount]]",
+    )
+}
+
 /// `VALID` with one exact substring replaced. Fails if it is not there
 /// exactly once, so a test cannot silently stop seeding its violation.
 fn with(from: &str, to: &str) -> String {
@@ -531,6 +540,61 @@ fn machine_values_are_checked() {
             "machine.watchdog_s",
         );
     }
+}
+
+#[test]
+fn the_guests_networks_are_plain_and_apart_from_the_machines() {
+    let text = guest_config();
+    let guest = load(text.as_bytes()).unwrap().guest.unwrap();
+    assert_eq!(guest.subnets[1].to_string(), "172.16.0.0/12");
+    assert_eq!(guest.machines[0].mask(), 0xffff_f000);
+    assert_eq!(guest.lease_s, 600);
+    assert_eq!(load(VALID.as_bytes()).unwrap().guest, None);
+
+    let refuse = |from: &str, to: &str, want: &str| {
+        assert!(text.contains(from), "{from}");
+        refused(&text.replacen(from, to, 1), want);
+    };
+    for bad in [
+        "10.20.0.1/16",
+        "10.20.0.0",
+        "10.20.0.0/33",
+        "10.20.0.0/016",
+        "10.20.0.0/+16",
+        "0.0.0.0/0",
+        "0.0.0.0/7",
+        "fd00::/64",
+        "",
+    ] {
+        refuse("10.20.0.0/16", bad, "is not an IPv4 network");
+        refuse("10.77.0.0/20", bad, "is not an IPv4 network");
+    }
+    refuse("172.16.0.0/12", "10.20.0.0/16", "listed twice");
+    refuse(
+        "[\"10.77.0.0/20\", \"192.0.2.7/32\"]",
+        "[]",
+        "names no network",
+    );
+    // Either way round, one inside the other.
+    refuse("192.0.2.7/32", "172.31.255.255/32", "overlaps");
+    refuse("10.77.0.0/20", "10.0.0.0/8", "overlaps");
+    for (seconds, fits) in [(59, false), (60, true), (86_400, true), (86_401, false)] {
+        let text = text.replacen("lease_s = 600", &format!("lease_s = {seconds}"), 1);
+        if fits {
+            assert!(load(text.as_bytes()).is_ok(), "{seconds}");
+        } else {
+            refused(&text, "60 to 86400");
+        }
+    }
+    refuse("lease_s = 600\n", "", "lease_s");
+    refuse("lease_s = 600", "lease_s = 600\nvlans = [1]", "vlans");
+
+    let guest = "[guest]\nsubnets = [\"10.20.0.0/16\"]\n\
+                 machines = [\"10.77.0.0/20\"]\nlease_s = 600\n\n[[mount]]";
+    refused(
+        &fixed_issuer().replacen("[[mount]]", guest, 1),
+        "runs no guests",
+    );
 }
 
 #[test]
@@ -1874,6 +1938,8 @@ fn a_partition_label_is_a_provisioning_partition_s_and_only_with_one() {
         "ninelives-root-a",
         "ninelives-verity-b",
         "esp",
+        "ninelives-volumes",
+        "ninelives-volumes-sums",
         "",
         "ninelives-people2",
         "NINELIVES-PEOPLE",

@@ -28,7 +28,9 @@ pub(crate) const LABEL: &str = "ninelives-config";
 pub(crate) const PEOPLE_LABEL: &str = "ninelives-people";
 /// Every GPT name a service may hold. None is a partition the image or the
 /// init uses for anything else, so no config can hand a service the data
-/// partition, a root slot or the ESP.
+/// partition, a root slot, the ESP, or the compute image's volumes partition
+/// (which PID 1 itself writes and mounts, [`crate::volumes::PARTITION`]) and
+/// the empty one after it (volumes-partition.md).
 pub(crate) const LABELS: [&str; 2] = [LABEL, PEOPLE_LABEL];
 /// Its size: 1 MiB, in 512-byte sectors as sysfs counts them.
 pub(crate) const SECTORS: u64 = 2048;

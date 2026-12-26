@@ -47,12 +47,12 @@ PASS_SHARE = 0.95
 
 # The guest's load: three writers on its data disk, with O_DIRECT and, for the
 # first, O_DSYNC, each write timed. Every second, one line per writer on the
-# serial port: "LAT <unix ms> <writer> <longest ms> <writes>".
+# second serial port, which no login prompt takes: "LAT <unix ms> <writer> <longest ms> <writes>".
 LOAD = r'''
 import mmap, os, random, threading, time
 DEV = "/dev/vdb"
 size = os.lseek(os.open(DEV, os.O_RDONLY), 0, os.SEEK_END)
-out = open("/dev/ttyS0", "w", buffering=1)
+out = open("/dev/ttyS1", "w", buffering=1)
 lock = threading.Lock()
 
 def writer(name, block, sync, sequential):
@@ -69,7 +69,13 @@ def writer(name, block, sync, sequential):
         else:
             place = random.randrange(span)
         t = time.monotonic()
-        os.pwrite(fd, buf, place * block)
+        try:
+            os.pwrite(fd, buf, place * block)
+        except OSError as e:
+            with lock:
+                out.write("ERR %s %s\n" % (name, e))
+            time.sleep(1)
+            continue
         took = (time.monotonic() - t) * 1000
         longest, count = max(longest, took), count + 1
         now = int(time.time())
@@ -237,7 +243,8 @@ def main():
         # Room promised in full, as nl-storage-local makes a volume.
         run("fallocate", "-l", f"{a.data_gib}G", str(data))
         port = seed_server(LOAD)
-        serial, qmp_path = work / "serial.log", work / "qmp.sock"
+        console, serial = work / "console.log", work / "load.log"
+        qmp_path = work / "qmp.sock"
         disk = (
             "-blockdev driver=file,node-name=f{i},filename={f},cache.direct=on,aio=native"
             " -blockdev driver=raw,node-name=d{i},file=f{i}"
@@ -248,7 +255,8 @@ def main():
             "-machine", "q35,accel=" + ("tcg" if a.tcg else "kvm"),
             "-cpu", "max" if a.tcg else "host",
             "-smp", "2", "-m", str(a.memory_mib), "-nographic", "-rtc", "base=utc",
-            "-serial", f"file:{serial}", "-monitor", "none",
+            "-serial", f"file:{console}", "-serial", f"file:{serial}",
+            "-monitor", "none",
             "-qmp", f"unix:{qmp_path},server=on,wait=off",
             "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
             "-smbios", f"type=1,serial=ds=nocloud;s=http://10.0.2.2:{port}/",
@@ -262,7 +270,7 @@ def main():
         deadline = time.time() + (1800 if a.tcg else 600)
         while "LOAD started" not in serial.read_text(errors="replace"):
             if time.time() > deadline or qemu.poll() is not None:
-                say("the guest never started its load; see", serial)
+                say("the guest never started its load; see", console)
                 return 2
             time.sleep(2)
         time.sleep(min(30, a.every))
@@ -292,6 +300,8 @@ def main():
             say(f"snapshot {n}: paused {t1 - t0:.3f} s, pieces {pieces}")
             time.sleep(max(0, a.every - (time.time() - t0)))
         time.sleep(3)
+        errors = [l for l in serial.read_text(errors="replace").splitlines()
+                  if l.startswith("ERR")]
         qmp.cmd("quit")
         qemu.wait(timeout=60)
 
@@ -313,6 +323,9 @@ def main():
             slope = sum((x - mp) * (y - mq) for x, y in zip(pieces, pauses)) / var
         under = lambda xs: sum(x < PASS_S for x in xs) / len(xs) if xs else 0.0
         verdict = under(pauses) >= PASS_SHARE and under(waits) >= PASS_SHARE
+        if errors:
+            say("the guest's writes failed:", errors[:3])
+            return 2
         result = {
             "trial": trial,
             "snapshots": len(snaps),

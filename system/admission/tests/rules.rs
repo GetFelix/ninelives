@@ -217,6 +217,8 @@ fn every_type_needs_its_own_grant() {
         ("app/stop", "shop", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
+        ("quota/set", "everyone", json!({"vms": 5})),
+        ("quota/delete", "everyone", json!({})),
     ];
     assert_eq!(bodies.len(), TYPES.len());
     let mut admission = Admission::anas();
@@ -598,6 +600,25 @@ fn a_rule_about_machines_needs_a_view_of_them() {
     assert_eq!(delete("none"), "no_such");
     assert_eq!(delete("busy"), "ok");
     assert_eq!(delete("busy"), "no_such");
+}
+
+#[test]
+fn a_quota_is_an_operator_s_to_set_for_a_person_or_everyone() {
+    let mut admission = Admission::new(&[
+        ("p:op", &["quota.set=.*"]),
+        (ANA, &["vm.create=.*", "volume.create=.*"]),
+    ]);
+    let ana = "6d".repeat(32);
+    let mut set = |who: &str, of: &str, body: Value| admission.ask(who, "quota/set", of, body);
+    assert_eq!(set(ANA, &ana, json!({"vms": 100})), "no_grant");
+    assert_eq!(set("p:op", &ana, json!({"vms": 3})), "ok");
+    assert_eq!(set("p:op", "ana", json!({"vms": 3})), "invalid_key");
+    assert_eq!(set("p:op", "everyone", json!({})), "invalid_body");
+    assert_eq!(set("p:op", "everyone", json!({"cpus": 3})), "invalid_body");
+    let mut delete = |of: &str| admission.ask("p:op", "quota/delete", of, json!({}));
+    assert_eq!(delete("everyone"), "no_such");
+    assert_eq!(delete(&ana), "ok");
+    assert_eq!(delete(&ana), "no_such");
 }
 
 fn workload(id: &str, state: &str) -> Value {

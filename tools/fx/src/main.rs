@@ -23,6 +23,7 @@ mod issuer;
 mod library;
 mod ls;
 mod people;
+mod quota;
 mod render;
 mod replace;
 mod run;
@@ -612,6 +613,7 @@ fn run(command: Command) -> ExitCode {
         },
         Command::Typed(given) => typed_request(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::QuotaList(ask) => quota_list(&ask),
         Command::Undo(given) => undo_dry_run(&given),
         Command::Run {
             module,
@@ -1165,6 +1167,42 @@ fn vm_describe(ask: &vm::Describe) -> ExitCode {
                 out(&text, ExitCode::SUCCESS)
             }
             Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
+/// `fx quota ls`: what the controllers count, read in the namespace they run in.
+fn quota_list(ask: &quota::List) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match ninelives_reader::quotas::Counted::read(&control).await {
+            Ok(found) => {
+                let text = if ask.json {
+                    quota::json(&found) + "\n"
+                } else {
+                    quota::text(&found)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => {
+                let error = ninelives_reader::error::said(error);
+                let why = format!("read in {}: {error:#}", typed::CONTROL);
+                stopped("quota ls", &why, ask.json)
+            }
         }
     })
 }

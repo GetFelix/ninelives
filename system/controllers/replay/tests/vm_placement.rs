@@ -171,6 +171,19 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
         let body = json!({"boot": "x", "deadline": T / 1000 + at * 10 + 60});
         return asked(at, by, "node/reboot", "b", body);
     }
+    if roll(20) == 0 {
+        let what = ["vms", "volumes_gib"][usize::try_from(roll(2)).unwrap()];
+        return match roll(3) {
+            0 => asked(
+                at,
+                by,
+                "quota/set",
+                "everyone",
+                json!({ what: 2 + roll(6) }),
+            ),
+            _ => asked(at, by, "quota/delete", "everyone", json!({})),
+        };
+    }
     let mut nics = json!([{"network": "prod"}, {"network": "lab"}]);
     if roll(3) == 0 {
         nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
@@ -244,7 +257,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         first.extend(machine(host, 16, 16_384));
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
-    let (mut quiet, mut stops, mut copied) = (0, 0, 0);
+    let (mut quiet, mut stops, mut copied, mut over) = (0, 0, 0, 0);
     for n in 0..1_200 {
         let mut record = match first.pop_front() {
             Some(first) => first,
@@ -274,6 +287,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                 running += out.iter().filter(|(.., v)| v.contains("\"spec\":")).count();
                 quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
                 copied += out.iter().filter(|(.., v)| v.contains("copied")).count();
+                over += out.iter().filter(|(.., v)| v.contains("quota of")).count();
                 stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
                 drivers.told(&out);
             }
@@ -281,8 +295,14 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         }
     }
     assert!(
-        answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 3 && copied > 2,
-        "{answers} {running} {rejected} {quiet} {stops} {copied}"
+        answers > 300
+            && running > 30
+            && rejected > 20
+            && quiet > 5
+            && stops > 3
+            && copied > 2
+            && over > 9,
+        "{answers} {running} {rejected} {quiet} {stops} {copied} {over}"
     );
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();

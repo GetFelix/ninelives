@@ -400,9 +400,34 @@ own needs `volume.create` on that name: a volume made under a name somebody else
 about to use would be found there and booted from. Admission checks all of them in one
 request and names the first that is missing.
 
-**Quotas** are counted per owner in admission: number of volumes, GiB of volumes,
-number of networks, beside the VMs and memory it plans already. They are off
-until an operator sets one.
+### Quotas
+
+A quota limits what the things of one person take together. There is none until an
+operator sets one, for a person or for everyone:
+
+| Type (`ninelives:…@1`) | Key | Grant | Body |
+|---|---|---|---|
+| `quota/set` | A person's principal, or `everyone` | `quota.set` | Any of `vms`, `vcpus`, `memory_mib`, `volumes`, `volumes_gib` and `networks`, each a whole number, at least one |
+| `quota/delete` | the same | `quota.set` | nothing |
+
+- **`set` gives the quota whole.** What it doesn't name is not limited.
+- **A person's own quota stands in place of everyone's**, also as a whole. So one with
+  more VMs may still have as many networks as they like, unless theirs says so too.
+- **It is held against what a request adds**, with the word `over_quota` and both
+  numbers. A quota set below what somebody has stops nothing and takes nothing away.
+  They can delete, make things smaller and start what they have, and get no more.
+- **Everything there is counts**, a VM that is off too: whoever has it may start it.
+  A thing counts for whoever it belongs to, whoever asks for a change of it, and until
+  it is gone from its machine.
+- **A copy made for a try** counts its VMs, and its volumes once it is kept: until then
+  no room is promised to them ([copies-and-undo.md](copies-and-undo.md)).
+
+`vm-placement` counts VMs and volumes, and the address controller networks, not
+admission: only they know what there is. Admission doesn't see that a create found no
+room, or that a volume was in use and its delete refused, and would count wrong from then
+on. [`plugins/quota/`](../../plugins/quota/) is what they share, and admission reads the
+body with. Each writes what a person has as `used/<principal>` on its output `out`, and
+`vm-placement` each quota as `quota/<key>`, which `fx quota ls` shows together.
 
 ## What comes when
 
@@ -415,7 +440,7 @@ until an operator sets one.
 | Images | First | Built ([vm-images.md](vm-images.md)); they get a page beside these |
 | SSH keys | First, small | `cloud_init.ssh_keys` exists. The form remembers a person's own keys and fills them in |
 | Who may do what | First | A grant that comes later is a hole until then |
-| Quotas | First, off | Counting later would start from a wrong number |
+| [Quotas](#quotas) | First, off | Counting later would start from a wrong number |
 | Attach while a VM runs | Second | QEMU can do it, and the driver needs one more step for it. A restart does until then |
 | Volumes from a snapshot | First, with 0033 | The same call as an image's copy |
 | Volumes from a backup | Second | Needs the backup program that is being built |
@@ -495,8 +520,8 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
                     └─► address controller ─► networks, leases ─► net-bridge, guest-dhcp, vm-placement
 ```
 
-- **Admission** checks the form, the grants and the quotas. It doesn't know what
-  exists beyond names it has decided itself.
+- **Admission** checks the form and the grants. It doesn't know what exists beyond
+  names it has decided itself.
 - **`vm-placement`** decides everything about volumes, since a volume's machine and
   a VM's are one question. It stays the only writer of `desired` for both.
 - **The address controller** decides everything about networks and addresses.

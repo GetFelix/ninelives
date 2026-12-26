@@ -158,7 +158,7 @@ fn a_view_never_keeps_what_is_gone() {
     assert_eq!(l.vm(4, "db", Some(json!([card(0, 3)]))), ["lease/db/1"]);
     assert_eq!(l.vm(5, "db", None), ["lease/db/0"]);
     let left: Vec<&String> = l.view.keys().collect();
-    assert_eq!(left, ["network/office"]);
+    assert_eq!(left, ["network/office", "used/p:ann"]);
     // Twice the lease time later the addresses are free, and not before.
     l.vm(1_199_999, "a", Some(json!([card(0, 4)])));
     assert_eq!(l.view["lease/a/0"]["refused"]["word"], "pool_full");
@@ -332,4 +332,56 @@ fn settings() {
     l.vm(5, "b", None);
     l.vm(120_005, "c", Some(json!([card(0, 3)])));
     assert_eq!(l.view["lease/c/0"]["address"], "10.20.0.11");
+}
+
+/// volumes-and-networks.md, "Quotas".
+#[test]
+fn a_person_has_no_more_networks_than_their_quota() {
+    let mut l = Log::new();
+    let quota = |l: &mut Log, kind: &str, key: &str, body: Value| {
+        let decision = json!({"format": 1, "request": 9, "requester": "p:op", "outcome": "granted",
+            "type": format!("ninelives:quota/{kind}@1"), "key": key, "body": body});
+        let read = l.read(DECISIONS, 1, "", decision.to_string().as_bytes());
+        assert_eq!(read, Ok(Vec::new()));
+    };
+    let net = |n: u8| {
+        json!({"kind": "private", "subnet": format!("10.20.{n}.0/24"), "dns": [],
+            "pool": [format!("10.20.{n}.10"), format!("10.20.{n}.12")]})
+    };
+    let ask = |l: &mut Log, n: u8| {
+        let said = l.ask(1, "create", &format!("n{n}"), net(n));
+        said.get("word").unwrap_or(&said["outcome"]).clone()
+    };
+    let used = |n: u8| json!({"format": 1, "networks": n});
+    assert_eq!(ask(&mut l, 1), "written");
+    assert_eq!(l.view["used/p:ann"], used(1));
+    quota(&mut l, "set", "everyone", json!({"networks": 2, "vms": 0}));
+    assert_eq!(ask(&mut l, 2), "written");
+    assert_eq!(ask(&mut l, 2), "exists");
+    let said = l.ask(1, "create", "n3", net(3));
+    assert_eq!(
+        (&said["word"], &said["reason"]),
+        (
+            &json!("over_quota"),
+            &json!("that would be 3 networks in all, over the quota of 2")
+        )
+    );
+    assert_eq!(l.view["used/p:ann"], used(2));
+    // Changing one makes no more of them, and one that goes makes room.
+    let mut change = net(1);
+    change.as_object_mut().unwrap().remove("kind");
+    assert_eq!(l.ask(1, "change", "n1", change)["outcome"], "written");
+    assert_eq!(l.ask(1, "delete", "n1", json!({}))["outcome"], "deleted");
+    assert_eq!(ask(&mut l, 3), "written");
+    // Her own stands in place of everyone's.
+    quota(&mut l, "set", "p:ann", json!({"vms": 1}));
+    assert_eq!(ask(&mut l, 4), "written");
+    quota(&mut l, "delete", "p:ann", json!({}));
+    assert_eq!(ask(&mut l, 5), "over_quota");
+    quota(&mut l, "delete", "everyone", json!({}));
+    assert_eq!(ask(&mut l, 5), "written");
+    for n in 2..6 {
+        l.ask(1, "delete", &format!("n{n}"), json!({}));
+    }
+    assert!(!l.view.contains_key("used/p:ann"));
 }

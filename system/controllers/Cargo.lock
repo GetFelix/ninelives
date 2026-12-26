@@ -704,6 +704,7 @@ dependencies = [
 name = "nl-ipam"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "serde",
  "serde_json",
 ]
@@ -723,6 +724,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "toml",
+]
+
+[[package]]
+name = "nl-quota"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -754,6 +763,7 @@ dependencies = [
 name = "nl-vm-placement"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "nl-vm-qemu",
  "serde",
  "serde_json",

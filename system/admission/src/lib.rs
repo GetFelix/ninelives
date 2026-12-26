@@ -23,6 +23,7 @@ mod images;
 mod library;
 mod machines;
 mod networks;
+mod quotas;
 mod vms;
 mod volumes;
 
@@ -170,6 +171,8 @@ pub const TYPES: &[TypeRule] = &[
         &[],
         alerts::delete,
     ),
+    rule(nl_quota::SET, quotas::SET, &[], quotas::set),
+    rule(nl_quota::DELETE, quotas::SET, &[], quotas::delete),
 ];
 
 /// The streams any workload may read though they are another's: the decisions

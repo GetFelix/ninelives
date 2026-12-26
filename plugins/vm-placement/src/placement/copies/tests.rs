@@ -10,6 +10,7 @@ use super::super::{Input, NicOut, VM, VOLUME};
 use super::*;
 use crate::pick::{Machine, PLUGINS, Reason};
 use crate::placement::action;
+use crate::placement::tests::cause;
 
 /// What is kept of copies fits the VMs and volumes that there are. Adds each
 /// machine's parts to `lists`.
@@ -497,6 +498,14 @@ fn a_copy_that_is_kept_is_promised_its_room() {
     run.app();
     let pool = |run: &Run, host: &str| run.p.promised[host].need.pool_bytes;
     let had = pool(&run, "pve-1");
+    let vms = json!({"vms": run.p.vms.len()});
+    run.p.quota(cause(0), nl_quota::SET, "ann", &vms);
+    let over = run.copy(both());
+    assert!(
+        matches!(over, Outcome::Refused(Refusal::OverQuota(_))),
+        "{over:?}"
+    );
+    run.p.quota(cause(0), nl_quota::DELETE, "ann", &json!({}));
     let body = json!({});
     let none = Outcome::Refused(Refusal::NoSuchCopy);
     assert_eq!(run.ask("vm/keep", "shop-try", body.clone()), none);
@@ -513,10 +522,34 @@ fn a_copy_that_is_kept_is_promised_its_room() {
     let facts = Some(machine(8192, 200));
     let host = "pve-1".to_owned();
     run.step(Input::Machine { host, facts });
+    // Its volumes were nobody's until now. Its VMs were theirs all along.
+    let theirs = run.p.used["ann"];
+    let volumes = nl_quota::Quota {
+        volumes: Some(theirs.volumes),
+        ..Default::default()
+    };
+    let everyone = |run: &mut Run, quota: nl_quota::Quota| {
+        let quota = run
+            .p
+            .quota(cause(0), nl_quota::SET, "everyone", &quota.body());
+        assert!(quota.is_some());
+    };
+    everyone(&mut run, volumes);
+    let Outcome::Refused(Refusal::OverQuota(over)) = run.ask("vm/keep", "shop-try", body.clone())
+    else {
+        panic!("{:?}", run.answers());
+    };
+    assert_eq!(over.limit, theirs.volumes);
+    let volumes = nl_quota::Quota {
+        volumes: Some(over.would),
+        ..Default::default()
+    };
+    everyone(&mut run, volumes);
     assert_eq!(
         run.ask("vm/keep", "shop-try", body.clone()),
         Outcome::Changed
     );
+    assert_eq!(run.p.used["ann"].volumes, over.would);
     let desired = run.desired();
     assert_eq!(desired.len(), 5);
     assert!(

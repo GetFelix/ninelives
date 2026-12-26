@@ -415,6 +415,7 @@ fn tried(now: &Placement, name: &str, action: Action) -> (Option<Refusal>, Place
             stream: "undo".to_owned(),
             offset: 0,
         },
+        by: "undo".to_owned(),
         name: name.to_owned(),
         action: checked,
     });

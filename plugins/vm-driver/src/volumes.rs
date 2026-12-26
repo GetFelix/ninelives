@@ -168,11 +168,12 @@ enum Part<'a> {
     Image(&'a str, &'a str),
 }
 
-/// The vars store (read-write, through the page cache, as QEMU opens it),
+/// The vars store, but for a VM with BIOS (read-write, through the page cache, as QEMU opens it),
 /// then each disk as the command line opens it: a volume `O_DIRECT`,
 /// read-only where the disk is; an image read-only.
 fn plan(spec: &VmSpec) -> Vec<Part<'_>> {
-    std::iter::once(Part::Volume(spec.vars.as_str(), false, false))
+    let vars = spec.firmware.vars().into_iter();
+    vars.map(|v| Part::Volume(v, false, false))
         .chain(spec.disks.iter().map(|d| match &d.source {
             Source::Volume(v) => Part::Volume(v.as_str(), d.read_only, true),
             Source::Image { id, namespace } => Part::Image(id.as_str(), namespace.as_str()),
@@ -245,8 +246,11 @@ impl Volumes for StorageLocal {
         spec: &VmSpec,
         version: u64,
         epoch: u64,
-    ) -> Result<(OwnedFd, Vec<OwnedFd>)> {
+    ) -> Result<(Option<OwnedFd>, Vec<OwnedFd>)> {
         let mut fds = self.open_all(spec, version, epoch).await?.into_iter();
+        if spec.firmware.vars().is_none() {
+            return Ok((None, fds.collect()));
+        }
         let vars = fds.next().context("no vars store opened")?;
         let template = self.template.clone();
         let vars = tokio::task::spawn_blocking(move || {
@@ -256,7 +260,7 @@ impl Volumes for StorageLocal {
         })
         .await
         .map_err(|e| anyhow!("vars store: {e}"))??;
-        Ok((vars, fds.collect()))
+        Ok((Some(vars), fds.collect()))
     }
 
     async fn close(&self, vm: &VmId, epoch: u64, _key: &ActionKey) -> Result<Verdict> {

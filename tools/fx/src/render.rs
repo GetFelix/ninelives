@@ -13,6 +13,7 @@ use crate::at::Replayed;
 use crate::run::{Settled, Submitted};
 use crate::whatif::Compared;
 use felixd_core::check::Produced;
+use felixd_core::guest_names::{Bound, Given, GuestNames};
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::whatif::{ChangeKind, Tally, decision_json, show};
 use ninelives_reader::by_call::{self, ByCall, Verdict};
@@ -514,9 +515,16 @@ pub(crate) fn at_text(r: &Replayed) -> String {
     for (from, module) in &r.modules {
         let _ = writeln!(out, "module {} from input {from}", name(module));
     }
-    if r.settings.iter().any(|(_, settings)| !settings.is_empty()) {
-        for (from, settings) in &r.settings {
+    let settings = stretches(&r.given, |g| &g.settings);
+    if settings.iter().any(|(_, settings)| !settings.is_empty()) {
+        for (from, settings) in settings {
             let _ = writeln!(out, "{} from input {from}", settings_line(settings));
+        }
+    }
+    let names = stretches(&r.given, |g| &g.names);
+    if names.iter().any(|(_, names)| !names.is_empty()) {
+        for (from, names) in names {
+            let _ = writeln!(out, "{} from input {from}", names_line(names));
         }
     }
     for note in notes(r) {
@@ -533,6 +541,43 @@ pub(crate) fn at_text(r: &Replayed) -> String {
         );
     }
     out
+}
+
+/// One part of what a workload was given, from each input that changed it.
+fn stretches<T: PartialEq>(given: &[(u64, Given)], part: impl Fn(&Given) -> &T) -> Vec<(u64, &T)> {
+    let mut found: Vec<(u64, &T)> = Vec::new();
+    for (from, given) in given {
+        let part = part(given);
+        if found.last().is_none_or(|(_, last)| *last != part) {
+            found.push((*from, part));
+        }
+    }
+    found
+}
+
+/// Names on one line, each with what it is bound to.
+fn names_line(names: &GuestNames) -> String {
+    if names.is_empty() {
+        return "no names".to_owned();
+    }
+    let each: Vec<String> = names
+        .iter()
+        .map(|(name, binding)| format!("{name} {}", escape(binding.to.to_string().as_bytes())))
+        .collect();
+    format!("names {}", each.join(", "))
+}
+
+/// What a name is bound to, as a spec writes it.
+fn bound_json(to: &Bound) -> Value {
+    let text = |text: &String| escape(text.as_bytes());
+    match to {
+        Bound::Read(stream) => json!({ "read": text(stream) }),
+        Bound::Ask(ask) => json!({ "ask": {
+            "kind": text(&ask.kind),
+            "target": ask.target.as_ref().map(text),
+            "credential": ask.credential.as_ref().map(text),
+        }}),
+    }
 }
 
 /// Settings on one line. A spec holds no secret, so the values are shown.
@@ -555,9 +600,18 @@ pub(crate) fn at_json(r: &Replayed) -> String {
         .iter()
         .map(|(from, module)| json!({ "from": from, "module": name(module) }))
         .collect();
-    let settings: Vec<Value> = r
-        .settings
-        .iter()
+    let names: Vec<Value> = stretches(&r.given, |g| &g.names)
+        .into_iter()
+        .map(|(from, names)| {
+            let each = names.iter();
+            let each: serde_json::Map<String, Value> = each
+                .map(|(name, binding)| (name.to_owned(), bound_json(&binding.to)))
+                .collect();
+            json!({ "from": from, "names": each })
+        })
+        .collect();
+    let settings: Vec<Value> = stretches(&r.given, |g| &g.settings)
+        .into_iter()
         .map(|(from, settings)| {
             let each = settings.iter();
             let each: serde_json::Map<String, Value> = each
@@ -581,6 +635,7 @@ pub(crate) fn at_json(r: &Replayed) -> String {
         "inputs_run": r.steps,
         "modules": modules,
         "settings": settings,
+        "names": names,
         "provisional_upgrade": r.provisional,
         "abi": felixd_runtime::abi(),
         "other_abis": other_abis,
@@ -906,6 +961,9 @@ pub(crate) fn run_text(s: &Submitted) -> String {
             );
         }
     }
+    for unchecked in &s.unchecked {
+        let _ = writeln!(out, "not checked: {}", escape(unchecked.as_bytes()));
+    }
     out
 }
 
@@ -933,6 +991,7 @@ pub(crate) fn run_json(s: &Submitted) -> String {
         "module": s.module,
         "bytes": s.bytes,
         "request": s.request,
+        "unchecked": s.unchecked,
         "complete": true,
     });
     if let (Value::Object(map), Value::Object(more)) = (&mut value, settled) {
@@ -970,6 +1029,7 @@ mod tests {
                 decision: 7,
                 record: 12,
             },
+            unchecked: vec![],
         };
         assert_eq!(
             run_text(&submitted),
@@ -985,6 +1045,11 @@ mod tests {
             (j["request"].as_u64(), j["record"].as_u64()),
             (Some(4), Some(12))
         );
+        submitted.unchecked = vec!["whether a machine\x1b can run it".to_owned()];
+        assert!(run_text(&submitted).ends_with("not checked: whether a machine\\x1b can run it\n"));
+        let j: Value = serde_json::from_str(&run_json(&submitted)).unwrap();
+        assert_eq!(j["unchecked"][0], "whether a machine\\x1b can run it");
+        submitted.unchecked.clear();
         submitted.settled = Settled::Rejected {
             decision: 7,
             reason: "not_owner".to_owned(),
@@ -1183,7 +1248,7 @@ mod tests {
             start: Start::Initial(Initial::NoSnapshot),
             steps: 42,
             modules: vec![(0, "ab".repeat(32))],
-            settings: vec![(0, GuestSettings::default())],
+            given: vec![(0, Given::default())],
             provisional: None,
             other_abis: Vec::new(),
             state,

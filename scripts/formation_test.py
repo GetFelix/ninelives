@@ -96,10 +96,9 @@ machines wrote on their data partitions:
     the first storage machine's felixd took its tokens and wrote itself to
     felixd's nodes cache; and the record came back;
   - a machine cannot grant: the first storage machine is powered off once
-    the rest are checked. Its broker's own refresh token and client
-    certificate, from its data partition, get a control-plane token as the
-    broker does, and that is refused (403) when it tries to write a rule or
-    a grouping at a founder's control plane
+    the rest are checked, and its broker's own control-plane token and
+    client certificate, from its data partition, are refused (403) when
+    they try to write a rule or a grouping at a founder's control plane
     (formation.md, "A storage machine joined after formation": only the
     operator role holds those rights).
 
@@ -883,8 +882,8 @@ class Run:
         self.approvals: dict[str, str] = {}
         self.container = f"ninelives-formation-{os.getpid()}"
         self.dhcp: dhcp_server.Server | None = None
-        self.people: dict[str, tuple[bool, str]] = {}
         self.refused: dict[str, dict[str, str]] = {}
+        self.people: dict[str, tuple[bool, str]] = {}
         self.operator: dict = {}
         self.fx_dir = self.work / "fx"
 
@@ -1403,9 +1402,9 @@ class Run:
             errors = [why]
         else:
             errors = verdict(self.ms, consoles, self.approvals, data, zeros)
-            errors += people_errors(self.people)
             storage = next(x for x in self.ms if x.role == "storage")
             errors += refusal_errors(storage, self.refused.get(storage.name, {}))
+            errors += people_errors(self.people)
             errors += operator_errors(self.ms, self.operator)
             if not zeroed(self.disk(issuer_machine())):
                 errors.append("the issuer's config partition is not zeroed after provisioning")

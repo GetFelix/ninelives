@@ -35,7 +35,7 @@ of the console flows.
   binds as a listening Unix socket in its run directory
   (`plugins/vm-qemu/src/command.rs`, `Fd::Console`). Bytes both ways.
 - **screen**: QEMU's VNC server with no listener (`-vnc none`) and a
-  display device (`-device bochs-display`, which OVMF drives). A client is
+  display device (`-device bochs-display`, which OVMF drives, or a VGA card for a VM with BIOS). A client is
   added only through QMP's `add_client` with `protocol: vnc`,
   `skipauth: true` and a descriptor passed with `getfd`, so the only way to
   QEMU's screen is a descriptor the driver chose to pass. The person's

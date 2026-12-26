@@ -5,6 +5,7 @@ const GIB: u64 = 1 << 30;
 
 fn found(devices: &[(&str, u64)]) -> Found {
     Found {
+        unchecked: false,
         devices: devices.iter().map(|(n, s)| ((*n).to_owned(), *s)).collect(),
         taken: Some(1_798_146_240),
         data: Some(

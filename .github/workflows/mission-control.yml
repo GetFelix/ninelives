@@ -141,22 +141,25 @@ jobs:
           # Of the version images/tools.toml names.
           WASM_TOOLS_SHA256: 655b8df67d54c3ef9b52fc237c4e94bbfbb5f5f43825245cb0940a7002a9ed65
         run: |
-          read -r url sha commit wasm_tools module < <(python3 -I - <<'P'
-          import tomllib
+          read -r url sha commit wasm_tools ships module < <(python3 -I - <<'P'
+          import pathlib, re, tomllib
           c = next(c for c in tomllib.load(open("images/components.toml", "rb"))["component"] if c["name"] == "felixd")
           s = tomllib.load(open("images/tools.toml", "rb"))["smoke"]
           x = c["artifacts"]["x86_64"]
-          entry = tomllib.load(open("library/entries/getfelix/threshold-alert.toml", "rb"))
+          text = pathlib.Path("library/entries/getfelix/threshold-alert.toml").read_text()
+          entry = tomllib.loads(text)
+          # An entry keeps its module when the image's felixd moves on.
+          ships = re.search(r"^# The module is threshold\.wasm of felixd ([0-9a-z.-]+),", text).group(1)
           module = entry["program"][0]["module"].removeprefix("sha256:")
-          print(x["url"], x["sha256"], s["felixd_commit"], s["wasm_tools"], module)
+          print(x["url"], x["sha256"], s["felixd_commit"], s["wasm_tools"], ships, module)
           P
           )
           cd "$RUNNER_TEMP"
           curl -fsSLo felixd.tgz "$url"
           echo "$sha  felixd.tgz" | sha256sum -c -
           mkdir -p release wasm felixd-src
-          # The module of the entry the check starts, from the same release.
-          curl -fsSLo threshold.wasm "${url%/*}/threshold.wasm"
+          # The module of the entry the check starts, from the release that ships it.
+          curl -fsSLo threshold.wasm "https://github.com/GetFelix/felixd/releases/download/v$ships/threshold.wasm"
           echo "$module  threshold.wasm" | sha256sum -c -
           tar -xzf felixd.tgz -C release --strip-components=1
           git init -q felixd-src

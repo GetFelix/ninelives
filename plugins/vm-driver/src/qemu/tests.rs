@@ -239,9 +239,10 @@ impl Volumes for FakeVolumes {
     async fn opened(&self, vm: &VmId) -> Result<Option<u64>> {
         Ok(self.open.lock().unwrap().get(vm.as_str()).copied())
     }
-    async fn fds(&self, spec: &VmSpec, _: u64, e: u64) -> Result<(OwnedFd, Vec<OwnedFd>)> {
+    async fn fds(&self, spec: &VmSpec, _: u64, e: u64) -> Result<(Option<OwnedFd>, Vec<OwnedFd>)> {
         self.check(e)?;
-        Ok((null(), spec.disks.iter().map(|_| null()).collect()))
+        let vars = spec.firmware.vars().map(|_| null());
+        Ok((vars, spec.disks.iter().map(|_| null()).collect()))
     }
     async fn close(&self, vm: &VmId, e: u64, _: &ActionKey) -> Result<Verdict> {
         if let Err(refused) = self.check(e) {
@@ -280,6 +281,7 @@ pub(super) fn spec() -> VmSpec {
         vcpus: 2,
         memory_mib: 1024,
         disks: vec![Disk {
+            bus: nl_vm_qemu::Bus::Virtio,
             source: Source::Volume("web-1-root".into()),
             serial: "root".into(),
             read_only: false,
@@ -289,7 +291,9 @@ pub(super) fn spec() -> VmSpec {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, 1]).unwrap(),
             vlan: 120,
         }],
-        vars: "web-1-vars".into(),
+        firmware: nl_vm_qemu::Firmware::Uefi {
+            vars: "web-1-vars".into(),
+        },
         cloud_init: Some(CloudInit {
             user: "nl".into(),
             ssh_keys: vec![],

@@ -385,3 +385,48 @@ fn a_person_has_no_more_networks_than_their_quota() {
     }
     assert!(!l.view.contains_key("used/p:ann"));
 }
+
+/// vm-ha's move of a VM's port is said to be done, on the machine it names,
+/// and taken out with vm-ha's own; the VM's leases stay as they are.
+#[test]
+fn a_port_moved_for_vm_ha() {
+    let mut log = Log::new();
+    log.ask(1, "create", "office", office());
+    log.vm(2, "web", Some(json!([card(0, 1)])));
+    let leases = log.view.clone();
+    let moved = json!({"format": 1, "from": "pve-1", "to": "pve-2"}).to_string();
+    let keys = log.read(HA, 3, "port/web", moved.as_bytes()).unwrap();
+    assert_eq!(keys, ["port/web"]);
+    assert_eq!(
+        log.view["port/web"],
+        json!({"format": 1, "machine": "pve-2"})
+    );
+    let mut without = log.view.clone();
+    without.remove("port/web");
+    assert_eq!(without, leases);
+    // Its other keys, and what doesn't read, aren't moves.
+    assert_eq!(
+        log.read(HA, 4, "report/web", b"{}").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        log.read(HA, 4, "start/v1", moved.as_bytes()).unwrap(),
+        Vec::<String>::new()
+    );
+    for bad in [
+        &b"{\"format\": 1}"[..],
+        b"{\"format\": 2, \"to\": \"x\"}",
+        b"{\"format\": 1, \"to\": \"\"}",
+    ] {
+        assert!(matches!(
+            log.read(HA, 5, "port/web", bad),
+            Err(NotTaken::Unreadable(_))
+        ));
+    }
+    assert!(matches!(
+        log.read(HA, 5, "port/a/b", moved.as_bytes()),
+        Err(NotTaken::Unreadable(_))
+    ));
+    assert_eq!(log.read(HA, 6, "port/web", b"").unwrap(), ["port/web"]);
+    assert!(!log.view.contains_key("port/web"));
+}

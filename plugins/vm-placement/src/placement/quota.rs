@@ -59,10 +59,29 @@ impl Vol {
     /// A clone that was made for a try takes nothing until it is kept: no room is
     /// promised to it.
     pub(super) fn used(&self) -> Used {
-        match self.of_try {
+        match self.rare.of_try {
             Some(_) => Used::default(),
-            None => volume(self.bytes),
+            None => self.used_at(self.bytes),
         }
+    }
+
+    /// What it would take if it were `bytes` long. Each of its snapshots takes its
+    /// whole length too, and one of two copies takes its own twice.
+    pub(super) fn used_at(&self, bytes: u64) -> Used {
+        let first = match self.rare.two {
+            Some(_) => volume(bytes).plus(&room(bytes)),
+            None => volume(bytes),
+        };
+        let snaps = self.rare.past.snaps.iter();
+        snaps.fold(first, |all, s| all.plus(&room(s.bytes)))
+    }
+}
+
+/// `bytes` more of a volume.
+pub(super) fn room(bytes: u64) -> Used {
+    Used {
+        volumes: 0,
+        ..volume(bytes)
     }
 }
 

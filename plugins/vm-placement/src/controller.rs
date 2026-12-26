@@ -18,8 +18,8 @@ use sha2::{Digest as _, Sha256};
 use crate::body::vm_name_ok;
 use crate::pick::Machine;
 use crate::placement::{
-    Answer, COUNTED, Cause, Image, Input, NetAddr, NicOut, Of, Outcome, Output, Placement,
-    where_key,
+    Answer, COUNTED, Cause, Copied, FORGET, Image, Input, NetAddr, NicOut, Of, Outcome, Output,
+    Placement, where_key,
 };
 use crate::read::{self, Facts};
 
@@ -36,6 +36,10 @@ pub const OBSERVED: [(&str, &str); 2] = [
 
 /// What the image library writes for other workloads.
 pub const IMAGES: &str = "wl.images.out";
+/// volume-copies' output: each volume of two copies, `volume/<id>`.
+pub const COPIES: &str = "wl.volume-copies.out";
+/// vm-ha's output: a VM started on another machine, `moved/<vm>`.
+pub const HA: &str = "wl.vm-ha.out";
 /// The key of an image on [`IMAGES`]. Its entry, `entry/`, is for the machines.
 const IMAGE: &str = "image/";
 
@@ -132,6 +136,11 @@ pub struct Controller {
     placement: Placement,
     /// The drivers that said what their machine has, by machine and plugin.
     drivers: BTreeMap<String, BTreeMap<String, Driver>>,
+    /// The drivers of machines that are gone for good. Nothing they say counts
+    /// again: a machine that comes back under its name is another one, with
+    /// another incarnation and so other drivers.
+    #[serde(default)]
+    forgotten: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +154,27 @@ struct Decision {
     key: Option<String>,
     #[serde(default)]
     body: Value,
+}
+
+#[derive(Deserialize)]
+struct CopiesWire {
+    format: u32,
+    #[serde(default)]
+    hosts: BTreeSet<String>,
+    record: CopiesRecord,
+}
+
+#[derive(Deserialize)]
+struct CopiesRecord {
+    #[serde(default)]
+    placed: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+struct MovedWire {
+    format: u32,
+    number: u64,
+    machine: String,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +230,8 @@ impl Controller {
             DECISIONS => self.decided(read)?,
             NETWORKS => self.network(read)?,
             IMAGES => self.image(read)?,
+            COPIES => self.copies(read)?,
+            HA => self.moved(read)?,
             stream => match OBSERVED.iter().find(|(s, _)| *s == stream) {
                 Some((_, plugin)) => self.observed(settings, plugin, read)?,
                 None => return Err(NotTaken::Input(stream.to_owned())),
@@ -245,6 +277,28 @@ impl Controller {
         let (Some(name), Some(by)) = (decision.key, decision.requester) else {
             return Err(NotTaken::Unreadable("a request without a key or who asked"));
         };
+        if kind == FORGET {
+            let host = name.clone();
+            let out = self.placement.step(Input::Decision {
+                cause: Cause {
+                    stream: read.stream.to_owned(),
+                    offset: read.offset,
+                    request: decision.request,
+                },
+                by,
+                of: Of::Machine,
+                name,
+                action,
+            });
+            let forgotten = out.iter().any(|o| {
+                matches!(o, Output::Answer(a) if matches!(a.outcome, Outcome::Forgotten { .. }))
+            });
+            if forgotten && let Some(drivers) = self.drivers.remove(&host) {
+                self.forgotten
+                    .extend(drivers.into_values().map(|d| d.principal));
+            }
+            return Ok(out);
+        }
         Ok(self.placement.step(Input::Decision {
             cause,
             by,
@@ -350,6 +404,52 @@ impl Controller {
         }))
     }
 
+    /// volume-copies' record of a volume of two copies: its machines, and
+    /// those with a current copy.
+    fn copies(&mut self, read: Read) -> Result<Vec<Output>, NotTaken> {
+        let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+        let Some(id) = key.strip_prefix("volume/") else {
+            return Ok(Vec::new());
+        };
+        let copies = match read.payload {
+            [] => None,
+            bytes => {
+                let wire = serde_json::from_slice(bytes)
+                    .ok()
+                    .filter(|c: &CopiesWire| c.format == 1)
+                    .ok_or(NotTaken::Unreadable("it isn't a volume of two copies"))?;
+                Some(Copied {
+                    placed: wire.record.placed,
+                    hosts: wire.hosts,
+                })
+            }
+        };
+        Ok(self.placement.step(Input::Copies {
+            id: id.to_owned(),
+            copies,
+        }))
+    }
+
+    /// vm-ha's start of a VM on another machine. A deleted one's is nothing.
+    fn moved(&mut self, read: Read) -> Result<Vec<Output>, NotTaken> {
+        let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+        let Some(vm) = key.strip_prefix("moved/") else {
+            return Ok(Vec::new());
+        };
+        if read.payload.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wire = serde_json::from_slice(read.payload)
+            .ok()
+            .filter(|m: &MovedWire| m.format == 1)
+            .ok_or(NotTaken::Unreadable("it isn't a VM's new start"))?;
+        Ok(self.placement.step(Input::Moved {
+            vm: vm.to_owned(),
+            number: wire.number,
+            machine: wire.machine,
+        }))
+    }
+
     /// A driver's event. It counts only from the driver of the machine it
     /// speaks for, which is known by what that driver said of its machine.
     fn observed(
@@ -363,6 +463,9 @@ impl Controller {
         let publisher = read
             .publisher
             .ok_or(NotTaken::Unreadable("nobody knows who published it"))?;
+        if self.forgotten.contains(publisher) {
+            return Err(NotTaken::Unreadable("its machine is gone for good"));
+        }
         let known = |c: &Self| {
             let driver = c.drivers.get(&event.host).and_then(|d| d.get(plugin));
             driver.is_some_and(|d| d.principal == publisher)
@@ -495,6 +598,21 @@ fn written(output: Output) -> Written {
         Output::Volume { name, volume } => {
             (To::Out, format!("volume/{name}"), volume.map(|v| v.write()))
         }
+        Output::Copies { id, make } => {
+            let value = make.map(|(length, labels, name)| {
+                bytes(&json!({"format": 1, "length": length, "labels": labels, "name": name}))
+            });
+            (To::Out, format!("copies/{id}"), value)
+        }
+        Output::Start {
+            id,
+            number,
+            machine,
+        } => {
+            let value = json!({"format": 1, "number": number, "machine": machine});
+            (To::Out, format!("start/{id}"), Some(bytes(&value)))
+        }
+        Output::Ha { vm, ha } => (To::Out, format!("ha/{vm}"), ha.map(|h| h.write())),
     };
     Written { to, key, value }
 }
@@ -529,6 +647,7 @@ fn answer(a: &Answer) -> Vec<u8> {
         Of::Volume => "volume",
         Of::Copy => "copy",
         Of::Quota => "quota",
+        Of::Machine => "machine",
     };
     said.insert(of.to_owned(), a.name.as_str().into());
     let mut on = |host: &str| said.insert("host".to_owned(), host.into());
@@ -554,6 +673,15 @@ fn answer(a: &Answer) -> Vec<u8> {
         }
         Outcome::Deleting => "deleting",
         Outcome::Deleted => "deleted",
+        Outcome::Taking => "taking",
+        Outcome::Taken => "taken",
+        Outcome::Restoring => "restoring",
+        Outcome::Restored => "restored",
+        Outcome::Forgotten { vms, volumes } => {
+            said.insert("vms".to_owned(), json!(vms));
+            said.insert("volumes".to_owned(), json!(volumes));
+            "forgotten"
+        }
         Outcome::Refused(why) => {
             said.insert("word".to_owned(), why.word().into());
             said.insert("reason".to_owned(), why.to_string().into());

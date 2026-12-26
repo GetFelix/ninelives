@@ -1,8 +1,14 @@
 use super::*;
 
 #[test]
-fn every_fetch_is_refused_as_retired() {
-    let (message, note) = fetch();
-    assert!(matches!(message, Message::Refused(Refusal::BadRequest)));
-    assert_eq!(note, Note::Refused(Why::Retired));
+fn what_each_refusal_says() {
+    assert_eq!(refusal(Why::Retired), Refusal::BadRequest);
+    assert_eq!(refusal(Why::NoBrokers), Refusal::Retry(NONE_YET));
+    for why in [
+        assertion::Why::NotCurrent,
+        assertion::Why::Kind,
+        assertion::Why::Superseded,
+    ] {
+        assert_eq!(refusal(Why::Certificate(why)), Refusal::TokenRefused);
+    }
 }

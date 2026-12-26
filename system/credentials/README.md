@@ -10,6 +10,7 @@ A library that opens nothing and reads no clock. No `unsafe`.
 | `sealed` | A value, encrypted on the device of the person who sets it, bound to its name, version and targets. Its data key, sealed with HPKE to each core machine and to the recovery key |
 | `request` | `credential/set`, `make`, `end` and `delete`: the body on the log, what the person signs, and the check of who signed |
 | `book` | `Book`: the rules by which a core machine takes a version in or ends it. `Books`: what all of them say, and so which version is in use |
+| `machine` | One core machine: its book, what it heard, and what it says to the others, from a new cluster's first book on |
 | `says` | What a core machine states under the credentials root: its sealing key, what it wrote, a value it drew, and its whole book for one that begins a new one |
 | `ask` | A service's question, each rule for giving a value, and the answer |
 | `cert`, `name`, `target` | Signatures and the certificates behind them, full names, and where a value may go |
@@ -28,5 +29,8 @@ order of arrival, with a machine lost at any point. The other puts a storage mac
 between the core machines that shows them whatever it likes, late, twice or never, while
 they lose their books and start again. In neither does a version ever have two values.
 
-**Not yet:** the service, the certificate kind, the requests in admission, and the first
-book of a core machine that is the only one and was replaced, which an operator signs.
+The service that runs this on the core machines is
+[`credentials-service/`](../credentials-service/).
+
+**Not yet:** the requests in admission, and the first book of a core machine that is the
+only one and was replaced, which an operator signs.

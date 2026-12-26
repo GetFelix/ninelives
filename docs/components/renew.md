@@ -239,6 +239,27 @@ the half life, by its member's place among the control-plane members. With
 the jitter, the last renews at most 17 hours into its 24. How the helper
 learns the place is open, below; the stagger lands with the restart.
 
+## The brokers
+
+A service that is a client of the storage brokers starts from
+`FELIX_BROKERS` in `join/env`, written once at the join. Its helper asks the
+issuer for the list as it is now ([issuer.md](issuer.md#fetch-the-storage-brokers)):
+at its start, each minute while there is no storage broker yet, and else
+every hour. It keeps the answer in the service's credential directory, as
+`credentials/<service>/brokers`, replaced whole, and only when it differs.
+The service's launcher puts it in the place of the join's value at the next
+start ([init.md](init.md#launchers)), so a service that runs isn't disturbed:
+it learns of new brokers from the ones it is connected to.
+
+This is what starts the first core machine's programs. Its felixd exits
+without a broker and is started again within 30 seconds, and one of those
+starts, after the first storage machine has joined, finds the list.
+
+The helper takes only addresses with ports, and so does the launcher. A
+refusal, or an issuer that is away, leaves the list as it is. Nothing
+depends on the answer being right: a broker has to show a certificate of the
+cluster's.
+
 ## Privileges
 
 | | |
@@ -264,7 +285,7 @@ learns the place is open, below; the stagger lands with the restart.
 5. The image: `nl-renew` installed, its seccomp profile, a qemu test that
    renews felixd's certificate.
 6. The control plane's restart, with the stagger by member.
-7. Assert and Fetch, and the trust inbox.
+7. Assert and Fetch, and the trust inbox. Fetch for the storage brokers is built.
 
 ## Open questions
 

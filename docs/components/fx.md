@@ -1399,8 +1399,10 @@ Decided:
   - *The programs.* `--programs` is a directory with `admission.wasm` and one
     module for each program in fx's table (`cluster/programs.rs`): `ipam`,
     `vm-placement` and `images`. fx asks for each with `felixd run`, with the inputs,
-    settings and views in that table, and waits for admission's answer. A run
-    that failed part way is repeated as it was.
+    settings and views in that table, and waits for admission's answer.
+    The first can take ten minutes: a core machine's felixd gets the rights
+    that `felixd init` gave its role with the next refresh of its token. A
+    run that failed part way is repeated as it was.
 - **Removing an operator.** Issuer first, so no new assertion is signed, then
   `nl-people`, so no new client certificate is, then Felix, whose revocation
   cutoff also refuses an assertion signed before it (as [replacing a
@@ -1465,8 +1467,9 @@ none. A role that a group is assigned reaches only the principals assigned
 it directly, and `fx grant` says so.
 
 **Grants.** Only those admission's rules ask for: `vm.create`,
-`vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `volume.create`,
-`volume.grow`, `volume.delete`, `volume.attach`, `network.create`,
+`vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `vm.backup`, `volume.create`,
+`volume.grow`, `volume.delete`, `volume.attach`, `volume.force`,
+`volume.snapshot`, `volume.rollback`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
 `node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,

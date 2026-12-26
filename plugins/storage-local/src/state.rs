@@ -38,8 +38,9 @@ pub struct Record {
     pub length: u64,
     /// Deleted volumes keep their record, so a late step on the id is refused.
     pub deleted: bool,
-    /// The VM the volume belongs to, set when it is made: it is handed to
-    /// that VM's QEMU only (storage-local.md, L2).
+    /// The VM the volume belongs to: it is handed to that VM's QEMU only
+    /// (storage-local.md, L2). None until the first VM has a volume that was
+    /// made from a snapshot, and until then nobody is handed it.
     pub owner: Option<VolumeId>,
     /// Set on a volume of a copy made for a try.
     pub of_try: Option<OfTry>,
@@ -58,6 +59,10 @@ pub struct Record {
     /// before the file is replaced and cleared after, so while it is set the
     /// file may be the old one or the snapshot, and nobody opens it.
     pub rolling: Option<VolumeId>,
+    /// The number of the last roll back that was finished, 0 if none ever was.
+    /// Each has a higher one than the last, so one that is asked for again, long
+    /// after its key has dropped out, isn't done twice.
+    pub rolled: u64,
     /// Recent step keys, oldest first.
     pub keys: VecDeque<Key>,
 }
@@ -113,6 +118,9 @@ impl Record {
                 if self.attached { "yes" } else { "no" }
             ));
         }
+        if self.rolled > 0 {
+            s.push_str(&format!("rolled {}\n", self.rolled));
+        }
         for (name, length) in &self.snapshots {
             s.push_str(&format!("snapshot {name} {length}\n"));
         }
@@ -156,8 +164,10 @@ impl Record {
         let mut owner = None;
         let mut of_try = None;
         let mut attach = None;
+        let mut rolled = None;
         for line in lines {
-            let later = !snapshots.is_empty() || rolling.is_some() || !keys.is_empty();
+            let later =
+                rolled.is_some() || !snapshots.is_empty() || rolling.is_some() || !keys.is_empty();
             if let Some(name) = line.strip_prefix("owner ") {
                 if owner.is_some() || of_try.is_some() || attach.is_some() || later {
                     return Err(bad("a second or late owner"));
@@ -210,6 +220,14 @@ impl Record {
                     _ => return Err(bad("attached is not yes or no")),
                 };
                 attach = Some((epoch, version, now));
+                continue;
+            }
+            if let Some(number) = line.strip_prefix("rolled ") {
+                if later {
+                    return Err(bad("a second or late rolled"));
+                }
+                let number = number.parse().map_err(|_| bad("rolled is not a number"))?;
+                rolled = Some(number);
                 continue;
             }
             if let Some(name) = line.strip_prefix("rolling ") {
@@ -275,6 +293,7 @@ impl Record {
             attached,
             snapshots,
             rolling,
+            rolled: rolled.unwrap_or(0),
             keys,
         };
         // One text for one record: no `+5`, `05` or carriage returns.

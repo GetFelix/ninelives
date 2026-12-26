@@ -23,6 +23,8 @@ use crate::{Kind, Network, Range, body};
 pub const DECISIONS: &str = "wl.admission.out";
 /// What vm-placement writes for other workloads.
 pub const PLACEMENT: &str = "wl.vm-placement.out";
+/// What vm-ha writes: a VM's port to move to another machine, `port/<vm>`.
+pub const HA: &str = "wl.vm-ha.out";
 
 /// The key of a VM's NICs on [`PLACEMENT`].
 pub const NICS: &str = "nics/";
@@ -198,6 +200,7 @@ impl Controller {
         match read.stream {
             DECISIONS => self.decided(read),
             PLACEMENT => self.placed(read),
+            HA => moved(read),
             other => Err(NotTaken::Input(other.to_owned())),
         }
     }
@@ -443,6 +446,39 @@ fn record(read: Read, input: Input) -> Record {
         },
         input,
     }
+}
+
+#[derive(Deserialize)]
+struct PortWire {
+    format: u32,
+    to: String,
+}
+
+/// vm-ha's move of a VM's port to the machine it restarts the VM on
+/// (vm-ha.md): the port is said to be there, `port/<vm>` `{"format": 1,
+/// "machine"}`, which vm-ha waits for before the VM's new start. Its leases
+/// stay: they are the VM's, not a machine's, and the responder of the
+/// machine that vm-placement then lists the VM on serves them
+/// (guest-leases.md). Taken out once vm-ha takes its own out.
+fn moved(read: Read) -> Result<Vec<Written>, NotTaken> {
+    let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+    let Some(vm) = key.strip_prefix("port/") else {
+        return Ok(Vec::new());
+    };
+    if vm.is_empty() || vm.contains('/') {
+        return Err(NotTaken::Unreadable("its key isn't a VM's"));
+    }
+    let value = match read.payload {
+        [] => None,
+        bytes => {
+            let wire = serde_json::from_slice(bytes)
+                .ok()
+                .filter(|p: &PortWire| p.format == 1 && !p.to.is_empty())
+                .ok_or(NotTaken::Unreadable("it isn't a port's move"))?;
+            Some(json!({"format": 1, "machine": wire.to}))
+        }
+    };
+    Ok(vec![kept(key.to_owned(), value)])
 }
 
 fn kept(key: String, value: Option<Value>) -> Written {

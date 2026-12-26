@@ -307,7 +307,10 @@ fn a_deleted_vm_is_not_started_again_and_frees_its_room() {
         machine: "b".into(),
     };
     assert!(s.step(moved).is_empty());
-    assert_eq!(s.used("b"), Need::default());
+    assert_eq!(
+        s.used().get("b").copied().unwrap_or_default(),
+        Need::default()
+    );
 }
 
 #[test]

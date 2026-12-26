@@ -88,9 +88,13 @@ networks.
 
 ### The controller
 
-`ipam` is a felixd workload in the `system` namespace with two inputs:
+`ipam` is a felixd workload in the `system` namespace with three inputs:
 admission's decisions (`wl.admission.out`), of which it takes the accepted requests about
-networks, and what vm-placement writes for others (`wl.vm-placement.out`), of
+networks; vm-ha's (`wl.vm-ha.out`), of which it takes `port/<vm>`, a VM's
+port to move to the machine vm-ha restarts it on (vm-ha.md), and answers
+`port/<vm>` `{"format": 1, "machine"}` before vm-ha writes the new start,
+its leases unchanged, since they are the VM's and the responder of the
+machine it is then listed on serves them; and what vm-placement writes for others (`wl.vm-placement.out`), of
 which it takes `nics/<vm>`:
 
 ```json

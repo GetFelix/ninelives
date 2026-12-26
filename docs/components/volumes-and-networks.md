@@ -70,9 +70,9 @@ One intake and one form, as for every request
 
 | Type | Body | Grant on `volume:<name>` | First version |
 |---|---|---|---|
-| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot or a backup); `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. `from` a backup comes with backups |
+| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot, `<volume>/<snapshot>`) or a backup; `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. One from a backup comes with backups |
 | `ninelives:volume/grow@1` | `size_gib`, larger than now | `volume.grow` | Yes, seen by the VM at its next start |
-| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes. While its VM runs, once measured (0033) |
+| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes, while no VM has it open. While its VM runs, once measured (0033) |
 | `ninelives:volume/rollback@1` | `name` | `volume.rollback` | Yes, while no VM has it open |
 | `ninelives:vm/snapshot@1` (key: the VM) | `name` | `vm.snapshot` | Second. All its volumes at one moment |
 | `ninelives:volume/delete-snapshot@1` | `name` | `volume.snapshot` | Yes |
@@ -423,6 +423,9 @@ operator sets one, for a person or for everyone:
 - **Everything there is counts**, a VM that is off too: whoever has it may start it.
   A thing counts for whoever it belongs to, whoever asks for a change of it, and until
   it is gone from its machine.
+- **A snapshot counts** for the length its volume had, in `volumes_gib`, and a volume of
+  two copies counts its length twice there: that is the room they are promised. A roll
+  back to a longer one is held against the quota too.
 - **A copy made for a try** counts its VMs, and its volumes once it is kept: until then
   no room is promised to them ([copies-and-undo.md](copies-and-undo.md)).
 

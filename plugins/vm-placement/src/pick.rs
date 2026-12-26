@@ -1,8 +1,8 @@
 //! Which machine a VM goes to, and why each other one was passed over.
 //!
-//! The rule is the same on every replay: only facts on the log, the time the
-//! broker put on each record and the controller's own record of what it
-//! promised count, never a clock or what a machine says it uses now. A machine
+//! The rule is the same on every replay: only facts on the log, the times the
+//! broker put on them and the controller's own record of what it promised
+//! count, never a clock or what a machine says it uses now. A machine
 //! fits when it carries both plugins, was heard from lately, has every label
 //! asked for, and room for the VM beside everything promised on it already. Of those that fit, the one with the most memory left after
 //! the VM takes it; then the one with fewest VMs; then the first by name.
@@ -25,9 +25,42 @@ pub struct Machine {
     pub labels: BTreeSet<String>,
     /// The plugins whose host part it runs.
     pub plugins: BTreeSet<String>,
-    /// When it was last heard from, in milliseconds: the last word of the
-    /// driver that has been silent longest.
-    pub heard_ms: u64,
+    /// When each plugin's driver there last spoke, by [`Clocks`].
+    pub heard: BTreeMap<String, u64>,
+}
+
+/// A clock for each plugin's stream of events, in milliseconds, which only what
+/// is on that stream moves on. The controller reads its inputs unevenly: after
+/// an outage, or while one stream is flooded, it can read a request long before
+/// the reports that were written before it. By any other clock every machine
+/// would seem quiet then.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Clocks(BTreeMap<String, Clock>);
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct Clock {
+    now: u64,
+    /// The broker's time of the newest record.
+    newest: u64,
+}
+
+/// The most that one record moves its clock on. It is more than the time between
+/// two reports of one machine, and so little that an outage makes none quiet.
+pub const MOST_MS: u64 = 150 * 1000;
+
+impl Clocks {
+    /// A driver of `plugin` spoke at `at_ms`, by the broker. Gives its clock.
+    pub fn spoke(&mut self, plugin: &str, at_ms: u64) -> u64 {
+        let clock = self.0.entry(plugin.to_owned()).or_default();
+        let passed = at_ms.saturating_sub(clock.newest).min(MOST_MS);
+        clock.now = clock.now.saturating_add(passed);
+        clock.newest = clock.newest.max(at_ms);
+        clock.now
+    }
+
+    fn now(&self, plugin: &str) -> u64 {
+        self.0.get(plugin).map_or(0, |c| c.now)
+    }
 }
 
 /// How long a machine is counted on after its last word. Its drivers say every
@@ -44,9 +77,11 @@ impl Machine {
         }
     }
 
-    /// Why nothing new goes there at `now_ms`, if it is quiet: it may be off.
-    pub fn quiet(&self, now_ms: u64) -> Option<Reason> {
-        let silent = now_ms.saturating_sub(self.heard_ms);
+    /// Why nothing new goes there, if one of its drivers is quiet: it may be
+    /// off.
+    pub fn quiet(&self, clocks: &Clocks) -> Option<Reason> {
+        let silent = |(plugin, heard): (&String, &u64)| clocks.now(plugin).saturating_sub(*heard);
+        let silent = self.heard.iter().map(silent).max()?;
         let minutes = silent / 60_000;
         (silent > QUIET_MS).then_some(Reason::Quiet { minutes })
     }
@@ -149,13 +184,13 @@ pub fn choose(
     promised: &BTreeMap<String, Promised>,
     need: Need,
     labels: &BTreeSet<String>,
-    now_ms: u64,
+    clocks: &Clocks,
 ) -> (Option<String>, Vec<(String, Reason)>) {
     let mut fits = Vec::new();
     let mut passed_over = Vec::new();
     for (name, machine) in machines {
         let p = promised.get(name).copied().unwrap_or_default();
-        let quiet = machine.quiet(now_ms);
+        let quiet = machine.quiet(clocks);
         match quiet.or_else(|| passed(machine, p.need, need, labels)) {
             Some(reason) => passed_over.push((name.clone(), reason)),
             None => {

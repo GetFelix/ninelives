@@ -3668,6 +3668,10 @@ jobs:
           (cd plugins/vm-import && rustup toolchain install &&
             cargo run --release --locked --example unpack -- "$(ls "$RUNNER_TEMP"/vms/guest/*.qcow2)" "$RUNNER_TEMP/vms/guest.raw")
       - name: A VM is made and used
+        # On main also a second compute machine, and one that loses its power
+        # for good: about half an hour more.
+        env:
+          ALSO: ${{ github.event_name != 'pull_request' && '--failover' || '' }}
         run: |
           set -o pipefail
           if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, slow"; fi
@@ -3679,7 +3683,7 @@ jobs:
             --issuer-image "$(ls "$RUNNER_TEMP"/vms/issuer-image/*-issuer-x86_64.raw)" \
             --ceremony-bin issuer/target/debug/nl-test-ceremony --fx-bin "$tools/fx" --felixd "$tools/felixd" \
             --programs "$tools/programs" --guest-image "$RUNNER_TEMP/vms/guest.raw" \
-            --work "$RUNNER_TEMP/vms/work" --out "$RUNNER_TEMP/vms/out" 2>&1 | tee "$RUNNER_TEMP/vms/vms.txt"
+            ${ALSO:+"$ALSO"} --work "$RUNNER_TEMP/vms/work" --out "$RUNNER_TEMP/vms/out" 2>&1 | tee "$RUNNER_TEMP/vms/vms.txt"
       - name: Summary
         if: always()
         run: |

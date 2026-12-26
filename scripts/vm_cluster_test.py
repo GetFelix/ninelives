@@ -5,7 +5,7 @@
                          --issuer-image ISSUER.raw --ceremony-bin nl-test-ceremony
                          --fx-bin fx --felixd felixd --programs DIR
                          --guest-image DEBIAN.raw --out DIR
-                         [--felixctl IMAGE@sha256:...] [--work DIR]
+                         [--failover] [--felixctl IMAGE@sha256:...] [--work DIR]
 
 `run`, as root on a Linux host with docker, brings up a cluster as
 formation_test.py does (an issuer, a core and a storage machine, and `fx
@@ -28,6 +28,16 @@ for a first VM:
      gave the VM and writes a file. The VM is stopped and started with fx and
      the file is still there.
 
+With --failover also:
+
+  6. A second machine of the compute image joins, `fx volume create --copies 2`
+     makes a volume kept on both, and a second VM boots from it and writes a
+     file.
+  7. Once both copies are up to date the machine that VM is on loses its power,
+     for good. The VM starts on the other machine by itself, at the same
+     address, and the file is there. That takes about eight minutes, since a
+     machine is taken for lost six minutes after its last word.
+
 It passes when each of these held. The VM runs with KVM in a machine that is
 itself a VM, so the host's KVM has to nest; without one the machines are
 emulated, and so is the nesting, which takes about an hour.
@@ -44,6 +54,7 @@ import pathlib
 import re
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -55,11 +66,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import formation_test as ft  # noqa: E402
 import join_test as jt  # noqa: E402
 
-WORKER = ft.Machine("worker-1", "worker", 31)
+WORKER, SECOND = ft.Machine("worker-1", "worker", 31), ft.Machine("worker-2", "worker", 32)
 # The worker's disk: the volume, the guest's image in it and room to spare.
 DISK_GIB = 12
 VOLUME_GIB = 4
 WORKER_MIB = 4096
+# With --failover each of the two workers has a volume more to hold, and less
+# memory, so that all five machines fit a CI runner.
+PAIR_DISK_GIB, PAIR_WORKER_MIB = 16, 3072
 MODULES = ("admission.wasm", "vm-placement.wasm", "ipam.wasm", "images.wasm", "tunnel.wasm", "volume-copies.wasm",
            "vm-ha.wasm")
 GRANTS = ("network.create", "network.vlan", "network.attach", "volume.create", "volume.attach",
@@ -73,6 +87,9 @@ HOSTS, HOSTS_MARK = pathlib.Path("/etc/hosts"), " # vm_cluster_test\n"
 KEPT = "/var/lib/kept"
 # Seconds with KVM; SLOW times as long without.
 PROGRAMS_WAIT, WORKER_WAIT, ASK_WAIT, VM_WAIT, SSH_WAIT = 300, 300, 300, 180, 300
+# Until a second copy is up to date, and until a lost machine's VM is reached on
+# another.
+COPY_WAIT, MOVE_WAIT = 600, 1200
 SLOW = 6
 
 
@@ -90,6 +107,18 @@ def is_running(line: str) -> bool:
 
 def is_stopped(line: str) -> bool:
     return line.startswith("wants off; stopped")
+
+
+def runs_on(line: str) -> str | None:
+    """The machine that a running VM's line names."""
+    m = re.match(r"wants on; running on (\S+)", line)
+    return m.group(1) if m else None
+
+
+def copies_ready(listing: str, volume: str) -> bool:
+    """Whether `fx ls /vol` says that both copies of a volume are up to date."""
+    line = vm_line(listing, volume)
+    return line.count("up to date") == 2 and "behind" not in line
 
 
 def lease_address(listing: str, vm: str) -> str | None:
@@ -136,7 +165,8 @@ class Run(ft.Run):
         args.admission = args.programs / MODULES[0]
         super().__init__(args)
         self.cluster = list(self.ms)
-        self.ms = [*self.cluster, WORKER]
+        self.workers = [WORKER, SECOND] if args.failover else [WORKER]
+        self.ms = [*self.cluster, *self.workers]
         self.steps: list[str] = []
         self.slow = 1 if os.path.exists("/dev/kvm") else SLOW
 
@@ -207,8 +237,8 @@ class Run(ft.Run):
                        "--cert-file", str(self.fx_dir / "tokens" / ft.CLUSTER / "operator.pem"),
                        "--key-file", str(self.fx_dir / "operator-key.pem"), timeout=120 * self.slow)
 
-    def vm(self) -> str:
-        return vm_line(self.at_broker("ls", "/vm"), "web")
+    def vm(self, name: str = "web") -> str:
+        return vm_line(self.at_broker("ls", "/vm"), name)
 
     # the steps
 
@@ -227,24 +257,24 @@ class Run(ft.Run):
         ft.log(ft.scrubbed(self.until(PROGRAMS_WAIT, "the system's programs", init, every=10).strip())[-1500:])
         self.step("fx started admission, vm-placement and ipam")
 
-    def worker_joined(self) -> None:
+    def worker_joined(self, machine: ft.Machine = WORKER) -> None:
         token = self.operator_token("controlplane")
-        said = self.fx("issuer", "make-token", "worker", WORKER.name, "--out", str(self.configs / WORKER.name),
+        said = self.fx("issuer", "make-token", "worker", machine.name, "--out", str(self.configs / machine.name),
                        "--yes", *self.issuer_settings, *self.cp_settings, "--token-file", str(token),
                        "--cert-file", str(self.fx_dir / "tokens" / ft.CLUSTER / "operator.pem"),
                        "--key-file", str(self.fx_dir / "operator-key.pem"))
         ft.log(ft.scrubbed(said.strip())[-600:])
-        jt.write_config(self.disk(WORKER), (self.configs / WORKER.name).read_bytes())
-        self.boot(WORKER)
+        jt.write_config(self.disk(machine), (self.configs / machine.name).read_bytes())
+        self.boot(machine)
 
         def joined():
-            recs = self.console(WORKER)
-            if ft.failed(recs, ft.JOIN) or self.exited(WORKER):
-                raise SystemExit(f"{WORKER.name}'s join failed")
+            recs = self.console(machine)
+            if ft.failed(recs, ft.JOIN) or self.exited(machine):
+                raise SystemExit(f"{machine.name}'s join failed")
             return ft.exited_zero(recs, ft.JOIN)
 
-        self.until(WORKER_WAIT, f"{WORKER.name}'s join", joined)
-        self.step("a machine of the compute image joined")
+        self.until(WORKER_WAIT, f"{machine.name}'s join", joined)
+        self.step(f"a machine of the compute image joined as {machine.name}")
 
     def vm_made(self) -> None:
         me = self.principal()
@@ -266,19 +296,28 @@ class Run(ft.Run):
     def guest_written(self) -> None:
         """The cloud image into the volume's file, with the machine off."""
         self.power_off(WORKER)
-        part = ft.partition(self.disk(WORKER), "ninelives-volumes")
-        if part["size"] < (DISK_GIB - 3) << 30:
+        self.write_guest(WORKER, "storage-local")
+        self.step("the machine's volumes fill its disk, and hold the VM's volume")
+        # The VM's last state is still `running` until its machine is back, so
+        # the login is what shows that it came back.
+        self.boot(WORKER)
+
+    def write_guest(self, machine: ft.Machine, store: str) -> None:
+        """The cloud image into the one volume that `store` has on `machine`,
+        which is off."""
+        part = ft.partition(self.disk(machine), "ninelives-volumes")
+        if part["size"] < (self.disk_gib() - 3) << 30:
             raise RuntimeError(f"the volumes partition is {part['size']} bytes: it did not grow to the disk")
         loop = ft.sh("losetup", "--find", "--show", "--offset", str(part["offset"]), "--sizelimit",
-                     str(part["size"]), str(self.disk(WORKER)), capture_output=True, text=True).stdout.strip()
+                     str(part["size"]), str(self.disk(machine)), capture_output=True, text=True).stdout.strip()
         place = pathlib.Path(tempfile.mkdtemp(prefix="vm-cluster-volumes-"))
         try:
             ft.sh("mount", "-t", "xfs", loop, str(place))
             try:
-                files = [f for f in (place / "storage-local" / "volumes").glob("*.raw")
+                files = [f for f in (place / store / "volumes").glob("*.raw")
                          if f.stat().st_size == VOLUME_GIB << 30]
                 if len(files) != 1:
-                    raise RuntimeError(f"{len(files)} volume files of {VOLUME_GIB} GiB on the machine, not one")
+                    raise RuntimeError(f"{len(files)} volume files of {VOLUME_GIB} GiB in {machine.name}'s {store}, not one")
                 ft.sh("dd", f"if={self.args.guest_image}", f"of={files[0]}", "bs=4M", "conv=notrunc,sparse,fsync",
                       capture_output=True)
             finally:
@@ -286,15 +325,14 @@ class Run(ft.Run):
         finally:
             ft.sh("losetup", "-d", loop)
             place.rmdir()
-        self.step("the machine's volumes fill its disk, and hold the VM's volume")
-        # The VM's last state is still `running` until its machine is back, so
-        # the login is what shows that it came back.
-        self.boot(WORKER)
 
-    def ssh(self, command: str) -> str:
+    def disk_gib(self) -> int:
+        return PAIR_DISK_GIB if self.args.failover else DISK_GIB
+
+    def ssh(self, command: str, address: str = ADDRESS) -> str:
         p = subprocess.run(["ssh", "-i", str(self.key), "-o", "StrictHostKeyChecking=no", "-o",
                             "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "BatchMode=yes",
-                            "-o", f"ConnectTimeout={10 * self.slow}", f"{USER}@{ADDRESS}", command],
+                            "-o", f"ConnectTimeout={10 * self.slow}", f"{USER}@{address}", command],
                            capture_output=True, text=True, timeout=60 * self.slow)
         if p.returncode != 0:
             raise RuntimeError(f"ssh: exit {p.returncode}: {p.stderr.strip()[-300:]}")
@@ -317,6 +355,60 @@ class Run(ft.Run):
         if got != nonce:
             raise RuntimeError(f"the file reads {got!r} after a stop and a start, not {nonce!r}")
         self.step("a file on its disk is there after a stop and a start")
+
+    def second_joined(self) -> None:
+        self.worker_joined(SECOND)
+
+    def pair_made(self) -> None:
+        """A VM on a volume of two copies. Both hold the image before either
+        machine is up, so they are the same."""
+        def made(what: str, *ask: str) -> None:
+            self.until(ASK_WAIT, what, lambda: self.at_broker(*ask), every=10)
+
+        made("the volume on two machines", "volume", "create", "pair-os", "--size", str(VOLUME_GIB), "--copies", "2")
+        made("its VM", "vm", "create", "pair", "--vcpus", "1", "--memory", "512MiB", "--disk", "pair-os,boot",
+             "--network", "office", "--user", USER, "--ssh-key", f"{self.key}.pub")
+        self.until(VM_WAIT, "its VM runs", lambda: is_running(self.vm("pair")))
+        for machine in self.workers:
+            self.power_off(machine)
+        for machine in self.workers:
+            self.write_guest(machine, "storage-replicated")
+        for machine in self.workers:
+            self.boot(machine)
+        self.step("fx made a volume on two machines and a VM that uses it")
+
+    def machine_lost(self) -> None:
+        given = self.until(ASK_WAIT, "the VM's address", lambda: lease_address(
+            self.at_broker("ls", "/net/office/leases"), "pair"))
+        nonce = f"moved-{time.time_ns()}"
+        write = f"echo {nonce} | sudo tee {KEPT} >/dev/null && sync"
+        self.until(SSH_WAIT, "a login to the VM on two machines", lambda: self.ssh(f"{write} && hostname", given), every=5)
+        self.until(COPY_WAIT, "both copies up to date", lambda: copies_ready(self.at_broker("ls", "/vol"), "pair-os"),
+                   every=5)
+        # Written with both copies there: an answered write is on both.
+        self.ssh(write, given)
+        on = self.until(VM_WAIT, "the VM's machine", lambda: runs_on(self.vm("pair")))
+        lost = next(m for m in self.workers if m.name == on)
+        self.power_cut(lost)
+        cut = time.monotonic()
+        got = self.until(MOVE_WAIT, f"the VM of {on} on the other machine", lambda: self.ssh(f"cat {KEPT}", given), every=10)
+        if got != nonce:
+            raise RuntimeError(f"the file reads {got!r} on the other machine, not {nonce!r}")
+        now = self.until(VM_WAIT, "where the VM is", lambda: runs_on(self.vm("pair")))
+        if now == on:
+            raise RuntimeError(f"fx says the VM is still on {on}, which has no power")
+        self.step(f"{on} lost its power, and {time.monotonic() - cut:.0f} s later its VM was on {now} with its file")
+
+    def power_cut(self, machine: ft.Machine) -> None:
+        """Ends the machine's QEMU at once, as when its plug is pulled."""
+        disk = str(self.disk(machine).name)
+        for pid in ft.sh("pgrep", "-f", re.escape(disk), check=False, capture_output=True, text=True).stdout.split():
+            with contextlib.suppress(OSError):
+                if b"qemu-system" in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0]:
+                    os.kill(int(pid), signal.SIGKILL)
+        if not ft.within(30, lambda: self.exited(machine), every=0.5):
+            raise RuntimeError(f"{machine.name} still runs after its power was cut")
+        ft.log(f"{machine.name}: power cut")
 
     # the run
 
@@ -349,10 +441,10 @@ class Run(ft.Run):
         self.key = self.work / "guest-key"
         ft.sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "vm-cluster-test", "-f", str(self.key))
         for m, image in ((ft.issuer_machine(), self.args.issuer_image), *((m, self.args.image) for m in self.cluster),
-                         (WORKER, self.args.compute_image)):
+                         *((m, self.args.compute_image) for m in self.workers)):
             ft.sh("cp", "--sparse=always", str(image), str(self.disk(m)))
             # A disk is larger than its image; the machine grows into it.
-            os.truncate(self.disk(m), DISK_GIB << 30)
+            os.truncate(self.disk(m), self.disk_gib() << 30)
         self.net_up()
         vms, why = None, None
         try:
@@ -373,8 +465,10 @@ class Run(ft.Run):
             self.ms = every
             if why is None:
                 self.step("a cluster of a core and a storage machine")
-                for step in (self.programs_started, self.worker_joined, self.vm_made, self.guest_written,
-                             self.guest_used):
+                steps = [self.programs_started, self.worker_joined, self.vm_made, self.guest_written, self.guest_used]
+                if self.args.failover:
+                    steps += [self.second_joined, self.pair_made, self.machine_lost]
+                for step in steps:
                     step()
         except (RuntimeError, OSError, ValueError, SystemExit, subprocess.SubprocessError) as e:
             why = f"{type(e).__name__}: {e}"
@@ -417,6 +511,7 @@ def main() -> int:
         r.add_argument(flag, type=pathlib.Path, required=True)
     r.add_argument("--felixctl", default=ft.felixctl_pin(), help="default: images/tools.toml's [smoke] felixctl")
     r.add_argument("--work", type=pathlib.Path)
+    r.add_argument("--failover", action="store_true", help="also: a volume on two machines, and one of them is lost")
     r.add_argument("--keep", action="store_true", help="after a failure leave the machines up until Enter")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -431,7 +526,7 @@ def main() -> int:
         args.work = pathlib.Path(tempfile.mkdtemp(prefix="ninelives-vm-cluster-"))
     args.work.mkdir(parents=True, exist_ok=True)
     args.work = args.work.resolve()
-    ft.MEMORY_MIB[WORKER.role] = WORKER_MIB
+    ft.MEMORY_MIB[WORKER.role] = PAIR_WORKER_MIB if args.failover else WORKER_MIB
     # Every step here waits for what it needs, so the formation's quiet time
     # adds nothing.
     ft.SETTLE = 0

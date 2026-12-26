@@ -77,12 +77,12 @@ impl Request {
 }
 
 /// The controller that carries out a request of type `kind`, and answers it:
-/// `vm-placement` for VMs and volumes, `ipam` for networks. `None` for any
+/// `vm-placement` for VMs, volumes and storage boxes, `ipam` for networks. `None` for any
 /// other type.
 pub fn controller(kind: &str) -> Option<&'static str> {
     let resource = kind.strip_prefix("ninelives:")?.split_once('/')?.0;
     match resource {
-        "vm" | "volume" => Some("vm-placement"),
+        "vm" | "volume" | "storage" => Some("vm-placement"),
         "network" => Some("ipam"),
         _ => None,
     }

@@ -271,11 +271,25 @@ impl<'a> Keeper<'a> {
             shared.hand_back(taken, NEXT_ROUND).await;
             return Ok(());
         }
-        let (ask, why) = match self.desk.ask(&taken.payload, &self.rules, now_s()) {
-            Asked::Nobody => {
-                shared.done(taken).await;
+        let Some(ask) = self.desk.who_asks(&taken.payload, now_s()) else {
+            shared.done(taken).await;
+            return Ok(());
+        };
+        // Not knowing it is this ask's trouble alone. Another core machine may.
+        let work = match shared.work(&ask).await {
+            Ok(work) => work,
+            Err(_) if taken.attempts < ROUNDS => {
+                shared.hand_back(taken, NEXT_ROUND).await;
                 return Ok(());
             }
+            Err(why) => {
+                LOG.say(&format!(
+                    "an ask is refused, since its work isn't known: {why:#}"
+                ));
+                None
+            }
+        };
+        let (ask, why) = match self.desk.ask(ask, work, &self.rules) {
             Asked::Refused(ask, why) => (ask, why),
             Asked::Give(both) => {
                 let (ask, given) = *both;

@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `credentials_service`, `figures`, `figures_service`, `links`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `credentials_service`, `figures`, `figures_service`, `links`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `storage_box`, `driver_host`, `storage_local_driver`, `storage_box_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.
@@ -101,6 +101,7 @@ CRATES = {
     "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|driver-host|vm-console)|system/views)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
     "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
+    "storage_box_driver": re.compile(r"^(plugins/(storage-box|storage-box-driver|storage-replicated|driver-host)|system/(credentials|machine-felix))/"),
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
     # NineLives' admission checks each request with the crate that acts on it.
     "admission": re.compile(
@@ -110,7 +111,7 @@ CRATES = {
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
-    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix)/"),
+    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix|views)/"),
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
@@ -121,6 +122,8 @@ CRATES = {
     "volume_copies": re.compile(r"^plugins/volume-copies/"),
     "vm_ha": re.compile(r"^plugins/vm-ha/"),
     "storage_replicated": re.compile(r"^plugins/storage-replicated/"),
+    # A volume on a box goes to QEMU through storage-replicated's NBD server.
+    "storage_box": re.compile(r"^plugins/(storage-box|storage-replicated)/"),
     "join": re.compile(r"^join/"),
     "fuzz": re.compile(r"^join/"),
     # The job also joins a machine to the issuer (scripts/join_test.py).

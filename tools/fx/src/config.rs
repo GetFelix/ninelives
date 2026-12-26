@@ -107,6 +107,8 @@ pub(crate) enum Command {
     Typed(Box<crate::typed::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx storage list`: the storage boxes on record. It reads only.
+    StorageList(Box<crate::storage::List>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
@@ -164,9 +166,18 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
+       fx storage add <name> --nfs <address>:<path> [--user <n>] [--group <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx storage add <name> --iscsi <address>[:<port>] --target <target>
+             [--user <name> --credential <name>] [--wait-secs <n>] [--json]
+             [settings]
+       fx storage remove <name> [--wait-secs <n>] [--json] [settings]
+       fx storage list [--json] [settings]
        fx volume create <name> --size <GiB> [--image <namespace>/<id>]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
+       fx volume create <name> --size <GiB> --storage <name> [--lun <n>]
+             [--wait-secs <n>] [--json] [settings]
        fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
        fx volume delete <name> [--wait-secs <n>] [--json] [settings]
        fx volume attach <volume> <vm> [--serial <serial>] [--wait-secs <n>]
@@ -355,9 +366,18 @@ with what is given in place, naming the latest request about it; its pool's
 last address is the DHCP responder's, as on create, and its VLAN is the
 one it has unless --vlan names another.
 
+storage puts a storage box on record, a share it serves over NFS or a target
+over iSCSI, for volumes made with --storage in place of a machine
+(docs/components/storage-box.md). A volume on a share is a file there. One on
+a target is a disk that you made on the box, named by its number with --lun.
+Any machine that reaches the box can run its VM. The address is numbers, not
+a name. A target's password is stored first, with fx credential set, and
+--credential names it. NFS asks for none: who reaches the share can read it.
+remove is refused while a volume is on the box.
+
 vm create makes a VM and starts it once vm-placement has put it on a
 machine and made its new volumes there. --disk is new:<size>, a new volume,
-with ,image=<namespace>/<id>, ,name=<volume> or neither, or the name of a
+with ,image=<namespace>/<id>, ,name=<volume>, ,storage=<box> or none, or the name of a
 volume that is there; either takes ,serial=<serial>, ,boot and ,ro. The disk
 that says boot boots, or else the first, and --image fills it, so it has to
 be new. --memory is in MiB, or with M, MiB, G or GiB, such as 2GiB. --user,
@@ -387,7 +407,8 @@ logs every command with your name.
 grant lets a person, by the principal fx login prints, or a role assigned to
 people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
-volume.attach, volume.force, network.create, network.change, network.delete,
+volume.attach, volume.force, storage.add, storage.remove, storage.use,
+credential.use, network.create, network.change, network.delete,
 network.attach, network.lan, network.vlan, image.read, image.upload,
 image.delete, node.reboot, node.poweroff, node.view, library.offer,
 app.start, app.stop, app.update, alert.set, alert.delete or workload.run,
@@ -526,6 +547,7 @@ pub(crate) fn parse(
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
         Some("undo") => return crate::undo::parse(args.as_slice(), env),
+        Some("storage") => return crate::storage::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {

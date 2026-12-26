@@ -17,7 +17,7 @@ fn cause(offset: u64) -> Cause {
     }
 }
 
-fn machine(memory_mib: u64) -> Machine {
+pub(super) fn machine(memory_mib: u64) -> Machine {
     Machine {
         vcpus: 16,
         memory_mib,
@@ -29,7 +29,7 @@ fn machine(memory_mib: u64) -> Machine {
     }
 }
 
-fn decision(offset: u64, name: &str, kind: &str, body: serde_json::Value) -> Input {
+pub(super) fn decision(offset: u64, name: &str, kind: &str, body: serde_json::Value) -> Input {
     Input::Decision {
         cause: cause(offset),
         by: "ann".to_owned(),
@@ -93,7 +93,7 @@ pub(super) fn image(name: &str, n: u8, length: u64) -> Input {
     }
 }
 
-fn answers(out: &[Output]) -> Vec<&Answer> {
+pub(super) fn answers(out: &[Output]) -> Vec<&Answer> {
     out.iter()
         .filter_map(|o| match o {
             Output::Answer(a) => Some(a),
@@ -102,7 +102,7 @@ fn answers(out: &[Output]) -> Vec<&Answer> {
         .collect()
 }
 
-fn desired(out: &[Output]) -> Vec<(&str, Option<serde_json::Value>)> {
+pub(super) fn desired(out: &[Output]) -> Vec<(&str, Option<serde_json::Value>)> {
     out.iter()
         .filter_map(|o| match o {
             Output::Desired { key, value } => Some((
@@ -126,7 +126,7 @@ fn volume(host: &str, id: &str, length: Option<u64>, owner: &str) -> Input {
     }
 }
 
-fn outcome(p: &mut Placement, input: Input) -> Outcome {
+pub(super) fn outcome(p: &mut Placement, input: Input) -> Outcome {
     answers(&p.step(input))[0].outcome.clone()
 }
 

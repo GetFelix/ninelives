@@ -169,6 +169,7 @@ fn disks(vm: &Vm) -> Vec<DiskAsk> {
             volume: Some(volume.clone()),
             name: None,
             image: None,
+            storage: None,
             serial: d.serial.clone(),
             boot: d.boot,
             read_only: d.read_only,
@@ -341,10 +342,10 @@ fn put_disks(
         None => kept
             .iter()
             .find(|(d, _)| d.boot)
-            .and_then(|(_, v)| v.host.clone()),
+            .and_then(|(_, v)| v.tied().cloned()),
     };
     for (d, v) in kept {
-        match (&host, &v.host, &d.volume) {
+        match (&host, v.tied(), &d.volume) {
             (Some(h), Some(there), Some(volume)) if h != there => {
                 left.push(Left::VolumeElsewhere {
                     volume: volume.clone(),

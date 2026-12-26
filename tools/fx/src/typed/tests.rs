@@ -92,6 +92,29 @@ fn volume_requests_carry_the_bodies_vm_placement_reads() {
         body("volume", &["create", "pg", "--size", "1", "--label", "ssd"]),
         json!({"size_gib": 1, "on": {"labels": ["ssd"]}})
     );
+    assert_eq!(
+        body(
+            "volume",
+            &["create", "pg", "--size", "1", "--storage", "nas"]
+        ),
+        json!({"size_gib": 1, "storage": {"name": "nas"}})
+    );
+    assert_eq!(
+        body(
+            "volume",
+            &[
+                "create",
+                "pg",
+                "--size",
+                "1",
+                "--storage",
+                "san",
+                "--lun",
+                "3"
+            ]
+        ),
+        json!({"size_gib": 1, "storage": {"name": "san", "lun": 3}})
+    );
     let grow = ask("volume", &["grow", "pgdata", "--size", "200"])
         .request()
         .unwrap();
@@ -626,6 +649,12 @@ fn an_answer_says_where_and_what_was_passed_over_escaped() {
         "vm-placement (wl.vm-placement.out:7): made, on no machine yet: the first VM that uses \
          it decides\n"
     ));
+    let mut boxed = made;
+    boxed.request.body = json!({"size_gib": 1, "storage": {"name": "nas"}});
+    assert!(text(&boxed).contains("made, on the storage box: the first VM"));
+    boxed.request.kind = "ninelives:storage/add@1".to_owned();
+    boxed.request.body = json!({"kind": "nfs"});
+    assert!(text(&boxed).contains("NFS has no sign-in"));
     let placed = done(Settled::Granted {
         decision: 9,
         answer: Some(answer(

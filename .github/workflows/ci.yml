@@ -1628,6 +1628,55 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  storage-box:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.storage_box == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: plugins/storage-box
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py plugins/storage-box
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: against real servers, killed under the test
+        # They passed above without a server: these take root.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tgt nfs-ganesha nfs-ganesha-vfs rpcbind
+          # The packages start their own; the test has its own, on other ports.
+          sudo systemctl stop nfs-ganesha tgt
+          bin=$(cargo test --locked --test boxes --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable' | tail -1)
+          sudo NL_STORAGE_BOX_SERVERS=1 "$bin" --nocapture
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
   security-relay:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.security_relay == 'true'
@@ -1762,6 +1811,45 @@ jobs:
       - name: unsafe only in mod sys (0005)
         working-directory: .
         run: python3 scripts/check_unsafe.py plugins/storage-local-driver
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  storage-box-driver:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.storage_box_driver == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: plugins/storage-box-driver
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py plugins/storage-box-driver
       - name: Toolchain
         # Installs the version rust-toolchain.toml pins.
         run: rustup toolchain install
@@ -2057,6 +2145,7 @@ jobs:
       vm_driver: ${{ steps.diff.outputs.vm_driver }}
       driver_host: ${{ steps.diff.outputs.driver_host }}
       storage_local_driver: ${{ steps.diff.outputs.storage_local_driver }}
+      storage_box_driver: ${{ steps.diff.outputs.storage_box_driver }}
       vm_placement: ${{ steps.diff.outputs.vm_placement }}
       admission: ${{ steps.diff.outputs.admission }}
       names: ${{ steps.diff.outputs.names }}
@@ -2073,6 +2162,7 @@ jobs:
       volume_copies: ${{ steps.diff.outputs.volume_copies }}
       vm_ha: ${{ steps.diff.outputs.vm_ha }}
       storage_replicated: ${{ steps.diff.outputs.storage_replicated }}
+      storage_box: ${{ steps.diff.outputs.storage_box }}
       join: ${{ steps.diff.outputs.join }}
       fuzz: ${{ steps.diff.outputs.fuzz }}
       issuer: ${{ steps.diff.outputs.issuer }}
@@ -4805,7 +4895,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, credentials-service, figures, figures-service, links, figures-workloads, controllers, tunnel, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, programs-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, admission, names, library-workload, credentials, credentials-service, figures, figures-service, links, figures-workloads, controllers, tunnel, models, volume-copies, vm-ha, storage-replicated, storage-box, driver-host, storage-local-driver, storage-box-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, programs-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

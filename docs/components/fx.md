@@ -116,8 +116,9 @@ refused. A path names exactly one stream.
 | `fx stop /proc/<id>` | `workloads`, the workload's spec record on `sys.specs`, and admission's decisions on `wl.admission.out` | One request on `sys.intake` | [`fx stop`](#fx-stop) |
 | `fx library list`, `fx library show <publisher>/<name>` | `views` in `system`, and `wl.library.out` there for an entry too large for the cache; with no connection, nothing | Nothing | [`fx library`](#fx-library) |
 | `fx library start <publisher>/<name> --as <app>` | The entry, as `show`; `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
-| `fx volume create\|grow\|delete <name>`, `fx network create\|delete <name>`, `fx vm create\|start\|stop\|delete <name>` | `wl.admission.out` and the controller's output stream, `wl.vm-placement.out` or `wl.ipam.out`, in `system` | One typed request on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
+| `fx volume create\|grow\|delete <name>`, `fx storage add\|remove <name>`, `fx network create\|delete <name>`, `fx vm create\|start\|stop\|delete <name>` | `wl.admission.out` and the controller's output stream, `wl.vm-placement.out` or `wl.ipam.out`, in `system` | One typed request on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx volume attach\|detach <volume> <vm>`, `fx network attach\|detach <network> <vm>`, `fx vm reconfigure <name>` | The same, and first admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes | One `ninelives:vm/reconfigure@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network), [`fx vm`](#fx-vm) |
+| `fx storage list` | `wl.vm-placement.out` in `system`, the last 65,536 records | Nothing | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx network change <name>` | The same, and first `wl.ipam.out` for the network's record and admission's last 65,536 records for the latest request about it | One `ninelives:network/change@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx vm describe <name>` | Admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes, in `system` | Nothing | [`fx vm`](#fx-vm) |
 | `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
@@ -899,6 +900,7 @@ sends one typed request and waits for what came of it.
 
 ```
 fx volume create pgdata --size 100GiB [--image lib/debian-13] [--machine node-2] [--label ssd]...
+fx volume create photos --size 500GiB --storage nas [--lun 3]
 fx volume grow pgdata --size 200GiB
 fx volume delete pgdata
 fx volume attach pgdata db [--serial pg]
@@ -910,16 +912,23 @@ fx network change lab [--subnet ..] [--pool ..] [--gateway ..|--no-gateway] [--d
 fx network delete lab
 fx network attach lab db [--address 10.20.0.40]
 fx network detach lab db
+fx storage add nas --nfs 10.0.0.5:/volume1/vms [--user 1000] [--group 1000]
+fx storage add san --iscsi 10.0.0.6[:3260] --target iqn.2005-10.org.freenas.ctl:vms \
+    [--user nl --credential san-login]
+fx storage remove nas
+fx storage list
 ```
 
 | Command | Type | Key | Body |
 |---|---|---|---|
-| `volume create` | `ninelives:volume/create@1` | the volume | `size_gib`; `image`?; `on`? with `machine` and `labels` |
+| `volume create` | `ninelives:volume/create@1` | the volume | `size_gib`; `image`?; `on`? with `machine` and `labels`; or `storage` with `name` and `lun`? |
 | `volume grow` | `ninelives:volume/grow@1` | the volume | `size_gib` |
 | `volume delete` | `ninelives:volume/delete@1` | the volume | nothing |
 | `network create` | `ninelives:network/create@1` | the network | `kind` (`private`, or `lan` with `--lan`); `subnet`; `pool`; `gateway`?; `dns`?; `vlan`? |
 | `network change` | `ninelives:network/change@1`, with `if` | the network | `subnet`; `pool`; `gateway`?; `dns`?; `vlan`?: the network whole, without `kind` |
 | `network delete` | `ninelives:network/delete@1` | the network | nothing |
+| `storage add` | `ninelives:storage/add@1` | the storage box | `kind`; `address`; for `nfs` `path`, `user`? and `group`?; for `iscsi` `port`?, `target`, `user`? and `credential`? |
+| `storage remove` | `ninelives:storage/remove@1` | the storage box | nothing |
 | `volume attach`, `detach`; `network attach`, `detach` | `ninelives:vm/reconfigure@1`, with `if` | the VM | its description whole, with one disk or card more or less |
 
 **A fixed address.** A card may ask for one address on its network
@@ -932,6 +941,16 @@ address on one network. Whether the card can have it, inside the range and held
 by nobody else, is the address controller's to say, and the answer `placed` or
 `changed` doesn't wait for that: fx says so, and `fx ls /net/<network>/leases`
 shows the card's lease, or the word and reason it has none.
+
+**Storage boxes** ([storage-box.md](storage-box.md)). `fx storage add` puts one
+on record, and `--storage` makes a volume there in place of on a machine, so
+it takes no `--machine`, `--label` or `--image`. fx reads the body as
+`vm-placement`'s `body::storage` does. The address is numbers and never a
+name, and not a loopback one. A target's sign-in is a user name and the name
+of a stored password (`fx credential set`), never the password. `fx storage
+list` reads `vm-placement`'s records (`storage/<name>` on
+`wl.vm-placement.out`, the last 65,536) and sends nothing. It says so when a
+box may be missing because the records start later than the stream did.
 
 **Where.** Admission, `vm-placement` and the address controller run in
 `system` ([0019](../decisions/0019-system-programs-namespace.md)), and the
@@ -1042,6 +1061,8 @@ The key is the VM's name, 1 to 64 of `a-z`, `0-9` and `-`.
 "Attaching"). Each `--disk` is one disk, in the order given: `new:<size>` for
 a new volume, in GiB, with `,image=<namespace>/<id>` to fill it and
 `,name=<volume>` to name it (else `vm-placement` names it `<vm>-disk<n>`), or
+with `,storage=<box>` and, on an iSCSI target, `,lun=<n>` to have it on a
+storage box, or
 a volume that is there by its name; either takes `,serial=<serial>`, `,boot`
 and `,ro`. The disk that says `boot` is the boot disk, else the first one, and
 `--image` fills it, so it has to be new with no `image=` of its own. A boot
@@ -1447,7 +1468,8 @@ it directly, and `fx grant` says so.
 
 **Grants.** Only those admission's rules ask for: `vm.create`,
 `vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `vm.backup`, `volume.create`,
-`volume.grow`, `volume.delete`, `volume.attach`, `volume.force`, `network.create`,
+`volume.grow`, `volume.delete`, `volume.attach`, `volume.force`, `storage.add`, `storage.remove`,
+`storage.use`, `credential.use`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
 `node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,
@@ -1784,7 +1806,9 @@ and read on `wl.admission.out`, `wl.vm-placement.out` and `wl.ipam.out` in
 `network.attach` and so on ([admission.md](admission.md#requests)). A VM's
 description also asks for `volume.attach` on each volume it names,
 `volume.create` on each new disk's name, `network.attach` on each network
-and `image.read` on each image. `fx vm describe` needs only the reads.
+and `image.read` on each image. A volume or a new disk on a storage box asks
+for `storage.use` on the box, and `fx storage add` for `credential.use` on the
+password it names. `fx vm describe` and `fx storage list` need only the reads.
 `fx ls` and `fx cat` need what `fx at` reads for the `names` workload
 (`workloads`, `wl.names.snap`, `wl.names.out`), and `fx cat` read on the
 target's stream or `cache.read` on its cache. `fx bind` and `fx unbind` need
@@ -1827,6 +1851,7 @@ answered by I2.
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
 | I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; `system`'s names each live core machine's felixd as a copier and starts the programs, and stops at the first that fails; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs`, `stop.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
+| `fx storage`, `--storage` | Each command's type, key and body, over NFS and iSCSI, IPv4 and IPv6; a name for an address, loopback, a flag of the other kind, a user without a password's name, an image or a machine beside `--storage` and a `lun=` without `storage=` refused before connecting; the list from records with a box removed, one of a later format and another output's left out, escaped, as text and JSON; a boxed volume's claim key and events are `storage-box`'s | unit |
 | `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; `network attach --address` adds the card with its address, and the forms `vm-placement` refuses are refused before connecting; an answer to a description with a fixed address says where its lease is. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
 | `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; a card's fixed address by `--network <network>=<address>` equal to `vm-placement`'s body test of fixed addresses, the addresses that test refuses refused, null taken, one address asked twice on one network refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe | unit |
 | `fx undo` | Paths, moments and flags, and no send without `--dry-run`; a VM compared by `vm-placement`'s own `undo` on states stepped as its workload steps them, its request's body one that `vm-placement` and `fx vm` read, a card's fixed address kept; a volume deleted, grown or as it was; a network by the address controller's own `undo`, its body read back by its `body::change` and `body::create`; the controllers' states read from postcard as their shell writes them, more bytes or others refused; a request's number and `last` found on a merge log, a refused request still a moment, one not stepped yet said, the first step of all the state it starts with; `fx at`'s held state the same bytes as a snapshot of the stepped workload; text and JSON escaped, `sent` false | unit |

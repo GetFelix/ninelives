@@ -14,7 +14,8 @@ fn good(ids: Ids) -> State {
     State {
         uid: [ids.uid; 3],
         gid: [ids.gid; 3],
-        groups: 0,
+        groups: ids.ngroups,
+        group_ids: ids.groups,
         permitted: ids.capabilities,
         effective: 0,
         inheritable: ids.capabilities,
@@ -36,6 +37,8 @@ fn a_service_without_capabilities_keeps_none() {
         Ids {
             uid: 1105,
             gid: 1105,
+            groups: [0; crate::privilege::MAX_GROUPS],
+            ngroups: 0,
             capabilities: 0,
         }
     );
@@ -364,4 +367,35 @@ fn gaps_keep_the_config_partition_too() {
     );
     assert_eq!(gaps(&[0, 1, 2]), vec![(3, u32::MAX)]);
     assert_eq!(gaps(&[u32::MAX, 3, 3]), vec![(0, 2), (4, u32::MAX - 1)]);
+}
+
+#[test]
+fn a_services_groups_are_set_sorted_and_checked_whole() {
+    let mut s = service("felixd");
+    s.groups = vec![953, 951];
+    let ids = ids(&s).unwrap();
+    assert_eq!((ids.ngroups, ids.groups), (2, [951, 953, 0, 0]));
+    let mut state = good(ids);
+    assert_eq!(check(ids, &state), Ok(()));
+    // A group the kernel shows that the config didn't give, or one more.
+    state.group_ids = [951, 954, 0, 0];
+    assert_eq!(check(ids, &state), Err("launcher: verify groups"));
+    state.group_ids = [951, 953, 0, 0];
+    state.groups = 3;
+    assert_eq!(check(ids, &state), Err("launcher: verify groups"));
+    // None, as before, for a service without them.
+    let plain = super::ids(&service("felixd")).unwrap();
+    let mut state = good(plain);
+    state.groups = 1;
+    state.group_ids = [951, 0, 0, 0];
+    assert_eq!(check(plain, &state), Err("launcher: verify groups"));
+}
+
+#[test]
+fn groups_the_config_check_would_refuse_are_refused_here_too() {
+    for groups in [vec![0], vec![951, 951], vec![1, 2, 3, 4, 5]] {
+        let mut s = service("felixd");
+        s.groups = groups.clone();
+        assert_eq!(ids(&s), Err("launcher: groups"), "{groups:?}");
+    }
 }

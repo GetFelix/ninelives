@@ -115,6 +115,9 @@ kind = "long-running"
 exec = ["/usr/lib/ninelives/init", "probe", "deaf"]
 uid = 1902
 gid = 1902
+# In probe-fs's group too: its launcher sets it, the launcher's read-back
+# and the inspector find exactly it, and no other service has any.
+groups = [1903]
 seccomp = "/usr/lib/ninelives/seccomp/test-allow.bpf"
 landlock = { read = ["/usr"], execute = ["/usr"] }
 stop_timeout_s = 5

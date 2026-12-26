@@ -218,3 +218,56 @@ fn settings_need_the_issuer_and_streams_are_known() {
         Err(NotTaken::Input("wl.admission.out".to_owned()))
     );
 }
+
+/// A VM that moved and was then deleted takes its keys with it: its port,
+/// its starts, its disks' starts and its report. A deleted volume is no
+/// copy for a VM to move to.
+#[test]
+fn a_deleted_vm_takes_its_keys_and_a_deleted_volume_its_hosts() {
+    let mut log = cluster(true);
+    let out = without_a(&mut log, 10);
+    assert!(find(&out, "port/web").is_some());
+    log.put(
+        T0 + 600_000,
+        NETWORK,
+        "port/web",
+        json!({"format": 1, "machine": "b"}),
+    );
+    let out = log
+        .read(T0 + 600_000, PLACEMENT, "ha/web", b"", None)
+        .unwrap();
+    let gone: BTreeSet<&str> = out
+        .iter()
+        .filter(|w| w.value.is_none())
+        .map(|w| w.key.as_str())
+        .collect();
+    assert_eq!(
+        gone,
+        BTreeSet::from(["port/web", "start/web", "start/v1", "report/web"])
+    );
+    // Once only.
+    let out = log
+        .read(T0 + 600_000, PLACEMENT, "ha/web", b"", None)
+        .unwrap();
+    assert!(out.is_empty());
+
+    let mut log = cluster(true);
+    log.read(T0, COPIES, "volume/v1", b"", None).unwrap();
+    let out = without_a(&mut log, 10);
+    let report = json_of(find(&out, "report/web").unwrap());
+    assert_eq!(report["state"], "lost");
+}
+
+/// One report stamped an hour ahead doesn't make the machines that go on
+/// reporting lapse, so nothing moves.
+#[test]
+fn a_report_stamped_far_ahead_moves_nothing() {
+    let mut log = cluster(true);
+    log.machine(T0 + 3_600_000, "b");
+    for minutes in (2..=12).step_by(2) {
+        for m in ["a", "b", "c"] {
+            let out = log.machine(T0 + minutes * 60_000, m);
+            assert!(out.is_empty(), "{out:?}");
+        }
+    }
+}

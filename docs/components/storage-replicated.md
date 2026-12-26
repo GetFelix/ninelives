@@ -166,8 +166,23 @@ its lease while its service is heard from, as vm-ha.md says.
 |---|---|---|
 | `desired` | `storage-replicated.volume.<volume>`, and `out` `volume/<volume>` | `{"format": 1, "hosts", "record"}` |
 | `desired` | `storage-replicated.host.<host>` | `{"format": 1, "volumes": [...]}`: every volume with a copy placed or kept there |
-| `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why it has no machines, a copy made again, a start passed over |
+| `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why it has no machines (each machine's reason when it was asked for), a copy being made again, a start passed over. Each goes once the volume is placed, the copy made again counts, or the volume is deleted |
 | `answers` | The request's offset | `{"format": 1, "volume", "from", "outcome"}`, with `word` when refused |
+
+A copy goes only to a machine that holds its lease: a machine that is gone
+and empty has the most room, and would take every new volume. A volume that
+no two machines can take waits in the controller, and is tried again by
+itself whenever a machine's facts change, a machine is back, or a volume
+goes; nobody has to ask again. A step makes at most 25 copies again or
+places at most 25 waiting volumes, and tries at most 32 of them, since each
+rewrites a machine's whole list; the next steps take the rest. With 4,096
+volumes on 64 machines and one gone, the largest step takes about a fifth
+of the fuel felixd gives one (the replay test of size).
+
+The plugin's time moves on by each report's news, at most 150 s a report,
+as vm-placement's does: a log quiet for everyone, or a broker whose clock is
+an hour ahead for a minute, moves it on by one report's worth, so neither
+makes a machine that goes on reporting lose its lease.
 
 Not built yet: vm-placement writing `copies/` and `start/` (it refuses two
 copies until they are measured), admission's `volume/use-copy@1`, and the

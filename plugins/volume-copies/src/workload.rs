@@ -16,17 +16,18 @@
 //! a machine has its lease here while its service is heard from: one heard
 //! from no more for [`LAPSE_S`] of the plugin's own time, while others are,
 //! has lost it, as felixd counts a node gone after three intervals without
-//! its facts. The plugin's time is the newest report of any of its machines,
-//! and a gap of more than [`LAPSE_S`] in which none was heard from gives
-//! every machine its full time again, so a log that was quiet for everyone
-//! moves no copy.
+//! its facts. The plugin's time ([`Clock`]) moves on by what each report is
+//! newer than the newest before it, at most [`MOST_S`] a report, as
+//! vm-placement's does: a log that was quiet for everyone, or a broker whose
+//! clock is far ahead for a while, moves it on by no more than one report's
+//! worth, so neither makes a machine lapse.
 //!
 //! | Writes | Key | |
 //! |---|---|---|
 //! | `desired` | `storage-replicated.volume.<volume>` | `{"format": 1, "hosts", "record"}`: the machines of the current copies, and the record |
 //! | `out` | `volume/<volume>` | The same, for vm-ha and vm-placement |
 //! | `desired` | `storage-replicated.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes with a copy placed or kept there |
-//! | `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why a volume has no machines, a copy made again, a start passed over |
+//! | `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why a volume has no machines yet (it is tried again whenever a machine's facts change, a machine is back or a volume goes), a copy being made again, a start passed over. Each is taken out once the volume is placed, the copy is made or the volume is deleted |
 //! | `answers` | the request's offset | `{"format": 1, "volume", "from", "outcome"}`, and `word` when refused |
 //!
 //! [`controller`]: crate::controller
@@ -59,6 +60,35 @@ pub const REPORT_S: i64 = 120;
 /// How long a machine goes unheard, by the plugin's time, before it counts
 /// as without its lease.
 pub const LAPSE_S: i64 = 3 * REPORT_S;
+
+/// The most the plugin's time moves on for one report: a little more than
+/// the time between two reports of one machine.
+pub const MOST_S: i64 = REPORT_S + 30;
+
+/// The plugin's own time, in seconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clock {
+    /// The plugin's time.
+    pub now: i64,
+    /// The log's time of the newest report.
+    pub newest: i64,
+}
+
+impl Clock {
+    /// A report at `at`, by the log's time. Gives the plugin's time.
+    pub fn spoke(&mut self, at: i64) -> i64 {
+        if self.newest == 0 {
+            // The first report starts the plugin's time where the log's is.
+            self.newest = at;
+            self.now = at;
+            return at;
+        }
+        let passed = at.saturating_sub(self.newest).clamp(0, MOST_S);
+        self.now = self.now.saturating_add(passed);
+        self.newest = self.newest.max(at);
+        self.now
+    }
+}
 
 /// The longest record read.
 pub const MAX_RECORD: usize = 64 * 1024;
@@ -133,8 +163,10 @@ pub struct Workload {
     services: BTreeMap<String, String>,
     /// When each machine's service was last heard from, by the plugin's time.
     heard: BTreeMap<String, i64>,
-    /// The newest report of any machine: the plugin's time.
-    clock: i64,
+    clock: Clock,
+    /// The keys in `out` that say why of a volume: `unplaced/`, `rebuild/`
+    /// and `stale-start/`, so each is taken out when it no longer holds.
+    noted: BTreeSet<String>,
     /// The machines of each volume's list.
     on: BTreeMap<String, BTreeSet<String>>,
     /// Each machine's list.
@@ -213,9 +245,18 @@ impl Workload {
         &self.controller
     }
 
-    /// The state for a person.
+    /// The state for a person: how much of each thing there is. The whole
+    /// state of a large cluster would take more than a step's fuel to write.
     pub fn inspect(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
+        let c = &self.controller;
+        let rebuilding = c
+            .volumes
+            .values()
+            .filter(|r| !r.replacing.is_empty())
+            .count();
+        json!({"format": 1, "machines": c.machines.len(), "leases": c.leases.len(),
+            "lost": c.lost.len(), "volumes": c.volumes.len(), "unplaced": c.unplaced.len(),
+            "rebuilding": rebuilding})
     }
 
     /// Takes one record, and gives what it causes, in order.
@@ -239,7 +280,7 @@ impl Workload {
         for input in self.lapses() {
             out.extend(self.controller.step(input));
         }
-        out.extend(self.controller.step(Input::Tick { at: self.clock }));
+        out.extend(self.controller.step(Input::Tick { at: self.clock.now }));
         let mut written = Vec::new();
         let mut touched = BTreeSet::new();
         for o in out {
@@ -255,7 +296,7 @@ impl Workload {
         let mut inputs = Vec::new();
         for (machine, at) in &self.heard {
             let lapse = at.saturating_add(LAPSE_S);
-            if lapse <= self.clock && self.controller.leases.contains(machine) {
+            if lapse <= self.clock.now && self.controller.leases.contains(machine) {
                 inputs.push(Input::Lease {
                     machine: machine.clone(),
                     held: false,
@@ -267,14 +308,7 @@ impl Workload {
     }
 
     fn heard_from(&mut self, machine: &str, at: i64) -> Vec<Input> {
-        // A gap in which no machine was heard from is the log's silence, not
-        // theirs: every machine gets its full time again from here.
-        if self.clock > 0 && at > self.clock.saturating_add(LAPSE_S) {
-            for heard in self.heard.values_mut() {
-                *heard = at;
-            }
-        }
-        self.clock = self.clock.max(at);
+        let at = self.clock.spoke(at);
         self.heard.insert(machine.to_owned(), at);
         if self.controller.leases.contains(machine) {
             return Vec::new();
@@ -295,7 +329,10 @@ impl Workload {
     ) {
         match o {
             Output::Record { volume, record } => {
-                let value = bytes(&volume_value(&record));
+                if record.replacing.is_empty() {
+                    self.unnote(format!("rebuild/{volume}"), written);
+                }
+                let value = volume_value(&record);
                 written.push(Written {
                     to: To::Desired,
                     key: format!("{VOLUME}{volume}"),
@@ -308,14 +345,19 @@ impl Workload {
                 });
                 touched.insert(volume);
             }
-            Output::Placed { volume, .. } | Output::Dropped { volume, .. } => {
+            Output::Placed { volume, .. } => {
+                self.unnote(format!("unplaced/{volume}"), written);
+                self.unnote(format!("stale-start/{volume}"), written);
                 touched.insert(volume);
             }
-            Output::Unplaced { volume, passed } => written.push(Written {
-                to: To::Out,
-                key: format!("unplaced/{volume}"),
-                value: Some(bytes(&json!({"format": 1, "passed": passed}))),
-            }),
+            Output::Dropped { volume, .. } => {
+                touched.insert(volume);
+            }
+            Output::Unplaced { volume, passed } => self.note(
+                format!("unplaced/{volume}"),
+                &json!({"format": 1, "passed": passed}),
+                written,
+            ),
             Output::Answer {
                 volume,
                 from,
@@ -339,30 +381,56 @@ impl Workload {
                     value: Some(bytes(&value)),
                 });
             }
-            Output::StaleStart { volume, start } => written.push(Written {
-                to: To::Out,
-                key: format!("stale-start/{volume}"),
-                value: Some(bytes(&json!({"format": 1, "number": start.number,
-                    "machine": start.machine}))),
-            }),
-            Output::Deleted { volume, .. } => {
-                written.push(Written {
-                    to: To::Desired,
-                    key: format!("{VOLUME}{volume}"),
-                    value: None,
-                });
-                written.push(Written {
-                    to: To::Out,
-                    key: format!("volume/{volume}"),
-                    value: None,
-                });
+            Output::StaleStart { volume, start } => self.note(
+                format!("stale-start/{volume}"),
+                &json!({"format": 1, "number": start.number, "machine": start.machine}),
+                written,
+            ),
+            Output::Deleted { volume, machines } => {
+                for why in ["unplaced", "rebuild", "stale-start"] {
+                    self.unnote(format!("{why}/{volume}"), written);
+                }
+                // One that only waited had no record.
+                if !machines.is_empty() {
+                    written.push(Written {
+                        to: To::Desired,
+                        key: format!("{VOLUME}{volume}"),
+                        value: None,
+                    });
+                    written.push(Written {
+                        to: To::Out,
+                        key: format!("volume/{volume}"),
+                        value: None,
+                    });
+                }
                 touched.insert(volume);
             }
-            Output::Rebuild { volume, gone, new } => written.push(Written {
+            Output::Rebuild { volume, gone, new } => self.note(
+                format!("rebuild/{volume}"),
+                &json!({"format": 1, "gone": gone, "new": new}),
+                written,
+            ),
+        }
+    }
+
+    /// Writes why of a volume in `out`, and keeps its key.
+    fn note(&mut self, key: String, value: &Value, written: &mut Vec<Written>) {
+        written.push(Written {
+            to: To::Out,
+            key: key.clone(),
+            value: Some(bytes(value)),
+        });
+        self.noted.insert(key);
+    }
+
+    /// Takes a why out of `out`, if it is there.
+    fn unnote(&mut self, key: String, written: &mut Vec<Written>) {
+        if self.noted.remove(&key) {
+            written.push(Written {
                 to: To::Out,
-                key: format!("rebuild/{volume}"),
-                value: Some(bytes(&json!({"format": 1, "gone": gone, "new": new}))),
-            }),
+                key,
+                value: None,
+            });
         }
     }
 
@@ -396,7 +464,9 @@ impl Workload {
         }
         for machine in changed {
             let list = self.listed.get(&machine).filter(|l| !l.is_empty());
-            let value = list.map(|l| bytes(&json!({"format": 1, "volumes": l})));
+            let value = list.map(|volumes| {
+                serde_json::to_vec(&ListOut { format: 1, volumes }).unwrap_or_default()
+            });
             if value.is_none() {
                 self.listed.remove(&machine);
             }
@@ -491,6 +561,10 @@ fn decided(read: Read) -> Result<Vec<Input>, NotTaken> {
 fn placement(read: Read, makes: bool) -> Result<Vec<Input>, NotTaken> {
     let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
     if let Some(volume) = key.strip_prefix("start/") {
+        // A deleted VM's starts are taken out; the record keeps the newest.
+        if read.payload.is_empty() {
+            return Ok(Vec::new());
+        }
         let s: StartWire = serde_json::from_slice(read.payload)
             .ok()
             .filter(|s: &StartWire| s.format == 1)
@@ -522,13 +596,34 @@ fn placement(read: Read, makes: bool) -> Result<Vec<Input>, NotTaken> {
     }])
 }
 
-fn volume_value(record: &Record) -> Value {
-    let hosts: BTreeSet<&String> = record
+#[derive(Serialize)]
+struct VolumeOut<'a> {
+    format: u32,
+    hosts: BTreeSet<&'a String>,
+    record: &'a Record,
+}
+
+#[derive(Serialize)]
+struct ListOut<'a> {
+    format: u32,
+    volumes: &'a BTreeSet<String>,
+}
+
+/// A volume's entry: the machines of its current copies, and its record.
+/// Written straight to bytes, which costs a large step far less fuel than a
+/// `Value` first.
+fn volume_value(record: &Record) -> Vec<u8> {
+    let hosts = record
         .current
         .iter()
         .filter_map(|c| record.copies.get(c))
         .collect();
-    json!({"format": 1, "hosts": hosts, "record": record})
+    serde_json::to_vec(&VolumeOut {
+        format: 1,
+        hosts,
+        record,
+    })
+    .unwrap_or_default()
 }
 
 fn bytes(v: &Value) -> Vec<u8> {

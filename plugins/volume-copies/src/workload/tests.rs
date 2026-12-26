@@ -362,3 +362,75 @@ fn settings_need_the_issuer_and_streams_are_known() {
         Err(NotTaken::Input("wl.ipam.out".to_owned()))
     );
 }
+
+/// A broker whose clock is an hour ahead for one report moves the plugin's
+/// time on by one report's worth: nobody lapses, then or when the time is
+/// right again.
+#[test]
+fn a_report_stamped_far_ahead_makes_nobody_lapse() {
+    let mut log = made();
+    log.machine(T0, "c");
+    log.machine(T0 + 3_600_000, "a");
+    let mut at = T0;
+    while at < T0 + 10 * 60_000 {
+        at += 120_000;
+        for m in ["a", "b", "c"] {
+            let out = log.machine(at, m);
+            assert!(find(&out, To::Out, "rebuild/db").is_none());
+        }
+        for m in ["a", "b", "c"] {
+            assert!(log.w.controller().leases.contains(m), "{m} at {at}");
+        }
+    }
+    assert!(log.w.clock.now <= i64::try_from(at / 1000).unwrap() + MOST_S);
+}
+
+/// `unplaced/` goes once the volume is placed, `rebuild/` once the copy made
+/// again counts, and `stale-start/` with the volume.
+#[test]
+fn what_no_longer_holds_is_taken_out() {
+    let mut log = Log::new();
+    log.machine(T0, "a");
+    let out = log.placement(T0, "copies/db", Some(json!({"format": 1, "length": GIB})));
+    assert!(find(&out, To::Out, "unplaced/db").is_some());
+    let out = log.machine(T0, "b");
+    assert_eq!(find(&out, To::Out, "unplaced/db").unwrap().value, None);
+    assert!(find(&out, To::Desired, "storage-replicated.volume.db").is_some());
+    // Once only: a's report again doesn't take it out a second time.
+    let out = log.machine(T0 + 1000, "a");
+    assert!(find(&out, To::Out, "unplaced/db").is_none());
+
+    let mut log = made();
+    log.machine(T0, "c");
+    let mut at = T0;
+    loop {
+        at += 120_000;
+        let mut out = log.machine(at, "a");
+        out.extend(log.machine(at, "c"));
+        if find(&out, To::Out, "rebuild/db").is_some() {
+            break;
+        }
+    }
+    // Before the first open, c's copy made takes b's place, and the why goes.
+    let out = log.ask(at, "c", "db", json!({"ask": "made", "copy": "copy-c"}));
+    assert_eq!(find(&out, To::Out, "rebuild/db").unwrap().value, None);
+    log.placement(
+        at,
+        "start/db",
+        Some(json!({"format": 1, "number": 1, "machine": "a"})),
+    );
+    let out = log.placement(
+        at,
+        "start/db",
+        Some(json!({"format": 1, "number": 1, "machine": "a"})),
+    );
+    assert!(find(&out, To::Out, "stale-start/db").is_some());
+    let out = log.placement(at, "copies/db", None);
+    assert_eq!(find(&out, To::Out, "stale-start/db").unwrap().value, None);
+    assert_eq!(
+        find(&out, To::Desired, "storage-replicated.volume.db")
+            .unwrap()
+            .value,
+        None
+    );
+}

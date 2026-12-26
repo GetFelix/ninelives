@@ -13,8 +13,10 @@
 //! machine, is not: its VM is reported `lost` and stays. felixd's leases are
 //! not on the log, so a machine has its lease while its VM driver is heard
 //! from, as volume-copies counts it: one heard from no more for [`LAPSE_S`]
-//! of the plugin's time, while others are, has lost it, and a gap in which
-//! none was heard from counts for none.
+//! of the plugin's time, while others are, has lost it. The plugin's time
+//! moves on by at most [`MOST_S`] a report, so neither a gap in which none
+//! was heard from nor a broker whose clock is far ahead makes a machine
+//! lapse.
 //!
 //! | Writes | Key | |
 //! |---|---|---|
@@ -22,6 +24,8 @@
 //! | `out` | `start/<vm>` | The VM's new start: `{"format": 1, "number", "machine"}`, which vm-placement takes as its own |
 //! | `out` | `start/<volume>` | The same start for each of its disks, which volume-copies takes |
 //! | `out` | `report/<vm>` | `{"format": 1, "state", ...}`: `moving`, `moved`, `lost`, `waiting`, `refused` |
+//!
+//! A deleted VM's keys are taken out, its disks' starts among them.
 //!
 //! [`step`]: crate::step
 
@@ -50,6 +54,34 @@ pub const REPORT_S: i64 = 120;
 /// How long a machine goes unheard, by the plugin's time, before it counts
 /// as without its lease.
 pub const LAPSE_S: i64 = 3 * REPORT_S;
+
+/// The most the plugin's time moves on for one report: a little more than
+/// the time between two reports of one machine.
+pub const MOST_S: i64 = REPORT_S + 30;
+
+/// The plugin's own time, in seconds, as volume-copies keeps it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clock {
+    /// The plugin's time.
+    pub now: i64,
+    /// The log's time of the newest report.
+    pub newest: i64,
+}
+
+impl Clock {
+    /// A report at `at`, by the log's time. Gives the plugin's time.
+    pub fn spoke(&mut self, at: i64) -> i64 {
+        if self.newest == 0 {
+            self.newest = at;
+            self.now = at;
+            return at;
+        }
+        let passed = at.saturating_sub(self.newest).clamp(0, MOST_S);
+        self.now = self.now.saturating_add(passed);
+        self.newest = self.newest.max(at);
+        self.now
+    }
+}
 
 /// The longest record read.
 pub const MAX_RECORD: usize = 64 * 1024;
@@ -117,10 +149,11 @@ pub struct Workload {
     heard: BTreeMap<String, i64>,
     /// The machines whose lease is held, as this workload has told the step.
     held: BTreeSet<String>,
-    /// The newest report of any machine: the plugin's time.
-    clock: i64,
+    clock: Clock,
     /// Each VM's disks, for the starts of its volumes.
     disks: BTreeMap<String, Vec<String>>,
+    /// The keys each VM has in the output, so they go with it.
+    keys: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Deserialize)]
@@ -178,9 +211,12 @@ struct HostWire {
 }
 
 impl Workload {
-    /// The state for a person.
+    /// The state for a person: how much of each thing there is. The whole
+    /// state of a large cluster would take more than a step's fuel to write.
     pub fn inspect(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
+        let [machines, leases, lost, vms, volumes, moving, waiting] = self.step.counts();
+        json!({"format": 1, "machines": machines, "leases": leases, "lost": lost,
+            "vms": vms, "volumes": volumes, "moving": moving, "waiting": waiting})
     }
 
     /// Takes one record, and gives what it causes, in order.
@@ -203,32 +239,46 @@ impl Workload {
         for input in self.lapses() {
             out.extend(self.step.step(input));
         }
-        out.extend(self.step.step(Input::Tick { at: self.clock }));
+        out.extend(self.step.step(Input::Tick { at: self.clock.now }));
         let mut written = Vec::new();
+        if read.stream == PLACEMENT
+            && read.payload.is_empty()
+            && let Some(vm) = key.strip_prefix("ha/")
+        {
+            for key in self.keys.remove(vm).into_iter().flatten() {
+                written.push(Written { key, value: None });
+            }
+        }
         for o in out {
             self.output(o, &mut written);
         }
         Ok(written)
     }
 
-    fn output(&self, o: Output, written: &mut Vec<Written>) {
+    fn write(&mut self, vm: &str, key: String, value: Vec<u8>, written: &mut Vec<Written>) {
+        self.keys
+            .entry(vm.to_owned())
+            .or_default()
+            .insert(key.clone());
+        written.push(Written {
+            key,
+            value: Some(value),
+        });
+    }
+
+    fn output(&mut self, o: Output, written: &mut Vec<Written>) {
         match o {
-            Output::MovePort { vm, from, to } => written.push(Written {
-                key: format!("port/{vm}"),
-                value: Some(bytes(&json!({"format": 1, "from": from, "to": to}))),
-            }),
+            Output::MovePort { vm, from, to } => {
+                let value = bytes(&json!({"format": 1, "from": from, "to": to}));
+                self.write(&vm, format!("port/{vm}"), value, written);
+            }
             Output::Start { vm, start, machine } => {
                 let value = bytes(&json!({"format": 1, "number": start, "machine": machine}));
-                for disk in self.disks.get(&vm).into_iter().flatten() {
-                    written.push(Written {
-                        key: format!("start/{disk}"),
-                        value: Some(value.clone()),
-                    });
+                let disks = self.disks.get(&vm).cloned().unwrap_or_default();
+                for disk in disks {
+                    self.write(&vm, format!("start/{disk}"), value.clone(), written);
                 }
-                written.push(Written {
-                    key: format!("start/{vm}"),
-                    value: Some(value),
-                });
+                self.write(&vm, format!("start/{vm}"), value, written);
             }
             Output::Report { vm, report } => {
                 let value = match report {
@@ -240,10 +290,7 @@ impl Workload {
                     Report::Waiting => json!({"format": 1, "state": "waiting"}),
                     Report::Refused => json!({"format": 1, "state": "refused"}),
                 };
-                written.push(Written {
-                    key: format!("report/{vm}"),
-                    value: Some(bytes(&value)),
-                });
+                self.write(&vm, format!("report/{vm}"), bytes(&value), written);
             }
         }
     }
@@ -252,7 +299,7 @@ impl Workload {
         let mut inputs = Vec::new();
         for (machine, at) in &self.heard {
             let lapse = at.saturating_add(LAPSE_S);
-            if lapse <= self.clock && self.held.remove(machine) {
+            if lapse <= self.clock.now && self.held.remove(machine) {
                 inputs.push(Input::Lease {
                     machine: machine.clone(),
                     held: false,
@@ -264,14 +311,7 @@ impl Workload {
     }
 
     fn heard_from(&mut self, machine: &str, at: i64) -> Vec<Input> {
-        // A gap in which no machine was heard from is the log's silence, not
-        // theirs: every machine gets its full time again from here.
-        if self.clock > 0 && at > self.clock.saturating_add(LAPSE_S) {
-            for heard in self.heard.values_mut() {
-                *heard = at;
-            }
-        }
-        self.clock = self.clock.max(at);
+        let at = self.clock.spoke(at);
         self.heard.insert(machine.to_owned(), at);
         if !self.held.insert(machine.to_owned()) {
             return Vec::new();
@@ -355,15 +395,16 @@ fn copies(key: &str, payload: &[u8]) -> Result<Vec<Input>, NotTaken> {
     let Some(volume) = key.strip_prefix("volume/") else {
         return Ok(Vec::new());
     };
-    let hosts = if payload.is_empty() {
-        BTreeSet::new()
-    } else {
-        let v: VolumeWire = serde_json::from_slice(payload)
-            .ok()
-            .filter(|v: &VolumeWire| v.format == 1)
-            .ok_or(NotTaken::Unreadable("it isn't a volume's record"))?;
-        v.hosts
-    };
+    if payload.is_empty() {
+        return Ok(vec![Input::VolumeDeleted {
+            id: volume.to_owned(),
+        }]);
+    }
+    let hosts = serde_json::from_slice(payload)
+        .ok()
+        .filter(|v: &VolumeWire| v.format == 1)
+        .ok_or(NotTaken::Unreadable("it isn't a volume's record"))?
+        .hosts;
     Ok(vec![Input::Volume {
         id: volume.to_owned(),
         hosts,

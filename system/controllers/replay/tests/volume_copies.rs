@@ -21,7 +21,7 @@ use nl_volume_copies::PLUGIN;
 use nl_volume_copies::workload::{
     DECISIONS, HA, NotTaken, OBSERVED, PLACEMENT, Read, Settings, To, USE_COPY, Workload, principal,
 };
-use runtime::{Module, Record, T, Taken, chance, run, step};
+use runtime::{Limits, Module, Record, T, Taken, Workload as Wasm, chance, run, step};
 use serde_json::{Value, json};
 
 const ISSUER: &str = "https://issuer.example";
@@ -193,4 +193,106 @@ fn it_starts_only_with_an_issuer_and_stops_at_a_stream_it_doesnt_know() {
         stopped.contains("volume-copies doesn't read readings"),
         "{stopped}"
     );
+}
+
+/// 4,096 volumes on 64 machines, then one machine gone for good: its copies
+/// are made again a few at a time, and then 1,000 volumes that fit nowhere
+/// are tried again, and no step, nor a snapshot, takes a
+/// quarter of the fuel felixd gives one.
+#[test]
+fn a_large_cluster_with_a_machine_gone_stays_far_below_the_limits() {
+    let mut limits = Limits::default();
+    limits.snapshot_fuel /= 4;
+    let mut workload = module().load_within(limits, SET).unwrap();
+    let mut offset = 0;
+    let mut most = (0, String::new());
+    let mut step = |workload: &mut Wasm, record: &Record| {
+        offset += 1;
+        let out = run(workload, offset, record).unwrap();
+        if workload.step_fuel() > most.0 {
+            most = (
+                workload.step_fuel(),
+                format!("record {offset}, {}", record.key),
+            );
+        }
+        out
+    };
+    let names: Vec<String> = (0..64).map(|n| format!("m{n:02}")).collect();
+    let report = |name: &str, at: u64| {
+        let status = json!({"incarnation": INC, "room_bytes": 4096 * GIB,
+            "labels": [format!("rack={name}")], "plugins": [PLUGIN]});
+        Record {
+            at,
+            ..said(name, &format!("storage-replicated.host.{name}"), &status)
+        }
+    };
+    let mut at = T;
+    for name in &names {
+        step(&mut workload, &report(name, at));
+    }
+    let mut on_m00 = 0;
+    for n in 0..4096 {
+        let make = json!({"format": 1, "length": GIB * (1 + n % 7)});
+        let made = step(
+            &mut workload,
+            &out(PLACEMENT, format!("copies/v{n:04}"), Some(make)),
+        );
+        for (_, key, value) in made {
+            if key == "storage-replicated.host.m00" {
+                let list: Value = serde_json::from_str(&value).unwrap();
+                on_m00 = list["volumes"].as_array().unwrap().len();
+            }
+        }
+    }
+    // m00 says nothing more; the rest report every two minutes, until
+    // nothing more is made again.
+    let mut rebuilt = 0;
+    let mut quiet = 0;
+    for round in 0..60 {
+        at += 120_000;
+        let before = rebuilt;
+        for name in &names[1..] {
+            for (_, key, value) in step(&mut workload, &report(name, at)) {
+                if key.starts_with("rebuild/") && !value.is_empty() {
+                    rebuilt += 1;
+                }
+            }
+        }
+        if round == 20 {
+            workload = module().restarted_within(limits, &mut workload, SET);
+        }
+        if rebuilt > 0 && rebuilt == before {
+            quiet += 1;
+            if quiet == 2 {
+                break;
+            }
+        }
+    }
+    // 1,000 volumes too large for any machine wait, and are tried again each
+    // time a machine says something new.
+    for n in 0..1000 {
+        let make = json!({"format": 1, "length": GIB * 10_000});
+        step(
+            &mut workload,
+            &out(PLACEMENT, format!("copies/w{n:04}"), Some(make)),
+        );
+    }
+    for (n, name) in names[1..].iter().enumerate() {
+        let status = json!({"incarnation": INC, "room_bytes": (4096 + n as u64) * GIB,
+            "labels": [format!("rack={name}")], "plugins": [PLUGIN]});
+        let record = Record {
+            at,
+            ..said(name, &format!("storage-replicated.host.{name}"), &status)
+        };
+        step(&mut workload, &record);
+    }
+    let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
+    assert_eq!(seen["unplaced"], 1000);
+    assert!(rebuilt > 100, "{rebuilt}");
+    assert_eq!(
+        (on_m00, on_m00),
+        (rebuilt, seen["rebuilding"].as_u64().unwrap() as usize)
+    );
+    let limit = Limits::default().fuel_per_call;
+    assert!(most.0 < limit / 4, "{most:?} of {limit}");
 }

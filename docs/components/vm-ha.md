@@ -71,13 +71,23 @@ Inputs, in log order: lease changes for machines (from felixd), `vm-placement`'s
 not on the log, so a deterministic step can't read them. A machine has its
 lease here while its VM driver is heard from, which driver-host does every
 two minutes, and loses it after three of those, six minutes of the plugin's
-own time (the newest report of any machine), as felixd counts a node gone
-after three intervals without its facts. A gap in which no machine was heard
-from counts for none, so a log that was quiet for everyone moves nothing.
+own time, as felixd counts a node gone after three intervals without its
+facts. The plugin's time moves on by what each report is newer than the
+newest before it, at most 150 s a report, as vm-placement's does: so a log
+that was quiet for everyone, or a broker whose clock is far ahead for a
+while, makes no machine that goes on reporting lapse.
 Moving stays safe either way: only a disk whose provider fences the old
 holder lets a VM move. The cost is time: a VM moves some seven minutes after
 its machine went quiet, plus its grace. A shorter report for the drivers
 would shorten it, measured with the kill test.
+
+A deleted VM's keys go with it: its port, its starts (its disks' among
+them) and its report; volume-copies keeps a volume's newest start in its
+record, so the deleted `start/<volume>` changes nothing there. A deleted
+volume is no copy to move to. A step moves at most 100 VMs, and what each
+machine has promised is counted once a step; with 4,096 VMs on 64 machines,
+one gone and half its VMs waiting for room, the largest step takes about a
+sixth of a step's fuel.
 
 Not built yet: vm-placement writing `ha/<vm>` and taking `start/<vm>` as
 its own, the network controller moving the port and writing `port/<vm>`, and

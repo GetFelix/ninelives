@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use nl_vm_ha::workload::{
     COPIES, NETWORK, NotTaken, OBSERVED, PLACEMENT, Read, Settings, Workload, principal,
 };
-use runtime::{Module, Record, T, Taken, chance, run, step};
+use runtime::{Limits, Module, Record, T, Taken, Workload as Wasm, chance, run, step};
 use serde_json::{Value, json};
 
 const ISSUER: &str = "https://issuer.example";
@@ -176,4 +176,83 @@ fn it_starts_only_with_an_issuer_and_stops_at_a_stream_it_doesnt_know() {
     };
     let stopped = step(&mut workload, 0, &record).unwrap_err();
     assert!(stopped.contains("vm-ha doesn't read readings"), "{stopped}");
+}
+
+/// 4,096 VMs on 64 machines, then one machine gone: its VMs move to their
+/// disks' other copies while there is room and wait, looked at again each
+/// step, where there isn't. No step, nor a snapshot, takes a quarter of the
+/// fuel felixd gives one.
+#[test]
+fn a_large_cluster_with_a_machine_gone_stays_far_below_the_limits() {
+    let mut limits = Limits::default();
+    limits.snapshot_fuel /= 4;
+    let mut workload = module().load_within(limits, SET).unwrap();
+    let mut offset = 0;
+    let mut most = (0, String::new());
+    let mut step = |workload: &mut Wasm, record: &Record| {
+        offset += 1;
+        let out = run(workload, offset, record).unwrap();
+        if workload.step_fuel() > most.0 {
+            most = (
+                workload.step_fuel(),
+                format!("record {offset}, {}", record.key),
+            );
+        }
+        out
+    };
+    let names: Vec<String> = (0..64).map(|n| format!("m{n:02}")).collect();
+    // Room for its own 64 VMs and 32 more.
+    let report = |name: &str, at: u64| {
+        let resource = format!("vm-qemu.host.{name}");
+        Record {
+            at,
+            key: resource.clone(),
+            payload: json!({"format": 1, "value": {"resource": resource, "observed": {
+                "status": {"incarnation": INC, "vcpus": 1024, "memory_mib": 96 * 1024},
+                "acted_on": 1, "epoch": 1, "host": name}}})
+            .to_string(),
+            ..machine(name)
+        }
+    };
+    let mut at = T;
+    for name in &names {
+        step(&mut workload, &report(name, at));
+    }
+    for n in 0..4096usize {
+        let (on, other) = (&names[n % 64], &names[(n % 64 + 1) % 64]);
+        let disk = format!("d{n:04}");
+        let volume = json!({"format": 1, "hosts": [on, other], "record": {}});
+        step(
+            &mut workload,
+            &out(COPIES, format!("volume/{disk}"), Some(volume)),
+        );
+        let placed = json!({"format": 1, "machine": on, "start": 1, "vcpus": 1,
+            "memory_mib": 1024, "disks": [disk]});
+        step(
+            &mut workload,
+            &out(PLACEMENT, format!("ha/vm{n:04}"), Some(placed)),
+        );
+    }
+    // m00 says nothing more; the rest report every two minutes.
+    let mut moving = 0;
+    for round in 0..10 {
+        at += 120_000;
+        for name in &names[1..] {
+            for (_, key, value) in step(&mut workload, &report(name, at)) {
+                if key.starts_with("port/") && !value.is_empty() {
+                    moving += 1;
+                }
+            }
+        }
+        if round == 5 {
+            workload = module().restarted_within(limits, &mut workload, SET);
+        }
+    }
+    let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
+    assert_eq!(
+        (moving, &seen["moving"], &seen["waiting"]),
+        (32, &json!(32), &json!(32))
+    );
+    let limit = Limits::default().fuel_per_call;
+    assert!(most.0 < limit / 4, "{most:?} of {limit}");
 }

@@ -29,6 +29,18 @@
 #                                      network/, with the same toolchain and
 #                                      the crates of its own Cargo.lock, for
 #                                      every image, leaving DIR/out/nl-network
+#   init-build.sh prepare --work DIR --plugins
+#                                      prepare, then, with network, the crates of
+#                                      the plugins' programs (init_toolchain.py
+#                                      vendor) with the pinned cargo
+#   init-build.sh build --work DIR --plugins
+#                                      the programs a profile may install
+#                                      (image_common.PROGRAMS): nl-net-bridge,
+#                                      nl-guest-dhcp, nl-vm-driver and
+#                                      nl-storage-local, each from its plugin
+#                                      crate with the same toolchain and the
+#                                      crates prepare --plugins vendored,
+#                                      leaving each in DIR/out
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
 # `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
@@ -43,7 +55,7 @@ cmd=${1:-}
 [[ $cmd == prepare || $cmd == build ]] || { echo "usage: init-build.sh prepare|build --work DIR" >&2; exit 2; }
 [[ ${2:-} == --work && -n ${3:-} ]] || { echo "usage: init-build.sh $cmd --work DIR" >&2; exit 2; }
 work=$3
-features=() out_name=init crate=init bins=(init) bin_args=()
+features=() out_name=init crate=init bins=(init) bin_args=() plugins=0
 case ${4:-} in
   "") ;;
   --test-image)
@@ -58,7 +70,9 @@ case ${4:-} in
   --network)
     [[ $cmd == build ]] || { echo "usage: --network is for build" >&2; exit 2; }
     crate=network bins=(nl-network) out_name="" bin_args=(--bin nl-network) ;;
-  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join|--network]" >&2; exit 2 ;;
+  # Both phases: prepare vendors the plugins' crates, build builds them.
+  --plugins) plugins=1 out_name="" ;;
+  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join|--network|--plugins]" >&2; exit 2 ;;
 esac
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
@@ -75,6 +89,13 @@ case $cmd in
     python3 -I "$repo/scripts/init_toolchain.py" fetch --out "$store"
     rm -rf "$work/rust"
     python3 -I "$repo/scripts/init_toolchain.py" install --store "$store" --prefix "$work/rust"
+    if [[ $plugins == 1 ]]; then
+      # The pinned cargo, just installed from the checked archives, lays out
+      # the crates of the plugins' locks, each checked against its checksum
+      # or its pinned commit; build then needs no network.
+      PATH=$work/rust/bin:$PATH CARGO_HOME=$work/cargo-home-vendor \
+        python3 -I "$repo/scripts/init_toolchain.py" vendor --store "$store"
+    fi
     ;;
   build)
     version=$(python3 -I -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["toolchain"]["channel"])' "$repo/$crate/rust-toolchain.toml")
@@ -87,6 +108,24 @@ case $cmd in
     # RUSTC, when set, replaces that rustc for cargo and its build scripts.
     [[ -z ${RUSTC:-} || $("$RUSTC" -V) == "rustc $version "* ]] \
       || { echo "init-build: RUSTC=$RUSTC is not the pinned $version" >&2; exit 1; }
+    if [[ $plugins == 1 ]]; then
+      [[ -s $store/vendor-plugins.toml ]] || { echo "init-build: run prepare --plugins first" >&2; exit 1; }
+      # aws-lc's C files are compiled by its build script, out of the
+      # vendored crates: the same remap for the paths they keep.
+      export CFLAGS="-ffile-prefix-map=$store/vendor-plugins=/vendor"
+      export RUSTFLAGS="--remap-path-prefix=$repo=/build --remap-path-prefix=$store/vendor-plugins=/vendor --remap-path-prefix=$work/rust=/rust"
+      mkdir -p "$work/out"
+      # Each plugin is a workspace of its own with its own lock; the
+      # programs are named as image_common.PROGRAMS names them.
+      for pair in net-bridge:nl-net-bridge guest-dhcp:nl-guest-dhcp vm-driver:nl-vm-driver storage-local-driver:nl-storage-local; do
+        dir=${pair%%:*} bin=${pair#*:}
+        (cd "$repo/plugins/$dir" && cargo build --release --locked --offline --bin "$bin" \
+          --config "$store/vendor-plugins.toml")
+        cp "$repo/plugins/$dir/target/release/$bin" "$work/out/$bin"
+        sha256sum "$work/out/$bin"
+      done
+      exit 0
+    fi
     src=$repo
     if [[ $crate == issuer ]]; then
       # ninelives-join is a path dependency outside issuer/'s workspace, and

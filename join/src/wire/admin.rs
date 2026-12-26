@@ -11,9 +11,7 @@
 //! to 6), List (7), Alerts (8), Export keys (9), Activate key (10),
 //! Intermediate (11), Break glass (12), Operators (13), Remove operator
 //! (14), Log (15), Allow image (16), Remove image (17) and Form (18), from
-//! the cluster formation design (formation.md), and `nl-people`'s identity
-//! provider registry: Trust IdP (19), Keys (20), Untrust (21) and IdPs (22)
-//! (sign-in.md, "Registry").
+//! the cluster formation design (formation.md).
 //!
 //! What the arguments mean, such as whether a node id is free or an
 //! operator list verifies, is the issuer's to check. This module checks
@@ -24,7 +22,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use zeroize::Zeroizing;
 
-use super::{MessageError, exact, role_from_wire, role_wire, valid_node_id, valid_tenant};
+use super::{MessageError, exact, role_from_wire, role_wire, valid_node_id};
 use crate::keys::{SPKI_LEN, SPKI_PREFIX};
 use crate::records;
 use crate::state::Role;
@@ -86,138 +84,6 @@ const LOG: u8 = 15;
 const ALLOW_IMAGE: u8 = 16;
 const REMOVE_IMAGE: u8 = 17;
 const FORM: u8 = 18;
-const TRUST_IDP: u8 = 19;
-const IDP_KEYS: u8 = 20;
-const UNTRUST: u8 = 21;
-const IDPS: u8 = 22;
-
-/// The longest identity provider issuer (`iss`): an `https` URL.
-pub const MAX_IDP_ISSUER: usize = 255;
-/// The longest client id.
-pub const MAX_CLIENT_ID: usize = 255;
-/// The longest key set a Trust IdP or Keys carries, as JSON. Sixteen RSA
-/// keys of 4096 bits are about 12 KiB.
-pub const MAX_JWKS: usize = 16 * 1024;
-/// The longest token lifetime bound, in seconds: Felix's own limit for
-/// `max_token_lifetime_seconds`.
-pub const MAX_IDP_LIFETIME: u32 = 86_400;
-/// The most values a two-factor rule lists.
-pub const MAX_TWO_FACTOR_VALUES: usize = 8;
-/// The longest `amr` or `acr` value a rule lists.
-pub const MAX_TWO_FACTOR_VALUE: usize = 64;
-/// The most keys an IdP row lists: Felix's own bound on an inline set.
-pub const MAX_IDP_KEYS: usize = 16;
-/// The longest `kid` an IdP row lists.
-pub const MAX_KID: usize = 128;
-/// The most identity providers `nl-people` trusts, over every tenant, so
-/// the IdPs answer is one page in one frame.
-pub const MAX_IDPS: usize = 16;
-
-/// What an identity provider asserts about a second factor, and what
-/// `nl-people` requires of it (sign-in.md, choice 3). On the wire, records:
-/// tag 1 the kind (1 `amr`, 2 `acr`, 3 enforced by the IdP), then tag 2
-/// once per value, 1 to [`MAX_TWO_FACTOR_VALUES`] of them for `amr` and
-/// `acr` and none for the third.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TwoFactorRule {
-    /// `amr` holds one of these.
-    Amr(Vec<String>),
-    /// `acr` is one of these.
-    Acr(Vec<String>),
-    /// The IdP asserts neither; the operator who sent the command says it
-    /// enforces a second factor itself.
-    EnforcedByIdp,
-}
-
-impl TwoFactorRule {
-    /// The rule's bytes, as the wire and `nl-people`'s registry carry them.
-    ///
-    /// # Errors
-    ///
-    /// [`MessageError::BadIdp`] for a rule out of its bounds.
-    pub fn encode(&self) -> Result<Vec<u8>, MessageError> {
-        let (kind, values): (u8, &[String]) = match self {
-            TwoFactorRule::Amr(v) => (1, v),
-            TwoFactorRule::Acr(v) => (2, v),
-            TwoFactorRule::EnforcedByIdp => (3, &[]),
-        };
-        if kind != 3 && !(1..=MAX_TWO_FACTOR_VALUES).contains(&values.len()) {
-            return Err(MessageError::BadIdp);
-        }
-        let mut out = Vec::new();
-        records::push(&mut out, 1, &[kind])?;
-        for v in values {
-            if !valid_two_factor_value(v.as_bytes()) {
-                return Err(MessageError::BadIdp);
-            }
-            records::push(&mut out, 2, v.as_bytes())?;
-        }
-        Ok(out)
-    }
-
-    /// Reads [`TwoFactorRule::encode`]'s bytes.
-    ///
-    /// # Errors
-    ///
-    /// [`MessageError::BadIdp`].
-    pub fn decode(content: &[u8]) -> Result<TwoFactorRule, MessageError> {
-        let found = records::split(content, 2, &[2]).map_err(|_| MessageError::BadIdp)?;
-        let Some((first, rest)) = found.split_first() else {
-            return Err(MessageError::BadIdp);
-        };
-        if first.tag != 1 || rest.len() > MAX_TWO_FACTOR_VALUES {
-            return Err(MessageError::BadIdp);
-        }
-        let mut values = Vec::with_capacity(rest.len());
-        for r in rest {
-            if r.tag != 2 || !valid_two_factor_value(r.content) {
-                return Err(MessageError::BadIdp);
-            }
-            values.push(String::from_utf8(r.content.to_vec()).map_err(|_| MessageError::BadIdp)?);
-        }
-        match (first.content, values.is_empty()) {
-            ([1], false) => Ok(TwoFactorRule::Amr(values)),
-            ([2], false) => Ok(TwoFactorRule::Acr(values)),
-            ([3], true) => Ok(TwoFactorRule::EnforcedByIdp),
-            _ => Err(MessageError::BadIdp),
-        }
-    }
-}
-
-fn valid_two_factor_value(v: &[u8]) -> bool {
-    (1..=MAX_TWO_FACTOR_VALUE).contains(&v.len()) && v.iter().all(u8::is_ascii_graphic)
-}
-
-/// An identity provider's issuer as the wire carries it: an `https://` URL
-/// at most [`MAX_IDP_ISSUER`] bytes long, in RFC 3986's characters and with
-/// no fragment, as OpenID Connect has an issuer. Whether it may be trusted
-/// (never the cluster issuer) is `nl-people`'s to check.
-#[must_use]
-pub fn valid_idp_issuer(issuer: &[u8]) -> bool {
-    issuer.len() <= MAX_IDP_ISSUER
-        && issuer.len() > "https://".len()
-        && issuer.starts_with(b"https://")
-        && issuer
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~:/?[]@!$&'()*+,;=%".contains(b))
-}
-
-/// A client id: 1 to [`MAX_CLIENT_ID`] bytes of visible ASCII.
-#[must_use]
-pub fn valid_client_id(id: &[u8]) -> bool {
-    (1..=MAX_CLIENT_ID).contains(&id.len()) && id.iter().all(u8::is_ascii_graphic)
-}
-
-/// A key set as the wire carries it: 1 to [`MAX_JWKS`] bytes of JSON text
-/// in printable ASCII, spaces and line breaks. What it holds is
-/// `nl-people`'s to read.
-#[must_use]
-pub fn valid_jwks(jwks: &[u8]) -> bool {
-    (1..=MAX_JWKS).contains(&jwks.len())
-        && jwks
-            .iter()
-            .all(|b| (0x20..=0x7e).contains(b) || b"\t\n\r".contains(b))
-}
 
 /// How many core nodes a founding set may name (formation.md, "The
 /// founding set"): Felix's Raft group is 1, 3 or 5 members.
@@ -486,50 +352,6 @@ pub enum Command {
         /// The most entries wanted.
         max: u16,
     },
-    /// Code 19, `nl-people` only: trust an identity provider for a tenant
-    /// (sign-in.md, "Registry"). Tag 3 the tenant, tag 4 the issuer, tag 5
-    /// the client id, tag 6 the key set (JSON), tag 7 the longest `exp -
-    /// iat` taken, 4 bytes of seconds, 1 to [`MAX_IDP_LIFETIME`], and tag
-    /// 8 the two-factor rule ([`TwoFactorRule::encode`]).
-    TrustIdp(Box<TrustIdp>),
-    /// Code 20, `nl-people` only: replace a trusted provider's key set.
-    /// Tag 3 the tenant, tag 4 the issuer, tag 6 the key set.
-    IdpKeys {
-        /// The tenant.
-        tenant: String,
-        /// The issuer.
-        issuer: String,
-        /// The new key set, as JSON.
-        jwks: String,
-    },
-    /// Code 21, `nl-people` only: stop trusting a provider for a tenant.
-    /// Tag 3 the tenant, tag 4 the issuer.
-    Untrust {
-        /// The tenant.
-        tenant: String,
-        /// The issuer.
-        issuer: String,
-    },
-    /// Code 22, `nl-people` only: every trusted provider, one page of
-    /// [`Row::Idp`]. No arguments.
-    Idps,
-}
-
-/// Trust IdP's arguments.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TrustIdp {
-    /// The tenant whose people it signs in.
-    pub tenant: String,
-    /// Its `iss`.
-    pub issuer: String,
-    /// The client id registered for NineLives alone.
-    pub client_id: String,
-    /// Its signing keys, as JSON.
-    pub jwks: String,
-    /// The longest `exp - iat` taken, in seconds.
-    pub max_lifetime: u32,
-    /// Its two-factor rule.
-    pub two_factor: TwoFactorRule,
 }
 
 impl Command {
@@ -555,10 +377,6 @@ impl Command {
             Command::RemoveImage { .. } => REMOVE_IMAGE,
             Command::Form { .. } => FORM,
             Command::Log { .. } => LOG,
-            Command::TrustIdp(_) => TRUST_IDP,
-            Command::IdpKeys { .. } => IDP_KEYS,
-            Command::Untrust { .. } => UNTRUST,
-            Command::Idps => IDPS,
         }
     }
 }
@@ -652,31 +470,6 @@ impl fmt::Debug for Command {
                 .field("after", after)
                 .field("max", max)
                 .finish(),
-            Command::TrustIdp(t) => f
-                .debug_struct("TrustIdp")
-                .field("tenant", &t.tenant)
-                .field("issuer", &t.issuer)
-                .field("client_id", &t.client_id)
-                .field("jwks_len", &t.jwks.len())
-                .field("max_lifetime", &t.max_lifetime)
-                .field("two_factor", &t.two_factor)
-                .finish(),
-            Command::IdpKeys {
-                tenant,
-                issuer,
-                jwks,
-            } => f
-                .debug_struct("IdpKeys")
-                .field("tenant", tenant)
-                .field("issuer", issuer)
-                .field("jwks_len", &jwks.len())
-                .finish(),
-            Command::Untrust { tenant, issuer } => f
-                .debug_struct("Untrust")
-                .field("tenant", tenant)
-                .field("issuer", issuer)
-                .finish(),
-            Command::Idps => f.write_str("Idps"),
         }
     }
 }
@@ -940,32 +733,6 @@ pub enum Row {
         /// Its name.
         name: String,
     },
-    /// A trusted identity provider, for `nl-people`'s IdPs: tenant,
-    /// issuer, client id, lifetime bound, two-factor rule, keys (one
-    /// record of tag 1 each: the key's RFC 7638 SHA-256 thumbprint, then
-    /// its `kid`), the operator who last changed it and when.
-    Idp(Box<IdpRow>),
-}
-
-/// One trusted identity provider, as IdPs lists it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IdpRow {
-    /// The tenant.
-    pub tenant: String,
-    /// Its `iss`.
-    pub issuer: String,
-    /// The registered client id.
-    pub client_id: String,
-    /// The longest `exp - iat` taken, in seconds.
-    pub max_lifetime: u32,
-    /// Its two-factor rule.
-    pub two_factor: TwoFactorRule,
-    /// Each key's RFC 7638 thumbprint and `kid`, in the set's order.
-    pub keys: Vec<([u8; 32], String)>,
-    /// The operator whose command made the row as it is.
-    pub operator: String,
-    /// When, in milliseconds.
-    pub time: u64,
 }
 
 /// A page's row kinds, which are their record tags in tag 4: the three List
@@ -975,7 +742,6 @@ const ROW_ALERT: u16 = 4;
 const ROW_KEY: u16 = 5;
 const ROW_NEXT_KEY: u16 = 6;
 const ROW_IMAGE: u16 = 7;
-const ROW_IDP: u16 = 8;
 
 impl Row {
     fn kind(&self) -> u16 {
@@ -987,7 +753,6 @@ impl Row {
             Row::Key { .. } => ROW_KEY,
             Row::NextKey { .. } => ROW_NEXT_KEY,
             Row::Image { .. } => ROW_IMAGE,
-            Row::Idp(_) => ROW_IDP,
         }
     }
 
@@ -1002,8 +767,6 @@ impl Row {
             Row::Key { key, .. } => key.to_vec(),
             Row::NextKey { ca, .. } => vec![ca.code()],
             Row::Image { uki, .. } => uki.to_vec(),
-            // One page holds every provider, so no cursor follows one.
-            Row::Idp(_) => Vec::new(),
         }
     }
 
@@ -1096,16 +859,12 @@ impl Row {
                     records::push(&mut out, 4, kernel)?;
                 }
             }
-            Row::Idp(row) => encode_idp_row(&mut out, row)?,
         }
         Ok(out)
     }
 
     fn decode(kind: u16, content: &[u8]) -> Result<Row, MessageError> {
         let bad = |_| MessageError::BadRow;
-        if kind == ROW_IDP {
-            return decode_idp_row(content);
-        }
         let fields: Vec<&[u8]> = records::split(content, 5, &[])
             .map_err(|_| MessageError::BadRow)?
             .into_iter()
@@ -1226,94 +985,6 @@ impl Row {
     }
 }
 
-fn encode_idp_row(out: &mut Vec<u8>, row: &IdpRow) -> Result<(), MessageError> {
-    if !valid_tenant(&row.tenant)
-        || !valid_idp_issuer(row.issuer.as_bytes())
-        || !valid_client_id(row.client_id.as_bytes())
-        || !(1..=MAX_IDP_LIFETIME).contains(&row.max_lifetime)
-        || !(1..=MAX_IDP_KEYS).contains(&row.keys.len())
-        || !valid_operator_name(row.operator.as_bytes())
-    {
-        return Err(MessageError::BadIdp);
-    }
-    let mut keys = Vec::new();
-    for (thumbprint, kid) in &row.keys {
-        if !valid_kid(kid.as_bytes()) {
-            return Err(MessageError::BadIdp);
-        }
-        let mut key = thumbprint.to_vec();
-        key.extend_from_slice(kid.as_bytes());
-        records::push(&mut keys, 1, &key)?;
-    }
-    records::push(out, 1, row.tenant.as_bytes())?;
-    records::push(out, 2, row.issuer.as_bytes())?;
-    records::push(out, 3, row.client_id.as_bytes())?;
-    records::push(out, 4, &row.max_lifetime.to_be_bytes())?;
-    records::push(out, 5, &row.two_factor.encode()?)?;
-    records::push(out, 6, &keys)?;
-    records::push(out, 7, row.operator.as_bytes())?;
-    records::push(out, 8, &row.time.to_be_bytes())?;
-    Ok(())
-}
-
-fn decode_idp_row(content: &[u8]) -> Result<Row, MessageError> {
-    let bad = |_| MessageError::BadRow;
-    let found = records::split(content, 8, &[]).map_err(|_| MessageError::BadRow)?;
-    let [
-        tenant,
-        issuer,
-        client,
-        lifetime,
-        two_factor,
-        keys,
-        operator,
-        time,
-    ] = found.as_slice()
-    else {
-        return Err(MessageError::BadRow);
-    };
-    if (1u16..).zip(found.iter()).any(|(want, r)| r.tag != want) {
-        return Err(MessageError::BadRow);
-    }
-    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|_| MessageError::BadRow);
-    let tenant = text(tenant.content)?;
-    let max_lifetime = u32::from_be_bytes(lifetime.content.try_into().map_err(bad)?);
-    if !valid_tenant(&tenant)
-        || !valid_idp_issuer(issuer.content)
-        || !valid_client_id(client.content)
-        || !(1..=MAX_IDP_LIFETIME).contains(&max_lifetime)
-        || !valid_operator_name(operator.content)
-    {
-        return Err(MessageError::BadRow);
-    }
-    let listed = records::split(keys.content, 1, &[1]).map_err(|_| MessageError::BadRow)?;
-    if !(1..=MAX_IDP_KEYS).contains(&listed.len()) {
-        return Err(MessageError::BadRow);
-    }
-    let mut out_keys = Vec::with_capacity(listed.len());
-    for r in &listed {
-        let (thumbprint, kid) = r.content.split_at_checked(32).ok_or(MessageError::BadRow)?;
-        if !valid_kid(kid) {
-            return Err(MessageError::BadRow);
-        }
-        out_keys.push((thumbprint.try_into().map_err(bad)?, text(kid)?));
-    }
-    Ok(Row::Idp(Box::new(IdpRow {
-        tenant,
-        issuer: text(issuer.content)?,
-        client_id: text(client.content)?,
-        max_lifetime,
-        two_factor: TwoFactorRule::decode(two_factor.content).map_err(|_| MessageError::BadRow)?,
-        keys: out_keys,
-        operator: text(operator.content)?,
-        time: u64::from_be_bytes(time.content.try_into().map_err(bad)?),
-    })))
-}
-
-fn valid_kid(kid: &[u8]) -> bool {
-    (1..=MAX_KID).contains(&kid.len()) && kid.iter().all(u8::is_ascii_graphic)
-}
-
 /// A List's or Alerts' results: up to [`MAX_LIST_ROWS`] rows of one kind
 /// in key order, and the cursor for the next page if there is more. On the
 /// wire, AdminAnswer tag 4 holds the rows, each a record whose tag is its
@@ -1410,10 +1081,6 @@ fn argument_tags(code: u8) -> Option<&'static [u16]> {
         ALERTS | ACTIVATE_KEY | REMOVE_IMAGE => &[3],
         ALLOW_IMAGE => &[3, 4, 5, 6],
         LOG => &[3, 4],
-        TRUST_IDP => &[3, 4, 5, 6, 7, 8],
-        IDP_KEYS => &[3, 4, 6],
-        UNTRUST => &[3, 4],
-        IDPS => &[],
         INTERMEDIATE => &[3, 4, 5],
         EXPORT_KEYS => &[],
         _ => return None,
@@ -1581,54 +1248,6 @@ pub(super) fn encode_command(body: &mut Vec<u8>, command: &Command) -> Result<()
             }
             records::push(body, 4, &max.to_be_bytes())?;
         }
-        Command::TrustIdp(t) => {
-            idp_names(&t.tenant, &t.issuer)?;
-            if !valid_client_id(t.client_id.as_bytes())
-                || !valid_jwks(t.jwks.as_bytes())
-                || !(1..=MAX_IDP_LIFETIME).contains(&t.max_lifetime)
-            {
-                return Err(MessageError::BadIdp);
-            }
-            let rule = t.two_factor.encode()?;
-            records::push(body, 2, &[TRUST_IDP])?;
-            records::push(body, 3, t.tenant.as_bytes())?;
-            records::push(body, 4, t.issuer.as_bytes())?;
-            records::push(body, 5, t.client_id.as_bytes())?;
-            records::push(body, 6, t.jwks.as_bytes())?;
-            records::push(body, 7, &t.max_lifetime.to_be_bytes())?;
-            records::push(body, 8, &rule)?;
-        }
-        Command::IdpKeys {
-            tenant,
-            issuer,
-            jwks,
-        } => {
-            idp_names(tenant, issuer)?;
-            if !valid_jwks(jwks.as_bytes()) {
-                return Err(MessageError::BadIdp);
-            }
-            records::push(body, 2, &[IDP_KEYS])?;
-            records::push(body, 3, tenant.as_bytes())?;
-            records::push(body, 4, issuer.as_bytes())?;
-            records::push(body, 6, jwks.as_bytes())?;
-        }
-        Command::Untrust { tenant, issuer } => {
-            idp_names(tenant, issuer)?;
-            records::push(body, 2, &[UNTRUST])?;
-            records::push(body, 3, tenant.as_bytes())?;
-            records::push(body, 4, issuer.as_bytes())?;
-        }
-        Command::Idps => records::push(body, 2, &[IDPS])?,
-    }
-    Ok(())
-}
-
-fn idp_names(tenant: &str, issuer: &str) -> Result<(), MessageError> {
-    if !valid_tenant(tenant) {
-        return Err(MessageError::BadTenant);
-    }
-    if !valid_idp_issuer(issuer.as_bytes()) {
-        return Err(MessageError::BadIdp);
     }
     Ok(())
 }
@@ -1705,17 +1324,8 @@ fn encode_page(body: &mut Vec<u8>, page: &Page) -> Result<(), MessageError> {
 fn decode_page(rows: &[u8], next: Option<&[u8]>) -> Result<Page, MessageError> {
     let records = records::split(
         rows,
-        ROW_IDP,
-        &[
-            1,
-            2,
-            3,
-            ROW_ALERT,
-            ROW_KEY,
-            ROW_NEXT_KEY,
-            ROW_IMAGE,
-            ROW_IDP,
-        ],
+        ROW_IMAGE,
+        &[1, 2, 3, ROW_ALERT, ROW_KEY, ROW_NEXT_KEY, ROW_IMAGE],
     )
     .map_err(|_| MessageError::BadRow)?;
     if records.len() > MAX_LIST_ROWS {
@@ -1920,39 +1530,6 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
         FORM => Command::Form {
             nodes: decode_founders(get(3)?)?,
         },
-        TRUST_IDP => {
-            let (tenant, issuer) = decode_idp_names(get(3)?, get(4)?)?;
-            let client_id = get(5)?;
-            if !valid_client_id(client_id) {
-                return Err(MessageError::BadIdp);
-            }
-            let max_lifetime = u32::from_be_bytes(exact::<4>(7, get(7)?)?);
-            if !(1..=MAX_IDP_LIFETIME).contains(&max_lifetime) {
-                return Err(MessageError::BadIdp);
-            }
-            Command::TrustIdp(Box::new(TrustIdp {
-                tenant,
-                issuer,
-                client_id: String::from_utf8(client_id.to_vec())
-                    .map_err(|_| MessageError::BadIdp)?,
-                jwks: decode_jwks(get(6)?)?,
-                max_lifetime,
-                two_factor: TwoFactorRule::decode(get(8)?)?,
-            }))
-        }
-        IDP_KEYS => {
-            let (tenant, issuer) = decode_idp_names(get(3)?, get(4)?)?;
-            Command::IdpKeys {
-                tenant,
-                issuer,
-                jwks: decode_jwks(get(6)?)?,
-            }
-        }
-        UNTRUST => {
-            let (tenant, issuer) = decode_idp_names(get(3)?, get(4)?)?;
-            Command::Untrust { tenant, issuer }
-        }
-        IDPS => Command::Idps,
         LOG => {
             let max = u16::from_be_bytes(exact::<2>(4, get(4)?)?);
             if !(1..=MAX_LOG_ENTRIES).contains(&max) {
@@ -1980,27 +1557,6 @@ pub(super) fn decode_command(fields: &[Option<&[u8]>]) -> Result<Command, Messag
             }
         }
     })
-}
-
-fn decode_idp_names(tenant: &[u8], issuer: &[u8]) -> Result<(String, String), MessageError> {
-    let tenant = std::str::from_utf8(tenant).map_err(|_| MessageError::BadTenant)?;
-    if !valid_tenant(tenant) {
-        return Err(MessageError::BadTenant);
-    }
-    if !valid_idp_issuer(issuer) {
-        return Err(MessageError::BadIdp);
-    }
-    Ok((
-        tenant.to_owned(),
-        String::from_utf8(issuer.to_vec()).map_err(|_| MessageError::BadIdp)?,
-    ))
-}
-
-fn decode_jwks(jwks: &[u8]) -> Result<String, MessageError> {
-    if !valid_jwks(jwks) {
-        return Err(MessageError::BadIdp);
-    }
-    String::from_utf8(jwks.to_vec()).map_err(|_| MessageError::BadIdp)
 }
 
 /// Reads Form's founding set: records from tag 1, one node id each, in

@@ -194,24 +194,3 @@ fn each_answer_to_certify_reads_as_it_should() {
     assert!(wait.contains("30 s"), "{wait}");
     assert!(certified(Message::Assert).is_err());
 }
-
-#[test]
-fn a_person_s_answer_is_a_chain_or_the_reason_nl_people_gave() {
-    use ninelives_join::wire::PersonRefusal;
-    let chain = person_certified(Message::Certified {
-        leaf: vec![0x30, 1],
-        intermediate: vec![0x30, 2],
-        time: std::time::Duration::ZERO,
-    })
-    .unwrap();
-    assert_eq!(chain, (vec![0x30, 1], vec![0x30, 2]));
-    let e = person_certified(Message::NotCertified(PersonRefusal::Key)).unwrap_err();
-    assert!(e.contains("fx idp keys"), "{e}");
-    let e = person_certified(Message::Refused(Refusal::Retry(
-        std::time::Duration::from_secs(30),
-    )))
-    .unwrap_err();
-    assert!(e.contains("wait 30 s"), "{e}");
-    assert!(person_certified(Message::Refused(Refusal::BadRequest)).is_err());
-    assert!(person_certified(Message::Certify).is_err());
-}

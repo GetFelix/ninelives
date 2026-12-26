@@ -39,7 +39,7 @@ mod linux {
     use std::sync::Arc;
 
     use ninelives_issuer::people::install::{self, CONFIG, InstallError, Step};
-    use ninelives_issuer::people::serve::{self, Done, Log, Shared};
+    use ninelives_issuer::people::serve::{self, Log, Shared};
     use ninelives_issuer::serve::{Clock, SystemClock};
     use ninelives_join::data::DataDir;
     use ninelives_join::sys::ConfigFd;
@@ -173,7 +173,6 @@ mod linux {
         let shared = Shared::new(
             loaded.config.cluster(),
             loaded.roster,
-            loaded.idps,
             loaded.ca,
             Box::new(data),
             Box::new(SystemClock),
@@ -181,13 +180,7 @@ mod linux {
         );
         let listener = TcpListener::bind(args.listen).map_err(|e| fail("listen", TEMPORARY, e))?;
         say(&format!("serving on {}", args.listen));
-        // A person's row holds their principal, the issuer, the serial and
-        // the expiry, and not where they connected from (sign-in.md,
-        // Registry); every other row names its source.
-        let log: Arc<Log> = Arc::new(|peer, done| match done {
-            Done::Person { .. } => say(&format!("{done:?}")),
-            _ => say(&format!("{peer}: {done:?}")),
-        });
+        let log: Arc<Log> = Arc::new(|peer, done| say(&format!("{peer}: {done:?}")));
         let stop = serve::run(Arc::new(shared), listener, Arc::new(tls_config), log)
             .map_err(|e| fail("accept loop", TEMPORARY, e))?;
         say(&format!("stopped: {stop}"));

@@ -30,10 +30,6 @@ nl-library = { path = "../../library" }
 ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.49", default-features = false }
 rustls-pki-types = { version = "1.16.0", default-features = false }
-# The system's root certificates, for an identity provider's own HTTPS
-# endpoints (`fx idp`, `fx login`; sign-in.md). Already here under
-# felix-client, at this version.
-rustls-native-certs = "0.8.5"
 zeroize = { version = "1.9.2", default-features = false }
 # Whose the token directory is, as ninelives-reader checks a key file's owner. The
 # version it uses.
@@ -50,25 +46,13 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
 # For `fx bind`'s one publish. The version ninelives-reader uses.
 felix-client = "=0.8.1"
-# The commit of felixd's tag v0.2.0-preview.5. A tag can be moved.
-felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
-felixd-runtime = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
+# The commit of felixd's tag v0.2.0-preview.6. A tag can be moved.
+felixd-core = { version = "=0.2.0-preview.6", git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
+felixd-runtime = { version = "=0.2.0-preview.6", git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
 # fx why reads spec records as JSON values. 1.0.157 has the fixes for
 # RUSTSEC-2026-0649, -0650 and -0659.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"] }
-
-# The kernel keyring's two system calls, which `fx login` keeps a person's
-# device key with (src/sys.rs). Already here under tokio and rustix, at
-# this version.
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = { version = "0.2.191", default-features = false }
-
-# The login keychain, which `fx login` keeps a person's device key and Felix
-# tokens in on macOS (src/keychain.rs), through its safe API. Already here
-# under rustls-native-certs, at this version.
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework = { version = "3.7.0", default-features = false }
 
 [dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }

@@ -130,7 +130,7 @@ mod linux {
         // The service's Felix tokens (felix-tokens.md), checked
         // in the same loop as the certificates: one thread, so the seccomp
         // profile needs no thread calls.
-        let mut tokens: Vec<_> = TokenService::named(service.name()).collect();
+        let mut tokens: Vec<_> = TokenService::from_name(service.name()).collect();
         let mut tokens = match token_settings() {
             Ok((control_plane, tenant)) => tokens
                 .drain(..)

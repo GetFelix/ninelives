@@ -14,7 +14,6 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
-use ninelives_join::wire::admin::Command as AdminCommand;
 use ninelives_join::wire::{Message, Refusal};
 use ring::rand::SecureRandom;
 
@@ -470,16 +469,6 @@ fn certified<D: Disk>(
                 Err(e) => Done::Dropped(e.kind()),
             }
         }
-        // nl-people's commands, which the issuer does not serve.
-        (
-            Some(_),
-            Got::Message(Message::Admin(
-                AdminCommand::TrustIdp(_)
-                | AdminCommand::IdpKeys { .. }
-                | AdminCommand::Untrust { .. }
-                | AdminCommand::Idps,
-            )),
-        ) => turn(link, Refusal::BadRequest, Turned::NotServed),
         (Some(now), Got::Message(Message::Admin(command))) => {
             let (message, note) = {
                 let mut registry = shared.registry()?;

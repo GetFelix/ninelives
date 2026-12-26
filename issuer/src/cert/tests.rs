@@ -346,6 +346,7 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             env: vec![("FELIXD_NODE_ID".into(), "node-7".into())],
             seed: None,
             people_root: Some(w.people.root.clone()),
+            lease_keys: (role != Role::Worker).then(crate::testutil::lease_keys),
         };
         let roots = config::Roots {
             issuer: [1; 32],

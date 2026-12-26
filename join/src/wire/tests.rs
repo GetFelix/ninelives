@@ -63,13 +63,6 @@ fn samples() -> Vec<Message> {
             ciphertext: vec![0x77; 200],
         },
         Message::Certify,
-        Message::Person(Box::new(Person {
-            tenant: "cluster".to_owned(),
-            token: "eyJhbGciOiJFUzI1NiJ9.e30.c2ln".to_owned(),
-            salt: [0x5a; PERSON_SALT_LEN],
-            csr: vec![0x30; 200],
-        })),
-        Message::NotCertified(PersonRefusal::Key),
         Message::Certified {
             leaf: vec![0x30; 300],
             intermediate: vec![0x31; MAX_CERT],
@@ -148,6 +141,7 @@ fn issued() -> Issued {
         ],
         seed: None,
         people_root: Some(vec![0x30, 7, 7]),
+        lease_keys: None,
     }
 }
 
@@ -273,13 +267,13 @@ fn the_type_comes_first_and_must_be_known() {
         err(&records(&[(1, &[1, 1])])),
         MessageError::WrongLength { tag: 1, length: 2 }
     );
-    for ty in [0u8, 22, 255] {
+    for ty in [0u8, 20, 255] {
         assert_eq!(err(&records(&[(1, &[ty])])), MessageError::UnknownType(ty));
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
     assert_eq!(
-        err(&records(&[(1, &[1]), (15, &[])])),
-        MessageError::Record(RecordError::UnknownTag(15))
+        err(&records(&[(1, &[1]), (16, &[])])),
+        MessageError::Record(RecordError::UnknownTag(16))
     );
     assert_eq!(
         err(&records(&[(1, &[1]), (5, &[])])),
@@ -337,15 +331,15 @@ fn kinds_are_known_increasing_and_not_empty() {
             (4, kinds),
         ]))
     };
-    assert!(challenge(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]).is_ok());
+    assert!(challenge(&(1..=15).collect::<Vec<u8>>()).is_ok());
     assert!(challenge(&[2, 5]).is_ok());
     assert_eq!(
         challenge(&[]).unwrap_err(),
         MessageError::WrongLength { tag: 4, length: 0 }
     );
     assert_eq!(
-        challenge(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14]).unwrap_err(),
-        MessageError::WrongLength { tag: 4, length: 15 }
+        challenge(&(1..=15).chain([15]).collect::<Vec<u8>>()).unwrap_err(),
+        MessageError::WrongLength { tag: 4, length: 16 }
     );
     assert_eq!(
         challenge(&[2, 1]).unwrap_err(),
@@ -356,7 +350,7 @@ fn kinds_are_known_increasing_and_not_empty() {
         MessageError::KindsOutOfOrder
     );
     assert_eq!(challenge(&[0]).unwrap_err(), MessageError::BadKind(0));
-    assert_eq!(challenge(&[1, 15]).unwrap_err(), MessageError::BadKind(15));
+    assert_eq!(challenge(&[1, 16]).unwrap_err(), MessageError::BadKind(16));
     assert!(matches!(
         Message::Challenge {
             nonce: [0; 32],
@@ -566,10 +560,10 @@ fn a_proof_with_bad_entries_is_refused_both_ways() {
     assert_eq!(err(&body), MessageError::BadKey);
     // An unknown kind, a short entry, more entries than kinds.
     let mut unknown = proof_content(&[a]);
-    *unknown.first_mut().unwrap() = 15;
+    *unknown.first_mut().unwrap() = 16;
     assert_eq!(
         err(&records(&[(1, &[4]), (2, &unknown)])),
-        MessageError::BadKind(15)
+        MessageError::BadKind(16)
     );
     let mut short = proof_content(&[a]);
     short.pop();
@@ -596,8 +590,8 @@ fn a_proof_for_every_kind_fits_a_frame() {
     }
     .encode()
     .unwrap();
-    // Fourteen entries of 156 bytes, with the frame's headers.
-    assert!(frame.len() < 2250);
+    // Fifteen entries of 156 bytes, with the frame's headers.
+    assert!(frame.len() < 2400);
 }
 
 fn issued_body(i: &Issued) -> Vec<u8> {
@@ -1011,10 +1005,10 @@ fn a_renew_names_one_to_three_kinds_in_order_with_a_signature_each() {
     );
     assert_eq!(err(&renew_body(&[not_p256])), MessageError::BadKey);
     let (mut unknown, sig) = renew_contents(&[a]);
-    *unknown.first_mut().unwrap() = 15;
+    *unknown.first_mut().unwrap() = 16;
     assert_eq!(
         err(&records(&[(1, &[8]), (2, &unknown), (3, &sig)])),
-        MessageError::BadKind(15)
+        MessageError::BadKind(16)
     );
 }
 
@@ -1370,92 +1364,25 @@ fn certify_has_no_fields_and_certified_its_three() {
 }
 
 #[test]
-fn person_matches_the_hand_written_layout_and_its_bounds() {
-    let person = |tenant: &str, token: &[u8], csr: &[u8]| {
-        records(&[
-            (1, &[20]),
-            (2, tenant.as_bytes()),
-            (3, token),
-            (4, &[0x5a; PERSON_SALT_LEN]),
-            (5, csr),
-        ])
-    };
-    assert_eq!(
-        body(&Message::Person(Box::new(Person {
-            tenant: "cluster".to_owned(),
-            token: "a.b.c".to_owned(),
-            salt: [0x5a; PERSON_SALT_LEN],
-            csr: vec![0x30, 0],
-        }))),
-        person("cluster", b"a.b.c", &[0x30, 0])
-    );
-    assert!(matches!(
-        Message::decode(&person("cluster", &vec![b'a'; MAX_ID_TOKEN], &[0x30])).unwrap(),
-        Message::Person(p) if p.token.len() == MAX_ID_TOKEN
-    ));
-    assert_eq!(
-        err(&person("cluster", &vec![b'a'; MAX_ID_TOKEN + 1], &[0x30])),
-        MessageError::WrongLength {
-            tag: 3,
-            length: MAX_ID_TOKEN + 1
-        }
-    );
-    assert!(matches!(
-        err(&person("cluster", b"a b", &[0x30])),
-        MessageError::WrongLength { tag: 3, .. }
-    ));
-    assert_eq!(err(&person("../x", b"a", &[0x30])), MessageError::BadTenant);
-    assert_eq!(err(&person("", b"a", &[0x30])), MessageError::BadTenant);
-    assert!(matches!(
-        err(&person("t", b"a", &vec![0x30; MAX_CSR + 1])),
-        MessageError::WrongLength { tag: 5, .. }
-    ));
-    assert!(matches!(
-        err(&records(&[
-            (1, &[20]),
-            (2, b"t"),
-            (3, b"a"),
-            (4, &[1; 31]),
-            (5, &[0x30])
-        ])),
-        MessageError::WrongLength { tag: 4, length: 31 }
-    ));
-    assert_eq!(
-        err(&records(&[(1, &[20]), (2, b"t"), (3, b"a"), (4, &[1; 32])])),
-        MessageError::Missing(5)
-    );
-    // The token is never printed.
-    let shown = format!(
-        "{:?}",
-        Person {
-            tenant: "t".to_owned(),
-            token: "secret.token.here".to_owned(),
-            salt: [0; PERSON_SALT_LEN],
-            csr: vec![1],
-        }
-    );
-    assert!(!shown.contains("secret"));
-}
-
-#[test]
-fn not_certified_carries_one_known_reason() {
-    for reason in PersonRefusal::ALL {
-        assert_eq!(
-            body(&Message::NotCertified(reason)),
-            records(&[(1, &[21]), (2, &[reason.code()])])
-        );
-        assert_eq!(PersonRefusal::from_code(reason.code()), Some(reason));
+fn issued_s_lease_keys_are_tag_15_last_and_optional() {
+    let mut i = issued();
+    let without = issued_body(&i);
+    i.lease_keys = LeaseKeys::new(&[[7; 32], [8; 32]].concat());
+    let b = issued_body(&i);
+    assert_eq!(decode_issued_ok(&b), i);
+    let mut want = without.clone();
+    records::push(&mut want, 15, &[[7; 32], [8; 32]].concat()).unwrap();
+    assert_eq!(b, want);
+    // None at all, part of one, one twice and too many are refused.
+    for bad in [
+        Vec::new(),
+        vec![7; 31],
+        vec![7; 64],
+        (0..5u8).flat_map(|k| [k; 32]).collect(),
+    ] {
+        let mut b = without.clone();
+        records::push(&mut b, 15, &bad).unwrap();
+        assert_eq!(err(&b), MessageError::BadLeaseKeys);
     }
-    assert_eq!(
-        err(&records(&[(1, &[21]), (2, &[0])])),
-        MessageError::BadReason(0)
-    );
-    assert_eq!(
-        err(&records(&[(1, &[21]), (2, &[13])])),
-        MessageError::BadReason(13)
-    );
-    assert!(matches!(
-        err(&records(&[(1, &[21]), (2, &[1, 2])])),
-        MessageError::WrongLength { tag: 2, .. }
-    ));
+    assert!(!format!("{i:?}").contains("7, 7, 7"));
 }

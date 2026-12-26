@@ -97,3 +97,20 @@ fn the_network_parser_gets_its_socket_directory() {
         "run /run/ninelives/network"
     );
 }
+
+/// A service's `run_dir` is `/run/ninelives/<name>`, the service's, with
+/// the group and mode its config gives, after the init's own.
+#[test]
+fn a_services_run_dir_is_its_own_with_its_group() {
+    let text = format!("{}{}", config::tests::VALID, config::tests::DIR_SERVICES);
+    let c = match config::load(text.as_bytes()) {
+        Ok(c) => c,
+        Err(p) => panic!("{p:?}"),
+    };
+    let all = nodes(&c);
+    assert_eq!(
+        all.last(),
+        Some(&n("ninelives/bridge", Kind::Dir, 950, 951, 0o750))
+    );
+    assert!(!all.iter().any(|n| n.path == "ninelives/store"));
+}

@@ -133,6 +133,7 @@ impl World {
             ],
             seed: None,
             people_root: Some(ca("people")),
+            lease_keys: (role != Role::Worker).then(crate::testissuer::lease_keys),
         };
         Self {
             keys,
@@ -227,6 +228,7 @@ fn every_kind_goes_to_its_service_s_directory() {
         "credentials/credentials/client",
         "credentials/credentials/core",
         "credentials/felixd/client",
+        "credentials/felixd-system/client",
         "credentials/figures/client",
     ]
     .into_iter()
@@ -250,8 +252,40 @@ fn every_kind_goes_to_its_service_s_directory() {
         .map(|n| format!("trust/{n}.pem")),
     );
     want.push(CLIENT_CA.to_owned());
+    want.push(LEASE_KEYS.to_owned());
     want.sort();
     assert_eq!(disk.paths(), want);
+}
+
+#[test]
+fn the_lease_keys_land_where_a_broker_runs_and_nowhere_else() {
+    for role in [Role::Core, Role::Storage] {
+        let w = World::new(role);
+        let disk = Disk::default();
+        let saved = w.saved(&disk);
+        assert_eq!(install(&disk, &saved), Ok(role));
+        assert_eq!(
+            disk.file(LEASE_KEYS).unwrap(),
+            *crate::testissuer::lease_keys().file()
+        );
+        assert_eq!(disk.mode(LEASE_KEYS), Some(MODE_CREDENTIAL));
+
+        let mut w = World::new(role);
+        w.issued.lease_keys = None;
+        let disk = Disk::default();
+        let saved = w.saved(&disk);
+        assert_eq!(install(&disk, &saved), Err(saved_answer()), "{role:?}");
+        assert_eq!(disk.file(ENV), None);
+    }
+    let mut w = World::new(Role::Worker);
+    let disk = Disk::default();
+    let saved = w.saved(&disk);
+    assert_eq!(install(&disk, &saved), Ok(Role::Worker));
+    assert_eq!(disk.file(LEASE_KEYS), None);
+    w.issued.lease_keys = Some(crate::testissuer::lease_keys());
+    let disk = Disk::default();
+    let saved = w.saved(&disk);
+    assert_eq!(install(&disk, &saved), Err(saved_answer()));
 }
 
 #[test]
@@ -358,7 +392,8 @@ fn a_storage_join_writes_felixd_s_the_broker_s_and_figures_only() {
         .collect();
     let known = ["felixd", "broker", "figures"];
     assert!(services.iter().all(|s| known.contains(&s.as_str())));
-    assert_eq!(services.len(), 10);
+    // A key and a chain for each of five kinds, and the lease keys.
+    assert_eq!(services.len(), 11);
 }
 
 #[test]

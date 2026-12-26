@@ -12,11 +12,6 @@
 //! People intermediate), 0600, and asks for a new one when the one it holds
 //! has less than [`crate::tokens::MARGIN`] left, as it does for tokens.
 //! Removing an operator removes them at `nl-people` too.
-//!
-//! A person reaches it too, with no client certificate, for Person
-//! ([`PersonTls`]): an ID token from a trusted identity provider and a
-//! request for their device key, answered with a People certificate for
-//! their principal, 12 hours ([`crate::login`]).
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
@@ -25,7 +20,7 @@ use std::sync::Arc;
 use ninelives_join::pem;
 use ninelives_join::tls;
 use ninelives_join::wire::admin::{Answer, Command};
-use ninelives_join::wire::{Message, Person, Refusal};
+use ninelives_join::wire::{Message, Refusal};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 use crate::issuer::IssuerConn;
@@ -133,84 +128,6 @@ impl People for Tls {
             )),
             _ => Err("nl-people answered out of turn".to_owned()),
         }
-    }
-}
-
-/// `nl-people` for a person: Person, one connection, no client
-/// certificate. Tests use a fake.
-pub(crate) trait PersonCa {
-    /// The leaf and the intermediate for `person`'s request.
-    fn person(&mut self, person: Person) -> Result<Chain, String>;
-}
-
-/// `nl-people` over TLS with no client certificate, checked against the
-/// issuer root for `people.<issuer>`, as an operator's connection is.
-pub(crate) struct PersonTls {
-    addresses: Vec<SocketAddr>,
-    name: String,
-    config: Arc<rustls::ClientConfig>,
-}
-
-impl PersonTls {
-    /// Resolves `people`'s addresses for the issuer `issuer` and its root's
-    /// pin.
-    pub(crate) fn new(
-        issuer: &str,
-        root: [u8; 32],
-        people: &[String],
-    ) -> Result<PersonTls, String> {
-        let name = server_name(issuer);
-        let config = tls::client_config(&name, root)
-            .map_err(|_| "the issuer name is not a DNS name".to_owned())?;
-        let mut addresses = Vec::new();
-        for text in people {
-            let found = text
-                .to_socket_addrs()
-                .map_err(|e| format!("{}: {e}", escape(text.as_bytes())))?;
-            addresses.extend(found);
-        }
-        if addresses.is_empty() {
-            return Err("the nl-people addresses resolve to nothing".to_owned());
-        }
-        Ok(PersonTls {
-            addresses,
-            name,
-            config: Arc::new(config),
-        })
-    }
-}
-
-impl PersonCa for PersonTls {
-    fn person(&mut self, person: Person) -> Result<Chain, String> {
-        let mut session = tls::connect(&self.addresses, Arc::clone(&self.config), &self.name)
-            .map_err(|_| {
-                "could not reach nl-people, or it is not the one the issuer root pin names"
-                    .to_owned()
-            })?;
-        session
-            .send(&Message::Person(Box::new(person)))
-            .map_err(|_| "the connection to nl-people failed".to_owned())?;
-        let answer = session
-            .receive()
-            .map_err(|_| "the connection to nl-people failed".to_owned())?;
-        person_certified(answer)
-    }
-}
-
-/// The certificate in `nl-people`'s answer to Person, or why there is none.
-pub(crate) fn person_certified(message: Message) -> Result<Chain, String> {
-    match message {
-        Message::Certified {
-            leaf, intermediate, ..
-        } => Ok((leaf, intermediate)),
-        Message::NotCertified(reason) => Err(format!("nl-people certified nothing: {reason}")),
-        Message::Refused(Refusal::Retry(wait)) => Err(format!(
-            "nl-people asks to wait {} s: a person gets 30 certificates an hour, and a source \
-             10 failures a minute",
-            wait.as_secs()
-        )),
-        Message::Refused(_) => Err("nl-people refused the request".to_owned()),
-        _ => Err("nl-people answered out of turn".to_owned()),
     }
 }
 

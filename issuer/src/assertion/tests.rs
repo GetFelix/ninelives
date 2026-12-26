@@ -209,6 +209,26 @@ fn a_machine_s_services_are_in_their_own_groups() {
     }
 }
 
+/// A core machine's felixd for the system programs is a node of their
+/// namespaces (0019) and may run admission; its other felixd is neither.
+#[test]
+fn a_core_machine_s_system_felixd_is_a_node_of_the_system_programs() {
+    let mut lab = Lab::new();
+    let core = lab.join(1, "core-1", NOW);
+    let mut a = assertions(&lab);
+    for (kind, groups) in [
+        (
+            Kind::FelixdSystemClient,
+            r#""groups":["felixd-system","felixd-core"]"#,
+        ),
+        (Kind::FelixdClient, r#""groups":["felixd"]"#),
+    ] {
+        let token = jwt(assert_as(&mut lab, &mut a, core.leaf(kind), NOW));
+        let (_, claims, _) = open(&token, a.active());
+        assert!(claims.contains(groups), "{claims}");
+    }
+}
+
 #[test]
 fn a_machine_s_drivers_are_also_in_the_group_that_may_claim_it() {
     let mut lab = Lab::new();

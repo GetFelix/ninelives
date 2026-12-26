@@ -19,7 +19,7 @@ use ninelives_join::wire;
 
 use crate::assertion::base64url;
 use crate::entry::Founder;
-use crate::service::Service;
+use crate::service::{FELIXD_CORE_GROUP, Service};
 
 /// How long an assertion may live by the tenant's rule, in seconds: the
 /// issuer's own 60 (issuer.md, "Assertions").
@@ -37,6 +37,16 @@ pub const BROKER_GROUP: &str = "broker";
 /// names it `role:felixd.<namespace>.node`, and NineLives leaves
 /// `FELIX_NAMESPACE` at felixd's `default` (felixd-contract.md).
 pub const FELIXD_NODE_ROLE: &str = "role:felixd.default.node";
+/// felixd's node role in `system`, for the core machines' felixd that runs
+/// the system programs (0019).
+pub const SYSTEM_NODE_ROLE: &str = "role:felixd.system.node";
+/// felixd's admission role in `system`, for the same felixd: any of them may
+/// hold admission's lease, and the one that does writes what admission
+/// accepted. The two roles are felixd's to keep on two principals where
+/// another machine's node might not be trusted with admission's rights; here
+/// every node of `system` is a core machine that runs admission when its turn
+/// comes, so one process would hold both credentials anyway.
+pub const SYSTEM_ADMISSION_ROLE: &str = "role:felixd.system.admission";
 /// The role the brokers' group is granted: `node.view` over `cluster:*`,
 /// which a broker's credential needs for the catalog feeds (Felix's
 /// control-plane.md, "Metadata API authorization"). Only the bootstrap can
@@ -70,7 +80,7 @@ type Rule = (&'static str, &'static str, &'static str);
 /// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator.
-const SERVICES: [(Service, &[Rule]); 6] = [
+const SERVICES: [(Service, &[Rule]); 7] = [
     // credentials.md. It reads the tenant's rules too ([`build`]).
     (
         Service::Credentials,
@@ -139,6 +149,16 @@ const SERVICES: [(Service, &[Rule]); 6] = [
             ("cache", "views/ipam/out/.*", "cache.read"),
             ("stream", "wl.ipam.out", "stream.subscribe"),
         ],
+    ),
+    // Everything it does comes from felixd's own roles ([`SYSTEM_NODE_ROLE`],
+    // [`SYSTEM_ADMISSION_ROLE`]), whose rules `felixd init` writes later. Until
+    // then Felix would give it no token, each try would cost an assertion, and
+    // the waits between them grow to an hour. This one read, which the node
+    // role has too, gives it a token from the start, and a refresh brings the
+    // rest within minutes of `felixd init`.
+    (
+        Service::FelixdSystem,
+        &[("stream", "wl.admission.out", "stream.subscribe")],
     ),
 ];
 
@@ -259,6 +279,11 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         (group(FELIXD_GROUP), FELIXD_NODE_ROLE.to_owned()),
         (group(BROKER_GROUP), BROKER_ROLE.to_owned()),
         (group(OPERATORS_GROUP), OPERATOR_ROLE.to_owned()),
+        (group(FELIXD_CORE_GROUP), SYSTEM_NODE_ROLE.to_owned()),
+        (
+            group(Service::FelixdSystem.name()),
+            SYSTEM_ADMISSION_ROLE.to_owned(),
+        ),
     ];
     for (service, rules) in SERVICES {
         let role = format!("role:ninelives.{}", service.name());

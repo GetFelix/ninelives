@@ -254,7 +254,9 @@ fn serve(root: &std::path::Path, listener: TcpListener, now: u64) {
         None,
     );
     let config = &loaded.config;
-    let policy = Policy::new(!config.development, config.broker_port, config.env.clone()).unwrap();
+    let policy = Policy::new(!config.development, config.broker_port, config.env.clone())
+        .unwrap()
+        .with_lease_keys(loaded.lease_keys.clone());
     let maker = Maker::new(config.addresses.clone()).unwrap();
     let chain = loaded
         .server_chain
@@ -491,7 +493,6 @@ fn a_test_ceremony_provisions_nl_people_and_its_operator_gets_a_certificate() {
     let shared = people_serve::Shared::new(
         loaded.config.cluster(),
         loaded.roster,
-        loaded.idps,
         loaded.ca,
         Box::new(DataDir::open(&root).unwrap()),
         Box::new(Fixed(now * 1000)),

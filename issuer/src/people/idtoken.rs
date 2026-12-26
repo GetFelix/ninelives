@@ -24,8 +24,8 @@
 //! - `auth_time` is within 12 hours;
 //! - `sub` is a non-empty string.
 //!
-//! The registry the provider comes from is [`super::idps`], and Person on
-//! the wire, with its limits, is [`super::serve`]'s.
+//! Not built here: the registry the provider comes from (Trust IdP, Keys,
+//! Untrust), Person on the wire, and its limits.
 
 use std::fmt;
 
@@ -48,10 +48,8 @@ pub const MAX_AGE: u64 = 10 * 60;
 pub const SKEW: u64 = 60;
 /// How old `auth_time` may be, in seconds: the session (choice 2).
 pub const MAX_AUTH_AGE: u64 = 12 * 3600;
-/// The longest token read: the longest a Person carries
-/// ([`ninelives_join::wire::MAX_ID_TOKEN`], 16 KiB), which holds an Entra ID
-/// token with its 200 groups.
-pub const MAX_TOKEN: usize = ninelives_join::wire::MAX_ID_TOKEN;
+/// The longest token read.
+pub const MAX_TOKEN: usize = 8 * 1024;
 /// The fewest bits an RSA key may have.
 const MIN_RSA_BITS: usize = 2048;
 
@@ -77,30 +75,10 @@ pub enum Key {
 }
 
 impl Key {
-    /// Its `kid`.
-    #[must_use]
-    pub fn kid(&self) -> &str {
+    fn kid(&self) -> &str {
         match self {
             Key::Es256 { kid, .. } | Key::Rs256 { kid, .. } => kid,
         }
-    }
-
-    /// Its RFC 7638 thumbprint: SHA-256 of the key's required members in
-    /// lexical order, which `fx idp` shows beside each `kid`.
-    #[must_use]
-    pub fn thumbprint(&self) -> [u8; 32] {
-        let b64 = crate::assertion::base64url;
-        let text = match self {
-            Key::Es256 { point, .. } => format!(
-                r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
-                b64(point.get(1..33).unwrap_or_default()),
-                b64(point.get(33..65).unwrap_or_default()),
-            ),
-            Key::Rs256 { n, e, .. } => {
-                format!(r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#, b64(e), b64(n))
-            }
-        };
-        Sha256::digest(text.as_bytes()).into()
     }
 }
 
@@ -251,23 +229,6 @@ pub fn keys(jwks: &str) -> Result<Vec<Key>, Refusal> {
         return Err(Refusal::Key);
     }
     Ok(out)
-}
-
-/// The `iss` an ID token claims, read without checking anything, only to
-/// pick the registered provider whose keys [`check`] then verifies it with.
-/// `None` for a token that does not read.
-#[must_use]
-pub fn claimed_issuer(token: &str) -> Option<String> {
-    if token.len() > MAX_TOKEN {
-        return None;
-    }
-    let claims = token.split('.').nth(1)?;
-    let text = String::from_utf8(base64url_decode(claims)?).ok()?;
-    json::parse(&text)
-        .ok()?
-        .get("iss")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
 }
 
 /// The nonce a person's client sends for `salt` and `spki`.

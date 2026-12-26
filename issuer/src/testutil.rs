@@ -4,6 +4,7 @@
 
 use ninelives_join::answer::kinds_for;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
+use ninelives_join::leasekeys::LeaseKeys;
 use ninelives_join::state::Role;
 use ninelives_join::wire::Kind;
 
@@ -17,6 +18,11 @@ use crate::state::{State, key_hash};
 pub(crate) const NOW: u64 = 1_800_000_000_000;
 /// A day in milliseconds.
 pub(crate) const DAY: u64 = 24 * 3600 * 1000;
+
+/// A cluster's lease key.
+pub(crate) fn lease_keys() -> LeaseKeys {
+    LeaseKeys::new(&[0x1e; 32]).unwrap()
+}
 
 pub(crate) fn start() -> Entry {
     Entry::Start(Box::new(Start {

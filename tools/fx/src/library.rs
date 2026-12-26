@@ -32,9 +32,9 @@ use ninelives_start::{Module, Reason, Settled, Start, Started};
 
 pub(crate) use ninelives_start::{NotStarted, Stopped};
 
-use crate::at;
 use crate::computed::read_error;
 use crate::config::{Command, WAIT_SECS, conn};
+use crate::instance::Instance;
 use crate::render::{escape, escaped};
 use crate::run::{REPLICATION_FACTOR, read_module};
 
@@ -118,7 +118,8 @@ pub(crate) fn parse(
                 }
             }
             flag if flag.starts_with('-') => {
-                let Some(flag) = crate::config::connection_flags().find(|f| *f == flag) else {
+                let known = Connection::ALL.iter().map(|s| s.flag());
+                let Some(flag) = known.into_iter().find(|f| *f == flag) else {
                     return Err(format!("unknown flag {:?}", escape(arg.as_bytes())));
                 };
                 if given.iter().any(|(f, _)| *f == flag) {
@@ -556,7 +557,7 @@ fn configured(module: &Module, start: &Start<'_>) -> Result<()> {
     })?;
     let runtime = Runtime::new().map_err(|e| anyhow!("start the Wasm host: {e}"))?;
     let Module { hash, bytes } = module;
-    at::instance(&runtime, hash, bytes, spec.limits, &spec.given_at(0)).map(drop)
+    Instance::new(&runtime, hash, bytes, spec.limits, &spec.given_at(0)).map(drop)
 }
 
 /// A problem with what was filled in, by the flag that fills it in.

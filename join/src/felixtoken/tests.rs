@@ -538,7 +538,7 @@ fn a_failed_refresh_write_writes_no_access_token() {
 
 #[test]
 fn the_services_and_their_files() {
-    let named = |name| TokenService::named(name).collect::<Vec<_>>();
+    let named = |name| TokenService::from_name(name).collect::<Vec<_>>();
     assert_eq!(named("broker"), [TokenService::Broker]);
     assert_eq!(named("felixd"), [TokenService::Felixd]);
     assert_eq!(named("control-plane"), []);
@@ -561,6 +561,43 @@ fn the_services_and_their_files() {
     }
     assert_eq!(TokenService::Broker.audience(), "felix-controlplane");
     assert_eq!(TokenService::Felixd.audience(), "felix-broker");
+}
+
+#[test]
+fn a_helper_keeps_every_token_of_its_service_each_in_files_of_its_own() {
+    let mut files = Vec::new();
+    for service in TokenService::ALL {
+        // By the name its helper is started with, which is its directory's.
+        assert!(
+            TokenService::from_name(service.dir()).any(|s| s == service),
+            "{service:?}"
+        );
+        for file in [service.token_file(), service.refresh_file()] {
+            files.push(service.path(file));
+        }
+    }
+    let count = files.len();
+    files.sort();
+    files.dedup();
+    assert_eq!(files.len(), count);
+
+    let system: Vec<_> = TokenService::from_name("felixd-system").collect();
+    assert_eq!(
+        system,
+        [
+            TokenService::FelixdSystem,
+            TokenService::FelixdSystemControlPlane
+        ]
+    );
+    let audiences: Vec<_> = system.iter().map(|s| s.audience()).collect();
+    assert_eq!(audiences, ["felix-broker", "felix-controlplane"]);
+    for service in system {
+        assert_eq!(service.presents(), Kind::FelixdSystemClient);
+        assert!(!service.refreshes_itself());
+        assert!(kinds_for(Role::Core).contains(&service.presents()));
+        assert!(!kinds_for(Role::Storage).contains(&service.presents()));
+        assert!(!kinds_for(Role::Worker).contains(&service.presents()));
+    }
 }
 
 /// A connection that answers Assert with one message, or fails.

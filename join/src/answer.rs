@@ -243,6 +243,8 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
             Kind::Credentials,
             Kind::CredentialsClient,
             Kind::FiguresClient,
+            // The system programs run here alone (0019).
+            Kind::FelixdSystemClient,
         ],
         Role::Storage => &[
             Kind::FelixdClient,
@@ -280,7 +282,8 @@ pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
         | Kind::TunnelClient
         | Kind::VmQemuClient
         | Kind::StorageLocalClient
-        | Kind::GuestDhcpClient => &[EKU_CLIENT],
+        | Kind::GuestDhcpClient
+        | Kind::FelixdSystemClient => &[EKU_CLIENT],
         Kind::BrokerTls | Kind::ControlPlaneApi => &[EKU_SERVER],
         Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
             &[EKU_SERVER, EKU_CLIENT]
@@ -320,7 +323,8 @@ pub fn ca_for(kind: Kind) -> Ca {
         | Kind::TunnelClient
         | Kind::VmQemuClient
         | Kind::StorageLocalClient
-        | Kind::GuestDhcpClient => Ca::Cluster,
+        | Kind::GuestDhcpClient
+        | Kind::FelixdSystemClient => Ca::Cluster,
     }
 }
 
@@ -500,6 +504,10 @@ fn check_values(issued: &Issued, expected: &Expected<'_>) -> Result<Option<Membe
         return Err(());
     }
     if issued.seed.as_deref().is_some_and(|s| !wire::valid_seed(s)) {
+        return Err(());
+    }
+    // The lease keys come with a broker and only with one.
+    if issued.lease_keys.is_some() != kinds_for(issued.role).contains(&Kind::BrokerTls) {
         return Err(());
     }
     let member = check_raft(issued)?;

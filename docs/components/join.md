@@ -334,6 +334,7 @@ from its registry, never taken from the request.
 | VM driver client | cluster | URI `felix:principal:<vm-qemu principal>` | client | vm-qemu (worker) | `client.pem`, `client.key` |
 | Disk driver client | cluster | URI `felix:principal:<storage-local principal>` | client | storage-local (worker) | `client.pem`, `client.key` |
 | Guest DHCP client | cluster | URI `felix:principal:<guest-dhcp principal>` | client | guest-dhcp (worker) | `client.pem`, `client.key` |
+| System felixd client | cluster | URI `felix:principal:<felixd-system principal>` | client | felixd-system (core) | `client.pem`, `client.key` |
 
 A worker holds a storage peer certificate because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the
@@ -491,6 +492,45 @@ such a machine is wiped and rejoins.
 An image older than this change refuses a config with tag 10 (no tag is
 ignored), so machines run an image with this change before they join an
 issuer with the People root.
+
+### The lease keys
+
+A Felix broker mints a lease token for the holder of a lease: a node gets one
+for the streams of the workloads it runs, and a driver for its machine's
+claim. felixd's node role holds no publish right of its own
+([formation](formation.md#the-cluster-tenant)) and the drivers take nothing
+less than a token, so without lease tokens no workload and no driver on the
+cluster writes anything. Every broker must hold the same keys, in the file
+`FELIX_LEASE_TOKEN_KEY_FILE` names, since the broker that checks a token is
+often not the one that minted it.
+
+- The issuer makes one key when it is provisioned and keeps it in
+  `issuer/keys/lease.keys`. The ceremony does not see it. A lost file is an
+  error and the issuer does not start: a new key in its place would leave
+  the brokers that join later unable to check the tokens of the earlier ones.
+- Issued carries the keys, tag 15, to a core or storage machine, the roles
+  that run a broker, and to no worker. The join refuses an answer that breaks
+  either half. The seeds are the only secret in Issued; the connection is TLS
+  to the pinned issuer.
+- Step 9 writes them to `credentials/broker/lease-keys`, 0640, in the form
+  Felix reads: each seed in base64 on a line of its own, the signing key
+  first. Both broker services point at it.
+
+**What a stolen key gives.** Its holder can mint a token for any stream or
+key of the tenant, for at most five minutes a token. To use one it also needs
+a client certificate the brokers accept, and
+`FELIX_TLS_CLIENT_CERT_BIND_SUBJECT` holds the token to that certificate's
+principal, so the key alone opens no connection. Someone who has taken a core or
+storage machine has both, but that machine is a broker and already serves and
+replicates the streams themselves.
+
+**Not built: rotation.** Up to four keys fit because Felix's rotation needs
+two at once: add the new key on every broker, then put it first, then drop
+the old one, with a restart of each broker for each step, since Felix reads
+the file once at startup. Today's way to replace a leaked key is a new
+issuer key and a rejoin of the core and storage machines. A machine that is
+revoked keeps the key it had, so replacing a compromised core or storage
+machine is not complete without that.
 
 ### Core machines are internal-only
 
@@ -709,9 +749,11 @@ bootstrap seed, 1 to 16384 bytes of printable ASCII JSON, installed as
 ([formation](formation.md#the-cluster-tenant)).
 Tag 13, optional, is the People root, one DER certificate of 1 to
 4096 bytes, from an issuer provisioned with it
-([The People root](#the-people-root)). Tag 14, last, is the credentials root
+([The People root](#the-people-root)). Tag 14 is the credentials root
 ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)),
-one DER certificate like the others.
+one DER certificate like the others. Tag 15, last, is the lease keys, one to
+four different Ed25519 seeds of 32 bytes, for a core or storage machine and
+never a worker ([The lease keys](#the-lease-keys)).
 
 Following [formation](formation.md#what-a-core-machine-is-given), the join also checks, beside
 `FELIXD_NODE_ID`: `FELIX_NODE_ID`, when sent, is the node id and the role
@@ -1012,6 +1054,7 @@ their Landlock rules let them open their own directories and not `$DATA`.
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
 | `credentials/<service>/*.key`, `*.pem` | 0640, group service (setgid directory) | As in the table above | After `issued` is saved |
 | `credentials/form/seed.json` | 0640, group form | A founding core member's bootstrap seed, the answer's tag 12, verbatim ([formation](formation.md#the-cluster-tenant)) | After the certificates |
+| `credentials/broker/lease-keys` | 0640, group broker | The brokers' lease keys in Felix's form, on a core or storage machine ([The lease keys](#the-lease-keys)) | After the seed |
 | `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem`, `credentials.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
 | `trust/client-ca.pem` | 0644 | The client CA bundle of brokers' client listeners and the control-plane API: the cluster root, then the People root when the answer carries one ([The People root](#the-people-root)) | After the root files |
 | `join/env` | 0640, group init | `NAME=value` lines from the answer, then those in `join/pending/issuers`. An answer that sets either of the join's own names is refused | After the credentials |
@@ -1116,7 +1159,8 @@ Decided, for the binary:
 
 A crash at any step leaves a state that step 1, 2 or 7 resumes from. A crash
 between writing `role` and removing `join/pending/` leaves only the saved
-answer, which holds certificates and no secret.
+answer, whose only secret is the lease keys the machine's broker holds
+anyway: 0600, and no service runs at the join's uid again.
 
 **Exit status.** 0 on success. 75 (`EX_TEMPFAIL`) for anything worth
 retrying: no route, the issuer down, `retry`, the clock not synchronized, a
@@ -1562,6 +1606,7 @@ exiting 0 and every config partition zeroed. It uses `write_config` and
 | Drop the connection after the issuer's commit: the next run gets the same certificates and incarnation | unit and qemu | J13, re-delivery |
 | Kill the join at each step 6 to 12, then boot again: it finishes, or fails permanently where the table says, and never yields two incarnations | fault | partial failure rows, J7 |
 | Answers with a certificate on another key, under the wrong root, with a 48-hour lifetime, a root that does not match its fingerprint, an env name outside `join_env`: nothing is written | unit | J4, J5, J8 |
+| Issued tag 15 round-trips, last and optional on the wire, and prints no key; none, part of a seed, one twice or five are refused; the issuer gives it to a core or storage machine and no worker, admits no broker without it, and does not start when its file is lost; the join refuses it on a worker and its absence elsewhere, and writes Felix's file, 0640 | unit | [The lease keys](#the-lease-keys) |
 | Config tag 10 and Issued tag 13 round-trip, optional and last; a People root the config does not pin, a pin with no root, or another key is refused; `trust/client-ca.pem` is the cluster root then the People root, or the cluster root alone after an issuer without it; the People root is in no other trust file; only the two client CA settings may name the bundle (`init check`) | unit, and `scripts/join_test.py host` | J5, I7 |
 | An operator's People certificate completes a handshake at each founder's control-plane API and is refused for its CA at the issuer's port, at `nl-people` and at each founder's Raft port | qemu (`scripts/formation_test.py`) | J5, I7 |
 | Clock: start with `STA_UNSYNC` set; with a clock before the build time; with an issuer 2 minutes off. No token sent in any of them; permanent failure in the third | unit and qemu | J1, J14 |

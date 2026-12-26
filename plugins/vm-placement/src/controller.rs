@@ -98,6 +98,8 @@ pub struct Read<'a> {
     pub payload: &'a [u8],
     /// The principal that the broker took the record from.
     pub publisher: Option<&'a str>,
+    /// When the broker appended it, in milliseconds.
+    pub at_ms: u64,
 }
 
 /// A plugin's driver on a machine.
@@ -107,6 +109,11 @@ struct Driver {
     principal: String,
     /// The epoch of its claim on the machine.
     epoch: u64,
+    /// When it last said what the machine has, by its stream's clock.
+    heard_ms: u64,
+    /// Until when the machine counts as about to stop, for this driver: one that
+    /// has claimed the machine again since is back. 0 if it wasn't asked to.
+    stops_ms: u64,
     facts: Facts,
 }
 
@@ -135,6 +142,9 @@ struct Decision {
 struct NetworkWire {
     format: u32,
     vlan: u16,
+    /// The app's copy that it is of.
+    #[serde(default)]
+    copy: Option<String>,
 }
 
 impl Controller {
@@ -169,7 +179,15 @@ impl Controller {
         if decision.outcome != "granted" {
             return Ok(Vec::new());
         }
+        self.placement.decided(read.at_ms);
         let kind = decision.kind.unwrap_or_default();
+        if STOPS.contains(&kind.as_str()) {
+            let deadline = decision.body.get("deadline").and_then(Value::as_u64);
+            let (Some(host), Some(deadline)) = (decision.key, deadline) else {
+                return Err(NotTaken::Unreadable("a stop without a machine or deadline"));
+            };
+            return Ok(self.stops(&host, deadline, read.at_ms));
+        }
         let Some(action) = crate::placement::action(&kind, &decision.body) else {
             return Ok(Vec::new());
         };
@@ -189,25 +207,38 @@ impl Controller {
         }))
     }
 
+    /// `host` is to reboot or power off by `deadline`, in Unix seconds. It isn't
+    /// stopped after that, and one that did stop is quiet soon.
+    fn stops(&mut self, host: &str, deadline: u64, at_ms: u64) -> Vec<Output> {
+        let last = at_ms.saturating_add(MAX_AHEAD_MS);
+        let until = deadline.saturating_mul(1000).min(last);
+        let drivers = self.drivers.get_mut(host);
+        for driver in drivers.into_iter().flat_map(BTreeMap::values_mut) {
+            driver.stops_ms = until.saturating_add(crate::pick::QUIET_MS);
+        }
+        self.tell(host)
+    }
+
     /// What ipam writes of a network. Its leases are for others.
     fn network(&mut self, read: Read) -> Result<Vec<Output>, NotTaken> {
         let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
         let Some(name) = key.strip_prefix(NETWORK) else {
             return Ok(Vec::new());
         };
-        let vlan = match read.payload {
-            [] => None,
+        let (vlan, copy) = match read.payload {
+            [] => (None, None),
             bytes => {
                 let wire = serde_json::from_slice(bytes)
                     .ok()
                     .filter(|n: &NetworkWire| n.format == 1)
                     .ok_or(NotTaken::Unreadable("it isn't a network"))?;
-                Some(wire.vlan)
+                (Some(wire.vlan), wire.copy)
             }
         };
         Ok(self.placement.step(Input::Network {
             name: name.to_owned(),
             vlan,
+            copy,
         }))
     }
 
@@ -239,7 +270,8 @@ impl Controller {
                 // are what counts from here on.
                 self.placement.forget_epochs(&event.host, plugin);
             }
-            return Ok(self.machine(&event, plugin, publisher, said.facts));
+            let heard_ms = self.placement.spoke(plugin, read.at_ms);
+            return Ok(self.machine(&event, plugin, publisher, said.facts, heard_ms));
         }
         if !known(self) {
             return Err(NotTaken::Unreadable(ANOTHER));
@@ -252,13 +284,15 @@ impl Controller {
         Ok(self.placement.observed(&event))
     }
 
-    /// What a machine has, once one of its drivers says so.
+    /// What a machine has, and that it was heard from, once one of its drivers
+    /// says so.
     fn machine(
         &mut self,
         event: &read::Event,
         plugin: &str,
         publisher: &str,
         facts: Facts,
+        heard_ms: u64,
     ) -> Vec<Output> {
         let drivers = self.drivers.entry(event.host.clone()).or_default();
         if drivers
@@ -267,12 +301,23 @@ impl Controller {
         {
             return Vec::new();
         }
+        let same = |d: &&Driver| d.principal == publisher && d.epoch == event.epoch;
         let driver = Driver {
             principal: publisher.to_owned(),
             epoch: event.epoch,
+            heard_ms,
+            stops_ms: drivers.get(plugin).filter(same).map_or(0, |d| d.stops_ms),
             facts,
         };
         drivers.insert(plugin.to_owned(), driver);
+        self.tell(&event.host)
+    }
+
+    /// Gives the placement what the drivers of `host` said of it.
+    fn tell(&mut self, host: &str) -> Vec<Output> {
+        let Some(drivers) = self.drivers.get(host) else {
+            return Vec::new();
+        };
         let of = |plugin| drivers.get(plugin).map(|d| &d.facts);
         let machine = Machine {
             vcpus: of("vm-qemu").map_or(0, |f| f.vcpus),
@@ -280,9 +325,11 @@ impl Controller {
             pool_bytes: of("storage-local").map_or(0, |f| f.pool_bytes),
             labels: of("vm-qemu").map_or_else(BTreeSet::new, |f| f.labels.clone()),
             plugins: drivers.keys().cloned().collect(),
+            stops_ms: drivers.values().map(|d| d.stops_ms).max().unwrap_or(0),
+            heard: (drivers.iter().map(|(p, d)| (p.clone(), d.heard_ms))).collect(),
         };
         self.placement.step(Input::Machine {
-            host: event.host.clone(),
+            host: host.to_owned(),
             facts: Some(machine),
         })
     }
@@ -294,6 +341,11 @@ impl Controller {
             "vms": vms, "volumes": volumes})
     }
 }
+
+/// The requests that stop a machine (nl-ops.md).
+const STOPS: [&str; 2] = ["ninelives:node/reboot@1", "ninelives:node/poweroff@1"];
+/// The furthest ahead that such a request's deadline may be (nl-ops.md, O3).
+const MAX_AHEAD_MS: u64 = 900 * 1000;
 
 const ANOTHER: &str = "it isn't from that machine's driver";
 
@@ -319,7 +371,10 @@ fn written(output: Output) -> Written {
     let (to, key, value) = match output {
         Output::Desired { key, value } => (To::Desired, key, value),
         Output::Answer(a) => (To::Answers, a.cause.offset.to_string(), Some(answer(&a))),
-        Output::Nics { vm, nics } => (To::Out, format!("nics/{vm}"), nics.map(|n| cards(&n))),
+        Output::Nics { vm, nics, copy } => {
+            let cards = nics.map(|n| cards(&n, copy.as_deref()));
+            (To::Out, format!("nics/{vm}"), cards)
+        }
         Output::Where { vm, at } => (To::Out, where_key(&vm), at.map(|at| at.write())),
         Output::Volume { name, volume } => {
             (To::Out, format!("volume/{name}"), volume.map(|v| v.write()))
@@ -329,16 +384,24 @@ fn written(output: Output) -> Written {
 }
 
 /// A VM's cards in the form that ipam reads.
-fn cards(nics: &[NicOut]) -> Vec<u8> {
+fn cards(nics: &[NicOut], copy: Option<&str>) -> Vec<u8> {
     let nics: Vec<Value> = nics
         .iter()
         .map(|n| {
             let [a, b, c, d, e, f] = n.mac;
             let mac = format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
-            json!({"nic": n.nic, "mac": mac, "network": n.network})
+            let mut card = json!({"nic": n.nic, "mac": mac, "network": n.network});
+            if let Some((address, card)) = n.address.zip(card.as_object_mut()) {
+                card.insert("address".to_owned(), json!(address));
+            }
+            card
         })
         .collect();
-    bytes(&json!({"format": 1, "nics": nics}))
+    let mut cards = json!({"format": 1, "nics": nics});
+    if let Some((copy, cards)) = copy.zip(cards.as_object_mut()) {
+        cards.insert("copy".to_owned(), copy.into());
+    }
+    bytes(&cards)
 }
 
 fn answer(a: &Answer) -> Vec<u8> {
@@ -348,6 +411,7 @@ fn answer(a: &Answer) -> Vec<u8> {
     let of = match a.of {
         Of::Vm => "vm",
         Of::Volume => "volume",
+        Of::Copy => "copy",
     };
     said.insert(of.to_owned(), a.name.as_str().into());
     let mut on = |host: &str| said.insert("host".to_owned(), host.into());
@@ -363,6 +427,14 @@ fn answer(a: &Answer) -> Vec<u8> {
             "made"
         }
         Outcome::Changed => "changed",
+        Outcome::Copying { hosts } => {
+            said.insert("hosts".to_owned(), json!(hosts));
+            "copying"
+        }
+        Outcome::Copied { still_ms } => {
+            said.insert("still_ms".to_owned(), json!(still_ms));
+            "copied"
+        }
         Outcome::Deleting => "deleting",
         Outcome::Deleted => "deleted",
         Outcome::Refused(why) => {

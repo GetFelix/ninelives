@@ -10,7 +10,7 @@
 use std::fmt;
 
 use super::{Action, Cause, Input, Of, Outcome, Output, Phase, Placement, Refusal, Vm, Vol};
-use crate::body::{DiskAsk, VmAsk};
+use crate::body::{DiskAsk, NicAsk, VmAsk};
 
 /// What an undo comes to. It has sent nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub enum Change {
     Disk(String),
     /// The same disks in another order.
     DiskOrder,
-    /// The networks of its cards, in order.
+    /// The networks of its cards, in order, each with the address asked for.
     Networks {
         now: Vec<String>,
         then: Vec<String>,
@@ -234,8 +234,9 @@ pub fn undo(then: &Placement, now: &Placement, name: &str) -> Undo {
     for (nic, (mac, vlan)) in was.ask.nics.iter().zip(&was.nics) {
         match now.networks.get(&nic.network) {
             None => left.push(Left::NetworkGone(nic.network.clone())),
-            Some(v) => {
-                if v != vlan {
+            // The card of an app's copy isn't on another's network.
+            Some(net) => {
+                if vlan.is_some_and(|vlan| vlan != net.vlan) {
                     left.push(Left::NetworkChanged(nic.network.clone()));
                 }
                 body.nics.push(nic.clone());
@@ -386,7 +387,11 @@ fn changes(now: &VmAsk, then: &VmAsk) -> Vec<Change> {
         out.push(Change::DiskOrder);
     }
     if now.nics != then.nics {
-        let names = |ask: &VmAsk| ask.nics.iter().map(|n| n.network.clone()).collect();
+        let name = |n: &NicAsk| match n.address {
+            Some(address) => format!("{} at {address}", n.network),
+            None => n.network.clone(),
+        };
+        let names = |ask: &VmAsk| ask.nics.iter().map(name).collect();
         out.push(Change::Networks {
             now: names(now),
             then: names(then),

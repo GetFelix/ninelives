@@ -125,7 +125,7 @@ fn a_network_by_request_and_a_vm_on_it() {
     let answer = l.ask(3, "delete", "office", json!({}));
     assert_eq!(answer["outcome"], "refused");
     assert_eq!(answer["word"], "in_use");
-    assert_eq!(answer["reason"], "card 0 of db has an address on it");
+    assert_eq!(answer["reason"], "card 0 of db is on it");
     // Its DNS servers are the network's to say, so no lease is written again.
     let mut body = office();
     body["dns"] = json!([]);
@@ -250,6 +250,62 @@ fn a_copys_vm_stays_among_its_own() {
     assert_eq!(l.view["lease/try-db/0"]["refused"]["word"], "other_copy");
 }
 
+/// An app's copy brings its own networks, by an item of admission's.
+#[test]
+fn a_copys_network_is_asked_for_by_name() {
+    let mut l = Log::new();
+    l.ask(1, "create", "office", office());
+    let body = json!({"of": "office", "copy": "try"});
+    assert_eq!(l.ask(2, "copy", "try-office", body)["outcome"], "written");
+    let made = &l.view["network/try-office"];
+    assert_eq!(
+        (&made["copy"], &made["vlan"]),
+        (&json!("try"), &json!(4097))
+    );
+    assert_eq!(made["subnet"], l.view["network/office"]["subnet"]);
+    for (body, word) in [
+        (json!({"of": "none", "copy": "try"}), "no_network"),
+        (json!({"of": "office"}), "body"),
+        (json!({"of": "office", "copy": "a/b"}), "body"),
+        (json!({"of": "office", "copy": "try", "vlan": 7}), "body"),
+    ] {
+        assert_eq!(l.ask(3, "copy", "two-office", body)["word"], word);
+    }
+}
+
+/// The range is a setting, as every machine's image has it. A network that is
+/// there stays when it goes.
+#[test]
+fn a_lan_needs_a_range_set_aside() {
+    let mut l = Log::new();
+    let home = json!({"kind": "lan", "subnet": "192.168.1.0/24", "gateway": "192.168.1.1",
+        "pool": ["192.168.1.192", "192.168.1.254"]});
+    let answer = l.ask(1, "create", "home", home.clone());
+    assert_eq!(answer["word"], "no_lan");
+    let set = |l: &mut Log, lan: &str| {
+        l.settings = Settings::read([("lease-seconds", "600"), ("lan-guests", lan)]).unwrap();
+    };
+    set(&mut l, "192.168.1.128/26,192.168.1.96/27");
+    let answer = l.ask(2, "create", "home", home.clone());
+    assert_eq!(
+        (&answer["word"], &answer["reason"]),
+        (
+            &json!("lan_range"),
+            &json!(
+                "pool isn't in the range set aside for guests, 192.168.1.128/26 or 192.168.1.96/27"
+            )
+        )
+    );
+    set(&mut l, "192.168.1.192/26");
+    assert_eq!(l.ask(3, "create", "home", home)["outcome"], "written");
+    assert_eq!(l.view["network/home"]["vlan"], 0);
+    let on_it = |address: &str| json!([{"nic": 0, "mac": "02:4e:00:00:00:01", "network": "home", "address": address}]);
+    l.vm(4, "a", Some(on_it("192.168.1.9")));
+    assert_eq!(l.view["lease/a/0"]["refused"]["word"], "not_in_pool");
+    l.vm(5, "a", Some(on_it("192.168.1.200")));
+    assert_eq!(l.view["lease/a/0"]["address"], "192.168.1.200");
+}
+
 #[test]
 fn settings() {
     let read = |set: &[(&'static str, &'static str)]| Settings::read(set.iter().copied());
@@ -259,6 +315,9 @@ fn settings() {
         &[("lease-seconds", "59")],
         &[("lease-seconds", "ten")],
         &[("lease-seconds", "600"), ("vlans", "3000-3999")],
+        &[("lease-seconds", "600"), ("lan-guests", "")],
+        &[("lease-seconds", "600"), ("lan-guests", "10.0.0.0/24,")],
+        &[("lease-seconds", "600"), ("lan-guests", "10.0.0.1/24")],
     ] {
         assert!(read(bad).is_err(), "{bad:?}");
     }

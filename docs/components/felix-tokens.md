@@ -30,8 +30,7 @@ tenant this exchanges into, is [formation.md](formation.md).
 |---|---|---|---|---|---|---|
 | broker | `renew-broker` | Broker control-plane client (`cp-client.pem`) | `felix-controlplane` | `credentials/broker/node.jwt` (`FELIX_NODE_TOKEN_FILE`) | `credentials/broker/node-refresh.jwt` (`FELIX_NODE_REFRESH_TOKEN_FILE`) | The broker |
 | felixd | `renew-felixd` | felixd client (`client.pem`) | `felix-broker` | `credentials/felixd/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/felixd/refresh.jwt` (`FELIXD_REFRESH_TOKEN_FILE`) | felixd ([felixd#276](https://github.com/GetFelix/felixd/issues/276), released) |
-| credentials, figures, tunnel, vm-qemu, storage-local, guest-dhcp | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
-| credentials, a second pair | `renew-credentials` | The same | `felix-controlplane` | `credentials/credentials/control.jwt` | `credentials/credentials/control-refresh.jwt` | The helper |
+| credentials and felixd-system (which have [two](#two-tokens-for-one-service)), figures, tunnel, vm-qemu, storage-local, guest-dhcp | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
 
 The control plane holds no Felix principal and gets no token. The
 renewal design already says the broker's helper connects to the issuer
@@ -40,6 +39,38 @@ the control-plane client certificate, because that is the one whose
 `felix:principal:` name the assertion and the exchange are bound to
 ([issuer design](issuer.md#assertions)). So `renew-broker` holds two
 client configurations.
+
+### Two tokens for one service
+
+`felixd-system` is the felixd of a core machine that runs the system programs
+([0019](../decisions/0019-system-programs-namespace.md)). Any core machine's
+may hold the lease of `system`'s admission, and the one that does writes what
+admission accepted: records at the brokers, and streams at the control plane.
+Felix's tokens are for one or the other, so this service has a pair of files
+for each, on one certificate:
+
+| Token | Audience | Token file | Refresh file |
+|---|---|---|---|
+| For the brokers | `felix-broker` | `credentials/felixd-system/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `refresh.jwt` |
+| For the control plane | `felix-controlplane` | `credentials/felixd-system/controlplane.jwt` (`FELIX_CONTROLPLANE_TOKEN_FILE`) | `controlplane-refresh.jwt` |
+
+`renew-felixd-system` refreshes both, since felixd refreshes only its broker
+token and there is no use in two that take turns.
+
+`nl-credentials` has two in the same way: it reads the tenant's rules at the control
+plane on its own machine ([credentials.md](credentials.md#which-machines-are-core)), with
+`credentials/credentials/control.jwt` and `control-refresh.jwt`. Felix ties a refresh
+token to one audience and answers 400 to a refresh for another, so one chain can't serve
+both. An assertion buys either.
+
+Decided: `felixd-system` is one principal, in two groups. felixd's own setup keeps a node and
+admission on two principals, so that a node that is broken into can't write
+what admission alone may. In `system` every node is a core machine that runs
+admission when its turn comes, so the one process would hold both credentials
+on every one of them, and the second principal would keep nothing from anyone.
+It would cost a second certificate for the brokers, which felixd has no
+setting for. Each group has one of felixd's roles: `felixd-core` the node role,
+as 0019 has it, and `felixd-system` admission's.
 
 ## When it exchanges
 
@@ -63,17 +94,10 @@ anything. A broker and felixd refresh well before `exp`, so a token 10
 minutes past `exp` with an unchanged refresh file means the service tried
 and failed (the chain ended, was revoked, or the files were lost).
 
-## The service with two pairs
-
-`nl-credentials` reads the tenant's rules at the control plane on its own machine
-([credentials.md](credentials.md#which-machines-are-core)). Felix ties a refresh token to
-one audience and answers 400 to a refresh for another, so one chain can't serve both. Its
-helper keeps two, each by the rules below. An assertion buys either.
-
 ## The services that don't refresh
 
-`nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp` and the two drivers read their token file each time
-Felix asks them for a token, and do no more. Their helper is the only one that
+`nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp`, the two drivers and
+`felixd-system` read their token file each time Felix asks them for a token, and do no more. Their helper is the only one that
 spends the refresh token. At its check each minute it:
 
 - **exchanges** when a file is missing, or the refresh file holds no token;

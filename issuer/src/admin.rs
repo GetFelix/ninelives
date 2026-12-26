@@ -377,14 +377,6 @@ fn run<D: Disk>(
             };
             return make_token(registry, cx, node, made);
         }
-        // nl-people's identity provider registry, never the issuer's: the
-        // port answers them bad_request before they reach here.
-        Command::TrustIdp(_)
-        | Command::IdpKeys { .. }
-        | Command::Untrust { .. }
-        | Command::Idps => {
-            return bare(Outcome::Refused);
-        }
         Command::Form { nodes } => match founders(state, nodes) {
             Some(members) => Entry::Formed {
                 members,

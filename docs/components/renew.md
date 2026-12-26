@@ -33,6 +33,7 @@ a long-running service at that service's uid and gid
 | vm-qemu | `renew-vm-qemu` | VM driver client | the same (`client.pem`) |
 | storage-local | `renew-storage-local` | disk driver client | the same (`client.pem`) |
 | guest-dhcp | `renew-guest-dhcp` | guest DHCP client | the same (`client.pem`) |
+| felixd-system | `renew-felixd-system` | system felixd client | the same (`client.pem`) |
 
 `nl-renew <service> --data PATH`. The service name picks the row; nothing
 else on the command line or in the environment changes what it renews.

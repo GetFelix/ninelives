@@ -17,13 +17,10 @@
 //!   before it leaves.
 //! - [`certify`]: Certify, an operator's certificate for their listed key.
 //! - [`idtoken`]: Person's checks of an ID token, as a pure function.
-//! - [`idps`]: the identity provider registry Trust IdP, Keys and Untrust
-//!   change and Person reads.
 //! - [`serve`]: the port: TLS, one request per connection, the limits.
 
 pub mod cert;
 pub mod certify;
-pub mod idps;
 pub mod idtoken;
 pub mod install;
 pub mod json;

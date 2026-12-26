@@ -387,7 +387,10 @@ def cmdline_errors(log: str, arch: str | None, policy: pathlib.Path = POLICY) ->
     errors = []
     if len(set(found)) > 1:
         errors.append(f"the kernel printed {len(set(found))} different command lines (K5)")
-    errors += [f"{e} (K5, the booted command line)" for e in kc.check_cmdline(found[0], kc.load_policy(policy, arch))]
+    # NL_PROFILE's kernel profile (images/profiles/) may add words of its own.
+    kernel_profile = ic.target_profile()["kernel"]
+    errors += [f"{e} (K5, the booted command line)"
+               for e in kc.check_cmdline(found[0], kc.load_policy(policy, arch, kernel_profile))]
     return errors
 
 
@@ -786,13 +789,17 @@ TEST_IDS = {CRASH: (1901, 1901), DEAF: (1902, 1902), FS: (1903, 1903), CREDS: (1
 CAP_NET_ADMIN = 1 << 12
 CAP_NET_RAW = 1 << 13
 TEST_CAPS = {SYSCTL: CAP_NET_ADMIN, NETWORK: CAP_NET_ADMIN | CAP_NET_RAW}
+# How many supplementary groups a test service runs with, as its `groups`:
+# probe-deaf is in probe-fs's group, so a launcher sets a service's groups
+# and the inspector finds exactly them on its processes (init.md, "The config").
+TEST_GROUPS = {DEAF: 1}
 
 
-def launcher_drop_expected(uid: int, gid: int, caps: int = 0) -> dict:
+def launcher_drop_expected(uid: int, gid: int, caps: int = 0, groups: int = 0) -> dict:
     return {
         "uid": [uid] * 3,
         "gid": [gid] * 3,
-        "groups": 0,
+        "groups": groups,
         **{key: f"{caps:016x}" for key in ("cap_prm", "cap_inh", "cap_bnd")},
         **{key: "0" * 16 for key in ("cap_eff", "cap_amb")},
         "securebits": LAUNCHER_SECUREBITS,
@@ -1250,7 +1257,7 @@ def fault_hook_errors(recs: list[dict]) -> list[str]:
         if not drops:
             errors.append(f"{name}'s launcher: no {LAUNCHER_DROP!r} record")
             continue
-        for key, want in launcher_drop_expected(uid, gid, TEST_CAPS.get(name, 0)).items():
+        for key, want in launcher_drop_expected(uid, gid, TEST_CAPS.get(name, 0), TEST_GROUPS.get(name, 0)).items():
             if drops[-1].get(key) != want:
                 errors.append(f"{name}'s launcher: after its drop, {key} is {drops[-1].get(key)!r}, not {want!r}")
     for name in TEST_IDS:

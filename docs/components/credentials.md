@@ -218,7 +218,7 @@ of the second. A rule is added and none is taken away, because Felix signs every
 the tenant out when one is. That a node's id is never used twice makes it right.
 
 `nl-credentials` reads the rules each minute and before each request, with a token for
-the control plane ([felix-tokens.md](felix-tokens.md#the-service-with-two-pairs)). It
+the control plane ([felix-tokens.md](felix-tokens.md#two-tokens-for-one-service)). It
 does nothing by rules that don't name its own machine as core. A machine that left gets
 nothing from the next reading on, also while its certificates still work.
 

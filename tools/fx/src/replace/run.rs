@@ -280,8 +280,8 @@ pub(crate) fn run(
         let mut ended = Vec::new();
         // One that fails does not spare the others: the machine is believed
         // compromised, and each principal revoked is one less it can use.
-        // One principal has a token for each audience it reaches.
-        let mut services: Vec<_> = TokenService::of(ask.role.joined())
+        // A service with two tokens is one principal.
+        let mut services: Vec<&str> = TokenService::of(ask.role.joined())
             .map(TokenService::dir)
             .collect();
         services.dedup();

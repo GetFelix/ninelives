@@ -72,7 +72,7 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `credentials.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
+| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `credentials.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one), `lease.keys` (the brokers' [lease keys](join.md#the-lease-keys)) |
 | `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft, storage, credentials), `people.pem` (the People root alone, from 2026-12-25), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The roots, as on every machine |
 
@@ -239,6 +239,10 @@ Decided, for the issuer's side:
   refused (`token_refused`, logged as a peer list). A later core node whose
   token has no address, one made before formation, is refused for a new
   token.
+- A core or storage machine's Issued answer also carries the brokers' lease
+  keys, tag 15, from `issuer/keys/lease.keys`
+  ([join](join.md#the-lease-keys)). The issuer makes them when it is
+  provisioned; without the file it does not start.
 - Those values and the certificates below name the Raft group by
   `FELIX_RAFT_CLUSTER_ID`, which comes from `config` with the other shared
   values: 1 to 63 letters, digits, `-`, `.` or `_`, checked at startup. A
@@ -377,7 +381,7 @@ refresh chain ([join design](join.md#felix-tokens-after-the-join)). It sends
 Assert over a connection with the service's `felix:principal:` client
 certificate: the felixd client for felixd, the broker control-plane client
 for a broker, and the one client certificate that each of `credentials`,
-`figures`, `tunnel`, `vm-qemu`, `storage-local` and `guest-dhcp` has. The control plane and storage-replicated ask for
+`figures`, `tunnel`, `vm-qemu`, `storage-local`, `guest-dhcp` and `felixd-system` has. The control plane and storage-replicated ask for
 none.
 
 An operator asks for one too, over a connection with their operator
@@ -395,7 +399,7 @@ assertion key, with:
 | `iss` | The cluster's issuer name, the one on `server.pem` |
 | `sub` | `nl/<node id>/<incarnation>/<service>`, the incarnation as 32 lowercase hex. `op/<operator name>` for an operator |
 | `aud` | The cluster's control-plane name, from `config` |
-| `groups` | The service's name: `["felixd"]`, `["figures"]`, `["tunnel"]`, `["guest-dhcp"]` or `["credentials"]`. `["broker", "node-<node id>"]` for a broker, `["vm-qemu", "vm-qemu-node-<node id>"]` for the driver of a machine's VMs, and the same with `storage-local` for that of its disks ([join.md](join.md#felix-tokens-after-the-join)). `["operators"]` for an operator, which the cluster tenant makes tenant admin ([formation](formation.md#the-cluster-tenant)) |
+| `groups` | The service's name: `["felixd"]`, `["figures"]`, `["tunnel"]`, `["guest-dhcp"]` or `["credentials"]`. `["broker", "node-<node id>"]` for a broker, `["vm-qemu", "vm-qemu-node-<node id>"]` for the driver of a machine's VMs, and the same with `storage-local` for that of its disks ([join.md](join.md#felix-tokens-after-the-join)). `["felixd-system", "felixd-core"]` for a core machine's felixd that runs the system programs: `felixd-core` is the group of the nodes of their namespaces ([0019](../decisions/0019-system-programs-namespace.md)), and no other service is in it. `["operators"]` for an operator, which the cluster tenant makes tenant admin ([formation](formation.md#the-cluster-tenant)) |
 | `iat`, `exp` | The issuer's time in seconds, and that plus exactly 60 |
 | `jti` | 16 random bytes, base64url |
 
@@ -619,7 +623,6 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
 | Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
 | Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md)) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, when two nodes share an address, since Form cannot be sent again, or for a node without an unrevoked core token, with one of another role too, or whose tokens disagree on its address |
-| Trust IdP, Keys, Untrust, IdPs | 19 to 22 | `nl-people`'s identity provider registry ([below](#nl-people-beside-the-issuer)) | The issuer serves none of them: `bad_request` |
 
 Decided, for the Admin wire:
 
@@ -1082,7 +1085,6 @@ keys. It is a second program, `nl-people`, with the same two commands.
 | `people/server.pem` | Its server leaf, then the issuer root |
 | `people/ca.pem` | The People intermediate, then the People root |
 | `people/roster` | Its copy of the operator list and the removals made under it |
-| `people/idps` | The identity provider registry: Trust IdP, Keys and Untrust as an append-only chained file, written whole in one rename for each change, replayed under the same rules at every start |
 | `people/request`, `people/block` | While a provisioning waits for its answer |
 | `people/config` | The issuer's name and the two root pins; written last, so its presence means provisioned |
 
@@ -1100,43 +1102,19 @@ Decided, for `nl-people`:
   check of the issuer.
 - **Its port, 7444,** takes no client certificate but a lone self-signed
   P-256 one, and trusts no CA for its clients. Certify and Admin (Operators
-  and Remove operator, by the issuer's rules; Trust IdP, Keys, Untrust and
-  IdPs from a listed operator under a list that has not run out) read the
-  roster under one lock, so a removal holds from the next connection.
-  Person takes no client certificate and reads none; it finds its provider
-  in the registry under the registry's lock, so an Untrust holds from the
-  next connection too. Every other message and command is `bad_request`. A
-  refusal of the client's own, a Person's included, counts against its
-  source, 10 a minute, as at the issuer.
-- **Person on the wire** is message 20: tag 2 the tenant, tag 3 the ID
-  token (at most 16 KiB of visible ASCII: Entra ID's ID token with its
-  200 groups is about 10 KB), tag 4 the 32-byte salt, tag 5 the
-  PKCS#10 request (at most 1 KiB). The answer is Certified, as for
-  Certify, or NotCertified, message 21, whose tag 2 is one byte naming the
-  check that failed (1 the tenant does not trust the issuer, then
-  malformed, cluster issuer, key, signature, audience, time, nonce, request,
-  two-factor, `auth_time` and subject, 2 to 12), so a client can say what to
-  do: an unknown key means an operator must run `fx idp keys`.
-- **The registry's commands** are Admin 19 to 22: Trust IdP (tag 3 the
-  tenant, 4 the issuer, 5 the client id, 6 the key set as JSON, 7 the
-  lifetime bound in seconds as 4 bytes, 8 the two-factor rule: records, tag
-  1 the kind, `amr`, `acr` or enforced by the IdP, then tag 2 once per
-  value), Keys (tags 3, 4 and 6), Untrust (tags 3 and 4), and IdPs (none),
-  whose answer is one page of every provider: tenant, issuer, client id,
-  bound, rule, each key's RFC 7638 thumbprint and `kid`, and the operator
-  and time of the last change. Trust IdP repeated as it is answers done
-  and writes nothing; any other change to a trusted provider is Keys, or
-  Untrust then Trust IdP. At most 16 providers, 16 keys each. An issuer is
-  an `https` URL in RFC 3986's characters with no fragment, never the
-  cluster issuer's name.
+  and Remove operator only, by the issuer's rules) read the roster under
+  one lock, so a removal holds from the next connection. Every other
+  message and command is `bad_request`. A refusal of the client's own
+  counts against its source, 10 a minute, as at the issuer.
 - **What it signs** is one profile, read back and checked, chain included,
   before it leaves: sign-in.md's, for an operator one hour and for a person
   12, never past the intermediate.
 - **Built:** the formats and the provisioning step, the roster, Certify,
-  the certificate profile, Person's checks of an ID token, Person on the
+  the certificate profile, Person's checks of an ID token as a pure
+  function, the port, the `nl-people` program, the test ceremony's side,
+  and the issuer image's entries (below). **Not built:** Person on the
   wire, the identity provider registry and its Admin commands (Trust IdP,
-  Keys, Untrust, IdPs), the port, the `nl-people` program, the test
-  ceremony's side, and the issuer image's entries (below).
+  Keys, Untrust).
 
 **How `nl-people`'s provisioning reaches it.** Its keys must be made where
 they are used, so `nl-issuer` never holds the People key, and its block on

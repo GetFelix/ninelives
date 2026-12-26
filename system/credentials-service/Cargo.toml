@@ -15,9 +15,9 @@ path = "src/main.rs"
 anyhow = "1.0.104"
 bytes = "1.12.1"
 felix-client = "0.8.1"
-# How Felix's rules are read, and what admission's output holds. felixd's main
-# after the tag v0.2.0-preview.5, which doesn't have the rules yet.
-felixd-core = { git = "https://github.com/GetFelix/felixd", rev = "50901bb54e54ecee8d7be153c66dbe38dabd14a9" }
+# How Felix's rules are read, and what admission's output holds. The commit of
+# felixd's tag v0.2.0-preview.6. A tag can be moved.
+felixd-core = { version = "=0.2.0-preview.6", git = "https://github.com/GetFelix/felixd", rev = "3742f7b4611f3e1a0d386aae0b32383fcb2c1558" }
 nl-credentials = { path = "../credentials" }
 nl-machine-felix = { path = "../machine-felix" }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "rand"] }

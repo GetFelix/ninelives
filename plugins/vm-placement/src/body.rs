@@ -3,10 +3,11 @@
 //! strictly: an unknown field is an error, as in every entry NineLives reads.
 //!
 //! What a person may ask for is checked here against vm-qemu's own limits;
-//! what the controller picks (a machine, MACs, volume ids, VLANs, the guest's
-//! addresses) is never in a body.
+//! what the controllers pick (a machine, MACs, volume ids, VLANs) is never in a
+//! body.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
@@ -33,8 +34,9 @@ impl std::fmt::Display for BodyError {
     }
 }
 
-/// Longest volume name: `<vm>-disk<n>` fits for every VM name.
-pub const MAX_VOLUME_NAME: usize = 80;
+/// Longest volume name, the same as a VM's: each is one segment of a path, and a
+/// path takes no longer one.
+pub const MAX_VOLUME_NAME: usize = 64;
 
 /// One disk a person asks for (volumes-and-networks.md, "Attaching"): a new
 /// volume made for the VM (`size_gib`, with `image` and `name`), or one that
@@ -47,7 +49,7 @@ pub struct DiskAsk {
     /// A volume that exists, by its name.
     #[serde(default)]
     pub volume: Option<String>,
-    /// The new volume's name; `<vm>-disk<n>` when left out.
+    /// The new volume's name; [`default_name`] when left out.
     #[serde(default)]
     pub name: Option<String>,
     /// A NineLives image to fill a new volume from (#328), as `namespace/id`.
@@ -103,11 +105,17 @@ pub struct GrowAsk {
     pub size_gib: u32,
 }
 
-/// One NIC: the NineLives network it is on. Its VLAN is the network's.
+/// One NIC: the NineLives network it is on. Its VLAN is the network's, and its
+/// address is one that ipam gives it, or `address` if it asks for one
+/// (volumes-and-networks.md, "Networks"). Whether it can have that one is ipam's
+/// to say, which knows the network's range and who holds what.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NicAsk {
     pub network: String,
+    // Always written: a snapshot has no names, only places.
+    #[serde(default)]
+    pub address: Option<Ipv4Addr>,
 }
 
 /// What a cloud image's cloud-init is told. Its networks are NineLives'
@@ -137,6 +145,37 @@ pub struct VmAsk {
     /// Labels the machine must carry.
     #[serde(default)]
     pub on: BTreeSet<String>,
+}
+
+/// The most VMs of one copy: an app has no more programs.
+pub const MAX_COPIED: usize = 32;
+
+/// The body of `vm/copy@1`: all the VMs of an app's copy, since their volumes
+/// are of one moment (copies-and-undo.md). Its key is the copy's name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyAsk {
+    /// When it ends, in seconds since 1970.
+    pub ends: u64,
+    /// Each new VM, by its name.
+    pub vms: BTreeMap<String, CopiedAsk>,
+    /// The network that stands for each of the app's own. A card on any other is
+    /// there with its cable out.
+    #[serde(default)]
+    pub networks: BTreeMap<String, String>,
+}
+
+/// One VM of a copy.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopiedAsk {
+    /// The VM it is a copy of.
+    pub of: String,
+    /// Less than the original has, where there isn't as much to spare.
+    #[serde(default)]
+    pub vcpus: Option<u16>,
+    #[serde(default)]
+    pub memory_mib: Option<u32>,
 }
 
 /// How a stop is asked for. The first driver powers down and kills after
@@ -183,6 +222,27 @@ fn parse<'a, T: Deserialize<'a>>(value: &'a serde_json::Value) -> Result<T, Body
 pub fn vm(value: &serde_json::Value) -> Result<VmAsk, BodyError> {
     let ask: VmAsk = parse(value)?;
     ask.check()?;
+    Ok(ask)
+}
+
+/// A copy's body, checked.
+pub fn copy(value: &serde_json::Value) -> Result<CopyAsk, BodyError> {
+    let ask: CopyAsk = parse(value)?;
+    if ask.vms.is_empty() || ask.vms.len() > MAX_COPIED {
+        return Err(BodyError::Limit("a copy has 1 to 32 VMs"));
+    }
+    let named = ask
+        .vms
+        .iter()
+        .all(|(name, vm)| name_ok(name) && name_ok(&vm.of));
+    let networks = ask.networks.iter().flat_map(|(of, to)| [of, to]);
+    if !named || !networks.into_iter().all(|n| name_ok(n)) {
+        return Err(BodyError::Limit("a name in it isn't one"));
+    }
+    let of: BTreeSet<&String> = ask.vms.values().map(|vm| &vm.of).collect();
+    if of.len() != ask.vms.len() || ask.networks.len() > MAX_COPIED {
+        return Err(BodyError::Limit("a VM is copied once in a copy"));
+    }
     Ok(ask)
 }
 
@@ -241,12 +301,22 @@ pub fn vm_name_ok(s: &str) -> bool {
     name_ok(s)
 }
 
-/// A volume's name: 1 to 80 of `a-z`, `0-9` and `-`.
+/// A volume's name: 1 to 64 of `a-z`, `0-9` and `-`.
 pub fn volume_name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_VOLUME_NAME
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The name of a VM's `n`th disk that wasn't given one: `<vm>-disk<n>`, with as
+/// much of a long VM's name as fits.
+pub fn default_name(vm: &str, n: usize) -> String {
+    let end = format!("-disk{n}");
+    let room = MAX_VOLUME_NAME.saturating_sub(end.len());
+    let mut name: String = vm.chars().take(room).collect();
+    name.push_str(&end);
+    name
 }
 
 /// A disk serial vm-qemu takes.
@@ -348,6 +418,12 @@ impl VmAsk {
         }
         if self.nics.iter().any(|n| !name_ok(&n.network)) {
             return Err(BodyError::Limit("a NIC's network is not a name"));
+        }
+        let mut fixed = BTreeSet::new();
+        for n in self.nics.iter().filter(|n| n.address.is_some()) {
+            if !fixed.insert((&n.network, n.address)) {
+                return Err(BodyError::Limit("two NICs ask for one address"));
+            }
         }
         if self.on.len() > MAX_LABELS || self.on.iter().any(|l| !name_ok(l)) {
             return Err(BodyError::Limit("more than 16 labels, or one not a name"));

@@ -52,6 +52,8 @@ pub enum Service {
     StorageLocal,
     /// What answers the DHCP of a machine's VMs.
     GuestDhcp,
+    /// felixd for the system programs, on core machines (0019).
+    FelixdSystem,
 }
 
 impl Service {
@@ -70,6 +72,7 @@ impl Service {
             "vm-qemu" => Some(Self::VmQemu),
             "storage-local" => Some(Self::StorageLocal),
             "guest-dhcp" => Some(Self::GuestDhcp),
+            "felixd-system" => Some(Self::FelixdSystem),
             _ => None,
         }
     }
@@ -88,6 +91,7 @@ impl Service {
             Self::VmQemu => "vm-qemu",
             Self::StorageLocal => "storage-local",
             Self::GuestDhcp => "guest-dhcp",
+            Self::FelixdSystem => "felixd-system",
         }
     }
 
@@ -109,6 +113,7 @@ impl Service {
             Self::VmQemu => &[Kind::VmQemuClient],
             Self::StorageLocal => &[Kind::StorageLocalClient],
             Self::GuestDhcp => &[Kind::GuestDhcpClient],
+            Self::FelixdSystem => &[Kind::FelixdSystemClient],
         }
     }
 
@@ -127,6 +132,7 @@ impl Service {
             Self::VmQemu => Kind::VmQemuClient,
             Self::StorageLocal => Kind::StorageLocalClient,
             Self::GuestDhcp => Kind::GuestDhcpClient,
+            Self::FelixdSystem => Kind::FelixdSystemClient,
         }
     }
 

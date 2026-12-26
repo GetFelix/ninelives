@@ -10,7 +10,9 @@ enum Call {
     OpenConfigPartition(&'static str),
     DataDir(String),
     TpmDevice(tpm::Access),
+    Volumes,
     PtpDevice(u32),
+    Device(devices::Give),
     EventLog(tpm::Holder),
     RunNode(&'static str),
     Cgroup(cgroups::Step),
@@ -65,7 +67,9 @@ struct Fake {
     failed_partitions: Vec<(&'static str, Failure)>,
     tpm_device: Result<tpm::Device, i32>,
     ptp_device: Result<ptp::Device, i32>,
+    device: Result<devices::Given, i32>,
     event_log: Result<tpm::Log, i32>,
+    volumes: Result<volumes::Outcome, Failure>,
 }
 
 impl Default for Fake {
@@ -95,7 +99,9 @@ impl Default for Fake {
             failed_partitions: Vec::new(),
             tpm_device: Ok(tpm::Device::Given),
             ptp_device: Ok(ptp::Device::Given),
+            device: Ok(devices::Given::Given),
             event_log: Ok(tpm::Log::Copied),
+            volumes: Ok(volumes::Outcome::Absent),
         }
     }
 }
@@ -139,6 +145,14 @@ impl BootOps for Fake {
     fn tpm_device(&mut self, holder: tpm::Access) -> Result<tpm::Device, i32> {
         self.calls.push(Call::TpmDevice(holder));
         self.tpm_device
+    }
+    fn volumes(&mut self, _dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure> {
+        self.calls.push(Call::Volumes);
+        self.volumes
+    }
+    fn device(&mut self, give: devices::Give) -> Result<devices::Given, i32> {
+        self.calls.push(Call::Device(give));
+        self.device
     }
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
         self.calls.push(Call::PtpDevice(gid));
@@ -288,6 +302,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::DataDir("credentials/time".to_owned()),
             Call::DataDir("credentials/network".to_owned()),
             Call::DataDir("credentials/network-parse".to_owned()),
+            Call::Volumes,
             Call::PtpDevice(910),
             Call::Record(Box::new(Record {
                 step: Some(ptp::STEP),
@@ -1890,6 +1905,74 @@ fn the_ptp_clock_goes_to_the_time_service_and_never_stops_boot() {
     }
 }
 
+/// The devices `group_devices` lists go to their groups on every boot,
+/// with or without the data partition, before any service runs, one
+/// record each with the device's path; whatever came of it, boot goes on.
+#[test]
+fn group_devices_are_given_and_never_stop_boot() {
+    let text = format!(
+        "{}\n[[service]]\n\
+         name = \"bridge\"\n\
+         roles = [\"core\", \"storage\", \"worker\"]\n\
+         phase = 2\n\
+         kind = \"long-running\"\n\
+         exec = [\"/usr/bin/bridge\"]\n\
+         uid = 950\n\
+         gid = 950\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/bridge.bpf\"\n\
+         landlock = {{ read = [\"/usr\"], devices = [\"/dev/net/tun\"] }}\n\
+         group_devices = [\"/dev/net/tun\"]\n\
+         stop_timeout_s = 10\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+         memory_max = \"32M\", io_weight = 100, pids_max = 8 }}\n",
+        String::from_utf8_lossy(IMAGE_CONFIG)
+    );
+    let config: &'static [u8] = text.leak().as_bytes();
+    let tun = devices::Give {
+        path: "/dev/net/tun",
+        major: 10,
+        minor: 200,
+        gid: 950,
+    };
+    for (device, result, error) in [
+        (Ok(devices::Given::Given), Some("given"), None),
+        (Ok(devices::Given::Absent), Some("absent"), None),
+        (Err(19), None, Some(19)),
+    ] {
+        let mut fake = Fake {
+            config: Ok(config),
+            device,
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        assert_eq!(planned.emergency, None);
+        assert_eq!(planned.degraded, None);
+        let at = fake.calls.iter().position(|c| *c == Call::Device(tun));
+        let first_launcher = fake
+            .calls
+            .iter()
+            .position(|c| matches!(c, Call::Launcher(_)));
+        assert!(at.is_some() && at < first_launcher, "{:?}", fake.calls);
+        let records: Vec<Record> = fake
+            .calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Record(r) if r.step == Some(devices::STEP) => Some(**r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            (records[0].action, records[0].result, records[0].error),
+            (Some("/dev/net/tun"), result, error)
+        );
+    }
+    // The image's own config gives nothing.
+    let mut fake = Fake::default();
+    run(&mut fake);
+    assert!(!fake.calls.iter().any(|c| matches!(c, Call::Device(_))));
+}
+
 /// An issuer image's two provisioning services, each on its own partition
 /// (issuer.md, "`nl-people` beside the issuer").
 fn with_people() -> &'static [u8] {
@@ -2027,4 +2110,88 @@ fn a_failed_people_partition_is_recorded_under_its_service_alone() {
                 .contains(&Call::Launcher("people-provision".to_owned()))
         );
     }
+}
+
+fn volume_records(calls: &[Call]) -> Vec<Record> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Record(r) if r.step.is_some_and(|s| s.starts_with(volumes::STEP)) => Some(**r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Step 5's volumes partition: on an image without it nothing is recorded;
+/// a write or a mount is recorded and boot goes on; any failure is
+/// recorded and `degraded`, and boot still goes on to the services.
+#[test]
+fn the_volumes_partition_is_recorded_and_its_failure_is_degraded() {
+    let mut fake = Fake::default();
+    let planned = run(&mut fake);
+    assert!(fake.calls.contains(&Call::Volumes));
+    assert!(volume_records(&fake.calls).is_empty());
+    assert_eq!(planned.degraded, None);
+
+    for (outcome, result) in [
+        (volumes::Outcome::Made { grown: false }, "made"),
+        (
+            volumes::Outcome::Mounted { grown: true },
+            "mounted and grown",
+        ),
+    ] {
+        let mut fake = Fake {
+            volumes: Ok(outcome),
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        let records = volume_records(&fake.calls);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].result, Some(result));
+        assert_eq!(planned.degraded, None);
+    }
+
+    let lost = Failure {
+        step: volumes::LOST_WRITE,
+        errno: 5,
+    };
+    let mut fake = Fake {
+        volumes: Err(lost),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    let records = volume_records(&fake.calls);
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        (records[0].step, records[0].error),
+        (Some(volumes::LOST_WRITE), Some(5))
+    );
+    assert_eq!(planned.degraded, Some(lost));
+    assert_eq!(planned.emergency, None);
+    assert!(fake.calls.contains(&Call::Launcher("network".to_owned())));
+
+    // An earlier reason to be degraded stays the reason.
+    let data = Failure {
+        step: "mount data",
+        errno: 5,
+    };
+    let mut fake = Fake {
+        volumes: Err(lost),
+        fail_data: Some(data),
+        ..Fake::default()
+    };
+    assert_eq!(run(&mut fake).degraded, Some(data));
+    assert!(fake.calls.contains(&Call::Volumes));
+}
+
+/// Nothing is tried on the partition when the boot is already an emergency.
+#[test]
+fn an_emergency_never_touches_the_volumes_partition() {
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert!(planned.emergency.is_some());
+    assert!(!fake.calls.contains(&Call::Volumes));
 }

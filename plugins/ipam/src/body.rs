@@ -69,6 +69,22 @@ pub fn change(body: &Value) -> Result<NetworkAsk, BodyError> {
     Ok(ask)
 }
 
+/// The body of `network/copy@1`: the network it is a copy of, and the app's copy
+/// that it is for. Nobody asks for one by itself: admission makes it with an app's
+/// copy (copies-and-undo.md).
+pub fn copy(body: &Value) -> Result<(String, String), BodyError> {
+    let mut fields = fields(body)?;
+    let mut name = |field: &str| match fields.remove(field) {
+        Some(Value::String(name)) if crate::alloc::name_ok(&name) => Ok(name),
+        _ => shape(format!("{field} is not a name")),
+    };
+    let asked = (name("of")?, name("copy")?);
+    if let Some(field) = fields.keys().next() {
+        return shape(format!("{field:?} is not a field this build knows"));
+    }
+    Ok(asked)
+}
+
 fn checked(ask: &NetworkAsk, kind: Kind) -> Result<(), BodyError> {
     let vlan = match (kind, ask.vlan) {
         (Kind::Lan, Some(_)) => return Err(BodyError::LanVlan),

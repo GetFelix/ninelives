@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::conn::{Broker, Conn, Credentials, Held, broker};
+use crate::conn::{Broker, Conn, broker};
 use crate::path::valid_stream;
 
 /// How long to wait for an answer unless a person says otherwise.
@@ -85,29 +85,8 @@ pub enum Fault {
 /// answer is no answer. Gives every fault, so a form can show them together.
 /// Opens no file and dials nothing.
 pub fn conn(get: &dyn Fn(Setting) -> Option<String>) -> Result<Conn, Vec<(Setting, Fault)>> {
-    build(get, None)
-}
-
-/// [`conn`] for credentials a program holds, a signed-in person's: the
-/// token, certificate and key settings are not read.
-pub fn conn_held(
-    get: &dyn Fn(Setting) -> Option<String>,
-    held: Held,
-) -> Result<Conn, Vec<(Setting, Fault)>> {
-    build(get, Some(held))
-}
-
-fn build(
-    get: &dyn Fn(Setting) -> Option<String>,
-    held: Option<Held>,
-) -> Result<Conn, Vec<(Setting, Fault)>> {
     let mut faults = Vec::new();
-    let files = held.is_none();
-    let get = |s: Setting| {
-        get(s).filter(|v| !v.is_empty()).filter(|_| {
-            files || !matches!(s, Setting::TokenFile | Setting::CertFile | Setting::KeyFile)
-        })
-    };
+    let get = |s: Setting| get(s).filter(|v| !v.is_empty());
 
     let mut brokers: Vec<Broker> = Vec::new();
     match get(Setting::Brokers) {
@@ -158,22 +137,14 @@ fn build(
             String::new()
         })
     };
-    let server_name = need(Setting::ServerName);
-    let tenant = need(Setting::Tenant);
-    let credentials = match held {
-        Some(held) => Credentials::Held(held),
-        None => Credentials::Files {
-            token: need(Setting::TokenFile).into(),
-            identity,
-        },
-    };
     let conn = Conn {
         brokers,
-        server_name,
-        tenant,
+        server_name: need(Setting::ServerName),
+        tenant: need(Setting::Tenant),
         namespace,
-        credentials,
+        token_file: need(Setting::TokenFile).into(),
         ca_file: need(Setting::CaFile).into(),
+        identity,
         timeout: Duration::from_secs(timeout),
     };
     if faults.is_empty() {
@@ -215,7 +186,7 @@ mod tests {
         assert_eq!(conn.brokers.len(), 2);
         assert_eq!(conn.namespace, NAMESPACE);
         assert_eq!(conn.timeout, Duration::from_secs(TIMEOUT_SECS));
-        assert_eq!(conn.credentials, Credentials::token_file("/t"));
+        assert_eq!(conn.identity, None);
     }
 
     #[test]
@@ -235,66 +206,10 @@ mod tests {
         assert!(faults.iter().all(|(_, f)| *f == Fault::Missing));
     }
 
-    struct Nobody;
-
-    impl crate::conn::Presents for Nobody {
-        fn prepare(&self) -> Result<(), String> {
-            Ok(())
-        }
-        fn identity(&self) -> Result<crate::conn::Identity, String> {
-            Err("none".to_owned())
-        }
-        fn token(&self) -> Result<String, String> {
-            Err("none".to_owned())
-        }
-    }
-
-    #[test]
-    fn held_credentials_take_no_token_certificate_or_key_setting() {
-        let held = Held(std::sync::Arc::new(Nobody));
-        let get = |all: &'static [(Setting, &'static str)]| {
-            move |s: Setting| {
-                all.iter()
-                    .find(|(k, _)| *k == s)
-                    .map(|(_, v)| (*v).to_owned())
-            }
-        };
-        let conn = conn_held(
-            &get(&[
-                (Setting::Brokers, "10.0.0.1:7443"),
-                (Setting::ServerName, "brokers"),
-                (Setting::Tenant, "acme"),
-                (Setting::CaFile, "/ca"),
-                // Not read: the held credentials are presented.
-                (Setting::KeyFile, "/k"),
-            ]),
-            held.clone(),
-        )
-        .unwrap();
-        assert_eq!(conn.credentials, Credentials::Held(held.clone()));
-        let faults = conn_held(&get(&[(Setting::TokenFile, "/t")]), held).unwrap_err();
-        let missing: Vec<_> = faults.iter().map(|(s, _)| *s).collect();
-        assert_eq!(
-            missing,
-            [
-                Setting::Brokers,
-                Setting::ServerName,
-                Setting::Tenant,
-                Setting::CaFile
-            ]
-        );
-    }
-
     #[test]
     fn a_certificate_and_its_key_go_together() {
         let both = with(&[(Setting::CertFile, "/c"), (Setting::KeyFile, "/k")]).unwrap();
-        assert_eq!(
-            both.credentials,
-            Credentials::Files {
-                token: "/t".into(),
-                identity: Some(("/c".into(), "/k".into()))
-            }
-        );
+        assert_eq!(both.identity, Some(("/c".into(), "/k".into())));
         for (one, other) in [
             (Setting::CertFile, Setting::KeyFile),
             (Setting::KeyFile, Setting::CertFile),

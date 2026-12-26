@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 
 use crate::check;
 use crate::cluster::Caches;
-use crate::conn::{Broker, Conn, Credentials, Held, Identity, read_token};
+use crate::conn::{Broker, Conn, read_token};
 use crate::path::{Space, StreamRef};
 use crate::settings::Setting;
 use crate::walk::{Log, Page, ReadError, Rec};
@@ -42,28 +42,6 @@ struct TokenFile(std::path::PathBuf);
 impl TokenProvider for TokenFile {
     fn token(&self) -> TokenFuture<'_> {
         let token = read_token(&self.0).map_err(anyhow::Error::msg);
-        Box::pin(async move { token })
-    }
-}
-
-/// A held certificate and key, as felix-client takes them.
-fn held_identity(held: &Held) -> std::result::Result<ClientIdentity, String> {
-    let Identity { chain, key } = held.0.identity()?;
-    let key = key
-        .try_into()
-        .map_err(|why: &str| format!("the held key does not read: {why}"))?;
-    Ok(ClientIdentity::new(
-        chain.into_iter().map(Into::into).collect(),
-        key,
-    ))
-}
-
-/// The token a program holds, asked for again each time Felix asks.
-struct HeldToken(Held);
-
-impl TokenProvider for HeldToken {
-    fn token(&self) -> TokenFuture<'_> {
-        let token = self.0.0.token().map_err(anyhow::Error::msg);
         Box::pin(async move { token })
     }
 }
@@ -155,38 +133,18 @@ async fn open(conn: &Conn) -> Result<Arc<Client>> {
     // would mean the platform's roots.
     let roots =
         Arc::new(root_store_from_pem_file(&conn.ca_file).map_err(|e| outer(&e, &conn.ca_file))?);
-    let (quinn, token): (_, Arc<dyn TokenProvider>) = match &conn.credentials {
-        Credentials::Files {
-            token,
-            identity: Some((cert, key)),
-        } => (
-            quic_client_config_with_identity(
-                Some(roots),
-                ClientIdentity::from_pem_files(cert, key)
-                    .map_err(|e| outer(&e, if of_key(&e) { key } else { cert }))?,
-                true,
-            )?,
-            Arc::new(TokenFile(token.clone())),
-        ),
-        Credentials::Files {
-            token,
-            identity: None,
-        } => (
-            quic_client_config(Some(roots), true)?,
-            Arc::new(TokenFile(token.clone())),
-        ),
-        Credentials::Held(held) => (
-            quic_client_config_with_identity(
-                Some(roots),
-                held_identity(held).map_err(anyhow::Error::msg)?,
-                true,
-            )?,
-            Arc::new(HeldToken(held.clone())),
-        ),
+    let quinn = match &conn.identity {
+        Some((cert, key)) => quic_client_config_with_identity(
+            Some(roots),
+            ClientIdentity::from_pem_files(cert, key)
+                .map_err(|e| outer(&e, if of_key(&e) { key } else { cert }))?,
+            true,
+        )?,
+        None => quic_client_config(Some(roots), true)?,
     };
     let config = ClientConfig {
         auth_tenant_id: Some(conn.tenant.clone()),
-        token_provider: Some(token),
+        token_provider: Some(Arc::new(TokenFile(conn.token_file.clone()))),
         timestamps: true,
         publishers: true,
         ..ClientConfig::optimized_defaults(quinn)
@@ -229,24 +187,15 @@ impl Felix {
         // As in `outer`, a file that does not parse is not quoted.
         let roots = root_store_from_pem_file(&conn.ca_file)
             .map_err(|e| one(Setting::CaFile, e.to_string()))?;
-        let identity = match &conn.credentials {
-            Credentials::Files {
-                identity: Some((cert, key)),
-                ..
-            } => Some(ClientIdentity::from_pem_files(cert, key).map_err(|e| {
+        if let Some((cert, key)) = &conn.identity {
+            let identity = ClientIdentity::from_pem_files(cert, key).map_err(|e| {
                 let at = if of_key(&e) {
                     Setting::KeyFile
                 } else {
                     Setting::CertFile
                 };
                 one(at, e.to_string())
-            })?),
-            Credentials::Files { identity: None, .. } => None,
-            Credentials::Held(held) => {
-                Some(held_identity(held).map_err(|why| one(Setting::CertFile, why))?)
-            }
-        };
-        if let Some(identity) = identity {
+            })?;
             quic_client_config_with_identity(Some(Arc::new(roots)), identity, true).map_err(
                 |_| {
                     let why = "This key does not belong to the certificate, or is of a kind Felix cannot use.";

@@ -10,9 +10,8 @@
 //!
 //! Every message is here, the join's, the later ones a joined machine
 //! sends the issuer, an operator's Admin ([`admin`]) (issuer.md,
-//! "Frames and records"), an operator's Certify to `nl-people`
-//! (sign-in.md, "Operators' certificates") and a person's Person to it
-//! (sign-in.md, "`nl-people`"). This module reads and
+//! "Frames and records"), and an operator's Certify to `nl-people`
+//! (sign-in.md, "Operators' certificates"). This module reads and
 //! writes their layout only; what an Issued answer must hold to be accepted
 //! is [`crate::answer`]'s.
 
@@ -24,6 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::config::TokenSecret;
 use crate::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
+use crate::leasekeys::LeaseKeys;
 use crate::records::{self, RecordError};
 use crate::state::Role;
 
@@ -50,7 +50,7 @@ pub const MAX_EVENT_LOG: usize = 32 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
 
 const TAG_TYPE: u16 = 1;
-const LAST_TAG: u16 = 14;
+const LAST_TAG: u16 = 15;
 /// Issued's tag for a founding core member's bootstrap seed
 /// (formation.md, "The seed").
 const TAG_SEED: u16 = 12;
@@ -63,8 +63,10 @@ const TAG_STORAGE_ROOT: u16 = 11;
 /// Issued's People root (sign-in.md), after the seed: optional, from an
 /// issuer provisioned with it.
 const TAG_PEOPLE_ROOT: u16 = 13;
-/// Issued's credentials root (0034), last.
+/// Issued's credentials root (0034).
 const TAG_CREDENTIALS_ROOT: u16 = 14;
+/// Issued's lease keys, last: for a machine that runs a broker.
+const TAG_LEASE_KEYS: u16 = 15;
 /// Renewed's one repeatable tag: one record per kind's certificates.
 const TAG_RENEWED_CERTS: u16 = 2;
 
@@ -109,21 +111,6 @@ const TYPE_ENDORSE: u8 = 16;
 const TYPE_ACTIVATE: u8 = 17;
 const TYPE_CERTIFY: u8 = 18;
 const TYPE_CERTIFIED: u8 = 19;
-const TYPE_PERSON: u8 = 20;
-const TYPE_NOT_CERTIFIED: u8 = 21;
-
-/// The longest tenant id a Person or an identity provider's Admin command
-/// carries.
-pub const MAX_TENANT: usize = 64;
-/// The longest ID token a Person carries, and the longest `nl-people`
-/// reads: 16 KiB. Entra ID puts up to 200 group ids in an ID token before
-/// it gives an overage claim instead, about 10 KB once encoded and signed.
-pub const MAX_ID_TOKEN: usize = 16 * 1024;
-/// A Person's salt: 32 bytes (sign-in.md, "The flow", step 1).
-pub const PERSON_SALT_LEN: usize = 32;
-/// The longest certificate request a Person carries. A P-256 PKCS#10 with
-/// an empty subject is about 200 bytes.
-pub const MAX_CSR: usize = 1024;
 
 const FETCH_RAFT_TOKEN: u8 = 1;
 
@@ -166,11 +153,14 @@ pub enum Kind {
     StorageLocalClient,
     /// How the service that answers VMs' DHCP reaches Felix.
     GuestDhcpClient,
+    /// How a core machine's felixd for the system programs reaches Felix
+    /// (0019).
+    FelixdSystemClient,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
@@ -185,6 +175,7 @@ impl Kind {
         Kind::VmQemuClient,
         Kind::StorageLocalClient,
         Kind::GuestDhcpClient,
+        Kind::FelixdSystemClient,
     ];
 
     /// The kind with this wire value.
@@ -211,6 +202,7 @@ impl Kind {
             Kind::VmQemuClient => 12,
             Kind::StorageLocalClient => 13,
             Kind::GuestDhcpClient => 14,
+            Kind::FelixdSystemClient => 15,
         }
     }
 }
@@ -272,7 +264,7 @@ pub struct IssuedCert {
     pub intermediate: Vec<u8>,
 }
 
-/// The issuer's answer when it has signed. Nothing here is secret.
+/// The issuer's answer when it has signed. Only its lease keys are secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issued {
     /// The node id: one lowercase DNS label.
@@ -303,9 +295,12 @@ pub struct Issued {
     /// the env values.
     pub seed: Option<Vec<u8>>,
     /// The People CA's root, in DER (sign-in.md), which the join adds to
-    /// the client CA bundle beside the cluster root. Tag 13, last; none
-    /// from an issuer provisioned before it.
+    /// the client CA bundle beside the cluster root. Tag 13; none from an
+    /// issuer provisioned before it.
     pub people_root: Option<Vec<u8>>,
+    /// The brokers' lease keys, for a role that runs a broker and no other.
+    /// Tag 15, last.
+    pub lease_keys: Option<LeaseKeys>,
 }
 
 /// Whether `seed` is one Issued may carry: 1 to [`MAX_SEED`] bytes of
@@ -454,7 +449,7 @@ pub enum Message {
     /// handshake proved the key, and `nl-people` takes the principal from
     /// its list, never from the request.
     Certify,
-    /// `nl-people` to operator or person: the certificate.
+    /// `nl-people` to operator: the certificate.
     Certified {
         /// The leaf, DER, 1 to [`MAX_CERT`] bytes.
         leaf: Vec<u8>,
@@ -464,147 +459,6 @@ pub enum Message {
         /// `nl-people`'s clock.
         time: Duration,
     },
-    /// Person to `nl-people`, with no client certificate: a People CA
-    /// certificate for the key of `csr`, for the principal of the ID
-    /// token's `iss` and `sub` (sign-in.md, "The flow", step 3). Answered
-    /// with Certified, or NotCertified with the reason.
-    Person(Box<Person>),
-    /// `nl-people` to person: why the ID token certified nothing. A wait or
-    /// a frame that does not read is Refused, as for any other message.
-    NotCertified(PersonRefusal),
-}
-
-/// A Person's fields.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Person {
-    /// Tag 2: the tenant, as [`valid_tenant`] has it.
-    pub tenant: String,
-    /// Tag 3: the ID token, 1 to [`MAX_ID_TOKEN`] bytes of visible ASCII.
-    /// Never printed.
-    pub token: String,
-    /// Tag 4: the salt the nonce commits to.
-    pub salt: [u8; PERSON_SALT_LEN],
-    /// Tag 5: the PKCS#10 request for the device key, 1 to [`MAX_CSR`]
-    /// bytes, read by `nl-people`.
-    pub csr: Vec<u8>,
-}
-
-impl fmt::Debug for Person {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The ID token is a credential until it expires: its length only.
-        f.debug_struct("Person")
-            .field("tenant", &self.tenant)
-            .field("token_len", &self.token.len())
-            .field("csr_len", &self.csr.len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// Why `nl-people` certified nothing for a Person (sign-in.md, Person's
-/// checks), each a code on the wire, so a person's client can say what to
-/// do: an unknown key, for one, means an operator must run `fx idp keys`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PersonRefusal {
-    /// `1`: the tenant does not trust the token's issuer at `nl-people`.
-    Unregistered,
-    /// `2`: the token does not read.
-    Malformed,
-    /// `3`: the token names the cluster issuer, which Person never
-    /// certifies.
-    ClusterIssuer,
-    /// `4`: no registered key of the token's `kid` and type.
-    Key,
-    /// `5`: the signature does not verify.
-    Signature,
-    /// `6`: `aud` does not hold the registered client id.
-    Audience,
-    /// `7`: expired, issued too long ago or ahead of `nl-people`'s clock,
-    /// or living longer than the provider's bound.
-    Time,
-    /// `8`: the nonce does not commit to the salt and the request's key.
-    Nonce,
-    /// `9`: the request does not read, is not P-256, or does not verify.
-    Csr,
-    /// `10`: the provider's two-factor rule does not hold.
-    TwoFactor,
-    /// `11`: no `auth_time`, or it is more than 12 hours old.
-    AuthTime,
-    /// `12`: no `sub`.
-    Subject,
-}
-
-impl PersonRefusal {
-    /// Every reason, in code order.
-    pub const ALL: [PersonRefusal; 12] = [
-        PersonRefusal::Unregistered,
-        PersonRefusal::Malformed,
-        PersonRefusal::ClusterIssuer,
-        PersonRefusal::Key,
-        PersonRefusal::Signature,
-        PersonRefusal::Audience,
-        PersonRefusal::Time,
-        PersonRefusal::Nonce,
-        PersonRefusal::Csr,
-        PersonRefusal::TwoFactor,
-        PersonRefusal::AuthTime,
-        PersonRefusal::Subject,
-    ];
-
-    /// Its code on the wire.
-    #[must_use]
-    pub fn code(self) -> u8 {
-        match self {
-            PersonRefusal::Unregistered => 1,
-            PersonRefusal::Malformed => 2,
-            PersonRefusal::ClusterIssuer => 3,
-            PersonRefusal::Key => 4,
-            PersonRefusal::Signature => 5,
-            PersonRefusal::Audience => 6,
-            PersonRefusal::Time => 7,
-            PersonRefusal::Nonce => 8,
-            PersonRefusal::Csr => 9,
-            PersonRefusal::TwoFactor => 10,
-            PersonRefusal::AuthTime => 11,
-            PersonRefusal::Subject => 12,
-        }
-    }
-
-    /// The reason [`PersonRefusal::code`] names.
-    #[must_use]
-    pub fn from_code(code: u8) -> Option<PersonRefusal> {
-        PersonRefusal::ALL.into_iter().find(|r| r.code() == code)
-    }
-}
-
-impl fmt::Display for PersonRefusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Unregistered => "the tenant does not trust this identity provider at nl-people",
-            Self::Malformed => "the ID token does not read",
-            Self::ClusterIssuer => "the ID token names the cluster issuer",
-            Self::Key => "the ID token names no registered key: an operator must run fx idp keys",
-            Self::Signature => "the ID token's signature does not verify",
-            Self::Audience => "the ID token is not for the registered client",
-            Self::Time => "the ID token is out of date: is this computer's clock right?",
-            Self::Nonce => "the nonce does not commit to this key",
-            Self::Csr => "the certificate request does not read or verify",
-            Self::TwoFactor => "the ID token shows no second factor",
-            Self::AuthTime => "the sign-in is older than 12 hours",
-            Self::Subject => "the ID token has no subject",
-        })
-    }
-}
-
-/// A tenant id as `nl-people` and fx take one: 1 to [`MAX_TENANT`] of
-/// letters, digits, `-`, `_` and `.`, not starting with `.`. It goes into
-/// Felix's request paths as it is.
-#[must_use]
-pub fn valid_tenant(tenant: &str) -> bool {
-    (1..=MAX_TENANT).contains(&tenant.len())
-        && !tenant.starts_with('.')
-        && tenant
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 /// Why a frame could not be read.
@@ -687,6 +541,8 @@ pub enum MessageError {
     BadEnv,
     /// A seed that is empty, too long or not printable ASCII.
     BadSeed,
+    /// Lease keys that are not one to four different seeds.
+    BadLeaseKeys,
     /// A delay this side cannot encode.
     Unencodable,
     /// An assertion that is empty, too long, or not visible ASCII.
@@ -715,13 +571,6 @@ pub enum MessageError {
     BadFounders,
     /// A machine address that is not 4 or 16 bytes.
     BadAddress,
-    /// A tenant id that is not one [`valid_tenant`] takes.
-    BadTenant,
-    /// A Person refusal code that is not one.
-    BadReason(u8),
-    /// An identity provider's field that does not read: an issuer, client
-    /// id, key set, lifetime or two-factor rule out of its bounds.
-    BadIdp,
 }
 
 impl fmt::Display for MessageError {
@@ -750,6 +599,7 @@ impl fmt::Display for MessageError {
             Self::BadCert => f.write_str("a certificate record that does not read"),
             Self::BadEnv => f.write_str("an env value that does not read"),
             Self::BadSeed => f.write_str("a seed that does not read"),
+            Self::BadLeaseKeys => f.write_str("lease keys that do not read"),
             Self::Unencodable => f.write_str("a value that cannot be encoded"),
             Self::TooManyKinds => write!(f, "more than {MAX_RENEW_KINDS} kinds"),
             Self::BadJwt => f.write_str("an assertion that is not 1 to 2048 visible ASCII bytes"),
@@ -772,9 +622,6 @@ impl fmt::Display for MessageError {
                 f.write_str("a founding set that is not 1, 3 or 5 distinct node ids")
             }
             Self::BadAddress => f.write_str("an address that is not 4 or 16 bytes"),
-            Self::BadTenant => f.write_str("a tenant id that does not read"),
-            Self::BadReason(r) => write!(f, "unknown person refusal {r}"),
-            Self::BadIdp => f.write_str("an identity provider's field that does not read"),
         }
     }
 }
@@ -857,8 +704,6 @@ impl Message {
             Message::AdminAnswer(_) => TYPE_ADMIN_ANSWER,
             Message::Certify => TYPE_CERTIFY,
             Message::Certified { .. } => TYPE_CERTIFIED,
-            Message::Person(_) => TYPE_PERSON,
-            Message::NotCertified(_) => TYPE_NOT_CERTIFIED,
         }
     }
 
@@ -872,8 +717,9 @@ impl Message {
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, MessageError> {
         // The capacity is fixed up front so a secret is never left behind
         // in a buffer that grew: a Join's token secret fits in 256 bytes,
-        // and a Make token's answer reserves room for its config. Nothing
-        // else secret is sent.
+        // and a Make token's answer reserves room for its config. An
+        // Issued's lease keys are its last record, so nothing grows after
+        // them. Nothing else secret is sent.
         let secret_len = match self {
             Message::AdminAnswer(admin::Answer {
                 config: Some(config),
@@ -1034,21 +880,6 @@ impl Message {
                 records::push(&mut body, 3, intermediate)?;
                 records::push(&mut body, 4, &time_bytes(*time)?)?;
             }
-            Message::Person(person) => {
-                if !valid_tenant(&person.tenant) {
-                    return Err(MessageError::BadTenant);
-                }
-                if !valid_id_token(person.token.as_bytes()) || !csr_len_ok(&person.csr) {
-                    return Err(MessageError::Unencodable);
-                }
-                records::push(&mut body, 2, person.tenant.as_bytes())?;
-                records::push(&mut body, 3, person.token.as_bytes())?;
-                records::push(&mut body, 4, &person.salt)?;
-                records::push(&mut body, 5, &person.csr)?;
-            }
-            Message::NotCertified(reason) => {
-                records::push(&mut body, 2, &[reason.code()])?;
-            }
         }
         let length = u32::try_from(body.len()).map_err(|_| MessageError::Unencodable)?;
         let mut frame = Zeroizing::new(Vec::with_capacity(body.len().saturating_add(4)));
@@ -1104,13 +935,12 @@ impl Message {
                 TAG_SEED,
                 TAG_PEOPLE_ROOT,
                 TAG_CREDENTIALS_ROOT,
+                TAG_LEASE_KEYS,
             ],
             TYPE_RENEW => &[2, 3, 4],
             TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
             TYPE_ASSERT | TYPE_CERTIFY => &[],
             TYPE_CERTIFIED => &[2, 3, 4],
-            TYPE_PERSON => &[2, 3, 4, 5],
-            TYPE_NOT_CERTIFIED => &[2],
             TYPE_FETCH | TYPE_FETCHED => &[2],
             TYPE_ADMIN => &[2, 3, 4, 5, 6, 7, 8],
             TYPE_ADMIN_ANSWER => &[2, 3, 4, 5, 6, 7],
@@ -1285,39 +1115,6 @@ impl Message {
                     intermediate: cert(3)?,
                     time: time(exact::<8>(4, get(4)?)?),
                 })
-            }
-            TYPE_PERSON => {
-                let tenant = std::str::from_utf8(get(2)?).map_err(|_| MessageError::BadTenant)?;
-                if !valid_tenant(tenant) {
-                    return Err(MessageError::BadTenant);
-                }
-                let token = get(3)?;
-                if !valid_id_token(token) {
-                    return Err(MessageError::WrongLength {
-                        tag: 3,
-                        length: token.len(),
-                    });
-                }
-                let csr = get(5)?;
-                if !csr_len_ok(csr) {
-                    return Err(MessageError::WrongLength {
-                        tag: 5,
-                        length: csr.len(),
-                    });
-                }
-                Ok(Message::Person(Box::new(Person {
-                    tenant: tenant.to_owned(),
-                    token: String::from_utf8(token.to_vec())
-                        .map_err(|_| MessageError::Unencodable)?,
-                    salt: exact::<PERSON_SALT_LEN>(4, get(4)?)?,
-                    csr: csr.to_vec(),
-                })))
-            }
-            TYPE_NOT_CERTIFIED => {
-                let [code] = exact::<1>(2, get(2)?)?;
-                Ok(Message::NotCertified(
-                    PersonRefusal::from_code(code).ok_or(MessageError::BadReason(code))?,
-                ))
             }
             TYPE_ASSERTION => {
                 let jwt = get(2)?;
@@ -1507,6 +1304,9 @@ fn encode_issued(body: &mut Vec<u8>, issued: &Issued) -> Result<(), MessageError
         return Err(MessageError::BadCert);
     }
     records::push(body, TAG_CREDENTIALS_ROOT, &issued.credentials_root)?;
+    if let Some(keys) = &issued.lease_keys {
+        records::push(body, TAG_LEASE_KEYS, keys.seeds())?;
+    }
     Ok(())
 }
 
@@ -1585,6 +1385,11 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         .then(|| root(TAG_PEOPLE_ROOT))
         .transpose()?;
     let credentials_root = root(TAG_CREDENTIALS_ROOT)?;
+    let lease_keys = records
+        .iter()
+        .find(|r| r.tag == TAG_LEASE_KEYS)
+        .map(|r| LeaseKeys::new(r.content).ok_or(MessageError::BadLeaseKeys))
+        .transpose()?;
 
     Ok(Message::Issued(Box::new(Issued {
         node_id,
@@ -1600,6 +1405,7 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         env,
         seed,
         people_root,
+        lease_keys,
     })))
 }
 
@@ -1746,14 +1552,6 @@ fn decode_renew(
 /// ASCII. A JWT is base64url and dots, so nothing else need pass.
 fn valid_jwt(jwt: &[u8]) -> bool {
     (1..=MAX_JWT).contains(&jwt.len()) && jwt.iter().all(u8::is_ascii_graphic)
-}
-
-fn valid_id_token(token: &[u8]) -> bool {
-    (1..=MAX_ID_TOKEN).contains(&token.len()) && token.iter().all(u8::is_ascii_graphic)
-}
-
-fn csr_len_ok(csr: &[u8]) -> bool {
-    (1..=MAX_CSR).contains(&csr.len())
 }
 
 fn exact<const N: usize>(tag: u16, content: &[u8]) -> Result<[u8; N], MessageError> {

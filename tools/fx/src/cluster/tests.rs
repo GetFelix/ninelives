@@ -743,6 +743,10 @@ impl ControlPlane for FakeControlPlane {
         self.revoked.push(principal.to_owned());
         self.answer.clone().unwrap_or(Ok(Revoked::Ended(2)))
     }
+
+    fn left(&mut self, node: &str) -> Result<(), String> {
+        panic!("{node} is no operator");
+    }
 }
 
 #[test]

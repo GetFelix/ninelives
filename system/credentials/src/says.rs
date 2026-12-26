@@ -1,6 +1,6 @@
 //! What a core machine states, signed with its `credentials` certificate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::book::{Begun, Book, BookId, Books, Line, Speaks, Whole};
 use crate::cert::{Names, Root, SKEW_S, Signature, Signer, Untrusted};
@@ -26,6 +26,8 @@ pub enum Says {
     Wrote { speaks: Speaks, lines: Vec<Line> },
     /// It begins a new book, and asks the others for what they have in theirs.
     Begins { book: BookId },
+    /// It begins a new book itself, so it has none to state for `to`.
+    None { speaks: Speaks, to: BookId },
     /// It drew a value for a `make`, and this is the sealed form's hash.
     Drew {
         name: Name,
@@ -135,6 +137,10 @@ fn message(node: &str, time_s: u64, says: &Says) -> Vec<u8> {
         Says::Begins { book } => {
             out.u8(5).fixed(book);
         }
+        Says::None { speaks, to } => {
+            write_speaks(out.u8(6), speaks);
+            out.fixed(to);
+        }
         Says::Drew {
             name,
             version,
@@ -188,7 +194,7 @@ fn read(from: &mut In<'_>) -> Result<Says, Unreadable> {
         },
         2 => Says::Wrote {
             speaks: read_speaks(from)?,
-            lines: from.list((1, MAX_LINES), Line::read)?,
+            lines: from.list((0, MAX_LINES), Line::read)?,
         },
         3 => Says::Drew {
             name: Name::read_credential(from)?,
@@ -205,11 +211,16 @@ fn read(from: &mut In<'_>) -> Result<Says, Unreadable> {
         5 => Says::Begins {
             book: from.fixed()?,
         },
+        6 => Says::None {
+            speaks: read_speaks(from)?,
+            to: from.fixed()?,
+        },
         _ => return Err(Unreadable),
     })
 }
 
-/// Lines that were written, in as many statements as they need.
+/// Lines that were written, in as many statements as they need, and one with
+/// nothing in it for a book that has just begun and is empty.
 pub fn wrote(lines: Vec<Line>, books: &Books) -> Vec<Says> {
     let speaks = books.speaks();
     let wrote = |lines| Says::Wrote {
@@ -231,10 +242,7 @@ pub fn answer(asks: &Begun, book: &Book, books: &mut Books) -> Vec<Says> {
     if !books.is_newest(&asks.node, &asks.book) {
         return Vec::new();
     }
-    let mut parts = in_parts(book.lines().collect());
-    if parts.is_empty() {
-        parts.push(Vec::new());
-    }
+    let parts = in_parts(book.lines().collect());
     let of = u32::try_from(parts.len()).unwrap_or(u32::MAX);
     let speaks = books.speaks();
     let part = |(part, lines)| Says::Book {
@@ -262,6 +270,9 @@ fn in_parts(lines: Vec<Line>) -> Vec<Vec<Line>> {
             }
         }
     }
+    if parts.is_empty() {
+        parts.push(Vec::new());
+    }
     parts
 }
 
@@ -271,6 +282,8 @@ fn in_parts(lines: Vec<Line>) -> Vec<Vec<Line>> {
 pub struct Parts {
     book: BookId,
     nodes: BTreeMap<String, Heard>,
+    /// The machines that had no book either when they were asked.
+    none: BTreeSet<String>,
 }
 
 /// What one machine has answered so far.
@@ -286,7 +299,30 @@ impl Parts {
         Parts {
             book,
             nodes: BTreeMap::new(),
+            none: BTreeSet::new(),
         }
+    }
+
+    pub(crate) fn book(&self) -> BookId {
+        self.book
+    }
+
+    /// `node` has no book, so it can't hold this machine to what it said from
+    /// an earlier one.
+    pub(crate) fn has_none(&mut self, node: &str, to: &BookId) {
+        if *to == self.book {
+            self.none.insert(node.to_owned());
+        }
+    }
+
+    /// Whether each of `others` has answered, and none has anything in a book:
+    /// the cluster is new.
+    pub(crate) fn are_empty<'a>(&self, mut others: impl Iterator<Item = &'a str>) -> bool {
+        let whole = self.whole();
+        others.all(|node| match whole.get(node) {
+            Some(whole) => whole.lines.is_empty(),
+            None => self.none.contains(node) && !self.nodes.contains_key(node),
+        })
     }
 
     pub fn hear(&mut self, stated: Stated) {

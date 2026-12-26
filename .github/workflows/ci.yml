@@ -785,6 +785,67 @@ jobs:
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - name: cargo deny
         run: cargo deny --locked check
+      - name: fuzz crate, rustfmt
+        working-directory: plugins/vm-import/fuzz
+        run: cargo fmt --check
+      - name: fuzz crate, clippy
+        working-directory: plugins/vm-import/fuzz
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: fuzz crate, test
+        working-directory: plugins/vm-import/fuzz
+        run: cargo test --locked
+      - name: fuzz crate, cargo deny
+        working-directory: plugins/vm-import/fuzz
+        run: cargo deny --locked check
+
+  # The readers of other people's files under cargo-fuzz (#341), as the
+  # join's below, one target after another: a minute each on a pull request or
+  # a push, ten on the daily run or one by hand.
+  vm-import-fuzz:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.vm_import == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: plugins/vm-import/fuzz
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        # Installs the version plugins/vm-import/rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: Install cargo-fuzz
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_FUZZ_VERSION: 0.13.2
+          CARGO_FUZZ_SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+        run: |
+          name="cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/$name.tar.gz"
+          echo "$CARGO_FUZZ_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/cargo-fuzz"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP/cargo-fuzz" cargo-fuzz
+          echo "$RUNNER_TEMP/cargo-fuzz" >> "$GITHUB_PATH"
+      - name: Fetch the locked crates
+        run: cargo fetch --locked
+      - name: Fuzz
+        # No sanitizer, as for the join: no unsafe code, and so no nightly.
+        env:
+          CARGO_NET_OFFLINE: "true"
+          SECONDS_TO_RUN: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '600' || '60' }}
+        run: |
+          for target in vma export disk conf ovf; do
+            mkdir -p "corpus/$target"
+            cargo fuzz run --sanitizer none --target x86_64-unknown-linux-gnu \
+              "$target" "corpus/$target" "seeds/$target" -- \
+              -max_total_time="$SECONDS_TO_RUN" -timeout=10 -max_len=65540 -print_final_stats=1
+          done
 
   vm-runner:
     needs: kernel-changes
@@ -4309,7 +4370,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
     runs-on: ubuntu-26.04
     steps:
       - run: |

@@ -354,10 +354,17 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
 /// a QEMU, a fence or open volumes), which the placement controller waits
 /// for to be false before it deletes the VM's volumes. `stands` says that it is
 /// a copy's and stands still for want of room (0035), as `"paused": "room"`;
-/// `by_guest`, that its guest powered itself off (`"by": "guest"`), which
-/// vm-placement takes as a stop. No times: when something was seen is the
-/// log's order.
-pub fn status(qemu: Qemu, here: bool, stands: bool, by_guest: bool) -> serde_json::Value {
+/// `full`, that a write failed with no room on the machine and QEMU holds the
+/// guest still until there is (`"paused": "disk-full"`); `by_guest`, that its
+/// guest powered itself off (`"by": "guest"`), which vm-placement takes as a
+/// stop. No times: when something was seen is the log's order.
+pub fn status(
+    qemu: Qemu,
+    here: bool,
+    stands: bool,
+    full: bool,
+    by_guest: bool,
+) -> serde_json::Value {
     use serde_json::json;
     let mut v = match qemu {
         Qemu::Absent => json!({ "state": "stopped" }),
@@ -370,7 +377,9 @@ pub fn status(qemu: Qemu, here: bool, stands: bool, by_guest: bool) -> serde_jso
     };
     if let Some(map) = v.as_object_mut() {
         map.insert("here".to_owned(), json!(here));
-        if stands {
+        if full {
+            map.insert("paused".to_owned(), json!("disk-full"));
+        } else if stands {
             map.insert("paused".to_owned(), json!("room"));
         }
         if by_guest {

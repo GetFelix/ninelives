@@ -15,7 +15,7 @@ use nl_driver_host::{Config, HostPlugin, SYSTEM, list_key, machine_event, placed
 use nl_storage_local::{Part, StepError, Store, VolumeId};
 use nl_storage_local_driver::plugin::{StoreVolumes, VolumePlugin};
 use nl_vm_placement::controller::{
-    Controller, DECISIONS, NETWORKS, NotTaken, Read, Settings, To, principal,
+    Controller, DECISIONS, IMAGES, NETWORKS, NotTaken, Read, Settings, To, principal,
 };
 use nl_vm_placement::pick::{MOST_MS, QUIET_MS};
 use serde_json::{Value, json};
@@ -75,6 +75,7 @@ impl Hypervisor for Vms {
             spec: runs.map(|(spec, _)| spec),
             stands: false,
             by_guest: false,
+            full: false,
             now: 0,
         })
     }
@@ -360,8 +361,12 @@ async fn what_a_machine_refuses_is_in_the_vms_record() {
     c.has(&volumes).await;
 
     // A disk from an image that the machine can't fetch.
-    let image = format!("lib/{}", "ab".repeat(32));
-    let from = json!([{"size_gib": 1, "boot": true, "image": image}]);
+    let image = json!({"format": 1, "id": "ab".repeat(32), "kind": "disk", "length": 1 << 20,
+        "state": "uploaded"});
+    let image = image.to_string();
+    c.read(IMAGES, "image/lib/debian", image.as_bytes(), None)
+        .unwrap();
+    let from = json!([{"size_gib": 1, "boot": true, "image": "lib/debian"}]);
     let ask = |disks: &Value| json!({"vcpus": 1, "memory_mib": 512, "disks": disks});
     c.asked("vm/create", "db", ask(&from));
     c.driver(&volumes).await;

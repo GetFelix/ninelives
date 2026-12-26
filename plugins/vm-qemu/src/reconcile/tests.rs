@@ -33,7 +33,6 @@ fn ready() -> History {
         acted: 0,
         crashes: 0,
         disks_open: true,
-        other_spec: false,
         guest_off: false,
     }
 }
@@ -222,26 +221,36 @@ fn deleted_stops_then_releases() {
     );
 }
 
+/// F5: a running VM whose entry gets another spec (a disk attached, more
+/// memory) is neither powered down nor killed for it; the new spec is the
+/// one its next start takes, after a stop or a crash alike.
 #[test]
-fn a_new_spec_restarts_and_the_same_one_written_again_does_not() {
+fn a_new_spec_waits_for_the_next_start() {
     let d = desired(4, Power::On);
     let running = Qemu::Running { version: 3 };
     assert_eq!(
         next(Some(&d), running, ready(), Claim::Held, NOW),
         Step::Nothing
     );
-    let changed = History {
-        other_spec: true,
-        ..ready()
+    for now in [NOW, NOW + STOP_GRACE_MS + 1] {
+        assert_eq!(
+            next(Some(&d), running, ready(), Claim::Held, now),
+            Step::Nothing
+        );
+    }
+    // Stopped and started: the new spec, at once.
+    let off = desired(5, Power::Off);
+    assert_eq!(
+        next(Some(&off), running, ready(), Claim::Held, NOW),
+        Step::PowerDown(Why::Off)
+    );
+    let on = Desired {
+        spec: d.spec.clone(),
+        ..desired(6, Power::On)
     };
     assert_eq!(
-        next(Some(&d), running, changed, Claim::Held, NOW),
-        Step::PowerDown(Why::NewSpec)
-    );
-    // Once it is down, it starts at the new version without waiting.
-    assert_eq!(
         next(
-            Some(&d),
+            Some(&on),
             Qemu::Exited {
                 at: NOW,
                 asked: true
@@ -249,6 +258,26 @@ fn a_new_spec_restarts_and_the_same_one_written_again_does_not() {
             ready(),
             Claim::Held,
             NOW
+        ),
+        Step::Start {
+            version: 6,
+            spec: Box::new(on.spec.clone())
+        }
+    );
+    // After a crash, at the crash's wait, the new spec too.
+    assert_eq!(
+        next(
+            Some(&d),
+            Qemu::Exited {
+                at: NOW,
+                asked: false
+            },
+            History {
+                crashes: 1,
+                ..ready()
+            },
+            Claim::Held,
+            NOW + FIRST_BACKOFF_MS
         ),
         Step::Start {
             version: 4,

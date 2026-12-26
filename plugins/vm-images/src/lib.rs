@@ -3,6 +3,9 @@
 //!
 //! - [`ImageId`], [`Kind`] and [`Entry`]: an image named by the SHA-256 of
 //!   its bytes, and its record, checked.
+//! - [`present`]: which of an image's blocks hold data.
+//! - [`library`]: the controller that keeps the records, and the requests about
+//!   images, with nothing of an image's bytes (`library`).
 //! - [`blocks`]: the image's encrypted 1 MiB blocks, which of them are
 //!   present, its key wrapped under its namespace's, and the image's check.
 //! - [`parts`]: the encrypted object's 256 MiB parts and their SHA-256s,
@@ -17,11 +20,16 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(feature = "bytes")]
 pub mod blocks;
 #[cfg(feature = "flat")]
 pub mod flat;
+#[cfg(feature = "library")]
+pub mod library;
 pub mod links;
 pub mod parts;
+pub mod present;
+#[cfg(feature = "bytes")]
 pub mod qcow2;
 pub mod record;
 
@@ -118,7 +126,7 @@ pub struct Entry {
     /// The raw length in bytes.
     pub length: u64,
     /// Which blocks hold data.
-    pub present: blocks::Present,
+    pub present: present::Present,
     /// The image's key, wrapped under its namespace's images key.
     pub key: Vec<u8>,
     /// Each part of the encrypted object's SHA-256, in order
@@ -141,7 +149,7 @@ pub enum EntryError {
 impl fmt::Display for EntryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            EntryError::Name => "the name is not 1 to 64 of a-z, 0-9, - and .",
+            EntryError::Name => "the name is not 1 to 64 of a-z, 0-9, - and ., or it is an id",
             EntryError::Length => "the length is zero, over 2 TiB, or not whole blocks",
             EntryError::Parts => "the parts do not fit the length",
         })
@@ -150,9 +158,11 @@ impl fmt::Display for EntryError {
 
 impl std::error::Error for EntryError {}
 
-/// A label: 1 to 64 of `a-z`, `0-9`, `-`, `.`.
+/// A label: 1 to 64 of `a-z`, `0-9`, `-`, `.`, and not one that reads as an
+/// id: who names an image by its id must not get another that is called so.
 pub fn name_ok(name: &str) -> bool {
     (1..=64).contains(&name.len())
+        && ImageId::parse(name).is_none()
         && name
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'.')
@@ -169,8 +179,8 @@ impl Entry {
         {
             return Err(EntryError::Length);
         }
-        if self.present.blocks() != self.length.div_ceil(blocks::BLOCK)
-            || parts::count(blocks::object_len(self.length, &self.present))
+        if self.present.blocks() != self.length.div_ceil(present::BLOCK)
+            || parts::count(present::object_len(self.length, &self.present))
                 != self.parts.len() as u64
         {
             return Err(EntryError::Parts);

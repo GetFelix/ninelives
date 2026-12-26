@@ -55,6 +55,7 @@ fn config_seed() -> Vec<u8> {
             internal: [0x77; 32],
             raft: [0x88; 32],
             storage: [0x99; 32],
+            credentials: [0xbb; 32],
             people: Some([0xaa; 32]),
         },
     )
@@ -127,6 +128,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                 internal_root: vec![0x30, 1],
                 raft_root: vec![0x30, 2],
                 storage_root: vec![0x30, 3],
+                credentials_root: vec![0x30, 4],
                 certs: vec![cert(Kind::FelixdClient), cert(Kind::BrokerTls)],
                 env: vec![
                     ("FELIX_BROKERS".to_owned(), "192.0.2.1:9000".to_owned()),
@@ -430,7 +432,9 @@ fn repeated_records_after_a_good_start_are_not_piled_up() {
     ]
     .concat();
     let storage = record(11, &[0x30]);
-    assert!(frame::check(&[&start[..], &cert, &storage].concat()));
+    let credentials = record(14, &[0x30]);
+    let good = [&start[..], &cert, &storage, &credentials].concat();
+    assert!(frame::check(&good));
     // Around where a list doubles, which is when it holds the most.
     for count in [127, 257, 4097] {
         let env = record(10, b"=").repeat(count);

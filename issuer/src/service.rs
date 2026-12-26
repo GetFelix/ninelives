@@ -15,15 +15,24 @@ pub enum Service {
     ControlPlane,
     /// The link between a VM disk's two copies, on worker machines (0029).
     StorageReplicated,
+    /// What keeps passwords and keys, on core machines (0034).
+    Credentials,
+    /// What reports a machine's figures, on every machine.
+    Figures,
+    /// What keeps the machines' tunnel, on worker machines.
+    Tunnel,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Service; 4] = [
+    pub const ALL: [Service; 7] = [
         Service::Felixd,
         Service::Broker,
         Service::ControlPlane,
         Service::StorageReplicated,
+        Service::Credentials,
+        Service::Figures,
+        Service::Tunnel,
     ];
 
     /// The kinds this service holds, in wire order.
@@ -38,6 +47,28 @@ impl Service {
             ],
             Service::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
             Service::StorageReplicated => &[Kind::StoragePeer],
+            Service::Credentials => &[Kind::Credentials, Kind::CredentialsClient],
+            Service::Figures => &[Kind::FiguresClient],
+            Service::Tunnel => &[Kind::TunnelClient],
+        }
+    }
+
+    /// The service whose Felix principal `kind` names, if it names one (0009):
+    /// the kinds that carry one URI, and that get an assertion.
+    #[must_use]
+    pub fn principal(kind: Kind) -> Option<Service> {
+        match kind {
+            Kind::FelixdClient
+            | Kind::BrokerControlPlaneClient
+            | Kind::CredentialsClient
+            | Kind::FiguresClient
+            | Kind::TunnelClient => Some(Service::of(kind)),
+            Kind::BrokerTls
+            | Kind::BrokerInternal
+            | Kind::ControlPlaneApi
+            | Kind::ControlPlaneRaft
+            | Kind::StoragePeer
+            | Kind::Credentials => None,
         }
     }
 
@@ -51,6 +82,9 @@ impl Service {
             }
             Kind::ControlPlaneApi | Kind::ControlPlaneRaft => Service::ControlPlane,
             Kind::StoragePeer => Service::StorageReplicated,
+            Kind::Credentials | Kind::CredentialsClient => Service::Credentials,
+            Kind::FiguresClient => Service::Figures,
+            Kind::TunnelClient => Service::Tunnel,
         }
     }
 
@@ -63,6 +97,9 @@ impl Service {
             Service::Broker => "broker",
             Service::ControlPlane => "control-plane",
             Service::StorageReplicated => "storage-replicated",
+            Service::Credentials => "credentials",
+            Service::Figures => "figures",
+            Service::Tunnel => "tunnel",
         }
     }
 }

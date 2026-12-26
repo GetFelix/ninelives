@@ -20,6 +20,7 @@ use ninelives_join::answer::{
     RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for, raft_peer, socket_address,
     valid_cluster_id,
 };
+use ninelives_join::felixtoken::TENANT_ENV;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX, proof_message};
 use ninelives_join::state::Role;
 use ninelives_join::wire::{
@@ -121,6 +122,13 @@ impl Policy {
             env,
             cluster,
         })
+    }
+
+    /// The cluster's Felix tenant, `FELIX_AUTH_TENANT`, if the env has one.
+    #[must_use]
+    pub fn tenant(&self) -> Option<&str> {
+        let tenant = self.env.iter().find(|(name, _)| name == TENANT_ENV);
+        tenant.map(|(_, tenant)| tenant.as_str())
     }
 
     /// The Raft group's name, `FELIX_RAFT_CLUSTER_ID`, if the env has one.
@@ -1071,6 +1079,7 @@ impl<D: Disk> Joins<'_, D> {
         let founders = state.formed().ok_or(Why::NotFormed)?;
         seed::build(&seed::Inputs {
             display_name: cluster,
+            tenant: self.policy.tenant().ok_or(Why::Seed)?,
             issuer: &start.issuer,
             audience: &start.control_plane,
             keys: self.keys,
@@ -1137,6 +1146,7 @@ impl<D: Disk> Joins<'_, D> {
             internal_root: self.cas.internal.root().to_vec(),
             raft_root: self.cas.raft.root().to_vec(),
             storage_root: self.cas.storage.root().to_vec(),
+            credentials_root: self.cas.credentials.root().to_vec(),
             certs,
             env: parts.env,
             seed: parts.seed,

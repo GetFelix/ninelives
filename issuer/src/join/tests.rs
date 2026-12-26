@@ -24,6 +24,7 @@ const EXPORTER: [u8; 32] = [5; 32];
 const PORT: u16 = 7000;
 const JOIN_ENV: &[&str] = &[
     "FELIXD_NODE_ID",
+    "FELIX_AUTH_TENANT",
     "FELIX_BROKERS",
     "FELIX_CLIENT_ADVERTISE_ADDR",
     "FELIX_NODE_ADVERTISE_ADDR",
@@ -95,6 +96,7 @@ impl Lab {
             approval,
             PORT,
             vec![
+                ("FELIX_AUTH_TENANT".into(), "cluster".into()),
                 ("FELIX_RAFT_CLUSTER_ID".into(), CLUSTER.into()),
                 ("FELIX_SERVER_NAME".into(), "broker.lab.example".into()),
             ],
@@ -222,6 +224,7 @@ impl Lab {
             internal: self.w.start.roots.internal,
             raft: self.w.start.roots.raft,
             storage: self.w.start.roots.storage,
+            credentials: self.w.start.roots.credentials,
             people: self.w.start.people_root,
         };
         let expected = Expected {
@@ -372,6 +375,7 @@ fn issued_carries_the_people_root_and_an_older_issuer_s_carries_none() {
         w.internal.ca_key(),
         w.raft.ca_key(),
         w.storage.ca_key(),
+        w.credentials.ca_key(),
     );
     let mut lab = Lab::of(w, false);
     with_storage(&mut lab);
@@ -646,20 +650,12 @@ fn proofs_that_do_not_hold_are_refused_and_write_nothing() {
     let seen = &storage.keys()[0];
     assert_eq!(seen.kind(), Kind::FelixdClient);
     let ch = lab.challenge(2, NOW);
-    let peer = &k.keys()[1];
-    assert_eq!(peer.kind(), Kind::StoragePeer);
-    let reused = [
-        ProofEntry {
-            kind: Kind::FelixdClient,
-            spki: seen.spki(),
-            signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
-        },
-        ProofEntry {
-            kind: Kind::StoragePeer,
-            spki: peer.spki(),
-            signature: k.sign(peer, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
-        },
-    ];
+    let mut reused = proofs(&ch, &k, &EXPORTER);
+    reused[0] = ProofEntry {
+        kind: Kind::FelixdClient,
+        spki: seen.spki(),
+        signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
+    };
     assert_eq!(refusal(lab.submit(&ch, &reused, NOW)).1, Why::KeySeen);
 
     assert_eq!(lab.reg.last(), last);
@@ -793,6 +789,7 @@ fn founders_get_the_same_peer_list_new_and_the_seed() {
     let peers = [peer(1, "core-a"), peer(2, "core-b"), peer(3, "core-c")].join(",");
     let expected_seed = crate::seed::build(&crate::seed::Inputs {
         display_name: CLUSTER,
+        tenant: "cluster",
         issuer: "issuer.lab.example",
         audience: "cp.lab.example",
         keys: &lab.keys,

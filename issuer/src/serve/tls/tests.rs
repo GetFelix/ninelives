@@ -133,6 +133,7 @@ fn join_config(lab: &Lab, n: u8, s: [u8; 32], pin: [u8; 32]) -> Box<JoinConfig> 
             internal: lab.roots.internal,
             raft: lab.roots.raft,
             storage: lab.roots.storage,
+            credentials: lab.roots.credentials,
             people: lab.people_root,
         },
     )

@@ -4,10 +4,10 @@
 //!
 //! | Path | Holds |
 //! |---|---|
-//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
+//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `credentials.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
 //! | `issuer/keys/server.pem` | The server leaf, then the issuer root |
 //! | `issuer/request` | A provisioning request's body, while its answer is awaited |
-//! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft, storage |
+//! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft, storage, credentials |
 //! | `issuer/people.pem` | The People root alone, for Issued; absent on an issuer provisioned before it |
 //! | `issuer/config` | What the request set: [`Config`] |
 //! | `issuer/registry` | The registry, made last: its presence means provisioned |
@@ -67,6 +67,7 @@ const CLUSTER_KEY: &str = "issuer/keys/cluster.key";
 const INTERNAL_KEY: &str = "issuer/keys/internal.key";
 const RAFT_KEY: &str = "issuer/keys/raft.key";
 const STORAGE_KEY: &str = "issuer/keys/storage.key";
+const CREDENTIALS_KEY: &str = "issuer/keys/credentials.key";
 /// The log key (security-log.md). An issuer provisioned before it has none.
 const LOG_KEY: &str = "issuer/keys/log.key";
 const KEY_LABEL: &str = "PRIVATE KEY";
@@ -354,6 +355,7 @@ pub fn step<D: Disk>(
         &answer.internal,
         &answer.raft,
         &answer.storage,
+        &answer.credentials,
     ] {
         pem::push(&mut ca, CERT_LABEL, intermediate);
         pem::push(&mut ca, CERT_LABEL, root);
@@ -430,6 +432,7 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
         (INTERNAL_KEY, &made.internal),
         (RAFT_KEY, &made.raft),
         (STORAGE_KEY, &made.storage),
+        (CREDENTIALS_KEY, &made.credentials),
         (assertion.as_str(), &made.assertion),
         (LOG_KEY, &made.log),
     ] {
@@ -461,6 +464,7 @@ fn pending(data: &impl Data) -> Result<Option<(Request, Made)>, InstallError> {
         internal: read_key(data, INTERNAL_KEY)?,
         raft: read_key(data, RAFT_KEY)?,
         storage: read_key(data, STORAGE_KEY)?,
+        credentials: read_key(data, CREDENTIALS_KEY)?,
         assertion: read_key(data, &assertion)?,
         log: read_key(data, LOG_KEY)?,
     };
@@ -542,7 +546,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         return Err(InstallError::Config);
     }
     let ca = certificates(&data.read(CA_PEM, MAX_FILE)?)?;
-    let [ci, cr, ii, ir, ri, rr, si, sr] = ca.as_slice() else {
+    let [ci, cr, ii, ir, ri, rr, si, sr, pi, pr] = ca.as_slice() else {
         return Err(InstallError::Config);
     };
     let provisioned = |intermediate: &Vec<u8>, root: &Vec<u8>| Provisioned {
@@ -558,6 +562,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
             provisioned(ii, ir),
             provisioned(ri, rr),
             provisioned(si, sr),
+            provisioned(pi, pr),
         ],
     )
     .map_err(|e| match e {

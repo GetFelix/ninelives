@@ -23,6 +23,7 @@ fn founders() -> Vec<Founder> {
 fn inputs<'a>(keys: &'a [SeedKey], founders: &'a [Founder]) -> Inputs<'a> {
     Inputs {
         display_name: "lab",
+        tenant: "cluster",
         issuer: "issuer.lab.example",
         audience: "cp.lab.example",
         keys,
@@ -50,12 +51,19 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.policy.manage"},"#,
     r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.assignment.manage"},"#,
+    r#"{"subject":"role:ninelives.figures","object":"stream:cluster/system/inputs.figures","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.tunnel","object":"stream:cluster/system/inputs.tunnel","action":"stream.publish"},"#,
+    r#"{"subject":"role:ninelives.tunnel","object":"stream:cluster/system/wl.tunnel.out","action":"stream.subscribe"},"#,
+    r#"{"subject":"role:ninelives.tunnel","object":"cache:cluster/system/views/tunnel/out/machines","action":"cache.read"},"#,
     r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
     r#"{"subject":"role:node-core-b","object":"node:core-b","action":"node.manage"}],"#,
     r#""groupings":["#,
     r#"{"user":"group:issuer.lab.example#felixd","role":"role:felixd.default.node"},"#,
     r#"{"user":"group:issuer.lab.example#broker","role":"role:ninelives.broker"},"#,
     r#"{"user":"group:issuer.lab.example#operators","role":"role:ninelives.operator"},"#,
+    r#"{"user":"group:issuer.lab.example#credentials","role":"role:ninelives.credentials"},"#,
+    r#"{"user":"group:issuer.lab.example#figures","role":"role:ninelives.figures"},"#,
+    r#"{"user":"group:issuer.lab.example#tunnel","role":"role:ninelives.tunnel"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-a","role":"role:node-core-a"},"#,
     r#"{"user":"group:issuer.lab.example#node-core-b","role":"role:node-core-b"}]}"#,
 );
@@ -90,6 +98,12 @@ fn a_value_that_would_need_escaping_is_refused() {
         assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
         let mut i = inputs(&keys, &founders);
         i.audience = bad;
+        assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
+    }
+    // A wildcard or another level would widen every rule.
+    for bad in ["", "*", "a/b", "A", "a\"b"] {
+        let mut i = inputs(&keys, &founders);
+        i.tenant = bad;
         assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
     }
     let odd = vec![founder("Core\"A", 1, "10.0.0.11")];

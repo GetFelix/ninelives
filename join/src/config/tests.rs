@@ -4,7 +4,7 @@
 
 use super::*;
 
-const ALL_TAGS: [u16; 8] = [
+const ALL_TAGS: [u16; 10] = [
     TAG_TOKEN_ID,
     TAG_TOKEN_SECRET,
     TAG_ISSUER_ADDRESS,
@@ -13,6 +13,8 @@ const ALL_TAGS: [u16; 8] = [
     TAG_CLUSTER_ROOT,
     TAG_INTERNAL_ROOT,
     TAG_RAFT_ROOT,
+    TAG_STORAGE_ROOT,
+    TAG_CREDENTIALS_ROOT,
 ];
 
 /// A config as records, so a test can change one and encode again.
@@ -28,6 +30,7 @@ fn records() -> Vec<(u16, Vec<u8>)> {
         (7, vec![0x77; 32]),
         (8, vec![0x88; 32]),
         (9, vec![0x99; 32]),
+        (11, vec![0xbb; 32]),
     ]
 }
 
@@ -103,29 +106,35 @@ fn reads_a_good_config() {
     assert_eq!(c.cluster_root(), &[0x66; 32]);
     assert_eq!(c.internal_root(), &[0x77; 32]);
     assert_eq!(c.raft_root(), &[0x88; 32]);
+    assert_eq!(c.storage_root(), &[0x99; 32]);
+    assert_eq!(c.credentials_root(), &[0xbb; 32]);
 }
 
 #[test]
-fn the_people_root_is_optional_and_last() {
+fn the_people_root_is_optional() {
     // Without it, as an issuer provisioned before it writes a config.
     let c = config(&encode_records(&records()));
     assert_eq!(c.people_root(), None);
     assert_eq!(c.roots().people, None);
 
-    // With it, after the storage root.
-    let mut r = records();
-    r.push((10, vec![0xaa; 32]));
+    // With it, after the storage root and before the credentials root.
+    let with = |content: Vec<u8>| {
+        let mut r = records();
+        r.insert(10, (10, content));
+        r
+    };
+    let r = with(vec![0xaa; 32]);
     let c = config(&encode_records(&r));
     assert_eq!(c.people_root(), Some(&[0xaa; 32]));
     assert_eq!(c.roots().people, Some([0xaa; 32]));
     assert_eq!(c.storage_root(), &[0x99; 32]);
+    assert_eq!(c.credentials_root(), &[0xbb; 32]);
 
     // Once, 32 bytes, in tag order.
     let mut twice = r.clone();
-    twice.push((10, vec![0xaa; 32]));
+    twice.insert(10, (10, vec![0xaa; 32]));
     assert!(parse(&encode_records(&twice)).is_err());
-    let mut short = records();
-    short.push((10, vec![0xaa; 31]));
+    let short = with(vec![0xaa; 31]);
     assert_eq!(
         error(&encode_records(&short)),
         ConfigError::WrongLength {
@@ -137,7 +146,7 @@ fn the_people_root_is_optional_and_last() {
     early.insert(9, (10, vec![0xaa; 32]));
     assert!(parse(&encode_records(&early)).is_err());
     let mut unknown = r;
-    unknown.push((11, vec![0; 32]));
+    unknown.push((12, vec![0; 32]));
     assert!(parse(&encode_records(&unknown)).is_err());
 }
 
@@ -150,6 +159,7 @@ fn the_people_root_round_trips_through_new_and_encode() {
             internal: [5; 32],
             raft: [6; 32],
             storage: [6; 32],
+            credentials: [6; 32],
             people,
         };
         let made = JoinConfig::new(
@@ -310,7 +320,7 @@ fn records_must_fill_the_body_exactly() {
 
 #[test]
 fn unknown_tags_are_refused() {
-    for tag in [0u16, 11, 255, u16::MAX] {
+    for tag in [0u16, 12, 255, u16::MAX] {
         let mut r = records();
         r.push((tag, vec![0; 4]));
         assert_eq!(
@@ -672,6 +682,7 @@ impl Rng {
             internal: self.bytes(),
             raft: self.bytes(),
             storage: self.bytes(),
+            credentials: self.bytes(),
             people: (self.below(2) == 0).then(|| self.bytes()),
         };
         JoinConfig::new(
@@ -739,6 +750,7 @@ fn new_holds_the_parser_rules() {
         internal: [7; 32],
         raft: [8; 32],
         storage: [8; 32],
+        credentials: [8; 32],
         people: None,
     };
     let address: SocketAddr = "192.0.2.10:7443".parse().unwrap();
@@ -816,6 +828,7 @@ fn the_unpadded_config_is_the_partition_without_its_zeros() {
             internal: [5; 32],
             raft: [6; 32],
             storage: [6; 32],
+            credentials: [6; 32],
             people: Some([7; 32]),
         },
     )

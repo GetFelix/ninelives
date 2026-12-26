@@ -53,6 +53,10 @@ pub fn place(kind: Kind) -> (&'static str, &'static str) {
         Kind::ControlPlaneApi => ("control-plane", "api"),
         Kind::ControlPlaneRaft => ("control-plane", "raft"),
         Kind::StoragePeer => ("storage-replicated", "peer"),
+        Kind::Credentials => ("credentials", "core"),
+        Kind::CredentialsClient => ("credentials", "client"),
+        Kind::FiguresClient => ("figures", "client"),
+        Kind::TunnelClient => ("tunnel", "client"),
     }
 }
 
@@ -141,8 +145,11 @@ pub fn load(data: &impl Data) -> Result<Saved, Stop> {
 /// - [`Stop::Permanent`] with [`Reason::InstalledKeys`]: the saved keys are
 ///   gone and an installed key is missing or not the one in its
 ///   certificate.
-/// - Any filesystem error, sorted by [`classify`]: a missing service
-///   directory, which the init makes from the image, is permanent.
+/// - Any filesystem error, sorted by [`classify`]: a missing directory of
+///   felixd, the broker or the control plane, which the init makes from the
+///   image, is permanent. One of a service that an image may be without
+///   (`kept`) means that nothing would use the certificate, so it
+///   isn't written.
 pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
     let issued = &saved.issued;
     let kinds: Vec<Kind> = issued.certs.iter().map(|c| c.kind).collect();
@@ -170,8 +177,15 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         return Err(saved_answer());
     }
 
-    // Every key is matched to its certificate before anything is written.
+    let mut certs = Vec::with_capacity(issued.certs.len());
     for cert in &issued.certs {
+        if kept(data, cert.kind)? {
+            certs.push(cert);
+        }
+    }
+
+    // Every key is matched to its certificate before anything is written.
+    for cert in &certs {
         let leaf = der::parse(&cert.leaf).map_err(|_| saved_answer())?;
         match &saved.keys {
             Some(keys) => {
@@ -192,7 +206,7 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         }
     }
 
-    for cert in &issued.certs {
+    for cert in certs {
         if let Some(keys) = &saved.keys
             && let Some(key) = keys.keys().iter().find(|k| k.kind() == cert.kind)
         {
@@ -222,6 +236,7 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         ("internal", &issued.internal_root),
         ("raft", &issued.raft_root),
         ("storage", &issued.storage_root),
+        ("credentials", &issued.credentials_root),
     ] {
         let mut text = Vec::new();
         pem::push(&mut text, pem::CERTIFICATE, root);
@@ -280,6 +295,28 @@ fn parse_issuers(bytes: &[u8]) -> Option<Vec<(String, String)>> {
 }
 
 /// The public key in a key file an earlier run installed.
+/// Whether the image runs the service that `kind` is for. It always runs
+/// felixd, the broker and the control plane on the roles that have them.
+fn kept(data: &impl Data, kind: Kind) -> Result<bool, Stop> {
+    match kind {
+        Kind::FelixdClient
+        | Kind::BrokerTls
+        | Kind::BrokerInternal
+        | Kind::BrokerControlPlaneClient
+        | Kind::ControlPlaneApi
+        | Kind::ControlPlaneRaft => Ok(true),
+        Kind::StoragePeer
+        | Kind::Credentials
+        | Kind::CredentialsClient
+        | Kind::FiguresClient
+        | Kind::TunnelClient => {
+            let (service, _) = place(kind);
+            data.exists(&format!("{CREDENTIALS}/{service}"))
+                .map_err(|e| classify(&e))
+        }
+    }
+}
+
 fn installed_spki(data: &impl Data, kind: Kind) -> Result<[u8; SPKI_LEN], Stop> {
     let file = path(kind, "key");
     if !data.exists(&file).map_err(|e| classify(&e))? {

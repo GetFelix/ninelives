@@ -205,7 +205,7 @@ fn pair(pkcs8: &[u8]) -> Result<EcdsaKeyPair, CeremonyError> {
     .map_err(|_| CeremonyError::Key)
 }
 
-/// The five roots' keys and the operator's: everything the ceremony holds.
+/// The seven roots' keys and the operator's: everything the ceremony holds.
 #[derive(Debug)]
 pub struct Keys {
     /// The issuer root.
@@ -218,6 +218,8 @@ pub struct Keys {
     pub raft: Key,
     /// The storage CA's root (0029).
     pub storage: Key,
+    /// The credentials CA's root (0034).
+    pub credentials: Key,
     /// The People CA's root (sign-in.md).
     pub people: Key,
     /// The one operator's key.
@@ -225,7 +227,7 @@ pub struct Keys {
 }
 
 impl Keys {
-    /// Seven new keys.
+    /// Eight new keys.
     ///
     /// # Errors
     ///
@@ -237,6 +239,7 @@ impl Keys {
             internal: Key::generate(rng)?,
             raft: Key::generate(rng)?,
             storage: Key::generate(rng)?,
+            credentials: Key::generate(rng)?,
             people: Key::generate(rng)?,
             operator: Key::generate(rng)?,
         })
@@ -251,6 +254,7 @@ impl Keys {
             internal: self.internal.fingerprint(),
             raft: self.raft.fingerprint(),
             storage: self.storage.fingerprint(),
+            credentials: self.credentials.fingerprint(),
         }
     }
 
@@ -370,7 +374,7 @@ pub fn read_block(text: &str) -> Result<Block, CeremonyError> {
     }
     let encoded: String = body.concat();
     let bytes = base64url_decode(&encoded).ok_or(CeremonyError::Block("not base64url"))?;
-    let recs = records::split(&bytes, 7, &[]).map_err(|_| CeremonyError::Block("records"))?;
+    let recs = records::split(&bytes, 8, &[]).map_err(|_| CeremonyError::Block("records"))?;
     let field = |tag: u16| -> Result<&[u8], CeremonyError> {
         recs.iter()
             .find(|r| r.tag == tag)
@@ -392,6 +396,7 @@ pub fn read_block(text: &str) -> Result<Block, CeremonyError> {
         raft: spki(5)?,
         assertion: spki(6)?,
         storage: spki(7)?,
+        credentials: spki(8)?,
     };
     // One spelling: the block must be exactly what the issuer would print
     // for these records, fingerprint and line breaks included.
@@ -406,7 +411,7 @@ pub fn read_block(text: &str) -> Result<Block, CeremonyError> {
 }
 
 /// The answer for `block`, which an issuer showed for `request`: its
-/// server leaf, its four intermediates under `keys`' roots, the roots (the People root among them), and
+/// server leaf, its five intermediates under `keys`' roots, the roots (the People root among them), and
 /// an operator list naming `keys.operator` as [`OPERATOR`], all valid from
 /// a day before `now` (seconds).
 ///
@@ -476,6 +481,7 @@ pub fn answer(
         internal: pair("internal", &keys.internal, &block.internal)?,
         raft: pair("raft", &keys.raft, &block.raft)?,
         storage: pair("storage", &keys.storage, &block.storage)?,
+        credentials: pair("credentials", &keys.credentials, &block.credentials)?,
         operators,
         // Named as `people_answer` names it, so `nl-people`'s intermediate
         // chains to it.

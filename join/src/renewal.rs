@@ -40,6 +40,12 @@ pub enum Service {
     ControlPlane,
     /// The link between a VM disk's two copies (0029).
     StorageReplicated,
+    /// What keeps credentials, on core machines (0034).
+    Credentials,
+    /// What reports a machine's figures.
+    Figures,
+    /// What keeps the tunnel's peers.
+    Tunnel,
 }
 
 impl Service {
@@ -52,6 +58,9 @@ impl Service {
             "broker" => Some(Self::Broker),
             "control-plane" => Some(Self::ControlPlane),
             "storage-replicated" => Some(Self::StorageReplicated),
+            "credentials" => Some(Self::Credentials),
+            "figures" => Some(Self::Figures),
+            "tunnel" => Some(Self::Tunnel),
             _ => None,
         }
     }
@@ -64,6 +73,9 @@ impl Service {
             Self::Broker => "broker",
             Self::ControlPlane => "control-plane",
             Self::StorageReplicated => "storage-replicated",
+            Self::Credentials => "credentials",
+            Self::Figures => "figures",
+            Self::Tunnel => "tunnel",
         }
     }
 
@@ -79,6 +91,9 @@ impl Service {
             ],
             Self::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
             Self::StorageReplicated => &[Kind::StoragePeer],
+            Self::Credentials => &[Kind::Credentials, Kind::CredentialsClient],
+            Self::Figures => &[Kind::FiguresClient],
+            Self::Tunnel => &[Kind::TunnelClient],
         }
     }
 
@@ -91,6 +106,9 @@ impl Service {
             Self::Broker => Kind::BrokerInternal,
             Self::ControlPlane => Kind::ControlPlaneRaft,
             Self::StorageReplicated => Kind::StoragePeer,
+            Self::Credentials => Kind::CredentialsClient,
+            Self::Figures => Kind::FiguresClient,
+            Self::Tunnel => Kind::TunnelClient,
         }
     }
 
@@ -341,6 +359,7 @@ fn root_file(data: &impl Data, kind: Kind) -> String {
         Ca::Internal => "internal",
         Ca::Raft => "raft",
         Ca::Storage => "storage",
+        Ca::Credentials => "credentials",
     };
     match data.pointed(crate::trustdir::CURRENT) {
         Ok(Some(generation)) => format!("{TRUST}/{generation}/{name}.pem"),

@@ -94,6 +94,7 @@ impl Maker {
             internal: [0; 32],
             raft: [0; 32],
             storage: [0; 32],
+            credentials: [0; 32],
             people: None,
         };
         let name = "issuer.invalid".to_owned();
@@ -585,6 +586,7 @@ fn make_token<D: Disk>(
         internal: start.roots.internal,
         raft: start.roots.raft,
         storage: start.roots.storage,
+        credentials: start.roots.credentials,
         people: start.people_root,
     };
     let made = JoinConfig::new(
@@ -760,6 +762,7 @@ fn list(state: &State, cas: &Cas, table: Table, after: Option<&[u8]>) -> Option<
                 (Ca::Internal, &cas.internal),
                 (Ca::Raft, &cas.raft),
                 (Ca::Storage, &cas.storage),
+                (Ca::Credentials, &cas.credentials),
             ]
             .into_iter()
             .filter(|(ca, _)| ca.code() > after)

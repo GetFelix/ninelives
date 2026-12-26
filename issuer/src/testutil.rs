@@ -19,7 +19,7 @@ pub(crate) const NOW: u64 = 1_800_000_000_000;
 pub(crate) const DAY: u64 = 24 * 3600 * 1000;
 
 pub(crate) fn start() -> Entry {
-    Entry::Start(Start {
+    Entry::Start(Box::new(Start {
         issuer: "issuer.lab.example".into(),
         broker: "broker.lab.example".into(),
         control_plane: "cp.lab.example".into(),
@@ -28,12 +28,13 @@ pub(crate) fn start() -> Entry {
             cluster: [2; 32],
             internal: [3; 32],
             raft: [4; 32],
-            storage: [4; 32],
+            storage: [5; 32],
+            credentials: [6; 32],
         },
         time: NOW,
         log_key: None,
         people_root: None,
-    })
+    }))
 }
 
 /// A 16-byte id from a number, valid as a serial.
@@ -190,7 +191,10 @@ pub(crate) const CLUSTER: &str = "lab";
 
 /// A policy env holding only [`CLUSTER`], for core joins after Form.
 pub(crate) fn cluster_env() -> Vec<(String, String)> {
-    vec![("FELIX_RAFT_CLUSTER_ID".into(), CLUSTER.into())]
+    vec![
+        ("FELIX_AUTH_TENANT".into(), "cluster".into()),
+        ("FELIX_RAFT_CLUSTER_ID".into(), CLUSTER.into()),
+    ]
 }
 
 /// An assertion key for a seed: id `[n; 16]`, the point `04` then

@@ -160,6 +160,7 @@ mod tests {
                 "intake.rs",
                 "main.rs",
                 "typed.rs",
+                "app.rs",
             ];
             if !asks.contains(&file.as_str()) {
                 assert!(!code.contains("ninelives_start"), "{file} names it");
@@ -167,8 +168,8 @@ mod tests {
         }
         // main.rs makes a writer for these commands alone.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 3);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 3);
+        assert_eq!(main.matches("ninelives_start").count(), 4);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 4);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -182,6 +183,9 @@ mod tests {
         // And for fx volume, fx network and fx vm, whose one write is a typed request.
         assert!(part("fntyped_request(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("typed_request(").count(), 2);
+        // And for fx app, whose one write is a typed request about an app.
+        assert!(part("fnapp_command(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("app_command(").count(), 2);
         // Defined once, and called once: by the library command that starts.
         assert_eq!(main.matches("library_start(").count(), 2);
         assert!(part("Command::Library(", "Command::").contains("Ask::Start(ask)=>library_start("));

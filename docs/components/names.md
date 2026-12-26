@@ -349,6 +349,8 @@ app's own (admission refuses one, `not_its_own`) is not shown. fx reads a
 program's path in its place, so `fx cat /app/receipts/db/state` is
 `fx cat /vm/receipts-db/state`, and says so on stderr. An item named `spec`
 is reached by its own path, since `spec` is the decision.
+All of it is read in `system`, where NineLives' admission decides apps (0019);
+the path a program is read as is read where that path is.
 
 The reader takes felixd's decision about a typed request (#504; felixd's
 records.md): `request`, `outcome` (`granted`, felixd's word for a typed

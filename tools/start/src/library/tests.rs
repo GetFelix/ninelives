@@ -78,3 +78,59 @@ fn an_entry_under_another_name_is_not_taken_for_it() {
     let why = found.read.unwrap_err();
     assert!(why.contains("getfelix/threshold-alert's"), "{why}");
 }
+
+/// The alert at `version`.
+fn at_version(version: &str) -> String {
+    ALERT.replace("version = \"1.0.0\"", &format!("version = \"{version}\""))
+}
+
+#[test]
+fn a_version_is_the_newest_or_the_one_kept_under_its_number() {
+    let mut log = MemLog::default();
+    let id = "getfelix/threshold-alert";
+    put(
+        &mut log,
+        id,
+        3,
+        ViewValue::Payload(value(&at_version("1.2.0"))),
+    );
+    put(
+        &mut log,
+        "getfelix/threshold-alert@1.1.0",
+        2,
+        ViewValue::Payload(value(&at_version("1.1.0"))),
+    );
+    // One too large for the cache, read from the output under its own key.
+    put(
+        &mut log,
+        "getfelix/threshold-alert@1.0.0",
+        1,
+        ViewValue::Elsewhere,
+    );
+    let key = "getfelix/threshold-alert@1.0.0";
+    log.put(&library::stream(), 1, output(key, &value(ALERT)));
+    // And a key whose value is another version.
+    put(
+        &mut log,
+        "getfelix/threshold-alert@0.9.0",
+        0,
+        ViewValue::Payload(value(ALERT)),
+    );
+    let version = |v: &str| {
+        let found = run(find_version(&log, "getfelix", "threshold-alert", v)).unwrap();
+        found.map(|listed| {
+            assert_eq!(listed.id, id);
+            listed.read.map(|shown| shown.entry.version.to_string())
+        })
+    };
+    assert_eq!(version("1.2.0"), Some(Ok("1.2.0".to_owned())));
+    assert_eq!(version("1.1.0"), Some(Ok("1.1.0".to_owned())));
+    assert_eq!(version("1.0.0"), Some(Ok("1.0.0".to_owned())));
+    assert_eq!(
+        version("0.9.0"),
+        Some(Err("it is version 1.0.0, under 0.9.0's key".to_owned()))
+    );
+    assert_eq!(version("2.0.0"), None);
+    let none = run(find_version(&log, "getfelix", "only-changes", "1.0.0")).unwrap();
+    assert_eq!(none, None);
+}

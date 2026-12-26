@@ -1,6 +1,9 @@
 //! One typed request on `sys.intake` of the namespace NineLives' controllers
 //! run in, admission's decision, and the controller's answer to it: what
-//! `fx volume` and `fx network` send, and mission control's pages can.
+//! `fx volume` and `fx network` send, and mission control's pages can. A
+//! request about an app is decided and answered by nobody else ([`decide`]):
+//! the program `apps` carries out what admission granted, and says how far it
+//! is on a view of its own.
 //!
 //! The forms are felixd's (records.md, "Requests and decisions"): a request
 //! is `{"format": 2, "type", "key", "if"?, "body"}`, and admission's decision
@@ -150,15 +153,83 @@ pub async fn send<L: Log, R: Requests>(
             request.kind
         )));
     };
-    let decisions = StreamRef::named(&names::output_stream(names::ADMISSION));
     let answers = StreamRef::named(&names::output_stream(controller));
+    let asked = asked(control, intake, request, wait, Some(&answers)).await?;
+    let unsettled = |why| Stopped::Unsettled {
+        request: asked.request,
+        why,
+    };
+    let settled = match asked.settled {
+        Settled::Granted { decision, .. } => {
+            let key = decision.to_string();
+            let found = answered(control, &answers, asked.before, asked.deadline, &key)
+                .await
+                .map_err(unsettled)?;
+            Settled::Granted {
+                decision,
+                answer: found.map(|(mut answer, at)| {
+                    answer.at = at;
+                    answer
+                }),
+            }
+        }
+        refused @ Settled::Refused { .. } => refused,
+    };
+    Ok(Sent {
+        request: asked.request,
+        controller,
+        settled,
+    })
+}
+
+/// Publishes `request` as [`send`] does, and waits up to `wait` for
+/// admission's decision alone: for a request that no controller answers on a
+/// stream of its own, such as one about an app, which admission decides and
+/// a program carries out afterwards. A grant is [`Settled::Granted`] with no
+/// answer. Gives the request's offset on `sys.intake` too.
+pub async fn decide<L: Log, R: Requests>(
+    control: &L,
+    intake: &R,
+    request: &Request,
+    wait: Duration,
+) -> Result<(u64, Settled), Stopped> {
+    let asked = asked(control, intake, request, wait, None).await?;
+    Ok((asked.request, asked.settled))
+}
+
+/// A request published and decided.
+struct Asked {
+    /// Its offset on `sys.intake`.
+    request: u64,
+    /// The decision, a grant with no answer yet.
+    settled: Settled,
+    /// Where the stream given to [`asked`] ended before the request was
+    /// published: `None` when there was no such stream, or none was given.
+    before: Option<u64>,
+    deadline: Instant,
+}
+
+/// Publishes `request` and waits until `wait` has passed for admission's
+/// decision about it. `before` is a stream whose end is read first, so that
+/// what is written there about the request is after it.
+async fn asked<L: Log, R: Requests>(
+    control: &L,
+    intake: &R,
+    request: &Request,
+    wait: Duration,
+    before: Option<&StreamRef>,
+) -> Result<Asked, Stopped> {
+    let decisions = StreamRef::named(&names::output_stream(names::ADMISSION));
     // Read before the request is published, so its decision and answer are
     // after both. A controller that has written nothing yet has no stream.
     let from_decisions = tail(control, &decisions)
         .await
         .map_err(Stopped::Unasked)?
         .unwrap_or(0);
-    let from_answers = tail(control, &answers).await.map_err(Stopped::Unasked)?;
+    let before = match before {
+        Some(stream) => tail(control, stream).await.map_err(Stopped::Unasked)?,
+        None => None,
+    };
     let offset = publish_at_tail(
         names::INTAKE,
         &decisions.name,
@@ -201,24 +272,16 @@ pub async fn send<L: Log, R: Requests>(
             word,
             detail,
         },
-        Decided::Granted => {
-            let key = decision_at.to_string();
-            let found = answered(control, &answers, from_answers, deadline, &key)
-                .await
-                .map_err(unsettled)?;
-            Settled::Granted {
-                decision: decision_at,
-                answer: found.map(|(mut answer, at)| {
-                    answer.at = at;
-                    answer
-                }),
-            }
-        }
+        Decided::Granted => Settled::Granted {
+            decision: decision_at,
+            answer: None,
+        },
     };
-    Ok(Sent {
+    Ok(Asked {
         request: offset,
-        controller,
         settled,
+        before,
+        deadline,
     })
 }
 

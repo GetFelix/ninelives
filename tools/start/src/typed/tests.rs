@@ -423,3 +423,47 @@ fn a_type_no_controller_carries_out_is_not_sent() {
     assert!(format!("{why}").contains("no controller"));
     assert!(control.intake.borrow().is_empty());
 }
+
+/// An app's request: admission decides it, and nobody answers it on a stream
+/// of its own, so nothing past the decision is waited for.
+#[test]
+fn a_request_nobody_answers_is_settled_by_its_decision() {
+    let control = Control::new(Admission::Grants, Controller::Idle);
+    let request = Request {
+        kind: "ninelives:app/stop@1".to_owned(),
+        key: "shop".to_owned(),
+        seen: None,
+        body: json!({}),
+    };
+    // `send` has no controller to wait for, and sends nothing.
+    assert!(matches!(
+        run(send(&control, &control, &request, wait())),
+        Err(Stopped::Unasked(_))
+    ));
+    assert!(control.intake.borrow().is_empty());
+    let (at, settled) = run(decide(&control, &control, &request, wait())).unwrap();
+    assert_eq!(at, 0);
+    // The first decision that names the request, not its items' after it.
+    assert_eq!(
+        settled,
+        Settled::Granted {
+            decision: 1,
+            answer: None
+        }
+    );
+    let control = Control::new(
+        Admission::Rejects("refused", Some("not_running")),
+        Controller::Idle,
+    );
+    let (_, settled) = run(decide(&control, &control, &request, wait())).unwrap();
+    assert!(
+        matches!(settled, Settled::Refused { ref word, .. } if word.as_deref() == Some("not_running"))
+    );
+    // Nothing decided in time.
+    let control = Control::new(Admission::Idle, Controller::Idle);
+    let stopped = run(decide(&control, &control, &request, wait())).unwrap_err();
+    assert!(
+        matches!(stopped, Stopped::Unsettled { request: 0, .. }),
+        "{stopped:?}"
+    );
+}

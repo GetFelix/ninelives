@@ -104,6 +104,8 @@ pub(crate) enum Command {
     Typed(Box<crate::typed::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx app ...`: an app started, updated, stopped or described.
+    App(Box<crate::app::Given>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -149,6 +151,16 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
+       fx app start <app> <publisher>/<name> [--set [<program>.]<id>=<value>]...
+             [--in [<program>.]<name>=<stream>]... [--entry <file>|--built-in]
+             [--copies <n>] [--wait-secs <n>] [--json] [settings]
+       fx app update <app> <version> [--set [<program>.]<id>=<value>]...
+             [--in [<program>.]<name>=<stream>]... [--entry <file>|--built-in]
+             [--wait-secs <n>] [--follow-secs <n>] [--json] [settings]
+       fx app update <app> -f <body.json> [--wait-secs <n>] [--follow-secs <n>]
+             [--json] [settings]
+       fx app stop <app> [--wait-secs <n>] [--json] [settings]
+       fx app describe <app> [--json] [settings]
        fx volume create <name> --size <GiB> [--image <namespace>/<id>]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
@@ -301,6 +313,27 @@ that the cluster has the module and that the name is free, and says
 everything that is missing at once. --entry reads the entry from a file, and
 --module uploads the module from one if its sha256 is the entry's. --copies
 is how many machines keep the app's streams (3).
+
+app starts, updates, stops and describes apps: one library entry's programs
+under one name (docs/components/apps.md). start sends ninelives:app/start@1
+to sys.intake in system with every program of the entry, which admission
+accepts whole or refuses whole; with several programs, --set and --in name
+the program, as <program>.<id>. It checks first that the cluster has each
+program's module and that admission and a machine are new enough. update
+sends ninelives:app/update@1 for another version of the app's entry, with
+the settings, streams and copies the app has now (a setting the version
+doesn't have is left out, and said), or the body whole with -f; once
+granted, it reads how far the program apps is, on its view
+apps/update/<app>, every second for up to 20 minutes (or --follow-secs, 0
+for not at all), and prints each state and every program not healthy yet.
+It exits 0 when the update is done, and 1 when it went back, ended halfway,
+the app was stopped, or nothing ended it in time. An update that changes a
+program that runs is refused as not_supported for now. stop sends
+ninelives:app/stop@1: the programs stop, and streams and volumes stay. There
+is no app delete: each stream or volume is deleted by its own request.
+describe prints the app's entry, version, programs and latest update. All
+of it is read and sent in system, and waits up to 60 seconds (or
+--wait-secs) for admission's decision; a refusal prints its word and exits 1.
 
 volume and network make volumes and networks by name and give them to VMs
 (docs/components/volumes-and-networks.md), and vm makes, starts, stops,
@@ -463,6 +496,7 @@ pub(crate) fn parse(
                 .map(|c| Command::Cluster(Box::new(c)));
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("app") => return crate::app::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {

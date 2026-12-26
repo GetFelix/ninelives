@@ -445,19 +445,22 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "1
 # nothing on the machine and listens on nothing. A worker has no port for it to
 # read; a core machine has the broker's and the control plane's, a storage
 # machine the broker's. The variants give theirs in NL_FIGURES_PORTS, since a
-# role variant runs its service's exec.
+# role variant runs its service's exec. --slots is where a compute worker's VM
+# slots are; nl-figures looks there only for a VM that the VM driver's port
+# names, so elsewhere it reads nothing.
 [[service]]
 name = "figures"
 roles = ["worker"]
 phase = 5
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives"]
+exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives", "--slots", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"]
 uid = 1110
 gid = 1110
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/figures/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/figures/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/figures/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/figures/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/figures.bpf"
-landlock = { read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
 connect = ["udp/5000"]
 stop_timeout_s = 5
 rlimits = { nofile = 1024 }
@@ -469,13 +472,14 @@ roles = ["core"]
 role_variant_of = "figures"
 phase = 5
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives"]
+exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives", "--slots", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"]
 uid = 1110
 gid = 1110
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/figures/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/figures/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/figures/client.key", NL_FIGURES_PORTS = "broker=127.0.0.1:9100 controlplane=127.0.0.1:9101" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/figures/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/figures.bpf"
-landlock = { read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
 connect = ["udp/5000"]
 # The broker's and the control plane's metrics listeners.
 connect_local = ["tcp/9100", "tcp/9101"]
@@ -489,13 +493,14 @@ roles = ["storage"]
 role_variant_of = "figures"
 phase = 5
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives"]
+exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives", "--slots", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"]
 uid = 1110
 gid = 1110
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/figures/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/figures/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/figures/client.key", NL_FIGURES_PORTS = "broker=127.0.0.1:9100" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+brokers_file = "/var/lib/ninelives/credentials/figures/brokers"
 seccomp = "/usr/lib/ninelives/seccomp/figures.bpf"
-landlock = { read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
+landlock = { execute = ["/usr/lib"], read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
 connect = ["udp/5000"]
 # The broker's metrics listener.
 connect_local = ["tcp/9100"]

@@ -322,6 +322,10 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
         keys = set(tomllib.loads(extra.decode("utf-8")))
         if keys - {"service", "guest"}:
             raise ValueError(f"{f.relative_to(images)} may hold only [[service]] and [guest], not {sorted(keys - {'service', 'guest'})}")
+        # A service of the profile's with the name of one already there takes
+        # its place, as nl-figures' on a compute worker does the base worker's.
+        names = [s.get("name") for s in tomllib.loads(extra.decode("utf-8")).get("service", [])]
+        config = without_services(config, [n for n in names if n is not None])
         config = config.rstrip(b"\n") + b"\n\n" + extra
     config = with_join_env(config)
     consoles = [s.get("name") for s in tomllib.loads(config.decode("utf-8")).get("service", [])
@@ -332,6 +336,42 @@ def variant_init_config(variant: str, images: pathlib.Path = IMAGES, profile: di
     if variant == "development" and len(consoles) != 1:
         raise ValueError(f"a development image has exactly one `console` service, not {consoles}")
     return config
+
+
+def without_services(config: bytes, names: list[str]) -> bytes:
+    """config without the [[service]] tables of those names that it has, each
+    with the comment above it, its [service.*] tables and the blank lines
+    after it. A table is cut from its header to the next header; the comment
+    lines right above a header are that table's. Anything else is refused:
+    the cut must leave the same config less exactly those services."""
+    lines = config.split(b"\n")
+    heads = [i for i, line in enumerate(lines) if line.startswith(b"[")]
+    # Where each table starts, its comment included.
+    starts = []
+    for h in heads:
+        s = h
+        while s > 0 and lines[s - 1].startswith(b"#"):
+            s -= 1
+        starts.append(s)
+    drop = set()
+    for n, h in enumerate(heads):
+        if lines[h].strip() != b"[[service]]":
+            continue
+        end = len(lines)
+        for m in range(n + 1, len(heads)):
+            if not lines[heads[m]].startswith(b"[service."):
+                end = starts[m]
+                break
+        text = b"\n".join(lines[h:end]).decode("utf-8")
+        name = tomllib.loads(text).get("service", [{}])[0].get("name")
+        if name in names:
+            drop.update(range(starts[n], end))
+    kept = b"\n".join(line for i, line in enumerate(lines) if i not in drop)
+    before = tomllib.loads(config.decode("utf-8")).get("service", [])
+    after = tomllib.loads(kept.decode("utf-8")).get("service", [])
+    if [s for s in before if s.get("name") not in names] != after:
+        raise ValueError(f"the services {names} could not be cut out of the config by themselves")
+    return kept
 
 
 JOIN_ENV_FLAG = "--join-env"

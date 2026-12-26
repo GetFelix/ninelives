@@ -36,6 +36,5 @@ Against a Felix 0.8.1 broker it was run by hand: with the broker stopped for hal
 the reports of that time arrived after it, each at its own time.
 
 In the production image it runs on every machine as `figures`, with `renew-figures` for its
-certificate and token (images/production/init.toml). **Not yet:** the compute image's VM
-driver port and slots, until which a report has no VMs
-([figures.md, order of work](../../docs/components/figures.md#order-of-work)).
+certificate and token (images/production/init.toml), and on a compute worker with the VM
+driver's port and the slots (images/profiles/compute/production/init.toml).

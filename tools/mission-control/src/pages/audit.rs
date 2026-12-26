@@ -61,10 +61,23 @@ fn OnSample() -> Element {
         tenant: s.tenant.clone(),
     };
     rsx! {
-        if let Err(why) = cp.clone() {
-            p { class: "callout calm",
-                "The control plane's records are hidden: {why}, which only the operator tenant grants. You see {s.tenant}'s own requests."
-            }
+        match (cp.clone(), watch.clone()) {
+            (Ok(()), Ok(())) => rsx! {},
+            (Err(why), Ok(())) => rsx! {
+                p { class: "callout calm",
+                    "The control plane's records are hidden: {why}, which only the operator tenant grants. You see {s.tenant}'s own requests."
+                }
+            },
+            (Ok(()), Err(why)) => rsx! {
+                p { class: "callout calm",
+                    "{s.tenant}'s own requests are hidden: {why}. You see the control plane's records."
+                }
+            },
+            (Err(_), Err(why)) => rsx! {
+                p { class: "callout calm",
+                    "The role you preview may read none of these records. For {s.tenant}'s own requests: {why}. Pick the role Viewer to see them."
+                }
+            },
         }
         Records { timeline }
     }
@@ -152,6 +165,7 @@ fn Records(timeline: Timeline) -> Element {
         sources: sources(),
         refused_only: refused(),
     };
+    let none = all_entries.is_empty();
     let entries: Vec<_> = all_entries
         .into_iter()
         .filter(|e| filter.keeps(e))
@@ -313,7 +327,13 @@ fn Records(timeline: Timeline) -> Element {
                 }
             }
             if entries.is_empty() {
-                p { class: "note", style: "padding:var(--space-3)", "Nothing matches this filter." }
+                p { class: "note", style: "padding:var(--space-3)",
+                    if none {
+                        "No records were read."
+                    } else {
+                        "Nothing matches this filter."
+                    }
+                }
             }
         }
         Panel { title: "What was read".to_string(), meta: "one range per source".to_string(),

@@ -17,6 +17,7 @@ pub mod backup;
 pub mod fetch;
 pub mod host;
 pub mod plugin;
+pub mod restore;
 pub mod service;
 pub mod source;
 pub mod wire;

@@ -64,6 +64,10 @@ pub fn step(
                 disks: out,
             }
         }
+        service::Step::RestoreOne { fd, .. } => Taken {
+            spec: None,
+            disks: vec![(String::new(), owned(*fd)?)],
+        },
         service::Step::Restore { disks, .. } => {
             let mut out = Vec::with_capacity(disks.len());
             for (serial, fd) in disks {

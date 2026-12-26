@@ -56,6 +56,12 @@ pub enum Action {
         image: ImageId,
         namespace: VolumeId,
     },
+    /// Make the volume from the file a restore filled ([`Store::restore_target`]),
+    /// for the VM `owner`: one disk of a backup (vm-backup.md, "Restore"),
+    /// written and checked outside the store. Without that file at this
+    /// length it is refused, and nothing is made. Repeating it as
+    /// [`Action::Create`] would is not an error.
+    CreateRestored { length: u64, owner: VolumeId },
     /// Grow the volume to this length. Growing to its length is not an
     /// error; shrinking is, since the guest's filesystem may use the end.
     Grow { length: u64 },
@@ -289,6 +295,16 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR);
 const PRIVATE_DIR: Mode = Mode::RWXU;
 
+/// What a create fills its volume with.
+#[derive(Clone, Copy)]
+enum Fill<'a> {
+    Empty,
+    /// A cached image: its id and its namespace.
+    Image(&'a ImageId, &'a VolumeId),
+    /// The file a restore wrote.
+    Restored,
+}
+
 fn file_name(id: &VolumeId) -> String {
     format!("{id}.raw")
 }
@@ -300,6 +316,12 @@ fn temp_name(id: &VolumeId) -> String {
 /// A volume's file while a create fills it, before its record.
 fn new_name(id: &VolumeId) -> String {
     format!(".{id}.new")
+}
+
+/// A file a restore is writing, before it is a volume: outside the store's
+/// sight, and gone at the next start if it was never made one.
+fn restore_name(id: &VolumeId) -> String {
+    format!(".{id}.restore")
 }
 
 /// `<volume>@<snapshot>.raw`: `@` is in no id, so the name splits one way.
@@ -410,6 +432,15 @@ impl Store {
     /// stays without a file, and is reported so.
     fn finish_creates(&self) -> Result<(), StepError> {
         for name in Self::names(&self.volumes)? {
+            // A restore that stopped with this program: begun again whole.
+            if let Some(id) = name
+                .strip_prefix('.')
+                .and_then(|n| n.strip_suffix(".restore"))
+                .and_then(|n| VolumeId::new(n).ok())
+            {
+                let _ = self.abandon_restore(&id);
+                continue;
+            }
             let Some(id) = name
                 .strip_prefix('.')
                 .and_then(|n| n.strip_suffix(".new"))
@@ -491,13 +522,18 @@ impl Store {
             }
         }
         match &step.action {
-            Action::Create { length, owner } => self.create(step, record, *length, owner, None),
+            Action::Create { length, owner } => {
+                self.create(step, record, *length, owner, Fill::Empty)
+            }
             Action::CreateFromImage {
                 length,
                 owner,
                 image,
                 namespace,
-            } => self.create(step, record, *length, owner, Some((image, namespace))),
+            } => self.create(step, record, *length, owner, Fill::Image(image, namespace)),
+            Action::CreateRestored { length, owner } => {
+                self.create(step, record, *length, owner, Fill::Restored)
+            }
             Action::Grow { length } => self.grow(step, record, *length),
             Action::Delete => self.delete(step, record),
             Action::Snapshot { name } => self.snapshot(step, record, name),
@@ -529,7 +565,7 @@ impl Store {
         record: Option<Record>,
         length: u64,
         owner: &VolumeId,
-        image: Option<(&ImageId, &VolumeId)>,
+        fill: Fill<'_>,
     ) -> Result<Outcome, StepError> {
         self.check_length(length)?;
         if let Some(r) = record {
@@ -554,21 +590,25 @@ impl Store {
         }
         self.check_room(length)?;
         // The image first, so a create it refuses leaves no file behind.
-        let source = match image {
-            Some((id, namespace)) => {
+        let source = match fill {
+            Fill::Image(id, namespace) => {
                 let (fd, image_length) = self.images.open(namespace, id)?;
                 if image_length > length {
                     return Err(StepError::BadLength);
                 }
                 Some((fd, image_length))
             }
-            None => None,
+            Fill::Empty | Fill::Restored => None,
         };
         // Filled under a name of its own. The record comes before the volume's
         // own name, so a file under that name always had a record, and one that
         // has none now is never taken for a create's leftover.
         self.remove_new(&step.volume)?;
-        let filled = self.fill(&step.volume, source, length);
+        let filled = if matches!(fill, Fill::Restored) {
+            self.take_restored(&step.volume, length)
+        } else {
+            self.fill(&step.volume, source, length)
+        };
         if let Err(e) = filled {
             // A copy that stops, on a full disk say, gives its room back.
             self.remove_new(&step.volume)?;
@@ -590,6 +630,78 @@ impl Store {
         let outcome = self.commit(step, Some(fresh), length, false)?;
         self.name_new(&step.volume)?;
         Ok(outcome)
+    }
+
+    /// A new file for a restore to write one disk of a backup into, `length`
+    /// long and empty, in place of one an earlier try left. The volume must
+    /// not exist, and there must be room for it now; the step that makes it
+    /// ([`Action::CreateRestored`]) looks again. The store is not needed while
+    /// the restore writes.
+    pub fn restore_target(&mut self, id: &VolumeId, length: u64) -> Result<OwnedFd, StepError> {
+        self.check_length(length)?;
+        if let Some(r) = self.read_record(id)? {
+            return Err(if r.deleted {
+                StepError::Deleted
+            } else {
+                StepError::Exists { length: r.length }
+            });
+        }
+        if self.file_length(id)?.is_some() {
+            return Err(StepError::Unrecorded);
+        }
+        self.check_room(length)?;
+        self.abandon_restore(id)?;
+        let fd = openat(
+            &self.volumes,
+            restore_name(id),
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            PRIVATE,
+        )?;
+        ftruncate(&fd, length)?;
+        Ok(fd)
+    }
+
+    /// Removes what a restore left that never became a volume.
+    pub fn abandon_restore(&self, id: &VolumeId) -> Result<(), StepError> {
+        match unlinkat(&self.volumes, restore_name(id), AtFlags::empty()) {
+            Ok(()) => fsync(&self.volumes)?,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    /// Moves a restore's file, flushed and `length` long, to where a create
+    /// fills its file.
+    fn take_restored(&self, id: &VolumeId, length: u64) -> Result<(), StepError> {
+        let fd = match openat(
+            &self.volumes,
+            restore_name(id),
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                return Err(StepError::Mismatch(format!("{id}: no restored file")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let have = regular_length(&fd).map_err(|e| StepError::Mismatch(e.to_string()))?;
+        if have != length {
+            return Err(StepError::Mismatch(format!(
+                "{id}: restored file is {have} bytes, not {length}"
+            )));
+        }
+        fsync(&fd)?;
+        renameat_with(
+            &self.volumes,
+            restore_name(id),
+            &self.volumes,
+            new_name(id),
+            RenameFlags::NOREPLACE,
+        )?;
+        fsync(&self.volumes)?;
+        Ok(())
     }
 
     /// A create's file, `length` long: empty, or a copy of an image's.

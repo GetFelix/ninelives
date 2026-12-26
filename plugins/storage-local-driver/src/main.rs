@@ -24,6 +24,7 @@ use nl_storage_local::{DEFAULT_IMAGE_LIMIT, Store};
 use nl_storage_local_driver::backup::{self, BackupPlugin, Socket};
 use nl_storage_local_driver::fetch::Fetcher;
 use nl_storage_local_driver::plugin::{ImageVolumes, StoreVolumes, VolumePlugin, Volumes};
+use nl_storage_local_driver::restore::Restorer;
 use nl_storage_local_driver::service::{Args, USAGE, sizes};
 use nl_storage_local_driver::source::{BackupStep, Links, Source};
 
@@ -114,11 +115,14 @@ fn main() -> ExitCode {
         let links = Links::new(client.clone(), felix.tenant.clone(), SYSTEM.to_owned());
         let source = Source {
             links,
-            step: BackupStep { socket },
+            step: BackupStep {
+                socket: socket.clone(),
+            },
         };
         let volumes = ImageVolumes {
             volumes,
-            fetcher: Fetcher::new(store, source),
+            fetcher: Fetcher::new(store.clone(), source),
+            restorer: Restorer::new(store, Socket(socket)),
         };
         // The backup loop never ends of itself; the volumes' says how the
         // program ends.

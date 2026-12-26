@@ -83,6 +83,18 @@ struct VolumeWire {
     image: Option<String>,
     #[serde(default, rename = "try")]
     of_try: Option<String>,
+    #[serde(default)]
+    backup: Option<BackupSource>,
+}
+
+/// One disk of a backup to fill a new volume from (vm-backup.md, "Restore"):
+/// the VM it is of, the backup's id, and the disk's place in the backup.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupSource {
+    pub vm: String,
+    pub id: String,
+    pub disk: usize,
 }
 
 /// One volume, as the controller wants it.
@@ -102,6 +114,9 @@ pub struct Wanted {
     /// cloned while the copy is made, so one that isn't there is never made
     /// from this entry: an empty disk in its place would look like the real one.
     pub of_try: Option<VolumeId>,
+    /// The backup's disk to fill it from. With an image too, it is no entry:
+    /// a volume has one source.
+    pub backup: Option<BackupSource>,
 }
 
 /// A volume's desired entry.
@@ -116,6 +131,9 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
             e.format
         );
     }
+    if e.backup.is_some() && (e.image.is_some() || e.of_try.is_some()) {
+        bail!("a volume entry with a backup and another source");
+    }
     let owner =
         VolumeId::new(&e.owner).map_err(|err| anyhow::anyhow!("owner {:?}: {err}", e.owner))?;
     Ok(Wanted {
@@ -127,6 +145,7 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
             .of_try
             .map(|copy| VolumeId::new(&copy).map_err(|err| anyhow::anyhow!("try {copy:?}: {err}")))
             .transpose()?,
+        backup: e.backup,
     })
 }
 

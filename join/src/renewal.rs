@@ -50,6 +50,8 @@ pub enum Service {
     VmQemu,
     /// The driver of a machine's disks for VMs.
     StorageLocal,
+    /// What answers the DHCP of a machine's VMs.
+    GuestDhcp,
 }
 
 impl Service {
@@ -67,6 +69,7 @@ impl Service {
             "tunnel" => Some(Self::Tunnel),
             "vm-qemu" => Some(Self::VmQemu),
             "storage-local" => Some(Self::StorageLocal),
+            "guest-dhcp" => Some(Self::GuestDhcp),
             _ => None,
         }
     }
@@ -84,6 +87,7 @@ impl Service {
             Self::Tunnel => "tunnel",
             Self::VmQemu => "vm-qemu",
             Self::StorageLocal => "storage-local",
+            Self::GuestDhcp => "guest-dhcp",
         }
     }
 
@@ -104,6 +108,7 @@ impl Service {
             Self::Tunnel => &[Kind::TunnelClient],
             Self::VmQemu => &[Kind::VmQemuClient],
             Self::StorageLocal => &[Kind::StorageLocalClient],
+            Self::GuestDhcp => &[Kind::GuestDhcpClient],
         }
     }
 
@@ -121,6 +126,7 @@ impl Service {
             Self::Tunnel => Kind::TunnelClient,
             Self::VmQemu => Kind::VmQemuClient,
             Self::StorageLocal => Kind::StorageLocalClient,
+            Self::GuestDhcp => Kind::GuestDhcpClient,
         }
     }
 

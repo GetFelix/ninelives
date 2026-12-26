@@ -36,7 +36,8 @@ fn the_service_names_are_the_credential_directories() {
             "figures",
             "tunnel",
             "vm-qemu",
-            "storage-local"
+            "storage-local",
+            "guest-dhcp"
         ]
     );
 }

@@ -164,11 +164,13 @@ pub enum Kind {
     VmQemuClient,
     /// How the driver of a machine's disks for VMs reaches Felix.
     StorageLocalClient,
+    /// How the service that answers VMs' DHCP reaches Felix.
+    GuestDhcpClient,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
@@ -182,6 +184,7 @@ impl Kind {
         Kind::TunnelClient,
         Kind::VmQemuClient,
         Kind::StorageLocalClient,
+        Kind::GuestDhcpClient,
     ];
 
     /// The kind with this wire value.
@@ -207,6 +210,7 @@ impl Kind {
             Kind::TunnelClient => 11,
             Kind::VmQemuClient => 12,
             Kind::StorageLocalClient => 13,
+            Kind::GuestDhcpClient => 14,
         }
     }
 }

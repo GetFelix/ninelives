@@ -59,6 +59,7 @@ pub fn place(kind: Kind) -> (&'static str, &'static str) {
         Kind::TunnelClient => ("tunnel", "client"),
         Kind::VmQemuClient => ("vm-qemu", "client"),
         Kind::StorageLocalClient => ("storage-local", "client"),
+        Kind::GuestDhcpClient => ("guest-dhcp", "client"),
     }
 }
 
@@ -312,7 +313,8 @@ fn kept(data: &impl Data, kind: Kind) -> Result<bool, Stop> {
         | Kind::FiguresClient
         | Kind::TunnelClient
         | Kind::VmQemuClient
-        | Kind::StorageLocalClient => {
+        | Kind::StorageLocalClient
+        | Kind::GuestDhcpClient => {
             let (service, _) = place(kind);
             data.exists(&format!("{CREDENTIALS}/{service}"))
                 .map_err(|e| classify(&e))

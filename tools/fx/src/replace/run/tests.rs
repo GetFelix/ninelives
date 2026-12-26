@@ -291,7 +291,15 @@ fn with_the_control_plane_a_worker_s_principal_is_revoked_and_the_run_stops_at_s
     let report = go_cp(&ask("worker"), &mut issuer, &mut cp);
     assert_eq!(
         cp.revoked,
-        ["felixd", "figures", "tunnel", "vm-qemu", "storage-local"].map(principal)
+        [
+            "felixd",
+            "figures",
+            "tunnel",
+            "vm-qemu",
+            "storage-local",
+            "guest-dhcp"
+        ]
+        .map(principal)
     );
     let r = results(&report);
     assert_eq!(r[4], ("4", Result::Done));
@@ -322,7 +330,7 @@ fn a_machine_that_may_still_get_passwords_stops_the_run() {
     );
     assert_eq!(
         cp.revoked.len(),
-        5,
+        6,
         "its principals are revoked all the same"
     );
 }

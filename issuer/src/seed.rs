@@ -70,7 +70,7 @@ type Rule = (&'static str, &'static str, &'static str);
 /// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator.
-const SERVICES: [(Service, &[Rule]); 5] = [
+const SERVICES: [(Service, &[Rule]); 6] = [
     // credentials.md. It reads the tenant's rules too ([`build`]).
     (
         Service::Credentials,
@@ -124,6 +124,20 @@ const SERVICES: [(Service, &[Rule]); 5] = [
             ),
             ("stream", "wl.vm-placement.out", "stream.subscribe"),
             ("stream", "obs.storage-local", "stream.publish"),
+        ],
+    ),
+    // Which address each VM has, from what placed it and what gave it one.
+    (
+        Service::GuestDhcp,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/vm-qemu.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("cache", "views/ipam/out/.*", "cache.read"),
+            ("stream", "wl.ipam.out", "stream.subscribe"),
         ],
     ),
 ];

@@ -224,6 +224,7 @@ fn a_machine_s_drivers_are_also_in_the_group_that_may_claim_it() {
             Kind::StorageLocalClient,
             r#"["storage-local","storage-local-node-w1"]"#,
         ),
+        (Kind::GuestDhcpClient, r#"["guest-dhcp"]"#),
     ] {
         let token = jwt(assert_as(&mut lab, &mut a, worker.leaf(kind), NOW));
         let (_, claims, _) = open(&token, a.active());

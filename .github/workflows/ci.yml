@@ -1398,8 +1398,9 @@ jobs:
     needs: kernel-changes
     if: needs.kernel-changes.outputs.guest_boot == 'true'
     runs-on: ubuntu-24.04
-    # One boot, at most 25 min under TCG, after the boot set is prepared.
-    timeout-minutes: 45
+    # Three boots, at most 5 min each with KVM and 25 min under TCG, after
+    # the boot set is prepared.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -1412,12 +1413,20 @@ jobs:
       - name: Seed
         working-directory: plugins/vm-qemu
         run: cargo run --locked --example guest_seed -- "$RUNNER_TEMP/guest/seed.iso"
+      - name: Command lines
+        # The driver's own: a new VM's, and those an imported one can need.
+        working-directory: plugins/vm-qemu
+        run: |
+          mkdir -p "$RUNNER_TEMP/guest/args"
+          for kind in uefi-virtio bios-scsi bios-sata; do
+            cargo run --locked --example guest_args -- "${kind%-*}" "${kind#*-}" > "$RUNNER_TEMP/guest/args/$kind.args"
+          done
       - name: Accelerator
         run: |
           if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, with the longer timeout"; fi
       - name: Boot
         run: |
-          tools/guest-boot.sh --out "$RUNNER_TEMP/guest/out" --seed "$RUNNER_TEMP/guest/seed.iso" \
+          tools/guest-boot.sh --args "$RUNNER_TEMP/guest/args" --out "$RUNNER_TEMP/guest/out" --seed "$RUNNER_TEMP/guest/seed.iso" \
             --image "$(ls "$RUNNER_TEMP"/guest/image/*.qcow2)"
       - name: Summary
         if: always()

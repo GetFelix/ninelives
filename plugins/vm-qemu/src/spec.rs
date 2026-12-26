@@ -17,6 +17,9 @@ const _: () = assert!(4 + MAX_DISKS + MAX_NICS <= 16);
 /// The longest app description: the runner reads one 64 KiB disk.
 pub const MAX_DESCRIPTION: usize = 64 * 1024;
 
+/// The ports of the SATA controller that a `q35` machine has.
+pub const MAX_SATA: usize = 6;
+
 const MAX_VCPUS: u16 = 64;
 const MIN_MEMORY_MIB: u32 = 128;
 const MAX_MEMORY_MIB: u32 = 1 << 20;
@@ -29,11 +32,17 @@ pub enum SpecError {
     Memory,
     Disks,
     Boot,
+    /// More SATA disks than there are ports, or a read-only one: a hard disk
+    /// on SATA can always be written.
+    Sata,
     Serial,
     Nics,
     Mac,
     /// A volume id that is not a valid one, or two that are the same.
     Volume,
+    /// No volume at all: with BIOS, and images only. The fence that keeps a
+    /// VM on one machine is on its volumes.
+    NoVolume,
     /// A NIC's VLAN outside 1 to 4094.
     Vlan,
     /// The cloud-init seed, and what is wrong with it.
@@ -54,6 +63,7 @@ impl fmt::Display for SpecError {
             Self::Memory => "memory is not 128 MiB to 1 TiB in whole MiB, a multiple of 2",
             Self::Disks => "not 1 to 8 disks",
             Self::Boot => "not exactly one boot disk",
+            Self::Sata => "more than 6 SATA disks, or a read-only one",
             Self::Serial => {
                 "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same, or one is the seed's"
             }
@@ -63,6 +73,7 @@ impl fmt::Display for SpecError {
             Self::Volume => {
                 "a volume id is not 1 to 64 of a-z, 0-9 and '-', starting with a letter or digit, or two are the same"
             }
+            Self::NoVolume => "a VM needs a volume of its own, and this one has only images",
             Self::Seed(e) => return write!(f, "cloud-init: {e}"),
             Self::App => {
                 "the app description is not 1 byte to 64 KiB without a NUL, or the spec has both app and cloud_init"
@@ -135,11 +146,25 @@ pub enum Source {
     Image { id: String, namespace: String },
 }
 
+/// The controller a disk is on. A new VM's disks are virtio-blk. The others
+/// are for a system that was installed elsewhere and may have no driver for
+/// that when it starts (vm-import.md, "Disks and firmware").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Bus {
+    #[default]
+    Virtio,
+    /// One `virtio-scsi` controller for all of them.
+    Scsi,
+    /// The SATA controller that every `q35` machine has.
+    Sata,
+}
+
 /// One disk: a volume or an image the provider opens and the driver passes
 /// as an fd.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Disk {
     pub source: Source,
+    pub bus: Bus,
     /// What the guest sees as the disk's serial number, so it can find the
     /// disk by name whatever order it enumerates them in.
     pub serial: String,
@@ -156,9 +181,33 @@ pub struct Nic {
     pub vlan: u16,
 }
 
-/// A VM, as the driver runs it. UEFI only: the compute kernel has no
-/// `KVM_SMM`, which OVMF's Secure Boot build needs, so Secure Boot waits
-/// for that option to be weighed (#347).
+/// What starts the guest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Firmware {
+    /// OVMF. The compute kernel has no `KVM_SMM`, which its Secure Boot
+    /// build needs, so Secure Boot waits for that option to be weighed (#347).
+    Uefi {
+        /// The storage-local volume that holds the variable store, which the
+        /// VM owns like its disks. Named in the entry, as each disk's is, so
+        /// no rule on id lengths ties a VM's id to its volumes'.
+        vars: String,
+    },
+    /// SeaBIOS, for a system installed without UEFI (vm-import.md). It keeps
+    /// nothing, so it has no volume.
+    Bios,
+}
+
+impl Firmware {
+    /// The variable store's volume, if there is one.
+    pub fn vars(&self) -> Option<&str> {
+        match self {
+            Self::Uefi { vars } => Some(vars),
+            Self::Bios => None,
+        }
+    }
+}
+
+/// A VM, as the driver runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmSpec {
     pub id: VmId,
@@ -166,10 +215,7 @@ pub struct VmSpec {
     pub memory_mib: u32,
     pub disks: Vec<Disk>,
     pub nics: Vec<Nic>,
-    /// The storage-local volume that holds the firmware's variable store,
-    /// which the VM owns like its disks. Named in the entry, as each disk's
-    /// is, so no rule on id lengths ties a VM's id to its volumes'.
-    pub vars: String,
+    pub firmware: Firmware,
     /// What a cloud image's cloud-init is told. Its seed is one more
     /// read-only disk, so it counts against [`MAX_DISKS`].
     pub cloud_init: Option<CloudInit>,
@@ -239,6 +285,10 @@ impl VmSpec {
         if self.disks.iter().filter(|d| d.boot).count() != 1 {
             return Err(SpecError::Boot);
         }
+        let sata = || self.disks.iter().filter(|d| d.bus == Bus::Sata);
+        if sata().count() > MAX_SATA || sata().any(|d| d.read_only) {
+            return Err(SpecError::Sata);
+        }
         let serial_ok = |s: &str| {
             !s.is_empty()
                 && s.len() <= 20
@@ -268,7 +318,8 @@ impl VmSpec {
         }
         // The vars store and every volume disk each have a volume of their
         // own: two QEMU block nodes on one file would corrupt it.
-        let volumes: Vec<&str> = std::iter::once(self.vars.as_str())
+        let vars = self.firmware.vars().into_iter();
+        let volumes: Vec<&str> = vars
             .chain(self.disks.iter().filter_map(|d| match &d.source {
                 Source::Volume(v) => Some(v.as_str()),
                 Source::Image { .. } => None,
@@ -278,6 +329,9 @@ impl VmSpec {
             if VmId::new(v).is_err() || volumes.iter().skip(i.saturating_add(1)).any(|w| w == v) {
                 return Err(SpecError::Volume);
             }
+        }
+        if volumes.is_empty() {
+            return Err(SpecError::NoVolume);
         }
         if self.nics.len() > MAX_NICS {
             return Err(SpecError::Nics);

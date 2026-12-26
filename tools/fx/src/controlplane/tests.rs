@@ -237,14 +237,15 @@ fn a_node_grant_is_one_rule_for_its_own_role_and_that_roles_grouping() {
 #[test]
 fn a_workers_services_get_their_own_machine_and_no_other() {
     let grants = NodeGrant::for_token(Role::Worker, "iss", Some("cluster"), "w1").unwrap();
-    let [vms, disks, copies, console] = &grants[..] else {
+    let [vms, disks, copies, boxes, console] = &grants[..] else {
         panic!("{grants:?}")
     };
-    let drivers: [(_, _, &[&str]); 3] = [
+    let drivers: [(_, _, &[&str]); 4] = [
         (vms, "vm-qemu", &["vm-qemu"]),
         // The backups' steps are done by the program that has the volumes.
         (disks, "storage-local", &["storage-local", "vm-backup"]),
         (copies, "storage-replicated", &["storage-replicated"]),
+        (boxes, "storage-box", &["storage-box"]),
     ];
     for (g, service, plugins) in drivers {
         let role = format!("role:{service}-node-w1");

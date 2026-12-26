@@ -436,7 +436,7 @@ fn disk_volume(disk: &Disk) -> String {
     match &disk.source {
         nl_vm_qemu::Source::Volume(v) => v.clone(),
         nl_vm_qemu::Source::Image { id, .. } => id.clone(),
-        nl_vm_qemu::Source::Replicated { volume, .. } => volume.clone(),
+        nl_vm_qemu::Source::Served { volume, .. } => volume.clone(),
     }
 }
 

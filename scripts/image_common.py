@@ -89,6 +89,7 @@ PROGRAMS = {
     "nl-storage-local": "plugins/storage-local-driver",
     "nl-storage-replicated": "plugins/storage-replicated-driver",
     "nl-disk-relay": "plugins/storage-replicated-driver",
+    "nl-storage-box": "plugins/storage-box-driver",
     "nl-backup": "plugins/vm-backup",
     "nl-tunnel": "system/tunnel",
 }

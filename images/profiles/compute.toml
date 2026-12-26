@@ -26,4 +26,4 @@ volumes = true
 # that says who is in the machines' tunnel. init.toml here runs each as a
 # service.
 programs = ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local", "nl-storage-replicated",
-            "nl-disk-relay", "nl-backup", "nl-tunnel"]
+            "nl-disk-relay", "nl-storage-box", "nl-backup", "nl-tunnel"]

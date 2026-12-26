@@ -12,7 +12,7 @@ pub(crate) fn nfs(length: u64) -> Value {
 }
 
 fn read(v: &Value) -> Result<Wanted> {
-    wanted(v.to_string().as_bytes())
+    wanted("v12", v.to_string().as_bytes())
 }
 
 #[test]

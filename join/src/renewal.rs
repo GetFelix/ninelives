@@ -60,6 +60,8 @@ pub enum Service {
     Links,
     /// What does the steps of an app's update.
     Apps,
+    /// What opens volumes on storage boxes.
+    StorageBox,
 }
 
 impl Service {
@@ -82,6 +84,7 @@ impl Service {
             "vm-console" => Some(Self::VmConsole),
             "links" => Some(Self::Links),
             "apps" => Some(Self::Apps),
+            "storage-box" => Some(Self::StorageBox),
             _ => None,
         }
     }
@@ -104,6 +107,7 @@ impl Service {
             Self::VmConsole => "vm-console",
             Self::Links => "links",
             Self::Apps => "apps",
+            Self::StorageBox => "storage-box",
         }
     }
 
@@ -129,6 +133,7 @@ impl Service {
             Self::VmConsole => &[Kind::VmConsoleClient],
             Self::Links => &[Kind::LinksClient],
             Self::Apps => &[Kind::AppsClient],
+            Self::StorageBox => &[Kind::StorageBoxClient],
         }
     }
 
@@ -151,6 +156,7 @@ impl Service {
             Self::VmConsole => Kind::VmConsoleClient,
             Self::Links => Kind::LinksClient,
             Self::Apps => Kind::AppsClient,
+            Self::StorageBox => Kind::StorageBoxClient,
         }
     }
 

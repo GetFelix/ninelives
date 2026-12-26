@@ -13,7 +13,11 @@ fn the_flags() {
     assert_eq!(a.attach, PathBuf::from("/run/ninelives/storage-box/attach"));
     assert_eq!(a.disks, PathBuf::from("/run/ninelives/storage-box/disks"));
     assert_eq!((a.vm_driver, a.namespace.as_str()), (1104, "default"));
+    assert_eq!(a.trust, None);
+    let a = args("--state /x --vm-driver 1 --trust /run/ninelives/trust").unwrap();
+    assert_eq!(a.trust, Some(PathBuf::from("/run/ninelives/trust")));
     for bad in [
+        "--state /x --vm-driver 1 --trust trust",
         "",
         "--state /x",
         "--vm-driver 1",

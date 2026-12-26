@@ -39,11 +39,13 @@ pub enum Service {
     Links,
     /// What does the steps of an app's update, on core machines (0025).
     Apps,
+    /// What opens volumes on storage boxes, on worker machines.
+    StorageBox,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Service; 14] = [
+    pub const ALL: [Service; 15] = [
         Service::Felixd,
         Service::Broker,
         Service::ControlPlane,
@@ -58,6 +60,7 @@ impl Service {
         Service::VmConsole,
         Service::Links,
         Service::Apps,
+        Service::StorageBox,
     ];
 
     /// The kinds this service holds, in wire order.
@@ -82,6 +85,7 @@ impl Service {
             Service::VmConsole => &[Kind::VmConsoleClient],
             Service::Links => &[Kind::LinksClient],
             Service::Apps => &[Kind::AppsClient],
+            Service::StorageBox => &[Kind::StorageBoxClient],
         }
     }
 
@@ -102,7 +106,8 @@ impl Service {
             | Kind::VmConsoleClient
             | Kind::LinksClient
             | Kind::AppsClient
-            | Kind::StorageReplicatedClient => Some(Service::of(kind)),
+            | Kind::StorageReplicatedClient
+            | Kind::StorageBoxClient => Some(Service::of(kind)),
             Kind::BrokerTls
             | Kind::BrokerInternal
             | Kind::ControlPlaneApi
@@ -132,6 +137,7 @@ impl Service {
             Kind::VmConsoleClient => Service::VmConsole,
             Kind::LinksClient => Service::Links,
             Kind::AppsClient => Service::Apps,
+            Kind::StorageBoxClient => Service::StorageBox,
         }
     }
 
@@ -147,6 +153,7 @@ impl Service {
             Service::VmQemu
             | Service::StorageLocal
             | Service::StorageReplicated
+            | Service::StorageBox
             | Service::VmConsole => Some(format!("{}-node-{node}", self.name())),
             Service::Felixd
             | Service::ControlPlane
@@ -192,6 +199,7 @@ impl Service {
             Service::VmConsole => "vm-console",
             Service::Links => "links",
             Service::Apps => "apps",
+            Service::StorageBox => "storage-box",
         }
     }
 }

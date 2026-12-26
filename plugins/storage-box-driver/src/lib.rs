@@ -10,4 +10,5 @@ pub mod disks;
 pub mod host;
 pub mod plugin;
 pub mod service;
+pub mod stored;
 pub mod wire;

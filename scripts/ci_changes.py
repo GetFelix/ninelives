@@ -66,8 +66,8 @@ IMAGE = re.compile(
 # the build that vendors them): a lock that names an unpinned source fails
 # only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|disk-relay|backup|guest-dhcp|vm-qemu|qemu|tunnel)\.toml$)|"
-    r"(plugins/(net-bridge|guest-dhcp|vm-backup|vm-driver|storage-local-driver|storage-replicated-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|storage-replicated|storage-box|disk-relay|backup|guest-dhcp|vm-qemu|qemu|tunnel)\.toml$)|"
+    r"(plugins/(net-bridge|guest-dhcp|vm-backup|vm-driver|storage-local-driver|storage-replicated-driver|storage-box-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening|vm_cluster_test)\.py$|"
@@ -112,7 +112,9 @@ CRATES = {
     "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
     # A volume on a box goes to QEMU through storage-replicated's NBD server.
     "storage_box": re.compile(r"^plugins/(storage-box|storage-replicated)/"),
-    "storage_box_driver": re.compile(r"^plugins/(storage-box|storage-box-driver|storage-replicated|driver-host)/"),
+    "storage_box_driver": re.compile(
+        r"^(plugins/(storage-box|storage-box-driver|storage-replicated|driver-host)|system/(credentials|machine-felix))/"
+    ),
     "storage_replicated_driver": re.compile(
         r"^(plugins/(storage-replicated|storage-replicated-driver|volume-copies|driver-host)/|scripts/replicated_kill_test\.py$)"
     ),
@@ -125,7 +127,7 @@ CRATES = {
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
-    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix)/"),
+    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix|views)/"),
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),

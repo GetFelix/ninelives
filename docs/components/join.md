@@ -339,6 +339,7 @@ from its registry, never taken from the request.
 | Links client | cluster | URI `felix:principal:<links principal>` | client | links (storage) | `client.pem`, `client.key` |
 | Apps client | cluster | URI `felix:principal:<apps principal>` | client | apps (core) | `client.pem`, `client.key` |
 | Storage-replicated client | cluster | URI `felix:principal:<storage-replicated principal>` | client | storage-replicated (worker) | `client.pem`, `client.key` |
+| Storage-box client | cluster | URI `felix:principal:<storage-box principal>` | client | storage-box (worker) | `client.pem`, `client.key` |
 
 A worker holds a storage peer certificate, for the link between copies, because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the
@@ -348,7 +349,7 @@ the plugin's service the `credentials/storage-replicated/` directory the
 join writes into.
 
 `nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp`, `nl-vm-console`, `nl-links`,
-`nl-apps` and the drivers of vm-qemu, storage-local and storage-replicated each reach
+`nl-apps` and the drivers of vm-qemu, storage-local, storage-replicated and storage-box each reach
 Felix as a principal of their own, as 0009 has it, so
 each has a client certificate. What
 `nl-credentials` signs with is a second one, under a root that signs nothing

@@ -4,7 +4,7 @@ The site for NineLives, built with [Zola](https://www.getzola.org/) 0.23.
 
 | Path | What it is |
 | --- | --- |
-| `data/milestones.toml` | Milestone status and the big questions, decided and open, read by the home page, the roadmap and the design index. The one file to edit when a milestone's status changes or a question is decided. Issues strike themselves through: `scripts/fetch_issues.py` asks GitHub which are done, and the site rebuilds when one closes or reopens. |
+| `data/milestones.toml` | Milestone status and the big questions, decided and open, read by the home page, the roadmap and the design index. The one file to edit when a milestone's status changes or a question is decided. Issues strike themselves through: `scripts/fetch_issues.py` asks GitHub which are done, and the site rebuilds when one closes or reopens. A milestone is done when none of its issues is open: a pull request that says otherwise fails its build, and the pages never show it. |
 | `data/architecture.toml` | Everything on [/architecture/](https://ninelives.getfelix.dev/architecture/): the parts, how far each thing is and what shows it. See [below](#the-architecture-pages). |
 | `content/architecture/` | A page per part, with its title and first line. `templates/architecture.html` is the overview, `templates/architecture_part.html` a part. |
 | `content/blog/` | One Markdown file per post. |

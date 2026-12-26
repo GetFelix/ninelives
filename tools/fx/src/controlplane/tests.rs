@@ -368,10 +368,11 @@ fn a_log_is_kept_as_the_plugins_events_are() {
         like: "obs.vm-qemu".to_owned(),
     };
     let like = br#"{"tenant_id":"cluster","namespace":"default","stream":"obs.vm-qemu","kind":"Stream","shards":1,"replication_factor":3,"retention":{"max_age_seconds":null,"max_size_bytes":null},"consistency":"Quorum","delivery":"AtLeastOnce","durable":true,"routing":"jump_hash","incarnation":1798269414877056}"#;
-    let request = stream_request(&log.stream, &log.like, like).unwrap();
-    let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+    let for_good = What::Stream(Kept::ForGood);
+    let asked = request(&log.stream, &log.like, for_good, like).unwrap();
+    let asked: serde_json::Value = serde_json::from_str(&asked).unwrap();
     assert_eq!(
-        request,
+        asked,
         serde_json::json!({
             "stream": "drv.w1.vm-qemu.actions",
             "kind": "Stream",
@@ -383,7 +384,7 @@ fn a_log_is_kept_as_the_plugins_events_are() {
             "durable": true,
         })
     );
-    assert!(stream_request(&log.stream, &log.like, b"no").is_err());
+    assert!(request(&log.stream, &log.like, for_good, b"no").is_err());
 
     let token = token_file("log");
     let (port, server) = serve_once(b"HTTP/1.1 404 Not Found\r\n\r\n");
@@ -785,4 +786,47 @@ fn listings_are_read_or_refused_whole() {
     assert!(rules_of(br#"{"items":[]}"#).is_err());
     assert!(rules_of(br#"[{"subject":"a","object":"b"}]"#).is_err());
     assert_eq!(rules_of(b"[]"), Ok(Vec::new()));
+}
+
+#[test]
+fn what_the_services_keep_is_kept_as_their_documents_say() {
+    let made = |name: &str, what: What, like: &str| -> serde_json::Value {
+        serde_json::from_str(&request(name, "like", what, like.as_bytes()).unwrap()).unwrap()
+    };
+    let stream = r#"{"tenant_id":"cluster","namespace":"system","stream":"obs.vm-qemu","kind":"Stream","shards":1,"replication_factor":3,"retention":{"max_age_seconds":null,"max_size_bytes":null},"consistency":"Quorum","delivery":"AtLeastOnce","durable":true,"routing":"jump_hash","incarnation":7}"#;
+    let hour = made(
+        "plg.credentials.ask",
+        What::Stream(Kept::Seconds(3600)),
+        stream,
+    );
+    assert_eq!(hour["retention"]["max_age_seconds"], 3600);
+    assert_eq!(
+        (&hour["durable"], &hour["replication_factor"]),
+        (&true.into(), &3.into())
+    );
+
+    // One copy, or Felix would wait for others that it doesn't have.
+    let memory = made(
+        "plg.vm.images.links.reply",
+        What::Stream(Kept::InMemory(60)),
+        stream,
+    );
+    assert_eq!(memory["retention"]["max_age_seconds"], 60);
+    assert_eq!(
+        (&memory["durable"], &memory["consistency"]),
+        (&false.into(), &"Leader".into())
+    );
+    assert_eq!(memory["replication_factor"], 1);
+
+    let cache = r#"{"tenant_id":"cluster","namespace":"system","cache":"chunks","display_name":"chunks","shards":1,"replication_factor":3,"consistency":"Quorum","incarnation":9}"#;
+    assert_eq!(
+        made("credentials", What::Cache, cache),
+        serde_json::json!({
+            "cache": "credentials",
+            "display_name": "credentials",
+            "shards": 1,
+            "replication_factor": 3,
+            "consistency": "Quorum",
+        })
+    );
 }

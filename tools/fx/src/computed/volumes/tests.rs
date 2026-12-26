@@ -178,7 +178,7 @@ fn ls_vol_lists_each_volumes_latest_record() {
         "/vol/  computed: vm-placement's volumes\n\
          broken/  record unreadable: not JSON: key must be a string at line 1 column 2 (wl.vm-placement.out@8)\n\
          db-disk0/  attached: 20 GiB, of ann, in VM db on pve-2, made by decision 3, from image lib/debian, id v3-d0\n\
-         later/  detached: 5 bytes, of bo\\x1b[31m, in no VM, on no machine yet, made by decision 9, id v9\n\
+         later/  detached: 5 bytes, of bo\\x1b[31m, in no VM, 2 copies, on no machine yet, made by decision 9, id v9\n\
          pg/  detached: 1 GiB, of ann, in no VM, on no machine yet, made by decision 1, id v1\n\
          spare/  deleting: 540672 bytes, of bo, in no VM, on pve-2, made by decision 7, id v7; its machine refuses: the volume's file is still open\n\
          /vol: 5 from vm-placement's out outputs volume/* on wl.vm-placement.out in system, offsets 0 to 10\n"
@@ -187,6 +187,62 @@ fn ls_vol_lists_each_volumes_latest_record() {
     let folded = run(Volumes::read(&c.control)).unwrap();
     let keys: Vec<&String> = folded.volumes.keys().collect();
     assert_eq!(keys, ["broken", "db-disk0", "later", "pg", "spare"]);
+}
+
+/// A volume of two copies, as vm-placement and volume-copies write it on a
+/// cluster.
+#[test]
+fn a_volume_of_two_copies_says_where_they_are_and_which_has_every_write() {
+    const C: &str = r#"{"copies":2,"format":1,"id":"v46","length":1073741824,"made":70,"owner":"ann","vm":"c"}"#;
+    let entry = |current: &str| {
+        format!(
+            r#"{{"format":1,"hosts":["worker-1"],"peers":{{}},"record":{{"length":1073741824,"epoch":2,
+            "holder":"worker-1","generation":4,"current":[{current}],
+            "copies":{{"54fa":"worker-2","e48e":"worker-1"}}}}}}"#
+        )
+    };
+    let mut c = cluster();
+    c.control.put(PLACEMENT, 10, volume(70, "c-os", C));
+    let mut put = |value: String| {
+        c.control.caches.insert(
+            (
+                "views".to_owned(),
+                "volume-copies/desired/storage-replicated.volume.v46".to_owned(),
+            ),
+            view_entry(24, value.as_bytes()),
+        );
+        let listing = ls_of(&c, "/vol").unwrap();
+        let shown = text(&listing);
+        let line = shown.lines().find(|l| l.starts_with("c-os/")).unwrap();
+        line.to_owned()
+    };
+    assert_eq!(
+        put(entry(r#""e48e""#)),
+        "c-os/  attached: 1 GiB, of ann, in VM c, 2 copies: worker-1 (in use, up to date), \
+         worker-2 (behind), made by decision 70, id v46"
+    );
+    let both = put(entry(r#""54fa","e48e""#));
+    assert!(both.contains("worker-2 (up to date)"), "{both}");
+    let unread = put("{}".to_owned());
+    assert!(
+        unread.contains("2 copies, whose record is unreadable: not format 1"),
+        "{unread}"
+    );
+
+    put(entry(r#""e48e""#));
+    let shown = text(&ls_of(&c, "/vol/c-os").unwrap());
+    for has in [
+        "key storage-replicated.volume.v46.worker-1  (what storage-replicated's driver last saw",
+        "key volume-copies/desired/storage-replicated.volume.v46  (what volume-copies wants",
+        "obs.storage-replicated",
+    ] {
+        assert!(shown.contains(has), "{shown}");
+    }
+    let spec = cat_of(&c, "/vol/c-os/spec").unwrap();
+    let cat::Shown::Value { value, .. } = &spec.shown else {
+        panic!("not a value");
+    };
+    assert_eq!(value.kept, entry(r#""e48e""#).into_bytes());
 }
 
 #[test]

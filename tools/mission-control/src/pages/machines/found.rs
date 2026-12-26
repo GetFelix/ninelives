@@ -6,6 +6,7 @@ use dioxus::prelude::*;
 use crate::Route;
 use crate::feed::{Feed, Host, Report, utc};
 use crate::pages::PageHead;
+use crate::rows::{self, ShowMore};
 use crate::ui::{ReadNotice, Scroll};
 use crate::view::View;
 
@@ -85,6 +86,7 @@ fn summary(all: &[Host]) -> String {
 #[component]
 pub(crate) fn Machines(view: View) -> Element {
     let nav = use_navigator();
+    let mut asked = use_signal(|| rows::PAGE);
     let feed = use_context::<Feed>();
     let read = feed.machines.read();
     let notice = read.notice("machines");
@@ -103,6 +105,7 @@ pub(crate) fn Machines(view: View) -> Element {
         .filter(|m| keeps(m, &view.filter))
         .cloned()
         .collect();
+    let drawn = rows::drawn(shown.len(), asked());
 
     rsx! {
         PageHead { title: "Machines".to_string(), lede }
@@ -119,6 +122,7 @@ pub(crate) fn Machines(view: View) -> Element {
                         let view = view.clone();
                         move |e: FormEvent| {
                             let view = View { filter: e.value(), ..view.clone() };
+                            asked.set(rows::PAGE);
                             nav.replace(Route::Machines { view });
                         }
                     },
@@ -138,7 +142,7 @@ pub(crate) fn Machines(view: View) -> Element {
                             }
                         }
                         tbody {
-                            for m in shown.iter() {
+                            for m in shown.iter().take(drawn) {
                                 tr { key: "{m.id}",
                                     td {
                                         span { class: if stale { "t-dot dim" } else { "t-dot {state(m).1}" } }
@@ -167,6 +171,11 @@ pub(crate) fn Machines(view: View) -> Element {
                             }
                         }
                     }
+                }
+                ShowMore {
+                    shown: drawn,
+                    all: shown.len(),
+                    onmore: move |_| asked.set(rows::after(drawn)),
                 }
                 if shown.is_empty() {
                     p { class: "note", style: "padding:var(--space-3)", "No machine matches “{view.filter}”." }

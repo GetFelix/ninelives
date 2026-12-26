@@ -9,6 +9,8 @@
 
 use dioxus::prelude::*;
 
+mod big;
+
 use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
 use crate::names::{self, Bound, Thing};
@@ -74,11 +76,15 @@ impl Feed {
         requests.retain(|e| matches!(e.source, Source::Intake | Source::NodeOps));
         requests.reverse();
         let s = state.unwrap_or(State::Ready);
+        let (hosts, workloads) = match s {
+            State::Big => (big::hosts(), big::workloads()),
+            _ => (data::hosts(), data::workloads()),
+        };
         Feed {
             whole: state.is_none(),
             reads_up_to: None,
-            machines: Signal::new(s.of(data::hosts(), "cache.read on nodes")),
-            workloads: Signal::new(s.of(data::workloads(), "cache.read on workloads")),
+            machines: Signal::new(s.of(hosts, "cache.read on nodes")),
+            workloads: Signal::new(s.of(workloads, "cache.read on workloads")),
             requests: Signal::new(s.of(requests, "stream.subscribe on sys.intake")),
             names: Signal::new(s.of(names::sample(), "stream.subscribe on wl.names.out")),
             vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on views")),
@@ -209,6 +215,8 @@ pub(crate) enum State {
     Stale,
     Refused,
     Failed,
+    /// Ready, with the machines and programs of a large cluster.
+    Big,
 }
 
 impl State {
@@ -224,6 +232,7 @@ impl State {
             "stale" => State::Stale,
             "refused" => State::Refused,
             "failed" => State::Failed,
+            "big" => State::Big,
             _ => return None,
         })
     }
@@ -231,7 +240,7 @@ impl State {
     fn of<T: Default>(self, value: T, grant: &str) -> Read<T> {
         let why = "The connection to the cluster closed.".to_string();
         match self {
-            State::Ready => Read::Ready { value, at: NOW_MS },
+            State::Ready | State::Big => Read::Ready { value, at: NOW_MS },
             State::Empty => Read::Ready {
                 value: T::default(),
                 at: NOW_MS,
@@ -561,6 +570,7 @@ mod tests {
     fn a_state_shows_the_sample_only_where_there_is_a_value() {
         for (name, shows) in [
             ("ready", true),
+            ("big", true),
             ("empty", true),
             ("stale", true),
             ("loading", false),

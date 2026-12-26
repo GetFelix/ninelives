@@ -8,6 +8,7 @@
 {%- endif %}{% endblock head %}
 {% block main %}
 {% set d = load_data(path="data/milestones.toml") %}
+{% set gh = load_data(path="data/done_issues.json") %}
 <section class="hero">
   <div class="wrap">
     <div class="hero-mark rise" style="--d:2">
@@ -16,7 +17,7 @@
     </div>
     <div class="hero-tag rise" style="--d:0">
       <p class="eyebrow">In development, in the open</p>
-      <p class="stage"><span class="dot" aria-hidden="true"></span>{{ d.project.stage }}{% for ms in d.milestones %}{% if ms.status == "next" %}, {{ ms.id }} next{% endif %}{% endfor %}</p>
+      <p class="stage"><span class="dot" aria-hidden="true"></span>{{ d.project.stage }}{% for ms in d.milestones %}{% if gh.status[ms.id] == "next" %}, {{ ms.id }} next{% endif %}{% endfor %}</p>
     </div>
     <h1 class="rise" style="--d:1">An operating system with <em>the Felix log</em> at its core.</h1>
     <p class="lede rise" style="--d:2">A cluster that can show you <strong>why it did something</strong>, and replay it. Every request, decision and output is a record in one log, so when something breaks at 3 AM the answer is in the log, not in someone's memory. Today it runs in qemu: in our tests, machines form a cluster and a VM runs on it. There is no release yet.</p>
@@ -140,11 +141,11 @@
     </div>
     <ol class="track reveal">
       {%- for ms in d.milestones %}
-      <li class="{{ ms.status }}">
+      <li class="{{ gh.status[ms.id] }}">
         <span class="bar" aria-hidden="true"></span>
         <span class="mid">{{ ms.id }}</span>
         <h3>{{ ms.title }}</h3>
-        <span class="pill">{% if ms.status == "done" %}Done{% elif ms.status == "active" %}In progress{% elif ms.status == "next" %}Next{% else %}Planned{% endif %}</span>
+        <span class="pill">{% if gh.status[ms.id] == "done" %}Done{% elif gh.status[ms.id] == "active" %}In progress{% elif gh.status[ms.id] == "next" %}Next{% else %}Planned{% endif %}</span>
       </li>
       {%- endfor %}
     </ol>

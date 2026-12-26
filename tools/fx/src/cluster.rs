@@ -16,6 +16,7 @@
 //!
 //! This is the one module that starts a process (I13).
 
+pub(crate) mod logs;
 pub(crate) mod programs;
 
 use std::ffi::OsString;
@@ -42,9 +43,6 @@ pub(crate) const SYSTEM: &str = "system";
 /// Felix's fleet feature that stores who published each record. Admission
 /// decides by it, and refuses every request without it.
 const PUBLISHERS: &str = "publisher_principal";
-/// The stream that those a machine's services write to for a program are made
-/// after: the driver's events, which every machine writes too.
-const SAID_BY_MACHINES: &str = "obs.vm-qemu";
 
 /// fx's own settings for `fx cluster`, beside the issuer's and the control
 /// plane's.
@@ -467,6 +465,14 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
              joined, which fx asks the issuer for."
         );
     }
+    if init.namespace == SYSTEM {
+        let names: Vec<&str> = logs::OF_SERVICES.iter().map(|(name, _)| *name).collect();
+        let _ = writeln!(
+            text,
+            "Then it makes what the machines' services keep there, if it isn't there: {}.",
+            names.join(", ")
+        );
+    }
     if init.programs.is_some() {
         let ids: Vec<&str> = programs::PROGRAMS.iter().map(|p| p.id).collect();
         let _ = writeln!(
@@ -585,6 +591,13 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
         last: "felixd init".to_owned(),
         exit,
     };
+    if init.namespace == SYSTEM && ended.exit == Exit::Code(0) {
+        let held = tokens(link)?;
+        let mut felix = open(&held.controlplane)?;
+        for (name, what) in logs::OF_SERVICES {
+            felix.make(&init.namespace, name, what)?;
+        }
+    }
     let Some(dir) = &init.programs else {
         return Ok(ended);
     };
@@ -594,7 +607,11 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
         }
         let held = tokens(link)?;
         for stream in program.said_by_machines() {
-            open(&held.controlplane)?.make_stream(&init.namespace, stream, SAID_BY_MACHINES)?;
+            open(&held.controlplane)?.make(
+                &init.namespace,
+                stream,
+                logs::What::Stream(logs::Kept::ForGood),
+            )?;
         }
         let args = programs::run_args(c, init, dir, &held, program);
         ended = Ended {

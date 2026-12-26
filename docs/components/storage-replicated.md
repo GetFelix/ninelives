@@ -195,8 +195,9 @@ as vm-placement's does: a log quiet for everyone, or a broker whose clock is
 an hour ahead for a minute, moves it on by one report's worth, so neither
 makes a machine that goes on reporting lose its lease.
 
-Admission says `not_supported` to `copies: 2` until the service below is in
-the compute image.
+A new cluster runs `volume-copies` and `vm-ha` (`fx cluster init --programs`),
+every worker of the compute image runs the service below, and admission takes
+`copies: 2`.
 
 ### As built: the service on a machine
 

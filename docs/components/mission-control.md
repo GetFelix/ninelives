@@ -141,6 +141,20 @@ Access page lists each enabled plugin's grants and which roles hold them,
 and a tenant admin adds them to a role like any other line. Installing a
 plugin never changes a role by itself.
 
+### Size
+
+It is made for a cluster of 500 machines and 5,000 programs, and checked at that
+size. A long list draws its first 100 rows. Below them is "Show 100 more" and how
+many are shown, such as "100 of 5,000 shown". This holds for All programs,
+Machines on a cluster, the programs a machine holds and Overview's "Needs you".
+Changing a filter goes back to 100 rows. These lists put what needs a person
+first, so it is in the first rows. A program picked from outside the drawn rows
+still opens below the table.
+
+The tree shows at most 50 rows under one heading, then a line such as "450 more"
+that opens a page with the whole list. Under Machine and Tenant, a heading that
+is cut keeps what needs attention.
+
 ## What it does not do
 
 - It does not fill every page from a cluster yet. The desktop build shows a
@@ -663,15 +677,23 @@ exports. It compiles and runs none of it.
 For teams (0016): who a person is comes from the tenant's IdP and what they
 may do from Felix's RBAC and admission's grants, so a compromised or buggy
 mission control can do no more than the person's own token. The threats it
-adds are on the client, which the [threat model](../threat-model.md) does
-not cover yet:
+adds are on the client, in the threat model's section on
+[the person's computer](../threat-model.md#the-computer-of-the-person) (T110 to
+T120). In short:
 
-- **A malicious script in the page** reads the token from memory. Defences:
-  no third-party script, a content security policy that allows only the
-  app's own files and the cluster's endpoints, no record rendered as markup,
-  and tokens narrowed to the pages' permissions and short lived.
-- **A stolen refresh token** (desktop, mobile) is kept in the platform key
-  store, never in a file, and is revoked with the person's Felix principal.
+- **A malicious script in the page** could press the person's buttons. The
+  token stays in the app outside the page, but Dioxus would give the page any
+  file it asks for, so the policy has to stop it asking. Defences:
+  no third-party script, no record rendered as markup, and a content security
+  policy. The browser build's (`csp.txt`) allows only the app's own files. The
+  desktop build's (`DESKTOP_POLICY` in `src/main.rs`) names the
+  few addresses the app needs, so the page can ask for no other file and
+  connect to no other computer; it has to allow inline script, which Dioxus
+  starts from. It is not a wall: T111 lists the ways out
+  that it leaves, one of which is the connect form.
+- **A stolen refresh token.** Mission Control holds none yet. Signing in will
+  keep it in the platform key store, never in a file, and it is revoked with
+  the person's Felix principal.
 - **An IdP that asserts any group** gets only grants made to
   `group:<that issuer>#...`, because Felix prefixes every group with its
   issuer; adding an issuer needs `tenant.manage`.
@@ -721,6 +743,11 @@ not cover yet:
   temp-stats holder at each moment, needs-operator first) and in the pages
   (the lose-a-machine simulator, the presets' admission verdicts, the
   heatmap's timeouts).
+- Size: `?state=big` on the web build is the sample with 500 machines and 5,000
+  programs (`src/feed/big.rs`). The page script opens Overview, Programs and
+  Machines with it at 1440 px, presses the tree's groupings and two sidebar
+  entries and types into both filters. It fails at more than 4,000 elements,
+  5 s to draw a page or 500 ms to answer a press.
 - Chart geometry is tested in `src/chart.rs` without a renderer.
 - I6, I7: unit tests in `src/access.rs`: each role template allows what its
   table row says and nothing it does not; Felix's wildcard and implication
@@ -752,8 +779,6 @@ not cover yet:
   read the control-plane audit log.
 - Step-up sign-in (asking the IdP for a fresh login before a reimage or a
   revoke) needs Felix to check `auth_time` or `acr` at exchange.
-- The client threats above belong in the threat model; a section for clients
-  (fx and mission control) is still to write.
 - How the web build is served for a team: a static site anyone can load is
   harmless while it reads nothing, but the hosting choice matters once it
   holds credentials.

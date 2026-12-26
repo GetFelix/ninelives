@@ -20,14 +20,14 @@ admission accepted into what machines should do. What it decides is in its own c
 ## Running it
 
 They aren't deployed yet. Their specs, in the namespace `system`, under the ids `ipam`,
-`vm-placement`, `images`, `tunnel` and `apps`:
+`vm-placement`, `volume-copies`, `vm-ha`, `images`, `tunnel` and `apps`:
 
-| | `ipam` | `vm-placement` | `images` | `tunnel` | `apps` |
-|---|---|---|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` | `inputs.tunnel` | `wl.admission.out` |
-| Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | `issuer`, as for `vm-placement` | none |
-| Effects | none | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
-| View | `out` | `desired` | `out` | `out` | `update` |
+| | `ipam` | `vm-placement` | `volume-copies` | `vm-ha` | `images` | `tunnel` | `apps` |
+|---|---|---|---|---|---|---|---|
+| Inputs | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local`, `wl.volume-copies.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out`, `obs.storage-replicated` | `wl.vm-placement.out`, `wl.volume-copies.out`, `wl.ipam.out`, `obs.vm-qemu` | `wl.admission.out` | `inputs.tunnel` | `wl.admission.out` |
+| Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `issuer`, too | `issuer`, too | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | `issuer`, as for `vm-placement` | none |
+| Effects | none | none | none | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
+| View | `out` | `desired` | `desired` | `out` | `out` | `out` | `update` |
 
 felixd's own admission lets no workload read its decisions, so all but `tunnel` are refused
 there. With
@@ -46,13 +46,8 @@ no longer be restored from one.
 driver's report only from the machine's own backup driver, so the brokers have to record
 publishers for it too.
 
-`volume-copies` reads `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` and
-`obs.storage-replicated`; `vm-ha` reads `wl.vm-placement.out`, `wl.volume-copies.out`,
-`wl.ipam.out` and `obs.vm-qemu`. Both take the setting `issuer`, no effects, and the view
-`desired` (`volume-copies`) or `out` (`vm-ha`). In a cluster that runs them, `ipam` reads
-`wl.vm-ha.out` too, and `vm-placement` `wl.volume-copies.out` and `wl.vm-ha.out`. Without them
-those streams don't exist, and a workload waits for each of its inputs, so the table leaves
-them out. `fx cluster init` starts neither until a machine has storage-replicated's service.
+A workload waits for each of its inputs, so `ipam` and `vm-placement` run only where
+`volume-copies` and `vm-ha` do too, and `fx cluster init` starts them all.
 
 `tunnel`'s input is written by the machines and not by admission, so felixd's own admission
 takes it. `fx cluster init` makes that stream before it starts the program.

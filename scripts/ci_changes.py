@@ -31,6 +31,9 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
 - `fx_cluster`: fx's volumes, networks and VMs on a broker
   (scripts/fx_e2e.py): fx and what it reads with, the two controllers and
   their crates, admission, the script, and the felix and felixd pins.
+- `failover`: the VM cluster test also loses a machine
+  (scripts/vm_cluster_test.py --failover), about half an hour more: of the
+  pull requests only for one that changes the test.
 
 Anything but a pull request runs everything. `lint` and `python` always
 run and are not listed.
@@ -67,7 +70,7 @@ COMPUTE = re.compile(
     r"(plugins/(net-bridge|guest-dhcp|vm-driver|storage-local-driver|storage-replicated-driver)|system/tunnel)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
-    r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening)\.py$|"
+    r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening|vm_cluster_test)\.py$|"
     r"scripts/(image-build|kernel_build)\.sh$|tools/image\.sh$|\.github/workflows/ci\.yml$)")
 
 # A pin, anything aarch64, or the workflows: the change can break what only
@@ -86,7 +89,7 @@ CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
     "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/(names|credentials|credentials-service|links|views|machine-felix)/|system/controllers/README\.md$|plugins/(vm-import|vm-images|vm-backup|vm-placement|ipam|quota|vm-qemu)/|images/components\.toml$)"),
     "mission_control": re.compile(
-        r"^(tools/(mission-control|reader|start)/|system/(names|credentials)/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
+        r"^(tools/(mission-control|reader|start)/|system/(names|credentials)/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live|policy)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),
@@ -145,8 +148,12 @@ GUEST_BOOT = re.compile(
 # What the fx cluster test runs: fx, the controllers' workloads and the crates
 # they decide with, NineLives' admission, its script, and the pins it fetches.
 FX_CLUSTER = re.compile(
-    r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list)/|plugins/(ipam|quota|vm-placement|vm-qemu|vm-images)/|"
+    r"^(tools/(fx|reader|start)/|system/(controllers|admission|tunnel/list)/|"
+    r"plugins/(ipam|quota|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies)/|"
     r"scripts/fx_e2e\.py$|images/(components|tools)\.toml$)")
+
+# The test itself, or its first run would be on main.
+FAILOVER = re.compile(r"^scripts/vm_cluster_test\.py$")
 
 # The source archive's inputs, and what it is made with.
 SOURCES = re.compile(
@@ -183,6 +190,7 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     out["sources"] = common or touched(SOURCES)
     out["guest_boot"] = common or touched(GUEST_BOOT)
     out["fx_cluster"] = common or touched(FX_CLUSTER)
+    out["failover"] = touched(FAILOVER)
     return {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in out.items()}
 
 

@@ -375,7 +375,11 @@ fn serve(
     let Some(asked) = read(&mut stream) else {
         return;
     };
+    let long = matches!(asked.method.as_str(), "GET" | "DELETE")
+        || asked.headers.contains_key("content-length");
     let (status, headers, body) = match signed(&asked, at, creds) {
+        // What follows the head is anybody's guess.
+        _ if !long => (411, Vec::new(), Vec::new()),
         Some((path, query)) => {
             let mut held = lock(held);
             let answer = answer(&mut held, &asked, &path, &query);

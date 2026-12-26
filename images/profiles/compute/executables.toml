@@ -287,3 +287,10 @@ origin = "ninelives-storage-replicated-driver (this commit)"
 arches = ["x86_64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-backup"
+origin = "ninelives-vm-backup (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]

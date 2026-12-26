@@ -13,7 +13,7 @@ publish = false
 # library the join and the issuer already carry and rustls's provider for
 # the S3 connection, and rustix to read a snapshot's extents.
 [features]
-host = ["call", "upload", "dep:getrandom"]
+host = ["call", "upload", "dep:getrandom", "dep:webpki-roots"]
 
 # What a service on the machine asks `nl-backup serve` with, and no more.
 call = ["dep:rustix"]
@@ -36,6 +36,9 @@ ring = { version = "0.17.14", default-features = false, optional = true }
 # The S3 connection, on ring, as the join's: TLS 1.2 and 1.3 against the CA
 # certificates the machine's config names.
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# The public certificate authorities, for a bucket at a provider: a machine's
+# image has no file of them.
+webpki-roots = { version = "1", default-features = false, optional = true }
 # A VM image's record and the checks on its fetch (vm-images.md).
 nl-vm-images = { path = "../vm-images", optional = true }
 

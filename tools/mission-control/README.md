@@ -30,6 +30,29 @@ follows it. The same screen also opens the sample.
 The web build has no network client and shows the sample only
 ([decision 0020](../../docs/decisions/0020-browser-read-path.md)).
 
+## Packages
+
+`.github/workflows/mission-control-packages.yml` builds a Debian package (x86-64,
+Ubuntu 24.04 or Debian 13 and newer) and a macOS disk image (Apple silicon, macOS
+13 and newer), installs and starts each, and keeps them with their SHA-256 sums as
+the run's artifacts for 14 days. None is released yet.
+
+On Debian or Ubuntu:
+
+```sh
+sha256sum -c SHA256SUMS-deb
+sudo apt install ./mission-control_*.deb
+```
+
+On macOS, run `shasum -a 256 -c SHA256SUMS-dmg`, open the disk image and drag the
+app to Applications. macOS then refuses to open it the first time, because nobody
+vouches for who made it: the app is signed without an identity. If its checksum is
+right, open System Settings, Privacy & Security, and press Open Anyway beside the
+app's name. macOS asks this once for each version.
+
+The app does not update itself. Install a newer package over the old one; the
+connection settings stay.
+
 ## Layout
 
 An admin console in four parts (design: "Layout"): a top bar with the cluster,
@@ -103,6 +126,7 @@ cargo deny --locked check
 dx serve                                   # web, at http://127.0.0.1:8080
 dx bundle --platform web --release         # target/dx/mission-control/release/web/public
 dx build --platform desktop --release      # target/dx/mission-control/release/linux/app
+dx bundle --platform desktop --release --package-types deb   # on macOS, dmg
 ```
 
 CI opens every page of the web build in Chrome at three widths and keeps the

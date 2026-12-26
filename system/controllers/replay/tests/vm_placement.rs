@@ -128,6 +128,7 @@ fn native(controller: &mut Controller, settings: &Settings, offset: u64, r: &Rec
         key: r.key.as_bytes(),
         payload: r.payload.as_bytes(),
         publisher: r.publisher.as_deref(),
+        at_ms: r.at,
     };
     match controller.step(settings, read) {
         Ok(out) => Ok(out
@@ -151,6 +152,10 @@ fn native(controller: &mut Controller, settings: &Settings, offset: u64, r: &Rec
 fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
     let by = ["p:ann", "p:ann", "p:ben"][usize::try_from(roll(3)).unwrap()];
     let (vm, volume) = (format!("vm{}", roll(8)), format!("d{}", roll(6)));
+    if roll(40) == 0 {
+        let body = json!({"boot": "x", "deadline": T / 1000 + at * 10 + 60});
+        return asked(at, by, "node/reboot", "b", body);
+    }
     let nics = json!([{"network": "prod"}, {"network": "lab"}]);
     match roll(12) {
         0..=2 => {
@@ -197,12 +202,20 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         first.extend(machine(host, 16, 16_384));
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
+    let (mut quiet, mut stops) = (0, 0);
     for n in 0..900 {
         let mut record = match first.pop_front() {
             Some(first) => first,
+            // A machine says what it has, or has been quiet for a while.
+            None if roll(12) == 0 => {
+                let host = ["a", "b", "c"][usize::try_from(roll(3)).unwrap()];
+                first.extend(machine(host, 16, 16_384));
+                first.pop_front().unwrap()
+            }
             None if roll(3) > 0 && !drivers.say.is_empty() => drivers.say.pop_front().unwrap(),
             None => request(n, &mut roll),
         };
+        record.at = T + n * 10_000;
         match roll(30) {
             0 if n > 20 => record.publisher = principal(ISSUER, "a", INC, "vm-qemu"),
             1 if n > 20 => record.payload.truncate(9),
@@ -217,14 +230,16 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
             Ok(out) => {
                 answers += out.iter().filter(|(name, ..)| name == "answers").count();
                 running += out.iter().filter(|(.., v)| v.contains("\"spec\":")).count();
+                quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
+                stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
                 drivers.told(&out);
             }
             Err(_) => rejected += 1,
         }
     }
     assert!(
-        answers > 300 && running > 50 && rejected > 20,
-        "{answers} {running} {rejected}"
+        answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 5,
+        "{answers} {running} {rejected} {quiet} {stops}"
     );
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();

@@ -239,28 +239,20 @@ async fn a_second_read_counts_only_at_no_lower_version() {
     );
 }
 
-/// A plugin's machine, whose room can change or be unknown.
-struct Room(StdMutex<Option<u32>>);
-
-/// The events published, by resource, and whether the next one fails.
+/// The events published, by resource.
 #[derive(Default)]
-struct Told {
-    events: StdMutex<Vec<(String, Event)>>,
-    down: StdMutex<bool>,
-}
+struct Told(StdMutex<Vec<(String, Event)>>);
 
 impl Events for Told {
     async fn publish(&self, resource: &str, payload: Vec<u8>) -> Result<u64> {
-        anyhow::ensure!(!*self.down.lock().unwrap(), "no broker");
-        let event = Event::decode(&payload)?;
-        let mut events = self.events.lock().unwrap();
-        events.push((resource.to_owned(), event));
+        let mut events = self.0.lock().unwrap();
+        events.push((resource.to_owned(), Event::decode(&payload)?));
         Ok(events.len() as u64)
     }
 }
 
 #[tokio::test]
-async fn what_the_machine_has_is_said_once_and_again_when_it_changes() {
+async fn what_the_machine_has_is_the_status_of_its_claim() {
     let config = Config {
         host: "node-3".to_owned(),
         owner: "driver-1".to_owned(),
@@ -274,49 +266,25 @@ async fn what_the_machine_has_is_said_once_and_again_when_it_changes() {
         },
         state: PathBuf::new(),
     };
-    let (room, told, mut said) = (Room(StdMutex::new(Some(8))), Told::default(), None);
-    let has = || async {
-        let vcpus = room.0.lock().unwrap().context("not known")?;
-        Ok(Has::from_iter([("vcpus".to_owned(), vcpus.into())]))
-    };
-    say(has().await, &config, "vm-qemu", 5, &told, &mut said)
+    let told = Told::default();
+    say(Listed.has().await, &config, "vm-qemu", 5, &told)
         .await
         .unwrap();
-    say(has().await, &config, "vm-qemu", 5, &told, &mut said)
-        .await
-        .unwrap();
-    let one = told.events.lock().unwrap().clone();
-    assert_eq!(one.len(), 1);
-    assert_eq!(one[0].0, "vm-qemu.host.node-3");
-    assert_eq!(one[0].1.resource, "vm-qemu.host.node-3");
-    let observed = &one[0].1.observed;
-    assert_eq!((observed.epoch, observed.host.as_str()), (5, "node-3"));
-    assert_eq!(
-        observed.status,
-        serde_json::json!({"incarnation": "0123456789abcdef0123456789abcdef", "vcpus": 8})
-    );
-    // One that didn't reach the stream is said again.
-    *room.0.lock().unwrap() = Some(16);
-    *told.down.lock().unwrap() = true;
-    assert!(
-        say(has().await, &config, "vm-qemu", 5, &told, &mut said)
-            .await
-            .is_err()
-    );
-    *told.down.lock().unwrap() = false;
-    say(has().await, &config, "vm-qemu", 5, &told, &mut said)
-        .await
-        .unwrap();
-    assert_eq!(
-        told.events.lock().unwrap()[1].1.observed.status["vcpus"],
-        16
-    );
     // A machine that can't say it now says nothing.
-    *room.0.lock().unwrap() = None;
-    assert!(
-        say(has().await, &config, "vm-qemu", 5, &told, &mut said)
-            .await
-            .is_err()
+    let unknown = Err(anyhow::anyhow!("not now"));
+    assert!(say(unknown, &config, "vm-qemu", 5, &told).await.is_err());
+    let status = serde_json::json!({"incarnation": "0123456789abcdef0123456789abcdef", "vcpus": 8});
+    let event = Event {
+        resource: "vm-qemu.host.node-3".to_owned(),
+        observed: Observed {
+            status,
+            acted_on: 0,
+            epoch: 5,
+            host: "node-3".to_owned(),
+        },
+    };
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        [("vm-qemu.host.node-3".to_owned(), event)]
     );
-    assert_eq!(told.events.lock().unwrap().len(), 2);
 }

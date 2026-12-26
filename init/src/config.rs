@@ -787,7 +787,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 35] = [
+const SERVICE_KEYS: [&str; 36] = [
     "name",
     "roles",
     "phase",

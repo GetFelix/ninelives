@@ -37,7 +37,8 @@ fn the_service_names_are_the_credential_directories() {
             "tunnel",
             "vm-qemu",
             "storage-local",
-            "guest-dhcp"
+            "guest-dhcp",
+            "felixd-system"
         ]
     );
 }
@@ -58,5 +59,20 @@ fn only_a_brokers_group_for_its_machine_begins_with_node() {
             let prefix = b.node_group("").unwrap_or_else(|| "none/".to_owned());
             assert!(!a.name().starts_with(&prefix), "{a:?} {b:?}");
         }
+    }
+}
+
+#[test]
+fn only_felixd_s_system_half_is_in_the_group_of_the_system_programs_nodes() {
+    for service in Service::ALL {
+        let groups = service.groups("c1");
+        assert_eq!(groups.first().map(String::as_str), Some(service.name()));
+        assert_eq!(
+            groups.iter().any(|g| g == FELIXD_CORE_GROUP),
+            service == Service::FelixdSystem,
+            "{service:?}"
+        );
+        // Nor is any service named as that group, so no name leads into it.
+        assert_ne!(service.name(), FELIXD_CORE_GROUP);
     }
 }

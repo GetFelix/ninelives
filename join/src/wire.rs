@@ -153,11 +153,14 @@ pub enum Kind {
     StorageLocalClient,
     /// How the service that answers VMs' DHCP reaches Felix.
     GuestDhcpClient,
+    /// How a core machine's felixd for the system programs reaches Felix
+    /// (0019).
+    FelixdSystemClient,
 }
 
 impl Kind {
     /// Every kind, in wire order.
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::FelixdClient,
         Kind::BrokerTls,
         Kind::BrokerInternal,
@@ -172,6 +175,7 @@ impl Kind {
         Kind::VmQemuClient,
         Kind::StorageLocalClient,
         Kind::GuestDhcpClient,
+        Kind::FelixdSystemClient,
     ];
 
     /// The kind with this wire value.
@@ -198,6 +202,7 @@ impl Kind {
             Kind::VmQemuClient => 12,
             Kind::StorageLocalClient => 13,
             Kind::GuestDhcpClient => 14,
+            Kind::FelixdSystemClient => 15,
         }
     }
 }

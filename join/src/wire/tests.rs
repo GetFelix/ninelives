@@ -331,15 +331,15 @@ fn kinds_are_known_increasing_and_not_empty() {
             (4, kinds),
         ]))
     };
-    assert!(challenge(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]).is_ok());
+    assert!(challenge(&(1..=15).collect::<Vec<u8>>()).is_ok());
     assert!(challenge(&[2, 5]).is_ok());
     assert_eq!(
         challenge(&[]).unwrap_err(),
         MessageError::WrongLength { tag: 4, length: 0 }
     );
     assert_eq!(
-        challenge(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14]).unwrap_err(),
-        MessageError::WrongLength { tag: 4, length: 15 }
+        challenge(&(1..=15).chain([15]).collect::<Vec<u8>>()).unwrap_err(),
+        MessageError::WrongLength { tag: 4, length: 16 }
     );
     assert_eq!(
         challenge(&[2, 1]).unwrap_err(),
@@ -350,7 +350,7 @@ fn kinds_are_known_increasing_and_not_empty() {
         MessageError::KindsOutOfOrder
     );
     assert_eq!(challenge(&[0]).unwrap_err(), MessageError::BadKind(0));
-    assert_eq!(challenge(&[1, 15]).unwrap_err(), MessageError::BadKind(15));
+    assert_eq!(challenge(&[1, 16]).unwrap_err(), MessageError::BadKind(16));
     assert!(matches!(
         Message::Challenge {
             nonce: [0; 32],
@@ -560,10 +560,10 @@ fn a_proof_with_bad_entries_is_refused_both_ways() {
     assert_eq!(err(&body), MessageError::BadKey);
     // An unknown kind, a short entry, more entries than kinds.
     let mut unknown = proof_content(&[a]);
-    *unknown.first_mut().unwrap() = 15;
+    *unknown.first_mut().unwrap() = 16;
     assert_eq!(
         err(&records(&[(1, &[4]), (2, &unknown)])),
-        MessageError::BadKind(15)
+        MessageError::BadKind(16)
     );
     let mut short = proof_content(&[a]);
     short.pop();
@@ -590,8 +590,8 @@ fn a_proof_for_every_kind_fits_a_frame() {
     }
     .encode()
     .unwrap();
-    // Fourteen entries of 156 bytes, with the frame's headers.
-    assert!(frame.len() < 2250);
+    // Fifteen entries of 156 bytes, with the frame's headers.
+    assert!(frame.len() < 2400);
 }
 
 fn issued_body(i: &Issued) -> Vec<u8> {
@@ -1005,10 +1005,10 @@ fn a_renew_names_one_to_three_kinds_in_order_with_a_signature_each() {
     );
     assert_eq!(err(&renew_body(&[not_p256])), MessageError::BadKey);
     let (mut unknown, sig) = renew_contents(&[a]);
-    *unknown.first_mut().unwrap() = 15;
+    *unknown.first_mut().unwrap() = 16;
     assert_eq!(
         err(&records(&[(1, &[8]), (2, &unknown), (3, &sig)])),
-        MessageError::BadKind(15)
+        MessageError::BadKind(16)
     );
 }
 

@@ -334,6 +334,7 @@ from its registry, never taken from the request.
 | VM driver client | cluster | URI `felix:principal:<vm-qemu principal>` | client | vm-qemu (worker) | `client.pem`, `client.key` |
 | Disk driver client | cluster | URI `felix:principal:<storage-local principal>` | client | storage-local (worker) | `client.pem`, `client.key` |
 | Guest DHCP client | cluster | URI `felix:principal:<guest-dhcp principal>` | client | guest-dhcp (worker) | `client.pem`, `client.key` |
+| System felixd client | cluster | URI `felix:principal:<felixd-system principal>` | client | felixd-system (core) | `client.pem`, `client.key` |
 
 A worker holds a storage peer certificate because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the

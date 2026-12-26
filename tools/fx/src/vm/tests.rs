@@ -224,6 +224,77 @@ fn what_vm_placement_refuses_is_refused_here() {
     }
 }
 
+/// The cards of vm-placement's body test of fixed addresses (body/tests.rs,
+/// "A fixed address is one card's, and is one"): `a` and `b` for the second.
+fn cards(a: &str, b: &str) -> Value {
+    let mut v = placements();
+    v["nics"] = json!([{"network": "prod", "address": "10.20.0.40"},
+        {"network": a, "address": b}, {"network": "prod"}, {"network": "prod"}]);
+    v
+}
+
+#[test]
+fn a_card_asks_for_a_fixed_address_as_vm_placement_reads_it() {
+    // By flags, the same cards as vm-placement's test.
+    let mut words = vec![
+        "create",
+        "web",
+        "--vcpus",
+        "2",
+        "--memory",
+        "2048",
+        "--disk",
+        "new:20,image=library/debian-13",
+        "--disk",
+        "new:100G",
+        "--label",
+        "ssd",
+    ];
+    for n in ["prod=10.20.0.40", "prod=10.20.0.41", "prod", "prod"] {
+        words.extend(["--network", n]);
+    }
+    let body = created(&words);
+    let mut expected = cards("prod", "10.20.0.41");
+    if let Value::Object(fields) = &mut expected {
+        fields.remove("cloud_init");
+    }
+    assert_eq!(body, expected);
+    // What vm-placement takes, fx takes; what it refuses, fx refuses.
+    assert!(check(&cards("prod", "10.20.0.41")).is_ok());
+    assert!(check(&cards("lab", "10.20.0.40")).is_ok());
+    let twice = check(&cards("prod", "10.20.0.40")).unwrap_err();
+    assert!(twice.contains("10.20.0.40 on prod"), "{twice}");
+    for bad in ["10.20.0", "10.20.0.40/24", "", "fd00::1", "010.20.0.40"] {
+        assert!(check(&cards("prod", bad)).is_err(), "{bad}");
+    }
+    let mut number = cards("prod", "10.20.0.41");
+    number["nics"][1]["address"] = json!(169_082_920);
+    assert!(check(&number).is_err());
+    // serde reads a null `Option` as none, as a description vm-placement
+    // wrote itself has it.
+    let mut null = cards("prod", "10.20.0.41");
+    null["nics"][1]["address"] = Value::Null;
+    assert!(check(&null).is_ok());
+    // A bad one by flags is said before anything is sent.
+    for n in ["prod=10.20.0", "prod=", "Prod=10.20.0.40", "=10.20.0.40"] {
+        let mut words = vec![
+            "create", "db", "--vcpus", "1", "--memory", "512", "--disk", "new:1",
+        ];
+        words.extend(["--network", n]);
+        assert!(parsed(&words).is_err(), "{n}");
+    }
+    let mut twice = vec![
+        "create", "db", "--vcpus", "1", "--memory", "512", "--disk", "new:1",
+    ];
+    twice.extend([
+        "--network",
+        "prod=10.20.0.40",
+        "--network",
+        "prod=10.20.0.40",
+    ]);
+    assert!(parsed(&twice).is_err());
+}
+
 #[test]
 fn start_stop_and_delete_carry_the_bodies_admission_takes() {
     // As in system/admission/tests/rules.rs, `every_type_needs_its_own_grant`.

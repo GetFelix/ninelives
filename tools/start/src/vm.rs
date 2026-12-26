@@ -8,6 +8,8 @@
 //! one `vm-placement` refused, so a change made in between is not undone
 //! unseen.
 
+use std::net::Ipv4Addr;
+
 use ninelives_reader::vms::{Described, Disk, RECONFIGURE};
 use serde_json::Value;
 
@@ -23,8 +25,12 @@ pub enum Change {
         serial: Option<String>,
     },
     DetachVolume(String),
-    /// A card on the network.
-    AttachNetwork(String),
+    /// A card on the network, asking for `address` on it if one is given
+    /// (volumes-and-networks.md, "Networks").
+    AttachNetwork {
+        network: String,
+        address: Option<Ipv4Addr>,
+    },
     /// The card on the network.
     DetachNetwork(String),
     /// Another number of vCPUs or of MiB of memory, or both.
@@ -90,11 +96,16 @@ pub fn reconfigure(
             }
             disks.remove(at);
         }
-        Change::AttachNetwork(network) => {
+        Change::AttachNetwork { network, address } => {
             if nics.iter().any(|nic| on(nic, network)) {
                 return Err(format!("{vm} has a card on {network} already"));
             }
-            nics.push(serde_json::json!({"network": network}));
+            let mut card = serde_json::Map::new();
+            card.insert("network".to_owned(), network.as_str().into());
+            if let Some(address) = address {
+                card.insert("address".to_owned(), address.to_string().into());
+            }
+            nics.push(Value::Object(card));
         }
         Change::DetachNetwork(network) => {
             let Some(at) = nics.iter().position(|nic| on(nic, network)) else {

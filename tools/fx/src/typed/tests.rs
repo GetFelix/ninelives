@@ -179,6 +179,20 @@ fn attach_and_detach_are_changes_of_the_vm() {
             change: Change::DetachNetwork("office".to_owned()),
         }
     );
+    // A card that asks for a fixed address, as vm-placement's body reads one.
+    assert_eq!(
+        ask(
+            "network",
+            &["attach", "office", "db", "--address", "10.20.0.40"]
+        ),
+        Ask::Vm {
+            vm: "db".to_owned(),
+            change: Change::AttachNetwork {
+                network: "office".to_owned(),
+                address: Some(Ipv4Addr::new(10, 20, 0, 40)),
+            },
+        }
+    );
     let given = parsed(
         "volume",
         &["detach", "pgdata", "db", "--wait-secs", "5", "--json"],
@@ -315,6 +329,32 @@ fn what_nobody_would_take_is_refused_before_connecting() {
         ),
         ("network", vec!["delete", "lab", "--lan"]),
         ("network", vec!["attach", "lab", "db", "--serial", "x"]),
+        // The forms vm-placement's body tests refuse as a card's address.
+        (
+            "network",
+            vec!["attach", "lab", "db", "--address", "10.20.0"],
+        ),
+        (
+            "network",
+            vec!["attach", "lab", "db", "--address", "10.20.0.40/24"],
+        ),
+        ("network", vec!["attach", "lab", "db", "--address", ""]),
+        (
+            "network",
+            vec!["attach", "lab", "db", "--address", "fd00::1"],
+        ),
+        (
+            "network",
+            vec!["attach", "lab", "db", "--address", "010.20.0.40"],
+        ),
+        (
+            "network",
+            vec!["detach", "lab", "db", "--address", "10.20.0.40"],
+        ),
+        (
+            "volume",
+            vec!["attach", "pg", "db", "--address", "10.20.0.40"],
+        ),
         ("network", vec!["delete", "lab", "--wait-secs", "0"]),
     ];
     for (of, words) in refused {
@@ -682,6 +722,25 @@ fn an_answer_says_where_and_what_was_passed_over_escaped() {
     );
     let json: Value = serde_json::from_str(&json(&placed)).unwrap();
     assert_eq!(json["answer"]["host"], "node\\x1b2");
+    // A card that asks for a fixed address: the answer doesn't wait for it,
+    // so it says where to look.
+    let mut fixed = done(Settled::Granted {
+        decision: 9,
+        answer: Some(answer(
+            json!({"format": 1, "outcome": "placed", "host": "node-1"}),
+        )),
+    });
+    fixed.request.body = json!({"nics": [{"network": "office", "address": "10.20.0.40"},
+        {"network": "lab"}]});
+    let shown = text(&fixed);
+    assert!(
+        shown.ends_with(
+            "  10.20.0.40 on office is the address controller's to give: fx ls \
+             /net/office/leases says whether the card has it, or why not\n"
+        ),
+        "{shown}"
+    );
+    assert_eq!(shown.matches(" is the address controller's").count(), 1);
 }
 
 /// `system` in memory with network `lab`, made by the request at 0, as the

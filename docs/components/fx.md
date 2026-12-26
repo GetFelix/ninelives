@@ -904,7 +904,7 @@ fx network create office --lan --subnet 192.168.1.0/24 --pool 192.168.1.200-192.
 fx network create lab [--private] --subnet 10.20.0.0/24 --pool 10.20.0.10-10.20.0.99 [--vlan 3001]
 fx network change lab [--subnet ..] [--pool ..] [--gateway ..|--no-gateway] [--dns ..]...|--no-dns [--vlan 3002]
 fx network delete lab
-fx network attach lab db
+fx network attach lab db [--address 10.20.0.40]
 fx network detach lab db
 ```
 
@@ -917,6 +917,17 @@ fx network detach lab db
 | `network change` | `ninelives:network/change@1`, with `if` | the network | `subnet`; `pool`; `gateway`?; `dns`?; `vlan`?: the network whole, without `kind` |
 | `network delete` | `ninelives:network/delete@1` | the network | nothing |
 | `volume attach`, `detach`; `network attach`, `detach` | `ninelives:vm/reconfigure@1`, with `if` | the VM | its description whole, with one disk or card more or less |
+
+**A fixed address.** A card may ask for one address on its network
+([volumes-and-networks.md](volumes-and-networks.md#networks)): `{"network": "lab", "address":
+"10.20.0.40"}` in the description, from `fx network attach lab db --address
+10.20.0.40`, `fx vm create --network lab=10.20.0.40` or a description given
+whole. fx checks it as `vm-placement`'s `body::vm` reads it: an IPv4 address in
+its one spelling (no prefix, no leading zeros), and no two cards asking for one
+address on one network. Whether the card can have it, inside the range and held
+by nobody else, is the address controller's to say, and the answer `placed` or
+`changed` doesn't wait for that: fx says so, and `fx ls /net/<network>/leases`
+shows the card's lease, or the word and reason it has none.
 
 **Where.** Admission, `vm-placement` and the address controller run in
 `system` ([0019](../decisions/0019-system-programs-namespace.md)), and the
@@ -980,7 +991,7 @@ what is in the way: `pgdata is attached to db`. fx prints both as they come,
 escaped.
 
 **Before sending,** fx checks what needs nothing from the cluster: names (a
-volume's 1 to 80, a network's 1 to 32, a VM's 1 to 64 of `a-z`, `0-9` and
+volume's 1 to 64 (as `vm-placement` takes it, a path's segment), a network's 1 to 32, a VM's 1 to 64 of `a-z`, `0-9` and
 `-`), a size of 1 to 65,536 GiB, a serial, IPv4 addresses, a subnet of /8 to
 /30, a VLAN of 1 to 4094 and none for the LAN, three DNS servers at most. The
 rest is admission's and the controller's, which read the same bodies.
@@ -1001,8 +1012,7 @@ change fx refuses before sending.
 **Not yet.** A volume's snapshots, roll backs and copies: no request type
 decides them yet (`volume/snapshot@1` and the rest are in
 volumes-and-networks.md's table, not in admission's rules or
-`vm-placement`), and a card's fixed address: `vm-placement`'s body has
-`network` alone for a card, and refuses any other field. No `--dry-run`: none
+`vm-placement`). No `--dry-run`: none
 of fx's requests has one, and `--json` shows the body that was sent.
 
 ### `fx vm`
@@ -1014,7 +1024,7 @@ is [vm-import.md](vm-import.md)'s.
 
 ```
 fx vm create db --vcpus 2 --memory 2GiB --image public/debian-13 --disk new:20GiB --disk pgdata \
-    --network office [--label ssd]... [--user ops --ssh-key ~/.ssh/id_ed25519.pub [--host-name db]]
+    --network office[=192.168.1.210] [--label ssd]... [--user ops --ssh-key ~/.ssh/id_ed25519.pub [--host-name db]]
 fx vm create db -f db.json
 fx vm start db
 fx vm stop db
@@ -1042,7 +1052,8 @@ a volume that is there by its name; either takes `,serial=<serial>`, `,boot`
 and `,ro`. The disk that says `boot` is the boot disk, else the first one, and
 `--image` fills it, so it has to be new with no `image=` of its own. A boot
 disk that names a volume is how a VM is made again around an old one's disk.
-`--network` gives a card on each network named, `--label` a label its machine
+`--network` gives a card on each network named, `<network>=<address>` one that
+asks for that fixed address (above, [A fixed address](#fx-volume-and-fx-network)), `--label` a label its machine
 must carry. `--user`, `--ssh-key` (a public key file, each line that isn't
 empty or a comment) and `--host-name` are what cloud-init is told; a seed
 takes one of the eight disks' places. `--memory` is MiB, or with `M`, `MiB`,
@@ -1055,7 +1066,8 @@ vm-qemu's limits: 1 to 64 vCPUs, 128 to 1,048,576 MiB and even, 1 to 8
 disks counting the seed, exactly one boot disk, each disk a new one or a
 volume and never both, no volume named twice, a size of 1 to 65,536 GiB,
 images as `namespace/id`, serials of 1 to 20 of `A-Z`, `a-z`, `0-9` and `-`,
-4 cards and 16 labels at most. Whether a volume, an image or a network is
+4 cards and 16 labels at most, a card's `address` an IPv4 address and one
+card's on its network. Whether a volume, an image or a network is
 there, and whether a machine has room, are the cluster's to say.
 
 **Create** is answered `placed`, with the machine: `vm-placement` makes the
@@ -1627,8 +1639,8 @@ answered by I2.
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
 | I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the four writes. In fx, only `run.rs`, `stop.rs` and `library.rs` reach `ninelives-start`'s asking, only `typed.rs` its typed requests and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the first two writes and only `typed.rs` the typed request, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
-| `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; a grant `vm-placement` refused is not what the VM has (a refused attach, then another; the same one again; a refused detach and delete; a second create), `if` is still the latest grant, and one it has not answered yet, or whose answer is further back than read, sends nothing. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
-| `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe; size, describe and `-f` without `--if` start from the latest grant `vm-placement` did not refuse | unit |
+| `fx volume`, `fx network` | Each command's type, key and body; what nobody would take refused before connecting; against `system` in memory with admission and a controller stand-in: a granted request waits for the controller's answer keyed by its decision, past another's; a controller's refusal and admission's show their word and reason; a controller with no stream yet is waited for; one that never answers leaves the grant and exits 1; a decision that never comes is unsettled at its offset; a lost publish answer is not retried; attaching sends the description whole with the new disk named by its volume and `if`; what is attached already, isn't, or is the boot disk sends nothing; `network attach --address` adds the card with its address, and the forms `vm-placement` refuses are refused before connecting; an answer to a description with a fixed address says where its lease is; a grant `vm-placement` refused is not what the VM has (a refused attach, then another; the same one again; a refused detach and delete; a second create), `if` is still the latest grant, and one it has not answered yet, or whose answer is further back than read, sends nothing. A network change sends the network whole from its record, the pool to its responder, a VLAN only when given, `if` the latest grant; a copy's, the LAN with a VLAN, a record with no responder and no change send nothing. `/net` from the address controller's records: networks and leases by key, gone ones left out, trimmed history said, text and JSON escaped | unit |
+| `fx vm` | Each command's type, key and body; a description by flags equal to the fixtures of admission's rule tests and `vm-placement`'s body tests, and one from `-f`; each body those tests refuse refused before connecting; flags a word doesn't take, a missing `--volumes`, sizes and names refused; a card's fixed address by `--network <network>=<address>` equal to `vm-placement`'s body test of fixed addresses, the addresses that test refuses refused, null taken, one address asked twice on one network refused; against `system` in memory: create answered `placed` with its machine; start and stop; reconfigure by size with every disk by its volume and `if`, whole with the latest `if` or `--if`; describe; size, describe and `-f` without `--if` start from the latest grant `vm-placement` did not refuse | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

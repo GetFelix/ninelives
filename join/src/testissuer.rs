@@ -179,8 +179,14 @@ impl Cas {
             ],
             seed: None,
             people_root: Some(self.people.root_der.clone()),
+            lease_keys: (role != Role::Worker).then(lease_keys),
         }))
     }
+}
+
+/// A cluster's lease key.
+pub(crate) fn lease_keys() -> crate::leasekeys::LeaseKeys {
+    crate::leasekeys::LeaseKeys::new(&[0x1e; 32]).unwrap()
 }
 
 pub(crate) type Answer = Box<dyn Fn(&[ProofEntry]) -> Message>;

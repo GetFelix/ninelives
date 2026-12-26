@@ -239,6 +239,24 @@ fn a_request_then_its_answer_provision_the_issuer() {
 }
 
 #[test]
+fn the_brokers_lease_key_is_made_once_and_a_lost_one_is_an_error() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    let block = issuer.block();
+    let made = pending(&issuer.data).unwrap().unwrap().1.lease;
+    issuer.device.put(c.answer(&block).write().unwrap());
+    assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
+
+    let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
+    let keys = crate::rotation::DataKeys(issuer.data.clone());
+    let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
+    assert_eq!(loaded.lease_keys, made);
+    assert_ne!(made.seeds(), [0; 32]);
+    issuer.data.remove(LEASE_KEYS).unwrap();
+    assert!(load(&issuer.data, &keys, registry.state()).is_err());
+}
+
+#[test]
 fn the_people_root_is_kept_alone_for_issued_and_never_trusted_for_a_client() {
     let c = Ceremony::new();
     let issuer = Issuer::with(c.request.write().unwrap());

@@ -93,6 +93,7 @@ impl World {
                 ],
                 seed: None,
                 people_root: None,
+                lease_keys: (role != Role::Worker).then(crate::testissuer::lease_keys),
             },
             own_env: 0,
         };
@@ -790,4 +791,17 @@ fn peer_lists_read_as_the_issuer_writes_them() {
         raft_member_uri("lab", 3),
         "felix:principal:raft-member:lab:3"
     );
+}
+
+#[test]
+fn the_lease_keys_come_exactly_to_a_role_with_a_broker() {
+    for role in [Role::Core, Role::Storage, Role::Worker] {
+        let mut w = World::new(role);
+        assert_eq!(w.check(), Ok(()), "{role:?}");
+        w.issued.lease_keys = match w.issued.lease_keys {
+            Some(_) => None,
+            None => Some(crate::testissuer::lease_keys()),
+        };
+        w.fails(Reason::Values);
+    }
 }

@@ -101,7 +101,8 @@ impl Lab {
                 ("FELIX_SERVER_NAME".into(), "broker.lab.example".into()),
             ],
         )
-        .unwrap();
+        .unwrap()
+        .with_lease_keys(crate::testutil::lease_keys());
         Self {
             w,
             disk,
@@ -354,6 +355,28 @@ fn every_role_s_answer_passes_the_join_s_checks() {
         let i = issued(lab.redeem(n, &k));
         lab.check(&i, &k);
     }
+}
+
+#[test]
+fn issued_carries_the_lease_keys_to_a_machine_with_a_broker_only() {
+    for (n, role) in [(1, Role::Storage), (9, Role::Worker)] {
+        let mut lab = Lab::new(false);
+        if role == Role::Worker {
+            with_storage(&mut lab);
+        }
+        lab.token(n, role, "node-9");
+        let i = issued(lab.redeem(n, &keys(role)));
+        let want = (role != Role::Worker).then(crate::testutil::lease_keys);
+        assert_eq!(i.lease_keys, want, "{role:?}");
+    }
+    // An issuer that was given none admits no broker.
+    let mut lab = Lab::new(false);
+    lab.policy = Policy::new(false, PORT, Vec::new()).unwrap();
+    lab.token(1, Role::Storage, "node-9");
+    assert_eq!(
+        refusal(lab.redeem(1, &keys(Role::Storage))),
+        (Refusal::Retry(RETRY), Why::NoLeaseKeys)
+    );
 }
 
 #[test]
@@ -980,7 +1003,9 @@ fn a_broker_is_advertised_at_its_machine_s_fixed_address() {
 fn a_core_join_needs_the_cluster_id_and_an_address() {
     // No cluster id in the config: retry until an operator adds it.
     let mut lab = Lab::new(false);
-    lab.policy = Policy::new(false, PORT, Vec::new()).unwrap();
+    lab.policy = Policy::new(false, PORT, Vec::new())
+        .unwrap()
+        .with_lease_keys(crate::testutil::lease_keys());
     three_founders(&mut lab);
     assert_eq!(
         refusal(lab.redeem(11, &keys(Role::Core))),

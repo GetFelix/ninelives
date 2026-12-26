@@ -18,6 +18,7 @@ use std::net::SocketAddr;
 use ninelives_join::config::PARTITION_SIZE;
 use ninelives_join::der as join_der;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
+use ninelives_join::leasekeys::{LEASE_KEY_LEN, LeaseKeys};
 use ninelives_join::records::{self, Record, RecordError};
 use ring::rand::SecureRandom;
 use ring::signature::{
@@ -413,6 +414,9 @@ pub struct Made {
     /// (security-log.md). The ceremony does not certify it: its public key
     /// is in Start, which an operator reads from the issuer to pin it.
     pub log: Zeroizing<Vec<u8>>,
+    /// The brokers' lease key, which Issued gives to every machine with a
+    /// broker. The ceremony neither certifies nor sees it.
+    pub lease: LeaseKeys,
 }
 
 impl fmt::Debug for Made {
@@ -434,7 +438,7 @@ pub(crate) fn spki(
 }
 
 impl Made {
-    /// Makes the eight keys.
+    /// Makes the nine keys.
     ///
     /// # Errors
     ///
@@ -445,7 +449,11 @@ impl Made {
                 .map(|d| Zeroizing::new(d.as_ref().to_vec()))
                 .map_err(|_| ProvisionError::Key)
         };
+        let mut lease = Zeroizing::new([0u8; LEASE_KEY_LEN]);
+        rng.fill(lease.as_mut_slice())
+            .map_err(|_| ProvisionError::Key)?;
         Ok(Made {
+            lease: LeaseKeys::new(lease.as_slice()).ok_or(ProvisionError::Key)?,
             server: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             cluster: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             internal: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,

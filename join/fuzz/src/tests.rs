@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use ninelives_join::config::{JoinConfig, Roots, TokenSecret, encode_unpadded};
 use ninelives_join::keys::{SIGNATURE_LEN, SPKI_LEN, SPKI_PREFIX};
+use ninelives_join::leasekeys::LeaseKeys;
 use ninelives_join::state::Role;
 use ninelives_join::wire::admin::{
     Answer, Ca, Command, IntermediateStep, LogPage, Outcome, Page, Row, Source, Table, TokenState,
@@ -136,6 +137,7 @@ fn frame_seeds() -> Vec<(&'static str, Vec<u8>)> {
                 ],
                 seed: None,
                 people_root: Some(vec![0x30, 4]),
+                lease_keys: LeaseKeys::new(&[7; 32]),
             })),
         ),
         (

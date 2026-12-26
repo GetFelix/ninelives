@@ -163,7 +163,9 @@ impl Lab {
             }))
             .unwrap();
         form_alone(&mut self.reg, role, node);
-        let policy = Policy::new(false, 7000, cluster_env()).unwrap();
+        let policy = Policy::new(false, 7000, cluster_env())
+            .unwrap()
+            .with_lease_keys(crate::testutil::lease_keys());
         let req = join::Request {
             now,
             peer: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),

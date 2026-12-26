@@ -72,7 +72,7 @@ cannot start an issuer on a core machine.
 
 | Path | Mode | Holds |
 |---|---|---|
-| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `credentials.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one) |
+| `$DATA/issuer/keys/` | 0700, `nl-issuer` | `server.pem` and `server.key` (the issuer leaf and its key), `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `credentials.key` (the provisioned intermediates' keys), `<ca>-<hash>.key` (later intermediates' keys and each CA's next key), `assert-<kid>.key` (one or two assertion keys), `log.key` (the [log key](security-log.md#records), in an issuer provisioned with one), `lease.keys` (the brokers' [lease keys](join.md#the-lease-keys)) |
 | `$DATA/issuer/` | 2750, `nl-issuer`, group init, so the init can read `block` (0640; every other file here is 0600) | `ca.pem` (each CA's intermediate then its root: cluster, internal, Raft, storage, credentials), `people.pem` (the People root alone, from 2026-12-25), `registry`, `state`, `config`, and `request` and `block` while a provisioning awaits its answer |
 | `$DATA/trust/` | 0755, read-only | The roots, as on every machine |
 
@@ -239,6 +239,10 @@ Decided, for the issuer's side:
   refused (`token_refused`, logged as a peer list). A later core node whose
   token has no address, one made before formation, is refused for a new
   token.
+- A core or storage machine's Issued answer also carries the brokers' lease
+  keys, tag 15, from `issuer/keys/lease.keys`
+  ([join](join.md#the-lease-keys)). The issuer makes them when it is
+  provisioned; without the file it does not start.
 - Those values and the certificates below name the Raft group by
   `FELIX_RAFT_CLUSTER_ID`, which comes from `config` with the other shared
   values: 1 to 63 letters, digits, `-`, `.` or `_`, checked at startup. A

@@ -131,6 +131,7 @@ impl Placed {
             name: "office".to_owned(),
             vlan: Some(120),
             copy: None,
+            addr: None,
         });
         Self { p, offset: 0 }
     }

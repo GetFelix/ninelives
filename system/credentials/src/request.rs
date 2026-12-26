@@ -124,6 +124,15 @@ impl Checked {
 }
 
 impl Signed {
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+
+    /// When it was signed, by the clock of whoever did.
+    pub fn time_s(&self) -> u64 {
+        self.time_s
+    }
+
     /// Checks who signed, with the root of the People CA.
     pub fn check(self, people: &Root, now_s: u64) -> Result<Checked, Untrusted> {
         let message = self.request.message(self.time_s);

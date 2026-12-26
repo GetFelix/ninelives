@@ -215,8 +215,9 @@ fn a_garbled_token_counts_as_long_expired() {
     assert!(dead(&disk, service, &mut watch, at(NOW + 601)).unwrap());
 }
 
-const HELPED: [TokenService; 3] = [
+const HELPED: [TokenService; 4] = [
     TokenService::Credentials,
+    TokenService::CredentialsControl,
     TokenService::Figures,
     TokenService::Tunnel,
 ];
@@ -537,13 +538,23 @@ fn a_failed_refresh_write_writes_no_access_token() {
 
 #[test]
 fn the_services_and_their_files() {
-    let named = |name: &str| TokenService::from_name(name).collect::<Vec<_>>();
+    let named = |name| TokenService::from_name(name).collect::<Vec<_>>();
     assert_eq!(named("broker"), [TokenService::Broker]);
     assert_eq!(named("felixd"), [TokenService::Felixd]);
     assert_eq!(named("control-plane"), []);
+    // A refresh token is for one audience, so this one has two chains, each
+    // with files of its own.
+    let two = [TokenService::Credentials, TokenService::CredentialsControl];
+    assert_eq!(named("credentials"), two);
+    assert_ne!(two[0].token_file(), two[1].token_file());
+    assert_ne!(two[0].refresh_file(), two[1].refresh_file());
     for service in HELPED {
-        assert_eq!(named(service.dir()), [service]);
-        assert_eq!(service.audience(), "felix-broker");
+        assert!(named(service.dir()).contains(&service));
+        let audience = match service {
+            TokenService::CredentialsControl => "felix-controlplane",
+            _ => "felix-broker",
+        };
+        assert_eq!(service.audience(), audience);
         // Its kind is one that its renewal service holds.
         let renewed = crate::renewal::Service::from_name(service.dir()).unwrap();
         assert!(renewed.kinds().contains(&service.presents()));

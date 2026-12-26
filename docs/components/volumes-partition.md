@@ -5,8 +5,8 @@ PID 1's side as decisions tested on a file (`init/src/volumes.rs`): what the fir
 block is, what to do, which template, and the writes in order; and the compute image
 (`NL_PROFILE=compute`, [image.md](image.md#partition-layout)) with both partitions, the
 templates in its root and the image check; and PID 1 doing it at boot, in step 5
-([init.md](init.md)), with `made`, the mount at `/var/lib/ninelives-volumes` and the
-grow. A service whose config says `volumes_dir = true` gets
+([init.md](init.md)), with the partition table's growth to the disk, `made`, the mount at
+`/var/lib/ninelives-volumes` and the grow. A service whose config says `volumes_dir = true` gets
 `/var/lib/ninelives-volumes/<name>` there, its own, 0700, made by PID 1 right after the
 grow: storage-local's store and its cache of images, which come with the VM services in
 the compute image. It answers what
@@ -19,8 +19,9 @@ the compute image. It answers what
 A compute machine has two more partitions: `ninelives-volumes` with an XFS for VM disks
 and cached images, and `ninelives-volumes-sums`, empty, for checksums later (0033). The
 XFS has to fit a disk whose size the build doesn't know. The build therefore makes empty
-file systems for 14 sizes and keeps what `mkfs.xfs` wrote. At first boot PID 1 writes
-the largest that fits, and the kernel grows it to the partition.
+file systems for 14 sizes and keeps what `mkfs.xfs` wrote. At first boot PID 1 grows the
+two partitions to the end of the disk and writes the largest file system that fits, and
+the kernel grows it to the partition.
 
 ## What it does not do
 
@@ -28,8 +29,8 @@ the largest that fits, and the kernel grows it to the partition.
   D3). PID 1 writes known bytes to known places and reads one block.
 - **No repair, and no second try at a disk that held data.** What isn't clearly new is
   left as it is, and the machine is `degraded`.
-- **No growing of the partition itself** in the first version. See [the partition
-  table](#the-partition-table).
+- **No growing of the partition after the first boot.** A disk that is made larger later
+  keeps the size its volumes had. See [the partition table](#the-partition-table).
 
 ## How it goes
 
@@ -59,7 +60,9 @@ of text that says it isn't formatted. The rest, and the partition behind it, are
 
 ### On the machine
 
-PID 1, before the drop, reads the partition's first block:
+PID 1, before the drop, reads the partition's first block. If that is the marker and
+`$DATA` doesn't say `made`, it first grows [the partition table](#the-partition-table) to
+the disk. Then:
 
 | It finds | It does |
 |---|---|
@@ -87,15 +90,26 @@ template, a fifth of 4 TiB each.
 
 ### The partition table
 
-In the first version both partitions have the size that the target gives, as `data_mib`
-does. A real machine needs them grown to its disk, once, before the marker is replaced:
+In the image both partitions have the size that the target gives, as `data_mib` does, and
+the image check holds them to it. On the machine PID 1 grows them to the disk, once,
+before the marker is replaced (`init/src/volumes/table.rs`): the volumes to whole MiB,
+and 1% of that, rounded up, behind them.
 
 1. write the table's copy at the end of the disk, sync;
 2. write the new entries at an unused place in the first MiB, sync;
 3. write the header, one sector, which points to them, sync.
 
-A cut at any point leaves a header whose entries are whole. Once the file system is
+A cut at any point leaves a header whose entries are whole. The unused place is sectors 34
+to 65, or 2 to 33 when a boot that was cut short used the others. Once the file system is
 made, the partition behind it isn't moved again.
+
+The kernel has read the table by then and keeps it while the root is mounted, so PID 1
+tells it of the new sizes (`BLKPG`): it removes the partition behind, which nothing has
+open, and resizes the volumes. The one behind is there again from the next boot on.
+What it holds is whatever that part of the disk held, not the image's zeros.
+
+A table whose checksums don't hold is `degraded` and nothing is written. When the two
+aren't the last on the disk, or fill it, they stay as they are.
 
 ## Invariants
 
@@ -111,13 +125,16 @@ made, the partition behind it isn't moved again.
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
 | Power cut while writing | The marker is still there. The next boot starts again | Nothing was mounted yet |
-| Power cut while growing | The journal finishes it or leaves the old size. The next boot grows again | |
+| Power cut while growing the partition table | The old table or the new one, both whole. The next boot goes on from it | Nothing is on the partition yet |
+| Power cut while growing the file system | The journal finishes it or leaves the old size. The next boot grows again | |
 | The superblock is damaged | `degraded`. The rest of the disk is as it was | XFS keeps copies of it in each group, so a person with the disk elsewhere can still get at the data |
 | The partition is under 512 MiB | The build refuses the target | |
 | A new xfsprogs with other defaults | Every option is named, and the image check compares the features | |
 
 ## Security
 
+- PID 1 parses the partition table once more than the kernel did, to grow it. It takes only
+  the layout that the build writes, with both checksums right.
 - PID 1 parses 512 bytes and one block's checksum of a disk that someone may have
   written to, and compares. The kernel's XFS parser is 0033's cost and unchanged.
 - Someone who can write the disk of a machine that is off can put the marker back.
@@ -135,6 +152,7 @@ made, the partition behind it isn't moved again.
 | Two builds; the marker, names, order and sizes in the image; the second partition at least 1% | V3 | Image check |
 | Over random bytes, at five sizes: `xfs_repair -n` before and after growing; a clone | The file system is good | CI, tools set |
 | Stop after each write in turn, then run again | V1, V2 | Unit, on a file |
+| Stop after each write of the partition table; each byte of its header changed; other layouts; disks from 2 GiB to 40 TiB | A whole table at any point | Unit |
 | Each byte of the first block changed; zeros; an ext4; the marker with `made`; the marker with a `$DATA` that can't be read | V1 | Unit |
 | A cut between the superblock and `made`, a boot, then the marker back | V1 | Unit |
 | First boot, a power cut in it, a second boot | V2 | qemu |

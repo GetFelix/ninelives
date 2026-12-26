@@ -5,11 +5,21 @@ use crate::cert::Untrusted;
 use crate::sealed::Secret;
 use crate::target::Service;
 
+const ISSUER: &str = "issuer.home.example";
+
 fn asker(node: &str, service: Service) -> Asker {
-    Asker {
-        node: node.to_owned(),
-        service,
-    }
+    Asker::new(node, &"ab".repeat(16), service).unwrap()
+}
+
+fn storage() -> Asker {
+    asker("machine-2", Service::Storage)
+}
+
+/// A service with the certificate it reaches Felix by.
+fn signer(cluster: &Cluster, asker: &Asker) -> Signer {
+    let uri = format!("felix:principal:{}", asker.principal(ISSUER));
+    let leaf = certs::Leaf::uri(&uri, NOW - HOUR, NOW + 23 * HOUR);
+    cluster.machines.signer(&leaf)
 }
 
 fn pgdata() -> Work {
@@ -18,7 +28,16 @@ fn pgdata() -> Work {
 
 fn waiting(by: &Signer, credential: &Name, version: Option<u32>) -> Waiting {
     let work = Some(pgdata());
-    Waiting::new(credential.clone(), version, iscsi(BOX), work, by, NOW).unwrap()
+    Waiting::new(
+        storage(),
+        credential.clone(),
+        version,
+        iscsi(BOX),
+        work,
+        by,
+        NOW,
+    )
+    .unwrap()
 }
 
 /// One core machine whose book has versions 1 to 3 of `nas-login`, of which 1
@@ -55,17 +74,15 @@ fn on_machine_2() -> Use {
 #[test]
 fn a_volume_gets_its_box_s_password() {
     let cluster = Cluster::new();
-    let (core, machine) = (cluster.core("core-1"), cluster.machine("machine-2"));
+    let (core, machine) = (cluster.core("core-1"), signer(&cluster, &storage()));
     let waiting = waiting(&machine, &nas(), Some(2));
     let raw = waiting.ask().encode();
     only_whole(&raw, Ask::decode, Ask::encode);
 
     let ask = Ask::decode(&raw).unwrap();
-    let names = ask.check(&cluster.machines.root(), NOW).unwrap();
-    assert_eq!(names.node(), Some("machine-2"));
-    let who = asker("machine-2", Service::Storage);
+    assert_eq!(ask.check(&cluster.machines.root(), ISSUER, NOW), Ok(()));
     let (book, said) = book();
-    let given = may_have(&ask, &who, &who, |_, _| Some(on_machine_2()), &book, &said).unwrap();
+    let given = may_have(&ask, |_, _| Some(on_machine_2()), &book, &said).unwrap();
     assert_eq!(given.hash, [2; 32]);
     assert_eq!(
         given.to_json(),
@@ -112,25 +129,19 @@ fn a_volume_gets_its_box_s_password() {
 #[test]
 fn every_rule_alone() {
     let cluster = Cluster::new();
-    let machine = cluster.machine("machine-2");
-    let storage = asker("machine-2", Service::Storage);
+    let machine = signer(&cluster, &storage());
     let (book, said) = book();
     let ask = |version| waiting(&machine, &nas(), version).ask().clone();
-    let may = |ask: &Ask, stamp: &Asker, signed: &Asker, uses: Option<Use>| {
-        may_have(ask, stamp, signed, |_, _| uses, &book, &said).map(|given| given.version)
+    let may = |ask: &Ask, uses: Option<Use>| {
+        may_have(ask, |_, _| uses, &book, &said).map(|given| given.version)
     };
     let (good, uses) = (ask(Some(2)), on_machine_2());
-    assert_eq!(may(&good, &storage, &storage, Some(uses.clone())), Ok(2));
+    assert_eq!(may(&good, Some(uses.clone())), Ok(2));
 
-    // A broker that forges the stamp, and one that forges it for a machine
-    // that signed for something else.
-    let elsewhere = asker("machine-3", Service::Storage);
     let http = asker("machine-2", Service::Http);
-    for stamp in [&elsewhere, &http] {
-        let got = may(&good, stamp, &storage, Some(uses.clone()));
-        assert_eq!(got, Err(Why::Asker));
-    }
-    let got = may(&good, &http, &http, Some(uses.clone()));
+    let by = signer(&cluster, &http);
+    let theirs = Waiting::new(http, nas(), Some(2), iscsi(BOX), Some(pgdata()), &by, NOW).unwrap();
+    let got = may(theirs.ask(), Some(uses.clone()));
     assert_eq!(got, Err(Why::Service));
 
     // The volume moved away a moment ago, or there is none.
@@ -138,10 +149,10 @@ fn every_rule_alone() {
         node: "machine-3".to_owned(),
         ..uses.clone()
     };
-    assert_eq!(may(&good, &storage, &storage, Some(moved)), Err(Why::Work));
-    assert_eq!(may(&good, &storage, &storage, None), Err(Why::Work));
-    let mut always = Waiting::new(nas(), Some(2), iscsi(BOX), None, &machine, NOW).unwrap();
-    let got = may(always.ask(), &storage, &storage, Some(uses.clone()));
+    assert_eq!(may(&good, Some(moved)), Err(Why::Work));
+    assert_eq!(may(&good, None), Err(Why::Work));
+    let always = Waiting::new(storage(), nas(), Some(2), iscsi(BOX), None, &machine, NOW).unwrap();
+    let got = may(always.ask(), Some(uses.clone()));
     assert_eq!(got, Err(Why::Work), "a volume's service names the volume");
 
     let another = Use {
@@ -153,7 +164,7 @@ fn every_rule_alone() {
         ..uses.clone()
     };
     for uses in [another, another_box] {
-        assert_eq!(may(&good, &storage, &storage, Some(uses)), Err(Why::Use));
+        assert_eq!(may(&good, Some(uses)), Err(Why::Use));
     }
 
     // The same name in another namespace.
@@ -165,13 +176,13 @@ fn every_rule_alone() {
         ..uses.clone()
     };
     let namespace = Err(Why::Namespace);
-    let got = may(there.ask(), &storage, &storage, Some(theirs));
+    let got = may(there.ask(), Some(theirs));
     assert_eq!(got, namespace);
     let box_there = Use {
         on: Some(name("home/other/nas")),
         ..uses.clone()
     };
-    assert_eq!(may(&good, &storage, &storage, Some(box_there)), namespace);
+    assert_eq!(may(&good, Some(box_there)), namespace);
 
     for (version, want) in [
         (Some(1), Why::Ended),
@@ -180,41 +191,75 @@ fn every_rule_alone() {
         (Some(3), Why::Target),
         (None, Why::Target),
     ] {
-        let got = may(&ask(version), &storage, &storage, Some(uses.clone()));
+        let got = may(&ask(version), Some(uses.clone()));
         assert_eq!(got, Err(want), "{version:?}");
     }
 
     // `nl-links` has no work in particular.
     let links = asker("storage-1", Service::Links);
     let bucket = Target::bucket("https://s3.example/backups").unwrap();
-    always = Waiting::new(nas(), None, bucket.clone(), None, &machine, NOW).unwrap();
+    let always = Waiting::new(links, nas(), None, bucket.clone(), None, &machine, NOW).unwrap();
     let uses = Use {
         node: "storage-1".to_owned(),
         targets: vec![bucket],
         on: None,
         ..uses
     };
-    let got = may(always.ask(), &links, &links, Some(uses));
+    let got = may(always.ask(), Some(uses));
     assert_eq!(got, Err(Why::Target), "it gets as far as the book");
 }
 
 #[test]
 fn an_ask_that_was_changed() {
     let cluster = Cluster::new();
-    let waiting = waiting(&cluster.machine("machine-2"), &nas(), None);
+    let waiting = waiting(&signer(&cluster, &storage()), &nas(), None);
     let root = cluster.machines.root();
     let raw = waiting.ask().encode();
     for at in 0..raw.len() {
         let mut other = raw.clone();
         other[at] ^= 1;
         if let Ok(ask) = Ask::decode(&other) {
-            assert!(ask.check(&root, NOW).is_err(), "at {at}");
+            assert!(ask.check(&root, ISSUER, NOW).is_err(), "at {at}");
         }
     }
     let ask = waiting.ask();
     let certificate = Err(Untrusted::Certificate);
-    assert_eq!(ask.check(&cluster.credentials.root(), NOW), certificate);
-    assert_eq!(ask.check(&root, NOW - 301), Err(Untrusted::Time));
+    let credentials = cluster.credentials.root();
+    assert_eq!(ask.check(&credentials, ISSUER, NOW), certificate);
+    for now in [NOW - 301, NOW + 301] {
+        assert_eq!(ask.check(&root, ISSUER, now), Err(Untrusted::Time));
+    }
+    assert_eq!(
+        ask.check(&root, "issuer.else.example", NOW),
+        Err(Untrusted::Name)
+    );
+
+    // Another machine's service, or another service of this machine, in the
+    // name of this one.
+    let elsewhere = asker("machine-3", Service::Storage);
+    let http = asker("machine-2", Service::Http);
+    for who in [elsewhere, http] {
+        let forged = super::ask::waiting(&signer(&cluster, &who), &nas(), None);
+        let got = forged.ask().check(&root, ISSUER, NOW);
+        assert_eq!(got, Err(Untrusted::Name));
+    }
+}
+
+#[test]
+fn a_subject_has_one_form() {
+    let id = "ab".repeat(16);
+    let good = format!("nl/machine-2/{id}/links");
+    assert_eq!(Asker::read(&good), Some(asker("machine-2", Service::Links)));
+    for bad in [
+        String::new(),
+        format!("nl/machine-2/{id}"),
+        format!("nl/machine-2/{id}/links/x"),
+        format!("nl//{id}/links"),
+        format!("op/machine-2/{id}/links"),
+        format!("nl/machine-2/{id}/figures"),
+    ] {
+        assert_eq!(Asker::read(&bad), None, "{bad}");
+    }
 }
 
 /// Its place in the list is what an answer has.
@@ -224,7 +269,7 @@ fn every_reason_is_read_back() {
     let (core, machine) = (cluster.core("core-1"), cluster.machine("machine-2"));
     let waiting = waiting(&machine, &nas(), None);
     for why in [
-        Why::Asker,
+        Why::Machine,
         Why::Service,
         Why::Work,
         Why::Use,

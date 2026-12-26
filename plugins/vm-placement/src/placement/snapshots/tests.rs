@@ -459,3 +459,38 @@ fn a_volume_is_made_from_a_snapshot_on_its_machine() {
     assert_eq!(run.p.vms["web"].phase, Phase::Live);
     assert!(run.p.vms["web"].written.is_some());
 }
+
+/// A machine that is gone for good takes them with it, and whoever waited for
+/// one is told.
+#[test]
+fn a_machine_gone_for_good_leaves_none_behind() {
+    let mut run = run();
+    run.ask("volume/snapshot", "data", named("a"));
+    run.drive();
+    run.ask(
+        "volume/create",
+        "copy",
+        json!({"size_gib": 10, "from": "data/a"}),
+    );
+    run.ask("volume/snapshot", "data", named("b"));
+    run.told.clear();
+    run.step(Input::Machine {
+        host: "node-1".to_owned(),
+        facts: None,
+    });
+    run.offset += 1;
+    let said = run.step(Input::Decision {
+        cause: Cause {
+            stream: "wl.admission.out".to_owned(),
+            offset: run.offset,
+            request: run.offset,
+        },
+        by: "ann".to_owned(),
+        of: Of::Machine,
+        name: "node-1".to_owned(),
+        action: Ok(crate::placement::Action::Forget),
+    });
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.contains(&Outcome::Deleted));
+    assert!(run.p.vols.is_empty() && run.p.promised.is_empty());
+}

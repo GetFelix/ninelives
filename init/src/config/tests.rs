@@ -342,6 +342,43 @@ fn a_run_dir_is_held_to_its_modes_groups_and_names() {
     assert!(plus(&text).is_err());
 }
 
+#[test]
+fn supplementary_groups() {
+    let text = DIR_SERVICES.replacen(
+        "volumes_dir = true",
+        "volumes_dir = true\ngroups = [950]",
+        1,
+    );
+    let c = plus(&text).unwrap_or_else(|p| panic!("{p:#?}"));
+    let store = c.services.iter().find(|s| s.name == "store").unwrap();
+    assert_eq!(store.groups, [950]);
+    let bridge = c.services.iter().find(|s| s.name == "bridge").unwrap();
+    assert!(bridge.groups.is_empty());
+    for (groups, why) in [
+        ("[0]", "root's"),
+        ("[900]", "the init's"),
+        ("[901]", "the init's"),
+        ("[950, 950]", "twice"),
+        ("[951]", "no service's gid"),
+        ("[952]", "own gid"),
+        ("[951, 953, 954, 955, 956]", "more than 4"),
+        ("[-1]", "list of gids"),
+        ("\"951\"", "list of gids"),
+        ("[\"951\"]", "list of gids"),
+    ] {
+        let text = DIR_SERVICES.replacen(
+            "volumes_dir = true",
+            &format!("volumes_dir = true\ngroups = {groups}"),
+            1,
+        );
+        let problems = plus(&text).expect_err(groups);
+        assert!(
+            problems.0.iter().any(|p| p.contains(why)),
+            "{groups}: {problems:#?}"
+        );
+    }
+}
+
 pub(crate) const NETWORK_SERVICES: &str = r#"
 [[service]]
 name = "network"

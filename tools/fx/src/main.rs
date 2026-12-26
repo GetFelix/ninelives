@@ -25,6 +25,7 @@ mod people;
 mod render;
 mod replace;
 mod run;
+mod stop;
 mod tokens;
 mod whatif;
 
@@ -675,6 +676,60 @@ fn run(command: Command) -> ExitCode {
                     }
                     Err(run::Stopped::Unsettled { request, why }) => request_stopped(
                         "run",
+                        &format!("the request at sys.intake:{request}: {why:#}"),
+                        Some(request),
+                        json,
+                    ),
+                }
+            })
+        }
+        Command::Stop {
+            path,
+            wait,
+            json,
+            conn,
+        } => {
+            let id = match at::parse_workload(&path) {
+                Ok(id) => id,
+                Err(_) => return fail("give the workload as /proc/<id>, such as /proc/stats"),
+            };
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let (felix, intake) = match ninelives_start::connect(&conn).await {
+                    Ok(connected) => connected,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                match stop::stop(&felix, &intake, &id, wait).await {
+                    Ok(answer) => {
+                        let text = if json {
+                            stop::json(&id, &answer) + "\n"
+                        } else {
+                            stop::text(&id, &answer)
+                        };
+                        let rejected = matches!(
+                            answer,
+                            stop::Answer::Asked {
+                                settled: run::Settled::Rejected { .. },
+                                ..
+                            }
+                        );
+                        out(&text, ExitCode::from(u8::from(rejected)))
+                    }
+                    Err(stop::Stopped::Unasked(error)) => fail(&format!("fx stop: {error:#}")),
+                    Err(stop::Stopped::MayHaveAsked { asked_at, why }) => {
+                        request_stopped("stop", &format!("{why:#}"), Some(asked_at), json)
+                    }
+                    Err(stop::Stopped::Unsettled { request, why }) => request_stopped(
+                        "stop",
                         &format!("the request at sys.intake:{request}: {why:#}"),
                         Some(request),
                         json,

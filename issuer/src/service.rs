@@ -21,11 +21,15 @@ pub enum Service {
     Figures,
     /// What keeps the machines' tunnel, on worker machines.
     Tunnel,
+    /// The driver of a machine's VMs, on worker machines.
+    VmQemu,
+    /// The driver of a machine's disks for VMs, on worker machines.
+    StorageLocal,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Service; 7] = [
+    pub const ALL: [Service; 9] = [
         Service::Felixd,
         Service::Broker,
         Service::ControlPlane,
@@ -33,6 +37,8 @@ impl Service {
         Service::Credentials,
         Service::Figures,
         Service::Tunnel,
+        Service::VmQemu,
+        Service::StorageLocal,
     ];
 
     /// The kinds this service holds, in wire order.
@@ -50,6 +56,8 @@ impl Service {
             Service::Credentials => &[Kind::Credentials, Kind::CredentialsClient],
             Service::Figures => &[Kind::FiguresClient],
             Service::Tunnel => &[Kind::TunnelClient],
+            Service::VmQemu => &[Kind::VmQemuClient],
+            Service::StorageLocal => &[Kind::StorageLocalClient],
         }
     }
 
@@ -62,7 +70,9 @@ impl Service {
             | Kind::BrokerControlPlaneClient
             | Kind::CredentialsClient
             | Kind::FiguresClient
-            | Kind::TunnelClient => Some(Service::of(kind)),
+            | Kind::TunnelClient
+            | Kind::VmQemuClient
+            | Kind::StorageLocalClient => Some(Service::of(kind)),
             Kind::BrokerTls
             | Kind::BrokerInternal
             | Kind::ControlPlaneApi
@@ -85,6 +95,27 @@ impl Service {
             Kind::Credentials | Kind::CredentialsClient => Service::Credentials,
             Kind::FiguresClient => Service::Figures,
             Kind::TunnelClient => Service::Tunnel,
+            Kind::VmQemuClient => Service::VmQemu,
+            Kind::StorageLocalClient => Service::StorageLocal,
+        }
+    }
+
+    /// The group that only this service of the machine `node` is in, for a
+    /// right over what is that machine's alone: a broker over its node, a
+    /// driver over its claim on its machine. Only a broker's begins with
+    /// `node-`, so no machine's name turns a driver's group into another
+    /// machine's broker's.
+    #[must_use]
+    pub fn node_group(self, node: &str) -> Option<String> {
+        match self {
+            Service::Broker => Some(format!("node-{node}")),
+            Service::VmQemu | Service::StorageLocal => Some(format!("{}-node-{node}", self.name())),
+            Service::Felixd
+            | Service::ControlPlane
+            | Service::StorageReplicated
+            | Service::Credentials
+            | Service::Figures
+            | Service::Tunnel => None,
         }
     }
 
@@ -100,6 +131,8 @@ impl Service {
             Service::Credentials => "credentials",
             Service::Figures => "figures",
             Service::Tunnel => "tunnel",
+            Service::VmQemu => "vm-qemu",
+            Service::StorageLocal => "storage-local",
         }
     }
 }

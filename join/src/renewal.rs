@@ -46,6 +46,10 @@ pub enum Service {
     Figures,
     /// What keeps the tunnel's peers.
     Tunnel,
+    /// The driver of a machine's VMs.
+    VmQemu,
+    /// The driver of a machine's disks for VMs.
+    StorageLocal,
 }
 
 impl Service {
@@ -61,6 +65,8 @@ impl Service {
             "credentials" => Some(Self::Credentials),
             "figures" => Some(Self::Figures),
             "tunnel" => Some(Self::Tunnel),
+            "vm-qemu" => Some(Self::VmQemu),
+            "storage-local" => Some(Self::StorageLocal),
             _ => None,
         }
     }
@@ -76,6 +82,8 @@ impl Service {
             Self::Credentials => "credentials",
             Self::Figures => "figures",
             Self::Tunnel => "tunnel",
+            Self::VmQemu => "vm-qemu",
+            Self::StorageLocal => "storage-local",
         }
     }
 
@@ -94,6 +102,8 @@ impl Service {
             Self::Credentials => &[Kind::Credentials, Kind::CredentialsClient],
             Self::Figures => &[Kind::FiguresClient],
             Self::Tunnel => &[Kind::TunnelClient],
+            Self::VmQemu => &[Kind::VmQemuClient],
+            Self::StorageLocal => &[Kind::StorageLocalClient],
         }
     }
 
@@ -109,6 +119,8 @@ impl Service {
             Self::Credentials => Kind::CredentialsClient,
             Self::Figures => Kind::FiguresClient,
             Self::Tunnel => Kind::TunnelClient,
+            Self::VmQemu => Kind::VmQemuClient,
+            Self::StorageLocal => Kind::StorageLocalClient,
         }
     }
 

@@ -34,7 +34,28 @@ fn the_service_names_are_the_credential_directories() {
             "storage-replicated",
             "credentials",
             "figures",
-            "tunnel"
+            "tunnel",
+            "vm-qemu",
+            "storage-local"
         ]
     );
+}
+
+#[test]
+fn only_a_brokers_group_for_its_machine_begins_with_node() {
+    // A machine may be named as another's driver would be.
+    let brokers = Service::Broker.node_group("w1-vm-qemu").unwrap();
+    assert_eq!(brokers, "node-w1-vm-qemu");
+    for service in [Service::VmQemu, Service::StorageLocal] {
+        let group = service.node_group("w1").unwrap();
+        assert_eq!(group, format!("{}-node-w1", service.name()));
+        assert!(!group.starts_with("node-"));
+    }
+    // And no service's own group is another's for some machine.
+    for a in Service::ALL {
+        for b in Service::ALL {
+            let prefix = b.node_group("").unwrap_or_else(|| "none/".to_owned());
+            assert!(!a.name().starts_with(&prefix), "{a:?} {b:?}");
+        }
+    }
 }

@@ -399,9 +399,7 @@ impl Assertions {
         // The service comes from the certificate's kind, never the request.
         let service = Service::principal(who.kind).ok_or(Why::Kind)?;
         let mut groups = vec![service.name().to_owned()];
-        if service == Service::Broker {
-            groups.push(format!("node-{}", who.node));
-        }
+        groups.extend(service.node_group(&who.node));
         let subject = format!(
             "nl/{}/{}/{}",
             who.node,

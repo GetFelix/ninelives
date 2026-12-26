@@ -331,6 +331,8 @@ from its registry, never taken from the request.
 | Credentials client | cluster | URI `felix:principal:<credentials principal>` | client | credentials (core) | `client.pem`, `client.key` |
 | Figures client | cluster | URI `felix:principal:<figures principal>` | client | figures (every role) | `client.pem`, `client.key` |
 | Tunnel client | cluster | URI `felix:principal:<tunnel principal>` | client | tunnel (worker) | `client.pem`, `client.key` |
+| VM driver client | cluster | URI `felix:principal:<vm-qemu principal>` | client | vm-qemu (worker) | `client.pem`, `client.key` |
+| Disk driver client | cluster | URI `felix:principal:<storage-local principal>` | client | storage-local (worker) | `client.pem`, `client.key` |
 
 A worker holds a storage peer certificate because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the
@@ -339,13 +341,14 @@ storage-replicated plugin; core and storage machines hold none
 the plugin's service the `credentials/storage-replicated/` directory the
 join writes into.
 
-`nl-credentials`, `nl-figures` and `nl-tunnel` each reach Felix as a principal
-of their own, as 0009 has it, so each has a client certificate. What
+`nl-credentials`, `nl-figures`, `nl-tunnel` and the drivers of vm-qemu and
+storage-local each reach Felix as a principal of their own, as 0009 has it, so
+each has a client certificate. What
 `nl-credentials` signs with is a second one, under a root that signs nothing
 else, so that whether a statement comes from a core machine is a question of
 which key signed ([credentials.md](credentials.md#the-core-machines-keys)).
 
-An image may be without one of these four services, storage-replicated's
+An image may be without one of these services, storage-replicated's
 included. Then there is no directory for it, the join writes nothing there, and
 the key made for it is gone with the rest of `join/pending`. The issuer still
 signs by role alone, since it doesn't know the image. A machine whose image
@@ -734,7 +737,7 @@ Kinds on the wire, in the order of [Certificates per role](#certificates-per-rol
 `1` felixd client, `2` broker client listener, `3` broker internal, `4`
 broker control-plane client, `5` control-plane API, `6` control-plane Raft,
 `7` storage peer, `8` credentials, `9` credentials client, `10` figures client,
-`11` tunnel client.
+`11` tunnel client, `12` VM driver client, `13` disk driver client.
 Every message has one encoding, so a frame that reads as a message encodes
 back to the same bytes.
 
@@ -956,6 +959,12 @@ so formation grants felixd's node role to `group:<iss>#felixd` once, and the
 operator's token command grants `node.manage` over `node:<id>` to
 `group:<iss>#node-<id>`, through a role of that node's own, when it creates
 a storage or core token ([formation](formation.md#a-storage-machine-joined-after-formation)).
+A worker's two drivers have the same need: felixd takes a driver's word for the
+machine whose claim it holds, `<id>.vm-qemu` or `<id>.storage-local`, so no
+machine may hold another's. A driver is in the group of its service, and in
+`<service>-node-<id>`, to which the token command grants that one claim. Only a
+broker's group begins with `node-`, so a machine called `w1-vm-qemu` shares none
+with the driver of `w1`.
 
 The issuer holds no Felix token or admin credential, but its assertion key is
 a Felix credential in effect: it can sign any subject with any group of its

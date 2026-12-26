@@ -387,6 +387,92 @@ fn nothing_new_goes_to_a_machine_that_is_quiet() {
     assert_eq!(volume["host"], "b");
 }
 
+/// Nothing new goes to a machine that is to reboot or power off, from the moment
+/// that it is granted until both its drivers have started again, or until it is
+/// clear that it won't stop.
+#[test]
+fn nothing_new_goes_to_a_machine_that_is_about_to_stop() {
+    let mut run = cluster();
+    let start = run.at_ms;
+    let create = |run: &mut Run, name: &str| {
+        on(&run.asked("vm/create", name, web()), To::Answers)[0]
+            .1
+            .clone()
+    };
+    let says = |run: &mut Run, epoch: u64, plugin: &str| {
+        let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 8192,
+            "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+        let key = format!("{plugin}.host.b");
+        let who = principal(ISSUER, "b", INC, plugin);
+        let said = event("b", &key, epoch, has);
+        let out = run.take(&format!("obs.{plugin}"), &key, &said, who.as_deref());
+        assert_eq!(out, Ok(vec![]));
+    };
+    let stop =
+        |ms: u64| json!({"boot": "2c91a4d8-0e71-4f0a-9b55-3a1d6c0e8f21", "deadline": ms / 1000});
+    assert_eq!(create(&mut run, "one")["host"], "b");
+    assert_eq!(run.asked("node/reboot", "b", stop(start + 300_000)), []);
+    let two = create(&mut run, "two");
+    assert_eq!(two["host"], "a");
+    assert_eq!(
+        two["passed"],
+        json!([{"host": "b", "reason": "about to reboot or power off"}])
+    );
+    // Its drivers go on until it stops. One that starts again alone isn't the
+    // machine being back.
+    says(&mut run, 3, "vm-qemu");
+    says(&mut run, 4, "storage-local");
+    assert_eq!(create(&mut run, "three")["host"], "a");
+    says(&mut run, 4, "vm-qemu");
+    assert_eq!(create(&mut run, "four")["host"], "b");
+
+    // One that never stops, by a request whose deadline is too far ahead: it
+    // counts from the longest that nl-ops would take.
+    assert_eq!(
+        run.asked("node/poweroff", "b", stop(start + 86_400_000)),
+        []
+    );
+    let until = start + 900_000 + crate::pick::QUIET_MS;
+    for (at, host) in [(until - 1, "a"), (until, "b")] {
+        run.at_ms = at;
+        for plugin in ["vm-qemu", "storage-local"] {
+            says(&mut run, 4, plugin);
+            let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 4096,
+                "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+            run.said(
+                &format!("obs.{plugin}"),
+                "a",
+                &format!("{plugin}.host.a"),
+                has,
+            );
+        }
+        assert_eq!(create(&mut run, &format!("at-{host}"))["host"], host);
+    }
+    // Installed anew it is another machine, which nobody asked to stop.
+    assert_eq!(run.asked("node/reboot", "b", stop(until)), []);
+    assert_eq!(create(&mut run, "five")["host"], "a");
+    for plugin in ["vm-qemu", "storage-local"] {
+        let inc = "f".repeat(32);
+        let has = json!({"incarnation": inc, "vcpus": 8, "memory_mib": 8192,
+            "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+        let key = format!("{plugin}.host.b");
+        let who = principal(ISSUER, "b", &inc, plugin);
+        run.take(
+            &format!("obs.{plugin}"),
+            &key,
+            &event("b", &key, 4, has),
+            who.as_deref(),
+        )
+        .unwrap();
+    }
+    assert_eq!(create(&mut run, "six")["host"], "b");
+    // One nobody knows, and one without a deadline.
+    assert_eq!(run.asked("node/reboot", "x", stop(start)), []);
+    let bad = json!({"format": 1, "request": 1, "outcome": "granted", "requester": "p:ann",
+        "type": "ninelives:node/reboot@1", "key": "b", "body": {}});
+    assert!(run.take(DECISIONS, "b", &bad, None).is_err());
+}
+
 #[test]
 fn settings_are_checked() {
     for bad in [

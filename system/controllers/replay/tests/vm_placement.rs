@@ -152,6 +152,10 @@ fn native(controller: &mut Controller, settings: &Settings, offset: u64, r: &Rec
 fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
     let by = ["p:ann", "p:ann", "p:ben"][usize::try_from(roll(3)).unwrap()];
     let (vm, volume) = (format!("vm{}", roll(8)), format!("d{}", roll(6)));
+    if roll(40) == 0 {
+        let body = json!({"boot": "x", "deadline": T / 1000 + at * 10 + 60});
+        return asked(at, by, "node/reboot", "b", body);
+    }
     let nics = json!([{"network": "prod"}, {"network": "lab"}]);
     match roll(12) {
         0..=2 => {
@@ -197,7 +201,8 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
     for host in ["a", "b", "c"] {
         first.extend(machine(host, 16, 16_384));
     }
-    let (mut answers, mut running, mut rejected, mut quiet) = (0, 0, 0, 0);
+    let (mut answers, mut running, mut rejected) = (0, 0, 0);
+    let (mut quiet, mut stops) = (0, 0);
     for n in 0..900 {
         let mut record = match first.pop_front() {
             Some(first) => first,
@@ -226,14 +231,15 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                 answers += out.iter().filter(|(name, ..)| name == "answers").count();
                 running += out.iter().filter(|(.., v)| v.contains("\"spec\":")).count();
                 quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
+                stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
                 drivers.told(&out);
             }
             Err(_) => rejected += 1,
         }
     }
     assert!(
-        answers > 300 && running > 30 && rejected > 20 && quiet > 20,
-        "{answers} {running} {rejected} {quiet}"
+        answers > 300 && running > 30 && rejected > 20 && quiet > 20 && stops > 5,
+        "{answers} {running} {rejected} {quiet} {stops}"
     );
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();

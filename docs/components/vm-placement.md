@@ -38,7 +38,7 @@ All read in the workload's merge order.
 
 | Input | Read as |
 |---|---|
-| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; each with its body. Other types are passed over. A body that does not read is refused with its reason |
+| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network. A VM keeps the VLAN its NICs were given until it is reconfigured |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
 | storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`absent`, `deleted`) |
@@ -153,6 +153,12 @@ minutes are counted between the times that the broker put on the records, so a
 replay decides the same. A machine that goes off is still given VMs until then, and
 those wait for it.
 
+**A machine that is asked to stop** by a granted `ninelives:node/reboot@1` or
+`poweroff@1` ([nl-ops.md](nl-ops.md)) gets nothing new from that moment, until
+both its drivers have claimed the machine anew. If that doesn't come, because
+`nl-ops` didn't act, it is until five minutes after the request's deadline. By
+then a machine that did stop is quiet.
+
 ## A volume's life
 
 1. **Made by itself** (`volume/create@1`): on no machine, or on the one the
@@ -248,8 +254,8 @@ between (`if`), come next.
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). Until then
   whoever may make volumes can make so many that the controller's snapshot no
   longer fits its limit ([README](../../system/controllers/README.md#running-it)).
-- **A machine that an operator takes out.** Before a planned reboot nothing new should
-  go there from the moment it is asked for, and a machine that is taken out of the
-  cluster should be forgotten. Both are requests about a machine that the
-  controller doesn't read yet.
+- **A machine taken out of the cluster** stays in the list as quiet, with what it
+  had on it. No request says yet that it is gone for good.
+- **A drain.** felixd's `drains` cache isn't on the log, so a machine that an
+  operator drains still gets VMs.
 - **`fx why` and `fx what-if`** over its answers.

@@ -111,6 +111,9 @@ struct Driver {
     epoch: u64,
     /// When it last said what the machine has.
     heard_ms: u64,
+    /// Until when the machine counts as about to stop, for this driver: one that
+    /// has claimed the machine again since is back. 0 if it wasn't asked to.
+    stops_ms: u64,
     facts: Facts,
 }
 
@@ -175,6 +178,13 @@ impl Controller {
             return Ok(Vec::new());
         }
         let kind = decision.kind.unwrap_or_default();
+        if STOPS.contains(&kind.as_str()) {
+            let deadline = decision.body.get("deadline").and_then(Value::as_u64);
+            let (Some(host), Some(deadline)) = (decision.key, deadline) else {
+                return Err(NotTaken::Unreadable("a stop without a machine or deadline"));
+            };
+            return Ok(self.stops(&host, deadline, read.at_ms));
+        }
         let Some(action) = crate::placement::action(&kind, &decision.body) else {
             return Ok(Vec::new());
         };
@@ -192,6 +202,18 @@ impl Controller {
             name,
             action,
         }))
+    }
+
+    /// `host` is to reboot or power off by `deadline`, in Unix seconds. It isn't
+    /// stopped after that, and one that did stop is quiet soon.
+    fn stops(&mut self, host: &str, deadline: u64, at_ms: u64) -> Vec<Output> {
+        let last = at_ms.saturating_add(MAX_AHEAD_MS);
+        let until = deadline.saturating_mul(1000).min(last);
+        let drivers = self.drivers.get_mut(host);
+        for driver in drivers.into_iter().flat_map(BTreeMap::values_mut) {
+            driver.stops_ms = until.saturating_add(crate::pick::QUIET_MS);
+        }
+        self.tell(host)
     }
 
     /// What ipam writes of a network. Its leases are for others.
@@ -274,13 +296,23 @@ impl Controller {
         {
             return Vec::new();
         }
+        let same = |d: &&Driver| d.principal == publisher && d.epoch == event.epoch;
         let driver = Driver {
             principal: publisher.to_owned(),
             epoch: event.epoch,
             heard_ms,
+            stops_ms: drivers.get(plugin).filter(same).map_or(0, |d| d.stops_ms),
             facts,
         };
         drivers.insert(plugin.to_owned(), driver);
+        self.tell(&event.host)
+    }
+
+    /// Gives the placement what the drivers of `host` said of it.
+    fn tell(&mut self, host: &str) -> Vec<Output> {
+        let Some(drivers) = self.drivers.get(host) else {
+            return Vec::new();
+        };
         let of = |plugin| drivers.get(plugin).map(|d| &d.facts);
         let machine = Machine {
             vcpus: of("vm-qemu").map_or(0, |f| f.vcpus),
@@ -289,9 +321,10 @@ impl Controller {
             labels: of("vm-qemu").map_or_else(BTreeSet::new, |f| f.labels.clone()),
             plugins: drivers.keys().cloned().collect(),
             heard_ms: drivers.values().map(|d| d.heard_ms).min().unwrap_or(0),
+            stops_ms: drivers.values().map(|d| d.stops_ms).max().unwrap_or(0),
         };
         self.placement.step(Input::Machine {
-            host: event.host.clone(),
+            host: host.to_owned(),
             facts: Some(machine),
         })
     }
@@ -303,6 +336,11 @@ impl Controller {
             "vms": vms, "volumes": volumes})
     }
 }
+
+/// The requests that stop a machine (nl-ops.md).
+const STOPS: [&str; 2] = ["ninelives:node/reboot@1", "ninelives:node/poweroff@1"];
+/// The furthest ahead that such a request's deadline may be (nl-ops.md, O3).
+const MAX_AHEAD_MS: u64 = 900 * 1000;
 
 const ANOTHER: &str = "it isn't from that machine's driver";
 

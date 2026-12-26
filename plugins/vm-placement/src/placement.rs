@@ -186,7 +186,10 @@ impl std::fmt::Display for Refusal {
             Self::NotTheirs(v) => write!(f, "{v} isn't its owner's"),
             Self::Apart(a, b) => write!(f, "its volumes are on {a} and {b}"),
             Self::NoRoomOn(host, r) => write!(f, "its volumes are on {host}, which {r}"),
-            Self::MachineDown(host) => write!(f, "its volumes are on {host}, which is down"),
+            Self::MachineDown(host) => write!(
+                f,
+                "its volumes are on {host}, which is off or about to stop"
+            ),
             Self::NotLarger => f.write_str("a volume only grows"),
             Self::NotOffered(what) => write!(f, "{what} is not offered yet"),
         }
@@ -931,12 +934,13 @@ impl Placement {
             .fold(Need::default(), Need::plus)
     }
 
-    /// Whether `host` may be off, so that nothing new goes there. What is there
-    /// already can still be changed: that is done once it is back.
-    fn is_quiet(&self, host: &str) -> bool {
+    /// Whether `host` may be off or is about to stop, so that nothing new goes
+    /// there. What is there already can still be changed: that is done once it is
+    /// back.
+    fn is_closed(&self, host: &str) -> bool {
         self.machines
             .get(host)
-            .is_some_and(|m| m.quiet(self.now_ms).is_some())
+            .is_some_and(|m| m.closed(self.now_ms).is_some())
     }
 
     fn choose(
@@ -989,7 +993,7 @@ impl Placement {
         };
         let need = ask.base().plus(self.added(&disks));
         let (host, passed) = match fixed {
-            Some(host) if self.is_quiet(&host) => {
+            Some(host) if self.is_closed(&host) => {
                 let down = Refusal::MachineDown(host);
                 return refused(cause, Of::Vm, name, down, Vec::new());
             }

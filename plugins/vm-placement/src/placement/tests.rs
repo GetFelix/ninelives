@@ -25,6 +25,7 @@ fn machine(memory_mib: u64) -> Machine {
         labels: BTreeSet::new(),
         plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
         heard_ms: 0,
+        stops_ms: 0,
     }
 }
 

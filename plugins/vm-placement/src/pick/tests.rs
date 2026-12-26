@@ -10,6 +10,7 @@ fn machine(vcpus: u32, memory_mib: u64, labels: &[&str]) -> Machine {
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
         plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
         heard_ms: 0,
+        stops_ms: 0,
     }
 }
 

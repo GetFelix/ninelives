@@ -28,6 +28,9 @@ pub struct Machine {
     /// When it was last heard from, in milliseconds: the last word of the
     /// driver that has been silent longest.
     pub heard_ms: u64,
+    /// Until when it counts as about to stop, in milliseconds: it was asked to,
+    /// and hasn't been back since. 0 if it wasn't asked.
+    pub stops_ms: u64,
 }
 
 /// How long a machine is counted on after its last word. Its drivers say every
@@ -44,8 +47,12 @@ impl Machine {
         }
     }
 
-    /// Why nothing new goes there at `now_ms`, if it is quiet: it may be off.
-    pub fn quiet(&self, now_ms: u64) -> Option<Reason> {
+    /// Why nothing new goes there at `now_ms`, whatever its room: it is about
+    /// to stop, or it is quiet and may be off.
+    pub fn closed(&self, now_ms: u64) -> Option<Reason> {
+        if now_ms < self.stops_ms {
+            return Some(Reason::Stops);
+        }
         let silent = now_ms.saturating_sub(self.heard_ms);
         let minutes = silent / 60_000;
         (silent > QUIET_MS).then_some(Reason::Quiet { minutes })
@@ -66,6 +73,8 @@ pub enum Reason {
     NoPlugin(&'static str),
     /// Not a word from it for this long.
     Quiet { minutes: u64 },
+    /// A person has it rebooted or powered off.
+    Stops,
     /// It lacks this label.
     NoLabel(String),
     /// Too few vCPUs left: left, asked.
@@ -83,6 +92,7 @@ impl std::fmt::Display for Reason {
         match self {
             Self::NoPlugin(p) => write!(f, "does not run {p}"),
             Self::Quiet { minutes } => write!(f, "not heard from for {minutes} minutes"),
+            Self::Stops => f.write_str("about to reboot or power off"),
             Self::NoLabel(l) => write!(f, "has no label {l}"),
             Self::Vcpus { left, asked } => write!(f, "{left} vCPUs left, {asked} asked"),
             Self::Memory { left, asked } => write!(f, "{left} MiB left, {asked} MiB asked"),
@@ -155,8 +165,8 @@ pub fn choose(
     let mut passed_over = Vec::new();
     for (name, machine) in machines {
         let p = promised.get(name).copied().unwrap_or_default();
-        let quiet = machine.quiet(now_ms);
-        match quiet.or_else(|| passed(machine, p.need, need, labels)) {
+        let closed = machine.closed(now_ms);
+        match closed.or_else(|| passed(machine, p.need, need, labels)) {
             Some(reason) => passed_over.push((name.clone(), reason)),
             None => {
                 let left = machine.room().minus(p.need.plus(need)).memory_mib;

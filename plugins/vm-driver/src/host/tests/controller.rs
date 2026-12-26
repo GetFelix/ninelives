@@ -77,6 +77,7 @@ impl Hypervisor for Vms {
             stands: false,
             by_guest: false,
             full: false,
+            attach_refused: None,
             now: 0,
         })
     }

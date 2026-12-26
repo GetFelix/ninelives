@@ -286,6 +286,8 @@ impl Placement {
                 stop: None,
                 says: None,
                 leases: BTreeMap::new(),
+                // The same ISOs: they are shared, and never written.
+                cds: original.cds.clone(),
                 restarts: 0,
                 start: 0,
             };

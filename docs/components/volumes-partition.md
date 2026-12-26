@@ -1,10 +1,11 @@
 # The volumes partition: an empty XFS with no tool on the machine
 
-Status: **Proposed.** Partly built: the templates' build (`scripts/volumes_templates.py`)
-and PID 1's side as decisions tested on a file (`init/src/volumes.rs`): what the first
-block is, what to do, which template, and the writes in order. The partitions in the
-image, the image check, and PID 1 doing it at boot (with `made`, the mount and the grow)
-come with the compute image. It answers what
+Status: **Proposed.** Partly built: the templates' build (`scripts/volumes_templates.py`),
+PID 1's side as decisions tested on a file (`init/src/volumes.rs`): what the first
+block is, what to do, which template, and the writes in order; and the compute image
+(`NL_PROFILE=compute`, [image.md](image.md#partition-layout)) with both partitions, the
+templates in its root and the image check. PID 1 doing it at boot (with `made`, the
+mount and the grow) comes next. It answers what
 [0033](../decisions/0033-vm-volumes-on-xfs.md) left to the image's design, for
 [#584](https://github.com/GetFelix/ninelives/issues/584). The probe is
 [empty-xfs](../experiments/empty-xfs/README.md).
@@ -30,11 +31,12 @@ the largest that fits, and the kernel grows it to the partition.
 
 ### In the build
 
-`mkfs.xfs` runs from the tools set, on a sparse file on a tmpfs, for 512 MiB and each
-doubling to 4 TiB:
+`mkfs.xfs` runs from the tools set (`xfsprogs`, in the build container only), on a
+sparse file on a tmpfs that the build mounts in a namespace of its own, for 512 MiB and
+each doubling to 4 TiB:
 
-- 4 allocation groups, a log of 256 MiB (64 MiB under 2 GiB), sectors and blocks of
-  4,096 bytes, no discard;
+- 4 allocation groups (5 at 4 TiB, since a group holds a block less than 1 TiB), a
+  log of 256 MiB (64 MiB under 2 GiB), sectors and blocks of 4,096 bytes, no discard;
 - every feature named in a file, as `data-mke2fs.conf` does, reflink among them;
 - label `nl-volumes` (XFS takes 12 characters), and a UUID from the target's
   `disk_seed`.
@@ -74,7 +76,8 @@ marker with the superblock, sync. Then `made` goes to `$DATA`, synced, and only 
 it mounted. That one sector is the moment it becomes a file system.
 
 **Growing** is `XFS_IOC_FSGROWFSDATA` on the mounted file system. The kernel's journal
-covers it. 4 groups become 8 at most; above 4 TiB there is one for each TiB.
+covers it. 4 groups become 8 at most; above 4 TiB the groups are those of the 4 TiB
+template, a fifth of 4 TiB each.
 
 **Mounted** with `nosuid`, `nodev` and `noexec`.
 
@@ -137,5 +140,6 @@ made, the partition behind it isn't moved again.
 - **The same for `ninelives-data`.** data.md plans for a program that formats the
   encrypted partition at first boot (S16). `mkfs.xfs` on a device needs `CAP_SYS_ADMIN`,
   found while trying this. Templates written by PID 1 need no program there either.
-- **Disks above 16 TiB or so** get many groups of 1 TiB. That is XFS's own limit for a
-  group and is what `mkfs.xfs` would do as well.
+- **Disks above 16 TiB or so** get many groups of a fifth of 4 TiB, as grown from the
+  largest template. XFS's own limit for a group is a block under 1 TiB, so `mkfs.xfs` on
+  such a disk would make groups only a little larger.

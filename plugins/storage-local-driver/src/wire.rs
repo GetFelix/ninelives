@@ -147,10 +147,8 @@ pub fn state(seen: &Observed) -> &'static str {
 
 /// A volume's status for its observed entry (storage-local.md): what it
 /// is, its length, its owner, the epoch it is attached at, and the machine.
-/// `absent` and `deleted` are both gone to the placement controller. A volume of
+/// Only `deleted` is gone to the placement controller. A volume of
 /// a try names its copy, and may be `ended`, emptied for the room, or `unmade`.
-/// A `lost` one of which a file or a record is `left` isn't gone until its delete
-/// has removed that.
 pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
     match &seen.record {
         Some(r) if !r.deleted => {
@@ -164,16 +162,7 @@ pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
             if let (Some(of), Some(map)) = (&r.of_try, status.as_object_mut()) {
                 map.insert("try".to_owned(), json!(of.copy.as_str()));
             }
-            if seen.file_length.is_none()
-                && r.of_try.is_none()
-                && let Some(map) = status.as_object_mut()
-            {
-                map.insert("left".to_owned(), json!("record"));
-            }
             status
-        }
-        None if seen.file_length.is_some() => {
-            json!({"state": state(seen), "left": "file", "hosts": [host]})
         }
         _ => json!({"state": state(seen), "hosts": [host]}),
     }

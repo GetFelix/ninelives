@@ -100,6 +100,11 @@ fn decisions() {
         d(Some(&Desired::Deleted { version: None }), &seen(None)),
         Next::Wait
     );
+    // The controller's word uses up the id of one that was never made.
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: Some(4) }), &seen(None)),
+        step("delete")
+    );
     // Off the list: let go, never deleted.
     assert_eq!(
         decide(
@@ -166,9 +171,9 @@ fn a_volume_that_was_made_before_is_never_made_again_empty() {
         ));
         assert_eq!(state(&seen(None)), "lost");
         assert_eq!(next(&want, &seen(None), acted_on), Next::Wait);
-        // Deleted by a person, it is gone.
+        // Deleted by a person, that is written down, and then it is gone.
         let deleted = Desired::Deleted { version: Some(10) };
-        assert_eq!(next(&deleted, &seen(None), acted_on), Next::Wait);
+        assert_eq!(next(&deleted, &seen(None), acted_on), step("delete"));
         assert_eq!(state(&seen(None)), "absent");
     }
     // Its file without its record, and its record without its file.

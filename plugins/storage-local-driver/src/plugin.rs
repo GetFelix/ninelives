@@ -197,13 +197,16 @@ pub fn decide(
     let record = seen.record.as_ref();
     match desired {
         None => Next::Wait,
-        Some(Desired::Deleted { .. }) => match record {
-            Some(r) if !r.deleted => Next::Step("delete".to_owned()),
-            // A file whose record was lost, or that a crash kept.
-            _ if seen.file_length.is_some() => Next::Step("delete".to_owned()),
-            // Gone, or never made: reported so, and the controller takes it
-            // off the list.
-            _ => Next::Wait,
+        Some(Desired::Deleted { version }) => match record {
+            // Gone: reported so, and the controller takes it off the list. A
+            // file that a crash kept goes first.
+            Some(r) if r.deleted && seen.file_length.is_none() => Next::Wait,
+            // Nothing here, and no word of the controller's that it is deleted:
+            // it may be about to ask for it.
+            None if seen.file_length.is_none() && version.is_none() => Next::Wait,
+            // One that isn't here too, lost or never made: the record that it is
+            // deleted uses up its id, and is what the controller waits for.
+            _ => Next::Step("delete".to_owned()),
         },
         Some(Desired::Set { value, .. }) => {
             let Ok(wanted) = wire::volume_wanted(value) else {

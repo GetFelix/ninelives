@@ -168,11 +168,14 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
-       fx volume create <name> --size <GiB> [--image <namespace>/<name>]
+       fx volume create <name> --size <GiB> [--copies 1|2]
+             [--image <namespace>/<name>]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
        fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
        fx volume delete <name> [--wait-secs <n>] [--json] [settings]
+       fx volume use-copy <volume> --machine <id> --machine-off
+             [--wait-secs <n>] [--json] [settings]
        fx volume attach <volume> <vm> [--serial <serial>] [--wait-secs <n>]
              [--json] [settings]
        fx volume detach <volume> <vm> [--wait-secs <n>] [--json] [settings]
@@ -199,6 +202,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
        fx vm start <name> [--wait-secs <n>] [--json] [settings]
        fx vm stop <name> [--force | --within <seconds>] [--wait-secs <n>]
+             [--json] [settings]
+       fx vm restart <name> [--force | --within <seconds>] [--wait-secs <n>]
              [--json] [settings]
        fx vm delete <name> --volumes keep|delete [--wait-secs <n>] [--json]
              [settings]
@@ -359,7 +364,8 @@ the answer of vm-placement, for volumes and VMs, or of the address
 controller, for networks. A refusal prints the word a program compares and
 the reason, from whichever said no; it exits 1. volume create makes a volume
 on no machine until the first VM that uses it, unless --machine or --label
-says where now; --size is in GiB. A volume only grows. attach and detach read
+says where now; --size is in GiB. With --copies 2 it is kept on two machines,
+and its VM can start on either. A volume only grows. attach and detach read
 the VM's description as admission last granted it and send it whole, with
 one disk or card more or less, as a reconfigure that names the latest
 request about the VM, so a change someone made in between is refused, not

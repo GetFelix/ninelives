@@ -123,7 +123,7 @@ refused. A path names exactly one stream.
 | `fx stop /proc/<id>` | `workloads`, the workload's spec record on `sys.specs`, and admission's decisions on `wl.admission.out` | One request on `sys.intake` | [`fx stop`](#fx-stop) |
 | `fx library list`, `fx library show <publisher>/<name>` | `views` in `system`, and `wl.library.out` there for an entry too large for the cache; with no connection, nothing | Nothing | [`fx library`](#fx-library) |
 | `fx library start <publisher>/<name> --as <app>` | The entry, as `show`; `workloads`, `modules`, `nodes`, `drains`, `leases`, the streams it is given, and admission's decision on `wl.admission.out` | One request on `sys.intake`, and with `--module` the module to `modules` if it is not there | [`fx library`](#fx-library) |
-| `fx volume create\|grow\|delete <name>`, `fx network create\|delete <name>`, `fx vm create\|start\|stop\|delete <name>` | `wl.admission.out` and the controller's output stream, `wl.vm-placement.out` or `wl.ipam.out`, in `system` | One typed request on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
+| `fx volume create\|grow\|delete\|use-copy <name>`, `fx network create\|delete <name>`, `fx vm create\|start\|stop\|restart\|delete <name>` | `wl.admission.out` and the controller's output stream, `wl.vm-placement.out`, `wl.volume-copies.out` or `wl.ipam.out`, in `system` | One typed request on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx volume attach\|detach <volume> <vm>`, `fx network attach\|detach <network> <vm>`, `fx vm reconfigure <name>` | The same, and first admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes | One `ninelives:vm/reconfigure@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network), [`fx vm`](#fx-vm) |
 | `fx network change <name>` | The same, and first `wl.ipam.out` for the network's record and admission's last 65,536 records for the latest request about it | One `ninelives:network/change@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx image upload <file>`, `fx image list`, `fx image delete <name>` | The view of `images`, `views/images/out`, and `wl.admission.out`, `wl.images.out` and `plg.vm.images.links.reply` in `system` | `ninelives:image/create@1`, `finish@1`, `delete@1`, `upload-links@1` and `delete-link@1` on `sys.intake` in `system`; and the image, encrypted, to the cluster's bucket by signed links | [vm-images.md](vm-images.md#fx) |
@@ -908,9 +908,10 @@ Volumes and networks are made by name and given to VMs
 sends one typed request and waits for what came of it.
 
 ```
-fx volume create pgdata --size 100GiB [--image default/debian-13] [--machine node-2] [--label ssd]...
+fx volume create pgdata --size 100GiB [--copies 2] [--image default/debian-13] [--machine node-2] [--label ssd]...
 fx volume grow pgdata --size 200GiB
 fx volume delete pgdata
+fx volume use-copy pgdata --machine node-2 --machine-off
 fx volume attach pgdata db [--serial pg]
 fx volume detach pgdata db
 fx network create office --lan --subnet 192.168.1.0/24 --pool 192.168.1.200-192.168.1.239 \
@@ -924,9 +925,10 @@ fx network detach lab db
 
 | Command | Type | Key | Body |
 |---|---|---|---|
-| `volume create` | `ninelives:volume/create@1` | the volume | `size_gib`; `image`?; `on`? with `machine` and `labels` |
+| `volume create` | `ninelives:volume/create@1` | the volume | `size_gib`; `copies`?, 2 for one kept on two machines ([storage-replicated](storage-replicated.md)); `image`?; `on`? with `machine` and `labels` |
 | `volume grow` | `ninelives:volume/grow@1` | the volume | `size_gib` |
 | `volume delete` | `ninelives:volume/delete@1` | the volume | nothing |
+| `volume use-copy` | `ninelives:volume/use-copy@1` | the volume | `{"machine", "confirmed_off": true}`: the copy there is the volume now, whatever it lacks ([storage-replicated](storage-replicated.md)). `--machine-off` is the word that the machine that had the volume is off, and nothing is sent without it. `volume-copies` answers |
 | `network create` | `ninelives:network/create@1` | the network | `kind` (`private`, or `lan` with `--lan`); `subnet`; `pool`; `gateway`?; `dns`?; `vlan`? |
 | `network change` | `ninelives:network/change@1`, with `if` | the network | `subnet`; `pool`; `gateway`?; `dns`?; `vlan`?: the network whole, without `kind` |
 | `network delete` | `ninelives:network/delete@1` | the network | nothing |
@@ -1056,6 +1058,7 @@ fx vm create db --vcpus 2 --memory 2GiB --image public/debian-13 --disk new:20Gi
 fx vm create db -f db.json
 fx vm start db
 fx vm stop db [--force | --within 30]
+fx vm restart db [--force | --within 30]
 fx vm delete db --volumes keep|delete
 fx vm reconfigure db [--vcpus 4] [--memory 8GiB]
 fx vm describe db > db.json
@@ -1067,6 +1070,7 @@ fx vm reconfigure db -f db.json [--if 41]
 | `vm create` | `ninelives:vm/create@1` | `vcpus`; `memory_mib`; `disks`; `nics`?; `cloud_init`?; `on`? |
 | `vm start` | `ninelives:vm/start@1` | nothing |
 | `vm stop` | `ninelives:vm/stop@1` | `{"how": "clean"}`, with `"within_s"` from `--within`; `{"how": "forced"}` with `--force` |
+| `vm restart` | `ninelives:vm/restart@1` | as `vm stop`'s; its rule asks for `vm.start` too |
 | `vm delete` | `ninelives:vm/delete@1` | `{"volumes": "keep"}` or `"delete"` |
 | `vm reconfigure` | `ninelives:vm/reconfigure@1`, with `if` | the description whole |
 

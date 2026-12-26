@@ -92,6 +92,10 @@ fn volume_requests_carry_the_bodies_vm_placement_reads() {
         body("volume", &["create", "pg", "--size", "1", "--label", "ssd"]),
         json!({"size_gib": 1, "on": {"labels": ["ssd"]}})
     );
+    // One copy is what a volume has, so it isn't said.
+    let copies = |n| body("volume", &["create", "pg", "--size", "1", "--copies", n]);
+    assert_eq!(copies("1"), json!({"size_gib": 1}));
+    assert_eq!(copies("2"), json!({"size_gib": 1, "copies": 2}));
     let grow = ask("volume", &["grow", "pgdata", "--size", "200"])
         .request()
         .unwrap();
@@ -206,6 +210,10 @@ fn attach_and_detach_are_changes_of_the_vm() {
 fn what_nobody_would_take_is_refused_before_connecting() {
     let refused = [
         ("volume", vec!["create", "pg"]),
+        (
+            "volume",
+            vec!["create", "pg", "--size", "1", "--copies", "3"],
+        ),
         ("volume", vec!["create", "pg", "--size", "0"]),
         ("volume", vec!["create", "pg", "--size", "65537"]),
         ("volume", vec!["create", "pg", "--size", "1TiB"]),
@@ -466,10 +474,10 @@ impl Requests for System {
         let decision = json!({"format": 1, "request": tail, "id": "x", "outcome": "granted",
             "type": request["type"], "key": request["key"], "body": request["body"]});
         log.put(DECIDED, tail, out("out", "x", &decision));
-        let answers = if request["type"].as_str().unwrap().contains("network/") {
-            "wl.ipam.out"
-        } else {
-            PLACEMENT
+        let answers = match request["type"].as_str().unwrap() {
+            network if network.contains("network/") => "wl.ipam.out",
+            "ninelives:volume/use-copy@1" => "wl.volume-copies.out",
+            _ => PLACEMENT,
         };
         let mut answer = self.next.take().unwrap_or(self.answer.clone());
         answer["request"] = json!(tail);
@@ -901,6 +909,44 @@ fn a_vm_is_made_and_its_machine_said() {
     let (done, sent) = send_with(changed, &stop(true, None));
     assert_eq!(sent[1]["body"], json!({"how": "forced"}));
     assert!(text(&done).ends_with("its machine ends it at once\n"));
+}
+
+#[test]
+fn a_copy_is_taken_only_with_the_word_that_the_other_machine_is_off() {
+    fn words<'a>(more: &[&'a str]) -> Vec<&'a str> {
+        [&["use-copy", "pg"][..], more].concat()
+    }
+    let whole = words(&["--machine", "node-2", "--machine-off"]);
+    assert_eq!(
+        body("volume", &whole),
+        json!({"machine": "node-2", "confirmed_off": true})
+    );
+    let without = parsed("volume", &words(&["--machine", "node-2"])).unwrap_err();
+    assert!(without.contains("--machine-off"), "{without}");
+    assert!(
+        parsed("volume", &words(&["--machine-off"]))
+            .unwrap_err()
+            .contains("--machine <id>")
+    );
+    assert!(
+        parsed("volume", &["grow", "pg", "--size", "2", "--machine-off"])
+            .unwrap_err()
+            .contains("use-copy")
+    );
+    // volume-copies has the record, so it answers.
+    let accepted = json!({"format": 1, "volume": "v1", "from": "node-2", "outcome": "accepted"});
+    let ask = Ask::VolumeUseCopy {
+        name: "pg".to_owned(),
+        machine: "node-2".to_owned(),
+    };
+    let (done, sent) = send_with(accepted, &ask);
+    assert_eq!(sent[1]["type"], "ninelives:volume/use-copy@1");
+    assert_eq!((done.sent.controller, done.code()), ("volume-copies", 0));
+    assert!(
+        text(&done).ends_with("accepted, pg is the copy on node-2 now, without what it lacked\n"),
+        "{}",
+        text(&done)
+    );
 }
 
 #[test]

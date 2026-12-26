@@ -133,6 +133,12 @@ impl<S: Read + Write> Volume<S> {
         self.state
     }
 
+    /// The ticket of the last session to the peer: a new one, after the
+    /// peer failed, has to be higher.
+    pub fn peer_ticket(&self) -> Ticket {
+        self.peer_ticket
+    }
+
     /// Whether a write or flush failed on this machine's copy: the volume is
     /// over here, and the service marks the copy (`Store`, V11).
     pub fn disk_failed(&self) -> bool {

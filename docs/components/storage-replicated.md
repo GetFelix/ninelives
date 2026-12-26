@@ -181,7 +181,9 @@ the machines' own networks reach the port, and nothing else.
 
 On a machine that runs VMs (`--vm-driver UID`), the VM driver asks on
 `/run/ninelives/storage-replicated/attach`, one line of JSON:
-`{"volume", "start", "uid"}`, the start of its VM and the pool slot's uid.
+`{"open": {"volume", "start", "uid"}}`, the start of its VM and the uid
+that will connect to the disk, or `{"close": {"volume", "start"}}` once that
+start's QEMU has stopped.
 The service checks that its copy is current and that the start is the
 newest there is and names this machine, asks `open`, and waits up to 30 s
 for the record to name this machine holder at that start (V8). It then
@@ -191,11 +193,26 @@ the record before the disk is offered. The answer is
 `{"opened": {"socket", "export", "length"}}`, the NBD socket for that start
 alone, or `{"refused": {"reason"}}` with one of `unknown`, `not-current`,
 `not-newest-start`, `not-opened`, `busy` or `failed`. Asking again for the
-same start gets the same socket. The socket takes one QEMU connection at a
-time, from the slot's uid only, until the volume is over here.
+same start gets the same socket. The socket takes one connection at a time,
+from that uid only, until the volume is over here.
 
-Not built yet: catching up, `add` and `close`, and a copy left on disk for a
-volume no longer listed here.
+While the disk is offered, the service looks every 5 s for a copy the record
+keeps and doesn't count, on a machine whose keeper answers. It opens a session
+there at a higher session number, sends what the copy lacks (the regions
+noted since the drop, or every region whose hash differs when the notes can't
+be trusted), holds writes while both copies flush, and asks `add` with the
+generation catching up began at. A refused or unanswered `add` leaves the
+copy behind, to be caught up again.
+
+A `close` flushes every copy that counts (dropping one that doesn't answer),
+asks the record to `close`, waits for it to be clean, and answers `"closed"`.
+The disk is not offered after it, whatever the record answered. A close for a
+start not offered here is `"closed"` if the record has it closed or names
+another holder or start.
+
+Not built yet: a copy left on disk for a volume no longer listed here, and
+the VM driver's side (how QEMU in its jail reaches the disk is open, see
+"Open questions").
 
 ### Files
 
@@ -442,9 +459,14 @@ placing, rebuilding and draining; standby for live migration (#337).
 
 ## Open questions
 
-- **How a slot's QEMU reaches the socket.** The socket belongs to another uid,
-  so the path has to be open to the pool's uids, with `SO_PEERCRED` as the
-  check. Decided with #345.
+- **How a slot's QEMU reaches the socket.** The VM jail of #345 gives QEMU
+  no socket syscall and its disks as descriptors, while `reconnect-delay`
+  needs a path to connect to again. Either the VM driver hands QEMU a
+  connected descriptor and a new one over QMP after a restart of the service,
+  or it carries the NBD connection itself between a socket pair it gives QEMU
+  and the service's socket, reconnecting and sending unanswered requests
+  again. The service is the same for both: it checks the uid that connects,
+  which for the second is the VM driver's own.
 - **3 s, 15 minutes and the copying cap.** Starting points, set by the
   measurements in the test plan.
 - **Whether to note written regions on disk**, so that a crash of the VM's

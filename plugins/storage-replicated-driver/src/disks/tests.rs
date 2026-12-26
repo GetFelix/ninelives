@@ -52,6 +52,10 @@ impl Asks for FakeRecord {
             Ask::Drop { copy, .. } => {
                 r.current.remove(copy);
             }
+            Ask::Add { copy, .. } => {
+                r.current.insert(copy.clone());
+            }
+            Ask::Close { .. } => r.clean = true,
             _ => {}
         }
         r.generation += 1;
@@ -164,6 +168,7 @@ fn machines(name: &str, answers: bool) -> Machines {
         a.join("disks"),
     );
     disks.within = Duration::from_millis(300);
+    disks.again = Duration::from_millis(20);
     let uid = fs::metadata(&a).unwrap().uid();
     Machines {
         disks: Arc::new(disks),
@@ -177,11 +182,22 @@ fn machines(name: &str, answers: bool) -> Machines {
 
 impl Machines {
     fn ask(&self, start: u64) -> Reply {
-        self.disks.open(&Request {
+        self.disks.answer(&Request::Open {
             volume: "v1".to_owned(),
             start,
             uid: self.uid,
         })
+    }
+
+    fn close(&self, start: u64) -> Reply {
+        self.disks.answer(&Request::Close {
+            volume: "v1".to_owned(),
+            start,
+        })
+    }
+
+    fn record(&self) -> Record {
+        self.disks.book.get("v1").unwrap().record
     }
 
     fn asked(&self) -> Vec<&'static str> {
@@ -191,6 +207,8 @@ impl Machines {
             .map(|a| match a {
                 Ask::Open { .. } => "open",
                 Ask::Drop { .. } => "drop",
+                Ask::Add { .. } => "add",
+                Ask::Close { .. } => "close",
                 _ => "other",
             })
             .collect()
@@ -290,12 +308,12 @@ fn another_copy_that_does_not_answer_is_dropped_before_the_disk_is_offered() {
 fn a_disk_is_offered_only_for_the_newest_start_here_and_a_current_copy() {
     let m = machines("refused", true);
     assert_eq!(m.ask(2), refused(Reason::NotNewestStart));
-    let unknown = Request {
+    let unknown = Request::Open {
         volume: "v2".to_owned(),
         start: 3,
         uid: m.uid,
     };
-    assert_eq!(m.disks.open(&unknown), refused(Reason::NotCurrent));
+    assert_eq!(m.disks.answer(&unknown), refused(Reason::NotCurrent));
     let mut read = m.disks.book.get("v1").unwrap();
     let ours = m.disks.store.copy_id("v1").unwrap().unwrap();
     read.record.current.remove(&ours);
@@ -303,7 +321,7 @@ fn a_disk_is_offered_only_for_the_newest_start_here_and_a_current_copy() {
     assert_eq!(m.ask(3), refused(Reason::NotCurrent));
     assert!(m.asked().is_empty());
     // Nothing was held: the volume can be asked for again.
-    assert!(m.disks.held().is_empty());
+    assert!(!m.disks.holds("v1"));
 }
 
 #[test]
@@ -321,7 +339,13 @@ fn the_vm_driver_asks_with_a_line_of_json() {
     let disks = m.disks.clone();
     let answered = std::thread::spawn(move || answer(service, &disks));
     driver
-        .write_all(format!("{{\"volume\":\"v1\",\"start\":2,\"uid\":{}}}\n", m.uid).as_bytes())
+        .write_all(
+            format!(
+                "{{\"open\":{{\"volume\":\"v1\",\"start\":2,\"uid\":{}}}}}\n",
+                m.uid
+            )
+            .as_bytes(),
+        )
         .unwrap();
     let mut reply = String::new();
     BufReader::new(&driver).read_line(&mut reply).unwrap();
@@ -332,6 +356,64 @@ fn the_vm_driver_asks_with_a_line_of_json() {
     );
     assert_eq!(reply.trim(), r#"{"refused":{"reason":"not-newest-start"}}"#);
     let (mut driver, service) = UnixStream::pair().unwrap();
-    driver.write_all(b"{\"volume\":\"v1\"}\n").unwrap();
+    driver
+        .write_all(b"{\"open\":{\"volume\":\"v1\"}}\n")
+        .unwrap();
     assert!(answer(service, &m.disks).is_err());
+}
+
+/// Waits up to 10 s for `done`.
+fn until(mut done: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("never happened");
+}
+
+#[test]
+fn a_dropped_copy_is_caught_up_and_added_once_its_keeper_answers() {
+    let m = machines("catch-up", true);
+    m.keepers.down.store(true, Ordering::SeqCst);
+    let Reply::Opened { socket, .. } = m.ask(3) else {
+        panic!("not opened");
+    };
+    // Written while the other copy is away: noted, here only.
+    assert_eq!(write_through(&socket, 65536, 0x5a), 0);
+    assert_eq!(m.bytes(&m.roots.1, 65536), 0);
+    m.keepers.down.store(false, Ordering::SeqCst);
+    until(|| m.record().current.len() == 2);
+    assert_eq!(m.asked(), ["open", "drop", "add"]);
+    assert_eq!(m.bytes(&m.roots.1, 65536), 0x5a);
+    // Both count again: a new write reaches both before it is answered.
+    until(|| write_through(&socket, 0, 0x77) == 0 && m.bytes(&m.roots.1, 0) == 0x77);
+}
+
+#[test]
+fn a_close_flushes_both_copies_and_the_disk_is_no_longer_offered() {
+    let m = machines("close", true);
+    let Reply::Opened { socket, .. } = m.ask(3) else {
+        panic!("not opened");
+    };
+    assert_eq!(write_through(&socket, 4096, 0x42), 0);
+    assert_eq!(m.close(4), refused(Reason::Busy));
+    assert_eq!(m.close(3), Reply::Closed);
+    assert_eq!(m.asked(), ["open", "close"]);
+    assert!(m.record().clean);
+    assert!(!m.disks.holds("v1"));
+    assert!(!socket.exists());
+    // Closed already: the same answer, and nothing asked again.
+    assert_eq!(m.close(3), Reply::Closed);
+    assert_eq!(m.asked(), ["open", "close"]);
+    // The next start opens it again, at a new epoch.
+    let mut read = m.disks.book.get("v1").unwrap();
+    read.record.newest = Some(Start {
+        number: 4,
+        machine: "node-a".to_owned(),
+    });
+    m.disks.book.read("v1", Some(read));
+    assert!(matches!(m.ask(4), Reply::Opened { .. }));
+    assert_eq!(m.record().epoch, 2);
 }

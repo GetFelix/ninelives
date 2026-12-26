@@ -11,6 +11,9 @@
 #![deny(unsafe_code)]
 
 mod command;
+/// Only on Linux, where QEMU runs: the spec and the command line are also read
+/// in felixd workloads, which have no sockets.
+#[cfg(target_os = "linux")]
 pub mod qmp;
 mod reconcile;
 mod seed;

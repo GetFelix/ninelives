@@ -164,10 +164,10 @@ fn a_grant_on_a_pattern_is_one_rule_on_that_pattern() {
             "stream.publish"
         )
     );
-    let image = line_of(ANA, "image.read", "default.debian-13");
+    let image = line_of(ANA, "image.read", "default_debian-13");
     assert_eq!(
         rule("cluster", &image).object,
-        "stream:cluster/system.sys/ask.image.read=default.debian-13"
+        "stream:cluster/system.sys/ask.image.read=default_debian-13"
     );
     let program = line_of(ANA, "workload.run", "default.shop-.*");
     assert_eq!(
@@ -215,18 +215,18 @@ fn what_fx_writes_reaches_exactly_the_keys_admission_asks_about() {
     // about all of them, which no machine is called.
     assert!(reaches("node.view", ".*", "node.view", "_every"));
     assert!(!reaches("node.view", "core-.*", "node.view", "_every"));
-    // An image is `<namespace>.<id>`.
+    // An image is `<namespace>_<name>`, a program `<namespace>.<id>`.
     assert!(reaches(
         "image.read",
-        "default..*",
+        "default_.*",
         "image.read",
-        "default.debian-13"
+        "default_debian-13"
     ));
     assert!(!reaches(
         "image.read",
-        "default..*",
+        "default_.*",
         "image.read",
-        "system.debian-13"
+        "system_debian-13"
     ));
     assert!(reaches(
         "workload.run",
@@ -273,6 +273,8 @@ fn every_grant_is_named_as_admission_asks_for_it() {
         "network.lan",
         "network.vlan",
         "image.read",
+        "image.upload",
+        "image.delete",
         "node.reboot",
         "node.poweroff",
         "node.view",
@@ -286,7 +288,7 @@ fn every_grant_is_named_as_admission_asks_for_it() {
     ] {
         assert!(names.contains(&grant), "{grant}");
     }
-    assert_eq!(names.len(), 26);
+    assert_eq!(names.len(), 28);
     // A7: no grant's rule on every key reaches another grant's.
     for a in ACTIONS {
         for b in ACTIONS.iter().filter(|b| b.name != a.name) {
@@ -349,15 +351,19 @@ fn patterns_admission_would_read_otherwise_are_refused() {
     }
     assert!(name_pattern(vm, &"a".repeat(128)).is_ok());
     assert!(name_pattern(vm, &"a".repeat(129)).is_err());
-    // An image's and a program's key is `<namespace>.<id>`: a pattern with no
-    // dot reaches none.
+    // An image's key is `<namespace>_<name>` and a program's `<namespace>.<id>`:
+    // a pattern without that reaches none.
     let image = action_named("image.read").unwrap();
-    assert!(
-        name_pattern(image, "debian-13")
-            .unwrap_err()
-            .contains("<namespace>.<id>")
-    );
-    assert!(name_pattern(image, "default.debian-13").is_ok());
+    for bad in ["debian-13", "default.debian-13"] {
+        assert!(
+            name_pattern(image, bad)
+                .unwrap_err()
+                .contains("<namespace>_<name>")
+        );
+    }
+    for good in ["default_debian-13", "public_.*", ".*", "def.*"] {
+        assert!(name_pattern(image, good).is_ok(), "{good}");
+    }
     let run = action_named("workload.run").unwrap();
     assert!(name_pattern(run, "shop-1").is_err());
     // A dot that is a wildcard may stand for a namespace's: kept.

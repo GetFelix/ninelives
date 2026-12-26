@@ -1098,7 +1098,6 @@ fn remove_operator(
     out(&text, ExitCode::from(code))
 }
 
-/// `fx cluster token` and `fx cluster init`.
 /// `fx grant`, `fx grant list` and `fx revoke`: a preview without
 /// `--yes`, which reads and sends nothing; otherwise the tenant's rules read,
 /// and one added or removed.
@@ -1117,6 +1116,7 @@ fn grant_command(g: &grants::Grants) -> ExitCode {
     }
 }
 
+/// `fx cluster token` and `fx cluster init`.
 fn cluster_command(c: &cluster::Cluster) -> ExitCode {
     if let cluster::Ask::Init(init) = &c.ask
         && !init.yes

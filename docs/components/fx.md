@@ -1049,8 +1049,7 @@ Decided:
 
 ### `fx grant` and `fx revoke`
 
-Who may ask admission for what (admission.md, "Requests", which comes with
-NineLives' admission module on its branch `admission/rules`;
+Who may ask admission for what ([admission](admission.md#requests);
 [volumes and networks](volumes-and-networks.md#who-may-do-what)). An
 operator gives a person a grant after their first sign-in, by the principal
 `fx login` printed for them ([sign-in](sign-in.md), choice 5: by person).
@@ -1095,9 +1094,9 @@ it directly, and `fx grant` says so.
 `vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `volume.create`,
 `volume.grow`, `volume.delete`, `volume.attach`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
-`network.vlan`, `image.read`, `node.reboot`, `node.poweroff`, `node.view`,
-`library.offer`, `app.start`, `app.stop`, `app.update`, `alert.set`,
-`alert.delete` and `workload.run`. Any other name reaches nothing admission
+`network.vlan`, `image.read`, `image.upload`, `image.delete`,
+`node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,
+`app.stop`, `app.update`, `alert.set`, `alert.delete` and `workload.run`. Any other name reaches nothing admission
 checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks
 over the whole list.
@@ -1111,9 +1110,9 @@ felixd's matcher read those alike, and a `/`, `:`, brackets or other syntax
 would be read differently by the two, or reach no key. `web-*` is refused,
 since it means `web` and dashes, and fx says `web-.*` is the pattern for
 every name that begins `web-`. A pattern is at most 128 characters, as a key
-is. `image.read` and `workload.run` are on `<namespace>.<id>`, such as
-`default.web-.*`, and a pattern with no `.` is refused for them, since it
-reaches no key. A `.` in a name also stands for any one character, so
+is. A grant on images is on `<namespace>_<name>`, such as `default_web-.*`, and
+`workload.run` on `<namespace>.<id>`. A pattern without a namespace is refused for
+them, since it reaches no key. A `.` in a name also stands for any one character, so
 `a.b` reaches `a-b` too; names of one kind seldom differ only there. A grant
 on every machine (`node.view` on `.*`) reaches `_every`, the key of an alert
 rule about all machines.

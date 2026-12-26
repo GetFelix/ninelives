@@ -35,8 +35,9 @@ pub(crate) struct Action {
     /// What one key names, and many.
     one: &'static str,
     many: &'static str,
-    /// The key is `<namespace>.<id>`, which always holds a dot.
-    namespaced: bool,
+    /// The key starts with a namespace, which this ends: `<namespace>_<name>`
+    /// of an image, `<namespace>.<id>` of a program.
+    after: Option<char>,
 }
 
 const fn action(name: &'static str, one: &'static str, many: &'static str) -> Action {
@@ -44,24 +45,30 @@ const fn action(name: &'static str, one: &'static str, many: &'static str) -> Ac
         name,
         one,
         many,
-        namespaced: false,
+        after: None,
     }
 }
 
-const fn namespaced(name: &'static str, one: &'static str, many: &'static str) -> Action {
+const fn in_namespace(
+    name: &'static str,
+    one: &'static str,
+    many: &'static str,
+    after: char,
+) -> Action {
     Action {
         name,
         one,
         many,
-        namespaced: true,
+        after: Some(after),
     }
 }
 
 /// Every grant admission's rules ask for: each type's own grant on its key
 /// and the grants on what a body names (system/admission, `TYPES` and each
 /// rule's `also`; admission.md, "Requests"), and `workload.run` on a
-/// program (0036). A name not here is refused, since a rule for it would
-/// reach nothing admission checks.
+/// program (0036). `app.step` isn't here: the program `apps` holds it, and no
+/// person does. A name not here is refused, since a rule for it would reach
+/// nothing admission checks.
 pub(crate) const ACTIONS: &[Action] = &[
     action("vm.create", "VM", "VMs"),
     action("vm.reconfigure", "VM", "VMs"),
@@ -78,7 +85,9 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("network.attach", "network", "networks"),
     action("network.lan", "network", "networks"),
     action("network.vlan", "network", "networks"),
-    namespaced("image.read", "image", "images"),
+    in_namespace("image.read", "image", "images", '_'),
+    in_namespace("image.upload", "image", "images", '_'),
+    in_namespace("image.delete", "image", "images", '_'),
     action("node.reboot", "machine", "machines"),
     action("node.poweroff", "machine", "machines"),
     action("node.view", "machine", "machines"),
@@ -88,7 +97,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("app.update", "app", "apps"),
     action("alert.set", "alert rule", "alert rules"),
     action("alert.delete", "alert rule", "alert rules"),
-    namespaced("workload.run", "program", "programs"),
+    in_namespace("workload.run", "program", "programs", '.'),
 ];
 
 /// The longest pattern fx writes: a key is at most 128 bytes.
@@ -309,10 +318,13 @@ pub(crate) fn name_pattern(action: Action, pattern: &str) -> Result<String, Stri
         }
         before = Some(b);
     }
-    if action.namespaced && !pattern.contains('.') {
+    if let Some(after) = action.after
+        && !pattern.contains(after)
+        && !pattern.contains(".*")
+    {
         return Err(format!(
-            "{} is on <namespace>.<id>, such as default.web-.*, and {shown:?} has no '.', so it \
-             would reach no {}",
+            "{} is on <namespace>{after}<name>, such as default{after}web-.*, and {shown:?} has no \
+             '{after}', so it would reach no {}",
             action.name, action.one
         ));
     }

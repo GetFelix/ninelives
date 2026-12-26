@@ -283,12 +283,13 @@ grant lets a person, by the principal fx login prints, or a role assigned to
 people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, volume.create, volume.grow, volume.delete,
 volume.attach, network.create, network.change, network.delete,
-network.attach, network.lan, network.vlan, image.read, node.reboot,
-node.poweroff, node.view, library.offer, app.start, app.stop, app.update,
-alert.set, alert.delete or workload.run, on the names <name-pattern>
-matches: web-1 is that one, web-.* each that begins web-, and .* every one
-('.' is any one character). image.read and workload.run are on
-<namespace>.<id>, such as default.web-.*. It is one Felix rule, publish on
+network.attach, network.lan, network.vlan, image.read, image.upload,
+image.delete, node.reboot, node.poweroff, node.view, library.offer,
+app.start, app.stop, app.update, alert.set, alert.delete or workload.run,
+on the names <name-pattern> matches: web-1 is that one, web-.* each that
+begins web-, and .* every one ('.' is any one character). An image is
+<namespace>_<name>, such as default_web-.*, and a program <namespace>.<id>.
+It is one Felix rule, publish on
 system.sys/ask.<grant>=<name-pattern>, which admission reads; an identity
 provider's group is refused, since admission counts no grant a group holds.
 revoke removes that rule and nothing else, and Felix ends the sessions of

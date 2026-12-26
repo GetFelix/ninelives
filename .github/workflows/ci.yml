@@ -3263,22 +3263,25 @@ jobs:
           cargo build --locked --release --bin fx
       - name: felixd's release, fetched and verified as the image build does
         run: python3 -I scripts/fetch_image.py --out "$RUNNER_TEMP/tools/store" --components
-      - name: admission, from the felixd source images/tools.toml pins
-        # The toolchain is the one that commit's rust-toolchain.toml names.
+      - name: The programs of the namespace system
+        # NineLives' admission and controllers, as `fx cluster init` starts
+        # them, wrapped as components.
         run: |
-          read -r commit wasm_tools < <(python3 -I -c 'import tomllib; s = tomllib.load(open("images/tools.toml", "rb"))["smoke"]; print(s["felixd_commit"], s["wasm_tools"])')
-          src=$RUNNER_TEMP/tools/felixd
-          git init -q "$src"
-          git -C "$src" fetch -q --depth 1 https://github.com/GetFelix/felixd "$commit"
-          git -C "$src" checkout -q --detach FETCH_HEAD
-          cd "$src"
-          rustup toolchain install
+          rustup toolchain install --profile minimal "$(python3 -I -c 'import tomllib; print(tomllib.load(open("system/admission/rust-toolchain.toml", "rb"))["toolchain"]["channel"])')" --target wasm32-unknown-unknown
+          wasm_tools=$(python3 -I -c 'import tomllib; print(tomllib.load(open("images/tools.toml", "rb"))["smoke"]["wasm_tools"])')
           cargo install wasm-tools --locked --version "$wasm_tools" --root "$RUNNER_TEMP/tools/wasm-tools"
-          cd workloads
-          cargo build --release --locked --target wasm32-unknown-unknown --package admission
-          mkdir -p "$RUNNER_TEMP/tools/out"
-          "$RUNNER_TEMP/tools/wasm-tools/bin/wasm-tools" component new \
-            target/wasm32-unknown-unknown/release/admission.wasm -o "$RUNNER_TEMP/tools/out/admission.wasm"
+          (cd system/admission && cargo build --release --locked --target wasm32-unknown-unknown)
+          (cd system/controllers && cargo build --release --locked --target wasm32-unknown-unknown \
+            -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload)
+          mkdir -p "$RUNNER_TEMP/tools/out/programs"
+          wrap() {
+            "$RUNNER_TEMP/tools/wasm-tools/bin/wasm-tools" component new \
+              "system/$1/target/wasm32-unknown-unknown/release/$2.wasm" -o "$RUNNER_TEMP/tools/out/programs/$3.wasm"
+          }
+          wrap admission nl_admission admission
+          wrap controllers nl_ipam_workload ipam
+          wrap controllers nl_vm_placement_workload vm-placement
+          wrap controllers nl_images_workload images
       - name: Gather
         run: |
           cp tools/fx/target/release/fx "$RUNNER_TEMP/tools/out/fx"
@@ -3350,7 +3353,7 @@ jobs:
             --image "$(ls "$RUNNER_TEMP"/formation/image/*-production-x86_64.raw)" \
             --issuer-image "$(ls "$RUNNER_TEMP"/formation/issuer-image/*-issuer-x86_64.raw)" \
             --ceremony-bin issuer/target/debug/nl-test-ceremony --founders "$FOUNDERS" --storage 1 \
-            --fx-bin "$tools/fx" --felixd "$tools/felixd" --admission "$tools/admission.wasm" \
+            --fx-bin "$tools/fx" --felixd "$tools/felixd" --admission "$tools/programs/admission.wasm" \
             --work "$RUNNER_TEMP/formation/work" --out "$RUNNER_TEMP/formation/out" 2>&1 | tee "$RUNNER_TEMP/formation/formation.txt"
       - name: Summary
         if: always()
@@ -3370,6 +3373,81 @@ jobs:
         with:
           name: formation-test-logs-${{ matrix.founders }}
           path: ${{ runner.temp }}/formation/out/
+          if-no-files-found: warn
+
+  # A VM on machines of the images (#506; scripts/vm_cluster_test.py): the
+  # cluster of the formation test with one core and one storage machine, then
+  # a worker of the compute image; fx starts the system's programs, makes a
+  # network, a volume and a VM, and Debian boots from the volume, gets its
+  # address, takes an SSH login and keeps a file over a stop and a start.
+  vm-cluster:
+    permissions:
+      contents: read
+    needs: [kernel-changes, image, image-issuer, image-compute, formation-tools]
+    if: needs.kernel-changes.outputs.compute == 'true'
+    runs-on: ubuntu-24.04
+    # As formation, then up to ten minutes for a core machine's new rights,
+    # and the VM's three boots in a machine that is itself a VM.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-qemu-x86_64
+          path: ${{ runner.temp }}/vms/image
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-issuer-qemu-x86_64
+          path: ${{ runner.temp }}/vms/issuer-image
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image-qemu-compute-x86_64
+          path: ${{ runner.temp }}/vms/compute-image
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: formation-tools-x86_64
+          path: ${{ runner.temp }}/vms/tools
+      - name: The test ceremony
+        working-directory: issuer
+        run: |
+          rustup toolchain install
+          cargo build --locked --features test-ceremony --bin nl-test-ceremony
+      - name: The guest, checked against its pin, as a raw disk
+        run: |
+          python3 -I scripts/guest_boot.py fetch --pins plugins/vm-qemu/guest-images.toml --out "$RUNNER_TEMP/vms/guest"
+          (cd plugins/vm-import && rustup toolchain install &&
+            cargo run --release --locked --example unpack -- "$(ls "$RUNNER_TEMP"/vms/guest/*.qcow2)" "$RUNNER_TEMP/vms/guest.raw")
+      - name: A VM is made and used
+        run: |
+          set -o pipefail
+          if [[ -e /dev/kvm ]]; then echo "/dev/kvm is there: the container gets it, KVM"; else echo "no /dev/kvm: TCG, slow"; fi
+          tools=$RUNNER_TEMP/vms/tools
+          chmod +x "$tools/fx" "$tools/felixd"
+          sudo python3 -I scripts/vm_cluster_test.py run \
+            --image "$(ls "$RUNNER_TEMP"/vms/image/*-production-x86_64.raw)" \
+            --compute-image "$(ls "$RUNNER_TEMP"/vms/compute-image/*-compute-production-x86_64.raw)" \
+            --issuer-image "$(ls "$RUNNER_TEMP"/vms/issuer-image/*-issuer-x86_64.raw)" \
+            --ceremony-bin issuer/target/debug/nl-test-ceremony --fx-bin "$tools/fx" --felixd "$tools/felixd" \
+            --programs "$tools/programs" --guest-image "$RUNNER_TEMP/vms/guest.raw" \
+            --work "$RUNNER_TEMP/vms/work" --out "$RUNNER_TEMP/vms/out" 2>&1 | tee "$RUNNER_TEMP/vms/vms.txt"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### A VM on machines of the images"
+            echo '```'
+            grep -h -E '^\[|^vm-cluster-result' "$RUNNER_TEMP/vms/vms.txt" || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo rm -rf "$RUNNER_TEMP/vms/work"
+          cp "$RUNNER_TEMP/vms/vms.txt" "$RUNNER_TEMP/vms/out/" 2>/dev/null || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: vm-cluster-logs
+          path: ${{ runner.temp }}/vms/out/
           if-no-files-found: warn
 
   # felixd's main branch in the test image (#51; decision 0004): the daily
@@ -4779,7 +4857,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, controllers, tunnel, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, programs-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64, formation-tools]
+    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, controllers, tunnel, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, programs-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, vm-cluster, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64, formation-tools]
     runs-on: ubuntu-26.04
     steps:
       - run: |

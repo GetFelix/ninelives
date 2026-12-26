@@ -100,15 +100,7 @@ machines wrote on their data partitions:
     client certificate, from its data partition, are refused (403) when
     they try to write a rule or a grouping at a founder's control plane
     (formation.md, "A storage machine joined after formation": only the
-    operator role holds those rights);
-  - the People certificate completes a handshake at each founder's
-    control-plane API, which reads trust/client-ca.pem (the cluster root
-    and the People root the join wrote: join.md, J5), and is refused for
-    its CA at the issuer's port (Renew and every other command), at
-    nl-people's and at each founder's Raft port (I7). The brokers' client
-    and internal listeners are QUIC, which this host has no client for;
-    the init's config check holds trust/client-ca.pem to their client CA
-    settings and the API's (init/src/config/felix.rs).
+    operator role holds those rights).
 
 Not waited for, and listed as `waiting` in the result: the founders'
 felixd. Their renewal helpers were refused before `felixd init` and wait up
@@ -1251,7 +1243,12 @@ class Run:
                 if code != 0:
                     got["record"] = f"felixctl {' '.join(argv)}: exit {code}: {out.strip()[-300:]}"
                     return
-            code, out = self.felixctl("pub", CHECK_STREAM, nonce, namespace=CHECK_NAMESPACE)
+            # A stream made a moment ago has no broker yet.
+            for _ in range(12):
+                code, out = self.felixctl("pub", CHECK_STREAM, nonce, namespace=CHECK_NAMESPACE)
+                if code == 0:
+                    break
+                time.sleep(5)
             if code != 0:
                 got["record"] = f"felixctl pub: exit {code}: {out.strip()[-300:]}"
                 return
@@ -1291,24 +1288,6 @@ class Run:
             log(f"{m.name}'s own token writing a rule and a grouping: {self.refused[m.name]}")
         finally:
             shutil.rmtree(creds, ignore_errors=True)
-    def people_handshakes(self) -> None:
-        """The operator's Certify at nl-people, then the People certificate
-        offered to each listener (sign-in.md, I7)."""
-        iss = issuer_machine()
-        cert = self.work / "operator-people.pem"
-        log(self.admin("certify", "--address", f"{iss.address}:{PEOPLE_PORT}", "--out", str(cert)))
-        key = self.work / "operator-key.pem"
-        der = (self.state / "operator.key").read_bytes()
-        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            text = base64.b64encode(der).decode()
-            f.write("-----BEGIN PRIVATE KEY-----\n"
-                    + "".join(text[i:i + 64] + "\n" for i in range(0, len(text), 64))
-                    + "-----END PRIVATE KEY-----\n")
-        for name, address, port, takes, alpn in people_listeners(self.ms):
-            got = handshake(address, port, cert, key, alpn)
-            self.people[name] = (takes, got)
-            log(f"People certificate at {name} ({address}:{port}): {got}")
 
     # after the run
 

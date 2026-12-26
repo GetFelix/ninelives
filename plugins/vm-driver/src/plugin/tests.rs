@@ -44,9 +44,11 @@ fn seen(qemu: Qemu) -> Seen {
         crashes: 0,
         disks_open: Some(3),
         spec: None,
+        restarted: Some(0),
         stands: false,
         by_guest: false,
         full: false,
+        attach_refused: None,
         now: 1_000,
     }
 }
@@ -186,6 +188,54 @@ fn a_newer_entry_waits_for_the_next_start() {
     assert_eq!(
         d(&set(4, "off").unwrap(), &seen(Qemu::Absent)),
         Next::Settled
+    );
+}
+
+/// volumes-and-networks.md, "Attaching while a VM runs": an entry that only
+/// adds a data disk is given to the running VM, once; one QEMU could not take
+/// waits for the next start, as any other change does.
+#[test]
+fn an_added_disk_is_given_to_the_running_vm() {
+    let boot = r#"{"volume":"web-1-boot","serial":"boot","boot":true}"#;
+    let data = r#"{"volume":"web-1-data","serial":"data"}"#;
+    let entry = |version, disks: &[&str]| {
+        desired::Desired::Set {
+        version,
+        value: format!(
+            r#"{{"format":1,"power":"on","spec":{{"vcpus":1,"memory_mib":256,"vars":"web-1-vars","disks":[{}]}}}}"#,
+            disks.join(",")
+        )
+        .into_bytes(),
+    }
+    };
+    let id = vm(VM).unwrap();
+    let boot_only = format!(
+        r#"{{"format":1,"power":"on","spec":{{"vcpus":1,"memory_mib":256,"vars":"web-1-vars","disks":[{boot}]}}}}"#
+    );
+    let running = Seen {
+        spec: Some(wire::vm_desired(&id, 3, boot_only.as_bytes()).unwrap().spec),
+        ..seen(Qemu::Running { version: 3 })
+    };
+    let d = |entry: &desired::Desired, seen: &Seen| {
+        decide(VM, Some(entry), seen, &State::Held, 3, true).1
+    };
+    assert_eq!(
+        d(&entry(4, &[boot, data]), &running),
+        Next::Step("attach".to_owned())
+    );
+    // One put before another, or on a bus with no hot-plug, waits.
+    assert_eq!(d(&entry(4, &[data, boot]), &running), Next::Settled);
+    let scsi = r#"{"volume":"web-1-data","serial":"data","bus":"scsi"}"#;
+    assert_eq!(d(&entry(4, &[boot, scsi]), &running), Next::Settled);
+    // Refused for this version: not asked again, but a newer one is.
+    let refused = Seen {
+        attach_refused: Some(4),
+        ..running.clone()
+    };
+    assert_eq!(d(&entry(4, &[boot, data]), &refused), Next::Settled);
+    assert_eq!(
+        d(&entry(5, &[boot, data]), &refused),
+        Next::Step("attach".to_owned())
     );
 }
 
@@ -530,4 +580,33 @@ fn a_guest_off_by_itself_waits_for_a_newer_entry() {
         decide(VM, set(3, "on").as_ref(), &crashed, &State::Held, 3, true).1,
         Next::Settled
     );
+}
+
+/// A restart asked for in the entry stops the QEMU that runs from an entry with
+/// fewer; one whose entry the host doesn't know is left running.
+#[test]
+fn a_restart_is_a_power_down_first() {
+    let held = State::Held;
+    let mut value: serde_json::Value = serde_json::from_slice(&spec_json("on", 1)).unwrap();
+    value["restarts"] = 1.into();
+    let asked = Some(desired::Desired::Set {
+        version: 4,
+        value: value.to_string().into_bytes(),
+    });
+    let running = seen(Qemu::Running { version: 3 });
+    assert_eq!(
+        decide(VM, asked.as_ref(), &running, &held, 3, true).1,
+        Next::Step("power-down".to_owned())
+    );
+    for restarted in [Some(1), None] {
+        let seen = Seen {
+            restarted,
+            ..running.clone()
+        };
+        assert_eq!(
+            decide(VM, asked.as_ref(), &seen, &held, 3, true).1,
+            Next::Settled,
+            "{restarted:?}"
+        );
+    }
 }

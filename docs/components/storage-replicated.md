@@ -144,6 +144,49 @@ So the order is refused while that machine has its lease, and otherwise the
 operator confirms that the machine is off. What it answered after the copy
 stopped counting is lost.
 
+### As built: the workload's records
+
+`volume-copies` runs as a felixd workload in `system`
+([`system/controllers/volume-copies`](../../system/controllers/volume-copies/)),
+and `plugins/volume-copies`' `workload` is what it reads and writes.
+
+| Reads | Key | Value |
+|---|---|---|
+| `wl.vm-placement.out` | `copies/<volume>` | A volume of two copies to make, `{"format": 1, "length", "labels", "name"}`; no value once deleted. `name` is vm-placement's, which an operator's order names |
+| `wl.vm-placement.out`, `wl.vm-ha.out` | `start/<volume>` | `{"format": 1, "number", "machine"}`: a new start |
+| `wl.admission.out` | | Granted `ninelives:volume/use-copy@1`, keyed by the volume's name: `{"machine", "confirmed_off"}`, grant `volume.force` |
+| `obs.storage-replicated` | `storage-replicated.host.<host>` | `incarnation`, `room_bytes`, `labels`, `plugins`, and `peer`: `ADDR:PORT`, where its keeper takes sessions (a report whose `peer` is no socket address isn't taken) |
+| `obs.storage-replicated` | `storage-replicated.ask.<volume>` | A request as above: `{"ask": "open", "start", "copy"}`, `drop`, `add`, `close`, `made` |
+
+A machine's events count only from the principal its claim gives (0009),
+which is what "a stream only that machine can write" is here. A machine has
+its lease while its service is heard from, as vm-ha.md says.
+
+| Writes | Key | Value |
+|---|---|---|
+| `desired` | `storage-replicated.volume.<volume>`, and `out` `volume/<volume>` | `{"format": 1, "hosts", "peers", "record"}`: `peers` maps each machine with a copy (or placed for one) to its keeper's address; an entry is written again when one of those addresses changes. The certificate, not the address, says which machine answers (0029), so a wrong address only fails |
+| `desired` | `storage-replicated.host.<host>` | `{"format": 1, "volumes": [...]}`: every volume with a copy placed or kept there |
+| `out` | `unplaced/<volume>`, `rebuild/<volume>`, `stale-start/<volume>` | Why it has no machines (each machine's reason when it was asked for), a copy being made again, a start passed over. Each goes once the volume is placed, the copy made again counts, or the volume is deleted |
+| `answers` | The request's offset | `{"format": 1, "volume", "from", "outcome"}`, with `word` when refused |
+
+A copy goes only to a machine that holds its lease: a machine that is gone
+and empty has the most room, and would take every new volume. A volume that
+no two machines can take waits in the controller, and is tried again by
+itself whenever a machine's facts change, a machine is back, or a volume
+goes; nobody has to ask again. A step makes at most 25 copies again or
+places at most 25 waiting volumes, and tries at most 32 of them, since each
+rewrites a machine's whole list; the next steps take the rest. With 4,096
+volumes on 64 machines and one gone, the largest step takes about a fifth
+of the fuel felixd gives one (the replay test of size).
+
+The plugin's time moves on by each report's news, at most 150 s a report,
+as vm-placement's does: a log quiet for everyone, or a broker whose clock is
+an hour ahead for a minute, moves it on by one report's worth, so neither
+makes a machine that goes on reporting lose its lease.
+
+Admission says `not_supported` to `copies: 2` until the service below is in
+the compute image.
+
 ### As built: the service on a machine
 
 `nl-storage-replicated` ([`plugins/storage-replicated-driver`](../../plugins/storage-replicated-driver/))

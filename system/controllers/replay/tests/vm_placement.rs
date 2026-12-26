@@ -54,7 +54,9 @@ fn network(name: &str, vlan: u16) -> Record {
         stream: NETWORKS,
         at: T,
         key: format!("network/{name}"),
-        payload: json!({"format": 1, "vlan": vlan}).to_string(),
+        payload: json!({"format": 1, "vlan": vlan, "subnet": "10.7.0.0/24",
+            "gateway": "10.7.0.1", "dns": ["10.7.0.2"]})
+        .to_string(),
         publisher: None,
     }
 }
@@ -93,9 +95,36 @@ struct Drivers {
     /// Where each resource is.
     on: BTreeMap<String, String>,
     say: VecDeque<Record>,
+    /// The card that ipam last leased an address to, by its VM.
+    leased: BTreeMap<String, String>,
+}
+
+/// ipam's lease of an address to the VM's first card.
+fn lease(vm: &str, mac: &str) -> Record {
+    let last = mac.bytes().fold(0, u8::wrapping_add).max(10);
+    Record {
+        stream: NETWORKS,
+        at: T,
+        key: format!("lease/{vm}/0"),
+        payload: json!({"format": 1, "mac": mac, "address": format!("10.7.0.{last}")}).to_string(),
+        publisher: None,
+    }
 }
 
 impl Drivers {
+    /// ipam's leases, for a run without it: one for each new first card.
+    fn lease(&mut self, out: &[(String, String, String)]) {
+        for (_, key, value) in out {
+            let entry: Value = serde_json::from_str(value).unwrap_or_default();
+            if let Some(vm) = key.strip_prefix("vm-qemu.vm.")
+                && let Some(mac) = entry["spec"]["nics"][0]["mac"].as_str()
+                && self.leased.insert(vm.to_owned(), mac.to_owned()).as_deref() != Some(mac)
+            {
+                self.say.push_back(lease(vm, mac));
+            }
+        }
+    }
+
     fn told(&mut self, out: &[(String, String, String)]) {
         for (_, vm, at) in out.iter().filter(|(_, k, _)| k.starts_with("vm/")) {
             if let Ok(at) = serde_json::from_str::<Value>(at) {
@@ -171,20 +200,32 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
         let body = json!({"boot": "x", "deadline": T / 1000 + at * 10 + 60});
         return asked(at, by, "node/reboot", "b", body);
     }
+    // Late, since a machine that is gone for good isn't heard again.
+    if at > 900 && at.is_multiple_of(20) {
+        let host = ["a", "b", "c"][at as usize / 20 % 3];
+        return asked(at, by, "node/forget", host, json!({}));
+    }
     let mut nics = json!([{"network": "prod"}, {"network": "lab"}]);
     if roll(3) == 0 {
         nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
     }
+    let bus = ["virtio", "scsi", "sata"][at as usize % 3];
     match roll(14) {
         0..=2 => {
-            let body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
+            let mut body = json!({"vcpus": 1 + roll(4), "memory_mib": 1024, "nics": nics,
                 "disks": [{"size_gib": 1, "boot": true}, {"size_gib": 2}],
                 "cloud_init": {"user": "ann", "ssh_keys": [KEY]}});
+            // Now and then an imported system's: BIOS, SCSI and SATA, left off.
+            if roll(3) == 0 {
+                body["firmware"] = json!("bios");
+                body["start"] = json!(false);
+                body["disks"][0]["bus"] = json!("scsi");
+                body["disks"][1]["bus"] = json!("sata");
+            }
             asked(at, by, "vm/create", &vm, body)
         }
         3 | 4 => {
-            let disks =
-                json!([{"volume": format!("{vm}-disk0"), "boot": true}, {"volume": volume}]);
+            let disks = json!([{"volume": format!("{vm}-disk0"), "boot": true, "bus": bus}, {"volume": volume}]);
             let body = json!({"vcpus": 2, "memory_mib": 2048, "nics": nics, "disks": disks,
                 "on": ["ssd"]});
             asked(at, by, "vm/reconfigure", &vm, body)
@@ -200,7 +241,9 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
                 json!({"how": "forced"}),
                 json!({"how": "clean", "within_s": 30}),
             ];
-            asked(at, by, "vm/stop", &vm, how[at as usize % how.len()].clone())
+            // A stop, or a restart with the same ways.
+            let kind = ["vm/stop", "vm/restart"][(at / 3) as usize % 2];
+            asked(at, by, kind, &vm, how[at as usize % how.len()].clone())
         }
         8 | 9 => asked(at, by, "volume/create", &volume, json!({"size_gib": 3})),
         10 => asked(
@@ -237,7 +280,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         first.extend(machine(host, 16, 16_384));
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
-    let (mut quiet, mut stops, mut copied) = (0, 0, 0);
+    let (mut quiet, mut stops, mut copied, mut fixed, mut gone) = (0, 0, 0, 0, 0);
     for n in 0..1_200 {
         let mut record = match first.pop_front() {
             Some(first) => first,
@@ -268,7 +311,13 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                 quiet += out.iter().filter(|(.., v)| v.contains("not heard")).count();
                 copied += out.iter().filter(|(.., v)| v.contains("copied")).count();
                 stops += out.iter().filter(|(.., v)| v.contains("about to")).count();
+                gone += out
+                    .iter()
+                    .filter(|(.., v)| v.contains("\"forgotten\""))
+                    .count();
+                fixed += out.iter().filter(|(.., v)| v.contains("/24\"")).count();
                 drivers.told(&out);
+                drivers.lease(&out);
             }
             Err(_) => rejected += 1,
         }
@@ -277,6 +326,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 3 && copied > 2,
         "{answers} {running} {rejected} {quiet} {stops} {copied}"
     );
+    assert!(fixed > 10 && gone > 0, "{fixed} {gone}");
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
     assert_eq!(seen, controller.inspect());
@@ -404,7 +454,8 @@ fn a_network_and_a_vm_by_request() {
     system.put(asked(2, "p:ann", "volume/create", "data", disk));
     let web = json!({"vcpus": 1, "memory_mib": 1024, "nics": [{"network": "prod"}],
         "disks": [{"size_gib": 1, "boot": true, "image": "public/debian-13"},
-            {"volume": "data"}]});
+            {"volume": "data"}],
+        "cloud_init": {"user": "ann", "ssh_keys": [KEY]}});
     system.put(asked(3, "p:ann", "vm/create", "web", web));
 
     let entry = system
@@ -418,6 +469,11 @@ fn a_network_and_a_vm_by_request() {
         (&lease["mac"], &made["vlan"])
     );
     assert_eq!(lease["address"], "10.7.0.10");
+    // The guest is told its lease as a static address.
+    assert_eq!(
+        entry["spec"]["cloud_init"]["networks"][0]["address"],
+        "10.7.0.10/24"
+    );
     assert_eq!(entry["spec"]["disks"].as_array().unwrap().len(), 2);
     assert_eq!(
         system

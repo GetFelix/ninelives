@@ -54,6 +54,8 @@ pub(super) struct Qemus {
     /// Slots whose guest a write with no room on the host stopped
     /// (`io-error`), each with how many more `cont`s still find none.
     pub(super) full: Mutex<BTreeMap<u16, u32>>,
+    /// Commands QEMU answers with an error.
+    pub(super) refused: Mutex<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -115,6 +117,9 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                     }
                 }
                 let reply = match command {
+                    _ if qemus.refused.lock().unwrap().iter().any(|c| c == command) => {
+                        serde_json::json!({"error": {"class": "GenericError", "desc": "no"}, "id": id})
+                    }
                     "query-status" => {
                         let paused = qemus.paused.lock().unwrap().contains(&slot);
                         let full = qemus.full.lock().unwrap().contains_key(&slot);
@@ -136,6 +141,11 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                         });
                         serde_json::json!({"return": {}, "id": id})
                     }
+                    "query-blockstats" => serde_json::json!({"return": [
+                        {"qdev": "/machine/system.flash0", "stats": {"rd_bytes": 4096, "wr_bytes": 0}},
+                        {"qdev": "/machine/peripheral-anon/device[0]/virtio-backend",
+                         "stats": {"rd_bytes": 1000 + u64::from(slot), "wr_bytes": 200}},
+                    ], "id": id}),
                     _ => serde_json::json!({"return": {}, "id": id}),
                 };
                 if writeln!(stream, "{reply}").is_err() {
@@ -276,6 +286,10 @@ impl Volumes for FakeVolumes {
     }
     async fn opened(&self, vm: &VmId) -> Result<Option<u64>> {
         Ok(self.open.lock().unwrap().get(vm.as_str()).copied())
+    }
+    async fn disk(&self, _: &VmId, _: &nl_vm_qemu::Disk, _: u64, e: u64) -> Result<OwnedFd> {
+        self.check(e)?;
+        Ok(null())
     }
     async fn fds(&self, spec: &VmSpec, _: u64, e: u64) -> Result<(Option<OwnedFd>, Vec<OwnedFd>)> {
         self.check(e)?;
@@ -894,11 +908,88 @@ async fn a_restarted_driver_knows_the_spec_its_qemu_runs() {
     h2.adopt().await.unwrap();
     let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 3 })).await;
     assert_eq!(seen.spec, Some(kept.clone()));
+    // And the restarts of that entry (vm/restart@1), none here: so a restart
+    // asked before it ran is still carried out after the driver's restart.
+    assert_eq!(seen.restarted, Some(0));
+    assert_eq!(h.see(&spec().id).await.unwrap().restarted, Some(0));
     // An entry kept for another version than the record's tells nothing.
     std::fs::write(h.dir(&spec().id).join("entry"), entry_text(9, entry)).unwrap();
     let h3 = again(&launcher, &h.run);
     h3.adopt().await.unwrap();
-    assert_eq!(h3.see(&spec().id).await.unwrap().spec, None);
+    let seen = h3.see(&spec().id).await.unwrap();
+    assert_eq!((seen.spec, seen.restarted), (None, None));
+}
+
+/// volumes-and-networks.md, "Attaching while a VM runs": the added disk goes
+/// to the running QEMU, which then counts as running the newer entry, also
+/// for a driver that restarts; one QEMU won't take is left for the next start.
+#[tokio::test]
+async fn an_added_disk_is_given_to_the_running_qemu() {
+    let (h, launcher) = host("attach");
+    let entry = |disks: &str| {
+        format!(
+            r#"{{"format":1,"power":"on","spec":{{"vcpus":2,"memory_mib":256,"vars":"web-1-vars","disks":[{{"volume":"web-1-boot","serial":"boot","boot":true}}{disks}]}}}}"#
+        )
+        .into_bytes()
+    };
+    let spec_of = |version, entry: &[u8]| {
+        crate::wire::vm_desired(&spec().id, version, entry)
+            .unwrap()
+            .spec
+    };
+    let (three, four) = (
+        entry(""),
+        entry(r#",{"volume":"web-1-data","serial":"data"}"#),
+    );
+    h.start_entry(&spec_of(3, &three), &three, 3, 5, &key("start"))
+        .await
+        .unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { version: 3 })).await;
+    launcher.0.commands.lock().unwrap().clear();
+    let wanted = spec_of(4, &four);
+    assert_eq!(
+        h.attach(&wanted, &four, 4, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let asked = launcher.0.commands.lock().unwrap().clone();
+    for step in ["add-fd", "blockdev-add", "device_add"] {
+        assert!(asked.iter().any(|c| c == step), "{asked:?}");
+    }
+    let seen = h.see(&spec().id).await.unwrap();
+    assert_eq!(seen.qemu, Qemu::Running { version: 4 });
+    assert_eq!(seen.spec, Some(wanted.clone()));
+    // The same step again went through already.
+    assert_eq!(
+        h.attach(&wanted, &four, 4, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Done
+    );
+    let h2 = again(&launcher, &h.run);
+    h2.adopt().await.unwrap();
+    let seen = eventually(&h2, |q| matches!(q, Qemu::Running { version: 4 })).await;
+    assert_eq!(seen.spec, Some(wanted));
+    // QEMU refuses the next one: it waits, and is not asked again.
+    launcher
+        .0
+        .refused
+        .lock()
+        .unwrap()
+        .push("device_add".to_owned());
+    let five = entry(
+        r#",{"volume":"web-1-data","serial":"data"},{"volume":"web-1-logs","serial":"logs"}"#,
+    );
+    assert_eq!(
+        h2.attach(&spec_of(5, &five), &five, 5, 5, &key("attach"))
+            .await
+            .unwrap(),
+        Verdict::Failed
+    );
+    let seen = h2.see(&spec().id).await.unwrap();
+    assert_eq!(seen.qemu, Qemu::Running { version: 4 });
+    assert_eq!(seen.attach_refused, Some(5));
 }
 
 #[tokio::test]
@@ -1283,4 +1374,62 @@ async fn each_start_limits_its_slot_from_the_spec() {
     s.memory_mib = 130;
     s.vcpus = 1;
     assert_eq!(Limits::of(&s).memory, (130 + 512 + 9) << 20);
+}
+
+/// figures.md: a running VM's slot and vCPUs, its disks' bytes from QMP and
+/// its taps' from their counters; a stopping one has none.
+#[tokio::test]
+async fn a_running_vms_figures() {
+    let (h, _launcher) = host("figures");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    let net = h.run.join("net");
+    for (tap, tx, rx) in [("nlt1a2b", "300\n", "40\n"), ("nlt3c", "5\n", "6\n")] {
+        std::fs::create_dir_all(net.join(tap).join("statistics")).unwrap();
+        std::fs::write(net.join(tap).join("statistics/tx_bytes"), tx).unwrap();
+        std::fs::write(net.join(tap).join("statistics/rx_bytes"), rx).unwrap();
+    }
+    // The fake's taps are no tun devices, so the start knows no names and
+    // the VM has no network figures; the file here names two.
+    assert!(!h.dir(&id).join("taps").exists());
+    assert_eq!(h.figures(&net).await[0].network, None);
+    std::fs::write(h.dir(&id).join("taps"), "nlt1a2b\nnlt3c").unwrap();
+    let figures = h.figures(&net).await;
+    let slot = figures[0].slot;
+    assert_eq!(
+        figures,
+        [Figures {
+            vm: id.as_str().to_owned(),
+            slot,
+            vcpus: Some(spec().vcpus),
+            disks: Some((1000 + u64::from(slot), 200)),
+            network: Some((305, 46)),
+        }]
+    );
+    // A name that isn't a tap's, or a counter that can't be read: no
+    // network figures, never a short sum or a path out of the directory.
+    for names in ["../etc\n", "nlt1a2b\nnlt9"] {
+        std::fs::write(h.dir(&id).join("taps"), names).unwrap();
+        assert_eq!(h.figures(&net).await[0].network, None, "{names}");
+    }
+    h.power_down(&id, &key("power-down")).await.unwrap();
+    assert!(h.figures(&net).await.is_empty());
+}
+
+#[test]
+fn a_taps_name_is_net_bridges() {
+    for good in ["nlt0", "nlt0123456789ab"] {
+        assert!(is_tap_name(good), "{good}");
+    }
+    for bad in [
+        "nlt",
+        "eth0",
+        "nlt../x",
+        "nltg",
+        "nlt0123456789abc",
+        "nlb120",
+    ] {
+        assert!(!is_tap_name(bad), "{bad}");
+    }
 }

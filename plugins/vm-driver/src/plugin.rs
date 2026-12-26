@@ -34,6 +34,8 @@ pub struct Seen {
     pub disks_open: Option<u64>,
     /// The spec the QEMU there is was started with, if the host knows it.
     pub spec: Option<VmSpec>,
+    /// The restarts of the entry it was started from, if the host knows it.
+    pub restarted: Option<u64>,
     /// It is a copy's VM and stands still, since the machine has little room
     /// left (0035).
     pub stands: bool,
@@ -42,6 +44,9 @@ pub struct Seen {
     /// A write of its guest found no room on the machine, and QEMU holds the
     /// guest still until a try of it goes through.
     pub full: bool,
+    /// The desired version whose disks the running QEMU could not be given:
+    /// they wait for its next start.
+    pub attach_refused: Option<u64>,
     /// The host's monotonic clock in ms, the one `qemu`'s times are on.
     pub now: u64,
 }
@@ -96,6 +101,19 @@ pub trait Hypervisor: Send + Sync {
         key: &ActionKey,
     ) -> impl Future<Output = Result<Verdict>> + Send;
     fn kill(&self, vm: &VmId, key: &ActionKey) -> impl Future<Output = Result<Verdict>> + Send;
+    /// Gives the running guest the disks of `spec` that the spec its QEMU runs
+    /// lacks, and counts it as running `entry`, desired `version`. A host that
+    /// can't takes it at the VM's next start.
+    fn attach(
+        &self,
+        _spec: &VmSpec,
+        _entry: &[u8],
+        _version: u64,
+        _epoch: u64,
+        _key: &ActionKey,
+    ) -> impl Future<Output = Result<Verdict>> + Send {
+        async { Ok(Verdict::Failed) }
+    }
     /// A forced stop: QEMU killed at once, its exit asked for, not a crash.
     /// A host that tells no exits apart kills as for a timeout.
     fn force_off(
@@ -212,6 +230,15 @@ pub fn decide(
         // Off as its guest left it, until an entry newer than any acted on
         // (a start, after placement turned it off for this) asks again.
         guest_off: seen.by_guest && wanted.as_ref().is_some_and(|d| d.version <= acted_on),
+        restarted: seen.restarted,
+        // Only disks added to the spec its QEMU runs: given to it as it runs.
+        attach: match (&seen.spec, &wanted) {
+            (Some(running), Some(d)) => {
+                seen.attach_refused.is_none_or(|v| v < d.version)
+                    && nl_vm_qemu::added_disks(running, &d.spec).is_some()
+            }
+            _ => false,
+        },
     };
     let step = next(
         wanted.as_ref(),
@@ -251,14 +278,16 @@ impl<H: Hypervisor> VmPlugin<H> {
         match step {
             // Both take the spec of the entry `next` saw, at the intent's
             // version: open-disks for the volumes it names.
-            "open-disks" | "start" => {
+            "open-disks" | "start" | "attach" => {
                 let (spec, value) = match desired {
                     Some(desired::Desired::Set { version: v, value }) if *v == version => {
                         (wire::vm_desired(id, version, value)?.spec, value)
                     }
                     _ => bail!("{step} with no desired entry at version {version}"),
                 };
-                if step == "start" {
+                if step == "attach" {
+                    self.host.attach(&spec, value, version, epoch, key).await
+                } else if step == "start" {
                     self.host
                         .start_entry(&spec, value, version, epoch, key)
                         .await

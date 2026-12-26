@@ -668,6 +668,7 @@ dependencies = [
  "nl-ipam",
  "nl-library",
  "nl-ops",
+ "nl-vm-backup",
  "nl-vm-images",
  "nl-vm-placement",
  "serde_json",
@@ -707,6 +708,15 @@ name = "nl-ops"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "nl-vm-backup"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

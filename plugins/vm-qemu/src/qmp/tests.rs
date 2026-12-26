@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::Cursor;
+use std::os::unix::fs::OpenOptionsExt as _;
 
 use super::*;
 
@@ -307,4 +308,126 @@ fn a_real_qemu_greets_a_screen_client() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(&greeting, b"RFB 003.008\n");
+}
+
+/// figures.md: a VM's disk counters, without the firmware's flash.
+#[test]
+fn disk_bytes_sum_the_guests_devices() {
+    assert_eq!(
+        Command::QueryBlockstats.line(4),
+        "{\"execute\":\"query-blockstats\",\"id\":4}\n"
+    );
+    let reply = serde_json::json!([
+        {"device": "", "qdev": "/machine/system.flash0", "stats": {"rd_bytes": 4_194_304, "wr_bytes": 0}},
+        {"device": "", "qdev": "/machine/peripheral-anon/device[0]/virtio-backend",
+         "stats": {"rd_bytes": 1000, "wr_bytes": 200, "rd_operations": 3}},
+        {"device": "", "qdev": "/machine/peripheral-anon/device[1]/virtio-backend",
+         "stats": {"rd_bytes": 24, "wr_bytes": 0}},
+    ]);
+    assert_eq!(disk_bytes(&reply), Some((1024, 200)));
+    assert_eq!(disk_bytes(&serde_json::json!([])), Some((0, 0)));
+    assert_eq!(disk_bytes(&serde_json::json!({"rd_bytes": 1})), None);
+    assert_eq!(
+        disk_bytes(&serde_json::json!([{"qdev": "x", "stats": {"rd_bytes": -1, "wr_bytes": 0}}])),
+        None
+    );
+}
+
+/// volumes-and-networks.md, "Attaching while a VM runs", against a real QEMU
+/// where qemu-system-x86_64 is installed: a disk given over QMP as an fd lands
+/// on its hot-plug port, with its node names and serial.
+#[test]
+fn a_real_qemu_takes_a_disk_while_it_runs() {
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command as Process, Stdio};
+
+    if Process::new("qemu-system-x86_64")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    // Not a tmpfs, which has no O_DIRECT.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("nl-vm-qemu-attach-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let qmp = dir.join("qmp.sock");
+    let mut child = Process::new("qemu-system-x86_64")
+        .args(["-nodefaults", "-no-user-config", "-display", "none"])
+        .args(["-machine", "q35", "-accel", "tcg", "-S"])
+        .args(["-device", "pcie-root-port,id=hp1,chassis=2"])
+        .arg("-qmp")
+        .arg(format!("unix:{},server=on,wait=off", qmp.display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stream = None;
+    for _ in 0..100 {
+        if let Ok(s) = UnixStream::connect(&qmp) {
+            stream = Some(s);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let stream = stream.unwrap();
+    stream.set_read_timeout(Some(REPLY_LIMIT)).unwrap();
+    let mut session = Session::handshake(stream).unwrap();
+    let path = dir.join("data.raw");
+    std::fs::write(&path, vec![0u8; 1 << 20]).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        // O_DIRECT on x86_64, as storage-local opens a disk.
+        .custom_flags(0o40000)
+        .open(&path)
+        .unwrap();
+    let disk = HotDisk {
+        index: 1,
+        volume: "v7-d0".to_owned(),
+        serial: "data".to_owned(),
+        read_only: false,
+    };
+    let attached = session.attach_disk(file.as_fd(), &disk);
+    // Again, as a step tried again: nothing is added twice.
+    let again = session.attach_disk(file.as_fd(), &disk);
+    // And on a session of its own, as every step's is: what QEMU keeps when
+    // one ends still says whose the disk there is.
+    drop(session);
+    let stream = UnixStream::connect(&qmp).unwrap();
+    stream.set_read_timeout(Some(REPLY_LIMIT)).unwrap();
+    let mut session = Session::handshake(stream).unwrap();
+    let later = session.attach_disk(file.as_fd(), &disk);
+    let other = HotDisk {
+        volume: "v9-d0".to_owned(),
+        ..disk
+    };
+    let others = session.attach_disk(file.as_fd(), &other);
+    let block = session.send_with_fd("query-block", serde_json::json!({}), None);
+    let bus = session.send_with_fd(
+        "qom-get",
+        serde_json::json!({"path": "/machine/peripheral/disk1-dev", "property": "parent_bus"}),
+        None,
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    attached.unwrap();
+    again.unwrap();
+    later.unwrap();
+    assert!(
+        matches!(
+            others,
+            Err(QmpError::Message("another disk is at that place"))
+        ),
+        "{others:?}"
+    );
+    // The disk is its node, on the device the driver named, with the serial.
+    let block = block.unwrap().to_string();
+    assert!(block.contains("/machine/peripheral/disk1-dev/"), "{block}");
+    let bus = bus.unwrap().to_string();
+    assert!(bus.contains("/machine/peripheral/hp1/"), "{bus}");
 }

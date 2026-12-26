@@ -1,5 +1,5 @@
 //! How a machine's own services reach Felix (`nl-credentials`, `nl-figures`,
-//! `nl-tunnel`): the environment that felixd's service has too, the token file,
+//! `nl-tunnel`, `nl-links`): the environment that felixd's service has too, the token file,
 //! and the connection over mutual TLS.
 
 #![deny(unsafe_code)]

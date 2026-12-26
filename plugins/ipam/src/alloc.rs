@@ -5,12 +5,12 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use std::ops::RangeInclusive;
 
-use crate::{Kind, LAN_VLAN, Network, NetworkError};
+use crate::{Kind, LAN_VLAN, Network, NetworkError, TUNNELS};
 
 pub mod undo;
 
@@ -41,6 +41,8 @@ pub enum Input {
     Vm {
         vm: String,
         nics: Option<Vec<NicAsk>>,
+        /// The copy of an app that the VM is a part of.
+        copy: Option<String>,
     },
 }
 
@@ -50,6 +52,12 @@ pub enum Input {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkRequest {
     Create(Kind, NetworkAsk),
+    /// A network for the app's copy `copy`, as the network `of` is now: its
+    /// range, pool and DNS servers, with a number of its own and no gateway.
+    Copy {
+        of: String,
+        copy: String,
+    },
     /// The network whole, of the kind it has.
     Change(NetworkAsk),
     Delete,
@@ -96,6 +104,9 @@ pub enum Refusal {
     MacTaken { vm: String, nic: u8 },
     /// No free address left in the pool.
     PoolFull,
+    /// The network is a copy's and the VM isn't part of that copy, or the VM
+    /// is a copy's and the network isn't of it: its cable stays out.
+    OtherCopy,
 }
 
 /// Why a network request was refused.
@@ -113,6 +124,12 @@ pub enum NetworkRefusal {
     VlanTaken { network: String },
     /// No VLAN of the cluster's range is free.
     NoVlan,
+    /// No number for a tunnel is free.
+    NoTunnel,
+    /// A copy of the LAN, or of a network that is a copy's itself.
+    NotCopied,
+    /// A change of a copy's network. It is as it was made until it goes.
+    IsCopy,
     /// Another network's range overlaps this one's.
     Overlap { network: String },
     /// The cluster has a LAN already.
@@ -186,6 +203,7 @@ struct Held {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Waiting {
     ask: NicAsk,
+    copy: Option<String>,
     reason: Refusal,
 }
 
@@ -254,7 +272,7 @@ impl Ipam {
                     cause: rec.cause.clone(),
                 }),
             },
-            Input::Vm { vm, nics } => {
+            Input::Vm { vm, nics, copy } => {
                 let nics = nics.clone().unwrap_or_default();
                 let held: Vec<NicKey> = self
                     .leases
@@ -267,7 +285,10 @@ impl Ipam {
                     let still = self.leases.get(&key).is_some_and(|h| {
                         ask.is_some_and(|a| {
                             a.network == h.network && a.mac == h.mac && a.address == h.asked
-                        })
+                        }) && self
+                            .networks
+                            .get(&h.network)
+                            .is_some_and(|n| n.copy == *copy)
                     });
                     if !still {
                         self.release(&key, rec, &mut out);
@@ -281,13 +302,22 @@ impl Ipam {
                     // An entry that has a NIC twice gives it one lease, the
                     // first's.
                     if !self.leases.contains_key(&key) && !self.waiting.contains_key(&key) {
-                        self.allocate(&key, ask, None, rec, &mut out);
+                        self.allocate(&key, ask, copy.as_ref(), None, rec, &mut out);
                     }
                 }
             }
         }
-        if freed {
-            self.retry(rec, &mut out, |_| true);
+        // Whatever a NIC waits for on a network, time brings only by the end
+        // of a quarantine there. Another network's end is not its moment, so a
+        // copy that goes changes nothing for the rest.
+        let on: BTreeSet<String> = self
+            .networks
+            .iter()
+            .filter(|(_, n)| freed.contains(&n.vlan))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !on.is_empty() {
+            self.retry(rec, &mut out, |ask| on.contains(&ask.network));
         }
         out
     }
@@ -313,7 +343,13 @@ impl Ipam {
             });
         let old = self.networks.get(name);
         let (kind, ask) = match (ask, old) {
-            (NetworkRequest::Create(..), Some(_)) => return Err(NetworkRefusal::Exists),
+            (NetworkRequest::Create(..) | NetworkRequest::Copy { .. }, Some(_)) => {
+                return Err(NetworkRefusal::Exists);
+            }
+            (NetworkRequest::Copy { of, copy }, None) => return self.copied(of, copy).map(Some),
+            (NetworkRequest::Change(_), Some(o)) if o.copy.is_some() => {
+                return Err(NetworkRefusal::IsCopy);
+            }
             (NetworkRequest::Create(kind, ask), None) => (*kind, ask),
             (NetworkRequest::Change(ask), Some(o)) => (o.kind, ask),
             (NetworkRequest::Delete, Some(_)) => return in_use.map_or(Ok(None), Err),
@@ -347,6 +383,7 @@ impl Ipam {
             dns: ask.dns.clone(),
             pool: (first, Ipv4Addr::from(u32::from(last).saturating_sub(1))),
             responder: last,
+            copy: None,
         };
         if u32::from(first) >= u32::from(last) {
             return Err(NetworkRefusal::Check(NetworkError::Pool));
@@ -363,7 +400,7 @@ impl Ipam {
                 network: other.clone(),
             });
         }
-        if let Some((other, _)) = others().find(|(_, o)| o.overlaps(&n)) {
+        if let Some((other, _)) = others().find(|(_, o)| o.copy.is_none() && o.overlaps(&n)) {
             return Err(NetworkRefusal::Overlap {
                 network: other.clone(),
             });
@@ -394,11 +431,57 @@ impl Ipam {
         Ok(Some(n))
     }
 
-    /// Ends the quarantines that are over at `now`; whether any did.
-    fn expire(&mut self, now: u64) -> bool {
-        let before = self.quarantined.len();
-        self.quarantined.retain(|_, until| *until > now);
-        self.quarantined.len() != before
+    /// The network of the app's copy `copy` that stands for `of`.
+    fn copied(&self, of: &str, copy: &str) -> Result<Network, NetworkRefusal> {
+        let was = self.networks.get(of).ok_or(NetworkRefusal::NoNetwork)?;
+        if was.kind != Kind::Private || was.copy.is_some() {
+            return Err(NetworkRefusal::NotCopied);
+        }
+        // A number whose last network is gone still has its addresses in
+        // quarantine, and the next copy of the same app wants the same ones.
+        let taken = |v: u16| {
+            self.networks.values().any(|o| o.vlan == v)
+                || self
+                    .quarantined
+                    .range((v, Ipv4Addr::UNSPECIFIED)..=(v, Ipv4Addr::BROADCAST))
+                    .next()
+                    .is_some()
+        };
+        let n = Network {
+            vlan: TUNNELS
+                .clone()
+                .find(|v| !taken(*v))
+                .ok_or(NetworkRefusal::NoTunnel)?,
+            gateway: None,
+            copy: Some(copy.to_owned()),
+            ..was.clone()
+        };
+        n.check().map_err(NetworkRefusal::Check)?;
+        // Two networks of one copy are the same app's, so they are as far
+        // apart as the originals, unless one of those was changed in between.
+        if let Some((other, _)) = self
+            .networks
+            .iter()
+            .find(|(_, o)| o.copy == n.copy && o.overlaps(&n))
+        {
+            return Err(NetworkRefusal::Overlap {
+                network: other.clone(),
+            });
+        }
+        Ok(n)
+    }
+
+    /// Ends the quarantines that are over at `now`, and says on which numbers.
+    fn expire(&mut self, now: u64) -> BTreeSet<u16> {
+        let mut freed = BTreeSet::new();
+        self.quarantined.retain(|(number, _), until| {
+            let stays = *until > now;
+            if !stays {
+                freed.insert(*number);
+            }
+            stays
+        });
+        freed
     }
 
     /// Tries again every waiting NIC that `which` picks, in key order.
@@ -411,7 +494,7 @@ impl Ipam {
             .collect();
         for key in picked {
             if let Some(w) = self.waiting.remove(&key) {
-                self.allocate(&key, &w.ask, Some(&w.reason), rec, out);
+                self.allocate(&key, &w.ask, w.copy.as_ref(), Some(&w.reason), rec, out);
             }
         }
     }
@@ -445,11 +528,12 @@ impl Ipam {
         &mut self,
         key: &NicKey,
         ask: &NicAsk,
+        copy: Option<&String>,
         was: Option<&Refusal>,
         rec: &Record,
         out: &mut Vec<Outcome>,
     ) {
-        match self.pick(ask) {
+        match self.pick(ask, copy) {
             Ok((address, n)) => {
                 self.holders
                     .insert((ask.network.clone(), address), key.clone());
@@ -474,15 +558,22 @@ impl Ipam {
                     });
                 }
                 let ask = ask.clone();
-                self.waiting.insert(key.clone(), Waiting { ask, reason });
+                let copy = copy.cloned();
+                self.waiting
+                    .insert(key.clone(), Waiting { ask, copy, reason });
             }
         }
     }
 
     /// The address for `ask`, by the controller's rule: the fixed one if it
     /// is free, or else the lowest free address of the pool.
-    fn pick(&self, ask: &NicAsk) -> Result<(Ipv4Addr, Network), Refusal> {
+    fn pick(&self, ask: &NicAsk, copy: Option<&String>) -> Result<(Ipv4Addr, Network), Refusal> {
         let n = self.networks.get(&ask.network).ok_or(Refusal::NoNetwork)?;
+        // Both ways: nobody else gets into a copy, and nothing of a copy gets
+        // out by a card on another network (K1).
+        if n.copy.as_ref() != copy {
+            return Err(Refusal::OtherCopy);
+        }
         if let Some((key, _)) = self
             .leases
             .iter()

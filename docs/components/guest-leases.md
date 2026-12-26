@@ -55,6 +55,20 @@ its VLAN, subnet or responder, or to leave a lease outside its pool or on its
 gateway. New DNS servers or a new gateway are written to the leases as well,
 which keep their addresses. The request's public shape is not settled here.
 
+#### A copy's network
+
+For a copy of an app ([copies-and-undo.md](copies-and-undo.md#cut-off)) the controller
+makes a network from one that is there: the same range, pool, responder and DNS servers,
+and `"copy": "<the copy's name>"`. It has no gateway. Its number is the lowest from 4096
+up that no network has and on which no address is in quarantine, so a second try right
+after the first can have the same addresses. Its range may be another network's, but
+not one's of the same copy. It can be deleted and not changed. The LAN can't be copied,
+and neither can a copy's network.
+
+Numbers from 4096 up are for tunnels
+([volumes-and-networks.md](volumes-and-networks.md#the-tunnel)), which net-bridge doesn't
+have yet, so no copy can start before that.
+
 ### A NIC asks for a network
 
 A NIC in the VM's entry names its network, and may ask for a fixed address
@@ -74,7 +88,7 @@ networks.
 that admission let through and the stream of VM entries, and one output,
 `ipam.leases`. It doesn't read the network entries: it wrote them, and one
 read back late would undo a later request. For each NIC
-of each VM it sees, in the order it reads them:
+of each VM it sees, in the order it reads them, unless I6 refuses it:
 
 1. A NIC whose lease is still right (same VM, NIC index, MAC, network and,
    if it asked, address) gets nothing new.
@@ -91,7 +105,7 @@ of each VM it sees, in the order it reads them:
    when the network is deleted and another one takes the VLAN.
 
 A refused NIC waits. It is tried again when its network changes or a
-quarantine ends, and its refusal is written again only when the reason
+quarantine on it ends, and its refusal is written again only when the reason
 changes.
 
 Each outcome is a record on `ipam.leases`:
@@ -139,6 +153,8 @@ first DHCP request. A NIC with no lease yet gets DHCP in the seed.
 - **I4.** Every lease names the record it came from.
 - **I5.** A lease names the MAC of the VM's entry that it was made for; a
   changed MAC is a new lease.
+- **I6.** A NIC of a copy's VM has a lease only on that copy's networks, and no other
+  VM's NIC has one there.
 
 ## Failure modes
 

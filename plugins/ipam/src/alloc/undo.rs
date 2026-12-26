@@ -18,6 +18,8 @@ pub enum Undo {
     NotThere,
     /// It is as it was.
     Same,
+    /// It is an app's copy's, now or then. A copy ends and isn't put back.
+    OfCopy,
     /// The network was deleted, and another one of a different kind has its
     /// name. A change can't change the kind.
     OtherKind(Kind),
@@ -143,6 +145,9 @@ pub fn undo(then: &Ipam, now: &Ipam, name: &str) -> Undo {
         return Undo::NotThere;
     };
     let is = now.networks.get(name);
+    if was.copy.is_some() || is.is_some_and(|n| n.copy.is_some()) {
+        return Undo::OfCopy;
+    }
     let changes = match is {
         Some(n) if n.kind != was.kind => return Undo::OtherKind(n.kind),
         Some(n) => changes(n, was),

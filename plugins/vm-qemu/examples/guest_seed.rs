@@ -37,6 +37,7 @@ fn main() -> ExitCode {
             user: "nl".into(),
             ssh_keys: vec![KEY.into()],
             host_name: "nl-guest-boot".into(),
+            instance: None,
             networks: vec![Addressing::Static {
                 address: Ipv4Addr::new(10, 0, 2, 15),
                 prefix: 24,

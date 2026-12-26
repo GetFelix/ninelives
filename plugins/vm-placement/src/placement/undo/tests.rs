@@ -50,6 +50,7 @@ impl Cluster {
         self.p.step(Input::Network {
             name: name.to_owned(),
             vlan,
+            copy: None,
         });
     }
 

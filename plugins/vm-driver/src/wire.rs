@@ -185,6 +185,8 @@ struct CloudInitWire {
     #[serde(default)]
     ssh_keys: Vec<String>,
     host_name: String,
+    #[serde(default)]
+    instance: Option<String>,
     networks: Vec<NetWire>,
 }
 
@@ -271,6 +273,10 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             user: c.user,
             ssh_keys: c.ssh_keys,
             host_name: c.host_name,
+            instance: c
+                .instance
+                .map(|i| VmId::new(&i).map_err(|e| anyhow::anyhow!("instance {i:?}: {e}")))
+                .transpose()?,
             networks: c
                 .networks
                 .into_iter()

@@ -59,6 +59,7 @@ fn main() -> ExitCode {
                 user: "nl".to_owned(),
                 ssh_keys: Vec::new(),
                 host_name: "nl-guest-boot".to_owned(),
+                instance: None,
                 networks: vec![Addressing::Dhcp],
             }),
             app: None,

@@ -18,12 +18,14 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::body::vm_name_ok;
-use crate::placement::{Input, VM, VOLUME};
+use crate::placement::{COPY, Input, Said, VM, VOLUME, id_of};
 
 /// The format of the records this build reads.
 pub const FORMAT: u32 = 1;
 /// Longest event read: a status is a few hundred bytes.
 pub const MAX_EVENT: usize = 64 * 1024;
+/// The longest reason taken from a driver, in characters.
+const MAX_WHY: usize = 200;
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -79,7 +81,7 @@ pub fn event(bytes: &[u8]) -> Result<Event, String> {
 }
 
 /// What the controller takes from an event: a VM here or not, a volume's
-/// length and owner or its being gone. `None` for anything else, and for a VM status
+/// length and owner or its being gone, how far a machine is with a copy. `None` for anything else, and for a VM status
 /// that does not say whether anything of it is here.
 pub fn input(e: &Event) -> Option<Input> {
     if let Some(name) = e.resource.strip_prefix(VM) {
@@ -90,8 +92,30 @@ pub fn input(e: &Event) -> Option<Input> {
             here,
         });
     }
+    if let Some(part) = e.resource.strip_prefix(COPY) {
+        let text = |name: &str| e.status.get(name).and_then(|v| v.as_str());
+        let said = match text("state")? {
+            "new" => Said::New,
+            "ready" => Said::Ready,
+            "cloned" => Said::Cloned,
+            "done" => Said::Done(e.status.get("still_ms")?.as_u64()?),
+            "gave-up" => Said::GaveUp(text("why")?.chars().take(MAX_WHY).collect()),
+            _ => return None,
+        };
+        return Some(Input::Copied {
+            host: e.host.clone(),
+            id: id_of(&e.host, part)?.to_owned(),
+            said,
+        });
+    }
     if let Some(id) = e.resource.strip_prefix(VOLUME) {
         let length = match e.status.get("state")?.as_str()? {
+            "ended" | "unmade" => {
+                return Some(Input::Ended {
+                    host: e.host.clone(),
+                    id: id.to_owned(),
+                });
+            }
             "present" => Some(e.status.get("length")?.as_u64()?),
             "absent" | "deleted" => None,
             _ => return None,

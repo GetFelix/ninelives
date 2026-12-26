@@ -290,6 +290,7 @@ fn seeded(disks: usize, nics: usize) -> VmSpec {
         user: "ops".to_owned(),
         ssh_keys: Vec::new(),
         host_name: "web-1".to_owned(),
+        instance: None,
         networks: vec![crate::Addressing::Dhcp; nics],
     });
     s

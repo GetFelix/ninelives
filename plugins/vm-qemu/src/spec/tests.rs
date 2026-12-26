@@ -280,6 +280,7 @@ fn an_app_s_description_disk_and_shared_images() {
         user: "ops".into(),
         ssh_keys: Vec::new(),
         host_name: "web-1".into(),
+        instance: None,
         networks: vec![crate::Addressing::Dhcp],
     });
     assert_eq!(s.check(), Err(SpecError::App));

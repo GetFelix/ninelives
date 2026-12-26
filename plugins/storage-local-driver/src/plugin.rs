@@ -167,10 +167,11 @@ pub fn decide(
     match desired {
         None => Next::Wait,
         Some(Desired::Deleted { .. }) => match record {
-            Some(r) if !r.deleted => Next::Step("delete".to_owned()),
-            // Gone, or never made: reported so, and the controller takes it
-            // off the list.
-            _ => Next::Wait,
+            // Gone: reported so, and the controller takes it off the list.
+            Some(r) if r.deleted => Next::Wait,
+            // One that was never made too, so that its id is used up: a clone
+            // of it may still be under way (copies-and-undo.md).
+            _ => Next::Step("delete".to_owned()),
         },
         Some(Desired::Set { value, .. }) => {
             let Ok(wanted) = wire::volume_wanted(value) else {

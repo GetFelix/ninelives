@@ -330,6 +330,7 @@ pub(super) fn spec() -> VmSpec {
             user: "nl".into(),
             ssh_keys: vec![],
             host_name: "web-1".into(),
+            instance: None,
             networks: vec![Addressing::Dhcp],
         }),
         app: None,

@@ -71,7 +71,7 @@ mod linux {
             listener: listen(Path::new(&args.socket))
                 .map_err(|e| format!("{}: {e}", args.socket))?,
             peer: args.peer,
-            config: args.config,
+            told: args.told,
         });
         let (ends, ended) = channel();
         for _ in 0..AT_ONCE {

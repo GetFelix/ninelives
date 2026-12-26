@@ -44,14 +44,22 @@ impl Drop for Serving {
 /// Serves `peer`. There is no key on this machine, and the paths of the keys
 /// lead nowhere.
 fn serving(name: &str, bucket: &Bucket, peer: u32) -> Serving {
+    served(name, peer, |dir| {
+        let config = dir.join("config");
+        fs::write(&config, bucket.config()).unwrap();
+        vec!["--config".into(), config.display().to_string()]
+    })
+}
+
+/// Serves with what `more` gives of the command line.
+fn served(name: &str, peer: u32, more: impl FnOnce(&Path) -> Vec<String>) -> Serving {
     let dir = std::env::temp_dir().join(format!("nl-backup-serve-{}-{name}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let config = dir.join("config");
-    fs::write(&config, bucket.config()).unwrap();
+    let more = more(&dir);
     let socket = dir.join("socket");
     let child = Command::new(env!("CARGO_BIN_EXE_nl-backup"))
         .arg("serve")
-        .args(["--config".as_ref(), config.as_os_str()])
+        .args(more)
         .args(["--socket".as_ref(), socket.as_os_str()])
         .args(["--peer", &peer.to_string()])
         .spawn()
@@ -168,6 +176,52 @@ fn an_image_goes_up_by_links_and_comes_down_on_a_machine_without_a_key() {
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(30)
+}
+
+/// As on a machine of the cluster: it's told which bucket by the link, and
+/// trusts it by the public authorities, or by the CA that it's given.
+#[test]
+fn with_no_config_an_image_comes_from_where_its_link_says() {
+    let bucket = Bucket::start("linked").unwrap();
+    let told = bucket.config();
+    let ca = told.lines().find_map(|line| line.strip_prefix("ca "));
+    let ca = ca.unwrap().trim().to_owned();
+    let given = served("given", uid(), |_| vec!["--ca".to_owned(), ca]);
+    let raw = image(&given.dir);
+    let entry = bucket.upload("team", "debian-13", &raw).unwrap();
+    let uploaded = Some((&entry, State::Uploaded));
+    let links = bucket.links();
+    let mut read = links
+        .granted("team", entry.id, What::Read, uploaded)
+        .unwrap();
+    let out = File::create(given.dir.join("out")).unwrap();
+    out.set_len(entry.length).unwrap();
+    let done = fetch(&given, &entry.record(), &read, &out);
+    assert_eq!(done.status, 0, "{}", done.text);
+    let raw = fs::read(given.dir.join("image.raw")).unwrap();
+    assert!(fs::read(given.dir.join("out")).unwrap() == raw);
+
+    // The rest needs the repository's config, which the caller can't give.
+    for (args, why) in [
+        (&["list"][..], "no config of a repository"),
+        (&["check"], "no config of a repository"),
+        (&["list", "--config", "/c"], "not the caller's to give"),
+    ] {
+        let refused = call(&given.socket, args, &[]).unwrap();
+        assert_eq!(refused.status, 2, "{args:?}: {}", refused.text);
+        assert!(refused.text.contains(why), "{args:?}: {}", refused.text);
+    }
+
+    // No public authority made this bucket's certificate.
+    let public = served("public", uid(), |_| Vec::new());
+    let failed = fetch(&public, &entry.record(), &read, &out);
+    assert_eq!(failed.status, 1, "{}", failed.text);
+    assert!(failed.text.contains("certificate"), "{}", failed.text);
+
+    read.links[0].url = read.links[0].url.replacen("https", "http", 1);
+    let failed = fetch(&given, &entry.record(), &read, &out);
+    assert_eq!(failed.status, 2, "{}", failed.text);
+    assert!(failed.text.contains("the link"), "{}", failed.text);
 }
 
 #[test]

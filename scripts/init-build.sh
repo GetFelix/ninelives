@@ -40,8 +40,8 @@
 #                                      profile's production image, and a profile's
 #                                      nl-net-bridge, nl-guest-dhcp,
 #                                      nl-vm-driver, nl-storage-local,
-#                                      nl-storage-replicated, nl-disk-relay and
-#                                      nl-tunnel, each from its own crate with the same
+#                                      nl-storage-replicated, nl-disk-relay,
+#                                      nl-backup and nl-tunnel, each from its own crate with the same
 #                                      toolchain and the crates prepare
 #                                      --plugins vendored, leaving each in
 #                                      DIR/out; it builds from a copy of
@@ -130,12 +130,12 @@ case $cmd in
       # crates are image_common.PROGRAMS'.
       programs=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import image_common as ic
 names = sys.argv[2:] or list(ic.PROGRAMS)
-for n in names: print(n, ic.PROGRAMS[n])' "$repo/scripts" "${named[@]}")
+for n in names: print(n, ic.PROGRAMS[n], ic.PROGRAM_FEATURES.get(n, ""))' "$repo/scripts" "${named[@]}")
       rm -rf /build/system /build/plugins
       mkdir -p /build
       tar -C "$repo" -cf - --exclude=target system plugins | tar -C /build -xf -
-      while read -r bin dir; do
-        (cd "/build/$dir" && cargo build --release --locked --offline --bin "$bin" \
+      while read -r bin dir features; do
+        (cd "/build/$dir" && cargo build --release --locked --offline --bin "$bin" --features "$features" \
           --config "$store/vendor-plugins.toml" < /dev/null)
         cp "/build/$dir/target/release/$bin" "$work/out/$bin"
         sha256sum "$work/out/$bin"

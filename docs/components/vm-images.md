@@ -379,8 +379,9 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 
 - **Runs as.** `nl-links`: its own user on storage machines, no
   capabilities, Felix only. `nl-backup`'s `image-fetch`: as for backups,
-  its own user, outbound only to the bucket's endpoint, writing only the
-  descriptor it was given. storage-local as before.
+  its own user, outbound only to port 443 and DNS, writing only the
+  descriptor it was given, with no key and no config: the link says which
+  bucket ([vm-backup.md](vm-backup.md#nl-backups-socket)). storage-local as before.
 - **Trusts.** Nothing about an image's bytes: the store checks each part
   against the record on upload, and each machine checks the parts and the
   whole on fetch (G2). The id in a VM's entry is trusted as the VM

@@ -1,0 +1,74 @@
+# nl-backup's seccomp profile (docs/components/init.md, "Service profiles"), for
+# the compute profile's `backup` service
+# (images/profiles/compute/production/init.toml). scripts/image_seccomp.py
+# compiles it at image build into /usr/lib/ninelives/seccomp/backup.bpf for each
+# architecture; a call not listed here is refused with EKEYREJECTED.
+#
+# Recorded under `strace -f` from the crate's own tests of `nl-backup serve`
+# (images fetched from a bucket over TLS, a connection that breaks, a host that
+# DNS is asked for), then read against its source. It fetches images and does no
+# other step: those need a config, which no machine has yet. Calls only aarch64
+# has are listed beside their x86_64 forms; scripts/image_seccomp.py leaves out
+# what an architecture lacks.
+
+program = "/usr/lib/ninelives/nl-backup"
+
+[[allow]]
+why = "Its socket: Unix, bound and listened on once, storage-local's uid read back (SO_PEERCRED), a step's descriptors received with SCM_RIGHTS"
+calls = ["listen", "accept4", "unlinkat", "fchmodat"]
+
+[[allow]]
+why = "Unix sockets: its own"
+calls = ["socket"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
+why = "The bucket over TCP, and DNS over UDP and TCP"
+calls = ["socket"]
+args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [1, 2] }]   # AF_INET, AF_INET6; SOCK_STREAM, SOCK_DGRAM
+
+[[allow]]
+why = "glibc asks the kernel for this machine's addresses to put a name's in order"
+calls = ["socket"]
+args = [{ arg = 0, in = [16] }, { arg = 2, in = [0] }]   # AF_NETLINK; NETLINK_ROUTE
+
+[[allow]]
+why = "What goes over them, and std's threads"
+calls = ["futex", "sendmmsg", "sendmsg", "recvmsg", "read", "write", "writev", "recvfrom", "sendto", "poll", "ppoll",
+         "connect", "bind", "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "fcntl"]
+
+[[allow]]
+why = "std's connect with a time limit, and glibc's wait for a DNS answer"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421, 0x541b] }]   # FIONBIO, FIONREAD
+
+[[allow]]
+why = "Files: resolv.conf, the dynamic loader's libraries, and the image's file, which storage-local opened"
+calls = ["openat", "open", "close", "statx", "newfstatat", "fstat", "lseek", "pread64", "pwrite64", "fsync",
+         "access", "faccessat", "faccessat2"]
+
+[[allow]]
+why = "Threads: glibc's pthread_create (clone3 only; seccomp cannot read its flags, see init.md)"
+calls = ["clone3", "sched_getaffinity", "sched_yield"]
+
+[[allow]]
+why = "Thread names and glibc's named mappings"
+calls = ["prctl"]
+args = [{ arg = 0, in = [15, 0x53564d41] }]   # PR_SET_NAME, PR_SET_VMA
+
+[[allow]]
+why = "Memory: glibc's allocator"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Signals: std's handlers, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "getpid", "gettid",
+         "uname", "exit", "exit_group"]

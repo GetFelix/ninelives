@@ -19,7 +19,7 @@ use rustix::net::{
 
 use crate::call::{MAX_CALL, MAX_FDS, MAX_PIECE, Outcome};
 use crate::run::step;
-use crate::service::{Command, StepError, USAGE, UsageError};
+use crate::service::{Command, StepError, Told, USAGE, UsageError};
 
 /// Steps done at a time. More wait to be accepted.
 pub const AT_ONCE: usize = 4;
@@ -47,11 +47,11 @@ pub fn listen(path: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// The listener, the one user it serves, and the config of every step.
+/// The listener, the one user it serves, and where its steps are from.
 pub struct Service {
     pub listener: OwnedFd,
     pub peer: u32,
-    pub config: String,
+    pub told: Told,
 }
 
 impl Service {
@@ -120,8 +120,17 @@ impl Service {
         else {
             return refused("the command line doesn't read");
         };
-        let args = ["--config", &self.config].into_iter();
-        let command = Command::parse(args.chain(line.split('\0')).map(str::to_owned));
+        let args = line.split('\0').map(str::to_owned);
+        let command = match &self.told {
+            Told::Config(config) => {
+                let config = ["--config".to_owned(), config.clone()];
+                Command::parse(config.into_iter().chain(args))
+            }
+            Told::Link(_) if line.split('\0').any(|arg| arg == "--config") => {
+                return refused("--config is not the caller's to give");
+            }
+            link => Command::parse_from(args, Some(link.clone())),
+        };
         Ok(command.map(|command| (command, fds)))
     }
 }
@@ -162,7 +171,7 @@ pub fn status(why: &StepError) -> u8 {
 /// `serve`'s own command line, after the word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
-    pub config: String,
+    pub told: Told,
     pub socket: String,
     pub peer: u32,
 }
@@ -170,11 +179,12 @@ pub struct Args {
 impl Args {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, UsageError> {
         let wrong = |why: String| UsageError::Args(format!("{why}\n{USAGE}"));
-        let [mut config, mut socket, mut peer] = [None, None, None];
+        let [mut config, mut ca, mut socket, mut peer] = [None, None, None, None];
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let slot = match arg.as_str() {
                 "--config" => &mut config,
+                "--ca" => &mut ca,
                 "--socket" => &mut socket,
                 "--peer" => &mut peer,
                 _ => return Err(wrong(format!("serve takes no {arg}"))),
@@ -192,7 +202,14 @@ impl Args {
         };
         let uid = peer.and_then(|uid| uid.parse().ok());
         Ok(Args {
-            config: path(config, "--config")?,
+            told: match (config, ca) {
+                (Some(_), Some(_)) => {
+                    return Err(wrong("--ca is for a machine with no config".to_owned()));
+                }
+                (None, None) => Told::Link(None),
+                (None, ca) => Told::Link(Some(path(ca, "--ca")?)),
+                (config, None) => Told::Config(path(config, "--config")?),
+            },
             socket: path(socket, "--socket")?,
             peer: uid.ok_or_else(|| wrong("--peer is a uid".to_owned()))?,
         })

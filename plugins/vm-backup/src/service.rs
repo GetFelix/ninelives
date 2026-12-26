@@ -273,16 +273,27 @@ pub enum Step {
     },
 }
 
-/// A command line: the config file, the step and its time limit.
+/// Where a step finds the bucket, the repository and what it trusts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Told {
+    /// The config at this path.
+    Config(String),
+    /// Nothing is configured: an image comes from where its link says, over
+    /// TLS to the public certificate authorities and those in this file.
+    /// Every other step needs a config.
+    Link(Option<String>),
+}
+
+/// A command line: where from, the step and its time limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
-    pub config: String,
+    pub told: Told,
     pub timeout: Duration,
     pub step: Step,
 }
 
 pub const USAGE: &str = "usage: nl-backup --config PATH [--timeout SECS] STEP
-       nl-backup serve --config PATH --socket PATH --peer UID
+       nl-backup serve [--config PATH | --ca PATH] --socket PATH --peer UID
 steps:
   check
   back-up --vm VM --backup ID --time SECS --spec-fd FD --disk SERIAL=FD...
@@ -294,7 +305,9 @@ steps:
   collect
   image-fetch --record-fd FD --link-fd FD --out-fd FD
 the time limit holds for back-up, restore, collect and image-fetch
-descriptors are inherited, 3 or more, each named once";
+descriptors are inherited, 3 or more, each named once
+serve with no --config does image-fetch alone, from the bucket each link names,
+and trusts the public certificate authorities and those in the file --ca";
 
 fn args_err(why: impl Into<String>) -> UsageError {
     UsageError::Args(why.into())
@@ -320,6 +333,14 @@ fn id_ok(s: &str) -> bool {
 
 impl Command {
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Self, UsageError> {
+        Self::parse_from(args, None)
+    }
+
+    /// [`Command::parse`], where a line with no `--config` is `without`'s.
+    pub(crate) fn parse_from<I: IntoIterator<Item = String>>(
+        args: I,
+        without: Option<Told>,
+    ) -> Result<Self, UsageError> {
         let mut config = None;
         let mut timeout = None;
         let mut step = None;
@@ -405,10 +426,12 @@ impl Command {
                 }
             }
         }
-        let config = config.ok_or_else(|| args_err("no --config"))?;
-        if !path_ok(&config) {
-            return Err(args_err("--config is an absolute path"));
-        }
+        let told = match (config, without) {
+            (Some(config), _) if path_ok(&config) => Told::Config(config),
+            (Some(_), _) => return Err(args_err("--config is an absolute path")),
+            (None, Some(told)) => told,
+            (None, None) => return Err(args_err("no --config")),
+        };
         let timeout = match timeout {
             None => DEFAULT_TIMEOUT,
             Some(t) => t
@@ -522,8 +545,13 @@ impl Command {
             }
             other => return Err(args_err(format!("unknown step {other:?}"))),
         };
+        if matches!(told, Told::Link(_)) && !matches!(step, Step::ImageFetch { .. }) {
+            return Err(args_err(format!(
+                "{step_name}: this machine has no config of a repository"
+            )));
+        }
         Ok(Self {
-            config,
+            told,
             timeout,
             step,
         })

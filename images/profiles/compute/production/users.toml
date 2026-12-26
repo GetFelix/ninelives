@@ -133,3 +133,22 @@ gid = 1313
 [[group]]
 name = "disk-relay-attach"
 gid = 1314
+
+# nl-backup, what reaches the bucket for storage-local (vm-backup.md).
+[[user]]
+name = "backup"
+uid = 1315
+gid = 1315
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S18, S24: the one service that reaches the bucket, under a uid of its own"
+
+[[group]]
+name = "backup"
+gid = 1315
+
+# The group of /run/ninelives/backup, where its socket is: storage-local is in
+# it.
+[[group]]
+name = "backup-steps"
+gid = 1316

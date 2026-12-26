@@ -168,11 +168,11 @@ mod tests {
                 assert!(!code.contains("ninelives_start"), "{file} names it");
             }
         }
-        // main.rs makes a writer for these four commands alone: fx run, fx
-        // stop, fx library start and the typed requests.
+        // main.rs makes a writer for these five commands alone: fx run, fx
+        // stop, fx library start, the typed requests and fx image.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 4);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 4);
+        assert_eq!(main.matches("ninelives_start").count(), 5);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 5);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {

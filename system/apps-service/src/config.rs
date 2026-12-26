@@ -7,12 +7,15 @@ use std::time::Duration;
 use ninelives_reader::conn::{Conn, broker};
 
 pub const USAGE: &str = "\
-usage: nl-apps --socket PATH --agent-uid UID
+usage: nl-apps --socket PATH --agent-uid UID [--machines NAMESPACE]
 
   --socket PATH     where felixd's agent reaches it. The agent is started with
                     --executor-service ninelives:app/ask@0.1.0=PATH and
                     --executor-service ninelives:app/look@0.1.0=PATH
   --agent-uid UID   the agent's user. Nobody else is answered
+  --machines NAMESPACE
+                    where each machine's agent is a node, and its drivers say
+                    how its VMs do; `default` if not given
 
 From the environment: FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT,
 FELIX_AUTH_TOKEN_FILE, FELIX_CA_FILE, FELIX_CLIENT_CERT_FILE and
@@ -26,6 +29,8 @@ const WITHIN: Duration = Duration::from_secs(8);
 pub struct Config {
     pub socket: PathBuf,
     pub agent: u32,
+    /// The namespace that every machine's agent is a node of.
+    pub machines: String,
     pub felix: Conn,
 }
 
@@ -34,7 +39,7 @@ impl Config {
         args: impl IntoIterator<Item = String>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Config, String> {
-        let (mut socket, mut agent) = (None, None);
+        let (mut socket, mut agent, mut machines) = (None, None, None);
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -44,6 +49,7 @@ impl Config {
                     let uid = value()?;
                     agent = Some(uid.parse().map_err(|_| format!("{uid} is not a user id"))?);
                 }
+                "--machines" => machines = Some(value()?),
                 _ => return Err(format!("no argument is called {arg}")),
             }
         }
@@ -56,6 +62,7 @@ impl Config {
         Ok(Config {
             socket: socket.ok_or("--socket is not given")?,
             agent: agent.ok_or("--agent-uid is not given")?,
+            machines: machines.unwrap_or_else(|| "default".to_owned()),
             felix: Conn {
                 brokers: brokers.collect::<Result<_, _>>()?,
                 server_name: must("FELIX_SERVER_NAME")?,
@@ -104,6 +111,9 @@ mod tests {
         let config = Config::from(whole.clone(), env).unwrap();
         assert_eq!((config.agent, config.felix.brokers.len()), (990, 2));
         assert_eq!(config.felix.namespace, "system");
+        assert_eq!(config.machines, "default");
+        let other = args("--socket /run/apps.sock --agent-uid 990 --machines lab");
+        assert_eq!(Config::from(other, env).unwrap().machines, "lab");
         for bad in [
             "",
             "--socket /run/apps.sock",

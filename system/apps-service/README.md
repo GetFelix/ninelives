@@ -9,7 +9,7 @@ it, over a Unix socket. It decides nothing and writes nothing on the machine. No
 | Module | What it is |
 |---|---|
 | `service` | The two effects. Only for `apps` in its own namespace, and only a step is ever asked for |
-| `look` | Whether each program runs, and is as healthy as its entry asks. It reads what `fx` reads, with `fx`'s reader |
+| `look` | Whether each program runs, and is as healthy as its entry asks. It reads what `fx` reads, with `fx`'s reader: what is wanted in `system`, and what a machine's drivers say of its VMs in the namespace that every machine is a node of (`--machines`, `default`) |
 | `config` | What it is started with |
 
 An effect isn't fenced, since admission takes each step of an update once.

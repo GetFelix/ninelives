@@ -22,15 +22,21 @@ pub type Found = Option<String>;
 
 /// Looks at each program of `watched`. An error is a look that couldn't be made,
 /// which says nothing about any of them.
+///
+/// `log` reads the namespace where admission and the controllers run, and
+/// `machines` the one whose nodes are all machines. A driver says there what it
+/// sees, since it can write nothing in the other (names.md, "Where a kind's
+/// records are").
 pub async fn look<L: Log + Caches>(
     log: &L,
+    machines: &L,
     watched: &Watched,
 ) -> Result<BTreeMap<String, Found>, ReadError> {
     let rule = rule(log, watched).await?;
     let mut all = BTreeMap::new();
     for (name, Program { vm, .. }) in &watched.programs {
         let found = match vm {
-            true => machine(log, name).await?,
+            true => machine(log, machines, name).await?,
             false => workload(log, name, rule.as_ref()).await?,
         };
         all.insert(name.clone(), found);
@@ -101,7 +107,7 @@ const DESIRED: &str = "desired";
 
 /// A VM is healthy once it runs as it is asked to. What is in it says nothing
 /// yet (app-runner.md).
-async fn machine<L: Log>(log: &L, name: &str) -> Result<Found, ReadError> {
+async fn machine<L: Log>(log: &L, machines: &L, name: &str) -> Result<Found, ReadError> {
     let key = format!("vm-qemu.vm.{name}");
     let view = entry_key(PLACEMENT, DESIRED, &key);
     let wanted = log.cache_get(names::VIEWS, &view).await?;
@@ -109,7 +115,7 @@ async fn machine<L: Log>(log: &L, name: &str) -> Result<Found, ReadError> {
     let Some(at) = wanted.filter(|w| w.value != Held::Deleted).map(|w| w.at) else {
         return Ok(Some("it is on no machine yet".to_owned()));
     };
-    let Some(seen) = log.cache_get(names::OBSERVED, &key).await? else {
+    let Some(seen) = machines.cache_get(names::OBSERVED, &key).await? else {
         return Ok(Some("its machine hasn't said anything of it".to_owned()));
     };
     let seen = match observed(&seen) {

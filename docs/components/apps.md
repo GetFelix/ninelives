@@ -147,7 +147,8 @@ requests that others made about the app.
 further behind its input than its entry's rule allows. The rest of the rule, how old the
 last input may be, is for the page and not for an update: a quiet input says nothing of
 the program. For a VM it means that its driver says it runs as `vm-placement` last asked
-for it. What is inside the VM isn't looked at yet. If the service can't read one of these,
+for it. It says so in the namespace where every machine is a node, not in `system`
+([names.md](names.md#where-a-kinds-records-are)). What is inside the VM isn't looked at yet. If the service can't read one of these,
 it gives no answer for any program, and `apps` asks again.
 
 **The time** is that of the records it reads, and felixd's alarm. An alarm that can't be

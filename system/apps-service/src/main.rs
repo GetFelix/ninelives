@@ -18,16 +18,24 @@ use tokio::net::UnixListener;
 use tokio::runtime::Handle;
 
 /// Connects as this machine's service.
-struct Cluster(Conn);
+struct Cluster {
+    felix: Conn,
+    machines: String,
+}
 
 impl Connect for Cluster {
     type Log = Felix;
     type Intake = Submitter;
 
     async fn connect(&self) -> Result<Open<Felix, Submitter>, String> {
-        let opened = ninelives_start::connect(&self.0).await;
+        let opened = ninelives_start::connect(&self.felix).await;
         let (log, intake) = opened.map_err(|why| format!("{why:#}"))?;
-        Ok(Open { log, intake })
+        let machines = log.beside(&self.machines);
+        Ok(Open {
+            log,
+            machines,
+            intake,
+        })
     }
 }
 
@@ -54,7 +62,10 @@ async fn main() -> ExitCode {
     let service = Service::new(
         &tenant,
         &namespace,
-        Cluster(config.felix),
+        Cluster {
+            felix: config.felix,
+            machines: config.machines,
+        },
         Handle::current(),
     );
     let ended = serve(listener, config.agent, Arc::new(service)).await;

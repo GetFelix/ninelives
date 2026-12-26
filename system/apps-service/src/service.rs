@@ -44,6 +44,8 @@ pub mod code {
 /// A connection to Felix, which [`Connect`] makes.
 pub struct Open<L, I> {
     pub log: L,
+    /// The same log's other namespace, where the machines' agents are nodes.
+    pub machines: L,
     pub intake: I,
 }
 
@@ -103,7 +105,7 @@ impl<C: Connect> Service<C> {
                 Err(why) => Err(refused(why)),
             },
             LOOK => match Watched::read(body) {
-                Ok(watched) => match look(&open.log, &watched).await {
+                Ok(watched) => match look(&open.log, &open.machines, &watched).await {
                     Ok(found) => Ok(write_found(&found)),
                     Err(why) => Err((code::FAILED, format!("{:#}", said(why)))),
                 },

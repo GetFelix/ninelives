@@ -77,7 +77,7 @@ fn sha256(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn seen(log: &MemLog, watched: &Watched, name: &str) -> Option<String> {
-    run(look(log, watched)).unwrap()[name].clone()
+    run(look(log, &MemLog::default(), watched)).unwrap()[name].clone()
 }
 
 #[test]
@@ -112,36 +112,46 @@ fn a_workload_is_healthy_by_its_entrys_rule() {
 #[test]
 fn a_vm_is_healthy_once_it_runs_as_it_is_asked_to() {
     let mut log = MemLog::default();
+    // The drivers write where every machine is a node, and nowhere else.
+    let mut machines = MemLog::default();
     // A workload may have the VM's name.
     workload(&mut log, "shop-db", 0);
     let shop = watched(
         &"0".repeat(64),
         &json!({"shop-db": {"is": "vm", "under": 9}}),
     );
-    let see = |log: &MemLog| seen(log, &shop, "shop-db");
-    assert_eq!(see(&log).unwrap(), "it is on no machine yet");
+    let see = |log: &MemLog, machines: &MemLog| {
+        run(look(log, machines, &shop)).unwrap()["shop-db"].clone()
+    };
+    assert_eq!(see(&log, &machines).unwrap(), "it is on no machine yet");
     let wants = |log: &mut MemLog, at, value| {
         let key = "vm-placement/desired/vm-qemu.vm.shop-db";
         in_cache(log, "views", key, Entry { at, value }.encode());
     };
     wants(&mut log, 7, Held::Payload(b"{}".to_vec()));
-    assert_eq!(see(&log).unwrap(), "its machine hasn't said anything of it");
+    assert_eq!(
+        see(&log, &machines).unwrap(),
+        "its machine hasn't said anything of it"
+    );
     let says = |log: &mut MemLog, state: &str, acted_on: u64| {
         let value = json!({"format": 1, "value": {"status": {"state": state, "here": true},
             "acted_on": acted_on, "epoch": 1, "host": "node-a"}});
         let value = value.to_string().into_bytes();
         in_cache(log, "observed", "vm-qemu.vm.shop-db", value);
     };
-    says(&mut log, "starting", 7);
-    assert_eq!(see(&log).unwrap(), "starting");
-    says(&mut log, "running", 6);
-    assert_eq!(see(&log).unwrap(), "it runs as it did before");
     says(&mut log, "running", 7);
-    assert_eq!(see(&log), None);
-    says(&mut log, "crashed", 7);
-    assert_eq!(see(&log).unwrap(), "crashed");
+    let why = see(&log, &machines).unwrap();
+    assert_eq!(why, "its machine hasn't said anything of it");
+    says(&mut machines, "starting", 7);
+    assert_eq!(see(&log, &machines).unwrap(), "starting");
+    says(&mut machines, "running", 6);
+    assert_eq!(see(&log, &machines).unwrap(), "it runs as it did before");
+    says(&mut machines, "running", 7);
+    assert_eq!(see(&log, &machines), None);
+    says(&mut machines, "crashed", 7);
+    assert_eq!(see(&log, &machines).unwrap(), "crashed");
     wants(&mut log, 8, Held::Deleted);
-    assert_eq!(see(&log).unwrap(), "it is on no machine yet");
+    assert_eq!(see(&log, &machines).unwrap(), "it is on no machine yet");
 }
 
 /// That Felix can't be read says nothing about a program.
@@ -152,10 +162,10 @@ fn a_look_that_fails_is_no_finding() {
     let shop = watched(&"0".repeat(64), &programs);
     let mut log = MemLog::default();
     workload(&mut log, "shop-a", 0);
-    assert!(run(look(&log, &shop)).is_ok());
+    assert!(run(look(&log, &log, &shop)).is_ok());
     for cache in ["views", "workloads", "leases"] {
         log.refused = vec![cache.to_owned()];
-        assert!(run(look(&log, &shop)).is_err(), "{cache}");
+        assert!(run(look(&log, &log, &shop)).is_err(), "{cache}");
     }
 }
 
@@ -218,7 +228,11 @@ impl Connect for Cluster {
         let intake = Requests(Arc::clone(&self.0));
         let mut log = MemLog::default();
         workload(&mut log, "shop-a", 0);
-        Ok(Open { log, intake })
+        Ok(Open {
+            log,
+            machines: MemLog::default(),
+            intake,
+        })
     }
 }
 

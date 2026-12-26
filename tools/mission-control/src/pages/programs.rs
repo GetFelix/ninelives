@@ -7,8 +7,9 @@ use dioxus::prelude::*;
 
 use super::PageHead;
 use super::records::Records;
-use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Stand, Tally};
+use crate::data::{self, EFFECTS, RAW_9407, RECORDS, Stand, Tally, Workload};
 use crate::feed::{Feed, Place};
+use crate::rows::{self, ShowMore};
 use crate::start::Stopper;
 use crate::trail;
 use crate::ui::{Kpi, Panel, ReadNotice, Scroll};
@@ -36,6 +37,15 @@ fn hex_of(text: &str, max: usize) -> String {
     data::hex(text.as_bytes().get(..max).unwrap_or(text.as_bytes()))
 }
 
+/// Whether the program matches every word of the filter.
+fn keeps(w: &Workload, filter: &str) -> bool {
+    let hay = format!("{} {} {}", w.name, w.holder, w.state).to_lowercase();
+    filter
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| hay.contains(word))
+}
+
 #[component]
 pub(crate) fn Programs() -> Element {
     let mut moment = use_context::<Moment>();
@@ -48,6 +58,9 @@ pub(crate) fn Programs() -> Element {
     let stopper = use_context::<Stopper>();
     let place = use_context::<Place>();
     let state_at = use_signal(|| 9412u32);
+    // The field keeps its own text (no `value`), as the search box does.
+    let mut filter = use_signal(String::new);
+    let mut asked = use_signal(|| rows::PAGE);
 
     let feed = use_context::<Feed>();
     let read = feed.workloads.read();
@@ -123,6 +136,9 @@ pub(crate) fn Programs() -> Element {
         }
     );
 
+    let wanted = filter();
+    let matching: Vec<&Workload> = all.iter().filter(|w| keeps(w, &wanted)).collect();
+    let drawn = rows::drawn(matching.len(), asked());
     let can_stop = !place.sample() && !w.system && w.stand != Stand::Stopped;
     let last = stopper.last.read().clone();
     let last = last.filter(|l| l.is_of(&place, &w.name));
@@ -202,6 +218,19 @@ pub(crate) fn Programs() -> Element {
             }
         }
 
+        div { class: "toolbar",
+            input {
+                class: "input filter",
+                r#type: "search",
+                placeholder: "Filter: name, holder, state…",
+                "aria-label": "Filter programs",
+                oninput: move |e: FormEvent| {
+                    filter.set(e.value());
+                    asked.set(rows::PAGE);
+                },
+            }
+        }
+
         Panel {
             title: "All programs",
             meta: format!("{} · needs you first · press a row to open it below", tally.all),
@@ -218,7 +247,7 @@ pub(crate) fn Programs() -> Element {
                         }
                     }
                     tbody {
-                        for row in all.iter().cloned() {
+                        for row in matching.iter().take(drawn).copied().cloned() {
                             tr {
                                 key: "{row.name}",
                                 class: if row.name == w.name { "click sel" } else { "click" },
@@ -250,6 +279,14 @@ pub(crate) fn Programs() -> Element {
                         }
                     }
                 }
+            }
+            if matching.is_empty() {
+                p { class: "note", "No program matches “{wanted}”." }
+            }
+            ShowMore {
+                shown: drawn,
+                all: matching.len(),
+                onmore: move |_| asked.set(rows::after(drawn)),
             }
         }
 
@@ -733,5 +770,20 @@ fn StateView(state_at: Signal<u32>) -> Element {
                 "."
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_filter_matches_name_holder_and_state() {
+        let all = data::workloads();
+        let hit = |f: &str| all.iter().filter(|w| keeps(w, f)).count();
+        assert_eq!(hit(""), 10);
+        assert_eq!(hit("Temp worker-3"), 2);
+        assert_eq!(hit("needs operator"), 1);
+        assert_eq!(hit("no-such"), 0);
     }
 }

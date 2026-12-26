@@ -52,7 +52,7 @@ class Scripts(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "no node to read them with")
     def test_what_runs_in_the_page_is_javascript(self):
         for name in ("READY", "LOOK", "AXE", "MIDDLE", "PRESS", "SHOWS", "TAB", "PLACES", "OPEN", "ENTRIES",
-                     "DRAWER", "CONTROLS", "FOCUS"):
+                     "DRAWER", "READY_MS", "TIMED", "ELEMENTS", "CONTROLS", "FOCUS"):
             with self.subTest(name):
                 read = subprocess.run(["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'))"],
                                       input=getattr(mp, name), text=True, capture_output=True, timeout=30)
@@ -158,6 +158,35 @@ class States(unittest.TestCase):
         sample = (ROUTER.parent / "data.rs").read_text(encoding="utf-8")
         for name in mp.SAMPLE_WORKLOADS:
             self.assertIn(f'"{name}"', sample)
+
+
+def measured(kind: str = "press", ms=20.0, elements: int = 900) -> dict:
+    return {"what": "/x", "kind": kind, "ms": ms, "elements": elements}
+
+
+class AtSize(unittest.TestCase):
+    def test_each_limit_is_named(self):
+        self.assertEqual(mp.size_problems([measured(), measured("ready", mp.MAX_READY_MS, mp.MAX_ELEMENTS)]), [])
+        self.assertIn("over 500", mp.size_problems([measured(ms=501.0)])[0])
+        self.assertIn("over 5000", mp.size_problems([measured("ready", 5001.0)])[0])
+        self.assertIn("4001 elements", mp.size_problems([measured(elements=4001)])[0])
+        self.assertIn("never shown", mp.size_problems([measured(ms=None)])[0])
+
+    def test_the_numbers_are_in_the_report(self):
+        sized = {**result("at size"), "measured": [measured(ms=20.4), measured(ms=None)]}
+        text = mp.report([sized], {}, {})[0]
+        self.assertIn("| /x | 20 | 900 |", text)
+        self.assertIn("| /x | never | 900 |", text)
+
+    def test_the_filters_and_tables_it_names_are_the_apps(self):
+        pages = ROUTER.parent / "pages"
+        app = (pages / "programs.rs").read_text(encoding="utf-8") + (pages / "machines" / "found.rs").read_text(
+            encoding="utf-8")
+        filters = [p for _, _, presses in mp.AT_SIZE for p in presses if p[0] == "filter"]
+        self.assertEqual(len(filters), 2)
+        for _, label, _, table in filters:
+            self.assertIn(f'"aria-label": "{label}"', app)
+            self.assertIn(f'label: "{table}"', app)
 
 
 class Report(unittest.TestCase):

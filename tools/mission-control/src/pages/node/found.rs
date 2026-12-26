@@ -8,6 +8,7 @@ use crate::feed::{Feed, Report, Says};
 use crate::names::Thing;
 use crate::pages::PageHead;
 use crate::pages::machines::found::{MISSING, last_seen, state};
+use crate::rows::{self, ShowMore};
 use crate::ui::{Panel, ReadNotice, Scroll};
 use crate::view::View;
 use crate::{Moment, Route};
@@ -60,6 +61,8 @@ fn vms_on(id: &str, vms: &[Thing]) -> Vec<Thing> {
 pub(crate) fn Node(id: String) -> Element {
     let feed = use_context::<Feed>();
     let mut moment = use_context::<Moment>();
+    // The rows asked for, and for which machine: the page is reused for the next.
+    let mut more = use_signal(|| (String::new(), rows::PAGE));
     let read = feed.machines.read();
     let notice = read.notice("machines");
     let known = read.value().is_some();
@@ -108,6 +111,11 @@ pub(crate) fn Node(id: String) -> Element {
     let vms_notice = read.notice("virtual machines").filter(|_| !read.current());
     let vms = read.value().map(|all| vms_on(&m.id, all));
     drop(read);
+    let asked = match &*more.read() {
+        (of, asked) if *of == m.id => *asked,
+        _ => rows::PAGE,
+    };
+    let (all_held, drawn) = (held.len(), rows::drawn(held.len(), asked));
     let (_, dot, word) = state(&m);
     let acked = matches!(&m.report, Report::Read(says) if says.acked_drain);
 
@@ -179,7 +187,7 @@ pub(crate) fn Node(id: String) -> Element {
                             }
                         }
                         tbody {
-                            for w in held {
+                            for w in held.into_iter().take(drawn) {
                                 tr { key: "{w.name}",
                                     td {
                                         Link {
@@ -199,6 +207,14 @@ pub(crate) fn Node(id: String) -> Element {
                             }
                         }
                     }
+                }
+                ShowMore {
+                    shown: drawn,
+                    all: all_held,
+                    onmore: {
+                        let id = m.id.clone();
+                        move |_| more.set((id.clone(), rows::after(drawn)))
+                    },
                 }
             }
         }

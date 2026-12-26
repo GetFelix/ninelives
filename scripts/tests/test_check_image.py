@@ -247,10 +247,20 @@ class Checks(unittest.TestCase):
         self.assertTrue(any("package manager" in o for o in ci.check_packages(stage, [{"name": "apt"}], {}, self.lock_for(["apt"]))))
 
     def test_repository_removals_and_packages_are_disjoint_and_cover_the_lock(self):
-        removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")
-        keep = {p["name"] for p in ic.load_toml(ic.IMAGES / "packages.toml")["package"]}
-        lock = {p["name"] for p in ic.load_toml(ic.IMAGES / "debian.lock")["root"]["package"]}
-        self.assertEqual(ic.package_set_errors(lock, keep, removals), [])
+        # Each profile's kept and removed sets are apart, and together the
+        # profiles built for the architecture cover its lock's root.
+        for arch in ("x86_64", "aarch64"):
+            lock = {p["name"] for p in ic.load_toml(ic.lock_path(arch))["root"]["package"]}
+            covered = set()
+            for profile in ic.all_profiles():
+                if arch not in profile["arch"]:
+                    continue
+                removals = ic.variant_removals("production", ic.load_removals(ic.ROOT / "rootfs" / "removals.toml"),
+                                               profile=profile)
+                keep = {p["name"] for p in ic.variant_packages("production", profile=profile)}
+                self.assertFalse(keep & set(removals), (arch, profile["profile"]))
+                covered |= keep | set(removals)
+            self.assertEqual(ic.package_set_errors(lock, covered, {}), [], arch)
 
     def origins(self, entries):
         return {e.path: {"type": e.kind, "package": "p", "sha256": e.sha256() if e.kind == "file" else "", "link": e.link}
@@ -475,6 +485,28 @@ class Checks(unittest.TestCase):
 
     def test_config_partition_must_be_zeros(self):
         self.assertTrue(any("zeros" in o for o in ci.check_gpt(self.parts(), self.GPT_SIZES, False)))
+
+    def issuer_parts(self):
+        sz = {p["name"]: p["size"] for p in self.parts()} | {"ninelives-people": 1 << 20}
+        return [{"name": n, "type": t, "size": sz[n]} for n, t in ci.gpt_partitions("x86_64", variant="issuer")]
+
+    def test_the_issuer_image_has_nl_people_s_partition_after_the_config_partition(self):
+        names = [n for n, _ in ci.gpt_partitions("x86_64", variant="issuer")]
+        self.assertEqual(names[5:], ["ninelives-config", "ninelives-people", "ninelives-data"])
+        self.assertEqual(ci.check_gpt(self.issuer_parts(), self.GPT_SIZES, True, "x86_64", variant="issuer"), [])
+        # Its own type, not the config partition's.
+        types = dict(ci.gpt_partitions("x86_64", variant="issuer"))
+        self.assertNotEqual(types["ninelives-people"], types["ninelives-config"])
+        # Only the issuer image has it.
+        for variant in ("production", "test", "development"):
+            self.assertNotIn("ninelives-people", [n for n, _ in ci.gpt_partitions("x86_64", variant=variant)])
+        self.assertTrue(ci.check_gpt(self.issuer_parts(), self.GPT_SIZES, True, "x86_64", variant="production"))
+        self.assertTrue(ci.check_gpt(self.parts(), self.GPT_SIZES, True, "x86_64", variant="issuer"))
+
+    def test_nl_people_s_partition_is_1_mib(self):
+        parts = [{**p, "size": 2 << 20} if p["name"] == "ninelives-people" else p for p in self.issuer_parts()]
+        self.assertTrue(any("ninelives-people" in o
+                            for o in ci.check_gpt(parts, self.GPT_SIZES, True, "x86_64", variant="issuer")))
 
     SPLASH = b"BM splash"
 

@@ -50,6 +50,7 @@ impl Rig {
             (Ca::Internal, &lab.w.internal),
             (Ca::Raft, &lab.w.raft),
             (Ca::Storage, &lab.w.storage),
+            (Ca::Credentials, &lab.w.credentials),
         ] {
             keys.write(&provisioned_name(ca), &test.key.pkcs8).unwrap();
         }
@@ -112,6 +113,7 @@ impl Rig {
             Ca::Internal => &self.lab.w.internal,
             Ca::Raft => &self.lab.w.raft,
             Ca::Storage => &self.lab.w.storage,
+            Ca::Credentials => &self.lab.w.credentials,
         }
     }
 
@@ -140,13 +142,19 @@ impl Rig {
         self.lab.reg.state().rotations().get(ca).clone()
     }
 
-    fn provisioned(&self) -> [Provisioned; 4] {
+    fn provisioned(&self) -> [Provisioned; 5] {
         let p = |t: &TestCa| Provisioned {
             intermediate: t.intermediate.clone(),
             root: t.root.clone(),
         };
         let w = &self.lab.w;
-        [p(&w.cluster), p(&w.internal), p(&w.raft), p(&w.storage)]
+        [
+            p(&w.cluster),
+            p(&w.internal),
+            p(&w.raft),
+            p(&w.storage),
+            p(&w.credentials),
+        ]
     }
 }
 
@@ -291,15 +299,16 @@ fn a_leaf_under_the_superseded_intermediate_renews_under_the_new_one() {
     let m = rig.lab.join(1, "core-1", NOW);
     std::mem::swap(&mut rig.lab.w.cas, rig.cas.get_mut().unwrap());
     let at = NOW + HOUR_MS;
-    let new: Vec<Vec<u8>> = [Ca::Cluster, Ca::Internal, Ca::Raft]
+    let new: Vec<Vec<u8>> = [Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Credentials]
         .into_iter()
         .map(|ca| rig.rotate(ca, at))
         .collect();
     std::mem::swap(&mut rig.lab.w.cas, rig.cas.get_mut().unwrap());
-    // A core machine's services: it holds no storage peer.
+    // A core machine's services.
+    let kinds = ninelives_join::answer::kinds_for(ninelives_join::state::Role::Core);
     for service in Service::ALL
         .into_iter()
-        .filter(|s| *s != Service::StorageReplicated)
+        .filter(|s| kinds.contains(&s.kinds()[0]))
     {
         let (_, answer) = rig.lab.renew_service(&m, service, at + HOUR_MS);
         let certs = match answer {

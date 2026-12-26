@@ -291,6 +291,7 @@ virtio devices needs:
 | `VIRTUALIZATION`, `KVM`, `KVM_INTEL`, `KVM_AMD` (x86_64) | The one way NineLives runs a VM |
 | `TUN` | Each VM's NIC is a tap that the net-bridge helper makes and hands to QEMU as an fd ([#349](https://github.com/GetFelix/ninelives/issues/349)) |
 | `BRIDGE`, `VLAN_8021Q` | A bridge per guest VLAN, over an 802.1Q interface on the machine's NIC, the taps its ports ([#330](https://github.com/GetFelix/ninelives/issues/330)). A guest's own tagged frames get the bridge's tag on top, so they stay in its VLAN |
+| `VXLAN`, `WIREGUARD` | A guest network that names no VLAN goes between the machines as VXLAN inside WireGuard ([0032](../decisions/0032-volumes-and-networks-stand-alone.md), [#585](https://github.com/GetFelix/ninelives/issues/585)). The other kernels keep both off, since a `CAP_NET_ADMIN` holder could send traffic away through them (T70). Here `nl-net-bridge` holds it for the bridges anyway, and the packet filter fixes what may go in and out. They bring `NET_UDP_TUNNEL`, `NET_IP_TUNNEL`, `DST_CACHE`, `GRO_CELLS` and WireGuard's own ciphers |
 | `NF_TABLES_BRIDGE` | nftables' bridge family, for the per-port rules that pin each tap to its lease's MAC and IP and keep guests off the host, Felix and the metadata address ([#346](https://github.com/GetFelix/ninelives/issues/346)). They load with the packet filter and need no bridge meta keys, reject or connection tracking |
 | `SCHED_CORE` (and `SCHED_SMT` on aarch64) | The VM driver gives each VM's vCPU threads a core scheduling cookie (`prctl(PR_SCHED_CORE)`), so two tenants never share a core's SMT threads at once. Turning SMT off on machines with more than one tenant was the other answer; it costs every machine its second thread whether or not it shares |
 | `MITIGATION_VMSCAPE` (x86_64), `ARM64_ERRATUM_834220` (aarch64) | The VMSCAPE mitigation and the Cortex-A57 KVM erratum, which only a KVM host builds |
@@ -561,7 +562,8 @@ routed traffic into a file a process reads), `BRIDGE`, `VLAN_8021Q`,
 `MACVLAN`, `IPVLAN`, `VETH`, `VXLAN`, `GENEVE`, every IP tunnel,
 `WIREGUARD`, `XFRM` (IPsec policies can redirect and encrypt traffic
 elsewhere), `MPLS`, `FIB_RULES` (policy routing), `LWTUNNEL`, `NET_SHAPER`,
-`OPENVSWITCH`. What a `CAP_NET_ADMIN` holder can still change is addresses,
+`OPENVSWITCH`. The compute profile turns on the few of these that guest
+networks need ([above](#deployment-profiles)). What a `CAP_NET_ADMIN` holder can still change is addresses,
 routes, link state and neighbour entries, which the DHCP client needs. A
 hostile route can send traffic elsewhere; TLS keeps it unreadable (T70, S10).
 

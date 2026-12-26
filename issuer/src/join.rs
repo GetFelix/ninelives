@@ -20,7 +20,9 @@ use ninelives_join::answer::{
     RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for, raft_peer, socket_address,
     valid_cluster_id,
 };
+use ninelives_join::felixtoken::TENANT_ENV;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX, proof_message};
+use ninelives_join::leasekeys::LeaseKeys;
 use ninelives_join::state::Role;
 use ninelives_join::wire::{
     self, Issued, IssuedCert, Kind, MAX_ENV, MAX_ENV_VALUE, Message, ProofEntry, Refusal,
@@ -53,6 +55,7 @@ pub struct Policy {
     broker_port: u16,
     env: Vec<(String, String)>,
     cluster: Option<String>,
+    lease_keys: Option<LeaseKeys>,
 }
 
 /// Why a [`Policy`] was refused.
@@ -120,7 +123,23 @@ impl Policy {
             broker_port,
             env,
             cluster,
+            lease_keys: None,
         })
+    }
+
+    /// These settings, with the brokers' lease keys: without them no machine
+    /// with a broker joins.
+    #[must_use]
+    pub fn with_lease_keys(mut self, keys: LeaseKeys) -> Self {
+        self.lease_keys = Some(keys);
+        self
+    }
+
+    /// The cluster's Felix tenant, `FELIX_AUTH_TENANT`, if the env has one.
+    #[must_use]
+    pub fn tenant(&self) -> Option<&str> {
+        let tenant = self.env.iter().find(|(name, _)| name == TENANT_ENV);
+        tenant.map(|(_, tenant)| tenant.as_str())
     }
 
     /// The Raft group's name, `FELIX_RAFT_CLUSTER_ID`, if the env has one.
@@ -269,6 +288,8 @@ pub enum Why {
     /// The bootstrap seed could not be written: `retry`, since an operator
     /// fixes it.
     Seed,
+    /// A machine with a broker, and this issuer was given no lease keys.
+    NoLeaseKeys,
 }
 
 /// The issuer must stop with exit 78: a signed certificate failed its
@@ -326,6 +347,8 @@ struct Parts {
     /// (formation.md, "A broker's own address").
     address: Option<IpAddr>,
     seed: Option<Vec<u8>>,
+    /// For a machine with a broker.
+    lease_keys: Option<LeaseKeys>,
 }
 
 /// A core node's place in the Raft group.
@@ -348,7 +371,8 @@ pub fn refusal(why: Why) -> Refusal {
         | Why::Disk
         | Why::NotFormed
         | Why::NoClusterId
-        | Why::Seed => Refusal::Retry(RETRY),
+        | Why::Seed
+        | Why::NoLeaseKeys => Refusal::Retry(RETRY),
         Why::Kinds | Why::EkUnsupported => Refusal::BadRequest,
         _ => Refusal::TokenRefused,
     }
@@ -952,6 +976,12 @@ impl<D: Disk> Joins<'_, D> {
             (Role::Storage, _) => Some(token.address.ok_or(Why::NoAddress)?),
             (Role::Worker, _) => None,
         };
+        let lease_keys = match token.role {
+            Role::Core | Role::Storage => {
+                Some(self.policy.lease_keys.clone().ok_or(Why::NoLeaseKeys)?)
+            }
+            Role::Worker => None,
+        };
         if let Some(at) = address {
             env.push((
                 NODE_ADVERTISE_ENV.to_owned(),
@@ -973,6 +1003,7 @@ impl<D: Disk> Joins<'_, D> {
                 member: None,
                 address,
                 seed: None,
+                lease_keys,
             });
         };
         let state = if raft.founding {
@@ -994,6 +1025,7 @@ impl<D: Disk> Joins<'_, D> {
             member: Some((raft.number, raft.address)),
             address,
             seed,
+            lease_keys,
         })
     }
 
@@ -1071,6 +1103,7 @@ impl<D: Disk> Joins<'_, D> {
         let founders = state.formed().ok_or(Why::NotFormed)?;
         seed::build(&seed::Inputs {
             display_name: cluster,
+            tenant: self.policy.tenant().ok_or(Why::Seed)?,
             issuer: &start.issuer,
             audience: &start.control_plane,
             keys: self.keys,
@@ -1137,9 +1170,12 @@ impl<D: Disk> Joins<'_, D> {
             internal_root: self.cas.internal.root().to_vec(),
             raft_root: self.cas.raft.root().to_vec(),
             storage_root: self.cas.storage.root().to_vec(),
+            credentials_root: self.cas.credentials.root().to_vec(),
             certs,
             env: parts.env,
             seed: parts.seed,
+            people_root: self.cas.people_root().map(<[u8]>::to_vec),
+            lease_keys: parts.lease_keys,
         })
     }
 

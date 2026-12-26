@@ -15,6 +15,7 @@ use crate::cluster::Caches;
 use crate::path::StreamRef;
 use crate::walk::{Log, Page, ReadError, Rec};
 
+pub mod drivers;
 pub mod names;
 
 /// The bytes each felixd release wrote, one `name hex` pair a line.

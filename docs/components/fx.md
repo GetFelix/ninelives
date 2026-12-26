@@ -1373,8 +1373,10 @@ Decided:
   - *The programs.* `--programs` is a directory with `admission.wasm` and one
     module for each program in fx's table (`cluster/programs.rs`): `ipam`,
     `vm-placement` and `images`. fx asks for each with `felixd run`, with the inputs,
-    settings and views in that table, and waits for admission's answer. A run
-    that failed part way is repeated as it was.
+    settings and views in that table, and waits for admission's answer.
+    The first can take ten minutes: a core machine's felixd gets the rights
+    that `felixd init` gave its role with the next refresh of its token. A
+    run that failed part way is repeated as it was.
 - **Removing an operator.** Issuer first, so no new assertion is signed, then
   `nl-people`, so no new client certificate is, then Felix, whose revocation
   cutoff also refuses an assertion signed before it (as [replacing a

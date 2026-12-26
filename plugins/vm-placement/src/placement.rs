@@ -134,6 +134,16 @@ pub enum Input {
         vlan: Option<u16>,
         /// The app's copy that the network is of.
         copy: Option<String>,
+        /// What a guest on it sets beside its address, for cloud-init's
+        /// static addressing (guest-leases.md, "cloud-init").
+        addr: Option<NetAddr>,
+    },
+    /// ipam leased `address` to the VM's card `nic`, whose MAC is `mac`, or
+    /// has no lease for it (`None`: none yet, refused, or released).
+    Lease {
+        vm: String,
+        nic: u8,
+        lease: Option<([u8; 6], Ipv4Addr)>,
     },
     /// An image of the library, by `namespace/name`, or its going.
     Image { name: String, image: Option<Image> },
@@ -635,6 +645,11 @@ struct Vm {
     stop: Option<StopAsk>,
     /// What its record says is refused: that, or what is of one of its disks.
     says: Option<String>,
+    /// ipam's lease for each card, by its place: the MAC it was for and the
+    /// address. A card whose lease is for its MAC gets the address as a
+    /// static one in cloud-init.
+    #[serde(default)]
+    leases: BTreeMap<u8, ([u8; 6], Ipv4Addr)>,
     /// How many restarts were asked for. Its entry says so once it is written
     /// with every disk there, so a restart after an attach takes the new disk.
     #[serde(default)]
@@ -736,6 +751,16 @@ struct Net {
     vlan: u16,
     /// The app's copy that it is of.
     copy: Option<String>,
+    #[serde(default)]
+    addr: Option<NetAddr>,
+}
+
+/// A network's prefix length, gateway and DNS servers, as ipam writes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetAddr {
+    pub prefix: u8,
+    pub gateway: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
 }
 
 /// The controller. One for every VM, since a workload per VM would use up
@@ -938,11 +963,40 @@ impl Placement {
                     self.machines.remove(&host);
                 }
             },
-            Input::Network { name, vlan, copy } => match vlan {
+            Input::Lease { vm, nic, lease } => {
+                let had = self.vms.get(&vm).map(|v| v.leases.get(&nic).copied());
+                if let Some(had) = had
+                    && had != lease
+                    && let Some(v) = self.vm_mut(&mut step, &vm)
+                {
+                    match lease {
+                        Some(l) => v.leases.insert(nic, l),
+                        None => v.leases.remove(&nic),
+                    };
+                }
+            }
+            Input::Network {
+                name,
+                vlan,
+                copy,
+                addr,
+            } => match vlan {
                 Some(vlan) => {
-                    let net = Net { vlan, copy };
+                    let net = Net { vlan, copy, addr };
                     let of = net.copy.clone();
                     let was = self.networks.insert(name.clone(), net.clone());
+                    if was.as_ref().map(|w| &w.addr) != Some(&net.addr) {
+                        // Its cards' static addresses in cloud-init change.
+                        let on: Vec<String> = self
+                            .vms
+                            .iter()
+                            .filter(|(_, v)| v.ask.nics.iter().any(|n| n.network == name))
+                            .map(|(vm, _)| vm.clone())
+                            .collect();
+                        for vm in on {
+                            self.touch_vm(&mut step, &vm);
+                        }
+                    }
                     if was != Some(net) {
                         self.rewire(&name, &mut step);
                     }
@@ -1404,6 +1458,7 @@ impl Placement {
             guest_off: false,
             stop: None,
             says: None,
+            leases: BTreeMap::new(),
             restarts: 0,
             ask,
         };
@@ -2131,12 +2186,41 @@ impl Placement {
                     .unwrap_or_default(),
             })
             .collect();
-        spec(name, vm, &ids)
+        spec(name, vm, &ids, &[])
     }
 
     /// The VM's entry, in the form vm-driver reads (`wire::vm_desired`).
     fn vm_entry(&self, name: &str, vm: &Vm) -> Result<String, String> {
-        vm_entry(name, vm, &self.ids(vm.disks.iter().map(String::as_str)))
+        let ids = self.ids(vm.disks.iter().map(String::as_str));
+        vm_entry(name, vm, &ids, &self.addressing(vm))
+    }
+
+    /// Each card's addressing in cloud-init: its lease as a static address
+    /// once ipam has given one for its MAC on a network whose prefix is
+    /// known, DHCP until then (guest-leases.md, "cloud-init").
+    fn addressing(&self, vm: &Vm) -> Vec<Addressing> {
+        vm.ask
+            .nics
+            .iter()
+            .zip(&vm.nics)
+            .enumerate()
+            .map(|(i, (ask, (mac, _)))| {
+                let lease = u8::try_from(i).ok().and_then(|i| vm.leases.get(&i));
+                let addr = self
+                    .networks
+                    .get(&ask.network)
+                    .and_then(|n| n.addr.as_ref());
+                match (lease, addr) {
+                    (Some((for_mac, address)), Some(a)) if for_mac == mac => Addressing::Static {
+                        address: *address,
+                        prefix: a.prefix,
+                        gateway: a.gateway,
+                        dns: a.dns.clone(),
+                    },
+                    _ => Addressing::Dhcp,
+                }
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -2274,7 +2358,13 @@ fn serial(asked: Option<&str>, volume: &str, id: &str) -> String {
 
 /// The spec vm-qemu will be given, with each disk's volume name and id,
 /// checked as the driver checks it.
-fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, String> {
+/// `addressing` is each card's, by its place; a card past its end gets DHCP.
+fn spec(
+    name: &str,
+    vm: &Vm,
+    disks: &[(String, String)],
+    addressing: &[Addressing],
+) -> Result<VmSpec, String> {
     let id = VmId::new(name).map_err(|e| e.to_string())?;
     let nics = vm
         .nics
@@ -2323,7 +2413,9 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
                 .copy
                 .as_ref()
                 .and_then(|copy| VmId::new(&copy.instance).ok()),
-            networks: vm.nics.iter().map(|_| Addressing::Dhcp).collect(),
+            networks: (0..vm.nics.len())
+                .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
+                .collect(),
         }),
         // The create body's `app` (app-runner.md) comes with admission's
         // checks of it (#504).
@@ -2334,8 +2426,13 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
 }
 
 /// The VM's entry, in the form vm-driver reads (`wire::vm_desired`).
-fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, String> {
-    let s = spec(name, vm, disks)?;
+fn vm_entry(
+    name: &str,
+    vm: &Vm,
+    disks: &[(String, String)],
+    addressing: &[Addressing],
+) -> Result<String, String> {
+    let s = spec(name, vm, disks, addressing)?;
     let disks: Vec<_> = s
         .disks
         .iter()
@@ -2379,7 +2476,19 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         map.insert("firmware".to_owned(), json!("bios"));
     }
     if let (Some(c), Some(map)) = (&s.cloud_init, spec.as_object_mut()) {
-        let networks: Vec<_> = c.networks.iter().map(|_| json!({"dhcp": true})).collect();
+        let networks: Vec<_> = c
+            .networks
+            .iter()
+            .map(|a| match a {
+                Addressing::Dhcp => json!({"dhcp": true}),
+                Addressing::Static {
+                    address,
+                    prefix,
+                    gateway,
+                    dns,
+                } => json!({"address": format!("{address}/{prefix}"), "gateway": gateway, "dns": dns}),
+            })
+            .collect();
         let mut told = json!({"user": c.user, "ssh_keys": c.ssh_keys,
             "host_name": c.host_name, "networks": networks});
         if let (Some(instance), Some(told)) = (&c.instance, told.as_object_mut()) {

@@ -85,8 +85,9 @@ pub async fn wanted<C: Log>(
 }
 
 /// One volume, as `vm-placement`'s record, format 1, says:
-/// `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?,
-/// "vm"?, "deleting"?, "refused"?}` (`nl_vm_placement::VolumeOut::write`).
+/// `{"format": 1, "id", "length", "owner", "made", "image"? or "from"?,
+/// "host"?, "vm"?, "deleting"?, "snapshots"?, "restoring"?, "refused"?}`
+/// (`nl_vm_placement::VolumeOut::write`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volume {
     /// Its file's name, which no other volume ever has.
@@ -107,6 +108,27 @@ pub struct Volume {
     pub deleting: bool,
     /// What its machine refuses to do for it now, and why. It is tried again.
     pub refused: Option<String>,
+    /// Its snapshots, the oldest first (volume/snapshot@1).
+    pub snapshots: Vec<Snapshot>,
+    /// The snapshot it is being put back to (volume/rollback@1), until that
+    /// is done.
+    pub restoring: Option<String>,
+    /// The snapshot it was made from, as `<volume>/<snapshot>`.
+    pub from: Option<String>,
+}
+
+/// One of a volume's snapshots, as its record says:
+/// `{"name", "length", "made", "state"?}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub name: String,
+    /// The volume's length when it was taken, in bytes.
+    pub length: u64,
+    /// The offset of the decision that asked for it.
+    pub made: u64,
+    /// `taking` until its machine has taken it, `deleting` once its delete
+    /// is asked for; `None` while it is just there.
+    pub state: Option<String>,
 }
 
 /// Decodes a record. Fields this build does not know are passed over, so a
@@ -139,6 +161,26 @@ pub fn decode(bytes: &[u8]) -> Result<Volume, String> {
             Some(_) => return Err("deleting is not true or false".to_owned()),
         },
         refused: maybe_text(&map, "refused")?,
+        snapshots: match map.get("snapshots") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(all)) => all.iter().map(snapshot).collect::<Result<_, _>>()?,
+            Some(_) => return Err("snapshots is not a list".to_owned()),
+        },
+        restoring: maybe_text(&map, "restoring")?,
+        from: maybe_text(&map, "from")?,
+    })
+}
+
+fn snapshot(value: &Value) -> Result<Snapshot, String> {
+    let Value::Object(map) = value else {
+        return Err("a snapshot is not a JSON object".to_owned());
+    };
+    let said = |why: String| format!("a snapshot's {why}");
+    Ok(Snapshot {
+        name: text(map, "name").map_err(said)?,
+        length: number(map, "length").map_err(said)?,
+        made: number(map, "made").map_err(said)?,
+        state: maybe_text(map, "state").map_err(said)?,
     })
 }
 
@@ -170,18 +212,25 @@ pub struct Found {
     pub volume: Result<Volume, String>,
 }
 
-/// What one output record on [`stream`] says of a volume.
+/// What one output record on [`stream`] says of a volume, or of whatever
+/// else its key's prefix names.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Said {
-    /// Of the volume named so, which is a path segment: its value, empty
-    /// when it is gone.
+pub(crate) enum Said {
+    /// Of the one named so, which is a path segment: its value, empty when
+    /// it is gone.
     Named(String, Vec<u8>),
-    /// Of a volume whose name is no path segment, by its key.
+    /// Of one whose name is no path segment, by its key.
     Unnamed(Vec<u8>, bool),
 }
 
 /// The volume an output record speaks of, if it is a volume's record.
 fn said(record: &Rec) -> Option<Said> {
+    said_under(record, PREFIX)
+}
+
+/// What an `out` output record keyed `<prefix><name>` speaks of, if it is
+/// one: a volume's under [`PREFIX`], a VM's under `vm/` ([`crate::placed`]).
+pub(crate) fn said_under(record: &Rec, prefix: &str) -> Option<Said> {
     let output::Record::Output(_, addressed) = output::decode(&record.payload).ok()? else {
         return None;
     };
@@ -189,7 +238,7 @@ fn said(record: &Rec) -> Option<Said> {
         return None;
     }
     let key = addressed.key?;
-    let rest = key.strip_prefix(PREFIX.as_bytes())?;
+    let rest = key.strip_prefix(prefix.as_bytes())?;
     match std::str::from_utf8(rest) {
         Ok(name) if valid_id(name) => {
             Some(Said::Named(name.to_owned(), addressed.payload.to_vec()))
@@ -317,8 +366,8 @@ impl Volumes {
 /// What reading back for one volume found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum One {
-    /// Its latest record.
-    There(Found),
+    /// Its latest record, boxed: a volume's record is large beside the rest.
+    There(Box<Found>),
     /// Its latest record, at this offset, says it is gone.
     Gone { at: u64 },
     /// No record of it from the stream's first: never made.
@@ -331,9 +380,36 @@ pub enum One {
 /// Volume `name`'s latest record, read back from the end of the stream in
 /// `control`, `vm-placement`'s namespace.
 pub async fn one<C: Log>(control: &C, name: &str) -> Result<One, ReadError> {
+    Ok(match back_for(control, PREFIX, name).await? {
+        Back::There { at, value } => One::There(Box::new(Found {
+            at,
+            volume: decode(&value),
+        })),
+        Back::Gone { at } => One::Gone { at },
+        Back::Never => One::Never,
+        Back::Unread { from } => One::Unread { from },
+    })
+}
+
+/// What reading back for one `out` record found, its value as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Back {
+    There { at: u64, value: Vec<u8> },
+    Gone { at: u64 },
+    Never,
+    Unread { from: u64 },
+}
+
+/// The latest `out` record keyed `<prefix><name>` on [`stream`], read back
+/// from its end, [`SCAN`] records at most.
+pub(crate) async fn back_for<C: Log>(
+    control: &C,
+    prefix: &str,
+    name: &str,
+) -> Result<Back, ReadError> {
     let stream = StreamRef::named(&stream());
     let Some(tail) = walk::known_tail(control, &stream).await? else {
-        return Ok(One::Never);
+        return Ok(Back::Never);
     };
     let floor = tail.saturating_sub(SCAN);
     let mut hi = tail;
@@ -343,40 +419,43 @@ pub async fn one<C: Log>(control: &C, name: &str) -> Result<One, ReadError> {
             Ok(records) => records,
             Err(ReadError::Trimmed { oldest }) if oldest > lo => {
                 if oldest >= hi {
-                    return Ok(One::Unread { from: oldest });
+                    return Ok(Back::Unread { from: oldest });
                 }
                 let records = walk::read(control, &stream, oldest, hi).await?;
-                if let Some(found) = latest(&records, name) {
+                if let Some(found) = latest(&records, prefix, name) {
                     return Ok(found);
                 }
-                return Ok(One::Unread { from: oldest });
+                return Ok(Back::Unread { from: oldest });
             }
             Err(e) => return Err(e),
         };
-        if let Some(found) = latest(&records, name) {
+        if let Some(found) = latest(&records, prefix, name) {
             return Ok(found);
         }
         hi = lo;
     }
     if floor > 0 {
-        return Ok(One::Unread { from: floor });
+        return Ok(Back::Unread { from: floor });
     }
-    Ok(One::Never)
+    Ok(Back::Never)
 }
 
-/// The newest of `records` that is volume `name`'s.
-fn latest(records: &[Rec], name: &str) -> Option<One> {
-    records.iter().rev().find_map(|record| match said(record) {
-        Some(Said::Named(n, value)) if n == name => Some(if value.is_empty() {
-            One::Gone { at: record.offset }
-        } else {
-            One::There(Found {
-                at: record.offset,
-                volume: decode(&value),
-            })
-        }),
-        _ => None,
-    })
+/// The newest of `records` keyed `<prefix><name>`.
+fn latest(records: &[Rec], prefix: &str, name: &str) -> Option<Back> {
+    records
+        .iter()
+        .rev()
+        .find_map(|record| match said_under(record, prefix) {
+            Some(Said::Named(n, value)) if n == name => Some(if value.is_empty() {
+                Back::Gone { at: record.offset }
+            } else {
+                Back::There {
+                    at: record.offset,
+                    value,
+                }
+            }),
+            _ => None,
+        })
 }
 
 #[cfg(test)]

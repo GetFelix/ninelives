@@ -2697,7 +2697,8 @@ file and no file capabilities, and the image build fails if one appears
 
 Each program a service runs has its own seccomp profile in
 [`images/seccomp/`](../../images/seccomp/): `felix-controlplane`,
-`felix-broker`, `felixd`, `join`, `renew`, `tpm` and `form` so far
+`felix-broker`, `felixd`, `join`, `renew`, `tpm`, `form`, `credentials` and the
+compute image's services' so far
 ([#272](https://github.com/GetFelix/ninelives/issues/272)). A profile lists
 the calls the program may make by name, a few with conditions on their
 arguments, and says for each group where the calls come from.

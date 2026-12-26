@@ -40,6 +40,20 @@ pub enum Service {
     ControlPlane,
     /// The link between a VM disk's two copies (0029).
     StorageReplicated,
+    /// What keeps credentials, on core machines (0034).
+    Credentials,
+    /// What reports a machine's figures.
+    Figures,
+    /// What keeps the tunnel's peers.
+    Tunnel,
+    /// The driver of a machine's VMs.
+    VmQemu,
+    /// The driver of a machine's disks for VMs.
+    StorageLocal,
+    /// What answers the DHCP of a machine's VMs.
+    GuestDhcp,
+    /// felixd for the system programs, on core machines (0019).
+    FelixdSystem,
 }
 
 impl Service {
@@ -52,6 +66,13 @@ impl Service {
             "broker" => Some(Self::Broker),
             "control-plane" => Some(Self::ControlPlane),
             "storage-replicated" => Some(Self::StorageReplicated),
+            "credentials" => Some(Self::Credentials),
+            "figures" => Some(Self::Figures),
+            "tunnel" => Some(Self::Tunnel),
+            "vm-qemu" => Some(Self::VmQemu),
+            "storage-local" => Some(Self::StorageLocal),
+            "guest-dhcp" => Some(Self::GuestDhcp),
+            "felixd-system" => Some(Self::FelixdSystem),
             _ => None,
         }
     }
@@ -64,6 +85,13 @@ impl Service {
             Self::Broker => "broker",
             Self::ControlPlane => "control-plane",
             Self::StorageReplicated => "storage-replicated",
+            Self::Credentials => "credentials",
+            Self::Figures => "figures",
+            Self::Tunnel => "tunnel",
+            Self::VmQemu => "vm-qemu",
+            Self::StorageLocal => "storage-local",
+            Self::GuestDhcp => "guest-dhcp",
+            Self::FelixdSystem => "felixd-system",
         }
     }
 
@@ -79,6 +107,13 @@ impl Service {
             ],
             Self::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
             Self::StorageReplicated => &[Kind::StoragePeer],
+            Self::Credentials => &[Kind::Credentials, Kind::CredentialsClient],
+            Self::Figures => &[Kind::FiguresClient],
+            Self::Tunnel => &[Kind::TunnelClient],
+            Self::VmQemu => &[Kind::VmQemuClient],
+            Self::StorageLocal => &[Kind::StorageLocalClient],
+            Self::GuestDhcp => &[Kind::GuestDhcpClient],
+            Self::FelixdSystem => &[Kind::FelixdSystemClient],
         }
     }
 
@@ -91,6 +126,13 @@ impl Service {
             Self::Broker => Kind::BrokerInternal,
             Self::ControlPlane => Kind::ControlPlaneRaft,
             Self::StorageReplicated => Kind::StoragePeer,
+            Self::Credentials => Kind::CredentialsClient,
+            Self::Figures => Kind::FiguresClient,
+            Self::Tunnel => Kind::TunnelClient,
+            Self::VmQemu => Kind::VmQemuClient,
+            Self::StorageLocal => Kind::StorageLocalClient,
+            Self::GuestDhcp => Kind::GuestDhcpClient,
+            Self::FelixdSystem => Kind::FelixdSystemClient,
         }
     }
 
@@ -123,6 +165,9 @@ pub enum Error {
     /// An installed certificate or key does not read, or no key on disk is
     /// the certificate's.
     Installed(Kind),
+    /// The machine has no certificate of a kind: it joined with an image that
+    /// had no such service, and only a join gives one.
+    NeverJoined(Service),
     /// The pending keys do not read, or are not the service's kinds.
     Pending,
     /// The installed root for a kind's CA does not read.
@@ -140,6 +185,12 @@ impl fmt::Display for Error {
         match self {
             Self::Io(kind) => write!(f, "file: {kind}"),
             Self::Installed(k) => write!(f, "installed {:?} does not read or match", k),
+            Self::NeverJoined(s) => write!(
+                f,
+                "this machine joined before its image had {}, so it has no certificate for it: \
+                 wipe it and have it join again",
+                s.name()
+            ),
             Self::Pending => f.write_str("pending keys do not read"),
             Self::Root(k) => write!(f, "the root for {:?} does not read", k),
             Self::Renewed(k) => write!(f, "renewed {:?} is not what was asked", k),
@@ -210,12 +261,15 @@ fn read_roots(data: &impl Data, file: &str) -> Result<Vec<Vec<u8>>, Error> {
 /// # Errors
 ///
 /// [`Error::Installed`] for a kind whose files do not read or whose key is
-/// not its leaf's.
+/// not its leaf's; [`Error::NeverJoined`] for one that isn't there.
 pub fn read_current(data: &impl Data, service: Service) -> Result<(Vec<Current>, KeySet), Error> {
     let mut out = Vec::new();
     let mut keys = Vec::new();
     for &kind in service.kinds() {
         let bad = Error::Installed(kind);
+        if !data.exists(&path(kind, "pem")).map_err(|e| io(&e))? {
+            return Err(Error::NeverJoined(service));
+        }
         let chain = read_pem(data, &path(kind, "pem"), pem::CERTIFICATE).map_err(|_| bad)?;
         let [leaf, intermediate] = <[Vec<u8>; 2]>::try_from(chain).map_err(|_| bad)?;
         let cert = der::parse(&leaf).map_err(|_| bad)?;
@@ -341,6 +395,7 @@ fn root_file(data: &impl Data, kind: Kind) -> String {
         Ca::Internal => "internal",
         Ca::Raft => "raft",
         Ca::Storage => "storage",
+        Ca::Credentials => "credentials",
     };
     match data.pointed(crate::trustdir::CURRENT) {
         Ok(Some(generation)) => format!("{TRUST}/{generation}/{name}.pem"),

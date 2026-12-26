@@ -12,11 +12,12 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nl_driver_host::felix::{Felix, Node};
 use nl_driver_host::{Config, SYSTEM, placement};
 use nl_storage_local::attach::{Service, listen};
+use nl_storage_local::tries::LOOK;
 use nl_storage_local::{DEFAULT_IMAGE_LIMIT, Store};
 use nl_storage_local_driver::plugin::{StoreVolumes, VolumePlugin};
 use nl_storage_local_driver::service::{Args, USAGE, sizes};
@@ -51,7 +52,15 @@ fn main() -> ExitCode {
     let (capacity, image_limit) =
         sizes(total, args.capacity, args.image_limit, DEFAULT_IMAGE_LIMIT);
     let store = match Store::open_with_images(&args.root, capacity, image_limit) {
-        Ok(s) => Arc::new(Mutex::new(s)),
+        Ok(mut s) => {
+            // What a crash kept of deletes: their room was given back already.
+            match s.sweep() {
+                Ok(0) => {}
+                Ok(n) => say(&format!("removed {n} files that were deleted before")),
+                Err(e) => say(&format!("removing what was deleted before: {e}")),
+            }
+            Arc::new(Mutex::new(s))
+        }
         Err(e) => return fail("the store", &e),
     };
     say(&format!(
@@ -65,6 +74,8 @@ fn main() -> ExitCode {
     let attach = Service::new(listener, args.vm_driver);
     let shared = store.clone();
     let attached = std::thread::spawn(move || serve(attach, &shared));
+    let shared = store.clone();
+    std::thread::spawn(move || look(&shared));
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -72,10 +83,7 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail("tokio", &e),
     };
-    let plugin = Arc::new(VolumePlugin {
-        volumes: StoreVolumes(store),
-        host: node.host.clone(),
-    });
+    let plugin = Arc::new(VolumePlugin::new(StoreVolumes(store), node.host.clone()));
     runtime.block_on(run(args, node, felix, plugin, attached))
 }
 
@@ -97,6 +105,33 @@ fn serve(mut attach: Service, store: &Mutex<Store>) {
             say(&format!("the attach socket: {e}"));
             return;
         }
+    }
+}
+
+/// Looks at the room while there is a copy made for a try, and ends those that
+/// have to end (0035). A failed look is made again at the next.
+fn look(store: &Mutex<Store>) {
+    loop {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let looked = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .look(now);
+        match looked {
+            Ok(verdict) if !verdict.end.is_empty() => {
+                for (copy, why) in &verdict.end {
+                    say(&format!("ended the copy {copy}: {why:?}"));
+                }
+                // More may have to go, and soon.
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) => say(&format!("looking at the copies: {e}")),
+        }
+        std::thread::sleep(LOOK);
     }
 }
 

@@ -242,7 +242,7 @@ caches and streams, need no name service, and no bind can shadow them.
 |---|---|
 | `/vm/` | Every VM: each key `vm-placement/desired/vm-qemu.vm.<name>` of `views` in `system`, vm-placement's view of its `desired` outputs, with its `observed` entry. A line says what is wanted (power) and what vm-qemu's driver last saw, on which host |
 | `/vm/<name>/` | Its `state` (`observed`), `spec` (that `views` key) and `log` (`obs.vm-qemu` in `system`, the events about it of every machine's vm-qemu driver), each with what it points at |
-| `/vol/` | Every volume, by its name: vm-placement's latest `out` output keyed `volume/<name>` on `wl.vm-placement.out` in `system` ([vm-placement.md](vm-placement.md#outputs)). A line says whether it is attached, detached or being deleted, its size, whose it is, the VM that has it and its machine, the decision that made it, its image and its id |
+| `/vol/` | Every volume, by its name: vm-placement's latest `out` output keyed `volume/<name>` on `wl.vm-placement.out` in `system` ([vm-placement.md](vm-placement.md#outputs)). A line says whether it is attached, detached or being deleted, its size, whose it is, the VM that has it and its machine, the decision that made it, its image, its id and what its machine refuses to do for it |
 | `/vol/<name>` | That record: `fx cat` shows it, `fx at` its last record below a point, `fx why` walks back from it |
 | `/vol/<name>/` | Its file's `state`, `spec` and `log` (`obs.storage-local` in `system`), by the id the record names: claim key `storage-local.volume.<id>`, `views` key `vm-placement/desired/storage-local.volume.<id>` |
 | `/node/` | Every machine in felixd's `nodes` cache, with its build, what it holds, its live leases and whether it is drained: what mission control lists as machines, read by the same code (`ninelives-reader`'s `cluster::machines`) |
@@ -983,6 +983,14 @@ Decided:
   `rbac.policy.manage` and `rbac.assignment.manage` over a scope holding
   the node, which the seed gives the operator role over `cluster:*`
   ([formation](formation.md#a-storage-machine-joined-after-formation)).
+- **A worker token's grant.** The same, for the two drivers a worker may run:
+  `cache.read` and `cache.write` over the claim on that machine, `<id>.<plugin>`
+  in felixd's `driver-hosts` and `driver-host-epochs`, for
+  `role:<plugin>-node-<id>`, and that role's grouping for
+  `group:<iss>#<plugin>-node-<id>`. felixd takes a driver's word for the machine
+  whose claim it holds, so this is what keeps one machine from speaking for
+  another. Every worker's token has it, also where the image runs no VMs: the
+  issuer doesn't know the image, and there the grant gives nobody anything.
 - **Approve** takes the fingerprint exactly as the held machine's console
   shows it, eight groups of four hex digits, as eight words or one quoted
   line, either case: the first 16 bytes of the key set's SHA-256, which the
@@ -1050,8 +1058,9 @@ Decided:
 - **`felixd init`'s arguments.** Every connection setting goes as a flag,
   and felixd starts with an empty environment, so no `FELIX_*` variable of
   the person's changes where it connects or what it trusts. Tokens go as
-  files, never on the command line. No grant flag is passed: never
-  `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
+  files, never on the command line. Of the grant flags only
+  `--grant-driver` is passed, for vm-qemu and storage-local, whose drivers run on
+  every worker with VMs: never `--grant-trim` (threat model T28), and not `--grant-wide-publish`, which
   waits on the lease key (threat model, worker). Its exit is fx's: 0, or
   exit 1 naming felixd's status.
 - **Which felixd and admission.** The operator gives both files, whose whole
@@ -1391,7 +1400,7 @@ answered by I2. The threats to a person's own computer are T110 to T120.
 | Computed paths | Against two in-memory logs, the namespace connected to and `system`: `/vm` and `/node` listed from the records vm-placement, the drivers and felixd write, in the shapes the drivers on felixd's driver runtime write them (the reader's `testing::drivers`: vm-placement's view in `views`, events on `obs.<plugin>` in `system`), and the same resources from the reader's `resources::list`; what each name points at; `cat` of a value, of a spec too large for the cache and of the records about one resource, which leave out the machine's own word and other resources'; `at` before and after a delete, by offset and time, and trimmed history; `why` from the output the view names; a view entry in the namespace connected to, the old `desired` cache, or no `system`, lists nothing; every kind in a reserved directory; text and JSON, escaped | unit |
 | `fx bind`, `fx unbind` | Against an in-memory log whose name service is the program's own `decide`: the request bytes exact for each target and view; accepted, rejected (`not_operator`, `not_bound`) and not decided before the wait; a built-in path and the program's other caller-free rejections refused before publishing, with its reason; no name service; a refused write retried at the new tail; a lost answer not retried; target parsing; text and JSON, escaped. In the program's crate: every request the client check refuses, the program rejects with the same reason and words, from any requester | unit |
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
-| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
+| I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the three writes. In fx, only `run.rs`, `stop.rs` and `library.rs` reach `ninelives-start`'s asking and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the writes, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; in `ninelives-start`, against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 

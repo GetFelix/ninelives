@@ -1,7 +1,9 @@
-# The issuer image's service user, added to images/users.toml in the issuer
-# image only. Its provisioning (`nl-issuer`) and serving (`nl-issuer-serve`,
-# `state_of = "nl-issuer"`) services both run as it (init.md, "Serving the
-# provisioned state"; issuer.md, "Runs as").
+# The issuer image's service users, added to images/users.toml in the issuer
+# image only. The issuer's provisioning (`nl-issuer`) and serving
+# (`nl-issuer-serve`, `state_of = "nl-issuer"`) services both run as
+# nl-issuer (init.md, "Serving the provisioned state"; issuer.md, "Runs
+# as"); nl-people's two run as nl-people, so neither reads the other's keys
+# (issuer.md, "`nl-people` beside the issuer").
 
 [[user]]
 name = "nl-issuer"
@@ -14,3 +16,15 @@ requirement = "issuer image: provisions and runs the issuer (#73)"
 [[group]]
 name = "nl-issuer"
 gid = 1201
+
+[[user]]
+name = "nl-people"
+uid = 1202
+gid = 1202
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "issuer image: provisions and runs nl-people, the People CA (sign-in.md)"
+
+[[group]]
+name = "nl-people"
+gid = 1202

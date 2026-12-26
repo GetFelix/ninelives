@@ -292,8 +292,8 @@ class Variants(unittest.TestCase):
 
     # The production image's own services (#5, #6): the join, then Felix,
     # felixd, their renewal helpers and nl-tpm.
-    PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd", "control-plane", "form", "broker",
-                  "broker-storage", "felixd"]
+    PRODUCTION = ["join", "nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
+                  "renew-felixd-system", "control-plane", "form", "broker", "broker-storage", "felixd", "felixd-system"]
 
     def test_production_adds_the_join_and_felix(self):
         config = ic.tomllib.loads(ic.variant_init_config("production").decode())
@@ -547,7 +547,8 @@ class Variants(unittest.TestCase):
         base = ic.load_toml(ic.IMAGES / "init.toml")["machine"]
         self.assertEqual(config["machine"], {**base, "role": "issuer"})
         services = {s["name"]: s for s in config["service"]}
-        self.assertEqual(sorted(services), ["network", "network-parse", "nl-issuer", "nl-issuer-serve", "time"])
+        self.assertEqual(sorted(services), ["network", "network-parse", "nl-issuer", "nl-issuer-serve",
+                                            "nl-people", "nl-people-serve", "time"])
         # The base config's time and network services run on the issuer too, on its role.
         time = services.pop("time")
         self.assertEqual((time["roles"], time["seccomp"]), (["issuer"], ic.TIME_SECCOMP))
@@ -562,11 +563,26 @@ class Variants(unittest.TestCase):
         self.assertEqual((serve["uid"], serve["gid"]), (provision["uid"], provision["gid"]))
         self.assertGreater(serve["phase"], provision["phase"])
         self.assertEqual(serve["listen"], ["tcp/7443"])
+        # nl-people the same way, at its own uid, on its own partition and port.
+        people, people_serve = services["nl-people"], services["nl-people-serve"]
+        self.assertEqual(provision["partition_label"], "ninelives-config")
+        self.assertEqual(people["partition_label"], "ninelives-people")
+        self.assertEqual(people["config_partition"], "people/config")
+        self.assertEqual(people["exec"][:2], [ic.PEOPLE_BIN, "provision"])
+        self.assertEqual(people_serve["exec"][:2], [ic.PEOPLE_BIN, "serve"])
+        self.assertEqual(people_serve["state_of"], "nl-people")
+        self.assertEqual((people_serve["uid"], people_serve["gid"]), (people["uid"], people["gid"]))
+        self.assertNotEqual(people["uid"], provision["uid"])
+        self.assertEqual(people["phase"], provision["phase"])
+        self.assertGreater(people_serve["phase"], people["phase"])
+        self.assertEqual(people_serve["listen"], ["tcp/7444"])
         for s in services.values():
             self.assertEqual(s["roles"], ["issuer"])
             self.assertEqual(s["seccomp"], ic.ISSUER_SECCOMP)
         users = ic.variant_users("issuer")
         self.assertIn(("nl-issuer", provision["uid"], provision["gid"]),
+                      {(u["name"], u["uid"], u["gid"]) for u in users["user"]})
+        self.assertIn(("nl-people", people["uid"], people["gid"]),
                       {(u["name"], u["uid"], u["gid"]) for u in users["user"]})
         self.assertEqual(ic.variant_files("issuer"), {ic.ISSUER_SECCOMP: ic.ALLOW_ALL, **self.EVERY, **self.network()})
         target = {"triplet": "x86_64-linux-gnu", "ld_so": "ld-linux-x86-64.so.2"}
@@ -575,8 +591,10 @@ class Variants(unittest.TestCase):
             t = {"triplet": f"{arch}-linux-gnu", "ld_so": ld_so}
             entries = ic.for_arch(ic.variant_executables("issuer", t), arch)
             self.assertEqual([e["path"] for e in entries],
-                             [e["path"] for e in ic.for_arch(ic.variant_executables("production", t), arch)] + [ic.ISSUER_BIN])
+                             [e["path"] for e in ic.for_arch(ic.variant_executables("production", t), arch)]
+                             + [ic.ISSUER_BIN, ic.PEOPLE_BIN])
             # The loader is DT_NEEDED on x86_64 only.
+            self.assertEqual(entries[-2]["needed"], needed)
             self.assertEqual(entries[-1]["needed"], needed)
         # No package and no shell of its own.
         self.assertEqual(ic.variant_packages("issuer"), ic.variant_packages("production"))

@@ -646,7 +646,7 @@ id = "networks"
 at = "bridge"
 lane = "do"
 today = "The code for bridges, VLANs, the tunnel, guest addresses and the guest rules is written, and no cluster uses it yet. The home LAN is designed."
-records = ["0032"]
+records = ["0023", "0032"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "What a guest may do", file = "docs/components/guest-network.md" },
@@ -803,7 +803,7 @@ steps = [
 ]
 [[parts.blocks]]
 title = "Kept offline"
-text = "Five root keys: cluster, internal, Raft, issuer and storage. Each does one job, so a worker can’t pass for a core machine. A sixth, for people, comes with sign-in."
+text = "Six root keys: cluster, internal, Raft, issuer, storage and credentials. Each does one job, so a worker can’t pass for a core machine. A seventh, for people, comes with sign-in."
 rows = [
   { boxes = [
     { id = "security-log", name = "Security log", text = "every join and change, signed by the issuer; not on the log yet" },

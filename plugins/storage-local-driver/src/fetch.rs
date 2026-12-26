@@ -144,9 +144,15 @@ struct Filling<'a> {
 
 impl Filling<'_> {
     fn finish(mut self, namespace: &VolumeId) -> Result<(), ImageError> {
-        match self.pending.take() {
-            Some(pending) => lock(self.store).images_mut().finish(pending, namespace),
-            None => Err(ImageError::Missing),
+        let pending = self.pending.take().ok_or(ImageError::Missing)?;
+        // Without the store: a look at the copies made for a try can't wait
+        // until a large image is read (0035).
+        match pending.check() {
+            Ok(checked) => lock(self.store).images_mut().finish(checked, namespace),
+            Err((pending, e)) => {
+                self.pending = Some(pending);
+                Err(e)
+            }
         }
     }
 }

@@ -346,20 +346,22 @@ fn a_run_dir_is_held_to_its_modes_groups_and_names() {
 fn supplementary_groups() {
     let text = DIR_SERVICES.replacen(
         "volumes_dir = true",
-        "volumes_dir = true\ngroups = [950]",
+        "volumes_dir = true\ngroups = [951]",
         1,
     );
     let c = plus(&text).unwrap_or_else(|p| panic!("{p:#?}"));
     let store = c.services.iter().find(|s| s.name == "store").unwrap();
-    assert_eq!(store.groups, [950]);
+    assert_eq!(store.groups, [951]);
     let bridge = c.services.iter().find(|s| s.name == "bridge").unwrap();
     assert!(bridge.groups.is_empty());
     for (groups, why) in [
         ("[0]", "root's"),
         ("[900]", "the init's"),
         ("[901]", "the init's"),
-        ("[950, 950]", "twice"),
-        ("[951]", "no service's gid"),
+        ("[951, 951]", "twice"),
+        // bridge's own gid, not its run_dir's group
+        ("[950]", "no other service's `run_dir`"),
+        ("[953]", "no other service's `run_dir`"),
         ("[952]", "own gid"),
         ("[951, 953, 954, 955, 956]", "more than 4"),
         ("[-1]", "list of gids"),
@@ -1956,6 +1958,34 @@ fn provision_with(from: &str, to: &str) -> String {
     issuer(&PROVISION.replacen(from, to, 1))
 }
 
+/// A second provisioning service, `nl-people`'s, on its own partition
+/// label, uid and `state_dir`.
+pub(crate) const PEOPLE: &str = r#"[[service]]
+name = "people-provision"
+roles = ["core", "storage", "worker"]
+phase = 2
+kind = "once"
+config_partition = "people/config"
+partition_label = "ninelives-people"
+exec = ["/usr/lib/ninelives/nl-people", "provision", "--data", "/var/lib/ninelives"]
+uid = 1011
+gid = 1011
+state_dir = "people"
+quota = "16M"
+seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.write = ["/var/lib/ninelives/people"]
+stop_timeout_s = 5
+run_timeout_s = 300
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
+"#;
+
+fn gates(c: &Config) -> Vec<(&str, &str, &str)> {
+    c.config_partition_gates()
+        .into_iter()
+        .map(|g| (g.service, g.label, g.file))
+        .collect()
+}
+
 #[test]
 fn a_provisioning_service_holds_the_config_partition_until_its_file() {
     let c = load(issuer(PROVISION).as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
@@ -1964,32 +1994,62 @@ fn a_provisioning_service_holds_the_config_partition_until_its_file() {
         provision.config_partition.as_deref(),
         Some("issuer/registry")
     );
-    assert!(provision.holds_config_partition());
+    assert_eq!(
+        provision.config_label(),
+        Some(crate::config_partition::LABEL)
+    );
     assert!(
         c.services
             .iter()
-            .filter(|s| s.holds_config_partition())
+            .filter(|s| s.config_label().is_some())
             .count()
             == 1
     );
-    assert_eq!(c.config_partition_gate(), Some("issuer/registry"));
+    assert_eq!(
+        gates(&c),
+        [("issuer-provision", "ninelives-config", "issuer/registry")]
+    );
+    assert!(!c.config_partition_gates()[0].first_boot);
     // On a cluster machine, the join holds it until its role.
     let c = load(VALID.as_bytes()).unwrap();
-    assert_eq!(c.config_partition_gate(), Some(ROLE_FILE));
+    assert_eq!(gates(&c), [("join", "ninelives-config", ROLE_FILE)]);
+    assert!(c.config_partition_gates()[0].first_boot);
     let holders: Vec<&str> = c
         .services
         .iter()
-        .filter(|s| s.holds_config_partition())
+        .filter(|s| s.config_label().is_some())
         .map(|s| s.name.as_str())
         .collect();
     assert_eq!(holders, ["join"]);
     // Without either, nothing opens it.
     let c = load(issuer("").as_bytes()).unwrap();
-    assert_eq!(c.config_partition_gate(), None);
+    assert!(c.config_partition_gates().is_empty());
 }
 
 #[test]
-fn one_config_partition_service_and_never_beside_the_join() {
+fn two_provisioning_services_each_hold_their_own_partition() {
+    let c = load(issuer(&format!("{PROVISION}\n{PEOPLE}")).as_bytes())
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(
+        gates(&c),
+        [
+            ("issuer-provision", "ninelives-config", "issuer/registry"),
+            ("people-provision", "ninelives-people", "people/config"),
+        ]
+    );
+    // Naming the default label is the same as leaving it out.
+    let explicit = PROVISION.replace(
+        "config_partition = \"issuer/registry\"\n",
+        "config_partition = \"issuer/registry\"\npartition_label = \"ninelives-config\"\n",
+    );
+    let c = load(issuer(&format!("{explicit}\n{PEOPLE}")).as_bytes())
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    assert_eq!(gates(&c).len(), 2);
+}
+
+#[test]
+fn one_holder_a_partition_and_never_beside_the_join() {
+    // Two services on one label, by default or by name.
     let second = PROVISION
         .replace("issuer-provision", "issuer-provision-2")
         .replace("1010", "1011")
@@ -1998,11 +2058,56 @@ fn one_config_partition_service_and_never_beside_the_join() {
         .replace("ninelives/issuer\"", "ninelives/issuer2\"");
     refused(
         &issuer(&format!("{PROVISION}\n{second}")),
-        "more than one `config_partition` service",
+        "two `config_partition` services would hold one partition label",
     );
+    let people_on_config = PEOPLE.replace("\"ninelives-people\"", "\"ninelives-config\"");
+    refused(
+        &issuer(&format!("{PROVISION}\n{people_on_config}")),
+        "two `config_partition` services would hold one partition label",
+    );
+    let two_people = PEOPLE
+        .replace("people-provision", "people-provision-2")
+        .replace("1011", "1012")
+        .replace("people/config", "people2/config")
+        .replace("state_dir = \"people\"", "state_dir = \"people2\"")
+        .replace("ninelives/people\"", "ninelives/people2\"");
+    refused(
+        &issuer(&format!("{PROVISION}\n{PEOPLE}\n{two_people}")),
+        "two `config_partition` services would hold one partition label",
+    );
+    // The join holds the config partition, so no provisioning service
+    // runs beside it, whatever its label.
     refused(
         &format!("{VALID}\n{PROVISION}"),
         "a `config_partition` service and a `first_boot` service would share one partition",
+    );
+    refused(
+        &format!("{VALID}\n{PEOPLE}"),
+        "a `config_partition` service and a `first_boot` service would share one partition",
+    );
+}
+
+#[test]
+fn a_partition_label_is_a_provisioning_partition_s_and_only_with_one() {
+    for label in [
+        "ninelives-data",
+        "ninelives-root-a",
+        "ninelives-verity-b",
+        "esp",
+        "ninelives-volumes",
+        "ninelives-volumes-sums",
+        "",
+        "ninelives-people2",
+        "NINELIVES-PEOPLE",
+    ] {
+        refused(
+            &issuer(&PEOPLE.replace("\"ninelives-people\"", &format!("\"{label}\""))),
+            &format!("`partition_label` `{label}` is not a provisioning partition"),
+        );
+    }
+    refused(
+        &issuer(&PEOPLE.replace("config_partition = \"people/config\"\n", "")),
+        "`partition_label` is only for a `config_partition` service",
     );
 }
 
@@ -2111,7 +2216,13 @@ fn an_issuer_machine_fixes_its_role_and_needs_no_join() {
     assert!(c.services.iter().all(|s| s.roles == [Role::Issuer]));
     assert!(c.services.iter().all(|s| !s.first_boot));
     // Its provisioning still gets the partition until the registry exists.
-    assert_eq!(c.config_partition_gate(), Some("issuer/registry"));
+    assert_eq!(
+        c.config_partition_gates()
+            .iter()
+            .map(|g| g.file)
+            .collect::<Vec<_>>(),
+        ["issuer/registry"]
+    );
     // A machine the join gives its role has none fixed.
     assert_eq!(load(VALID.as_bytes()).unwrap().machine.role, None);
 }

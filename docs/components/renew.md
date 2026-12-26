@@ -85,7 +85,8 @@ addresses in Renewed; that is an open question below.
 
 The join writes a third value, `NINELIVES_ATTESTED`, `1` or `0`: whether
 this machine joined with attestation
-([below](#the-cluster-keys-signature)). All three are the join's own. It
+([below](#the-cluster-keys-signature)). These are the join's own, as is
+`NINELIVES_INCARNATION`, which no helper needs. It
 refuses an Issued whose env names any of them, since the image's `join_env`
 now lists names the issuer has no business setting.
 

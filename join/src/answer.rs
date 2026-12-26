@@ -64,16 +64,22 @@ pub const ISSUER_NAME_ENV: &str = "NINELIVES_ISSUER_NAME";
 /// renewals carry the cluster key's signature (renew.md).
 pub const ATTESTED_ENV: &str = "NINELIVES_ATTESTED";
 
+/// This join's incarnation, 32 lowercase hex digits: which joining of the
+/// cluster the machine is by. Its services' subjects have it (0009), and what
+/// they report says it.
+pub const INCARNATION_ENV: &str = "NINELIVES_INCARNATION";
+
 /// The control plane's bootstrap token on a core machine: 32 random bytes
 /// in lowercase hex, made by the join and never sent anywhere
 /// (formation.md, "The cluster tenant").
 pub const BOOTSTRAP_TOKEN_ENV: &str = "FELIX_BOOTSTRAP_TOKEN";
 
 /// The `join/env` names the join itself fills, never the issuer.
-pub const JOIN_OWN_ENV: [&str; 4] = [
+pub const JOIN_OWN_ENV: [&str; 5] = [
     ISSUERS_ENV,
     ISSUER_NAME_ENV,
     ATTESTED_ENV,
+    INCARNATION_ENV,
     BOOTSTRAP_TOKEN_ENV,
 ];
 

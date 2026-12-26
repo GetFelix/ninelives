@@ -11,6 +11,11 @@ publish = false
 name = "nl-storage-replicated"
 path = "src/main.rs"
 
+# In front of it, holding each VM's disk connection across its restarts.
+[[bin]]
+name = "nl-disk-relay"
+path = "src/relay_main.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the other drivers pin.

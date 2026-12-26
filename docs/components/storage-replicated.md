@@ -388,7 +388,7 @@ copy is lost. Backups read the holder's copy; nothing about them changes.
 | The network between the two, log reachable from both | The holder drops the other and goes on; nothing moves | |
 | The VM's machine is cut off from both | Its writes wait, and the VM starts on the other once the lease expires | The old one can complete no write |
 | The log | Nothing, while both copies answer. If a copy is lost too, writes wait for the log | Two failures |
-| The service on the VM's machine crashes | QEMU waits and reconnects; the service opens the volume again for the same start, at a new epoch, and compares copies. If the VM was started elsewhere since, the open is refused and the VM driver stops this QEMU | No I/O error reaches the guest |
+| The service on the VM's machine crashes | The disk relay holds QEMU's connection, connects again and sends what wasn't answered; the service opens the volume again for the same start, at a new epoch, and compares copies. If the VM was started elsewhere since, the open is refused and the VM driver stops this QEMU | No I/O error reaches the guest |
 | The second machine is slow but answers | Every write is as slow as it is; a request over 3 s drops it. The service reports its latency | The alternative is a copy that is behind |
 | A connection flaps | Each loss pauses writes. After three in ten minutes the peer is left out for ten more | A VM that runs on one copy beats one that stutters |
 | A read fails on this machine's disk | Read from the peer if it is current, and reported | |
@@ -449,6 +449,44 @@ placing, rebuilding and draining; standby for live migration (#337).
 
 ## Decided
 
+- **How a VM's disk outlives a restart of the service.** QEMU in the #345
+  jail makes no socket, so it can't connect again by itself, and the
+  doc's `reconnect-delay` on a path is out. Three ways were tried against
+  QEMU 8.2 (Debian's pin is 10.0; QEMU's NBD client and block layer did not
+  change in what matters here), with a guest that writes numbered sectors in
+  a loop and the server killed under it:
+  - *A new descriptor over QMP* (`getfd`, `blockdev-add`, `blockdev-reopen`
+    of the raw node onto it): refused. QEMU flushes the old node first, and a
+    flush on a lost connection fails, so the swap never happens. An NBD node
+    over a descriptor can't connect again by itself either.
+  - *A relay that QEMU's connection goes through*: 100 kills of the server
+    in one run of 60,000 writes; the guest finished without an error, and
+    every write it was told was made was on disk. This is the way taken:
+    `nl-disk-relay` ([relay](#the-disk-relay)).
+  - *A path in the jail* (socket and connect for QEMU): not taken, since it
+    loosens #345, which the other way doesn't need.
+  With any of them a disk is also marked `werror=stop,rerror=stop`, so a lost
+  connection that can't be carried over pauses the VM (status `io-error`)
+  rather than failing a guest's write: tried with the relay out of the way,
+  the guest paused and nothing it was told was written was missing.
+
+### The disk relay
+
+`nl-disk-relay` is a program of its own on a machine that runs VMs, between
+the VM driver and the service, so that neither one's restart reaches a guest.
+It takes the VM driver's requests in the service's own form (`open`,
+`close`), passes each on as its own uid, and offers each disk on a socket of
+its own for that start, to the uid the VM driver names. QEMU's connection
+ends in the relay; the relay's ends in the service. When the service's side
+is lost, the relay connects again (asking the service to `open` the volume
+again if its socket is gone, which a restarted service answers at a higher
+epoch) and sends every request not yet answered once more, in order. That is
+safe because the service answers in order, so what is unanswered is always
+the last requests sent; because a read, a write or a write of zeroes leaves
+the same bytes however often it is applied; and because the relay gives QEMU
+a reply only once it has all of it. A volume that is over here (another
+start or holder, or not current) ends QEMU's connection, and the VM pauses.
+
 - **Which certificate the peer link uses.** A kind and a root of its own,
   since none of the join's six fits
   ([0029](../decisions/0029-storage-peer-certificates.md)). The join and the
@@ -459,14 +497,6 @@ placing, rebuilding and draining; standby for live migration (#337).
 
 ## Open questions
 
-- **How a slot's QEMU reaches the socket.** The VM jail of #345 gives QEMU
-  no socket syscall and its disks as descriptors, while `reconnect-delay`
-  needs a path to connect to again. Either the VM driver hands QEMU a
-  connected descriptor and a new one over QMP after a restart of the service,
-  or it carries the NBD connection itself between a socket pair it gives QEMU
-  and the service's socket, reconnecting and sending unanswered requests
-  again. The service is the same for both: it checks the uid that connects,
-  which for the second is the VM driver's own.
 - **3 s, 15 minutes and the copying cap.** Starting points, set by the
   measurements in the test plan.
 - **Whether to note written regions on disk**, so that a crash of the VM's

@@ -676,8 +676,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+ "felix-wire",
  "felixd-core",
  "felixd-driver",
+ "quinn",
+ "rustls",
  "serde_json",
  "tokio",
  "tracing",

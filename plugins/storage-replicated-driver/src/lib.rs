@@ -12,6 +12,7 @@
 
 pub mod book;
 pub mod disks;
+pub mod front;
 pub mod host;
 pub mod keeper;
 pub mod plugin;

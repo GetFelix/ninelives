@@ -236,6 +236,11 @@ fn name_ok(s: &str) -> bool {
     nl_vm_qemu::VmId::new(s).is_ok()
 }
 
+/// A VM's name: 1 to 64 of `a-z`, `0-9` and `-`.
+pub fn vm_name_ok(s: &str) -> bool {
+    name_ok(s)
+}
+
 /// A volume's name: 1 to 80 of `a-z`, `0-9` and `-`.
 pub fn volume_name_ok(s: &str) -> bool {
     !s.is_empty()

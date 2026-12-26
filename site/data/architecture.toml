@@ -77,8 +77,8 @@ name-web = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gat
 intake = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
 admission = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
 admit-programs = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
-admit-vms = { is = "decided", since = 2026-12-25, see = ["0032", "#504"] }
-admit-machines = { is = "decided", since = 2026-12-25, see = ["0031", "0025"] }
+admit-vms = { is = "built", since = 2026-12-26, see = ["system/admission", "docs/components/admission.md", "0032"] }
+admit-machines = { is = "built", since = 2026-12-26, see = ["system/admission", "docs/components/admission.md", "0031"] }
 decisions = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/records.md", "scripts/mission_control_live.py"] }
 scheduler = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md", "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"] }
 placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "docs/components/vm-placement.md"] }

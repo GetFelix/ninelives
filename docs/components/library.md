@@ -110,7 +110,7 @@ the index's place.
 ### Requests
 
 What a person asks about the library and about apps
-([0025](../decisions/0025-apps-are-directories.md)) is decided by admission
+([0025](../decisions/0025-apps-are-directories.md)) is decided by [admission](admission.md)
 ([#504](https://github.com/GetFelix/ninelives/issues/504)). The checks of the
 bodies are in `nl-library` (`request.rs`), as functions of the body and of what
 admission already accepted.
@@ -125,7 +125,7 @@ admission already accepted.
 
 The client makes the start's body from the entry and the filled-in form
 (`start.rs`), so `fx` and Mission control start the same thing, and admission
-needs no copy of the library to decide. Until admission reads these types,
+needs no copy of the library to decide. Until a cluster runs that admission,
 `ninelives-start` (`tools/start/`) sends the felixd request of an entry's one
 program by itself. A stream the entry asks for is one the
 person names, or a new one, `wl.<id>.in`, made with the program. Each spec has

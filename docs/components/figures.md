@@ -122,7 +122,8 @@ Another system workload. A rule is a request like any other, for the types
 ```
 
 - **`of`** is a machine, a VM, or all machines or all of the owner's VMs. A rule about
-  VMs needs the grant `alert.set` on its owner, one about machines `node.view`.
+  VMs is held against those of whoever set it and needs only the grant `alert.set`;
+  one about machines also needs `node.view` on them ([admission](admission.md)).
 - **`figure`** is one of the report's, or `quiet`: seconds since the last report. A
   machine that is off sends nothing, so `alerts` sets its alarm to the moment at which
   the next machine would count as quiet.

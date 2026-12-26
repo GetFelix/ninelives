@@ -77,6 +77,16 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// `no_body` is set for a HEAD request. A body over `max_body` is refused
 /// as soon as its length is known.
 pub fn parse(buf: &[u8], no_body: bool, max_body: usize) -> Result<Option<Response>, HttpError> {
+    let Some(((status, headers), at)) = head(buf)? else {
+        return Ok(None);
+    };
+    let rest = buf.get(at..).unwrap_or_default();
+    parse_body(status, headers, rest, no_body, max_body)
+}
+
+/// The head that `buf` starts with, passing over interim ones (1xx), and where
+/// its body begins, or `None` while more is needed.
+pub fn head(buf: &[u8]) -> Result<Option<(Head, usize)>, HttpError> {
     let mut at = 0usize;
     loop {
         let from = buf.get(at..).unwrap_or_default();
@@ -90,18 +100,15 @@ pub fn parse(buf: &[u8], no_body: bool, max_body: usize) -> Result<Option<Respon
         if at.saturating_add(end) > MAX_HEAD {
             return Err(HttpError::HeadTooLong);
         }
-        let (status, headers) = parse_head(from.get(..end).unwrap_or_default())?;
+        let read = parse_head(from.get(..end).unwrap_or_default())?;
         at = at.saturating_add(end).saturating_add(4);
-        // 1xx answers (100 Continue) carry no body and come before the real
-        // one.
-        if !(100..200).contains(&status) {
-            let rest = buf.get(at..).unwrap_or_default();
-            return parse_body(status, headers, rest, no_body, max_body);
+        if !(100..200).contains(&read.0) {
+            return Ok(Some((read, at)));
         }
     }
 }
 
-type Head = (u16, Vec<(String, String)>);
+pub type Head = (u16, Vec<(String, String)>);
 
 fn parse_head(head: &[u8]) -> Result<Head, HttpError> {
     let head = std::str::from_utf8(head).map_err(|_| HttpError::Head)?;

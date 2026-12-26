@@ -65,8 +65,9 @@ class Tables(unittest.TestCase):
 class Profiles(unittest.TestCase):
     def test_every_profile_compiles_for_both_architectures_and_checks(self):
         names = sp.profile_names()
-        self.assertEqual(names, ["felix-broker", "felix-controlplane", "felixd", "form", "guest-dhcp", "join", "net-bridge",
-                                 "network", "network-parse", "qemu", "renew", "storage-local", "tpm", "vm-escape", "vm-qemu"])
+        self.assertEqual(names, ["credentials", "disk-relay", "felix-broker", "felix-controlplane", "felixd", "form", "guest-dhcp", "join", "links", "net-bridge",
+                                 "network", "network-parse", "qemu", "renew", "storage-local", "storage-replicated", "tpm", "tunnel",
+                                 "vm-escape", "vm-qemu"])
         for name in names:
             for arch in sp.ARCHES:
                 data = sp.compile_profile(name, arch)

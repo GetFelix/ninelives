@@ -26,7 +26,7 @@ use ninelives_join::renewal::Service;
 use ninelives_join::state::Role;
 use ninelives_join::wire::admin::{Row, Table};
 
-use crate::controlplane::{ControlPlane, CpConn, Features, Revoked};
+use crate::controlplane::{ControlPlane, CpConn, Revoked, Setup};
 use crate::issuer::{Fail, IssuerConn, Link};
 use crate::render::escape;
 use crate::tokens::Audience;
@@ -42,6 +42,9 @@ pub(crate) const SYSTEM: &str = "system";
 /// Felix's fleet feature that stores who published each record. Admission
 /// decides by it, and refuses every request without it.
 const PUBLISHERS: &str = "publisher_principal";
+/// The stream that those a machine's services write to for a program are made
+/// after: the driver's events, which every machine writes too.
+const SAID_BY_MACHINES: &str = "obs.vm-qemu";
 
 /// fx's own settings for `fx cluster`, beside the issuer's and the control
 /// plane's.
@@ -371,7 +374,7 @@ pub(crate) fn init_args(
     copiers: &[String],
 ) -> Vec<OsString> {
     let mut args = connected("init", c, init, tokens);
-    for plugin in crate::controlplane::DRIVERS {
+    for plugin in crate::controlplane::driver_plugins() {
         args.extend(["--grant-driver".into(), plugin.into()]);
     }
     for copier in copiers {
@@ -453,7 +456,9 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
         shown(&init.felixd),
         escape(init.namespace.as_bytes()),
         shown(&init.admission),
-        crate::controlplane::DRIVERS.join(" and "),
+        crate::controlplane::driver_plugins()
+            .collect::<Vec<_>>()
+            .join(", "),
     );
     if init.namespace == SYSTEM {
         let _ = writeln!(
@@ -470,6 +475,12 @@ pub(crate) fn preview(c: &Cluster, init: &Init) -> Result<String, String> {
              take ten minutes on a new cluster.",
             ids.join(", "),
             shown(&init.felixd)
+        );
+        let streams = programs::PROGRAMS.iter().flat_map(|p| p.said_by_machines());
+        let _ = writeln!(
+            text,
+            "It makes the streams that the machines' services write to for them: {}.",
+            streams.collect::<Vec<_>>().join(", ")
         );
     }
     let _ = writeln!(
@@ -536,7 +547,7 @@ pub(crate) struct Kept<'a> {
 }
 
 /// Opens the control plane as the operator, with the token in a file.
-pub(crate) type Open<'a> = &'a mut dyn FnMut(&Path) -> Result<Box<dyn Features>, String>;
+pub(crate) type Open<'a> = &'a mut dyn FnMut(&Path) -> Result<Box<dyn Setup>, String>;
 
 /// `fx cluster init --yes`: both tokens, the publishers' feature, `felixd
 /// init` once and then a `felixd run` for each program, until one fails. Each
@@ -582,6 +593,9 @@ pub(crate) fn init<L: Link + crate::tokens::Issuer>(
             break;
         }
         let held = tokens(link)?;
+        for stream in program.said_by_machines() {
+            open(&held.controlplane)?.make_stream(&init.namespace, stream, SAID_BY_MACHINES)?;
+        }
         let args = programs::run_args(c, init, dir, &held, program);
         ended = Ended {
             last: format!("felixd run for {}", program.id),

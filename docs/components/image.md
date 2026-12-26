@@ -254,11 +254,11 @@ and `production/users.toml` (the production variant's only: a joined machine's s
 architecture's lock resolves every profile built for it. The only profile so far is `compute`,
 x86_64 only: QEMU (`qemu-system-x86_64`, OVMF and SeaBIOS) for the VM driver's pool, trimmed to
 the devices and firmware vm-qemu's command line uses, with its own root and raw size limits;
-the guests' rules (`[guest]`) in every variant; and in the production image the four services
+the guests' rules (`[guest]`) in every variant; and in the production image the seven services
 that run VMs on a joined worker, each under a uid and seccomp profile of its own, with a
-renewal helper for each of the three that reach Felix: `net-bridge`
-(the only one with `CAP_NET_ADMIN`, `/dev/net/tun` its gid's), `storage-local`, `guest-dhcp`
-and `vm-qemu`, the VM driver, whose pool runs each VM's QEMU in one of 64 slots under
+renewal helper for each of the five that reach Felix: `net-bridge`
+(the only one with `CAP_NET_ADMIN`, `/dev/net/tun` its gid's), `storage-local`,
+`storage-replicated` with `disk-relay` in front of it, `guest-dhcp`, `tunnel` and `vm-qemu`, the VM driver, whose pool runs each VM's QEMU in one of 64 slots under
 `images/seccomp/qemu.toml`, with `/dev/kvm` the pool's group's. The image build writes the
 join's `--join-env` from the whole config, since these take names (`NINELIVES_INCARNATION`)
 the variant's own services don't. CI builds the compute image on x86_64
@@ -449,7 +449,7 @@ repository; changing one is a reviewed pull request
 | **Kernel source** | `kernel/VERSION`: the version, the `.tar.xz` URL on cdn.kernel.org and its SHA-256 | The SHA-256 first, then the `.tar.sign` signature over the decompressed tarball with `gpgv` against `kernel/keys/`. The signing key's fingerprint must be in the pinned list (0007). Both checks, because a hash alone trusts the reviewer and a signature alone accepts any release the maintainers signed. The bump job also compares the tarball with `git archive` of the signed stable tag ([Tarballs against tags](#tarballs-against-tags)). The kernel job does this; the image job takes its artifact. | Build fails |
 | **Microcode** (x86_64) | Debian's `intel-microcode` and `amd64-microcode`, in the lock | As Debian packages. Built into the kernel with `CONFIG_EXTRA_FIRMWARE`, never installed in the root ([kernel design](kernel.md)). *Not built yet:* the qemu kernel is built without microcode; it arrives with the real-hardware targets. | Build fails |
 | **Felix and felixd** | `images/components.toml` | As 0004: SHA-256, and for felixd the Sigstore bundle on `SHA256SUMS` against the identity and issuer in the manifest, verified offline against a Sigstore trusted root pinned in `images/keys/sigstore/`. Felix 0.7.2 has no signature and is checked by hash only. On main, after v0.7.2, the server `SHA256SUMS` is signed with Sigstore ([felix#2845](https://github.com/GetFelix/felix/pull/2845)); once M1 pins a release that has the bundle, the manifest records it like felixd's and the fetch verifies it. A nightly is never pinned. The fetch downloads `SHA256SUMS` and its bundle, verifies the bundle offline with the pinned cosign, checks that the certificate carries exactly the manifest's identity and issuer, and then requires the artifact's hash to match the manifest and the signed line for its file name. *Not built yet:* Felix is checked by hash only until a pinned release carries a bundle ([#93](https://github.com/GetFelix/ninelives/issues/93)). | Build fails |
-| **NineLives' own programs** (init, join, the firewall loader) | This commit, `Cargo.lock`, and the Rust toolchain by exact version in `rust-toolchain.toml`. `images/tools.toml` pins the `rustc`, `cargo` and `rust-std` archives of that version by URL and SHA-256, for each architecture, and the `build` set of the lock pins gcc and the C library the linker needs | Cargo checks each crate's checksum against `Cargo.lock`. The toolchain archives are checked against the SHA-256s in `images/tools.toml`, because rustup does not enforce its signatures. The build runs in the bootstrap container, installs the archives offline and builds with `--locked --offline` ([Building the init](#building-the-init)). A bump checks the published signature once. The join's programs (`nl-join`, `nl-tpm`, `nl-renew`, `nl-form`) build the same way, from `join/Cargo.lock`, and the network service's `nl-network` from `network/Cargo.lock`, and a profile's plugin programs from their own locks with felixd's crates at a pinned commit ([Building the init](#building-the-init)). The firewall loader is the init itself (`init firewall load`). | Build fails |
+| **NineLives' own programs** (init, join, the firewall loader) | This commit, `Cargo.lock`, and the Rust toolchain by exact version in `rust-toolchain.toml`. `images/tools.toml` pins the `rustc`, `cargo` and `rust-std` archives of that version by URL and SHA-256, for each architecture, and the `build` set of the lock pins gcc and the C library the linker needs | Cargo checks each crate's checksum against `Cargo.lock`. The toolchain archives are checked against the SHA-256s in `images/tools.toml`, because rustup does not enforce its signatures. The build runs in the bootstrap container, installs the archives offline and builds with `--locked --offline` ([Building the init](#building-the-init)). A bump checks the published signature once. The join's programs (`nl-join`, `nl-tpm`, `nl-renew`, `nl-form`) build the same way, from `join/Cargo.lock`, and the network service's `nl-network` from `network/Cargo.lock`, and `nl-credentials` and a profile's plugin programs from their own locks with felixd's crates at a pinned commit ([Building the init](#building-the-init)). The firewall loader is the init itself (`init firewall load`). | Build fails |
 | **mkosi** | `images/tools.toml`: an exact release, its source archive URL and SHA-256 | SHA-256. mkosi needs only Python's standard library, so it runs from the archive with nothing resolved from PyPI. The version is chosen in #1. | Build fails |
 | **Bootstrap container** | `images/tools.toml`: the official Debian 13 slim container image by digest, plus the `bootstrap` set of `images/debian.lock` (python3, `gpgv`, xz-utils, ca-certificates and their dependencies) | The container runtime checks the digest. `scripts/bootstrap.sh` checks each bootstrap `.deb` against the lock's SHA-256 with `sha256sum` before `dpkg` unpacks it, and the lock is then regenerated against the signed archive, which catches drift but not a tampered lock ([Bootstrap](#bootstrap)). | Build fails |
 | **Build tools** (`mkfs.erofs`, `veritysetup`, `ukify`, `sbsign`, Clang (the kernel's compiler, [kernel design](kernel.md)), the Sigstore verifier, diffoscope) | mkosi's tools tree, built from the same Debian snapshot and listed in the lock; the Sigstore verifier (cosign, a static binary not in Debian 13), by version and SHA-256 in `images/tools.toml` | As Debian packages *Built so far:* `mkfs.erofs`, `veritysetup`, `ukify`, `systemd-repart` and their dependencies from Debian, in the lock, and diffoscope as the lock's `compare` set. cosign is fetched and hash-checked before it runs. *Not built yet:* `sbsign` and Clang in the image job; the tools are installed straight from the verified store, not through mkosi's tools tree. | Build fails |
@@ -495,16 +495,21 @@ under their own seccomp profiles (`images/seccomp/network.toml`,
 servers (`images/symlinks.toml`). A change under
 `join/` runs the x86_64 image jobs, as one under `init/` does.
 
-A profile may install plugins' programs, which it lists as `programs` in
-`images/profiles/<name>.toml` from `image_common.PROGRAMS`: the compute
-profile's `nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver` and
-`nl-storage-local`. `prepare --plugins` and `build --plugins` build them with
-the same toolchain from each plugin's own `Cargo.lock`, into the same
-directory as the join's. Those locks take felixd's driver crates from git,
+Two kinds of program are not in every image (`image_common.PROGRAMS`). The
+production variant of every profile installs `nl-credentials` and `nl-links`
+(`PRODUCTION_PROGRAMS`; [credentials.md](credentials.md), [vm-images.md](vm-images.md)),
+which only a joined machine runs. A profile may install plugins' programs, which it lists
+as `programs` in `images/profiles/<name>.toml`: the compute profile's
+`nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver`, `nl-storage-local`,
+`nl-storage-replicated`, `nl-disk-relay` and `nl-tunnel`.
+`prepare --plugins` and `build --plugins [NAME...]` build them with the same
+toolchain from each crate's own `Cargo.lock`, into the same directory as the
+join's, and from a copy of `system/` and `plugins/` at `/build`, for the
+issuer's reason: each has path dependencies outside its workspace. Those locks take felixd's driver crates from git,
 which a directory of `.crate` files cannot hold, so `prepare --plugins` has
 the pinned cargo, once installed from the checked archives, lay their crates
 out (`init_toolchain.py vendor`, `cargo vendor --locked`). Before it runs,
-every package of the four locks must be a crates.io one with a checksum,
+every package of the seven locks must be a crates.io one with a checksum,
 which cargo checks each download against, or come from a git source
 `images/tools.toml` pins (`[[plugins.git]]`, a repository and a full commit
 id, which git checks every object against); the config cargo prints must
@@ -512,11 +517,13 @@ replace exactly crates.io and those sources. `build --plugins` is then
 offline, with the vendored crates' paths remapped for rustc and for the C
 that aws-lc's build script compiles (`-ffile-prefix-map`). The image
 installs each in `/usr/lib/ninelives`, with its libraries pinned in the
-profile's `executables.toml`, its hash and crate in the inventory
-(`programs`) and an SBOM entry; CI builds them in `programs-compute` for
+profile's `executables.toml` or `images/production/`'s, its hash and crate in
+the inventory (`programs`) and an SBOM entry. CI builds the production image's in the
+init's jobs, for the join's artifact, and the others in `programs-compute` for
 `image-compute`. A change to one of their locks or toolchain files runs the
-compute jobs. The image build B does not build a profile, so
-`image-compare` does not hold these to the same bytes yet.
+image's jobs or the compute ones. `image-compare` holds the production image's to the
+same bytes. The image build B does not build a profile, so it does not hold the
+others to them yet.
 
 Builds are native, so each architecture pins its own host archives and builds
 for its own target. The two builds of the reproducibility check differ in

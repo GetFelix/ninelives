@@ -18,6 +18,7 @@ pub mod link;
 pub mod nbd;
 pub mod peer;
 pub mod region;
+pub mod relay;
 pub mod socket;
 pub mod state;
 pub mod store;

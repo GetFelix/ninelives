@@ -6,6 +6,7 @@
 //! because the record answers a `drop` in about 3 s plus its round trip.
 
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::frame::{Frame, MAX_WRITE};
 use crate::nbd::{self, Disk};
@@ -15,10 +16,10 @@ use crate::volume::{Outcome, Volume};
 pub trait Record<S> {
     /// Asks the record to drop the peer's copy, and waits for its answer.
     fn drop_peer(&mut self) -> Answer;
-    /// Called while writes are held for an `add`: moves the volume on (asks
-    /// the record to add the peer, and tells the volume its answer), and
-    /// returns when something may have changed.
-    fn wait(&mut self, volume: &mut Volume<S>);
+    /// Called while a request waits (the volume catches up, or holds for
+    /// an `add`), without the volume's lock: returns when something may
+    /// have changed. Whatever moves the volume on takes the lock itself.
+    fn wait(&mut self, volume: &Mutex<Volume<S>>);
 }
 
 /// The record's answer to a `drop`.
@@ -29,26 +30,50 @@ pub enum Answer {
     Replaced,
 }
 
+/// A volume shared by the guest's requests and whatever catches it up and
+/// closes it: each takes the lock for one step.
+pub type Shared<S> = Arc<Mutex<Volume<S>>>;
+
+/// Takes a volume's lock. A panic under it leaves a volume whose next step
+/// still checks its own state.
+pub fn lock<S>(volume: &Mutex<Volume<S>>) -> MutexGuard<'_, Volume<S>> {
+    volume.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct VolumeDisk<S, R> {
-    pub volume: Volume<S>,
+    pub volume: Shared<S>,
     pub record: R,
 }
 
 impl<S: Read + Write, R: Record<S>> VolumeDisk<S, R> {
+    pub fn new(volume: Volume<S>, record: R) -> Self {
+        VolumeDisk {
+            volume: Arc::new(Mutex::new(volume)),
+            record,
+        }
+    }
+
     fn until_answered(
         &mut self,
         mut attempt: impl FnMut(&mut Volume<S>) -> Outcome,
     ) -> Result<(), u32> {
         loop {
-            match attempt(&mut self.volume) {
+            let outcome = attempt(&mut lock(&self.volume));
+            match outcome {
                 Outcome::Answered => return Ok(()),
                 Outcome::Over => return Err(nbd::ESHUTDOWN),
                 Outcome::Failed => return Err(nbd::EIO),
-                Outcome::AskDrop => match self.record.drop_peer() {
-                    Answer::Dropped => self.volume.dropped(),
-                    Answer::Replaced => self.volume.replaced(),
-                },
-                Outcome::Wait => self.record.wait(&mut self.volume),
+                Outcome::AskDrop => {
+                    // Asked without the lock: the record's answer takes
+                    // seconds.
+                    let answer = self.record.drop_peer();
+                    let mut volume = lock(&self.volume);
+                    match answer {
+                        Answer::Dropped => volume.dropped(),
+                        Answer::Replaced => volume.replaced(),
+                    }
+                }
+                Outcome::Wait => self.record.wait(&self.volume),
             }
         }
     }
@@ -56,11 +81,11 @@ impl<S: Read + Write, R: Record<S>> VolumeDisk<S, R> {
 
 impl<S: Read + Write, R: Record<S>> Disk for VolumeDisk<S, R> {
     fn length(&self) -> u64 {
-        self.volume.length()
+        lock(&self.volume).length()
     }
 
     fn read(&mut self, offset: u64, data: &mut [u8]) -> Result<(), u32> {
-        match self.volume.read(offset, data) {
+        match lock(&self.volume).read(offset, data) {
             Outcome::Answered => Ok(()),
             _ => Err(nbd::EIO),
         }

@@ -35,6 +35,6 @@ pub use id::{IdError, Key, VolumeId};
 pub use state::{MAX_KEYS, MAX_SNAPSHOTS, OfTry, Record, RecordError};
 #[cfg(target_os = "linux")]
 pub use store::{
-    ALIGN, Action, DEFAULT_IMAGE_LIMIT, Facts, MAX_CLONES, Observed, Outcome, Part, RATE, Step,
-    StepError, Store,
+    ALIGN, Action, Beside, DEFAULT_IMAGE_LIMIT, Facts, MAX_CLONES, Observed, Outcome, Part, RATE,
+    Step, StepError, Store,
 };

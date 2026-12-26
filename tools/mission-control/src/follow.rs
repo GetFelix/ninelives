@@ -78,7 +78,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             feed.requests,
             asked
                 .map(|all| all.into_iter().map(entry).collect())
-                .map_err(|e| problem(e, "stream.read on sys.intake and wl.admission.out")),
+                .map_err(|e| problem(e, "stream.subscribe on sys.intake and wl.admission.out")),
             at,
         ),
         News::Names { own, found } => again(
@@ -130,8 +130,9 @@ fn unnamed(why: Unnamed) -> Problem {
             error: ReadError::Refused(_),
             ..
         } => Problem::Refused {
-            grant: "cache.read on workloads, and stream.read on wl.names.snap and wl.names.out"
-                .to_string(),
+            grant:
+                "cache.read on workloads, and stream.subscribe on wl.names.snap and wl.names.out"
+                    .to_string(),
         },
         why => Problem::Failed {
             why: clean(&why.to_string()),
@@ -155,7 +156,9 @@ fn said(error: &ReadError) -> String {
 /// Whether `c` moves, turns or hides the text around it.
 pub(crate) fn hides(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Text from a record or a peer, safe to show in a line: no control

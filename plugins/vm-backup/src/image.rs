@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::fmt;
 use std::fs::File;
 use std::io;
@@ -22,7 +23,7 @@ use nl_vm_images::blocks::{
 use nl_vm_images::parts::{Fetch, Refused};
 use nl_vm_images::record::Record;
 
-use crate::https::{self, Tls, TransportError};
+use crate::https::{self, Reading, Tls, TransportError};
 use crate::s3::{Endpoint, Method, Request};
 
 /// Why a fetch failed.
@@ -74,22 +75,40 @@ pub fn link_target(link: &str, endpoint: &Endpoint) -> Result<String, ImageError
     Ok(rest.to_owned())
 }
 
-/// One ranged GET: the bytes from `start` to `end`, exclusive.
+/// The object's bytes from `start` to `end`, exclusive. A fetch asks for them
+/// in order, but for a range that it reads again.
 pub trait Ranges {
     fn get(&self, start: u64, end: u64, until: Instant) -> Result<Vec<u8>, ImageError>;
 }
 
-/// [`Ranges`] over the bucket, by a signed link.
+/// [`Ranges`] over the bucket, by a signed link. One GET goes on from range to
+/// range: the link is looked at when it begins and may expire before a large
+/// image is here.
 pub struct Linked<'a> {
     pub tls: &'a Tls,
     pub endpoint: &'a Endpoint,
     /// From [`link_target`].
     pub target: String,
+    /// The object's length.
+    pub length: u64,
+    /// The GET under way, and where in the object it is.
+    going: Cell<Option<(u64, Reading)>>,
 }
 
-impl Ranges for Linked<'_> {
-    fn get(&self, start: u64, end: u64, until: Instant) -> Result<Vec<u8>, ImageError> {
-        let last = end.checked_sub(1).ok_or(ImageError::Link)?;
+impl<'a> Linked<'a> {
+    pub fn new(tls: &'a Tls, endpoint: &'a Endpoint, target: String, length: u64) -> Self {
+        Self {
+            tls,
+            endpoint,
+            target,
+            length,
+            going: Cell::new(None),
+        }
+    }
+
+    /// A GET from `start` to the object's end.
+    fn open(&self, start: u64, until: Instant) -> Result<Reading, ImageError> {
+        let last = self.length.checked_sub(1).ok_or(ImageError::Link)?;
         let request = Request {
             method: Method::Get,
             path: self.target.clone(),
@@ -101,13 +120,30 @@ impl Ranges for Linked<'_> {
             payload_sha256: String::new(),
             length: 0,
         };
-        let want = usize::try_from(end.saturating_sub(start)).map_err(|_| ImageError::Link)?;
-        let response = https::send(self.tls, self.endpoint, &request, &[], want, until)
-            .map_err(ImageError::Transport)?;
-        if response.status != 206 || response.body.len() != want {
-            return Err(ImageError::Answer(response.status));
+        let reading =
+            https::open(self.tls, self.endpoint, &request, until).map_err(ImageError::Transport)?;
+        match reading.status {
+            206 => Ok(reading),
+            status => Err(ImageError::Answer(status)),
         }
-        Ok(response.body)
+    }
+}
+
+impl Ranges for Linked<'_> {
+    fn get(&self, start: u64, end: u64, until: Instant) -> Result<Vec<u8>, ImageError> {
+        let want = usize::try_from(end.saturating_sub(start)).map_err(|_| ImageError::Link)?;
+        if let Some((at, mut reading)) = self.going.take()
+            && at == start
+            && let Ok(bytes) = reading.next(want)
+        {
+            self.going.set(Some((end, reading)));
+            return Ok(bytes);
+        }
+        // The first, one again, or the connection is gone: from here on anew.
+        let mut reading = self.open(start, until)?;
+        let bytes = reading.next(want).map_err(ImageError::Transport)?;
+        self.going.set(Some((end, reading)));
+        Ok(bytes)
     }
 }
 
@@ -122,7 +158,7 @@ pub struct Fetched {
     pub again: u64,
 }
 
-/// Blocks asked for in one GET.
+/// Blocks read at a time.
 pub const RANGE_BLOCKS: usize = 8;
 
 fn sealed_len(record: &Record, i: u64) -> u64 {

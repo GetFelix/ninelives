@@ -52,7 +52,7 @@ class Scripts(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "no node to read them with")
     def test_what_runs_in_the_page_is_javascript(self):
         for name in ("READY", "LOOK", "AXE", "MIDDLE", "PRESS", "SHOWS", "TAB", "PLACES", "OPEN", "ENTRIES",
-                     "DRAWER", "READY_MS", "TIMED", "ELEMENTS"):
+                     "DRAWER", "READY_MS", "TIMED", "ELEMENTS", "CONTROLS", "FOCUS"):
             with self.subTest(name):
                 read = subprocess.run(["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'))"],
                                       input=getattr(mp, name), text=True, capture_output=True, timeout=30)
@@ -82,6 +82,27 @@ class Problems(unittest.TestCase):
         self.assertIn("I1", mp.problems(seen(sample=False), [])[0])
         self.assertIn("section.panel by 90 px", mp.problems(seen(cut=["section.panel by 90 px"]), [])[0])
         self.assertIn("panicked", mp.problems(seen(), ["panicked at src/main.rs"])[0])
+
+
+class Keyboard(unittest.TestCase):
+    def stop(self, i, **changes) -> dict:
+        return {"stop": i, "name": f'a "{i}"', "seen": True, "marked": True, **changes}
+
+    def test_a_page_whose_every_control_is_reached_seen_and_marked_is_fine(self):
+        # -1 is a box the browser lets the focus into so that the keys scroll it.
+        self.assertEqual(mp.tab_problems({"due": ["a", "b"], "mouse": []},
+                                         [self.stop(0), self.stop(-1), self.stop(1)]), [])
+
+    def test_each_fault_is_named(self):
+        due = {"due": ["a", "b"], "mouse": []}
+        self.assertEqual(mp.tab_problems(due, [self.stop(0)]), ["the Tab key never reaches b"])
+        self.assertIn('hidden or covered, on a "1"', mp.tab_problems(due, [self.stop(0), self.stop(1, seen=False)])[0])
+        self.assertIn('marks the focus on a "0"', mp.tab_problems(due, [self.stop(0, marked=False), self.stop(1)])[0])
+        self.assertEqual(mp.tab_problems({"due": [], "mouse": ["td"]}, []), ["only the mouse can use td"])
+
+    def test_a_long_list_is_cut(self):
+        said = mp.tab_problems({"due": [str(i) for i in range(9)], "mouse": []}, [])
+        self.assertEqual(said, ["the Tab key never reaches 0, 1, 2, 3, 4 and 4 more"])
 
 
 class Tabs(unittest.TestCase):

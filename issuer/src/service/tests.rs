@@ -38,7 +38,10 @@ fn the_service_names_are_the_credential_directories() {
             "vm-qemu",
             "storage-local",
             "guest-dhcp",
-            "felixd-system"
+            "felixd-system",
+            "vm-console",
+            "links",
+            "apps"
         ]
     );
 }
@@ -48,7 +51,12 @@ fn only_a_brokers_group_for_its_machine_begins_with_node() {
     // A machine may be named as another's driver would be.
     let brokers = Service::Broker.node_group("w1-vm-qemu").unwrap();
     assert_eq!(brokers, "node-w1-vm-qemu");
-    for service in [Service::VmQemu, Service::StorageLocal] {
+    for service in [
+        Service::VmQemu,
+        Service::StorageLocal,
+        Service::StorageReplicated,
+        Service::VmConsole,
+    ] {
         let group = service.node_group("w1").unwrap();
         assert_eq!(group, format!("{}-node-w1", service.name()));
         assert!(!group.starts_with("node-"));

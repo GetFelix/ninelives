@@ -87,6 +87,27 @@ impl Endpoint {
     }
 }
 
+impl Endpoint {
+    /// The endpoint and the bucket that a signed link is for. It has no region,
+    /// which only signing needs.
+    pub fn of_link(link: &str) -> Option<Self> {
+        let rest = link.strip_prefix("https://")?;
+        let (authority, path) = rest.split_once('/')?;
+        let (bucket, _) = path.split_once('/')?;
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !port.ends_with(']') => (host, Some(port.parse().ok()?)),
+            _ => (authority, None),
+        };
+        let endpoint = Self {
+            host: host.to_owned(),
+            port,
+            region: "none".to_owned(),
+            bucket: bucket.to_owned(),
+        };
+        endpoint.check().is_ok().then_some(endpoint)
+    }
+}
+
 /// An access key and its secret. The secret never prints.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
@@ -430,7 +451,9 @@ impl Request {
         for (k, v) in &self.headers {
             let _ = write!(s, "{k}: {v}\r\n");
         }
-        if self.method == Method::Put {
+        // A POST without a body has a length too: a store may refuse one that
+        // doesn't say.
+        if matches!(self.method, Method::Put | Method::Post) {
             let _ = write!(s, "content-length: {}\r\n", self.length);
         }
         s.push_str("\r\n");

@@ -12,7 +12,7 @@ use std::ops::Bound;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Kind, LAN_VLAN, Network, NetworkError, TUNNELS, VLANS};
+use crate::{Kind, LAN_VLAN, Network, NetworkError, Range, TUNNELS, VLANS};
 
 pub mod undo;
 
@@ -130,6 +130,9 @@ pub enum Refusal {
     NoNetwork,
     /// The fixed address asked for is not a host of the subnet.
     NotInSubnet,
+    /// The fixed address is outside the LAN's pool. A machine knows a guest's
+    /// address there by the range it is from.
+    NotInPool,
     /// The fixed address is the gateway's or the responder's.
     Infrastructure,
     /// Another NIC holds the address.
@@ -168,6 +171,11 @@ pub enum NetworkRefusal {
     IsCopy,
     /// Another network's range overlaps this one's.
     Overlap { network: String },
+    /// No range is set aside for guests on the machines' own network, so no
+    /// machine takes any there.
+    NoLan,
+    /// A LAN whose pool isn't in one of the ranges that are.
+    LanRange { ranges: Vec<Range> },
     /// The cluster has a LAN already.
     LanTaken { network: String },
     /// A NIC holds a lease on it: it can't be deleted, and its VLAN,
@@ -263,6 +271,9 @@ pub const MAX_NETWORKS: usize = 4096;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ipam {
     quarantine_ms: u64,
+    /// The ranges set aside for guests on the machines' own network, as every
+    /// machine's image has them.
+    lan: Vec<Range>,
     networks: BTreeMap<String, Network>,
     leases: BTreeMap<NicKey, Held>,
     /// The leases again, by network, so that a step looks only at its own
@@ -287,6 +298,7 @@ impl Ipam {
     pub fn new(quarantine_ms: u64) -> Self {
         Self {
             quarantine_ms,
+            lan: Vec::new(),
             networks: BTreeMap::new(),
             leases: BTreeMap::new(),
             on: BTreeMap::new(),
@@ -301,6 +313,13 @@ impl Ipam {
     /// Holds an address that is released from here on for `quarantine_ms`.
     pub fn set_quarantine(&mut self, quarantine_ms: u64) {
         self.quarantine_ms = quarantine_ms;
+    }
+
+    /// The ranges that a LAN's pool may be from, from here on.
+    pub fn set_lan(&mut self, ranges: &[Range]) {
+        if self.lan != ranges {
+            self.lan = ranges.to_vec();
+        }
     }
 
     /// The network of that name.
@@ -458,6 +477,21 @@ impl Ipam {
             (Kind::Private, None, None) => self.free_tunnel()?,
         };
         let n = ask.network(kind, vlan).map_err(NetworkRefusal::Check)?;
+        if n.kind == Kind::Lan {
+            if self.lan.is_empty() {
+                return Err(NetworkRefusal::NoLan);
+            }
+            // The responder's is the last, after the pool.
+            if !self
+                .lan
+                .iter()
+                .any(|r| r.holds(n.pool.0) && r.holds(n.responder))
+            {
+                return Err(NetworkRefusal::LanRange {
+                    ranges: self.lan.clone(),
+                });
+            }
+        }
         if let Some((other, _)) = others().find(|(_, o)| o.kind == Kind::Lan && n.kind == Kind::Lan)
         {
             return Err(NetworkRefusal::LanTaken {
@@ -488,7 +522,8 @@ impl Ipam {
         let stranded = |a: &Ipv4Addr, key: &NicKey| {
             n.is_infrastructure(*a)
                 || (!(n.pool.0..=n.pool.1).contains(a)
-                    && self.leases.get(key).is_some_and(|h| h.asked.is_none()))
+                    && (n.kind == Kind::Lan
+                        || self.leases.get(key).is_some_and(|h| h.asked.is_none())))
         };
         if let Some(key) = on.and_then(|on| {
             let held = on.addresses.iter().filter(|(a, key)| stranded(a, key));
@@ -715,6 +750,9 @@ impl Ipam {
             }
             if n.is_infrastructure(a) {
                 return Err(Refusal::Infrastructure);
+            }
+            if n.kind == Kind::Lan && !(n.pool.0..=n.pool.1).contains(&a) {
+                return Err(Refusal::NotInPool);
             }
             if let Some((vm, nic)) = on.addresses.get(&a) {
                 return Err(Refusal::Taken {

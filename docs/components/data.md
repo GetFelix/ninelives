@@ -152,7 +152,9 @@ and the shards open as they were.
 
 The cost is one disk flush in front of each answer, which publishers on a
 shard share. On a drive with power-loss protection that is tens of
-microseconds. On a consumer SSD it is up to a few milliseconds. Felix has one
+microseconds. On a consumer SSD it is up to a few milliseconds. Those are
+estimates: the slowdown isn't measured on a real drive yet. **Decided
+2026-12-26:** sync first, and small writes are that much slower. Felix has one
 setting for a whole broker; a setting for each stream would let a tenant pick
 `periodic` for data it can lose.
 

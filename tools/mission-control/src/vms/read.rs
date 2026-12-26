@@ -88,6 +88,7 @@ mod tests {
             desired: desired.to_vec(),
             at: 5,
             observed,
+            silent: false,
         }
     }
 

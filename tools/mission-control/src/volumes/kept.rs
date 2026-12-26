@@ -155,7 +155,7 @@ pub(crate) fn sample() -> Kept {
             "vault",
             Record {
                 twice: true,
-                ..record(301, 80, None, Some("db"))
+                ..record(301, 80, None, None)
             },
         ),
     ];
@@ -199,9 +199,9 @@ mod tests {
     #[test]
     fn a_volume_on_two_machines_is_placed_though_it_names_none() {
         let mut vault = sample().volumes.pop().unwrap().record.unwrap();
-        assert_eq!(vault.state(&down()), State::Attached("db".to_string()));
-        vault.vm = None;
         assert_eq!(vault.state(&down()), State::FreeOnTwo);
+        vault.vm = Some("db".to_string());
+        assert_eq!(vault.state(&down()), State::Attached("db".to_string()));
         vault.deleting = true;
         assert_eq!(vault.state(&down()), State::Deleting);
     }

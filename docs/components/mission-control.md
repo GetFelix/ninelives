@@ -453,7 +453,7 @@ grant for the other.
 | being made | `vm-placement` has placed it, and its disks are not all there yet |
 | paused | Its machine's disk is full, or has no room for a copy |
 | crashed, fenced | It ended without being asked to, or its machine lost the right to run it |
-| machine down | Its disks are on a machine that does not report |
+| machine down | Its machine does not report. If its disks are all kept on two machines, vm-ha starts it on the other one |
 
 A VM's page has its machine, vCPUs, memory, owner and the decision that made it, its
 disks, each linking to its volume, and its network cards with their addresses, or

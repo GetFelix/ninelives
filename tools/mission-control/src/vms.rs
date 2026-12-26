@@ -310,7 +310,10 @@ impl Vm {
             (_, _, Some(host)) => stand(
                 "bad",
                 "machine down",
-                &format!("Its disks are on {host}, so it is out of reach until {host} is back."),
+                &format!(
+                    "{host} does not report. If its disks are all kept on two machines, it is started \
+                     on the other one. If not, it is out of reach until {host} is back."
+                ),
             ),
             (Some(run), ..) => run.stand(),
             (None, Some(Err(why)), _) => unreadable(why),

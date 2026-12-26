@@ -8,7 +8,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures_util::future::{join, select};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::cluster::{self, Caches, Look, Memory, Unread};
 use crate::conn::{self, Conn};
@@ -18,7 +18,8 @@ use crate::requests::{self, Asked};
 use crate::resources::{self, Kind, Listed};
 use crate::walk::{Log, ReadError};
 
-/// Between two looks.
+/// Between two looks, or as long as the last one took if that was longer, so
+/// that following a large cluster takes at most half of the time.
 const EVERY: Duration = Duration::from_secs(2);
 /// Before connecting again.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -137,6 +138,7 @@ async fn watch_cluster<L: Log + Caches>(
 ) {
     let most = answer.max(TOO_LONG);
     loop {
+        let began = Instant::now();
         let mut looking = pin!(join(
             cluster::look(log, memory),
             requests::latest(log, REQUESTS),
@@ -155,6 +157,7 @@ async fn watch_cluster<L: Log + Caches>(
             )));
             return;
         };
+        let took = began.elapsed();
         let failed = match &look {
             Err(ReadError::Failed(why)) => Some(why.clone()),
             _ => None,
@@ -170,7 +173,7 @@ async fn watch_cluster<L: Log + Caches>(
         if again {
             return;
         }
-        sleep(EVERY).await;
+        sleep(EVERY.max(took)).await;
     }
 }
 
@@ -262,8 +265,6 @@ fn late() -> ReadError {
 
 #[cfg(test)]
 mod tests {
-    use tokio::time::Instant;
-
     use super::*;
     use crate::testing::names::{put_change, running};
     use crate::testing::{MemLog, run};
@@ -293,6 +294,21 @@ mod tests {
             .map(|(at, _)| *at)
             .collect();
         assert_eq!(looks, [0, 2, 4]);
+    }
+
+    #[test]
+    fn it_rests_as_long_as_a_look_took() {
+        // Four caches, a second each.
+        let log = MemLog {
+            delay: Duration::from_secs(1),
+            streams: [("sys.intake".to_owned(), Vec::new())].into(),
+            ..MemLog::default()
+        };
+        let news = heard(&log, Duration::from_secs(13), true);
+        let looks = news
+            .iter()
+            .filter(|(_, n)| matches!(n, News::Cluster(Ok(_))));
+        assert_eq!(looks.map(|(at, _)| *at).collect::<Vec<_>>(), [4, 12]);
     }
 
     #[test]

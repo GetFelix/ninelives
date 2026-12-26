@@ -230,7 +230,11 @@ and client certificate:
 | Requests | the last 50 on `sys.intake`, and admission's answers on `wl.admission.out` |
 
 It looks every two seconds, and every read is bounded, so a look costs the
-same however long the streams are. What a bound leaves out is shown as "not
+same however long the streams are. A record is read once: while a stream has
+not moved, a look asks only where it ends. After a look that took longer than
+two seconds it rests for as long as the look took. Over a link with a 20 ms
+round trip, 5,000 programs take under 10 seconds the first time and under 6
+after that, and a test holds it to both. What a bound leaves out is shown as "not
 known", and so is how far behind a workload is when an input it has read from is
 gone, or when a machine has it and it has no output stream. Lease history and
 effects are not read yet. Machine figures (CPU, memory, disk, network) need the

@@ -523,14 +523,9 @@ fn a_network_and_a_vm_by_request() {
     for field in ["mac", "address"] {
         assert_eq!(theirs[field], now[field]);
     }
-    system.put(asked(
-        9,
-        "p:ann",
-        "vm/delete",
-        "try-web",
-        json!({"volumes": "delete"}),
-    ));
-    system.put(asked(9, "p:ann", "network/delete", "try-prod", json!({})));
+    // It is ended whole, and its network goes with it.
+    system.put(asked(9, "p:ann", "vm/end", "try", json!({})));
+    assert_eq!(system.get("ipam out", "network/try-prod"), None);
 
     let body = json!({"volumes": "delete"});
     system.put(asked(5, "p:ann", "vm/delete", "web", body));
@@ -553,7 +548,8 @@ fn a_network_and_a_vm_by_request() {
         left,
         [
             ("storage-local.host.a", r#"{"format":1,"volumes":[]}"#),
-            ("vm-qemu.host.a", r#"{"format":1,"vms":[]}"#)
+            ("vm-qemu.host.a", r#"{"format":1,"vms":[]}"#),
+            ("copy/try", r#"{"format":1,"request":8,"state":"over"}"#),
         ]
     );
     for ((output, key), value) in &system.seen {

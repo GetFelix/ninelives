@@ -73,6 +73,11 @@ app's copy, `ninelives:network/copy@1` with `{"of": "prod", "copy": "shop-try"}`
 person asks for one by itself. It can be deleted and not changed. The LAN can't be copied,
 and neither can a copy's network.
 
+It goes with its copy: when vm-placement writes that the copy is `over`, under `copy/<name>`,
+the controller deletes the networks that the same request asked for. Requests come on one
+stream and that word on another, so the word can be read first, of a copy that vm-placement
+refused. A network of that copy is then refused as `over`, until a later request was decided.
+
 ### A NIC asks for a network
 
 A NIC in the VM's entry names its network, and may ask for a fixed address
@@ -95,7 +100,7 @@ port to move to the machine vm-ha restarts it on (vm-ha.md), and answers
 `port/<vm>` `{"format": 1, "machine"}` before vm-ha writes the new start,
 its leases unchanged, since they are the VM's and the responder of the
 machine it is then listed on serves them; and what vm-placement writes for others (`wl.vm-placement.out`), of
-which it takes `nics/<vm>`:
+which it takes `copy/<name>` ([above](#a-copys-network)) and `nics/<vm>`:
 
 ```json
 {"format": 1, "nics": [{"nic": 0, "mac": "02:4e:00:00:00:01", "network": "prod",

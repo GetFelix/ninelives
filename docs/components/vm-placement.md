@@ -127,6 +127,7 @@ Other workloads can read `out` and nothing else of it.
 | `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made", "refused"?}`: the machine a VM is on, who asked for it (the decision's `requester`), the offset of the decision that made it, and [what its machine refuses](#what-a-machine-refuses). Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
 | `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?, "refused"?, "copies"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it; `copies` is 2 for one kept on two machines, which has no `host`. Empty when it is gone |
+| `out` | `copy/<name>` | `{"format": 1, "request", "state"}`: how far the app's copy is that the request at `request` on `sys.intake` asked for: `making`, `made`, `kept`, `ending`, or `over` once nothing is left of it. One that is refused is `over` at once. The record stays, with the last copy of that name |
 | `out` | `copies/<id>` | `{"format": 1, "length", "labels", "name"}`: a volume of two copies for volume-copies to place and keep, and the name an operator's `use-copy` names it by. Empty once it is deleted, when volume-copies has its files deleted |
 | `out` | `start/<id>` | `{"format": 1, "number", "machine"}`: the start a volume of two copies may be opened for, the VM's, on its machine (storage-replicated.md, `start`) |
 | `out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks"}`: what vm-ha is told of each VM, its disks by volume id. Empty when the VM is deleted |
@@ -308,12 +309,13 @@ An app that is copied to try something on ([copies-and-undo.md](copies-and-undo.
 request here for all its VMs, since their volumes are to be of one moment:
 
 ```json
-{"ends": 1798300000, "networks": {"shop-net": "shop-try-net"},
+{"ends": 1798300000, "networks": {"shop-net": "shop-try-shop-net"},
  "vms": {"shop-try-db": {"of": "shop-db", "memory_mib": 4096}}}
 ```
 
 Its key is the copy's name. Admission writes it as a part of `app/copy@1`, beside one
-`network/copy@1` for each network; nobody asks for it by itself.
+`network/copy@1` for each network; nobody asks for it by itself. How far a copy is stands in `copy/<name>` on `out`, for `ipam`,
+`apps` and whoever shows it.
 
 1. **Accepted** whole or refused whole. Each VM goes to its original's machine, where the
    clones are, and needs its memory, processors and a place for each volume there. The disk
@@ -334,7 +336,10 @@ Its key is the copy's name. Admission writes it as a part of `app/copy@1`, besid
    the reason, and the name is free once all are gone.
 5. **Ended.** storage-local ends a try when its time is over or the room is short, one volume
    after the other. The first that says so takes every VM of the copy away. Nobody is
-   answered, since nobody asked.
+   answered, since nobody asked. `vm/end@1` does the same by request, also while the copy is
+   being made, which then is `given_up`. One that is kept is refused as `kept`: its VMs are
+   deleted as any others. Once the last VM is gone the copy is `over`, and `ipam` deletes its
+   networks.
 6. **Kept** (`vm/keep@1`), if the machines have as much room as its volumes promise. They are
    volumes as any others from then on. Its networks stay the copy's.
 

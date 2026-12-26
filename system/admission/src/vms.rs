@@ -17,19 +17,25 @@ pub(crate) const RESTART: &str = "ninelives:vm/restart@1";
 pub(crate) const ALSO: &[&str] = &[NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, IMAGE_READ];
 
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
-    describe(asked, body::vm)
+    describe(asked, body::vm)?;
+    known()
 }
 
 pub(crate) fn reconfigure(asked: &Asked) -> Result<Allowed, Refusal> {
-    describe(asked, body::reconfigure)
+    describe(asked, body::reconfigure)?;
+    changed()
+}
+
+/// A request about a VM that is there. One that nobody made here, as an app's
+/// copy's, isn't noted by it: it goes without a request, and its name would be
+/// taken for good.
+fn changed() -> Result<Allowed, Refusal> {
+    Ok(Change::Keep.into())
 }
 
 /// The VM's description, whole. What it names is asked for in the order it
 /// stands there, so the refusal is of the first.
-fn describe(
-    asked: &Asked,
-    read: fn(&Value) -> Result<VmAsk, BodyError>,
-) -> Result<Allowed, Refusal> {
+fn describe(asked: &Asked, read: fn(&Value) -> Result<VmAsk, BodyError>) -> Result<(), Refusal> {
     named(asked)?;
     let ask = read(&asked.request.body).map_err(invalid)?;
     for disk in &ask.disks {
@@ -51,19 +57,19 @@ fn describe(
     for nic in &ask.nics {
         asked.holds(NETWORK_ATTACH, &nic.network)?;
     }
-    known()
+    Ok(())
 }
 
 pub(crate) fn start(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::start(&asked.request.body).map_err(invalid)?;
-    known()
+    changed()
 }
 
 pub(crate) fn stop(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::stop(&asked.request.body).map_err(invalid)?;
-    known()
+    changed()
 }
 
 /// `vm.stop` by its rule, and `vm.start` on the same VM here: it ends on.
@@ -71,7 +77,7 @@ pub(crate) fn restart(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
     body::stop(&asked.request.body).map_err(invalid)?;
     asked.holds("vm.start", &asked.request.key)?;
-    known()
+    changed()
 }
 
 pub(crate) fn delete(asked: &Asked) -> Result<Allowed, Refusal> {

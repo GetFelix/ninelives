@@ -10,12 +10,12 @@
 //! by the person who asked for the update.
 
 use felixd_core::admission::{Allowed, Asked, Change, Item as Decided, Refusal};
-use nl_library::app::{Act, Apps, Change as Differs};
+use nl_library::app::{Act, Apps, Change as Differs, Copying};
 use nl_library::request::Item;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::library::refused;
-use crate::vms;
+use crate::{invalid, networks, vms};
 
 /// The apps this request is decided by, as the requests before left them.
 fn apps(asked: &Asked) -> Result<Apps, Refusal> {
@@ -25,9 +25,10 @@ fn apps(asked: &Asked) -> Result<Apps, Refusal> {
 }
 
 fn keep(asked: &Asked, apps: &Apps, items: Vec<Decided>) -> Result<Allowed, Refusal> {
-    let kept = apps.keep(&asked.request.key).unwrap_or(Value::Null);
+    // One that isn't there any more is a copy, whose name is free again.
+    let kept = apps.keep(&asked.request.key);
     Ok(Allowed {
-        change: Change::Hold(kept),
+        change: kept.map_or(Change::Delete, Change::Hold),
         items,
         tried: Vec::new(),
     })
@@ -69,7 +70,11 @@ fn may_run(asked: &Asked, item: &Item) -> Result<(), Refusal> {
 /// What starts `item`, as the apps were `before` it.
 fn run(asked: &Asked, before: &Apps, item: Item) -> Result<Vec<Decided>, Refusal> {
     let name = item.name();
-    let mut had = before.programs_of(&asked.request.key);
+    let key = &asked.request.key;
+    let mut had = before.programs_of(key);
+    if before.get(key).is_some_and(|kept| kept.copy.is_some()) {
+        return again(had.find(|(n, _)| *n == name), item);
+    }
     Ok(match (had.find(|(n, _)| *n == name), &item) {
         // A workload or a VM that somebody started by itself would be
         // changed into the app's, and stopped with it.
@@ -99,6 +104,21 @@ fn run(asked: &Asked, before: &Apps, item: Item) -> Result<Vec<Decided>, Refusal
             ]
         }
     })
+}
+
+/// What starts `item` of an app's copy, which `had` it. It is never made again: a
+/// new VM of its description would have empty disks, be on the app's own networks,
+/// and stay when the copy goes.
+fn again(had: Option<(&str, &Item)>, item: Item) -> Result<Vec<Decided>, Refusal> {
+    match (had, &item) {
+        (Some((_, was)), Item::Resource { key, .. }) if *was == item => {
+            Ok(vec![Decided::typed(vms::START, key, json!({}))])
+        }
+        _ => {
+            let what = format!("a new or changed {} in a copy", item.name());
+            Err(crate::not_supported(&what))
+        }
+    }
 }
 
 /// What stops `item`. Its streams and volumes stay.
@@ -196,6 +216,8 @@ pub(crate) fn step(asked: &Asked) -> Result<Allowed, Refusal> {
         match act {
             Act::Run(item) => items.extend(run(asked, &before, item)?),
             Act::Stop(item) => items.extend(halt(item)),
+            // Only a request for one of them has it.
+            Act::Copy(_) | Act::Keep | Act::End => {}
             // No update that has one is accepted.
             Act::BackUp(name) => {
                 return Err(crate::not_supported(&format!("backing {name} up first")));
@@ -211,4 +233,128 @@ pub(crate) fn step(asked: &Asked) -> Result<Allowed, Refusal> {
         .map(|item| item.as_requester(by))
         .collect();
     keep(asked, &apps, items)
+}
+
+/// The grant to copy an app, on the app and on the copy's own name. A copy has all
+/// the data that the app has.
+pub(crate) const COPY: &str = "app.copy";
+/// The items of a request about a copy. They are asked for together, and here
+/// alone.
+pub(crate) const COPY_VMS: &str = "ninelives:vm/copy@1";
+pub(crate) const COPY_NETWORK: &str = "ninelives:network/copy@1";
+pub(crate) const KEEP_VMS: &str = "ninelives:vm/keep@1";
+pub(crate) const END_VMS: &str = "ninelives:vm/end@1";
+
+/// A copy of an app, to try something on ([copies-and-undo.md]): its VMs from one
+/// moment, and each private network they are on a second time.
+///
+/// [copies-and-undo.md]: ../../../docs/components/copies-and-undo.md
+pub(crate) fn copy(asked: &Asked) -> Result<Allowed, Refusal> {
+    let Asked {
+        request, offset, ..
+    } = asked;
+    if let Some(of) = request.body.get("of").and_then(Value::as_str) {
+        asked.holds(COPY, of)?;
+    }
+    let mut apps = apps(asked)?;
+    let acts = apps
+        .copy(*offset, asked.requester, &request.key, &request.body)
+        .map_err(refused)?;
+    let mut items = Vec::new();
+    for act in acts {
+        if let Act::Copy(copying) = act {
+            items.extend(copied(asked, copying)?);
+        }
+    }
+    keep(asked, &apps, items)
+}
+
+/// What makes the networks and the VMs of `copying`. Whether another has one of
+/// their names is for `vm-placement` to say.
+fn copied(asked: &Asked, copying: Copying) -> Result<Vec<Decided>, Refusal> {
+    let copy = &asked.request.key;
+    let mut items = Vec::new();
+    let mut networks = Map::new();
+    for of in copying.networks {
+        // Its card has the cable out, as on any network that isn't copied.
+        if networks::is_lan(asked, &of) {
+            continue;
+        }
+        let name = format!("{copy}-{of}");
+        if !nl_ipam::alloc::name_ok(&name) {
+            return Err(invalid(format!(
+                "the copy's network would be {name}, and a network's name has at most 32 \
+                 characters: a shorter name for the copy would do"
+            )));
+        }
+        let body = json!({"of": of, "copy": copy});
+        items.push(Decided::typed(COPY_NETWORK, &name, body));
+        networks.insert(of, name.into());
+    }
+    let mut vms = Map::new();
+    for (name, vm) in copying.vms {
+        let mut body = json!({"of": vm.of});
+        let less = [("vcpus", vm.less.vcpus), ("memory_mib", vm.less.memory_mib)];
+        for (field, less) in less {
+            if let (Some(less), Some(body)) = (less, body.as_object_mut()) {
+                body.insert(field.to_owned(), less.into());
+            }
+        }
+        vms.insert(name, body);
+    }
+    let now = asked.timestamp_micros / 1_000_000;
+    let ends = now.saturating_add(copying.hours.saturating_mul(3600));
+    let body = json!({"ends": ends, "vms": vms, "networks": networks});
+    items.push(Decided::typed(COPY_VMS, copy, body));
+    Ok(items)
+}
+
+pub(crate) fn keep_copy(asked: &Asked) -> Result<Allowed, Refusal> {
+    let apps = apps(asked)?;
+    let Asked { request, .. } = asked;
+    apps.keep_copy(&request.key, &request.body)
+        .map_err(refused)?;
+    let item = Decided::typed(KEEP_VMS, &request.key, json!({}));
+    keep(asked, &apps, vec![item])
+}
+
+pub(crate) fn end_copy(asked: &Asked) -> Result<Allowed, Refusal> {
+    let apps = apps(asked)?;
+    let Asked { request, .. } = asked;
+    apps.end_copy(&request.key, &request.body)
+        .map_err(refused)?;
+    let item = Decided::typed(END_VMS, &request.key, json!({}));
+    keep(asked, &apps, vec![item])
+}
+
+/// Refuses what is no item of the request about the copy `copy` that is being
+/// decided. Its networks and VMs are of one copy, and nobody asks for some.
+fn part_of(asked: &Asked, copy: &str) -> Result<Allowed, Refusal> {
+    let app = asked
+        .other("app", copy)
+        .filter(|app| app.at == asked.offset);
+    if app.is_none_or(|app| app.body.get("copy").is_none()) {
+        return Err(Refusal::new(
+            "not_by_itself",
+            "it is a part of a request about an app's copy",
+        ));
+    }
+    // It goes without a request, so nothing here would say when its names are free.
+    Ok(Change::Keep.into())
+}
+
+pub(crate) fn copy_vms(asked: &Asked) -> Result<Allowed, Refusal> {
+    nl_vm_placement::body::copy(&asked.request.body).map_err(invalid)?;
+    part_of(asked, &asked.request.key)
+}
+
+/// [`KEEP_VMS`] and [`END_VMS`].
+pub(crate) fn whole_copy(asked: &Asked) -> Result<Allowed, Refusal> {
+    networks::nothing(asked)?;
+    part_of(asked, &asked.request.key)
+}
+
+pub(crate) fn copy_network(asked: &Asked) -> Result<Allowed, Refusal> {
+    let (_, copy) = nl_ipam::body::copy(&asked.request.body).map_err(invalid)?;
+    part_of(asked, &copy)
 }

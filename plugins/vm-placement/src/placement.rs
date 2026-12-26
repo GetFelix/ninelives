@@ -48,6 +48,8 @@ pub enum Action {
     Copy(CopyAsk),
     /// A copy that was made for a try is to stay.
     Keep,
+    /// A copy is to go before its time.
+    End,
     /// The machine is gone for good: what was on it is deleted at once.
     Forget,
 }
@@ -67,7 +69,7 @@ impl Of {
     /// What a request of the type `kind` is about.
     pub fn kind(kind: &str) -> Self {
         match kind {
-            "ninelives:vm/copy@1" | "ninelives:vm/keep@1" => Self::Copy,
+            "ninelives:vm/copy@1" | "ninelives:vm/keep@1" | "ninelives:vm/end@1" => Self::Copy,
             FORGET => Self::Machine,
             kind if kind.starts_with("ninelives:volume/") => Self::Volume,
             _ => Self::Vm,
@@ -77,7 +79,7 @@ impl Of {
 
 /// The request types this controller acts on. A volume's snapshots and roll
 /// backs come with 0033's XFS partition.
-pub const TYPES: [&str; 11] = [
+pub const TYPES: [&str; 12] = [
     "ninelives:vm/create@1",
     "ninelives:vm/reconfigure@1",
     "ninelives:vm/start@1",
@@ -91,6 +93,7 @@ pub const TYPES: [&str; 11] = [
     // itself.
     "ninelives:vm/copy@1",
     "ninelives:vm/keep@1",
+    "ninelives:vm/end@1",
 ];
 
 /// That a machine is gone for good (vm-placement.md, "A machine gone for good").
@@ -113,6 +116,7 @@ pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, Bod
         "ninelives:volume/delete@1" => body::empty(body).map(|_| Action::VolumeDelete),
         "ninelives:vm/copy@1" => body::copy(body).map(Action::Copy),
         "ninelives:vm/keep@1" => body::empty(body).map(|_| Action::Keep),
+        "ninelives:vm/end@1" => body::empty(body).map(|_| Action::End),
         FORGET => body::empty(body).map(|_| Action::Forget),
         _ => return None,
     })
@@ -318,6 +322,8 @@ pub enum Refusal {
     /// A copy of that name exists.
     CopyExists,
     NoSuchCopy,
+    /// Somebody has kept the copy, so it goes as any app's VMs do.
+    Kept,
     /// This is still being made: its volumes aren't there yet, or it is of a copy
     /// that isn't made.
     NotReady(String),
@@ -375,6 +381,7 @@ impl std::fmt::Display for Refusal {
             Self::NoOriginal(vm) => write!(f, "there is no VM {vm} to copy"),
             Self::CopyExists => f.write_str("a copy of that name exists"),
             Self::NoSuchCopy => f.write_str("no such copy"),
+            Self::Kept => f.write_str("the copy is kept, so its VMs are deleted one by one"),
             Self::NotReady(what) => write!(f, "{what} is still being made"),
             Self::OfCopy(what) => write!(f, "{what} is an app's copy's"),
             Self::GivenUp(why) => write!(f, "the copy was given up: {why}"),
@@ -419,6 +426,7 @@ impl Refusal {
             Self::NoOriginal(_) => "no_vm",
             Self::CopyExists => "copy_exists",
             Self::NoSuchCopy => "no_copy",
+            Self::Kept => "kept",
             Self::NotReady(_) => "not_ready",
             Self::OfCopy(_) => "of_copy",
             Self::GivenUp(_) => "given_up",
@@ -585,6 +593,14 @@ pub enum Output {
     Where {
         vm: String,
         at: Option<Whereabouts>,
+    },
+    /// How far a copy is, for ipam, which made its networks, and for people.
+    Copy {
+        name: String,
+        /// The offset of the request that it is of. A name can be used again.
+        request: u64,
+        /// `making`, `made`, `kept`, `ending` or `over`.
+        state: &'static str,
     },
     /// What a volume is now, or the volume gone (`None`).
     Volume {
@@ -1280,6 +1296,7 @@ impl Placement {
             Action::VolumeDelete => self.volume_delete(&cause, &name, step),
             Action::Copy(ask) => return self.copy(cause, by, name, &ask, step),
             Action::Keep => self.keep_copy(&name, step),
+            Action::End => self.end_copy(&name, &by, step),
             Action::Forget => self.forget(&cause, &name, step),
             _ if !self.vms.contains_key(&name) => Err(Refusal::NoSuchVm),
             _ if deleting => Err(Refusal::Deleting),
@@ -2403,7 +2420,7 @@ impl Placement {
             if now.is_none()
                 && let Some(copy) = was.as_ref().and_then(|was| was.copy.as_ref())
             {
-                self.left_copy(&copy.name, &name);
+                self.left_copy(&copy.name, &name, step);
             }
             if let Some(was) = &was {
                 self.unlist(&mut lists, Some(&was.host), Some(&name), &was.vars);

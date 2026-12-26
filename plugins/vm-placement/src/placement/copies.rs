@@ -85,6 +85,16 @@ impl Stage {
     fn making(self) -> bool {
         self == Self::Networks || self.told().is_some()
     }
+
+    /// What others are told of it ([`Output::Copy`]).
+    fn state(self) -> &'static str {
+        match self {
+            Self::Made => "made",
+            Self::Kept => "kept",
+            Self::Over => "ending",
+            _ => "making",
+        }
+    }
 }
 
 /// A copy.
@@ -138,7 +148,14 @@ impl Placement {
     ) -> Answer {
         let news = match self.copied_vms(&cause, &by, &name, ask) {
             Ok(news) => news,
-            Err(r) => return refused(cause, Of::Copy, name, r, Vec::new()),
+            Err(r) => {
+                // Its networks were asked for beside it, and nothing will be on
+                // them. The copy that has the name has others.
+                if r != Refusal::CopyExists {
+                    step.out.push(over(&name, &cause));
+                }
+                return refused(cause, Of::Copy, name, r, Vec::new());
+            }
         };
         let mut parts = BTreeMap::new();
         let mut vms = BTreeSet::new();
@@ -164,6 +181,7 @@ impl Placement {
             cause: cause.clone(),
         };
         self.copies.insert(name.clone(), copy);
+        self.tell_state(&name, step);
         self.advance(&name, step);
         Answer {
             cause,
@@ -398,6 +416,17 @@ impl Placement {
         }
     }
 
+    /// Writes how far the copy `name` is.
+    fn tell_state(&self, name: &str, step: &mut Step) {
+        if let Some(copy) = self.copies.get(name) {
+            step.out.push(Output::Copy {
+                name: name.to_owned(),
+                request: copy.cause.request,
+                state: copy.stage.state(),
+            });
+        }
+    }
+
     /// Writes what each machine of the copy `name` is to do now, or takes it
     /// back.
     fn tell_parts(&self, name: &str, step: &mut Step) {
@@ -450,6 +479,7 @@ impl Placement {
         let still_ms = still_ms.max().unwrap_or(0);
         let (cause, vms) = (copy.cause.clone(), copy.vms.clone());
         self.tell_parts(name, step);
+        self.tell_state(name, step);
         for vm in &vms {
             self.own_clones(vm, None, step);
             let vlans = self.vms.get(vm).map(|vm| self.vlans(&vm.ask, Some(name)));
@@ -523,6 +553,7 @@ impl Placement {
         if told {
             self.tell_parts(name, step);
         }
+        self.tell_state(name, step);
         for vm in vms {
             let there = self.vms.get(&vm);
             if there.is_some_and(|vm| !matches!(vm.phase, Phase::Deleting { .. })) {
@@ -640,16 +671,39 @@ impl Placement {
         if let Some(copy) = self.copies.get_mut(name) {
             copy.stage = Stage::Kept;
         }
+        self.tell_state(name, step);
         Ok(Outcome::Changed)
     }
 
-    /// The VM `vm` of the copy `name` is gone. With its last one the copy is too.
-    pub(super) fn left_copy(&mut self, name: &str, vm: &str) {
-        if let Some(copy) = self.copies.get_mut(name) {
-            copy.vms.remove(vm);
-            if copy.vms.is_empty() {
-                self.copies.remove(name);
-            }
+    /// `by` wants the copy `name` to go now.
+    pub(super) fn end_copy(
+        &mut self,
+        name: &str,
+        by: &str,
+        step: &mut Step,
+    ) -> Result<Outcome, Refusal> {
+        let copy = self.copies.get(name).ok_or(Refusal::NoSuchCopy)?;
+        match copy.stage {
+            Stage::Made => self.end(name, step),
+            Stage::Kept => return Err(Refusal::Kept),
+            Stage::Over => return Err(Refusal::Deleting),
+            // Who asked for it is told that too.
+            _ => self.give_up(name, format!("{by} ended it"), step),
+        }
+        Ok(Outcome::Deleting)
+    }
+
+    /// The VM `vm` of the copy `name` is gone. With its last one the copy is too,
+    /// and nothing is on its networks.
+    pub(super) fn left_copy(&mut self, name: &str, vm: &str, step: &mut Step) {
+        let Some(copy) = self.copies.get_mut(name) else {
+            return;
+        };
+        copy.vms.remove(vm);
+        if copy.vms.is_empty()
+            && let Some(copy) = self.copies.remove(name)
+        {
+            step.out.push(over(name, &copy.cause));
         }
     }
 
@@ -681,6 +735,15 @@ impl Placement {
                 copies.remove(&part);
             }
         }
+    }
+}
+
+/// Nothing is left of the copy `name` that `cause` asked for.
+fn over(name: &str, cause: &Cause) -> Output {
+    Output::Copy {
+        name: name.to_owned(),
+        request: cause.request,
+        state: "over",
     }
 }
 

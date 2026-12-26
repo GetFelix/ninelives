@@ -7,7 +7,7 @@
 //! the rule and grant of the item's own type. Whether the key is there already
 //! is the table's to say, the same way for every type.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
@@ -170,6 +170,80 @@ pub fn stop(key: &str, body: &Value) -> Result<(), Refused> {
     Body::new(body)?.end()
 }
 
+/// How long a copy is there if nobody says, and at most.
+pub const HOURS: u64 = 24;
+pub const MAX_HOURS: u64 = 7 * 24;
+
+/// An `app/copy@1` request ([copies-and-undo.md]). The copy's own name is the key.
+///
+/// [copies-and-undo.md]: ../../docs/components/copies-and-undo.md
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyAsk {
+    /// The app it is a copy of.
+    pub of: String,
+    pub hours: u64,
+    /// The programs of the app that the copy doesn't have.
+    pub without: BTreeSet<String>,
+    /// The programs that get less than the app's have.
+    pub less: BTreeMap<String, Less>,
+}
+
+/// What a copied VM has, where that isn't what its original has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Less {
+    pub vcpus: Option<u64>,
+    pub memory_mib: Option<u64>,
+}
+
+pub fn copy(key: &str, body: &Value) -> Result<CopyAsk, Refused> {
+    app_name(key)?;
+    let mut body = Body::new(body)?;
+    let of = body.text("of")?;
+    if !is_id(&of, MAX_APP) {
+        return invalid(format!("of {} is not an app's name", shown(&of)));
+    }
+    let hours = body.number("hours")?.unwrap_or(HOURS);
+    if !(1..=MAX_HOURS).contains(&hours) {
+        return invalid(format!("hours is 1 to {MAX_HOURS}"));
+    }
+    let allow = body.names("allow")?;
+    if let Some(name) = allow.first() {
+        return refused(
+            "not_supported",
+            format!("letting a copy ask {} isn't built yet", shown(name)),
+        );
+    }
+    let without = body.names("without")?;
+    let mut less = BTreeMap::new();
+    let asked = match body.0.remove("less") {
+        None => Map::new(),
+        Some(Value::Object(asked)) if asked.len() <= MAX_PROGRAMS => asked,
+        Some(_) => return invalid("less is not programs with what each gets"),
+    };
+    for (name, asked) in asked {
+        let mut asked = Body::of(asked)?;
+        let gets = Less {
+            vcpus: asked.number("vcpus")?,
+            memory_mib: asked.number("memory_mib")?,
+        };
+        asked.end()?;
+        less.insert(name, gets);
+    }
+    body.end()?;
+    Ok(CopyAsk {
+        of,
+        hours,
+        without,
+        less,
+    })
+}
+
+/// An `app/keep@1` or `app/end@1` request: the copy that is the key, and nothing
+/// more.
+pub fn of_copy(key: &str, body: &Value) -> Result<(), Refused> {
+    stop(key, body)
+}
+
 fn app_name(key: &str) -> Result<(), Refused> {
     if is_id(key, MAX_APP) {
         Ok(())
@@ -213,11 +287,40 @@ impl Body {
         }
     }
 
+    pub(crate) fn optional(&mut self, key: &str) -> Option<Value> {
+        self.0.remove(key)
+    }
+
     pub(crate) fn offset(&mut self, key: &str) -> Result<u64, Refused> {
         match self.0.remove(key).as_ref().and_then(Value::as_u64) {
             Some(offset) => Ok(offset),
             None => invalid(format!("{key} is not the offset of a decision")),
         }
+    }
+
+    /// A number that may be left out.
+    fn number(&mut self, key: &str) -> Result<Option<u64>, Refused> {
+        match self.0.remove(key) {
+            None => Ok(None),
+            Some(value) => value.as_u64().map_or_else(
+                || invalid(format!("{key} is not a number of 0 or more")),
+                |n| Ok(Some(n)),
+            ),
+        }
+    }
+
+    /// Names of an app's programs, or none.
+    fn names(&mut self, key: &str) -> Result<BTreeSet<String>, Refused> {
+        let list = match self.0.remove(key) {
+            None => return Ok(BTreeSet::new()),
+            Some(Value::Array(list)) if list.len() <= MAX_PROGRAMS => list,
+            Some(_) => return invalid(format!("{key} is not a list of up to {MAX_PROGRAMS}")),
+        };
+        let names = list.into_iter().map(|name| match name {
+            Value::String(name) => Ok(name),
+            _ => invalid(format!("{key} is not names")),
+        });
+        names.collect()
     }
 
     pub(crate) fn entry(&mut self) -> Result<Id, Refused> {

@@ -82,6 +82,9 @@ the other side takes.
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
 | `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
 | `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
+| `app/copy` | `app.copy`, on the copy's name | `app.copy` on the app, and on the name of each network that is made for the copy | `nl-library` |
+| `app/keep`, `app/end` | `app.copy` | | `nl-library` |
+| `vm/copy`, `vm/keep`, `vm/end`, `network/copy` | `app.copy` | Only as an item of the three above ([below](#a-copy-of-an-app)) | `nl-vm-placement`, `nl-ipam` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
@@ -124,6 +127,27 @@ act on theirs without knowing of apps.
 - A step is decided as whoever asked for the update, with their grants of that moment.
   Somebody who lost a grant since has the update go back.
 
+### A copy of an app
+
+`app/copy` ([copies-and-undo.md](copies-and-undo.md#requests)) is decided with one
+`network/copy` for each private network that the app's VMs are on, and one `vm/copy` for all
+its VMs. `app/keep` and `app/end` have one item each, `vm/keep` and `vm/end`.
+
+- **The items are taken only in such a request.** Asked for alone, whoever asks, they are
+  refused as `not_by_itself`: a VM copied without its app would be of no app, and nothing
+  would say that it ended.
+- **A copy holds all that the app does,** so `app.copy` on the app is as strong as reading its
+  disks. It takes no `vm.create` or `network.create`. The copy's own name and its networks'
+  begin with it, so a grant is given as `app.copy=shop.*`, for copies called `shop-try`.
+- **A network on the machines' own wire isn't copied.** Admission keeps of a network whether it
+  is one, from the request that made it.
+- **It goes without a request,** when its time is over or a machine needs the room. So nothing
+  is kept here of its VMs and networks, and `if` says nothing about them. That the copy itself
+  is gone, the service that asks for `apps` says, with a step `gone`. Then its name is free.
+- **It is started again with its own VMs or not at all.** A VM of the same description made
+  anew would have empty disks and be on the app's own networks. For the same reason an update
+  that brings a VM into a copy is refused as `not_supported`.
+
 ### Refusals
 
 `reason` is felixd's: `no_grant`, `unknown_type`, `invalid_id`, `unreadable`,
@@ -135,12 +159,13 @@ act on theirs without knowing of apps.
 | `not_supported` | The form has room for it and nothing does it yet: a volume from a snapshot or with two copies. Somebody who asked would believe it was done |
 | `changed_since` | A later request about the key was accepted than the one in `if` |
 | `one_at_a_time`, `past` | A machine: [below](#invariants). Its deadline has passed |
-| `exists`, `no_such`, `not_running`, `another_entry`, … | An app, a library entry or an alert rule: these are admission's decisions and nothing else, so it knows ([apps.md](apps.md#starting-and-stopping), [library.md](library.md#requests)) |
+| `not_by_itself` | A part of an app's copy that was asked for alone |
+| `exists`, `no_such`, `not_running`, `another_entry`, `is_copy`, `not_a_copy`, … | An app, a library entry or an alert rule: these are admission's decisions and nothing else, so it knows ([apps.md](apps.md#starting-and-stopping), [library.md](library.md#requests)) |
 
 ### State
 
 For each thing: the latest accepted request about it, and who made it. For an app
-also what it is and every program it had, for an entry the manifest of each version,
+also what it is, every program it had and what it is a copy of, for an entry the manifest of each version,
 for a machine its deadline. A VM's description isn't kept. `felixd inspect admission`
 shows it.
 

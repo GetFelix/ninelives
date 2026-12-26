@@ -7,7 +7,7 @@ admission accepted into what machines should do. What it decides is in its own c
 | Crate | What it is |
 |---|---|
 | `shell` | felixd's workload contract 0.5 around a state: the bindings, the settings and the snapshots. Its `sys` module has the only `unsafe` but for the link section in each workload's own (0005) |
-| `apps` | The updates of apps, step by step ([apps.md](../../docs/components/apps.md)). It is `nl_library::carry` |
+| `apps` | The updates of apps, step by step, and the end of a copy of one ([apps.md](../../docs/components/apps.md)). It is `nl_library::carry` |
 | `ipam` | Networks, and an address for each VM's card ([guest-leases.md](../../docs/components/guest-leases.md)). It is `nl_ipam::controller` |
 | `vm-placement` | VMs and volumes, each on a machine ([vm-placement.md](../../docs/components/vm-placement.md)). It is `nl_vm_placement::controller` |
 | `images` | The disk images that VMs are made from, by name ([vm-images.md](../../docs/components/vm-images.md)). It is `nl_vm_images::library::controller` |
@@ -24,7 +24,7 @@ They aren't deployed yet. Their specs, in the namespace `system`, under the ids 
 
 | | `ipam` | `vm-placement` | `images` | `apps` |
 |---|---|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` | `wl.admission.out` |
+| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` | `wl.admission.out`, `wl.vm-placement.out` |
 | Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | none |
 | Effects | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
 | View | `out` | `desired` | `out` | `update` |

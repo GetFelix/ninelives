@@ -30,6 +30,7 @@ mod volumes;
 use felixd_core::admission::{
     Allowed, Asked, Change, Decision, Owners, Policy, Refusal, Request, TypeRule, step as decide,
 };
+use nl_library::carry;
 use serde_json::Value;
 
 // The component: wit-bindgen's bindings and exports, and the snapshot layout
@@ -170,6 +171,19 @@ pub const TYPES: &[TypeRule] = &[
     ),
     rule("ninelives:app/step@1", apps::STEP, &[], apps::step),
     rule(
+        "ninelives:app/copy@1",
+        apps::COPY,
+        &[apps::COPY],
+        apps::copy,
+    ),
+    rule("ninelives:app/keep@1", apps::COPY, &[], apps::keep_copy),
+    rule("ninelives:app/end@1", apps::COPY, &[], apps::end_copy),
+    // What those three are made of.
+    rule(apps::COPY_VMS, apps::COPY, &[], apps::copy_vms),
+    rule(apps::COPY_NETWORK, apps::COPY, &[], apps::copy_network),
+    rule(apps::KEEP_VMS, apps::COPY, &[], apps::whole_copy),
+    rule(apps::END_VMS, apps::COPY, &[], apps::whole_copy),
+    rule(
         "ninelives:alert/set@1",
         "alert.set",
         alerts::ALSO,
@@ -273,6 +287,13 @@ pub const PROGRAMS: &[Program] = &[
         effects: &["felixd:time/alarm@0.1.0"],
     },
     program("tunnel", &["wl.admission.out", "inputs.tunnel"]),
+    // The updates of apps (apps.md). It asks the service beside it, which holds
+    // the grant for the steps.
+    Program {
+        id: "apps",
+        reads: &["wl.admission.out", carry::PLACEMENT],
+        effects: &[carry::ASK, carry::LOOK, carry::ALARM],
+    },
 ];
 
 /// All that [`PROGRAMS`] read. When a principal is revoked, felixd stops its

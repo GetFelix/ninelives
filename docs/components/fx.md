@@ -1446,7 +1446,7 @@ it directly, and `fx grant` says so.
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
 `node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,
-`app.stop`, `app.update`, `alert.set`, `alert.delete` and `workload.run`. Any other name reaches nothing admission
+`app.stop`, `app.update`, `app.copy`, `alert.set`, `alert.delete` and `workload.run`. Any other name reaches nothing admission
 checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks
 over the whole list.

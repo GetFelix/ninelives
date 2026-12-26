@@ -4,7 +4,9 @@ Status: **Design accepted, 2026-12-25**
 ([0035](../decisions/0035-a-copy-is-promised-no-room.md) for the room). Tracked in
 [#614](https://github.com/GetFelix/ninelives/issues/614). Built: the comparison for VMs and
 networks, as functions in vm-placement and ipam, and `fx undo --dry-run` on them
-([fx.md](fx.md#fx-undo)). Sending waits for a place in the request for `undo`. It builds on [0025](../decisions/0025-apps-are-directories.md),
+([fx.md](fx.md#fx-undo)). Sending waits for a place in the request for `undo`. A copy of an
+app made of VMs is built from the request to its end, and not yet in `fx` or Mission Control,
+nor tried on a cluster. It builds on [0025](../decisions/0025-apps-are-directories.md),
 [0032](../decisions/0032-volumes-and-networks-stand-alone.md) and
 [0033](../decisions/0033-vm-volumes-on-xfs.md). It is the first two of the four in
 [volumes-and-networks.md](volumes-and-networks.md#what-the-log-adds).
@@ -43,7 +45,7 @@ A copy is for before. Undo is for after.
 |---|---|
 | **A VM** | A VM `<copy>-<name>` with the same description, on the same machine, since a clone can't leave it. The same MAC addresses, host name and serial numbers, so that nothing inside notices |
 | **A volume** | A clone, from one moment for all of them, marked as a try's (0035) |
-| **A private network of the app** | One with the same range, leases and names, and another number. No gateway |
+| **A private network** that a VM of the app is on | One with the same range, leases and names, and another number. No gateway |
 | **A card on any other network,** the LAN included | The card is there and its cable is out |
 | **A program (Wasm)** | A program with the same module, settings and state. Its inputs start empty |
 | **A stream of the app** | A new, empty one |
@@ -117,8 +119,9 @@ marked a copy's. Such a network has no gateway, can't be given one, and no other
 be put on it. Its number is a tunnel's of its own (0032), so the two never share a wire.
 Built in the address controller (`NetworkRequest::Copy`,
 [guest-leases.md](guest-leases.md#a-copys-network)). It holds the other way round too: a
-card of the copy on any other network gets no lease. What `fx app keep` does with such a
-network isn't built.
+card of the copy on any other network gets no lease. An app doesn't say which networks are its
+own, so each private one that its VMs are on is made again. Whatever else is on the
+original isn't in the copy. A network that is kept with its copy stays the copy's.
 
 That is why nothing inside has to be changed, and also why a copy is safe to start: a
 shop's copy that finds 2,000 unsent mails in its queue can't send one.
@@ -131,12 +134,13 @@ console is the way in.
 
 ### Whose, and for how long
 
-- **Who may.** `app.copy` on the app. A copy has all the app's data in it, passwords and
+- **Who may.** `app.copy` on the app, and on the copy's own name. A copy has all the app's data in it, passwords and
   customers included, so the grant is as strong as reading its disks, and the page says
   that. The copy belongs to who made it.
-- **It ends.** After a day, unless another time is given, 7 days at most. It is stopped,
-  its volumes, networks and streams are deleted, and its history stays on the log. `fx
-  app keep` makes it an ordinary app with the full promise of room. It stays cut off
+- **It ends.** After a day, unless another time is given, 7 days at most, or when somebody
+  ends it. It is stopped, its volumes, networks and streams are deleted, and its history
+  stays on the log. `nl-storage-local` keeps the time on the machine itself, so it ends also
+  while the rest of the cluster is away. `fx app keep` makes it an ordinary app with the full promise of room. It stays cut off
   until its networks are changed by hand.
 - **It may end sooner** when the machine needs the room (0035). A copy ends whole, the
   one with the least time left first, and then the room is looked at again. A copy is
@@ -153,9 +157,20 @@ console is the way in.
   "less": {"shop-db": {"memory_mib": 4096}}, "allow": []}}
 ```
 
-Admission answers with one decision that has every part in it, as for a start.
-`app/keep@1` and the ordinary `app/stop@1` and `app/update@1` work on it. An update of a
-copy is the update that the real one gets, which is the point.
+`hours` is 24 if it is left out. `without` and `less` name the app's own programs, and a VM
+can't be given more than it has. Admission answers with one decision for the copy and one for
+each part of it, as for a start ([admission.md](admission.md#a-copy-of-an-app)). What the
+parts are made of is what the app is on the log: a VM that somebody changed by itself is
+copied as it is, and a card that it got on another network has its cable out.
+
+| Request on the copy | |
+|---|---|
+| `app/keep@1` | It stays, if there is the room |
+| `app/end@1` | It goes now, with its disks. One that is kept goes as any app does |
+| `app/stop@1`, `app/start@1` | Its VMs go off and on, and it still ends in its time |
+| `app/update@1` | The update that the real one gets, which is the point. Changing a VM isn't built for any app yet ([apps.md](apps.md)) |
+
+Its name is free again once nothing is left of it.
 
 **What it needs that isn't there:**
 
@@ -164,11 +179,11 @@ copy is the update that the real one gets, which is the point.
 | A workload that starts from another's state at an offset, with empty inputs | felixd. It restores a snapshot already. New is a spec that names whose |
 | A pause that the driver ends by itself and a part of a copy to do, on every machine. Built, and `vm-placement` tells the machines ([a copy's life](vm-placement.md#a-copys-life)) | vm-qemu's driver |
 | Clones with the mark, and the look at the room (built: `ready`, `clone` and `low` on the [attach socket](storage-local.md#the-attach-socket)) | `nl-storage-local` |
-| A range twice, for a network marked as a copy's | The address controller |
-| `apps` as a running program | 0025 |
+| A range twice, for a network marked as a copy's. Built | The address controller |
+| `apps` as a running program. Built, and its service is in review | 0025 |
 
 The first version is VMs only. An app with programs in it is refused with that reason
-until felixd has the first row.
+until felixd has the first row, unless the request leaves them out.
 
 ### In Mission Control
 
@@ -250,7 +265,8 @@ name. The request is tried on a copy of it, so a refusal is shown before anyone 
 | One machine doesn't answer the pause | All go on after 5 s at most. The copy is given up, and says which machine |
 | A machine dies between the clones | The same. Clones that were made are deleted |
 | The machine of the original dies while there is a copy | The copy is gone. The original does what it does without one |
-| `apps` moves to another machine halfway | It reads the steps from the log and goes on, or gives up when the 5 s are over |
+| `vm-placement` moves to another machine halfway | It reads the steps from the log and goes on. The machines let their VMs go on by themselves when the 5 s are over, and then it gives up |
+| `apps` is down when a copy ends | All of it goes. Only its name isn't free before `apps` is back |
 | Room runs short | Paused and told, then deleted (0035) |
 | The copy's hours end while someone uses it | It is told an hour and ten minutes before, with *2 more hours* |
 
@@ -284,7 +300,9 @@ name. The request is tried on a copy of it, so a refusal is shown before anyone 
    writes for typed requests (step 2 of the plan). Then sending.
 2. The room rule and the clones in storage-local. Built.
 3. The pause with a limit, in the VM driver.
-4. Copies of VMs, once tunnels are there.
+4. Copies of VMs, once tunnels are there. Built but for `fx` and the pages. To come: a word an
+   hour and ten minutes before the end, and *2 more hours*, which `nl-storage-local` has no
+   way to be told yet.
 5. Programs, once felixd starts a workload from another's state.
 
 ## Open questions

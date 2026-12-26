@@ -284,13 +284,14 @@ fn every_grant_is_named_as_admission_asks_for_it() {
         "app.start",
         "app.stop",
         "app.update",
+        "app.copy",
         "alert.set",
         "alert.delete",
         "workload.run",
     ] {
         assert!(names.contains(&grant), "{grant}");
     }
-    assert_eq!(names.len(), 30);
+    assert_eq!(names.len(), 31);
     // A7: no grant's rule on every key reaches another grant's.
     for a in ACTIONS {
         for b in ACTIONS.iter().filter(|b| b.name != a.name) {

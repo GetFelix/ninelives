@@ -448,6 +448,7 @@ fn what_an_app_says_runs_is_what_was_done() {
                             Act::BackUp(name) => {
                                 assert!(cluster.contains_key(&name) && stopped.insert(name));
                             }
+                            Act::Copy(_) | Act::Keep | Act::End => panic!("nobody asked"),
                         }
                     }
                 }
@@ -516,6 +517,18 @@ fn what_is_kept_of_each_app_makes_the_same_apps() {
     let updating = again(&updating(&second()));
     assert_eq!(all(&updating, "x", &items("r-mail")), ["r"]);
 
+    // A copy is decided by the app it is of too, and by whoever has a name that
+    // one of its programs would.
+    let mut apps = Apps::default();
+    apps.start(1, "ana", "shop", &shop()).unwrap();
+    let theirs = body(1, &[vm("s-x-db", 1)]);
+    apps.start(2, "ana", "s", &theirs).unwrap();
+    apps.copy(3, "ana", "t", &copy_of("shop")).unwrap();
+    let copied = again(&apps);
+    assert_eq!(all(&copied, "u", &copy_of("shop")), ["shop"]);
+    assert_eq!(all(&copied, "s-x", &copy_of("shop")), ["s", "shop"]);
+    assert_eq!(all(&copied, "u", &copy_of("none")), [""; 0]);
+
     // One that doesn't read is said, not left out.
     for (at, bad) in [
         ("/state", json!("asleep")),
@@ -527,4 +540,154 @@ fn what_is_kept_of_each_app_makes_the_same_apps() {
         *web.pointer_mut(at).unwrap() = bad;
         assert!(Apps::from_kept([("web", &web)]).is_err(), "{at}");
     }
+}
+
+/// An app of two VMs on three networks.
+fn shop() -> Value {
+    let machine = |name: &str, networks: &[&str]| {
+        let nics: Vec<Value> = networks.iter().map(|n| json!({"network": n})).collect();
+        json!({"type": "ninelives:vm/create@1", "key": name,
+            "body": {"vcpus": 4, "memory_mib": 8192, "nics": nics}})
+    };
+    body(
+        1,
+        &[
+            machine("shop-db", &["shop-net", "backup"]),
+            machine("shop-web", &["shop-net", "home"]),
+        ],
+    )
+}
+
+fn copy_of(of: &str) -> Value {
+    json!({"of": of})
+}
+
+#[test]
+fn a_copy_is_an_app_with_the_same_description() {
+    let mut apps = Apps::default();
+    apps.start(10, "ana", "shop", &shop()).unwrap();
+    let ask = json!({"of": "shop", "hours": 2, "less": {"shop-db": {"memory_mib": 4096}}});
+    let acts = apps.copy(20, "ben", "shop-try", &ask).unwrap();
+    let [Act::Copy(copying)] = &acts[..] else {
+        panic!("{acts:?}");
+    };
+    assert_eq!(copying.hours, 2);
+    let networks: Vec<&str> = copying.networks.iter().map(String::as_str).collect();
+    assert_eq!(networks, ["backup", "home", "shop-net"]);
+    let vms = copying.vms.iter();
+    let vms: Vec<_> = vms
+        .map(|(name, vm)| (name.as_str(), vm.of.as_str(), vm.less.memory_mib))
+        .collect();
+    let db = ("shop-try-db", "shop-db", Some(4096));
+    assert_eq!(vms, [db, ("shop-try-web", "shop-web", None)]);
+
+    let kept = apps.get("shop-try").unwrap();
+    assert_eq!((kept.at, kept.by.as_str()), (20, "ben"));
+    assert_eq!(kept.state, State::Running);
+    let copy = kept.copy.clone().unwrap();
+    assert_eq!((copy.of.as_str(), copy.at, copy.hours), ("shop", 20, 2));
+    assert_eq!(kept.app.entry, apps.get("shop").unwrap().app.entry);
+    assert_eq!(apps.whose("shop-try-db"), Some("shop-try"));
+
+    // What the app would get is the same for its copy: here nothing but the
+    // memory that was given to it.
+    let mut again = shop();
+    for (n, name) in ["shop-try-db", "shop-try-web"].into_iter().enumerate() {
+        again["items"][n]["key"] = json!(name);
+    }
+    let next = request::start("shop-try", &again).unwrap();
+    let changes = apps.changes("shop-try", &next).unwrap();
+    assert_eq!(
+        changes,
+        [
+            (
+                "shop-try-db".to_owned(),
+                Change::Changed(vec!["memory_mib".to_owned()])
+            ),
+            ("shop-try-web".to_owned(), Change::Same)
+        ]
+    );
+
+    // It is a copy also after a stop and a start.
+    let same = {
+        let mut same = again;
+        same["items"][0]["body"]["memory_mib"] = json!(4096);
+        same
+    };
+    apps.stop(21, "ben", "shop-try", &json!({})).unwrap();
+    apps.start(22, "ben", "shop-try", &same).unwrap();
+    assert_eq!(apps.get("shop-try").unwrap().copy, Some(copy));
+    let none = json!({});
+    assert_eq!(apps.keep_copy("shop-try", &none), Ok(vec![Act::Keep]));
+    assert_eq!(apps.end_copy("shop-try", &none), Ok(vec![Act::End]));
+    assert_eq!(reason(apps.end_copy("shop", &none)), "not_a_copy");
+    assert_eq!(reason(apps.keep_copy("shap", &none)), "no_such");
+
+    // Its name is free once nothing is left of it, and not before.
+    let gone = |update: u64| json!({"update": update, "do": "gone"});
+    assert_eq!(
+        reason(apps.copy(23, "ben", "shop-try", &copy_of("shop"))),
+        "exists"
+    );
+    assert_eq!(reason(apps.step("shop-try", &gone(22))), "no_such");
+    assert_eq!(reason(apps.step("shop", &gone(10))), "not_a_copy");
+    assert_eq!(apps.step("shop-try", &gone(20)), Ok(Vec::new()));
+    assert_eq!(apps.whose("shop-try-db"), None);
+    let mut only = Apps::default();
+    only.start(10, "ana", "shop", &shop()).unwrap();
+    assert_eq!(apps, only);
+    apps.copy(24, "ben", "shop-try", &copy_of("shop")).unwrap();
+}
+
+#[test]
+fn a_copy_that_cannot_be_is_refused() {
+    let mut apps = Apps::default();
+    apps.start(10, "ana", "shop", &shop()).unwrap();
+    apps.start(11, "ana", "r", &first()).unwrap();
+    apps.copy(12, "ana", "t", &copy_of("shop")).unwrap();
+    // Its one program has the name that one of a copy `s-x` would have.
+    let theirs = body(1, &[vm("s-x-db", 1)]);
+    apps.start(14, "ana", "s", &theirs).unwrap();
+    for (key, ask, why) in [
+        ("u", copy_of("shap"), "no_such"),
+        ("shop", copy_of("shop"), "exists"),
+        ("s-x", copy_of("shop"), "exists"),
+        ("u", copy_of("t"), "is_copy"),
+        ("U", copy_of("shop"), "invalid_key"),
+        ("u", copy_of("a/b"), "invalid_body"),
+        ("u", json!({}), "invalid_body"),
+        ("u", json!({"of": "shop", "hours": 0}), "invalid_body"),
+        ("u", json!({"of": "shop", "hours": 169}), "invalid_body"),
+        ("u", json!({"of": "shop", "days": 1}), "invalid_body"),
+        (
+            "u",
+            json!({"of": "shop", "allow": ["mail"]}),
+            "not_supported",
+        ),
+        ("u", json!({"of": "shop", "without": ["db"]}), "no_such"),
+        ("u", json!({"of": "shop", "less": {"db": {}}}), "no_such"),
+        (
+            "u",
+            json!({"of": "shop", "less": {"shop-db": {"disks": 1}}}),
+            "invalid_body",
+        ),
+        (
+            "u",
+            json!({"of": "shop", "without": ["shop-db", "shop-web"]}),
+            "invalid_body",
+        ),
+        // It holds programs, and those are copied by felixd one day.
+        ("u", copy_of("r"), "not_supported"),
+    ] {
+        let was = apps.clone();
+        assert_eq!(reason(apps.copy(20, "ana", key, &ask)), why, "{key} {ask}");
+        assert_eq!(apps, was);
+    }
+    let vms = json!({"of": "r", "without": ["r-desk", "r-read"]});
+    apps.copy(20, "ana", "u", &vms).unwrap();
+    assert_eq!(apps.running("u").len(), 1);
+    // One that is off is copied as it is.
+    apps.stop(22, "ana", "shop", &json!({})).unwrap();
+    apps.copy(23, "ana", "v", &copy_of("shop")).unwrap();
+    assert_eq!(apps.get("v").unwrap().state, State::Stopped);
 }

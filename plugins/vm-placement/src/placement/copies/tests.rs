@@ -133,6 +133,23 @@ impl Run {
         answers.collect()
     }
 
+    /// What the last step told of the copies: the request each is of, and how far
+    /// it is.
+    fn states(&self) -> Vec<(u64, &'static str)> {
+        let states = self.out.iter().filter_map(|o| match o {
+            Output::Copy {
+                name,
+                request,
+                state,
+            } => {
+                assert_eq!(name, "shop-try");
+                Some((*request, *state))
+            }
+            _ => None,
+        });
+        states.collect()
+    }
+
     /// The entries that the last step wrote, those of machines' lists aside.
     fn desired(&self) -> Vec<(String, Option<Value>)> {
         let desired = self.out.iter().filter_map(|o| match o {
@@ -225,7 +242,9 @@ impl Run {
     fn copied(&mut self) -> String {
         let hosts = ["pve-1", "pve-2"].map(str::to_owned).to_vec();
         assert_eq!(self.copy(both()), Outcome::Copying { hosts });
-        let id = format!("c{:x}", self.offset);
+        let request = self.offset;
+        assert_eq!(self.states(), [(request, "making")]);
+        let id = format!("c{request:x}");
         self.network("shop-try-net", 130, Some("shop-try"));
         self.both(&id, &Said::Ready);
         self.both(&id, &Said::Cloned);
@@ -238,11 +257,13 @@ impl Run {
             Outcome::Copied { still_ms },
         );
         assert_eq!(self.answers(), [copied]);
+        assert_eq!(self.states(), [(request, "made")]);
         id
     }
 
     /// The files that are to be deleted are.
-    fn deleted(&mut self) {
+    fn deleted(&mut self) -> Vec<(u64, &'static str)> {
+        let mut states = Vec::new();
         let mut gone = Vec::new();
         for (id, whose) in &self.p.files {
             let host = match whose {
@@ -268,7 +289,9 @@ impl Run {
             #[rustfmt::skip]
             self.step(Input::Volume { host, id, length, owner, why: None });
             assert_eq!(self.answers(), []);
+            states.extend(self.states());
         }
+        states
     }
 
     fn names(&self) -> (Vec<&str>, Vec<&str>) {
@@ -440,8 +463,10 @@ fn a_copy_that_a_machine_gives_up_leaves_nothing() {
         // the last file is gone.
         run.said("pve-1", &id, Said::Done(3));
         assert_eq!(run.out, []);
+        let request = run.offset;
         assert_eq!(run.copy(both()), Outcome::Refused(Refusal::CopyExists));
-        run.deleted();
+        assert_eq!(run.states(), [], "that would be of the other one");
+        assert_eq!(run.deleted(), [(request, "over")]);
         assert_eq!(run.names(), (APP.to_vec(), DISKS.to_vec()));
         assert_eq!(run.p.copies.len(), 0);
         if stage == 0 {
@@ -455,24 +480,34 @@ fn a_copy_that_a_machine_gives_up_leaves_nothing() {
 /// is told of a request they didn't make.
 #[test]
 fn a_copy_ends_as_one() {
-    for ended in ["disk", "vars"] {
+    for ended in ["disk", "vars", "asked"] {
         let mut run = Run::new();
         run.app();
         run.copied();
+        let request = run.offset;
         run.volumes_there();
-        let id = match ended {
-            "disk" => run.p.vols["shop-try-db-disk1"].id.clone(),
-            _ => run.p.vms["shop-try-db"].vars.clone(),
-        };
-        let host = "pve-2".to_owned();
-        run.step(Input::Ended {
-            host,
-            id: id.clone(),
-        });
-        assert_eq!(run.out, [], "another machine's to say");
-        let host = "pve-1".to_owned();
-        run.step(Input::Ended { host, id });
-        assert_eq!(run.answers(), []);
+        if ended == "asked" {
+            let end = |run: &mut Run| run.ask("vm/end", "shop-try", json!({}));
+            assert_eq!(end(&mut run), Outcome::Deleting);
+            let out = run.out.clone();
+            assert_eq!(end(&mut run), Outcome::Refused(Refusal::Deleting));
+            run.out = out;
+        } else {
+            let id = match ended {
+                "disk" => run.p.vols["shop-try-db-disk1"].id.clone(),
+                _ => run.p.vms["shop-try-db"].vars.clone(),
+            };
+            let host = "pve-2".to_owned();
+            run.step(Input::Ended {
+                host,
+                id: id.clone(),
+            });
+            assert_eq!(run.out, [], "another machine's to say");
+            let host = "pve-1".to_owned();
+            run.step(Input::Ended { host, id });
+            assert_eq!(run.answers(), []);
+        }
+        assert_eq!(run.states(), [(request, "ending")]);
         let vms = [format!("{VM}shop-try-db"), format!("{VM}shop-try-web")];
         assert_eq!(run.desired(), vms.map(|key| (key, None)));
         for (host, name) in [("pve-1", "shop-try-db"), ("pve-2", "shop-try-web")] {
@@ -483,11 +518,45 @@ fn a_copy_ends_as_one() {
                 why: None,
                 guest_off: false,
             });
+            assert_eq!(run.states(), []);
         }
-        run.deleted();
+        assert_eq!(run.deleted(), [(request, "over")]);
         assert_eq!(run.names(), (APP.to_vec(), DISKS.to_vec()));
         assert_eq!(run.p.copies.len(), 0);
     }
+}
+
+/// Somebody who doesn't wait until it is made is heard too, and nobody ends what
+/// somebody has kept. A copy that is refused at once is over, since its networks
+/// were asked for beside it.
+#[test]
+fn a_copy_is_ended_by_hand() {
+    let mut run = Run::new();
+    run.app();
+    let end = |run: &mut Run| run.ask("vm/end", "shop-try", json!({}));
+    assert_eq!(end(&mut run), Outcome::Refused(Refusal::NoSuchCopy));
+    let missing = json!({"shop-try-db": {"of": "shop-dn"}});
+    let refused = Outcome::Refused(Refusal::NoOriginal("shop-dn".to_owned()));
+    assert_eq!(run.copy(missing), refused);
+    assert_eq!(run.states(), [(run.offset, "over")]);
+    run.copy(both());
+    let request = run.offset;
+    assert_eq!(end(&mut run), Outcome::Deleting);
+    let told = Outcome::Refused(Refusal::GivenUp("ann ended it".to_owned()));
+    let answers = run.answers().into_iter().map(|(_, _, outcome)| outcome);
+    assert_eq!(answers.collect::<Vec<_>>(), [told, Outcome::Deleting]);
+    assert_eq!(run.deleted(), [(request, "over")]);
+    run.network("shop-try-net", 130, Some("shop-try"));
+    run.copied();
+    for host in ["pve-1", "pve-2"] {
+        let facts = Some(machine(8192, 400));
+        let host = host.to_owned();
+        run.step(Input::Machine { host, facts });
+    }
+    let kept = run.ask("vm/keep", "shop-try", json!({}));
+    assert_eq!(kept, Outcome::Changed);
+    assert_eq!(run.states().last().map(|s| s.1), Some("kept"));
+    assert_eq!(end(&mut run), Outcome::Refused(Refusal::Kept));
 }
 
 /// A copy is promised memory and no room on the disks (0035). One that is kept

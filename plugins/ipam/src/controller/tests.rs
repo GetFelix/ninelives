@@ -273,6 +273,52 @@ fn a_copys_network_is_asked_for_by_name() {
     }
 }
 
+/// The networks of an app's copy go with it, also where its end is read before
+/// the requests for them. Another copy of the name keeps its own.
+#[test]
+fn a_copys_networks_go_with_it() {
+    let mut l = Log::new();
+    l.ask(1, "create", "office", office());
+    let body = json!({"of": "office", "copy": "try"});
+    let state = |l: &mut Log, request: u64, state: &str| {
+        let said = json!({"format": 1, "request": request, "state": state}).to_string();
+        l.read(PLACEMENT, 2, "copy/try", said.as_bytes()).unwrap();
+    };
+    let there = |l: &Log| l.view.contains_key("network/try-office");
+    let request = 40 + l.offset;
+    l.ask(2, "copy", "try-office", body.clone());
+    let card = json!({"nic": 0, "mac": "02:4e:00:00:00:01", "network": "try-office"});
+    let nics = json!({"format": 1, "nics": [card], "copy": "try"}).to_string();
+    l.read(PLACEMENT, 2, "nics/try-db", nics.as_bytes())
+        .unwrap();
+    assert!(l.view["lease/try-db/0"].get("address").is_some());
+    for now in ["making", "made", "ending"] {
+        state(&mut l, request, now);
+        assert!(there(&l), "{now}");
+    }
+    // One that was refused before this one was asked for says nothing of it.
+    state(&mut l, request - 1, "over");
+    assert!(there(&l));
+    l.vm(3, "try-db", None);
+    state(&mut l, request, "over");
+    assert!(!there(&l));
+    assert!(l.view.contains_key("network/office"));
+
+    // Refused by vm-placement before the request for the network was read here.
+    let request = 41 + l.offset;
+    state(&mut l, request, "over");
+    let refused = l.ask(4, "copy", "try-office", body.clone());
+    assert_eq!(
+        (&refused["request"], &refused["word"]),
+        (&json!(request), &json!("over"))
+    );
+    assert!(!there(&l));
+    let again = l.ask(5, "copy", "try-office", body);
+    assert_eq!(again["outcome"], "written");
+    assert!(there(&l));
+    assert_eq!(l.controller.copies.over.len(), 0);
+}
+
 /// The range is a setting, as every machine's image has it. A network that is
 /// there stays when it goes.
 #[test]

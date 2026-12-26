@@ -16,10 +16,18 @@ use crate::request::{Body, Refused, invalid};
 
 /// Admission's decisions.
 pub const DECISIONS: &str = "wl.admission.out";
+/// What `vm-placement` says to other workloads.
+pub const PLACEMENT: &str = "wl.vm-placement.out";
+/// The key there of how far a copy of an app is, before its name.
+const COPY: &str = "copy/";
 /// The output that says how far each update is, which felixd keeps as a view.
 pub const TOLD: &str = "update";
-/// Asks admission for a step. The body is an [`Ask`]'s, and the answer the
-/// offset that the request got, 8 bytes, the first the highest.
+/// Asks admission for a step. The body is an [`Ask`]'s, and the answer
+/// [`write_asked`]'s.
+///
+/// Both answers say which wish they are for. felixd names the request that it
+/// answers by the place of the step among all of the workload's, which contract 0.5
+/// doesn't tell a workload with more than one input.
 pub const ASK: &str = "ninelives:app/ask@0.1.0";
 /// Looks at how an app's programs do.
 pub const LOOK: &str = "ninelives:app/look@0.1.0";
@@ -29,12 +37,7 @@ pub const ALARM: &str = "felixd:time/alarm@0.1.0";
 /// The type of the request an ask makes.
 pub const STEP: &str = "ninelives:app/step@1";
 
-/// An effect by the place of its request: the offset of the input that caused
-/// it and its number among that input's outputs.
-pub type Effect = (u64, u32);
-
-/// One output, in the order they are to be written: an effect's answer names it
-/// by its number.
+/// One output, in the order they are to be written.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
     Ask(Vec<u8>),
@@ -51,17 +54,11 @@ pub enum Out {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Carry {
     drive: Drive,
-    /// The effects not answered yet, and which wish each is.
-    waits: BTreeMap<Effect, Waits>,
+    /// The wishes not answered yet, by their numbers, and whether each is a look.
+    waits: BTreeMap<u64, bool>,
     alarm: Option<u64>,
     /// The latest time an input had. Those of two streams can go back.
     now: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Waits {
-    n: u64,
-    look: bool,
 }
 
 impl Carry {
@@ -69,14 +66,8 @@ impl Carry {
         &self.drive
     }
 
-    /// Takes one of admission's decisions, the input at `offset`, appended at
-    /// `at_ms`.
-    pub fn decided(
-        &mut self,
-        offset: u64,
-        at_ms: u64,
-        payload: &[u8],
-    ) -> Result<Vec<Out>, &'static str> {
+    /// Takes one of admission's decisions, appended at `at_ms`.
+    pub fn decided(&mut self, at_ms: u64, payload: &[u8]) -> Result<Vec<Out>, &'static str> {
         let decision: Value = serde_json::from_slice(payload).map_err(|_| "it isn't a decision")?;
         let text = |field: &str| decision.get(field).and_then(Value::as_str);
         let (Some(1), Some(at), Some(outcome)) = (
@@ -116,56 +107,96 @@ impl Carry {
             }
             _ => return Ok(Vec::new()),
         };
-        Ok(self.step(offset, at_ms, &event))
+        Ok(self.step(at_ms, &event))
     }
 
-    /// Takes the answer to one of its own effects, the input at `offset`.
-    /// `answer` is nothing unless the effect was done. An error is an alarm that
-    /// can't be set: without one, nobody would notice that a program is ill.
+    /// Takes a record of [`PLACEMENT`], of which it hears when nothing is left of a
+    /// copy. The rest is for others.
+    pub fn placed(
+        &mut self,
+        at_ms: u64,
+        key: &[u8],
+        payload: &[u8],
+    ) -> Result<Vec<Out>, &'static str> {
+        let Some(key) = key.strip_prefix(COPY.as_bytes()) else {
+            return Ok(Vec::new());
+        };
+        let said: Option<Value> = serde_json::from_slice(payload).ok();
+        let said = said.filter(|said| said.get("format").and_then(Value::as_u64) == Some(1));
+        let request = |said: &Value| said.get("request").and_then(Value::as_u64);
+        let (Ok(key), Some(said)) = (std::str::from_utf8(key), said) else {
+            return Err("it doesn't say how far a copy is");
+        };
+        match (said.get("state").and_then(Value::as_str), request(&said)) {
+            (Some("over"), Some(at)) => {
+                let key = key.to_owned();
+                Ok(self.step(at_ms, &Event::Over { key, at }))
+            }
+            (Some(_), Some(_)) => Ok(Vec::new()),
+            _ => Err("it doesn't say how far a copy is"),
+        }
+    }
+
+    /// Takes the answer to one of its own effects. `answer` is nothing unless the
+    /// effect was done.
+    ///
+    /// Which one failed isn't known then, so all that it waits for count as failed
+    /// and are asked for again in a while: admission takes a step once. An error is
+    /// an alarm that can't be set: without one, nobody would notice that a program
+    /// is ill.
     pub fn answered(
         &mut self,
-        offset: u64,
         at_ms: u64,
-        effect: Effect,
         answer: Option<&[u8]>,
     ) -> Result<Vec<Out>, &'static str> {
-        let event = match self.waits.remove(&effect) {
-            Some(Waits { n, look: false }) => {
-                let at = answer.and_then(|bytes| <[u8; 8]>::try_from(bytes).ok());
-                Event::Asked {
-                    n,
-                    at: at.map(u64::from_be_bytes),
-                }
+        let Some(answer) = answer else {
+            if self.waits.is_empty() {
+                return Err("no alarm");
             }
-            Some(Waits { n, look: true }) => Event::Looked {
+            let failed = std::mem::take(&mut self.waits);
+            let failed = failed.into_iter().map(|(n, look)| match look {
+                false => Event::Asked { n, at: None },
+                true => Event::Looked { n, found: None },
+            });
+            return Ok(failed.flat_map(|event| self.step(at_ms, &event)).collect());
+        };
+        let event = match Answer::read(answer) {
+            // One that counts as failed by now. Its decision comes all the same.
+            Some(Answer::Asked { n, .. } | Answer::Found { n, .. })
+                if self.waits.remove(&n).is_none() =>
+            {
+                Event::Time
+            }
+            Some(Answer::Asked { n, at }) => Event::Asked { n, at: Some(at) },
+            Some(Answer::Found { n, found }) => Event::Looked {
                 n,
-                found: answer.and_then(found),
+                found: Some(found),
             },
-            None if answer.is_none() => return Err("no alarm"),
-            None => {
+            // The alarm's is the time.
+            None if answer.len() == 8 => {
                 self.alarm = None;
                 Event::Time
             }
+            None => return Err("an answer that is none of its effects'"),
         };
-        Ok(self.step(offset, at_ms, &event))
+        Ok(self.step(at_ms, &event))
     }
 
-    fn step(&mut self, offset: u64, at_ms: u64, event: &Event) -> Vec<Out> {
+    fn step(&mut self, at_ms: u64, event: &Event) -> Vec<Out> {
         self.now = self.now.max(at_ms);
         let Moved { wishes, told } = self.drive.step(self.now, event);
         let mut out = Vec::new();
-        for (index, wish) in (0..).zip(wishes) {
-            let (n, look) = match wish {
+        for wish in wishes {
+            match wish {
                 Wish::Ask(ask) => {
                     out.push(Out::Ask(ask.write()));
-                    (ask.n, false)
+                    self.waits.insert(ask.n, false);
                 }
                 Wish::Look(look) => {
                     out.push(Out::Look(look.write()));
-                    (look.n, true)
+                    self.waits.insert(look.n, true);
                 }
-            };
-            self.waits.insert((offset, index), Waits { n, look });
+            }
         }
         if let Some(wake) = self.drive.wake()
             && self.alarm.is_none_or(|alarm| wake < alarm)
@@ -193,7 +224,7 @@ impl Carry {
         let waits: Vec<Value> = self
             .waits
             .iter()
-            .map(|((offset, index), w)| json!([offset, index, w.n, u64::from(w.look)]))
+            .map(|(n, look)| json!([n, look]))
             .collect();
         let rest = json!({"format": 1, "waits": waits, "alarm": self.alarm, "now": self.now});
         let mut all = Text::default();
@@ -212,18 +243,13 @@ impl Carry {
             return invalid("waits is not a list");
         };
         let waits = waits.iter().map(|wait| {
-            let of = |i: usize| wait.get(i).and_then(Value::as_u64);
+            let of = |i: usize| wait.get(i);
             match (
-                of(0),
-                of(1).and_then(|i| u32::try_from(i).ok()),
-                of(2),
-                of(3),
+                of(0).and_then(Value::as_u64),
+                of(1).and_then(Value::as_bool),
             ) {
-                (Some(offset), Some(index), Some(n), Some(look @ 0..=1)) => {
-                    let look = look == 1;
-                    Ok(((offset, index), Waits { n, look }))
-                }
-                _ => invalid("it waits for no effect"),
+                (Some(n), Some(look)) => Ok((n, look)),
+                _ => invalid("it waits for no wish"),
             }
         });
         let carry = Carry {
@@ -238,27 +264,69 @@ impl Carry {
     }
 }
 
+/// What the service answers.
+enum Answer {
+    Asked {
+        n: u64,
+        at: u64,
+    },
+    Found {
+        n: u64,
+        found: BTreeMap<String, Option<String>>,
+    },
+}
+
+impl Answer {
+    fn read(bytes: &[u8]) -> Option<Answer> {
+        let answer: Value = serde_json::from_slice(bytes).ok()?;
+        let of = |field: &str| answer.get(field);
+        let n = of("n")?.as_u64()?;
+        match (of("at"), of("found")) {
+            (Some(at), None) => Some(Answer::Asked {
+                n,
+                at: at.as_u64()?,
+            }),
+            (None, Some(found)) => Some(Answer::Found {
+                n,
+                found: self::found(found)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
 impl Ask {
     /// The body of an [`ASK`].
     pub fn write(&self) -> Vec<u8> {
-        json!({"key": self.key, "body": self.body})
+        json!({"n": self.n, "key": self.key, "body": self.body})
             .to_string()
             .into_bytes()
     }
 
-    /// The key and the body of the request that an [`ASK`] is for. Whether it is
-    /// a step is admission's to say.
-    pub fn read(bytes: &[u8]) -> Result<(String, Value), Refused> {
+    /// The request that an [`ASK`] is for. Whether it is a step is admission's to
+    /// say.
+    pub fn read(bytes: &[u8]) -> Result<Ask, Refused> {
         let mut ask = whole(bytes)?;
-        let read = (ask.text("key")?, ask.value("body")?);
+        let read = Ask {
+            n: ask.offset("n")?,
+            key: ask.text("key")?,
+            body: ask.value("body")?,
+        };
         ask.end()?;
         Ok(read)
     }
 }
 
+/// The answer to the [`ASK`] `n`, whose request is at `at`.
+pub fn write_asked(n: u64, at: u64) -> Vec<u8> {
+    json!({"n": n, "at": at}).to_string().into_bytes()
+}
+
 /// What a [`LOOK`] is for, as the service reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Watched {
+    /// The wish, for the answer.
+    pub n: u64,
     pub app: String,
     /// The entry, `publisher/name`, and the sha256 of the version's manifest.
     pub entry: String,
@@ -270,7 +338,7 @@ pub struct Watched {
 impl Look {
     /// The body of a [`LOOK`].
     pub fn write(&self) -> Vec<u8> {
-        json!({"app": self.key, "entry": self.entry.entry.to_string(),
+        json!({"n": self.n, "app": self.key, "entry": self.entry.entry.to_string(),
             "manifest": self.entry.manifest, "programs": self.programs})
         .to_string()
         .into_bytes()
@@ -288,6 +356,7 @@ impl Watched {
             under.map_or_else(|| invalid("under is not an offset"), |u| Ok((name, u)))
         });
         let watched = Watched {
+            n: look.offset("n")?,
             app: look.text("app")?,
             entry: look.text("entry")?,
             manifest: look.text("manifest")?,
@@ -305,10 +374,10 @@ fn whole(bytes: &[u8]) -> Result<Body, Refused> {
     }
 }
 
-/// The answer to a [`LOOK`]: each program, with nothing where it is healthy and
-/// else why it isn't.
-pub fn write_found(found: &BTreeMap<String, Option<String>>) -> Vec<u8> {
-    json!(found).to_string().into_bytes()
+/// The answer to the [`LOOK`] `n`: each program, with nothing where it is healthy
+/// and else why it isn't.
+pub fn write_found(n: u64, found: &BTreeMap<String, Option<String>>) -> Vec<u8> {
+    json!({"n": n, "found": found}).to_string().into_bytes()
 }
 
 /// The longest reason kept. It is told again in each record about the update.
@@ -318,13 +387,10 @@ fn short(why: &str) -> String {
     why.chars().take(MAX_WHY).collect()
 }
 
-fn found(bytes: &[u8]) -> Option<BTreeMap<String, Option<String>>> {
-    let Ok(Value::Object(found)) = serde_json::from_slice(bytes) else {
-        return None;
-    };
-    let found = found.into_iter().map(|(name, why)| match why {
-        Value::Null => Some((name, None)),
-        Value::String(why) => Some((name, Some(short(&why)))),
+fn found(found: &Value) -> Option<BTreeMap<String, Option<String>>> {
+    let found = found.as_object()?.iter().map(|(name, why)| match why {
+        Value::Null => Some((name.clone(), None)),
+        Value::String(why) => Some((name.clone(), Some(short(why)))),
         _ => None,
     });
     found.collect()

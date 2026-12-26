@@ -79,6 +79,12 @@ fn naming(text: &str, hash: &str) -> String {
     format!("{before}\"sha256:{hash}\"{after}")
 }
 
+/// As `fx library start` does, on what this fx carries when no file is given.
+fn checked(ask: &StartAsk) -> Result<Prepared, Vec<String>> {
+    let kept = given(ask).unwrap_or_else(|| find(&ask.id, None).map_err(|why| vec![why]))?;
+    prepare(ask, kept)
+}
+
 #[test]
 fn fx_carries_every_entry_in_the_library() {
     let dir = concat!(
@@ -92,7 +98,11 @@ fn fx_carries_every_entry_in_the_library() {
         .map(|path| format!("getfelix/{}", path.file_stem().unwrap().display()))
         .collect();
     there.sort();
-    let carried: Vec<String> = shipped().iter().map(|k| k.entry.id.to_string()).collect();
+    let carried: Vec<String> = shipped(None)
+        .all
+        .iter()
+        .map(|k| k.entry.id.to_string())
+        .collect();
     assert_eq!(carried, there);
     assert_eq!(carried.len(), SHIPPED.len());
 }
@@ -100,15 +110,28 @@ fn fx_carries_every_entry_in_the_library() {
 #[test]
 fn list_and_show_need_no_connection() {
     let none = |_: &str| None;
+    let list = |json, conn| Ok(Command::Library(Ask::List { json, conn }));
+    let show = |conn| {
+        let (id, json) = (ALERT.to_owned(), false);
+        Ok(Command::Library(Ask::Show { id, json, conn }))
+    };
+    assert_eq!(parse(&args(&["list", "--json"]), &none), list(true, None));
+    assert_eq!(parse(&args(&["show", ALERT]), &none), show(None));
+    // With one, they read the cluster's library, unless told not to.
+    let conn = Some(starting(&[]).conn);
+    assert_eq!(parse(&args(&["list"]), &env), list(false, conn.clone()));
+    assert_eq!(parse(&args(&["show", ALERT]), &env), show(conn));
     assert_eq!(
-        parse(&args(&["list", "--json"]), &none),
-        Ok(Command::Library(Ask::List { json: true }))
+        parse(&args(&["list", "--built-in"]), &env),
+        list(false, None)
     );
-    let id = ALERT.to_owned();
     assert_eq!(
-        parse(&args(&["show", ALERT]), &none),
-        Ok(Command::Library(Ask::Show { id, json: false }))
+        parse(&args(&["show", ALERT, "--built-in"]), &env),
+        show(None)
     );
+    // Half of one is a mistake, not a reason to read fx's own.
+    let half = parse(&args(&["list", "--tenant", "home"]), &none).unwrap_err();
+    assert!(half.contains("is required"), "{half}");
     assert!(parse(&args(&["start", ALERT, "--as", "boiler"]), &none).is_err());
 }
 
@@ -194,7 +217,7 @@ fn every_problem_is_said_at_once_by_its_flag() {
     let text = SHIPPED.iter().find(|t| t.contains(ALERT)).unwrap();
     let entry = file("unpublished.toml", naming(text, &"0".repeat(64)).as_bytes());
     ask.entry = Some(entry.display().to_string());
-    let wrong = prepare(&ask).unwrap_err();
+    let wrong = checked(&ask).unwrap_err();
     std::fs::remove_file(&entry).unwrap();
     assert!(wrong[0].contains("not published"), "{wrong:?}");
     // The name is wrong by itself, and so is the workload's id it makes.
@@ -218,7 +241,7 @@ fn an_entry_and_its_module_come_from_files() {
     let mut ask = starting(&["--set", "above=80"]);
     ask.entry = Some(entry.display().to_string());
     ask.module = Some(module.display().to_string());
-    let prepared = prepare(&ask).unwrap();
+    let prepared = checked(&ask).unwrap();
     assert_eq!(prepared.given.streams["in"], Stream::New);
     assert_eq!(prepared.module.unwrap().bytes, THRESHOLD);
     assert_eq!(
@@ -228,25 +251,25 @@ fn an_entry_and_its_module_come_from_files() {
 
     // A module the entry does not name, and one felixd would refuse.
     std::fs::write(&module, FAULTY).unwrap();
-    let wrong = prepare(&ask).unwrap_err();
+    let wrong = checked(&ask).unwrap_err();
     assert!(
         wrong[0].contains(&felixd_core::module::hash(FAULTY)),
         "{wrong:?}"
     );
     std::fs::write(&module, b"not wasm").unwrap();
-    let wrong = prepare(&ask).unwrap_err();
+    let wrong = checked(&ask).unwrap_err();
     assert!(wrong[0].contains("not a module felixd runs"), "{wrong:?}");
 
     // Another entry, one that is not an entry, and one that is not there.
     ask.id = "getfelix/only-changes".to_owned();
-    let wrong = prepare(&ask).unwrap_err();
+    let wrong = checked(&ask).unwrap_err();
     assert!(wrong[0].contains("it is getfelix/threshold-alert, not getfelix/only"));
     std::fs::write(&entry, b"format = 1\n").unwrap();
-    assert!(prepare(&ask).unwrap_err().len() > 1);
+    assert!(checked(&ask).unwrap_err().len() > 1);
     std::fs::write(&entry, vec![b' '; manifest::MAX_BYTES * 2]).unwrap();
-    assert_eq!(prepare(&ask).unwrap_err().len(), 1);
+    assert_eq!(checked(&ask).unwrap_err().len(), 1);
     std::fs::remove_file(&entry).unwrap();
-    assert!(prepare(&ask).is_err());
+    assert!(checked(&ask).is_err());
     std::fs::remove_file(&module).unwrap();
 }
 
@@ -260,7 +283,7 @@ fn settings_the_module_refuses_are_refused_before_connecting() {
         let mut ask = starting(set);
         ask.entry = Some(entry.display().to_string());
         ask.module = Some(wasm.display().to_string());
-        let prepared = prepare(&ask);
+        let prepared = checked(&ask);
         std::fs::remove_file(&entry).unwrap();
         std::fs::remove_file(&wasm).unwrap();
         prepared.map(drop)
@@ -289,7 +312,7 @@ fn the_released_join_takes_its_two_streams_by_name() {
         let id = "getfelix/join-streams";
         let list = ["start", id, "--as", "shop", "--set", "key=/sku", "--module"];
         match parse(&args(&[&list[..], &[path.as_str()], more].concat()), &env) {
-            Ok(Command::Library(Ask::Start(ask))) => prepare(&ask).map(drop),
+            Ok(Command::Library(Ask::Start(ask))) => checked(&ask).map(drop),
             other => panic!("{other:?}"),
         }
     };
@@ -324,7 +347,7 @@ fn settings_the_clusters_module_refuses_are_refused_before_asking() {
     let entry = file("cluster.toml", unordered(THRESHOLD).as_bytes());
     let mut ask = starting(&["--set", "above=10", "--set", "below=90"]);
     ask.entry = Some(entry.display().to_string());
-    let prepared = prepare(&ask).unwrap();
+    let prepared = checked(&ask).unwrap();
     std::fs::remove_file(&entry).unwrap();
     let mut log = MemLog::default();
     let admission =
@@ -354,7 +377,7 @@ fn settings_the_clusters_module_refuses_are_refused_before_asking() {
 /// The form says it by itself, so mission control does too.
 #[test]
 fn crossed_limits_are_said_at_the_setting() {
-    let wrong = prepare(&starting(&["--set", "above=10", "--set", "below=90"])).unwrap_err();
+    let wrong = checked(&starting(&["--set", "above=10", "--set", "below=90"])).unwrap_err();
     assert_eq!(
         wrong,
         ["--set above: is less than \"Alert below\" (below), which is 90"]
@@ -363,14 +386,14 @@ fn crossed_limits_are_said_at_the_setting() {
 
 #[test]
 fn an_entry_fx_does_not_have_is_said() {
-    let why = find("getfelix/none\u{1b}").unwrap_err();
+    let why = find("getfelix/none\u{1b}", None).unwrap_err();
     assert!(why.contains("no entry getfelix/none\\x1b"), "{why}");
 }
 
 /// All that fx ships, with `id` as it is before a release has its module.
-fn with_one_unpublished(id: &str) -> Vec<Kept> {
-    let mut all = shipped();
-    let kept = all.iter_mut().find(|k| k.entry.id.to_string() == id);
+fn with_one_unpublished(id: &str) -> Shelf {
+    let mut all = shipped(None);
+    let kept = all.all.iter_mut().find(|k| k.entry.id.to_string() == id);
     kept.unwrap().entry.programs[0].module = "0".repeat(64);
     all
 }
@@ -404,7 +427,7 @@ fn list_says_what_each_entry_does() {
 
 #[test]
 fn show_says_what_an_entry_reads_and_takes() {
-    let text = show_text(&find(ALERT).unwrap());
+    let text = show_text(&find(ALERT, None).unwrap());
     for says in [
         "  in: Readings\n",
         "  for: For at least\n",
@@ -417,12 +440,13 @@ fn show_says_what_an_entry_reads_and_takes() {
     assert!(!text.contains("can't be started"), "{text}");
     let kept = with_one_unpublished("getfelix/mask-fields");
     let off = kept
+        .all
         .iter()
         .map(show_text)
         .find(|t| t.contains("mask-fields"));
     let off = off.unwrap();
     assert!(off.contains("can't be started yet"), "{off}");
-    let json: Value = serde_json::from_str(&show_json(&find(ALERT).unwrap())).unwrap();
+    let json: Value = serde_json::from_str(&show_json(&find(ALERT, None).unwrap())).unwrap();
     assert_eq!(json["id"], ALERT);
     assert_eq!(json["programs"][0]["one-of"], json!([["above", "below"]]));
     assert_eq!(json["published"], true);
@@ -458,7 +482,7 @@ fn an_accepted_start_says_where_to_send_records() {
         decision: 8,
         record: 9,
     });
-    let text = started_text(&ask, &accepted);
+    let text = started_text(&ask, &find(ALERT, None).unwrap(), &accepted);
     for says in [
         "request sys.intake:7\n",
         "accepted by wl.admission.out:8, recorded at sys.specs:9\n",
@@ -470,7 +494,8 @@ fn an_accepted_start_says_where_to_send_records() {
     ] {
         assert!(text.contains(says), "{says:?} in {text}");
     }
-    let json: Value = serde_json::from_str(&started_json(&ask, &accepted)).unwrap();
+    let json: Value =
+        serde_json::from_str(&started_json(&ask, &find(ALERT, None).unwrap(), &accepted)).unwrap();
     assert_eq!(json["outcome"], "accepted");
     assert_eq!((&json["decision"], &json["record"]), (&json!(8), &json!(9)));
     assert_eq!(
@@ -487,10 +512,11 @@ fn a_rejected_start_names_no_stream_to_send_to() {
         reason: "not_reader".to_owned(),
         detail: "no\ngrant".to_owned(),
     });
-    let text = started_text(&ask, &rejected);
+    let text = started_text(&ask, &find(ALERT, None).unwrap(), &rejected);
     assert!(text.contains("rejected by wl.admission.out:8: not_reader: no\\x0agrant\n"));
     assert!(!text.contains("send its records"), "{text}");
-    let json: Value = serde_json::from_str(&started_json(&ask, &rejected)).unwrap();
+    let json: Value =
+        serde_json::from_str(&started_json(&ask, &find(ALERT, None).unwrap(), &rejected)).unwrap();
     assert_eq!(json["outcome"], "rejected");
 }
 
@@ -505,4 +531,148 @@ fn what_the_cluster_lacks_is_a_word_and_a_sentence() {
         (&json["complete"], &json["request"]),
         (&json!(false), &Value::Null)
     );
+}
+
+/// The `system` namespace with `entries` in the library program's view, each
+/// a manifest and the state it is in.
+fn in_view(entries: &[(&str, State)]) -> MemLog {
+    use felixd_core::views::{Entry as ViewEntry, Value as ViewValue};
+    let mut log = MemLog::default();
+    for (text, state) in entries {
+        let entry = manifest::read(text.as_bytes()).unwrap();
+        let mut value = view::json(&entry, state, "2026-12-26T00:00:00Z");
+        let sha256 = felixd_core::module::hash(text.as_bytes());
+        value["manifest"] = json!({"sha256": sha256, "text": text});
+        let id = entry.id.to_string();
+        let (publisher, name) = id.split_once('/').unwrap();
+        let key = ninelives_reader::library::view_key(publisher, name);
+        let value = ViewEntry {
+            at: 3,
+            value: ViewValue::Payload(value.to_string().into_bytes()),
+        };
+        log.caches.insert(("views".to_owned(), key), value.encode());
+    }
+    log
+}
+
+/// The threshold alert, as an entry of acme's at another version.
+fn acmes() -> String {
+    manifest_of(THRESHOLD)
+        .replace("\"getfelix/threshold-alert\"", "\"acme/boiler\"")
+        .replace("version = \"1.0.0\"", "version = \"3.1.0\"")
+}
+
+#[test]
+fn the_clusters_entries_are_the_ones_listed_and_started() {
+    let withdrawn = State::Withdrawn {
+        why: "It loses\u{1b} alerts".to_owned(),
+        instead: Some("acme/boiler".to_owned()),
+    };
+    let (new, old) = (acmes(), manifest_of(THRESHOLD));
+    let log = in_view(&[(&new, State::Offered), (&old, withdrawn)]);
+    let shelf = on_paused_clock(list(&log));
+    let text = list_text(&shelf);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].starts_with("acme/boiler"), "{text}");
+    let ended = "(withdrawn: It loses\\x1b alerts; acme/boiler takes its place)";
+    assert!(lines[1].ends_with(ended), "{text}");
+    let json: Value = serde_json::from_str(&list_json(&shelf)).unwrap();
+    assert_eq!(
+        (&json["from"], &json["not-cluster"]),
+        (&json!("cluster"), &Value::Null)
+    );
+    assert_eq!(json["entries"][0]["state"], "offered");
+    assert_eq!(json["entries"][0]["since"], "2026-12-26T00:00:00Z");
+    assert_eq!(json["entries"][1]["replaced-by"], "acme/boiler");
+
+    let kept = on_paused_clock(entry(&log, "acme/boiler", false)).unwrap();
+    assert!(show_text(&kept).contains("in the cluster's library since 2026-12-26T00:00:00Z\n"));
+    let json: Value = serde_json::from_str(&show_json(&kept)).unwrap();
+    assert_eq!(
+        (&json["from"], &json["state"]),
+        (&json!("cluster"), &json!("offered"))
+    );
+    let mut ask = starting(&["--set", "above=80"]);
+    ask.id = "acme/boiler".to_owned();
+    let prepared = prepare(&ask, kept).unwrap();
+    assert_eq!(
+        prepared.kept.manifest,
+        felixd_core::module::hash(new.as_bytes())
+    );
+
+    // One the publisher took back is not started, though fx carries it.
+    ask.id = ALERT.to_owned();
+    let kept = on_paused_clock(entry(&log, ALERT, false)).unwrap();
+    let wrong = prepare(&ask, kept).unwrap_err();
+    assert_eq!(wrong.len(), 1);
+    assert!(
+        wrong[0].starts_with("getfelix/threshold-alert was withdrawn: "),
+        "{wrong:?}"
+    );
+    // Unless somebody says that they want fx's.
+    ask.built_in = true;
+    assert_eq!(given(&ask).unwrap().unwrap().from, From::Fx { why: None });
+}
+
+#[test]
+fn without_the_clusters_entries_fx_says_that_these_are_its_own() {
+    let none = MemLog::default();
+    let mut refused = MemLog::default();
+    refused.refused.push("views".to_owned());
+    for (log, why) in [(&none, "keeps no library"), (&refused, "can't be read")] {
+        let shelf = on_paused_clock(list(log));
+        assert_eq!(shelf.all.len(), SHIPPED.len());
+        let text = list_text(&shelf);
+        let last = text.lines().last().unwrap();
+        assert!(
+            last.starts_with("these came with this fx: ") && last.contains(why),
+            "{last}"
+        );
+        let json: Value = serde_json::from_str(&list_json(&shelf)).unwrap();
+        assert_eq!(json["from"], "fx");
+        assert!(json["not-cluster"].as_str().unwrap().contains(why));
+    }
+    for (log, why) in [(&none, "does not have it"), (&refused, "can't be read")] {
+        let kept = on_paused_clock(entry(log, ALERT, false)).unwrap();
+        assert!(show_text(&kept).contains(why));
+        let gone = on_paused_clock(entry(log, "acme/none", false)).unwrap_err();
+        assert!(gone.contains("no entry acme/none in this fx, and ") && gone.contains(why));
+    }
+    // Nothing is started for a library that may have it withdrawn.
+    on_paused_clock(entry(&none, ALERT, true)).unwrap();
+    let why = on_paused_clock(entry(&refused, ALERT, true)).unwrap_err();
+    assert!(
+        why.contains("can't be read") && why.contains("--built-in"),
+        "{why}"
+    );
+}
+
+#[test]
+fn an_entry_this_fx_cannot_use_is_listed_and_not_replaced_by_its_own() {
+    use felixd_core::views::{Entry as ViewEntry, Value as ViewValue};
+    let mut log = in_view(&[(&manifest_of(THRESHOLD), State::Offered)]);
+    let value = log.caches.values_mut().next().unwrap();
+    let mut entry_now = ViewEntry::decode(value).unwrap();
+    let ViewValue::Payload(json) = &mut entry_now.value else {
+        panic!("{entry_now:?}")
+    };
+    let mut newer: Value = serde_json::from_slice(json).unwrap();
+    newer["format"] = json!(2);
+    *json = newer.to_string().into_bytes();
+    *value = entry_now.encode();
+    let shelf = on_paused_clock(list(&log));
+    assert!(shelf.all.is_empty());
+    let text = list_text(&shelf);
+    assert!(
+        text.starts_with("getfelix/threshold-alert: this fx can't use it: it is of a format"),
+        "{text}"
+    );
+    let json: Value = serde_json::from_str(&list_json(&shelf)).unwrap();
+    assert_eq!(
+        (&json["complete"], &json["unread"][0]["id"]),
+        (&json!(false), &json!(ALERT))
+    );
+    let why = on_paused_clock(entry(&log, ALERT, false)).unwrap_err();
+    assert!(why.contains("this fx can't use it"), "{why}");
 }

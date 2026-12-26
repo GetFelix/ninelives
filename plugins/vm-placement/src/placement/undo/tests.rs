@@ -57,8 +57,10 @@ impl Cluster {
             cause: Cause {
                 stream: "wl.admission.out".to_owned(),
                 offset: self.offset,
+                request: self.offset,
             },
             by: "ann".to_owned(),
+            of: Of::kind(kind),
             name: name.to_owned(),
             action: action(kind, &body).unwrap(),
         });
@@ -66,6 +68,7 @@ impl Cluster {
             Output::Answer(a) => Some(a.outcome.clone()),
             _ => None,
         });
+        crate::placement::tests::whole(&self.p);
         self.drivers(out);
         outcome.unwrap()
     }
@@ -109,7 +112,7 @@ impl Cluster {
     /// Sends an undo's request as the person would.
     fn send(&mut self, u: &Undo) -> Outcome {
         let r = u.request.clone().unwrap();
-        self.ask(&r.key, r.kind, serde_json::to_value(&r.body).unwrap())
+        self.ask(&r.key, r.kind, r.body.write())
     }
 }
 
@@ -169,7 +172,7 @@ fn a_changed_vm_goes_back() {
     assert_eq!((u.left.as_slice(), &u.refused), ([].as_slice(), &None));
     // The disk that was made with the VM is named now, or the request would
     // make an empty one in its place.
-    let body = serde_json::to_value(&u.request.as_ref().unwrap().body).unwrap();
+    let body = u.request.as_ref().unwrap().body.write();
     assert_eq!(
         body["disks"],
         json!([{"volume": "db-disk0", "boot": true, "read_only": false},

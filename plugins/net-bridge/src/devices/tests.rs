@@ -41,7 +41,7 @@ fn with_uplink() -> Option<Netlink> {
     let mut nl = Netlink::open("eth9", MAX_LEARNED).unwrap();
     nl.request("make a stand-in NIC", |s| rtnl::new_bridge(s, "eth9", 16))
         .unwrap();
-    match nl.vlan(Vlan::new(1).unwrap()) {
+    match nl.network(Network::new(1).unwrap()) {
         Err(Error::Kernel {
             errno: Errno::OPNOTSUPP,
             ..
@@ -74,7 +74,7 @@ fn mac(last: u8) -> Mac {
 fn a_guest_port_is_pinned_locked_and_up() {
     let Some(()) = in_netns(|| {
         let mut nl = standalone();
-        let vlan = Vlan::new(120).unwrap();
+        let vlan = Network::new(120).unwrap();
         let (name, tap) = nl.guest_port(vlan, mac(1)).unwrap();
         assert!(crate::names::is_guest_port(&name));
 
@@ -116,12 +116,12 @@ fn a_guest_port_is_pinned_locked_and_up() {
 fn a_mac_is_pinned_on_one_port_only() {
     let Some(()) = in_netns(|| {
         let mut nl = standalone();
-        let v120 = Vlan::new(120).unwrap();
+        let v120 = Network::new(120).unwrap();
         let (a, tap) = nl.guest_port(v120, mac(1)).unwrap();
         assert!(matches!(nl.guest_port(v120, mac(1)), Err(Error::MacInUse)));
         // Another MAC, or the same one on another VLAN's bridge, is fine.
         let (_b, _tb) = nl.guest_port(v120, mac(2)).unwrap();
-        let (_c, _tc) = nl.guest_port(Vlan::new(121).unwrap(), mac(1)).unwrap();
+        let (_c, _tc) = nl.guest_port(Network::new(121).unwrap(), mac(1)).unwrap();
         // Once the first VM's tap is gone, its MAC can be pinned again.
         drop(tap);
         gone(&mut nl, &a);
@@ -135,7 +135,7 @@ fn a_mac_is_pinned_on_one_port_only() {
 fn ports_never_share_a_name_and_the_responder_is_replaced() {
     let Some(()) = in_netns(|| {
         let mut nl = standalone();
-        let v = Vlan::new(7).unwrap();
+        let v = Network::new(7).unwrap();
         let mut names = Vec::new();
         let mut taps = Vec::new();
         for n in 1..=5 {
@@ -167,14 +167,14 @@ fn a_vlan_has_its_uplink() {
         let Some(mut nl) = with_uplink() else {
             return;
         };
-        let (_port, _tap) = nl.guest_port(Vlan::new(120).unwrap(), mac(1)).unwrap();
+        let (_port, _tap) = nl.guest_port(Network::new(120).unwrap(), mac(1)).unwrap();
         let uplink = read("ip", &["-d", "-j", "link", "show", "nlu120"]);
         assert!(uplink.contains("\"id\":120"), "{uplink}");
         assert!(uplink.contains("\"master\":\"nlb120\""), "{uplink}");
         assert!(uplink.contains("\"link\":\"eth9\""), "{uplink}");
         // Asked again, nothing new is made.
         let before = read("ip", &["-j", "link", "show"]);
-        nl.vlan(Vlan::new(120).unwrap()).unwrap();
+        nl.network(Network::new(120).unwrap()).unwrap();
         assert_eq!(read("ip", &["-j", "link", "show"]), before);
     }) else {
         return;
@@ -196,7 +196,7 @@ fn a_vlan_left_part_way_is_finished() {
         let mut nl = standalone();
         nl.request("make a bridge", |s| rtnl::new_bridge(s, "nlb9", 16))
             .unwrap();
-        nl.vlan(Vlan::new(9).unwrap()).unwrap();
+        nl.network(Network::new(9).unwrap()).unwrap();
         up("nlb9");
 
         let Some(mut nl) = with_uplink() else {
@@ -205,7 +205,7 @@ fn a_vlan_left_part_way_is_finished() {
         let nic = nl.index("eth9").unwrap().unwrap();
         nl.request("make an uplink", |s| rtnl::new_vlan(s, "nlu10", nic, 10))
             .unwrap();
-        nl.vlan(Vlan::new(10).unwrap()).unwrap();
+        nl.network(Network::new(10).unwrap()).unwrap();
         up("nlb10");
         let uplink = up("nlu10");
         assert!(uplink.contains("\"master\":\"nlb10\""), "{uplink}");
@@ -218,7 +218,7 @@ fn a_vlan_left_part_way_is_finished() {
 fn no_uplink_no_port() {
     let Some(()) = in_netns(|| {
         let mut nl = Netlink::open("eth9", MAX_LEARNED).unwrap();
-        let got = nl.guest_port(Vlan::new(5).unwrap(), mac(1));
+        let got = nl.guest_port(Network::new(5).unwrap(), mac(1));
         assert!(matches!(got, Err(Error::NoUplink(_))), "{got:?}");
     }) else {
         return;

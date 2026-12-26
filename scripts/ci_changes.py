@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `credentials`, `figures`, `figures_service`, `figures_workloads`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `library_workload`, `credentials`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs. `init`
   also runs `init-aarch64`, and on a pull request `fx` runs `fx-macos`, fx's
   login keychain store on a Mac.
@@ -82,15 +82,19 @@ CRATES = {
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
-    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|storage-local|vm-images|net-bridge|driver-host|vm-console)/"),
+    "vm_driver": re.compile(r"^plugins/(vm-driver|vm-qemu|vm-placement|storage-local|storage-local-driver|vm-images|net-bridge|driver-host|vm-console)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
     "storage_local_driver": re.compile(r"^plugins/(storage-local|storage-local-driver|driver-host|vm-images)/"),
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
     "names": re.compile(r"^system/names/"),
+    # The program around the library, with the entries it ships.
+    "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
     "figures": re.compile(r"^system/figures/"),
-    "figures_service": re.compile(r"^system/(figures|figures-service)/"),
+    "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
+    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|plugins/(ipam|vm-placement|vm-qemu))/"),
+    "tunnel": re.compile(r"^(system/(tunnel|machine-felix)|plugins/net-bridge)/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),
     "vm_ha": re.compile(r"^plugins/vm-ha/"),

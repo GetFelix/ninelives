@@ -1,0 +1,349 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use serde_json::json;
+
+use super::*;
+
+const ISSUER: &str = "https://issuer.example";
+const INC: &str = "0123456789abcdef0123456789abcdef";
+const VMS: &str = "obs.vm-qemu";
+const VOLUMES: &str = "obs.storage-local";
+
+fn settings() -> Settings {
+    Settings::read([("issuer", ISSUER)]).unwrap()
+}
+
+type Out = Vec<(To, String, Value)>;
+
+struct Run {
+    c: Controller,
+    offset: u64,
+}
+
+impl Run {
+    fn take(
+        &mut self,
+        stream: &str,
+        key: &str,
+        value: &Value,
+        publisher: Option<&str>,
+    ) -> Result<Out, NotTaken> {
+        self.offset += 1;
+        let payload = match value {
+            Value::Null => String::new(),
+            v => v.to_string(),
+        };
+        let read = Read {
+            stream,
+            offset: self.offset,
+            key: key.as_bytes(),
+            payload: payload.as_bytes(),
+            publisher,
+        };
+        let json = |v: Option<Vec<u8>>| match v {
+            Some(v) => serde_json::from_slice(&v).unwrap(),
+            None => Value::Null,
+        };
+        let out = self.c.step(&settings(), read)?;
+        Ok(out
+            .into_iter()
+            .map(|w| (w.to, w.key, json(w.value)))
+            .collect())
+    }
+
+    fn asked(&mut self, kind: &str, name: &str, body: Value) -> Out {
+        let decision = json!({"format": 1, "request": 900 + self.offset, "id": name,
+            "requester": "p:ann", "reads": 14, "outcome": "granted",
+            "type": format!("ninelives:{kind}@1"), "key": name, "body": body});
+        self.take(DECISIONS, name, &decision, None).unwrap()
+    }
+
+    /// `host`'s driver of the stream's plugin says so, as itself.
+    fn said(&mut self, stream: &str, host: &str, resource: &str, status: Value) -> Out {
+        let plugin = stream.strip_prefix("obs.").unwrap();
+        let who = principal(ISSUER, host, INC, plugin).unwrap();
+        let event = event(host, resource, 3, status);
+        self.take(stream, resource, &event, Some(&who)).unwrap()
+    }
+}
+
+fn event(host: &str, resource: &str, epoch: u64, status: Value) -> Value {
+    json!({"format": 1, "value": {"resource": resource, "observed": {
+        "status": status, "acted_on": 3, "epoch": epoch, "host": host}}})
+}
+
+fn on(out: &Out, to: To) -> Vec<(&str, &Value)> {
+    let of = out.iter().filter(|(t, ..)| *t == to);
+    of.map(|(_, k, v)| (k.as_str(), v)).collect()
+}
+
+/// The machines `a` and `b`, and the network `prod`.
+fn cluster() -> Run {
+    let mut run = Run {
+        c: Controller::default(),
+        offset: 0,
+    };
+    for (host, mib) in [("a", 4096), ("b", 8192)] {
+        let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": mib, "labels": ["ssd"]});
+        run.said(VMS, host, &format!("vm-qemu.host.{host}"), has);
+        let has = json!({"incarnation": INC, "pool_bytes": 1u64 << 40});
+        run.said(VOLUMES, host, &format!("storage-local.host.{host}"), has);
+    }
+    let prod = json!({"format": 1, "kind": "private", "vlan": 3000, "subnet": "10.0.0.0/24",
+        "cause": {"stream": DECISIONS, "offset": 1}});
+    assert_eq!(run.take(NETWORKS, "network/prod", &prod, None).unwrap(), []);
+    assert_eq!(run.c.placement().counts(), [2, 1, 0, 0]);
+    run
+}
+
+fn web() -> Value {
+    json!({"vcpus": 1, "memory_mib": 1024, "disks": [{"size_gib": 1, "boot": true}],
+        "nics": [{"network": "prod"}], "on": ["ssd"]})
+}
+
+#[test]
+fn a_vm_from_its_request_to_its_drivers_and_back() {
+    let mut run = cluster();
+    let out = run.asked("vm/create", "web", web());
+    let made = run.offset;
+    assert_eq!(
+        on(&out, To::Answers),
+        [(
+            made.to_string().as_str(),
+            &json!({"format": 1, "request": 899 + made, "vm": "web", "host": "b", "outcome": "placed"})
+        )]
+    );
+    let disk = json!({"format": 1, "id": format!("v{made:x}-d0"), "length": 1u64 << 30,
+        "owner": "p:ann", "made": made, "host": "b", "vm": "web"});
+    assert_eq!(
+        on(&out, To::Out),
+        [
+            // As ipam's NicsWire reads it.
+            (
+                "nics/web",
+                &json!({"format": 1, "nics": [{"nic": 0, "mac": "02:4e:00:00:00:00", "network": "prod"}]})
+            ),
+            (
+                "vm/web",
+                &json!({"format": 1, "host": "b", "owner": "p:ann", "made": made})
+            ),
+            ("volume/web-disk0", &disk),
+        ]
+    );
+    let (vars, d0) = (
+        format!("storage-local.volume.v{made:x}-vars"),
+        format!("storage-local.volume.v{made:x}-d0"),
+    );
+    let desired: Vec<&str> = on(&out, To::Desired).iter().map(|(k, _)| *k).collect();
+    assert_eq!(desired, [d0.as_str(), &vars, "storage-local.host.b"]);
+    let there = |length: u64| json!({"state": "present", "length": length, "owner": "web"});
+    run.said(VOLUMES, "b", &vars, there(crate::VARS_BYTES));
+    let out = run.said(VOLUMES, "b", &d0, there(1 << 30));
+    let desired = on(&out, To::Desired);
+    assert_eq!(desired[0].0, "vm-qemu.vm.web");
+    assert_eq!(desired[0].1["spec"]["nics"][0]["vlan"], 3000);
+
+    let out = run.asked("vm/delete", "web", json!({"volumes": "delete"}));
+    let gone = run.offset;
+    assert_eq!(on(&out, To::Answers)[0].1["outcome"], "deleting");
+    assert!(on(&out, To::Out).contains(&("nics/web", &Value::Null)));
+    run.said(VMS, "b", "vm-qemu.vm.web", json!({"here": false}));
+    run.said(VOLUMES, "b", &vars, json!({"state": "deleted"}));
+    let out = run.said(VOLUMES, "b", &d0, json!({"state": "deleted"}));
+    // The answer to the same request again, once it is done.
+    assert_eq!(
+        on(&out, To::Answers),
+        [(
+            gone.to_string().as_str(),
+            &json!({"format": 1, "request": 899 + gone, "vm": "web", "outcome": "deleted"})
+        )]
+    );
+    assert_eq!(on(&out, To::Out), [("volume/web-disk0", &Value::Null)]);
+    assert_eq!(run.c.placement().counts(), [2, 1, 0, 0]);
+}
+
+#[test]
+fn a_refusal_has_a_word_and_what_each_machine_lacks() {
+    let mut run = cluster();
+    let mut big = web();
+    big["memory_mib"] = json!(6000);
+    big["on"] = json!([]);
+    assert_eq!(
+        on(&run.asked("vm/create", "x", big.clone()), To::Answers)[0].1["host"],
+        "b"
+    );
+    let out = run.asked("vm/create", "y", big);
+    let said = on(&out, To::Answers)[0].1;
+    assert_eq!(
+        (&said["outcome"], &said["word"]),
+        (&json!("refused"), &json!("no_room"))
+    );
+    assert_eq!(
+        said["passed"],
+        json!([{"host": "a", "reason": "4096 MiB left, 6000 MiB asked"},
+               {"host": "b", "reason": "2192 MiB left, 6000 MiB asked"}])
+    );
+    // A volume's answer says that it is one.
+    let out = run.asked("volume/grow", "x", json!({"size_gib": 2}));
+    let said = on(&out, To::Answers)[0].1;
+    assert_eq!(
+        (&said["volume"], &said["word"]),
+        (&json!("x"), &json!("no_volume"))
+    );
+    let out = run.asked("vm/create", "z", json!({"vcpus": 0}));
+    assert_eq!(on(&out, To::Answers)[0].1["word"], "body");
+    // The network goes: nobody new comes on it.
+    run.take(NETWORKS, "network/prod", &Value::Null, None)
+        .unwrap();
+    let out = run.asked("vm/create", "z", web());
+    assert_eq!(on(&out, To::Answers)[0].1["word"], "no_network");
+}
+
+#[test]
+fn what_is_for_others_is_passed_over_and_what_doesnt_read_is_said() {
+    let mut run = cluster();
+    let mut one = json!({"format": 1, "request": 1, "requester": "p:ann", "outcome": "granted",
+        "type": "ninelives:network/create@1", "key": "n", "body": {}});
+    assert_eq!(run.take(DECISIONS, "n", &one, None), Ok(vec![]));
+    one["type"] = json!("ninelives:vm/start@1");
+    one["outcome"] = json!("refused");
+    assert_eq!(run.take(DECISIONS, "n", &one, None), Ok(vec![]));
+    one["outcome"] = json!("granted");
+    one["requester"] = Value::Null;
+    let unreadable = |r: Result<Out, NotTaken>| matches!(r, Err(NotTaken::Unreadable(_)));
+    assert!(unreadable(run.take(DECISIONS, "n", &one, None)));
+    assert!(unreadable(run.take(
+        DECISIONS,
+        "n",
+        &json!({"format": 2}),
+        None
+    )));
+    assert!(unreadable(run.take(
+        NETWORKS,
+        "network/n",
+        &json!({"format": 1}),
+        None
+    )));
+    assert_eq!(
+        run.take(NETWORKS, "lease/web/0", &json!({}), None),
+        Ok(vec![])
+    );
+    assert!(unreadable(run.take(
+        NETWORKS,
+        "network/n",
+        &json!("x".repeat(MAX_RECORD)),
+        None
+    )));
+    assert_eq!(
+        run.take("obs.net-bridge", "", &json!({}), None),
+        Err(NotTaken::Input("obs.net-bridge".to_owned()))
+    );
+}
+
+/// A machine that is broken into says nothing of another one.
+#[test]
+fn a_drivers_event_counts_from_its_own_machine_only() {
+    let mut run = cluster();
+    run.asked("vm/create", "web", web());
+    let vars = format!("storage-local.volume.v{:x}-vars", run.offset);
+    let gone = json!({"state": "deleted"});
+    let as_a = principal(ISSUER, "a", INC, "storage-local").unwrap();
+    let as_b = principal(ISSUER, "b", INC, "storage-local").unwrap();
+    let vm_b = principal(ISSUER, "b", INC, "vm-qemu").unwrap();
+    let refused = Err(NotTaken::Unreadable(ANOTHER));
+    let of_b = event("b", &vars, 9, gone);
+    // Machine a's driver, b's other driver, and nobody.
+    assert_eq!(run.take(VOLUMES, "", &of_b, Some(&as_a)), refused);
+    assert_eq!(run.take(VOLUMES, "", &of_b, Some(&vm_b)), refused);
+    assert!(run.take(VOLUMES, "", &of_b, None).is_err());
+    // b's driver of volumes says nothing of a VM.
+    let of_vm = event("b", "vm-qemu.vm.web", 9, json!({"here": false}));
+    assert!(run.take(VOLUMES, "", &of_vm, Some(&as_b)).is_err());
+    // Nor what a has: it isn't a, whatever incarnation it gives.
+    let has = |inc: &str| json!({"incarnation": inc, "pool_bytes": 0});
+    let of_a = event("a", "storage-local.host.a", u64::MAX, has(INC));
+    assert_eq!(run.take(VOLUMES, "", &of_a, Some(&as_b)), refused);
+    let of_a = event("b", "storage-local.host.a", u64::MAX, has(INC));
+    assert!(run.take(VOLUMES, "", &of_a, Some(&as_b)).is_err());
+    // A machine that never said what it has isn't known.
+    let c = principal(ISSUER, "c", INC, "storage-local").unwrap();
+    let of_c = event("c", &vars, 9, json!({"state": "deleted"}));
+    assert_eq!(run.take(VOLUMES, "", &of_c, Some(&c)), refused);
+    assert_eq!(run.take(VOLUMES, "", &of_b, Some(&as_b)), Ok(vec![]));
+}
+
+#[test]
+fn a_machines_facts_are_the_latest_of_its_newest_claim() {
+    let mut run = cluster();
+    let has = |inc: &str, mib: u64| json!({"incarnation": inc, "vcpus": 8, "memory_mib": mib});
+    let room = |run: &mut Run| {
+        let out = run.asked(
+            "vm/create",
+            "x",
+            json!({"vcpus": 1, "memory_mib": 1 << 20,
+            "disks": [{"size_gib": 1, "boot": true}]}),
+        );
+        on(&out, To::Answers)[0].1["passed"][0]["reason"].clone()
+    };
+    let first = principal(ISSUER, "a", INC, "vm-qemu").unwrap();
+    let key = "vm-qemu.host.a";
+    let old = event("a", key, 2, has(INC, 64));
+    assert_eq!(run.take(VMS, key, &old, Some(&first)), Ok(vec![]));
+    assert_eq!(room(&mut run), "4096 MiB left, 1048576 MiB asked");
+    run.take(VMS, key, &event("a", key, 3, has(INC, 2048)), Some(&first))
+        .unwrap();
+    assert_eq!(room(&mut run), "2048 MiB left, 1048576 MiB asked");
+    // Installed anew: another incarnation, whose claim counts from its first.
+    let inc = "f".repeat(32);
+    let second = principal(ISSUER, "a", &inc, "vm-qemu").unwrap();
+    run.take(
+        VMS,
+        key,
+        &event("a", key, 1, has(&inc, 1024)),
+        Some(&second),
+    )
+    .unwrap();
+    assert_eq!(room(&mut run), "1024 MiB left, 1048576 MiB asked");
+    let vm = event("a", "vm-qemu.vm.x", 9, json!({"here": false}));
+    assert!(run.take(VMS, "", &vm, Some(&first)).is_err());
+    assert_eq!(run.take(VMS, "", &vm, Some(&second)), Ok(vec![]));
+    // Without one that is written as one, it is nobody.
+    for inc in ["", "x", &"F".repeat(32), "a/0123456789abcdef0123456789abcd"] {
+        assert_eq!(principal(ISSUER, "a", inc, "vm-qemu"), None);
+        assert!(
+            run.take(VMS, key, &event("a", key, 9, has(inc, 1)), Some(""))
+                .is_err()
+        );
+    }
+    // A label that isn't one could never be asked for.
+    let mut odd = has(INC, 1);
+    odd["labels"] = json!(["SSD"]);
+    assert!(
+        run.take(VMS, key, &event("a", key, 9, odd), Some(&first))
+            .is_err()
+    );
+}
+
+#[test]
+fn settings_are_checked() {
+    for bad in [
+        &[][..],
+        &[("issuer", "")],
+        &[("issuer", "x"), ("vlans", "1-2")],
+    ] {
+        assert!(Settings::read(bad.iter().copied()).is_err(), "{bad:?}");
+    }
+}
+
+/// A principal by hand: `printf '%s' 'https://issuer.example|nl/a/0123…/vm-qemu' | sha256sum`.
+#[test]
+fn a_principal_is_felixs() {
+    assert_eq!(
+        principal(ISSUER, "a", INC, "vm-qemu").unwrap(),
+        "de938ac60ee9ee703e158d8f3226ce0c781ae4cc2b7bb47c076cb3216a0d398c"
+    );
+}

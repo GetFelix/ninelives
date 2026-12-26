@@ -9,10 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::body::Need;
 
 /// A machine's facts, as its drivers report them: what VMs may have of it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Machine {
     /// vCPUs VMs may be given, one each.
     pub vcpus: u32,
@@ -31,9 +33,14 @@ impl Machine {
             vcpus: self.vcpus,
             memory_mib: self.memory_mib,
             pool_bytes: self.pool_bytes,
+            files: MAX_FILES,
         }
     }
 }
+
+/// The most volumes on a machine, the VMs' variable stores among them. Each
+/// change of one writes that machine's whole list, in one record and one step.
+pub const MAX_FILES: u32 = 4096;
 
 /// The plugins a VM needs on its machine.
 pub const PLUGINS: [&str; 2] = ["vm-qemu", "storage-local"];
@@ -51,6 +58,8 @@ pub enum Reason {
     Memory { left: u64, asked: u64 },
     /// Too little of the pool left, in bytes.
     Pool { left: u64, asked: u64 },
+    /// It has as many volumes as one machine may have.
+    Files,
 }
 
 impl std::fmt::Display for Reason {
@@ -63,12 +72,13 @@ impl std::fmt::Display for Reason {
             Self::Pool { left, asked } => {
                 write!(f, "{left} bytes of disk left, {asked} asked")
             }
+            Self::Files => write!(f, "has {MAX_FILES} volumes, the most for a machine"),
         }
     }
 }
 
 /// What a machine has promised already, and to how many VMs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Promised {
     pub need: Need,
     pub vms: u32,
@@ -106,6 +116,9 @@ pub fn passed(
             left: left.pool_bytes,
             asked: need.pool_bytes,
         });
+    }
+    if left.files < need.files {
+        return Some(Reason::Files);
     }
     None
 }

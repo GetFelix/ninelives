@@ -17,8 +17,9 @@ use felixd_driver::actions::{ActionKey, Verdict};
 use nl_vm_qemu::Qemu;
 
 pub use nl_driver_host::{
-    CHECKPOINT, Config, EVERY, HostPlugin, LOOK, OnHost, RECLAIM, Resources, UNCLAIMED,
-    WATCH_RETRY, host_claim_key, list_key, placed_keys, resource_task, run,
+    CHECK, CHECKPOINT, Config, EVERY, Has, HostPlugin, LOOK, OnHost, RECLAIM, Resources, SYSTEM,
+    UNCLAIMED, WATCH_RETRY, host_claim_key, list_key, machine_event, placed_keys, placement,
+    resource_task, run,
 };
 
 use crate::plugin::{Hypervisor, Seen, VmPlugin};
@@ -33,6 +34,10 @@ pub fn runs_here(seen: &Seen) -> bool {
 impl<H: Hypervisor + 'static> HostPlugin for VmPlugin<H> {
     fn name(&self) -> &str {
         wire::PLUGIN
+    }
+
+    async fn has(&self) -> Result<Has> {
+        Ok(self.machine.has())
     }
 
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>> {

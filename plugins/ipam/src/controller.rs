@@ -7,13 +7,12 @@
 //! either.
 
 use std::fmt;
-use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::alloc::{
-    Cause, DEFAULT_VLANS, Input, Ipam, NetworkRefusal, NetworkRequest, NicAsk, Outcome, Record,
+    Cause, Input, Ipam, MAX_NETWORKS, NetworkRefusal, NetworkRequest, NicAsk, Outcome, Record,
     Refusal,
 };
 use crate::{Kind, Network, body};
@@ -35,16 +34,12 @@ pub struct Settings {
     /// The lease time that the responders give, which init's firewall has too
     /// (guest-network.md).
     pub lease_ms: u64,
-    /// The VLANs a private network gets when none is named.
-    pub vlans: RangeInclusive<u16>,
 }
 
 impl Settings {
-    /// `lease-seconds`, which has to be given, and `vlans`, such as
-    /// `3000-3999`, which is that without it.
+    /// `lease-seconds`, which has to be given.
     pub fn read<'a>(set: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, String> {
         let mut lease_ms = None;
-        let mut vlans = DEFAULT_VLANS;
         for (name, value) in set {
             match name {
                 "lease-seconds" => {
@@ -55,20 +50,11 @@ impl Settings {
                         .ok_or("lease-seconds is not 60 to 86400")?;
                     lease_ms = Some(seconds.saturating_mul(1000));
                 }
-                "vlans" => {
-                    vlans = value
-                        .split_once('-')
-                        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-                        .filter(|(a, b)| 1 <= *a && a <= b && *b <= 4094)
-                        .map(|(a, b)| a..=b)
-                        .ok_or("vlans is not such as 3000-3999, within 1 to 4094")?;
-                }
                 _ => return Err(format!("no setting is called {name}")),
             }
         }
         Ok(Self {
             lease_ms: lease_ms.ok_or("lease-seconds is not set")?,
-            vlans,
         })
     }
 
@@ -171,8 +157,7 @@ impl Controller {
 
     /// Takes one record, and gives what it causes, in order.
     pub fn step(&mut self, settings: &Settings, read: Read) -> Result<Vec<Written>, NotTaken> {
-        self.ipam
-            .set(settings.quarantine_ms(), settings.vlans.clone());
+        self.ipam.set_quarantine(settings.quarantine_ms());
         if read.payload.len() > MAX_RECORD {
             return Err(NotTaken::Unreadable("it is over 64 KiB"));
         }
@@ -436,14 +421,15 @@ impl NetworkRefusal {
             Self::Exists => "exists",
             Self::LanVlan => "lan_vlan",
             Self::VlanTaken { .. } => "vlan_taken",
-            Self::NoVlan => "no_vlan",
             Self::NoTunnel => "no_tunnel",
+            Self::Full => "too_many_networks",
             Self::NotCopied => "not_copied",
             Self::IsCopy => "is_copy",
             Self::Overlap { .. } => "overlap",
             Self::LanTaken { .. } => "lan_taken",
             Self::InUse { .. } => "in_use",
             Self::NoNetwork => "no_network",
+            Self::HasVlan => "has_vlan",
         }
     }
 }
@@ -458,14 +444,17 @@ impl fmt::Display for NetworkRefusal {
             Self::Exists => f.write_str("a network of that name exists"),
             Self::LanVlan => f.write_str("a network of kind lan has no vlan"),
             Self::VlanTaken { network } => write!(f, "{network} has that VLAN"),
-            Self::NoVlan => f.write_str("no VLAN of the cluster's range is free"),
             Self::NoTunnel => f.write_str("no number for a tunnel is free"),
+            Self::Full => write!(f, "the cluster has {MAX_NETWORKS} networks already"),
             Self::NotCopied => f.write_str("only an app's own private network is copied"),
             Self::IsCopy => f.write_str("it is the network of an app's copy, which isn't changed"),
             Self::Overlap { network } => write!(f, "its range overlaps {network}'s"),
             Self::LanTaken { network } => write!(f, "the cluster has a LAN already, {network}"),
             Self::InUse { vm, nic } => write!(f, "card {nic} of {vm} has an address on it"),
             Self::NoNetwork => f.write_str("no such network"),
+            Self::HasVlan => f.write_str(
+                "it has a VLAN now, and goes through the tunnel again only if it is deleted and made anew",
+            ),
         }
     }
 }

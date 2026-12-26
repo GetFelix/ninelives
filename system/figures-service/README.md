@@ -12,7 +12,7 @@ share. No `unsafe`.
 | `port`, `services` | The metrics ports on loopback, 2 seconds and 1 MiB at most, and the fixed list of figures that is taken from each |
 | `reader` | Two readings, and the report of the time between them. Which VM is in which slot is the VM driver's to say, on its port |
 | `waiting` | The last six reports that aren't on the log yet, each with how long ago it was |
-| `felix` | The connection to Felix, over mutual TLS. The token is read from its file each time |
+| `felix` | The connection to Felix, over mutual TLS. The connection itself is in [`machine-felix/`](../machine-felix/) |
 
 ## Try it
 

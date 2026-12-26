@@ -29,17 +29,19 @@ image gets it in its cloud-init seed as well.
 A network is a record of the controller's, `network/<name>`:
 
 ```json
-{"format": 1, "kind": "private", "vlan": 3000, "subnet": "10.20.0.0/24",
+{"format": 1, "kind": "private", "vlan": 4096, "subnet": "10.20.0.0/24",
  "gateway": "10.20.0.1", "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.249"],
  "responder": "10.20.0.250", "cause": {"stream": "wl.admission.out", "offset": 8790}}
 ```
 
 The controller writes it from a `network/create@1` or `network/change@1`
 ([volumes-and-networks.md](volumes-and-networks.md)): `vlan` is `0` for the
-LAN, the one named, the one the network had, or the lowest free one of the
-cluster's range (3000 to 3999 unless its settings say otherwise), and the
+LAN, the VLAN named, the number the network had, or the lowest free one from
+4096 up, which is a number of the tunnel
+([volumes-and-networks.md](volumes-and-networks.md#the-tunnel)), and the
 responder takes the last address of the pool asked for, so on a LAN it is in
-the range set aside for NineLives too.
+the range set aside for NineLives too. A cluster has at most 4,096
+networks, copies counted; one more is refused `too_many_networks`.
 
 `pool` is the range the controller hands out, inside `subnet`, holding
 neither the gateway nor the responder's address nor the subnet's own or
@@ -65,10 +67,6 @@ up that no network has and on which no address is in quarantine, so a second try
 after the first can have the same addresses. Its range may be another network's, but
 not one's of the same copy. It can be deleted and not changed. The LAN can't be copied,
 and neither can a copy's network.
-
-Numbers from 4096 up are for tunnels
-([volumes-and-networks.md](volumes-and-networks.md#the-tunnel)), which net-bridge doesn't
-have yet, so no copy can start before that.
 
 ### A NIC asks for a network
 
@@ -146,8 +144,8 @@ offset of admission's decision:
 `outcome` is `written`, `deleted` or `refused`. `request` is the request's own offset on
 `sys.intake`.
 
-The workload has two settings: `lease-seconds`, the responders' lease time, which
-init's firewall has as well, and `vlans`, the range to pick from.
+The workload has one setting: `lease-seconds`, the responders' lease time, which
+init's firewall has as well.
 
 Because the controller reads its inputs in log order and picks by a fixed
 rule, a replay gives the same leases, and `fx what-if` can show what a

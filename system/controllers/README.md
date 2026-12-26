@@ -20,7 +20,7 @@ They aren't deployed yet. Their specs, in the namespace `system`, under the ids 
 
 | | `ipam` | `vm-placement` | `images` |
 |---|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `wl.volume-copies.out`, `wl.vm-ha.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` |
+| Inputs | `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `wl.volume-copies.out`, `wl.vm-ha.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` |
 | Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given |
 | Effects | none | none | none |
 | View | `out` | `desired` | `out` |

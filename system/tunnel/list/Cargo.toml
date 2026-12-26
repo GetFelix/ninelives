@@ -10,8 +10,9 @@ publish.workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-# At felixd-core's version, which the service links too.
-sha2 = { version = "0.10.9", default-features = false }
+# Either, so that each lock file has one: 0.10 with felixd-core in the service, and
+# 0.11 with vm-placement in the workload.
+sha2 = { version = ">=0.10.9, <0.12", default-features = false }
 
 [lints]
 workspace = true

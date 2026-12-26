@@ -5,6 +5,16 @@
 M5. Not built: it needs a role group from the issuer, a second felixd agent
 on core machines, and the read grants below.
 
+**Amended 2026-12-26:** machines write their facts and events straight to streams
+in `system`. The text of 2026-12-23 had each write to streams of its own outside
+`system`, `reports.<node>.facts` and `reports.<node>.<plugin>`, and a core
+service, `nl-gather`, copy every record in with the name of the machine, taken
+from the stream it read. Felix now records who published each record, and a
+workload sees it, so the copy adds nothing and `nl-gather` is not built. **What it
+costs:** a machine that is broken into still can't speak for another, but it can
+flood a stream that every machine's reports go to, where `nl-gather` could have
+taken less from it. Under Consequences is what that does.
+
 ## Context
 
 NineLives is moving its control programs onto the log: the name service
@@ -69,24 +79,24 @@ decisions where their work needs them and write none of them.**
     its role holds for that request's kind (`vm.create` on `vm:<name>`);
     `system`'s admission decides each one, and a program folds only the
     accepted ones from admission's decisions, never the raw stream.
-  - *Machine facts* (a worker's vCPUs, memory, pool space, image) and
-    *observed events* from drivers (a VM started, exited, its disk filled)
-    are first written by each machine to streams of its own, outside
-    `system`: `reports.<node>.facts` and `reports.<node>.<plugin>`. Only
-    that machine's reporter or driver, each a service with its own subject,
-    holds publish on its own streams, so the grant, not the record, says
-    whose they are.
-  - A program cannot read those streams directly. A felixd workload takes at
-    most 64 inputs (`MAX_INPUTS`, crates/core/src/merge.rs), and a spec whose
-    inputs change is refused once its streams hold output
-    (`conflicts_with_history`, crates/core/src/spec.rs), so a program could
-    not take in a machine that joins later. Instead a core service,
-    `nl-gather`, with its own subject and only these grants, subscribes to
-    every machine's report streams and copies each record into one stream
-    in `system`, `inputs.facts` or `inputs.<plugin>`, stamped with the node
-    id taken from the stream it read, never from the record. Programs read
-    those streams, so their inputs never change as machines come and go.
-    `nl-gather` adds no judgement of its own: it only names the writer.
+  - *Machine facts and observed events* go straight to one stream per kind of
+    writer, for every machine together, since a program's inputs can't grow
+    when a machine joins (see the table below). Felix puts the publisher's
+    principal on each record, and the program takes a record only if that is the
+    principal of `nl/<machine>/<incarnation>/<service>` of the machine that the
+    record speaks for ([0009](0009-node-tokens-from-felix-exchange.md)). So the
+    broker says whose it is, not the record.
+
+  | What | Written by | Stream in `system` |
+  |---|---|---|
+  | What VMs may have of a machine: vCPUs, memory, labels | vm-qemu's driver | `obs.vm-qemu` |
+  | How much of its disk volumes may have | storage-local's driver | `obs.storage-local` |
+  | A VM started or exited, a volume made, grown or gone | the same two drivers | the same two streams |
+  | What any other plugin's driver has and sees | that driver | `obs.<plugin>` |
+  | Figures for graphs and alerts | `nl-figures` | `inputs.figures` |
+  | Each machine's key for the tunnel between machines | `nl-tunnel` | `inputs.tunnel` |
+  | The image a machine runs | nobody yet | None: no system program reads it. One that needs it gets a stream of this kind |
+
   A hostile worker can therefore lie about its own machine: claim free room
   to attract placements, or report its VMs healthy when they are not. It
   cannot write another machine's facts, a request admission did not accept,
@@ -95,8 +105,9 @@ decisions where their work needs them and write none of them.**
   on its lease lapsing, not on its reports.
 - **Reads.** Drivers and executors need a program's decisions: the VM driver
   on a worker reads `vm-placement`'s desired state. Each such service gets
-  `stream.subscribe` on the outputs it acts on, by name, and nothing else
-  in `system`. These are named in a new manifest field, `[acts_on]`, not in
+  `stream.subscribe` on the outputs it acts on, by name, and `cache.read` on its
+  part of the view that felixd keeps of them. These are named in a new manifest
+  field, `[acts_on]`, not in
   0015's `[reads]`, which lists what a plugin's controllers read outside
   their own namespace; keeping the two apart means a driver's read of its
   own program's output never widens what the controllers may read. A client
@@ -112,9 +123,8 @@ decisions where their work needs them and write none of them.**
 |---|---|
 | Core machine's `system` agent, its own subject (`group:<iss>#felixd-core`) | felixd's node role: read everything, write `leases`, `epochs`, `nodes`, lease tokens for the programs' streams |
 | Any machine's tenant felixd agent, core machines' included | Nothing |
-| A machine's facts reporter | `stream.publish` on `reports.<node>.facts` for its own node only, outside `system` |
-| A driver or executor service on any machine | `stream.subscribe` on the outputs its manifest's `[acts_on]` names; `stream.publish` on `reports.<node>.<plugin>` for its own node only, outside `system` |
-| `nl-gather`, on core machines | `stream.subscribe` on every `reports.*` stream; `stream.publish` on `system`'s `inputs.*` streams; nothing else |
+| A driver or executor service on any machine | `stream.subscribe` on the outputs its manifest's `[acts_on]` names, and `cache.read` on its plugin's keys in that program's view; `stream.publish` on `obs.<plugin>`. No claim: it holds those where its machine's agent is a node |
+| `nl-figures` and `nl-tunnel`, on every machine | `stream.publish` on `inputs.figures` and on `inputs.tunnel`; `nl-tunnel` also reads the list of machines that its program writes |
 | Operator | felixd's submitter role on `system`'s intake; `felixd init` once |
 | A person or workload making a request | `stream.publish` on `requests` with the request kind's grant (`vm.create` on `vm:<name>`) |
 | Tenants and their workloads otherwise | Nothing; a client resolves names with read on the name service's outputs only |
@@ -157,9 +167,13 @@ later with no change to the namespaces.
   operator list) now guards the system programs too.
 - A compromised worker still steers placement by lying about its own
   machine, as Inputs says; it cannot write a decision.
-- `nl-gather` is one more core service that can write programs' inputs. A
-  core machine already holds more than that (T24); on a worker it does not
-  run.
+- A compromised worker can flood the streams it may write to. A program reads
+  them in order, so the others' reports and people's requests wait behind the
+  flood, and nothing new is placed meanwhile. VMs that run go on: their drivers
+  act on what was decided and hold their claims elsewhere. It also uses up the
+  tenant's publish quota in Felix, which has none per publisher. Every record
+  names its publisher, so it is known which machine it is, and taking away its
+  grant ends the flood. A limit per publisher is not decided here.
 - Core machines run a second felixd agent. With few system programs it is
   small; its fuel and memory limits come from the same config.
 - The issuer gains a role group, `felixd-core`, in its assertions, and the

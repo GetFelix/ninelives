@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use super::*;
 
@@ -17,7 +17,22 @@ fn need(vcpus: u32, memory_mib: u64) -> Need {
         vcpus,
         memory_mib,
         pool_bytes: 10 << 30,
+        files: 2,
     }
+}
+
+#[test]
+fn a_machine_has_so_many_volumes_and_no_more() {
+    let promised = |files| Need {
+        files,
+        ..Need::default()
+    };
+    let passed = |files| {
+        let machine = machine(8, 8192, &[]);
+        passed(&machine, promised(files), need(1, 1024), &BTreeSet::new())
+    };
+    assert_eq!(passed(MAX_FILES - 2), None);
+    assert_eq!(passed(MAX_FILES - 1), Some(Reason::Files));
 }
 
 #[test]

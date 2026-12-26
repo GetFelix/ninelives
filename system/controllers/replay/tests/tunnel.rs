@@ -1,24 +1,38 @@
 //! The tunnel's list, in felixd's runtime.
 
+#![deny(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[path = "../runtime.rs"]
+#[allow(dead_code, reason = "the other controllers' tests use the rest")]
+mod runtime;
+
 use std::sync::OnceLock;
 
-use felixd_runtime::{Compiled, Emit, Input, Runtime, Stepped, Workload};
 use nl_tunnel_list::list::{List, principal};
 use nl_tunnel_list::machines::{KEY, Machines, OUTPUT};
 use nl_tunnel_list::report::{EVERY_MS, Report, STREAM};
 use nl_tunnel_list::{Key, MAX_MACHINES, Place};
 
-use super::{T, build, load, moved};
+use runtime::{Limits, Module, Record, T, Workload};
 
 const ISSUER: &str = "https://issuer.example";
 
-fn loaded(set: &[(&str, &str)]) -> Option<Workload> {
-    static BUILT: OnceLock<(Runtime, Compiled)> = OnceLock::new();
-    load(BUILT.get_or_init(|| build("nl-tunnel-workload")), set).ok()
+const SET: &[(&str, &str)] = &[("issuer", ISSUER)];
+
+fn module() -> &'static Module {
+    static BUILT: OnceLock<Module> = OnceLock::new();
+    BUILT.get_or_init(|| Module::build("nl-tunnel-workload"))
 }
 
 fn new() -> Workload {
-    loaded(&[("issuer", ISSUER)]).unwrap()
+    module().load(SET).unwrap()
 }
 
 /// What machine `n` says after it started for the `boot`th time.
@@ -44,29 +58,19 @@ fn run(
     by: &str,
     at: u64,
 ) -> Result<Option<String>, String> {
-    let input = Input {
+    let record = Record {
         stream: STREAM,
-        incarnation: 0,
-        offset,
-        timestamp_micros: at * 1000,
-        key: None,
-        payload: &r.write(),
-        publisher: Some(by),
-        response: None,
+        at,
+        key: String::new(),
+        payload: String::from_utf8(r.write()).unwrap(),
+        publisher: Some(by.to_owned()),
     };
-    match workload.step(input).unwrap() {
-        Stepped::Rejected { detail, .. } => Err(detail),
-        Stepped::Outputs(mut all) => {
-            assert!(all.len() <= 1);
-            Ok(all.pop().map(|emit| match emit {
-                Emit::Record(o) => {
-                    assert_eq!((&*o.name, o.key.as_deref()), (OUTPUT, Some(KEY.as_bytes())));
-                    String::from_utf8(o.payload).unwrap()
-                }
-                Emit::Request(r) => panic!("it asks for {}", r.kind),
-            }))
-        }
-    }
+    let mut out = runtime::run(workload, offset, &record)?;
+    assert!(out.len() <= 1);
+    Ok(out.pop().map(|(output, key, list)| {
+        assert_eq!((&*output, &*key), (OUTPUT, KEY));
+        list
+    }))
 }
 
 /// Two hours of four machines: one starts again, one goes and one speaks for
@@ -92,7 +96,7 @@ fn the_tunnels_list_is_the_librarys() {
                 .map_err(|e| e.word().to_owned());
             assert_eq!(run(&mut whole, offset, &r, &by, at), expected);
             assert_eq!(run(&mut again, offset, &r, &by, at), expected);
-            again = moved(&mut again, new());
+            again = module().restarted(&mut again, SET);
             lists += u32::from(matches!(expected, Ok(Some(_))));
             refused += u32::from(expected.is_err());
             offset += 1;
@@ -104,9 +108,13 @@ fn the_tunnels_list_is_the_librarys() {
 
 #[test]
 fn the_tunnels_settings() {
-    assert!(loaded(&[]).is_none());
-    assert!(loaded(&[("issuer", "")]).is_none());
-    assert!(loaded(&[("issuer", ISSUER), ("vlans", "1")]).is_none());
+    assert!(module().load(&[]).is_err());
+    assert!(module().load(&[("issuer", "")]).is_err());
+    assert!(
+        module()
+            .load(&[("issuer", ISSUER), ("vlans", "1")])
+            .is_err()
+    );
 }
 
 /// As many machines as there can be, all starting again at once: each writes
@@ -128,5 +136,5 @@ fn a_full_tunnel_stays_within_the_limits() {
         }
     }
     println!("{most} fuel at most");
-    assert!(most < super::Limits::default().fuel_per_call / 3);
+    assert!(most < Limits::default().fuel_per_call / 3);
 }

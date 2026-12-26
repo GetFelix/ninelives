@@ -8,23 +8,31 @@ admission accepted into what machines should do. What it decides is in its own c
 |---|---|
 | `shell` | felixd's workload contract 0.5 around a state: the bindings, the settings and the snapshots. Its `sys` module has the only `unsafe` but for the link section in each workload's own (0005) |
 | `ipam` | Networks, and an address for each VM's card ([guest-leases.md](../../docs/components/guest-leases.md)). It is `nl_ipam::controller` |
+| `vm-placement` | VMs and volumes, each on a machine ([vm-placement.md](../../docs/components/vm-placement.md)). It is `nl_vm_placement::controller` |
 | `tunnel` | Which machines private networks go to ([tunnel.md](../../docs/components/tunnel.md)). It is `nl_tunnel_list::list`, in [`tunnel/`](../tunnel/) |
 | `replay` | The tests, which run the modules in felixd's runtime |
 
 ## Running it
 
-None is deployed yet. The spec of `ipam`, in the namespace `system`, under that id:
+They aren't deployed yet. Their specs, in the namespace `system`, under the ids `ipam` and
+`vm-placement`:
 
-| | |
-|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out` |
-| Settings | `lease-seconds`, the responders' lease time |
-| Effects | none |
-| View | `out` |
+| | `ipam` | `vm-placement` |
+|---|---|---|
+| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `obs.vm-qemu`, `obs.storage-local` |
+| Settings | `lease-seconds`, the responders' lease time | `issuer`, as the issuer's assertions name it |
+| Effects | none | none |
+| View | `out` | `desired` |
 
-felixd's own admission lets no workload read its decisions, so this one is refused there. With
+felixd's own admission lets no workload read its decisions, so both are refused there. With
 NineLives' own ([#504](https://github.com/GetFelix/ninelives/issues/504)), whose policy
-shares them, it runs. Nothing writes the VMs' cards yet: that is vm-placement's workload.
+shares them, they run. The brokers have to record publishers, as for admission: without
+that `vm-placement` takes no driver's word.
+
+A restore costs the most fuel of all that either does. With 5,000 VMs and 15,000 volumes it
+is a little over half of what felixd gives by default. Before a cluster has 8,000, set
+`limits.snapshot_fuel` higher in `vm-placement`'s spec: it takes snapshots long after it can
+no longer be restored from one.
 
 `tunnel` reads `inputs.tunnel`, with the setting `issuer`, no effects and the view `out`. Its
 input is written by the machines and not by admission, so felixd's own admission takes it.
@@ -33,11 +41,12 @@ input is written by the machines and not by admission, so felixd's own admission
 
 ```sh
 cargo test --workspace
-cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload
+cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload
 ```
 
-The tests play two hours of requests and VMs, and compare what comes out with the controller's
-own functions, also with a new instance from a snapshot after every record. Another has 5,000
-VMs with two cards each on 1,000 networks, half of them waiting for one network that comes
-last, and no step takes a third of felixd's limit. `tunnel` has two hours of four machines and
-1,024 that all start at once.
+The tests play a small cluster's requests, and compare what comes out with the controllers' own
+functions, also with a new instance from a snapshot after every record. One runs both with
+drivers that do what they are told: a network and a VM by request, until the VM's machine is
+told to start it and its card has an address, and back to nothing. Two more have 5,000 VMs,
+and check how much of felixd's limits a step, a snapshot and a restore take.
+`tunnel` has two hours of four machines, and 1,024 that all start at once.

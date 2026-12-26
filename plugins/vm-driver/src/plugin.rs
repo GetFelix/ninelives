@@ -18,6 +18,7 @@ use felixd_driver::desired;
 use felixd_driver::reconcile::{Next, Plugin};
 use nl_vm_qemu::{Claim, History, Qemu, Step, VmId, VmSpec, next};
 
+use crate::machine::Machine;
 use crate::wire;
 
 /// What the host can say of one VM, at one moment.
@@ -97,11 +98,13 @@ pub trait Hypervisor: Send + Sync {
 /// The VM plugin over a host.
 pub struct VmPlugin<H> {
     pub host: H,
+    /// What VMs may have of the machine.
+    pub machine: Machine,
 }
 
 impl<H> VmPlugin<H> {
-    pub fn new(host: H) -> Self {
-        Self { host }
+    pub fn new(host: H, machine: Machine) -> Self {
+        Self { host, machine }
     }
 }
 
@@ -143,7 +146,7 @@ pub fn decide(
     };
     // Off the host's index: as deleted, so the VM is stopped here first.
     let wanted = match (placed, desired) {
-        (false, _) | (true, Some(desired::Desired::Deleted)) => None,
+        (false, _) | (true, Some(desired::Desired::Deleted { .. })) => None,
         (true, None) => return (None, Next::Wait),
         (true, Some(desired::Desired::Set { version, value })) => {
             match wire::vm_desired(&id, *version, value) {
@@ -269,4 +272,4 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

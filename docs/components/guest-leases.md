@@ -1,6 +1,6 @@
 # Guest address leases (IPAM)
 
-Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` without a source of leases; this page decides where leases come from. The controller is built in [`plugins/ipam/`](../../plugins/ipam/), and the felixd workload around it in [`system/controllers/`](../../system/controllers/). It isn't deployed: it needs NineLives' own admission ([#504](https://github.com/GetFelix/ninelives/issues/504)), and vm-placement's workload to write the VMs' cards.
+Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` without a source of leases; this page decides where leases come from. The controller is built in [`plugins/ipam/`](../../plugins/ipam/), and the felixd workload around it in [`system/controllers/`](../../system/controllers/). It isn't deployed: it needs NineLives' own admission ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
 ## What it does
 

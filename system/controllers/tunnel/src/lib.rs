@@ -63,7 +63,7 @@ impl Program for Tunnel {
             .map_err(|refused| unreadable(refused.word()))?;
         let written = list.map(|list| {
             let key = machines::KEY.to_owned();
-            record(machines::OUTPUT, key, Some(list.write()))
+            record(machines::OUTPUT, key, Some(list.write().into_bytes()))
         });
         Ok(written.into_iter().collect())
     }

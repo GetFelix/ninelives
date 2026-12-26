@@ -1199,6 +1199,11 @@ impl Store {
         Ok(out)
     }
 
+    /// The bytes that the store may promise to volumes.
+    pub fn capacity(&self) -> u64 {
+        self.capacity
+    }
+
     /// The pool's facts, from the records and the files.
     pub fn facts(&self) -> Result<Facts, StepError> {
         let mut facts = Facts {

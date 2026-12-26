@@ -913,6 +913,42 @@ fn many_that_wait_have_their_turn_at_the_next_records() {
     assert!(l.vm(6, "other", None).is_empty());
 }
 
+/// A network that is full, with many cards that wait on it, and is changed again
+/// and again doesn't keep the cards of another from their turn.
+#[test]
+fn a_network_that_keeps_changing_holds_up_no_other() {
+    let mut l = Log::new();
+    let card = |network: &str, n: usize| NicAsk {
+        mac: [2, 0, 0, 0, (n >> 8) as u8, n as u8],
+        ..on(network, 0, None)
+    };
+    let small = |vlan, net: &str, last| Network {
+        vlan,
+        subnet: ip(&format!("{net}.0")),
+        prefix: 24,
+        gateway: None,
+        dns: vec![],
+        pool: (ip(&format!("{net}.10")), ip(&format!("{net}.{last}"))),
+        responder: ip(&format!("{net}.2")),
+        ..prod()
+    };
+    let mut a = small(130, "10.66.0", 10);
+    l.request(1, "a", Some(a.clone()));
+    for n in 0..300 {
+        l.vm(1, &format!("vm{n:03}"), Some(vec![card("a", n)]));
+    }
+    l.vm(1, "late", Some(vec![card("b", 400)]));
+    l.request(2, "a", Some(a.clone()));
+    let mut seen = l.request(2, "b", Some(small(131, "10.77.0", 20)));
+    for n in 0..3 {
+        a.dns = vec![ip("10.66.0.3"); n % 2];
+        let out = l.request(3, "a", Some(a.clone()));
+        assert!(matches!(out[0], Outcome::NetworkEntry { .. }));
+        seen.extend(out);
+    }
+    assert!(summary(&seen).contains(&"late/0 10.77.0.10".to_owned()));
+}
+
 /// Any history: a card with no address of its own gets the lowest of the pool
 /// that is neither leased nor in quarantine, and one that waits for room does
 /// so only while there is none.

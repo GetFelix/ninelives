@@ -138,11 +138,11 @@ impl<P: Program> state::Guest for Shell<P> {
 
 /// A record of the output `name`. Without a value its key is taken out of a
 /// view.
-pub fn record(name: &str, key: String, value: Option<String>) -> Output {
+pub fn record(name: &str, key: String, value: Option<Vec<u8>>) -> Output {
     Output::Record(Addressed {
         name: name.to_owned(),
         key: Some(key.into_bytes()),
-        payload: value.unwrap_or_default().into_bytes(),
+        payload: value.unwrap_or_default(),
     })
 }
 

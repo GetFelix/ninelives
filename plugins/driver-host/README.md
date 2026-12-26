@@ -4,10 +4,15 @@ The host loop of a NineLives plugin's driver ([#264](https://github.com/GetFelix
 
 | Item | Does |
 |---|---|
-| `HostPlugin` | What the loop needs of a plugin beyond felixd-driver's `Plugin`: its name, the resource keys its list names, what of a resource is on this machine (here, fenced), what is here, and a drain without the claim |
-| `run` | Claims the host (`<host>.<plugin>`), opens its action log, follows `<plugin>.host.<host>` from the newest version acted on (kept in `Config::state`, never followed back), and runs a task per resource listed, or still here and not listed. A resource off the list is acted on only once the list was read again at no lower version and still leaves it off (`Stops`, #478) |
+| `HostPlugin` | What the loop needs of a plugin beyond felixd-driver's `Plugin`: its name, what the machine has for its resources, the resource keys its list names, what of a resource is on this machine (here, fenced), what is here, and a drain without the claim |
+| `run` | Claims the host (`<host>.<plugin>`), opens its action log, says what the machine has, follows `<plugin>.host.<host>` in the controller's view from the newest version acted on (kept in `Config::state`, never followed back), and runs a task per resource listed, or still here and not listed. A resource off the list is acted on only once the list was read again at no lower version and still leaves it off (`Stops`, #478). Every minute it asks again what the machine has, and says it if it changed, and settles the steps left open on resources that are no longer here |
+| `Config`, `placement` | What a driver is started with, below |
 | `resource_task` | One resource: claims it, holds the claim and runs felixd-driver's `Resource::run`; tried again when its loop fails; drained without the claim when another host holds it at an epoch or its target fenced this host; waits out a claim an earlier run on this host left |
 | `Roster`, `Stops`, `read_floor`, `raise_floor` | The loop's bookkeeping, tested without Felix |
+
+**What a driver is started with.** Its machine's name and incarnation (from the node certificate); its own Felix token, as `nl/<machine>/<incarnation>/<plugin>`, since the controller takes nothing from another; a name for the run; a directory it keeps; and two namespaces. In `namespace`, the one that the machine's felixd agent is a node of, it holds its claims and writes its action log and observed entries (`felixd init --grant-driver <plugin>` there, and felixd's `driver_host_policies` for each machine's principal). In `control`, which is `system`, it reads the controller's view and output and publishes its events, and may do nothing else ([vm-placement.md](../../docs/components/vm-placement.md#a-machines-drivers)).
+
+**Not yet:** a test against a broker, which felixd's own runtime has for the parts below this loop.
 
 ```
 cargo test

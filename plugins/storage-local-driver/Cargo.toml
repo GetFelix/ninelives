@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 anyhow = "1.0.104"
 # felixd's driver runtime, at the commit the VM driver pins.
-felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "96d471e0a8f15a7cee28f7779db93c304bfee5ad" }
+felixd-driver = { git = "https://github.com/GetFelix/felixd", rev = "bfd2f0b88d09bc916353fa59e3db12afa5584ae1" }
 # The volume store whose steps the driver takes.
 nl-storage-local = { path = "../storage-local" }
 # The host loop, shared with the VM driver.

@@ -55,7 +55,7 @@ IMAGE = re.compile(
 # profile, the kernel options it adds, the volumes partition (its templates
 # and PID 1's side), and the scripts that make a profile's image differ.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$)|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$)|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening)\.py$|"
     r"scripts/(image-build|kernel_build)\.sh$|tools/image\.sh$|\.github/workflows/ci\.yml$)")

@@ -72,7 +72,8 @@ the other side takes.
 |---|---|---|---|
 | `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
-| `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from | `nl-vm-placement` |
+| `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from, `volume.snapshot` on the volume whose snapshot it is made from | `nl-vm-placement` |
+| `volume/snapshot`, `volume/delete-snapshot`, `volume/rollback` | `volume.snapshot`, the same, `volume.rollback` | | `nl-vm-placement` |
 | `image/create`, `image/finish`, `image/upload-links` | `image.upload` | | `nl-vm-images` |
 | `image/delete`, `image/delete-link` | `image.delete` | | `nl-vm-images` |
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
@@ -130,7 +131,7 @@ act on theirs without knowing of apps.
 | Word | When |
 |---|---|
 | `invalid_body`, `invalid_key` | It doesn't read, or has a field nothing here knows. A request never means less than the person asked |
-| `not_supported` | The form has room for it and nothing does it yet: a volume from a snapshot or with two copies. Somebody who asked would believe it was done |
+| `not_supported` | The form has room for it and nothing does it yet: a volume with two copies. Somebody who asked would believe it was done |
 | `changed_since` | A later request about the key was accepted than the one in `if` |
 | `one_at_a_time`, `past` | A machine: [below](#invariants). Its deadline has passed |
 | `exists`, `no_such`, `not_running`, `another_entry`, … | An app, a library entry or an alert rule: these are admission's decisions and nothing else, so it knows ([apps.md](apps.md#starting-and-stopping), [library.md](library.md#requests)) |

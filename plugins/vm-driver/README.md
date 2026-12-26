@@ -20,6 +20,8 @@ So far:
 
 **Which VMs a host runs.** The placement controller writes one entry per host in its view `desired`, listing the VMs placed there, and the driver follows that one key with felixd-driver's tracker, then claims `vm-qemu.vm.<id>` for each VM it lists. The driver never needs to list the view.
 
+| `service`, `nl-vm-driver` (`src/main.rs`) | The service: `--state DIR --slots N --children DIR`, and the run directory, the attach and taps sockets, the OVMF variable store's template, the console proxy's and the app peer's uids, what the machine keeps (`--keep-vcpus`, `--keep-memory-mib`), its labels and the namespace where its felixd agent is a node (`default`) as flags with defaults; the machine's name and incarnation (`FELIXD_NODE_ID`, `NINELIVES_INCARNATION`) and Felix's settings from the environment. The pool socket is stdin. It adopts what an earlier run left, says what VMs may have (online processors, `MemTotal`, the pool group's `memory.max`, less what it keeps), serves the console and app sockets on threads of their own when their uids are given, and runs the host loop, started again 5 seconds after it fails. VMs stay in their slots when it stops |
+
 **Not yet:** a slot's memory and CPU limits set from the spec before each start; the service in the image; and a test of the host loop against a broker (felixd's broker tests need `FELIX_BROKERS`). Until then `host/tests/controller.rs` runs the placement controller with this driver and storage-local's: what each writes is what the others read, from a request to a running VM and back. felixd-driver is pinned to a commit on felixd's main (bfd2f0b), and moves to a felixd tag once one holds it.
 
 ```

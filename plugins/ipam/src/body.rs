@@ -12,7 +12,7 @@ use std::net::Ipv4Addr;
 use serde_json::{Map, Value};
 
 use crate::alloc::NetworkAsk;
-use crate::{Kind, LAN_VLAN, NetworkError};
+use crate::{Kind, LAN_VLAN, NetworkError, TUNNELS, VLANS};
 
 /// Why a body was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,8 +73,12 @@ fn checked(ask: &NetworkAsk, kind: Kind) -> Result<(), BodyError> {
     let vlan = match (kind, ask.vlan) {
         (Kind::Lan, Some(_)) => return Err(BodyError::LanVlan),
         (Kind::Lan, None) => LAN_VLAN,
-        // Without one the controller picks it, always a good one.
-        (Kind::Private, vlan) => vlan.unwrap_or(1),
+        // Without one the controller picks a number, always a good one.
+        (Kind::Private, None) => *TUNNELS.start(),
+        (Kind::Private, Some(vlan)) if !VLANS.contains(&vlan) => {
+            return Err(BodyError::Network(NetworkError::Vlan));
+        }
+        (Kind::Private, Some(vlan)) => vlan,
     };
     ask.network(kind, vlan).map_err(BodyError::Network)?;
     Ok(())

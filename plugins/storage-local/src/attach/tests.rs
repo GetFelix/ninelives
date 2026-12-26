@@ -557,3 +557,19 @@ fn the_list_comes_in_pages() {
     assert_eq!((entries.len(), more), (4, false));
     assert_eq!(entries[0].volume, id("vm16-root"));
 }
+
+#[test]
+fn wait_says_when_a_request_is_waiting_without_the_store() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &[("web-1", "web-1-root")]);
+    let uid = my_uid(&dir);
+    let (mut service, client) = serve(&dir, uid);
+    // The connection is waiting to be accepted.
+    assert!(service.wait(Some(Duration::from_secs(5))).unwrap());
+    service.turn(&mut store, Some(Duration::ZERO)).unwrap();
+    assert!(!service.wait(Some(Duration::from_millis(10))).unwrap());
+    client.send(&Request::List { after: None }.encode(), None);
+    assert!(service.wait(Some(Duration::from_secs(5))).unwrap());
+    service.turn(&mut store, Some(Duration::ZERO)).unwrap();
+    assert!(client.recv().is_some());
+}

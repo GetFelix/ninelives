@@ -6,16 +6,16 @@
 //! timeout is the caller's, so a browser that sends slowly is dropped
 //! (W5: a dropped connection loses nothing).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::call::{self, Address, Reply};
+use crate::call::{self, Address, MOST_BODY, Reply};
 use crate::files;
 use crate::request::{self, Bad, Head};
 use crate::site::Site;
@@ -35,34 +35,75 @@ pub trait Log: Sync {
     fn now_micros(&self) -> u64;
 }
 
-/// How many calls wait for an answer at once, for the address. Past it, 503
+/// How many calls wait for an answer at once, for the gateway. Past it, 503
 /// at once, so one slow program doesn't hold up the gateway.
 pub const WAITING: usize = 256;
 
-/// Calls a second one client address may send, and in a burst.
+/// Calls a second one client address may send to an address that says
+/// nothing else, and in a burst.
 pub const PER_CLIENT: (u32, u32) = (10, 40);
+
+/// An address's bursts are this many seconds of its rate.
+const BURST_S: u32 = 4;
 
 /// The most requests one connection carries before it is closed.
 const PER_CONNECTION: usize = 1000;
 
 /// What every connection shares.
 pub struct Gateway<'a, L> {
-    pub address: Address,
-    pub site: Option<Site>,
     pub log: &'a L,
+    open: RwLock<BTreeMap<String, Arc<Served>>>,
     waiting: AtomicUsize,
+}
+
+/// One open address, with what it has served.
+struct Served {
+    address: Address,
+    site: Option<Site>,
     buckets: Mutex<HashMap<IpAddr, (f64, Instant)>>,
 }
 
 impl<'a, L: Log> Gateway<'a, L> {
-    pub fn new(address: Address, site: Option<Site>, log: &'a L) -> Self {
+    /// A gateway with no address open: every request is 421 until one is.
+    pub fn new(log: &'a L) -> Self {
         Gateway {
+            log,
+            open: RwLock::new(BTreeMap::new()),
+            waiting: AtomicUsize::new(0),
+        }
+    }
+
+    /// Opens `address`, or replaces it as it was, with its own new limits.
+    /// A request already under way finishes as it began.
+    pub fn open(&self, address: Address, site: Option<Site>) {
+        let served = Arc::new(Served {
             address,
             site,
-            log,
-            waiting: AtomicUsize::new(0),
             buckets: Mutex::new(HashMap::new()),
-        }
+        });
+        let mut open = self.open.write().unwrap_or_else(|e| e.into_inner());
+        open.insert(served.address.host.clone(), served);
+    }
+
+    pub fn close(&self, host: &str) {
+        let mut open = self.open.write().unwrap_or_else(|e| e.into_inner());
+        open.remove(host);
+    }
+
+    /// The host names open now.
+    pub fn hosts(&self) -> Vec<String> {
+        let open = self.open.read().unwrap_or_else(|e| e.into_inner());
+        open.keys().cloned().collect()
+    }
+
+    pub fn is_open(&self, host: &str) -> bool {
+        let open = self.open.read().unwrap_or_else(|e| e.into_inner());
+        open.contains_key(host)
+    }
+
+    fn served(&self, host: &str) -> Option<Arc<Served>> {
+        let open = self.open.read().unwrap_or_else(|e| e.into_inner());
+        open.get(host).cloned()
     }
 
     /// Serves `connection` from `client` until it closes, errs or has carried
@@ -71,7 +112,9 @@ impl<'a, L: Log> Gateway<'a, L> {
         let mut read = Vec::new();
         for _ in 0..PER_CONNECTION {
             let (head, taken) = loop {
-                match request::parse(&read, self.address.body) {
+                // The largest any address takes; its own is checked below,
+                // once the head names it.
+                match request::parse(&read, MOST_BODY) {
                     Ok(Some(found)) => break found,
                     Ok(None) => {}
                     Err(bad) => return refuse(connection, bad),
@@ -81,6 +124,14 @@ impl<'a, L: Log> Gateway<'a, L> {
                 }
             };
             read.drain(..taken);
+            // An address that isn't open is answered 421 below, its body
+            // read as any other's.
+            let most = self
+                .served(&head.host)
+                .map_or(MOST_BODY, |s| s.address.body);
+            if head.length > most {
+                return refuse(connection, Bad::TooLarge);
+            }
             let length = usize::try_from(head.length).map_err(|_| io::ErrorKind::InvalidData)?;
             while read.len() < length {
                 if !fill(connection, &mut read)? {
@@ -99,16 +150,16 @@ impl<'a, L: Log> Gateway<'a, L> {
 
     /// What `head` and `body` are answered with.
     pub fn reply(&self, head: &Head, body: &[u8], client: IpAddr) -> Reply {
-        if head.host != self.address.host {
+        let Some(served) = self.served(&head.host) else {
             return Reply::own(421, &json!({"detail": "this address isn't served here"}));
-        }
-        if let Some(route) = self.address.route(&head.path) {
-            if !self.allowed(client) {
+        };
+        if let Some(route) = served.address.route(&head.path) {
+            if !served.allowed(client) {
                 return Reply::own(429, &json!({"detail": "too many calls; wait a moment"}));
             }
-            return self.call(route, head, body);
+            return self.call(&served.address, route, head, body);
         }
-        let Some(site) = &self.site else {
+        let Some(site) = &served.site else {
             return Reply::own(404, &json!({"detail": "nothing is here"}));
         };
         let target = match &head.query {
@@ -127,10 +178,10 @@ impl<'a, L: Log> Gateway<'a, L> {
         }
     }
 
-    fn call(&self, route: &call::Route, head: &Head, body: &[u8]) -> Reply {
+    fn call(&self, address: &Address, route: &call::Route, head: &Head, body: &[u8]) -> Reply {
         let id = self.log.id();
         let now = self.log.now_micros();
-        let record = call::call(&self.address, route, head, body, &id, now);
+        let record = call::call(address, route, head, body, &id, now);
         let Some(_slot) = Slot::take(&self.waiting) else {
             return Reply::own(
                 503,
@@ -140,7 +191,7 @@ impl<'a, L: Log> Gateway<'a, L> {
         if self.log.publish(&route.to, record).is_err() {
             return call::unavailable(&id);
         }
-        let wait = Duration::from_secs(self.address.by_s.min(call::BY_S));
+        let wait = Duration::from_secs(address.by_s.min(call::BY_S));
         let key = call::answer_key(&route.to, self.log.principal(), &id);
         let until = Instant::now()
             .checked_add(wait)
@@ -150,11 +201,14 @@ impl<'a, L: Log> Gateway<'a, L> {
             None => call::timed_out(&id),
         }
     }
+}
 
-    /// Whether `client` may send another call now: a bucket of
-    /// [`PER_CLIENT`] per address, so one stranger can't fill the log.
+impl Served {
+    /// Whether `client` may send another call now: a bucket of the address's
+    /// rate per client address, so one stranger can't fill the log.
     fn allowed(&self, client: IpAddr) -> bool {
-        let (rate, burst) = PER_CLIENT;
+        let rate = self.address.per_s.max(1);
+        let burst = rate.saturating_mul(BURST_S);
         let now = Instant::now();
         let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if buckets.len() > 100_000 {

@@ -33,8 +33,18 @@ skip = [
     # ring 0.17 takes getrandom 0.2, beside the 0.4 that felix-client's ahash
     # and rand take, as in fx.
     { crate = "getrandom@0.2.17", reason = "ring 0.17 and the join, beside ahash's and rand's 0.4" },
+    # RustCrypto's 0.10 generation under felixd-core, beside the 0.11 the
+    # sites' hashes use, as in fx.
+    { crate = "sha2@0.10.9", reason = "sha2 0.10 under felixd-core" },
+    { crate = "digest@0.10.7", reason = "sha2 0.10 under felixd-core" },
+    { crate = "block-buffer@0.10.4", reason = "sha2 0.10 under felixd-core" },
+    { crate = "crypto-common@0.1.7", reason = "sha2 0.10 under felixd-core" },
+    { crate = "cpufeatures@0.2.17", reason = "sha2 0.10 under felixd-core" },
 ]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# felixd-core, which is not published to crates.io: nl-web reads admission's
+# output records with it.
+allow-git = ["https://github.com/GetFelix/felixd"]

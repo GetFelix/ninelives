@@ -23,6 +23,7 @@ fn address() -> Address {
         headers: vec!["x-request-kind".into(), "cookie".into()],
         by_s: 60,
         body: BODY,
+        per_s: 10,
     }
 }
 

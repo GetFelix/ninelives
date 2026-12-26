@@ -11,6 +11,7 @@
 //! - [`request`]: a browser's request, read strictly.
 //! - [`call`]: a request under a `calls` path as a call to a program, and its
 //!   answer as what the browser gets.
+//! - [`opened`]: the open addresses, as admission's decisions say.
 //! - [`serve`]: one connection, with the log behind a trait.
 //!
 //! Neither files nor live views write to the log. Everything here but
@@ -29,6 +30,7 @@ pub mod files;
 pub mod headers;
 pub mod host;
 pub mod live;
+pub mod opened;
 pub mod request;
 pub mod serve;
 pub mod site;

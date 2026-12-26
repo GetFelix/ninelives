@@ -27,12 +27,15 @@ sha2 = { version = "0.11.3", default-features = false }
 # tools/reader uses. The library stays without them.
 anyhow = { version = "1.0.100", optional = true }
 felix-client = { version = "=0.8.1", optional = true }
+# Reads the records of admission's output stream, as fx and the reader do.
+# The commit of felixd's tag v0.2.0-preview.5. A tag can be moved.
+felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e", optional = true }
 tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "time"], optional = true }
 # A private key is wiped when it is dropped.
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [features]
-service = ["dep:anyhow", "dep:felix-client", "dep:tokio"]
+service = ["dep:anyhow", "dep:felix-client", "dep:felixd-core", "dep:tokio"]
 
 [[bin]]
 name = "nl-web"

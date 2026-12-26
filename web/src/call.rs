@@ -76,6 +76,9 @@ pub struct Address {
     pub by_s: u64,
     /// The largest body taken, at most [`MOST_BODY`].
     pub body: u64,
+    /// Calls a second from one client address, in bursts of four times as
+    /// many.
+    pub per_s: u32,
 }
 
 impl Address {

@@ -105,6 +105,7 @@ fn address() -> Address {
         headers: Vec::new(),
         by_s: 30,
         body: BODY,
+        per_s: PER_CLIENT.0,
     }
 }
 
@@ -166,7 +167,8 @@ fn a_call_is_published_and_its_answer_sent_back() {
             ),
         ),
     );
-    let gateway = Gateway::new(address(), Some(site()), &fake);
+    let gateway = Gateway::new(&fake);
+    gateway.open(address(), Some(site()));
     let replies = exchange(
         &gateway,
         &format!(
@@ -191,7 +193,8 @@ fn a_call_is_published_and_its_answer_sent_back() {
 fn what_a_program_never_answers_is_the_gateways_own() {
     // No answer by `by`, and a publish that didn't land.
     let fake = Fake::default();
-    let gateway = Gateway::new(address(), None, &fake);
+    let gateway = Gateway::new(&fake);
+    gateway.open(address(), None);
     let replies = exchange(&gateway, &format!("GET /api/x HTTP/1.1\r\n{HOST}\r\n"));
     assert_eq!(replies[0].0, 504);
     assert!(replies[0].1.contains("c-0"));
@@ -199,7 +202,8 @@ fn what_a_program_never_answers_is_the_gateways_own() {
         refuse: true,
         ..Fake::default()
     };
-    let gateway = Gateway::new(address(), None, &refusing);
+    let gateway = Gateway::new(&refusing);
+    gateway.open(address(), None);
     let replies = exchange(&gateway, &format!("GET /api/x HTTP/1.1\r\n{HOST}\r\n"));
     assert_eq!(replies[0].0, 503);
     // Another host, and no site.
@@ -217,7 +221,8 @@ fn a_smuggled_request_is_never_published() {
         echo: Some(json!({"status": 200})),
         ..Fake::default()
     };
-    let gateway = Gateway::new(address(), None, &fake);
+    let gateway = Gateway::new(&fake);
+    gateway.open(address(), None);
     let replies = exchange(
         &gateway,
         &format!(
@@ -238,7 +243,8 @@ fn one_client_can_only_call_so_often() {
         echo: Some(json!({"status": 200})),
         ..Fake::default()
     };
-    let gateway = Gateway::new(address(), Some(site()), &fake);
+    let gateway = Gateway::new(&fake);
+    gateway.open(address(), Some(site()));
     let burst = PER_CLIENT.1 as usize;
     let many: String = (0..burst + 5)
         .map(|_| format!("GET /api/x HTTP/1.1\r\n{HOST}\r\n"))
@@ -254,4 +260,39 @@ fn one_client_can_only_call_so_often() {
     assert_eq!(fake.published.lock().unwrap().len(), burst);
     let replies = exchange(&gateway, &format!("GET / HTTP/1.1\r\n{HOST}\r\n"));
     assert_eq!(replies[0].0, 200);
+}
+
+/// Each open address is its own: a host that isn't open is 421, a closed one
+/// is too, and each takes the bodies its own limit allows.
+#[test]
+fn each_address_is_served_by_its_own_name() {
+    let fake = Fake {
+        echo: Some(json!({"status": 200})),
+        ..Fake::default()
+    };
+    let gateway = Gateway::new(&fake);
+    let status = |text: &str| exchange(&gateway, text)[0].0;
+    let ask = |host: &str, body: usize| {
+        format!(
+            "POST /api/ HTTP/1.1\r\nhost: {host}\r\ncontent-length: {body}\r\n\r\n{}",
+            "x".repeat(body)
+        )
+    };
+    assert_eq!(status(&ask("desk.example", 0)), 421);
+    gateway.open(address(), None);
+    let small = Address {
+        host: "notes.example".into(),
+        body: 4,
+        ..address()
+    };
+    gateway.open(small, None);
+    assert_eq!(gateway.hosts(), ["desk.example", "notes.example"]);
+    assert_eq!(status(&ask("desk.example", 10)), 200);
+    assert_eq!(status(&ask("notes.example", 4)), 200);
+    assert_eq!(status(&ask("notes.example", 10)), 413);
+    assert_eq!(status(&ask("other.example", 0)), 421);
+    gateway.close("desk.example");
+    assert_eq!(status(&ask("desk.example", 0)), 421);
+    let published = fake.published.lock().unwrap();
+    assert_eq!(published.len(), 2);
 }

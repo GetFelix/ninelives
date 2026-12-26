@@ -373,6 +373,9 @@ says so before it is sent.
 
 ## As built: piece 1
 
+Piece 2 replaced the config's one address with admission's decisions; the rest
+holds.
+
 `nl-web <config.json>` serves one address, to `anyone`, with a certificate and
 its key read from PEM files at start, a site's tar if the config names one, and
 calls under its `calls` paths. It publishes each call to `wl.<to>.in` with its own
@@ -391,9 +394,47 @@ config names. Where it differs from the text above, or says more:
   429; at most 256 calls wait at once, then 503; 1,024 connections, 1,000
   requests each, 10 s without a byte either way.
 - **Not yet:** sign-in and `as` (piece 6), `Idempotency-Key` (with sign-in, as
-  it is ignored for `anyone`), live views over the connection, more than one
-  address, `web/open` (piece 2), renewal (`nl-web-certs`), and the `edge`
-  profile's sandbox (piece 5).
+  it is ignored for `anyone`), live views over the connection, renewal
+  (`nl-web-certs`), and the `edge` profile's sandbox (piece 5).
+
+## As built: piece 2
+
+Admission's rules for `ninelives:web/open@1` and `web/close@1` are in
+`system/admission/src/web.rs` ([admission.md](admission.md)). `nl-web` no longer
+has an address of its own: it reads admission's output stream, `wl.admission.out`
+in the system namespace, from its first record and then as decisions come
+(`web/src/opened.rs`), opens each address that a granted `web/open` names and
+closes it on `web/close`. felixd keeps that stream whole (`keeps_output`), so
+every gateway that reads it agrees on what is open, and none needs anything but
+its token to start. Where it differs from the text above, or says more:
+
+- **Targets.** A call's `to`, and a live view's `program`, is the workload's id
+  as the app's items name it (`receipts-desk`), and admission takes only the
+  app's own.
+- **The body**, beside the fields above: `headers`, the header names passed on
+  beside the gateway's own (16 at most, in lower case, never `cookie`,
+  `authorization`, `forwarded` or another that says who or where the browser
+  is), and `limits`: `per_person_s`, calls a second from one person, which is a
+  client address for `anyone` (10 by default, 100 at most, bursts of four
+  seconds' worth); `by_s`, how long a call waits (30 by default and at most);
+  `body_kib` (1,024 by default, 4,096 at most). Admission refuses anything else.
+- **Checked twice.** The gateway reads each granted body again and serves
+  nothing it wouldn't have let open: an address whose body doesn't read here, or
+  whose `who` isn't `anyone`, stays closed and the service says why. A decision
+  is applied once, so a copy of an old one changes nothing.
+- **Certificates** are read from `nl-web-certs`' directory, `<host>.pem`, for the
+  name the browser asks for and only while it is open, checked as `kept` checks
+  them, and read again after a minute so a renewal needs no restart. A name with
+  none gets no TLS at all.
+- **Sites** are read from a directory as `<hex of the sha256>.tar` and served only
+  if the hash matches. Until the tar is there the address serves its calls and
+  `404` for files, and the gateway tries again every 30 s. Fetching it from the
+  images' store comes with the `edge` image (piece 5).
+- **Waiting calls**: 256 at most for the gateway, whichever addresses they are for.
+- **Its grants**: `stream.publish` on the apps' `wl.<id>.in`, `cache.read` on
+  `views`, and `stream.subscribe` on `wl.admission.out`, nothing more.
+- **Live views** are kept with the address and not served yet (piece 3's half
+  in `nl-web`).
 
 ## Open questions
 

@@ -17,7 +17,7 @@ The web gateway ([web-gateway.md](../docs/components/web-gateway.md), [#548](htt
 | `certs::plan` | Which name is due, and when a failure is tried again |
 | `certs::port80` | What port 80 answers |
 
-`nl-web` (`src/bin/nl-web/`) is the service: `nl-web <config.json>` serves one address to anyone, over TLS with a certificate from a file, and sends calls to programs on the log with its own Felix token ([As built](../docs/components/web-gateway.md#as-built-piece-1)). Outside `certs` and that service, everything is a function of its arguments: no socket, no clock, no file. A site's tar and a request's path come from outside the cluster, so both are read with limits, and what is unclear is refused.
+`nl-web` (`src/bin/nl-web/`) is the service: `nl-web <config.json>` serves every address admission opened (`ninelives:web/open@1`), to anyone, over TLS with each name's certificate from `nl-web-certs`' directory, and sends calls to programs on the log with its own Felix token ([As built](../docs/components/web-gateway.md#as-built-piece-2)). Outside `certs` and that service, everything is a function of its arguments: no socket, no clock, no file. A site's tar and a request's path come from outside the cluster, so both are read with limits, and what is unclear is refused.
 
 ```
 cargo test

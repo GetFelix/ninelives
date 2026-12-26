@@ -1,6 +1,7 @@
 //! The log, as the gateway reaches it: it publishes calls with its own
-//! token and reads its answers from cache `views`. It calls `publish_batch`
-//! and `cache_get`, and nothing else.
+//! token, reads its answers from cache `views`, and reads admission's
+//! decisions. It calls `publish_batch`, `cache_get` and `read`, and nothing
+//! else.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,6 +20,17 @@ use crate::config;
 /// How long a publish may take before the gateway says it is unsure.
 const PUBLISH: Duration = Duration::from_secs(5);
 
+/// Admission's output stream, in the system namespace, and how many of its
+/// records are read at a time.
+const DECISIONS: &str = "wl.admission.out";
+const PAGE: u32 = 256;
+
+/// Records of admission's output stream, and where the next read starts.
+pub(crate) struct Decisions {
+    pub(crate) records: Vec<(u64, Vec<u8>)>,
+    pub(crate) next: u64,
+}
+
 struct TokenFile(std::path::PathBuf);
 
 impl TokenProvider for TokenFile {
@@ -35,6 +47,7 @@ pub(crate) struct Felix {
     handle: tokio::runtime::Handle,
     tenant: String,
     namespace: String,
+    system: String,
     principal: String,
     random: SystemRandom,
 }
@@ -72,8 +85,29 @@ impl Felix {
             handle: runtime.handle().clone(),
             tenant: felix.tenant.clone(),
             namespace: felix.namespace.clone(),
+            system: felix.system.clone(),
             principal: felix.principal.clone(),
             random: SystemRandom::new(),
+        })
+    }
+
+    /// Admission's decisions from offset `from` on: a page, empty once the
+    /// stream has none past it yet.
+    pub(crate) fn decisions(&self, from: u64) -> Result<Decisions> {
+        let read = self
+            .client
+            .read(&self.tenant, &self.system, DECISIONS, 0, from, None, PAGE);
+        let page = self
+            .handle
+            .block_on(async { tokio::time::timeout(Duration::from_secs(10), read).await })
+            .context("no word from Felix in time")??;
+        Ok(Decisions {
+            records: page
+                .records
+                .into_iter()
+                .map(|r| (r.offset, r.payload.to_vec()))
+                .collect(),
+            next: page.next_offset,
         })
     }
 }

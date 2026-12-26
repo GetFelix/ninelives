@@ -18,6 +18,9 @@ thing and give the same reasons.
 | `start(log, intake, start, module, wait)` | Checks both again, asks once, and waits for admission's decision and the spec record |
 | `ask(log, intake, module, request, wait, as_asked)` | One request on `sys.intake` and its answer, for a caller that makes its own request |
 | `typed::send(control, intake, request, wait)` | One typed request on `sys.intake` in `system`, admission's decision, and the answer of the controller that carries it out (`vm-placement` or `ipam`), keyed by the decision's offset; a refusal's word and reason |
+| `typed::decide(control, intake, request, wait)` | The same for a request nobody answers on a stream of its own, an app's: admission's decision settles it |
+| `stored(log, hash)` | A module in `modules`: its length and whether its chunks are keyed, or why it can't be started from, for a start of an app's programs |
+| `library::find_version(control, publisher, name, version)` | One version of an entry: the newest under its own name, or an older one under `<name>@<version>` |
 | `vm::reconfigure(vm, described, disks, change)` | The `ninelives:vm/reconfigure@1` that attaches or detaches one volume or network, or sets another number of vCPUs or MiB: the VM's description whole, each disk by its volume, with `if` |
 | `vm::by_volume(described, disks)` | The description as a reconfigure names it, every disk by its volume, for `fx vm describe` |
 

@@ -230,7 +230,7 @@ def main():
             run("mkfs.xfs", "-f", "-q", "-m", "reflink=1", "-s", "size=4096", a.disk)
             root = pathlib.Path(tempfile.mkdtemp(prefix="live-snapshots-"))
             run("mount", a.disk, str(root))
-            stack.callback(lambda: subprocess.run(["umount", str(root)]))
+            stack.callback(lambda: subprocess.run(["umount", str(root)], check=False))
         else:
             root = pathlib.Path(a.dir)
         work = root / "live-snapshots"

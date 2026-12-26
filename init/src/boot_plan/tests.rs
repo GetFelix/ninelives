@@ -10,6 +10,7 @@ enum Call {
     OpenConfigPartition,
     DataDir(String),
     TpmDevice(tpm::Access),
+    Volumes,
     PtpDevice(u32),
     EventLog(tpm::Holder),
     RunNode(&'static str),
@@ -63,6 +64,7 @@ struct Fake {
     tpm_device: Result<tpm::Device, i32>,
     ptp_device: Result<ptp::Device, i32>,
     event_log: Result<tpm::Log, i32>,
+    volumes: Result<volumes::Outcome, Failure>,
 }
 
 impl Default for Fake {
@@ -92,6 +94,7 @@ impl Default for Fake {
             tpm_device: Ok(tpm::Device::Given),
             ptp_device: Ok(ptp::Device::Given),
             event_log: Ok(tpm::Log::Copied),
+            volumes: Ok(volumes::Outcome::Absent),
         }
     }
 }
@@ -132,6 +135,10 @@ impl BootOps for Fake {
     fn tpm_device(&mut self, holder: tpm::Access) -> Result<tpm::Device, i32> {
         self.calls.push(Call::TpmDevice(holder));
         self.tpm_device
+    }
+    fn volumes(&mut self) -> Result<volumes::Outcome, Failure> {
+        self.calls.push(Call::Volumes);
+        self.volumes
     }
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {
         self.calls.push(Call::PtpDevice(gid));
@@ -281,6 +288,7 @@ fn a_clean_boot_runs_every_step_in_order() {
             Call::DataDir("credentials/time".to_owned()),
             Call::DataDir("credentials/network".to_owned()),
             Call::DataDir("credentials/network-parse".to_owned()),
+            Call::Volumes,
             Call::PtpDevice(910),
             Call::Record(Box::new(Record {
                 step: Some(ptp::STEP),
@@ -1864,4 +1872,88 @@ fn the_ptp_clock_goes_to_the_time_service_and_never_stops_boot() {
             }
         }
     }
+}
+
+fn volume_records(calls: &[Call]) -> Vec<Record> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Record(r) if r.step.is_some_and(|s| s.starts_with(volumes::STEP)) => Some(**r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Step 5's volumes partition: on an image without it nothing is recorded;
+/// a write or a mount is recorded and boot goes on; any failure is
+/// recorded and `degraded`, and boot still goes on to the services.
+#[test]
+fn the_volumes_partition_is_recorded_and_its_failure_is_degraded() {
+    let mut fake = Fake::default();
+    let planned = run(&mut fake);
+    assert!(fake.calls.contains(&Call::Volumes));
+    assert!(volume_records(&fake.calls).is_empty());
+    assert_eq!(planned.degraded, None);
+
+    for (outcome, result) in [
+        (volumes::Outcome::Made { grown: false }, "made"),
+        (
+            volumes::Outcome::Mounted { grown: true },
+            "mounted and grown",
+        ),
+    ] {
+        let mut fake = Fake {
+            volumes: Ok(outcome),
+            ..Fake::default()
+        };
+        let planned = run(&mut fake);
+        let records = volume_records(&fake.calls);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].result, Some(result));
+        assert_eq!(planned.degraded, None);
+    }
+
+    let lost = Failure {
+        step: volumes::LOST_WRITE,
+        errno: 5,
+    };
+    let mut fake = Fake {
+        volumes: Err(lost),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    let records = volume_records(&fake.calls);
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        (records[0].step, records[0].error),
+        (Some(volumes::LOST_WRITE), Some(5))
+    );
+    assert_eq!(planned.degraded, Some(lost));
+    assert_eq!(planned.emergency, None);
+    assert!(fake.calls.contains(&Call::Launcher("network".to_owned())));
+
+    // An earlier reason to be degraded stays the reason.
+    let data = Failure {
+        step: "mount data",
+        errno: 5,
+    };
+    let mut fake = Fake {
+        volumes: Err(lost),
+        fail_data: Some(data),
+        ..Fake::default()
+    };
+    assert_eq!(run(&mut fake).degraded, Some(data));
+    assert!(fake.calls.contains(&Call::Volumes));
+}
+
+/// Nothing is tried on the partition when the boot is already an emergency.
+#[test]
+fn an_emergency_never_touches_the_volumes_partition() {
+    let mut fake = Fake {
+        config: Err(2),
+        ..Fake::default()
+    };
+    let planned = run(&mut fake);
+    assert!(planned.emergency.is_some());
+    assert!(!fake.calls.contains(&Call::Volumes));
 }

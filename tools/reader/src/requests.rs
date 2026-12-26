@@ -10,7 +10,7 @@ use crate::cluster::{end_from, end_of};
 use crate::conn::Conn;
 use crate::once;
 use crate::path::StreamRef;
-use crate::walk::{Log, ReadError, Rec};
+use crate::walk::{Log, ReadError, Rec, known_tail};
 
 /// Admission writes claims and trims between its answers, so a look goes
 /// further back for those than for the requests.
@@ -85,20 +85,29 @@ impl ReadBack {
 
 /// As [`latest`], and says what was read. A request whose answer may be
 /// before the answers read is [`Answer::Unknown`], not waiting.
+///
+/// It is an error when Felix knows no `sys.intake`, never an empty answer: the
+/// stream is made with the cluster, and a broker that just came up may not know
+/// one that has records.
 pub async fn read_back<L: Log>(log: &L, most: u64) -> Result<ReadBack, ReadError> {
+    let intake = StreamRef::named(names::INTAKE);
+    if known_tail(log, &intake).await?.is_none() {
+        return Err(ReadError::Unassigned);
+    }
     let (tail, from, asked) = end_from(log, names::INTAKE, most).await?;
     let asked = if asked.is_empty() {
         Vec::new()
     } else {
+        let decided = StreamRef::named(&names::output_stream(names::ADMISSION));
+        let unserved = known_tail(log, &decided).await?.is_none();
         let (answers_from, answered) = answers(log, most).await?;
-        matched(&asked, &answered, answers_from > 0)
+        matched(&asked, &answered, answers_from > 0 || unserved)
     };
     // Reading offset 0 says whether what is before the window is still held.
     let oldest = if from == 0 {
         0
     } else {
-        let stream = StreamRef::named(names::INTAKE);
-        match log.page(&stream, 0, 1).await {
+        match log.page(&intake, 0, 1).await {
             Ok(_) => 0,
             // A trim since the read took nothing this read missed.
             Err(ReadError::Trimmed { oldest }) => oldest.min(from),
@@ -355,14 +364,21 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_or_missing_stream_has_nothing_read() {
-        let mut empty = MemLog::default();
-        empty.streams.insert("sys.intake".to_owned(), Vec::new());
-        for log in [empty, MemLog::default()] {
-            let found = run(read_back(&log, 10)).unwrap();
-            assert_eq!(span(&found), (0, None, 0, 0));
-            assert!(found.asked.is_empty());
-        }
+    fn an_empty_stream_has_nothing_read_and_a_missing_one_is_an_error() {
+        let mut log = MemLog::default();
+        assert_eq!(run(read_back(&log, 10)), Err(ReadError::Unassigned));
+        log.streams.insert("sys.intake".to_owned(), Vec::new());
+        let found = run(read_back(&log, 10)).unwrap();
+        assert_eq!(span(&found), (0, None, 0, 0));
+        assert!(found.asked.is_empty());
+    }
+
+    #[test]
+    fn without_admissions_answers_no_request_is_said_to_wait() {
+        let mut log = MemLog::default();
+        log.put("sys.intake", 0, request("a", "running"));
+        let found = run(read_back(&log, 10)).unwrap();
+        assert_eq!(found.asked[0].answer, Answer::Unknown);
     }
 
     #[test]

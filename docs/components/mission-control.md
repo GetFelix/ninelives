@@ -145,7 +145,8 @@ plugin never changes a role by itself.
 
 - It does not fill every page from a cluster yet. The desktop build shows a
   cluster on Overview, Programs, Names, Requests, Why, Audit (one of its
-  sources), the resource tree and the request strip, and starts entries from the Library. Run opens the Library and
+  sources), the resource tree and the request strip, and starts entries from the
+  Library. Run opens the Library and
   gives the `fx run` command, and starts nothing itself;
   every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
@@ -512,8 +513,9 @@ until the reader can check who may read a file there.
   manifest say older ones exist and were not read, apart from any that were
   trimmed.
 - **The Audit page cannot read the requests.** It says why, or names the grant
-  the token lacks, and shows no records and no export. "Read again" tries
-  again.
+  the token lacks, and shows no records and no export. A broker that just came
+  up may not know the stream yet: that is an error too, never an empty audit.
+  "Read again" tries again.
 - **The answer to a start is lost, or does not come in 30 seconds.** The page
   says that the request may have arrived, or that it stands and may still be
   accepted, and to look under Activity before trying again. It is never sent again by

@@ -6,10 +6,13 @@
 # uki and esp_files grew by the boot splash (boot/splash.bmp, 691254 bytes)
 # plus 20%: 829505 bytes on both architectures.
 #
-# root_erofs is the production root with chrony in it (#59) plus 20%:
-# 141737984 bytes on x86_64 and 57982976 on aarch64. chrony and the libraries
-# it links, GnuTLS above all, are 4 to 5 MB of it. The issuer image's root,
-# the largest, is 144674816 and 60715008 bytes.
+# root_erofs on x86_64 is the production root with chrony in it (#59),
+# 141737984 bytes, plus 20%. chrony and the libraries it links, GnuTLS above
+# all, are 4 to 5 MB of it.
+#
+# On aarch64 it is the production root of December 2026, 65130496 bytes, plus
+# 20%: felixd and the join's programs grew it by 7 MB, and with nl-people the
+# issuer image's root, the largest, is 70123520 bytes and no longer fitted.
 [x86_64]
 root_erofs = 170085580
 uki = 7018971
@@ -32,11 +35,11 @@ esp_files = 8233574
 root_erofs = 259473408
 raw = 1014207283
 
-# The first aarch64 build's sizes (erofs 40906752, UKI and ESP files 10970624,
-# raw 490754048) plus 20 percent. The UKI is larger than x86_64's because the
+# The first aarch64 build's sizes (UKI and ESP files 10970624, raw 490754048)
+# plus 20 percent; root_erofs is above. The UKI is larger than x86_64's because the
 # arm64 kernel image is not compressed.
 [aarch64]
-root_erofs = 69579571
+root_erofs = 78156595
 uki = 13994253
 esp_files = 13994253
 raw = 588904857

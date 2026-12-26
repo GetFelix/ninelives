@@ -162,6 +162,7 @@ There is no "ignore unknown": a new field is a new version.
 | 8 | Raft root | 32 | 1 | as above, Raft CA |
 | 9 | storage root | 32 | 1 | as above, storage CA ([0029](../decisions/0029-storage-peer-certificates.md)) |
 | 10 | People root | 32 | 0..=1 | as above, People CA ([sign-in.md](sign-in.md#nl-people)); absent from an issuer provisioned before it ([The People root](#the-people-root)) |
+| 11 | credentials root | 32 | 1 | as above, credentials CA ([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)) |
 
 Two rules go past the table, so that one value has one spelling. An issuer
 address is written the one way the join writes it back: no leading zeros,
@@ -326,6 +327,14 @@ from its registry, never taken from the request.
 | Control-plane API | cluster | DNS: the control plane's name, the node id's name; for a Raft member also IP = its address | server | control plane (core) | `api.pem`, `api.key` |
 | Control-plane Raft | Raft | DNS = member id (the node id); for a Raft member also URI `felix:principal:raft-member:<cluster id>:<member number>` and IP = its address | server, client | control plane | `raft.pem`, `raft.key` |
 | Storage peer | storage | DNS = node id | server, client | storage-replicated (worker) | `peer.pem`, `peer.key` |
+| Credentials | credentials | DNS = node id | client | credentials (core) | `core.pem`, `core.key` |
+| Credentials client | cluster | URI `felix:principal:<credentials principal>` | client | credentials (core) | `client.pem`, `client.key` |
+| Figures client | cluster | URI `felix:principal:<figures principal>` | client | figures (every role) | `client.pem`, `client.key` |
+| Tunnel client | cluster | URI `felix:principal:<tunnel principal>` | client | tunnel (worker) | `client.pem`, `client.key` |
+| VM driver client | cluster | URI `felix:principal:<vm-qemu principal>` | client | vm-qemu (worker) | `client.pem`, `client.key` |
+| Disk driver client | cluster | URI `felix:principal:<storage-local principal>` | client | storage-local (worker) | `client.pem`, `client.key` |
+| Guest DHCP client | cluster | URI `felix:principal:<guest-dhcp principal>` | client | guest-dhcp (worker) | `client.pem`, `client.key` |
+| System felixd client | cluster | URI `felix:principal:<felixd-system principal>` | client | felixd-system (core) | `client.pem`, `client.key` |
 
 A worker holds a storage peer certificate because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the
@@ -333,6 +342,19 @@ storage-replicated plugin; core and storage machines hold none
 ([0029](../decisions/0029-storage-peer-certificates.md)). The image gives
 the plugin's service the `credentials/storage-replicated/` directory the
 join writes into.
+
+`nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp` and the drivers of
+vm-qemu and storage-local each reach Felix as a principal of their own, as 0009 has it, so
+each has a client certificate. What
+`nl-credentials` signs with is a second one, under a root that signs nothing
+else, so that whether a statement comes from a core machine is a question of
+which key signed ([credentials.md](credentials.md#the-core-machines-keys)).
+
+An image may be without one of these services, storage-replicated's
+included. Then there is no directory for it, the join writes nothing there, and
+the key made for it is gone with the rest of `join/pending`. The issuer still
+signs by role alone, since it doesn't know the image. A machine whose image
+comes to have such a service joins again.
 
 A Raft member is a core node of a formed cluster
 ([formation](formation.md#what-a-core-machine-is-given)). When the answer
@@ -357,14 +379,15 @@ document, which is what Felix reads. The roots in `trust/` are one
 
 **Trust.** As 0008 step 5 says, the roots go into one trust directory that
 every service can read and none can write: `$DATA/trust/issuer.pem`,
-`cluster.pem`, `internal.pem`, `raft.pem` and `storage.pem`, one root per
-file, mode 0644,
+`cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem` and `credentials.pem`,
+one root per file, mode 0644,
 in a directory owned by `nl-join`, a uid that never runs again. Felix takes
 one file per CA setting, so the image config points each setting at its
 file, and each service's Landlock ruleset reads only the roots it verifies
 peers with: felixd the cluster root, the broker the cluster and internal
 roots, the control plane the cluster and Raft roots, storage-replicated the
-storage root, the renewal helpers the
+storage root, whoever asks for a credential the credentials root, the renewal
+helpers the
 issuer root.
 
 Nothing on the machine can change these files after the join, renewal
@@ -469,6 +492,45 @@ such a machine is wiped and rejoins.
 An image older than this change refuses a config with tag 10 (no tag is
 ignored), so machines run an image with this change before they join an
 issuer with the People root.
+
+### The lease keys
+
+A Felix broker mints a lease token for the holder of a lease: a node gets one
+for the streams of the workloads it runs, and a driver for its machine's
+claim. felixd's node role holds no publish right of its own
+([formation](formation.md#the-cluster-tenant)) and the drivers take nothing
+less than a token, so without lease tokens no workload and no driver on the
+cluster writes anything. Every broker must hold the same keys, in the file
+`FELIX_LEASE_TOKEN_KEY_FILE` names, since the broker that checks a token is
+often not the one that minted it.
+
+- The issuer makes one key when it is provisioned and keeps it in
+  `issuer/keys/lease.keys`. The ceremony does not see it. A lost file is an
+  error and the issuer does not start: a new key in its place would leave
+  the brokers that join later unable to check the tokens of the earlier ones.
+- Issued carries the keys, tag 15, to a core or storage machine, the roles
+  that run a broker, and to no worker. The join refuses an answer that breaks
+  either half. The seeds are the only secret in Issued; the connection is TLS
+  to the pinned issuer.
+- Step 9 writes them to `credentials/broker/lease-keys`, 0640, in the form
+  Felix reads: each seed in base64 on a line of its own, the signing key
+  first. Both broker services point at it.
+
+**What a stolen key gives.** Its holder can mint a token for any stream or
+key of the tenant, for at most five minutes a token. To use one it also needs
+a client certificate the brokers accept, and
+`FELIX_TLS_CLIENT_CERT_BIND_SUBJECT` holds the token to that certificate's
+principal, so the key alone opens no connection. Someone who has taken a core or
+storage machine has both, but that machine is a broker and already serves and
+replicates the streams themselves.
+
+**Not built: rotation.** Up to four keys fit because Felix's rotation needs
+two at once: add the new key on every broker, then put it first, then drop
+the old one, with a restart of each broker for each step, since Felix reads
+the file once at startup. Today's way to replace a leaked key is a new
+issuer key and a rejoin of the core and storage machines. A machine that is
+revoked keeps the key it had, so replacing a compromised core or storage
+machine is not complete without that.
 
 ### Core machines are internal-only
 
@@ -664,13 +726,13 @@ epoch in 8 bytes.
 |---|---|---|---|---|
 | Hello | 1 | version, 2 bytes (`1`) | issuer time, 8 | |
 | Join | 2 | version, 2 bytes (`1`) | token id, 16 | token secret, 32 |
-| Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 7 bytes, one per kind, strictly increasing |
-| Proof | 4 | 1 to 7 entries of 156 bytes, kinds strictly increasing: kind, 1; public key as a P-256 SubjectPublicKeyInfo, 91; signature `r ‖ s`, 64 | | |
+| Challenge | 3 | nonce, 32 | issuer time, 8 | kinds, 1 to 11 bytes, one per kind, strictly increasing |
+| Proof | 4 | 1 to 11 entries of 156 bytes, kinds strictly increasing: kind, 1; public key as a P-256 SubjectPublicKeyInfo, 91; signature `r ‖ s`, 64 | | |
 | Issued | 5 | node id, 1 to 63 bytes | role, 1: `1` core, `2` storage, `3` worker | incarnation id, 16 |
 | AwaitingApproval | 6 | fingerprint, 32 | | |
 | Refused | 7 | code, 1: `1` retry, `2` token_refused, `3` bad_request | delay in seconds, 4 bytes, `1..=3600`, for `retry` only | |
 
-Issued has nine more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
+Issued has ten more fields. Tag 5 is the issuer's time, 8 bytes. Tags 6,
 7 and 8 are the cluster, internal and Raft roots, and tag 11, after the env
 lines, is the storage root
 ([0029](../decisions/0029-storage-peer-certificates.md)), each one DER
@@ -685,9 +747,13 @@ Tag 12, optional, after the storage root, is a founding core member's
 bootstrap seed, 1 to 16384 bytes of printable ASCII JSON, installed as
 `credentials/form/seed.json`, where only `nl-form` reads it
 ([formation](formation.md#the-cluster-tenant)).
-Tag 13, optional, last, is the People root, one DER certificate of 1 to
+Tag 13, optional, is the People root, one DER certificate of 1 to
 4096 bytes, from an issuer provisioned with it
-([The People root](#the-people-root)).
+([The People root](#the-people-root)). Tag 14 is the credentials root
+([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)),
+one DER certificate like the others. Tag 15, last, is the lease keys, one to
+four different Ed25519 seeds of 32 bytes, for a core or storage machine and
+never a worker ([The lease keys](#the-lease-keys)).
 
 Following [formation](formation.md#what-a-core-machine-is-given), the join also checks, beside
 `FELIXD_NODE_ID`: `FELIX_NODE_ID`, when sent, is the node id and the role
@@ -713,7 +779,9 @@ failure that section asks for.
 Kinds on the wire, in the order of [Certificates per role](#certificates-per-role):
 `1` felixd client, `2` broker client listener, `3` broker internal, `4`
 broker control-plane client, `5` control-plane API, `6` control-plane Raft,
-`7` storage peer.
+`7` storage peer, `8` credentials, `9` credentials client, `10` figures client,
+`11` tunnel client, `12` VM driver client, `13` disk driver client,
+`14` guest DHCP client.
 Every message has one encoding, so a frame that reads as a message encodes
 back to the same bytes.
 
@@ -838,8 +906,8 @@ and the machine a new incarnation.
 
 - the three roots' fingerprints equal config tags 6 to 8, and each is a
   self-signed CA certificate on a P-256 key, signed with ECDSA and SHA-256,
-  and valid now; the storage root likewise against tag 9; the People root
-  likewise against tag 10, present exactly when tag 10 is
+  and valid now; the storage root likewise against tag 9 and the credentials
+  root against tag 11; the People root likewise against tag 10, present exactly when tag 10 is
   ([The People root](#the-people-root));
 - the certificates are exactly the kinds the Proof proved, and those are
   exactly the role's kinds;
@@ -935,6 +1003,12 @@ so formation grants felixd's node role to `group:<iss>#felixd` once, and the
 operator's token command grants `node.manage` over `node:<id>` to
 `group:<iss>#node-<id>`, through a role of that node's own, when it creates
 a storage or core token ([formation](formation.md#a-storage-machine-joined-after-formation)).
+A worker's two drivers have the same need: felixd takes a driver's word for the
+machine whose claim it holds, `<id>.vm-qemu` or `<id>.storage-local`, so no
+machine may hold another's. A driver is in the group of its service, and in
+`<service>-node-<id>`, to which the token command grants that one claim. Only a
+broker's group begins with `node-`, so a machine called `w1-vm-qemu` shares none
+with the driver of `w1`.
 
 The issuer holds no Felix token or admin credential, but its assertion key is
 a Felix credential in effect: it can sign any subject with any group of its
@@ -974,13 +1048,14 @@ their Landlock rules let them open their own directories and not `$DATA`.
 |---|---|---|---|
 | `join/pending/` | 0700, `nl-join` | The join's own crash-recovery state | Created first, removed last |
 | `join/pending/keys` | 0600 | The private keys | Before the Proof is sent; removed once the keys are installed |
-| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, and `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, and on a core machine `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes from `getrandom` in lowercase hex, made when the Issued answer arrives ([formation](formation.md#the-cluster-tenant)), each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
+| `join/pending/issuers` | 0600 | The join's own `join/env` lines: `NINELIVES_ISSUERS`, the config's issuer addresses comma-separated in its order, `NINELIVES_ISSUER_NAME`, `NINELIVES_ATTESTED`, `1` if this join attested and `0` if not, and `NINELIVES_INCARNATION`, this join's incarnation in lowercase hex, which a machine's services report by, and on a core machine `FELIX_BOOTSTRAP_TOKEN`, 32 fresh bytes from `getrandom` in lowercase hex, made when the Issued answer arrives ([formation](formation.md#the-cluster-tenant)), each only where the image's `--join-env` lists it, since the init refuses a name no service takes. For the renewal helpers ([renew.md](renew.md)); saved here because the config partition is zeroed before the run ends | Right after the checks pass, before `issuer-root` |
 | `join/pending/issuer-root` | 0600 | The issuer root the connection was pinned to, DER. Issued does not carry it, and step 9 installs it | Right after the checks pass, before `issued` |
 | `join/pending/issued` | 0600 | The issuer's Issued answer, verbatim | Right after the checks pass |
 | `join/failed` | 0640 | The reason for a permanent failure, one line, no secrets | On a permanent failure |
 | `credentials/<service>/*.key`, `*.pem` | 0640, group service (setgid directory) | As in the table above | After `issued` is saved |
 | `credentials/form/seed.json` | 0640, group form | A founding core member's bootstrap seed, the answer's tag 12, verbatim ([formation](formation.md#the-cluster-tenant)) | After the certificates |
-| `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
+| `credentials/broker/lease-keys` | 0640, group broker | The brokers' lease keys in Felix's form, on a core or storage machine ([The lease keys](#the-lease-keys)) | After the seed |
+| `trust/issuer.pem`, `cluster.pem`, `internal.pem`, `raft.pem`, `storage.pem`, `credentials.pem` | 0644 | One root each; the issuer root is the one the join pinned | With the credentials |
 | `trust/client-ca.pem` | 0644 | The client CA bundle of brokers' client listeners and the control-plane API: the cluster root, then the People root when the answer carries one ([The People root](#the-people-root)) | After the root files |
 | `join/env` | 0640, group init | `NAME=value` lines from the answer, then those in `join/pending/issuers`. An answer that sets either of the join's own names is refused | After the credentials |
 | `join/role` | 0640, group init | The role name | Last |
@@ -1039,10 +1114,12 @@ Decided, for step 9:
   are kept, each must hold the key in its certificate, and a missing or
   different one is permanent ("an installed key does not match its
   certificate").
-- Then the four roots, then `join/env`. A saved answer, issuer root or keys
+- Then the roots, then `join/env`. A saved answer, issuer root or keys
   file that does not read is permanent ("the saved answer from the issuer
-  does not read"). A missing service directory, which the init makes from
-  the image, is a filesystem failure and permanent.
+  does not read"). A missing directory of felixd, the broker or the control
+  plane, which the init makes from the image, is a filesystem failure and
+  permanent. A missing one of the services an image may be without is not
+  ([Certificates per role](#certificates-per-role)).
 
 Decided, for the binary:
 
@@ -1082,7 +1159,8 @@ Decided, for the binary:
 
 A crash at any step leaves a state that step 1, 2 or 7 resumes from. A crash
 between writing `role` and removing `join/pending/` leaves only the saved
-answer, which holds certificates and no secret.
+answer, whose only secret is the lease keys the machine's broker holds
+anyway: 0600, and no service runs at the join's uid again.
 
 **Exit status.** 0 on success. 75 (`EX_TEMPFAIL`) for anything worth
 retrying: no route, the issuer down, `retry`, the clock not synchronized, a
@@ -1528,6 +1606,7 @@ exiting 0 and every config partition zeroed. It uses `write_config` and
 | Drop the connection after the issuer's commit: the next run gets the same certificates and incarnation | unit and qemu | J13, re-delivery |
 | Kill the join at each step 6 to 12, then boot again: it finishes, or fails permanently where the table says, and never yields two incarnations | fault | partial failure rows, J7 |
 | Answers with a certificate on another key, under the wrong root, with a 48-hour lifetime, a root that does not match its fingerprint, an env name outside `join_env`: nothing is written | unit | J4, J5, J8 |
+| Issued tag 15 round-trips, last and optional on the wire, and prints no key; none, part of a seed, one twice or five are refused; the issuer gives it to a core or storage machine and no worker, admits no broker without it, and does not start when its file is lost; the join refuses it on a worker and its absence elsewhere, and writes Felix's file, 0640 | unit | [The lease keys](#the-lease-keys) |
 | Config tag 10 and Issued tag 13 round-trip, optional and last; a People root the config does not pin, a pin with no root, or another key is refused; `trust/client-ca.pem` is the cluster root then the People root, or the cluster root alone after an issuer without it; the People root is in no other trust file; only the two client CA settings may name the bundle (`init check`) | unit, and `scripts/join_test.py host` | J5, I7 |
 | An operator's People certificate completes a handshake at each founder's control-plane API and is refused for its CA at the issuer's port, at `nl-people` and at each founder's Raft port | qemu (`scripts/formation_test.py`) | J5, I7 |
 | Clock: start with `STA_UNSYNC` set; with a clock before the build time; with an issuer 2 minutes off. No token sent in any of them; permanent failure in the third | unit and qemu | J1, J14 |
@@ -1552,7 +1631,15 @@ exiting 0 and every config partition zeroed. It uses `write_config` and
 
 ## Open questions
 
-None left. Decided and moved into the design: core machines are
+- **A service that a later image brings.** A machine gets a service's certificate
+  at the join alone, and only if its image has the service. An update that brings a
+  new one leaves every machine that has joined without it until it is wiped and
+  joins again. It matters once images are updated in place. A way without a wipe: the
+  machine asks over a connection with felixd's certificate, which every role has,
+  for the kinds of its own role that it was never given. Then whoever holds that key
+  gets the machine's other certificates, and today one service's key gives no other's.
+
+Decided and moved into the design: core machines are
 internal-only ([#77](https://github.com/GetFelix/ninelives/issues/77)), core
 joins wait for an operator, the [refinements of 0008](#refinements-of-0008),
 and the root updater

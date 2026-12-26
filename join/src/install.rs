@@ -38,6 +38,9 @@ const ISSUERS_MAX: usize = 4 * (64 + 1 + 1023 + 1);
 /// `nl-form`'s credential directory, at the certificates' mode, so only
 /// `nl-form`, which sends it, reads it.
 pub const SEED: &str = crate::formation::SEED;
+/// Where a broker's lease keys go: in its credential directory, at the
+/// certificates' mode, for `FELIX_LEASE_TOKEN_KEY_FILE`.
+pub const LEASE_KEYS: &str = "credentials/broker/lease-keys";
 /// The most an installed key file may hold.
 const KEY_FILE_MAX: usize = 4096;
 
@@ -53,6 +56,14 @@ pub fn place(kind: Kind) -> (&'static str, &'static str) {
         Kind::ControlPlaneApi => ("control-plane", "api"),
         Kind::ControlPlaneRaft => ("control-plane", "raft"),
         Kind::StoragePeer => ("storage-replicated", "peer"),
+        Kind::Credentials => ("credentials", "core"),
+        Kind::CredentialsClient => ("credentials", "client"),
+        Kind::FiguresClient => ("figures", "client"),
+        Kind::TunnelClient => ("tunnel", "client"),
+        Kind::VmQemuClient => ("vm-qemu", "client"),
+        Kind::StorageLocalClient => ("storage-local", "client"),
+        Kind::GuestDhcpClient => ("guest-dhcp", "client"),
+        Kind::FelixdSystemClient => ("felixd-system", "client"),
     }
 }
 
@@ -141,8 +152,11 @@ pub fn load(data: &impl Data) -> Result<Saved, Stop> {
 /// - [`Stop::Permanent`] with [`Reason::InstalledKeys`]: the saved keys are
 ///   gone and an installed key is missing or not the one in its
 ///   certificate.
-/// - Any filesystem error, sorted by [`classify`]: a missing service
-///   directory, which the init makes from the image, is permanent.
+/// - Any filesystem error, sorted by [`classify`]: a missing directory of
+///   felixd, the broker or the control plane, which the init makes from the
+///   image, is permanent. One of a service that an image may be without
+///   (`kept`) means that nothing would use the certificate, so it
+///   isn't written.
 pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
     let issued = &saved.issued;
     let kinds: Vec<Kind> = issued.certs.iter().map(|c| c.kind).collect();
@@ -170,8 +184,20 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         return Err(saved_answer());
     }
 
-    // Every key is matched to its certificate before anything is written.
+    // Every machine with a broker holds them, and no other.
+    if issued.lease_keys.is_some() != kinds.contains(&Kind::BrokerTls) {
+        return Err(saved_answer());
+    }
+
+    let mut certs = Vec::with_capacity(issued.certs.len());
     for cert in &issued.certs {
+        if kept(data, cert.kind)? {
+            certs.push(cert);
+        }
+    }
+
+    // Every key is matched to its certificate before anything is written.
+    for cert in &certs {
         let leaf = der::parse(&cert.leaf).map_err(|_| saved_answer())?;
         match &saved.keys {
             Some(keys) => {
@@ -192,7 +218,7 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         }
     }
 
-    for cert in &issued.certs {
+    for cert in certs {
         if let Some(keys) = &saved.keys
             && let Some(key) = keys.keys().iter().find(|k| k.kind() == cert.kind)
         {
@@ -215,6 +241,10 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         data.write(SEED, seed, MODE_CREDENTIAL)
             .map_err(|e| classify(&e))?;
     }
+    if let Some(keys) = &issued.lease_keys {
+        data.write(LEASE_KEYS, &keys.file(), MODE_CREDENTIAL)
+            .map_err(|e| classify(&e))?;
+    }
 
     for (name, root) in [
         ("issuer", &saved.issuer_root),
@@ -222,6 +252,7 @@ pub fn install(data: &impl Data, saved: &Saved) -> Result<Role, Stop> {
         ("internal", &issued.internal_root),
         ("raft", &issued.raft_root),
         ("storage", &issued.storage_root),
+        ("credentials", &issued.credentials_root),
     ] {
         let mut text = Vec::new();
         pem::push(&mut text, pem::CERTIFICATE, root);
@@ -277,6 +308,32 @@ fn parse_issuers(bytes: &[u8]) -> Option<Vec<(String, String)>> {
         return None;
     }
     Some(out)
+}
+
+/// Whether the image runs the service that `kind` is for. It always runs
+/// felixd, the broker and the control plane on the roles that have them.
+fn kept(data: &impl Data, kind: Kind) -> Result<bool, Stop> {
+    match kind {
+        Kind::FelixdClient
+        | Kind::BrokerTls
+        | Kind::BrokerInternal
+        | Kind::BrokerControlPlaneClient
+        | Kind::ControlPlaneApi
+        | Kind::ControlPlaneRaft => Ok(true),
+        Kind::StoragePeer
+        | Kind::Credentials
+        | Kind::CredentialsClient
+        | Kind::FiguresClient
+        | Kind::TunnelClient
+        | Kind::VmQemuClient
+        | Kind::StorageLocalClient
+        | Kind::GuestDhcpClient
+        | Kind::FelixdSystemClient => {
+            let (service, _) = place(kind);
+            data.exists(&format!("{CREDENTIALS}/{service}"))
+                .map_err(|e| classify(&e))
+        }
+    }
 }
 
 /// The public key in a key file an earlier run installed.

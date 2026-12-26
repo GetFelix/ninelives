@@ -153,8 +153,11 @@ fn a_vm_from_its_request_to_its_drivers_and_back() {
     let out = run.asked("vm/delete", "web", json!({"volumes": "delete"}));
     let gone = run.offset;
     assert_eq!(on(&out, To::Answers)[0].1["outcome"], "deleting");
-    assert!(on(&out, To::Out).contains(&("nics/web", &Value::Null)));
-    run.said(VMS, "b", "vm-qemu.vm.web", json!({"here": false}));
+    // Its address is another's only when it runs no more.
+    let nics = ("nics/web", &Value::Null);
+    assert!(!on(&out, To::Out).contains(&nics));
+    let out = run.said(VMS, "b", "vm-qemu.vm.web", json!({"here": false}));
+    assert!(on(&out, To::Out).contains(&nics));
     run.said(VOLUMES, "b", &vars, json!({"state": "deleted"}));
     let out = run.said(VOLUMES, "b", &d0, json!({"state": "deleted"}));
     // The answer to the same request again, once it is done.
@@ -245,6 +248,35 @@ fn what_is_for_others_is_passed_over_and_what_doesnt_read_is_said() {
         run.take("obs.net-bridge", "", &json!({}), None),
         Err(NotTaken::Input("obs.net-bridge".to_owned()))
     );
+}
+
+/// The image library's own records, as its controller writes them.
+#[test]
+fn an_image_is_read_from_the_library() {
+    let mut run = cluster();
+    let mut image = json!({"format": 1, "id": "ab".repeat(32), "kind": "disk", "length": 5 << 20,
+        "bytes": 1 << 20, "owner": "p:ann", "made": 3, "state": "uploading", "upload": "x"});
+    let mut from = web();
+    from["disks"][0]["image"] = json!("public/debian-13");
+    let asks = |run: &mut Run, image: &Value| {
+        let read = run.take(IMAGES, "image/public/debian-13", image, None);
+        assert_eq!(read.unwrap(), []);
+        let out = run.asked("vm/create", "web", from.clone());
+        let answer = on(&out, To::Answers)[0].1.clone();
+        answer.get("word").unwrap_or(&answer["outcome"]).clone()
+    };
+    assert_eq!(asks(&mut run, &image), "image_not_ready");
+    assert_eq!(asks(&mut run, &Value::Null), "no_image");
+    image["state"] = json!("uploaded");
+    assert_eq!(asks(&mut run, &image), "placed");
+    // The entry beside it is for the machines, however long.
+    let entry = json!("x".repeat(9000));
+    assert_eq!(
+        run.take(IMAGES, "entry/public/ab", &entry, None),
+        Ok(vec![])
+    );
+    let odd = run.take(IMAGES, "image/public/x", &json!({"format": 2}), None);
+    assert!(matches!(odd, Err(NotTaken::Unreadable(_))));
 }
 
 /// A machine that is broken into says nothing of another one.
@@ -534,4 +566,18 @@ fn a_principal_is_felixs() {
         principal(ISSUER, "a", INC, "vm-qemu").unwrap(),
         "de938ac60ee9ee703e158d8f3226ce0c781ae4cc2b7bb47c076cb3216a0d398c"
     );
+}
+
+/// The address a card asks for goes to ipam. One that asks for none has no field
+/// for it, as before.
+#[test]
+fn a_card_with_an_address_of_its_own() {
+    let mut run = cluster();
+    let mut vm = web();
+    vm["nics"] = json!([{"network": "prod", "address": "10.0.0.9"}, {"network": "prod"}]);
+    let out = run.asked("vm/create", "web", vm);
+    let cards = json!({"format": 1, "nics": [
+        {"nic": 0, "mac": "02:4e:00:00:00:00", "network": "prod", "address": "10.0.0.9"},
+        {"nic": 1, "mac": "02:4e:00:00:00:01", "network": "prod"}]});
+    assert!(on(&out, To::Out).contains(&("nics/web", &cards)));
 }

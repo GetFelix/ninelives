@@ -4,10 +4,10 @@
 //!
 //! | Path | Holds |
 //! |---|---|
-//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
+//! | `issuer/keys/server.key`, `cluster.key`, `internal.key`, `raft.key`, `storage.key`, `credentials.key`, `assert-<kid>.key` | The keys, PKCS#8 in PEM, made here and never sent anywhere |
 //! | `issuer/keys/server.pem` | The server leaf, then the issuer root |
 //! | `issuer/request` | A provisioning request's body, while its answer is awaited |
-//! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft, storage |
+//! | `issuer/ca.pem` | Each CA's intermediate then its root: cluster, internal, Raft, storage, credentials |
 //! | `issuer/people.pem` | The People root alone, for Issued; absent on an issuer provisioned before it |
 //! | `issuer/config` | What the request set: [`Config`] |
 //! | `issuer/registry` | The registry, made last: its presence means provisioned |
@@ -23,6 +23,7 @@ use std::io;
 use std::net::SocketAddr;
 
 use ninelives_join::config::PARTITION_SIZE;
+use ninelives_join::leasekeys::LeaseKeys;
 use ninelives_join::partition::{self, Device};
 use ninelives_join::pem;
 use ninelives_join::records;
@@ -67,9 +68,13 @@ const CLUSTER_KEY: &str = "issuer/keys/cluster.key";
 const INTERNAL_KEY: &str = "issuer/keys/internal.key";
 const RAFT_KEY: &str = "issuer/keys/raft.key";
 const STORAGE_KEY: &str = "issuer/keys/storage.key";
+const CREDENTIALS_KEY: &str = "issuer/keys/credentials.key";
 /// The log key (security-log.md). An issuer provisioned before it has none.
 const LOG_KEY: &str = "issuer/keys/log.key";
+/// The brokers' lease keys, the signing one first.
+const LEASE_KEYS: &str = "issuer/keys/lease.keys";
 const KEY_LABEL: &str = "PRIVATE KEY";
+const LEASE_LABEL: &str = "LEASE KEYS";
 const CERT_LABEL: &str = "CERTIFICATE";
 const DIR_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
@@ -354,6 +359,7 @@ pub fn step<D: Disk>(
         &answer.internal,
         &answer.raft,
         &answer.storage,
+        &answer.credentials,
     ] {
         pem::push(&mut ca, CERT_LABEL, intermediate);
         pem::push(&mut ca, CERT_LABEL, root);
@@ -430,6 +436,7 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
         (INTERNAL_KEY, &made.internal),
         (RAFT_KEY, &made.raft),
         (STORAGE_KEY, &made.storage),
+        (CREDENTIALS_KEY, &made.credentials),
         (assertion.as_str(), &made.assertion),
         (LOG_KEY, &made.log),
     ] {
@@ -437,6 +444,10 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
         pem::push(&mut text, KEY_LABEL, der);
         data.write(path, &text, FILE_MODE)?;
     }
+    let seeds = made.lease.seeds();
+    let mut text = Zeroizing::new(Vec::with_capacity(pem::capacity(seeds.len())));
+    pem::push(&mut text, LEASE_LABEL, seeds);
+    data.write(LEASE_KEYS, &text, FILE_MODE)?;
     data.sync()?;
     Ok(())
 }
@@ -444,6 +455,13 @@ fn write_keys(data: &impl Data, made: &Made) -> Result<(), InstallError> {
 fn read_key(data: &impl Data, path: &str) -> Result<Zeroizing<Vec<u8>>, InstallError> {
     let text = data.read(path, MAX_FILE)?;
     pem::decode(KEY_LABEL, &text).ok_or(InstallError::Config)
+}
+
+fn read_lease_keys(data: &impl Data) -> Result<LeaseKeys, InstallError> {
+    let text = data.read(LEASE_KEYS, MAX_FILE)?;
+    pem::decode(LEASE_LABEL, &text)
+        .and_then(|seeds| LeaseKeys::new(&seeds))
+        .ok_or(InstallError::Config)
 }
 
 /// The request and keys of a provisioning under way, if one is.
@@ -461,8 +479,10 @@ fn pending(data: &impl Data) -> Result<Option<(Request, Made)>, InstallError> {
         internal: read_key(data, INTERNAL_KEY)?,
         raft: read_key(data, RAFT_KEY)?,
         storage: read_key(data, STORAGE_KEY)?,
+        credentials: read_key(data, CREDENTIALS_KEY)?,
         assertion: read_key(data, &assertion)?,
         log: read_key(data, LOG_KEY)?,
+        lease: read_lease_keys(data)?,
     };
     Ok(Some((request, made)))
 }
@@ -520,6 +540,9 @@ pub struct Loaded {
     pub assertion_keys: Vec<Zeroizing<Vec<u8>>>,
     /// The log key, PKCS#8, when Start names one.
     pub log_key: Option<Zeroizing<Vec<u8>>>,
+    /// The brokers' lease keys. A new one in place of a lost file would
+    /// split the cluster's brokers, so a missing file is an error.
+    pub lease_keys: LeaseKeys,
 }
 
 impl fmt::Debug for Loaded {
@@ -542,7 +565,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         return Err(InstallError::Config);
     }
     let ca = certificates(&data.read(CA_PEM, MAX_FILE)?)?;
-    let [ci, cr, ii, ir, ri, rr, si, sr] = ca.as_slice() else {
+    let [ci, cr, ii, ir, ri, rr, si, sr, pi, pr] = ca.as_slice() else {
         return Err(InstallError::Config);
     };
     let provisioned = |intermediate: &Vec<u8>, root: &Vec<u8>| Provisioned {
@@ -558,6 +581,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
             provisioned(ii, ir),
             provisioned(ri, rr),
             provisioned(si, sr),
+            provisioned(pi, pr),
         ],
     )
     .map_err(|e| match e {
@@ -608,6 +632,7 @@ pub fn load(data: &impl Data, keys: &dyn Keys, state: &State) -> Result<Loaded, 
         config,
         assertion_keys,
         log_key,
+        lease_keys: read_lease_keys(data)?,
     })
 }
 

@@ -10,10 +10,10 @@ If a felixd release changes anything here, the pull request that bumps it
 updates this page too. A property that is not on this page is not one
 NineLives may rely on.
 
-Pinned: **felixd 0.2.0-preview.5**, which needs a **Felix 0.8.1**
+Pinned: **felixd 0.2.0-preview.6**, which needs a **Felix 0.8.1**
 control plane and broker (it builds against `felix-client` 0.8.1;
 a 0.8 client and a 0.7 broker refuse each other). The `smoke` job in CI tests
-that pair: felixd 0.2.0-preview.5 agents on Felix 0.8.1 control
+that pair: felixd 0.2.0-preview.6 agents on Felix 0.8.1 control
 planes and brokers, three machines, with the workload's holder killed
 ([`scripts/smoke_cluster.py`](../scripts/smoke_cluster.py)). It gives felixd no
 client certificate.
@@ -28,7 +28,7 @@ client certificate.
 | Checksums | `SHA256SUMS` over the tarballs and the modules |
 | Signature | `SHA256SUMS.sigstore.json`, a keyless Sigstore bundle. Identity `https://github.com/GetFelix/felixd/.github/workflows/release.yml@refs/tags/v<version>`, issuer `https://token.actions.githubusercontent.com` |
 | Reproducible | Built twice in felixd's release workflow, the second time on a clean runner, and compared |
-| Linking | Dynamically linked against glibc. The 0.2.0-preview.5 binaries need glibc 2.39 or newer (they reference `GLIBC_2.39` symbols; felixd builds on an Ubuntu 24.04 runner), which Debian 13 (glibc 2.41, [0006](decisions/0006-debian-base.md)) provides. Felix 0.8.1's server needs glibc 2.38. |
+| Linking | Dynamically linked against glibc. The 0.2.0-preview.6 binaries need glibc 2.39 or newer (they reference `GLIBC_2.39` symbols; felixd builds on an Ubuntu 24.04 runner), which Debian 13 (glibc 2.41, [0006](decisions/0006-debian-base.md)) provides. Felix 0.8.1's server needs glibc 2.38. |
 
 ## Running it
 

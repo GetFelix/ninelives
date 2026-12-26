@@ -28,6 +28,7 @@ use rustix::net::{
 };
 
 use crate::images::ImageError;
+use crate::tries::No;
 use crate::{StepError, Store, VolumeId};
 use wire::{Entry, MAX_LIST, MAX_MESSAGE, Reason, Reply, Request};
 
@@ -94,6 +95,26 @@ impl Service {
     pub fn run(&mut self, store: &mut Store) -> io::Result<()> {
         loop {
             self.turn(store, None)?;
+        }
+    }
+
+    /// Waits up to `timeout` (forever with none) for a connection or a
+    /// request, without the store: whether one is waiting. A service that
+    /// shares its store with the driver waits here, then takes the store
+    /// only for a [`Service::turn`] with no wait.
+    pub fn wait(&self, timeout: Option<Duration>) -> io::Result<bool> {
+        let ts = timeout.map(|d| Timespec {
+            tv_sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(d.subsec_nanos()),
+        });
+        let mut fds: Vec<PollFd<'_>> = std::iter::once(&self.listener)
+            .chain(self.conns.iter())
+            .map(|fd| PollFd::new(fd, PollFlags::IN))
+            .collect();
+        match poll(&mut fds, ts.as_ref()) {
+            Ok(n) => Ok(n > 0),
+            Err(Errno::INTR) => Ok(false),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -223,12 +244,27 @@ pub fn answer(store: &mut Store, request: &Request) -> (Reply, Option<OwnedFd>) 
             Err(e) => (Reply::Refused(reason(&e)), None),
         },
         Request::List { after } => (list(store, after.as_ref()), None),
+        Request::Ready(part) => (done(store.ready(part)), None),
+        Request::Clone(part) => (done(store.clone_ready(part)), None),
+        Request::Low => (
+            store
+                .standing()
+                .map_or_else(|e| Reply::Refused(reason(&e)), Reply::Stand),
+            None,
+        ),
         Request::OpenImage {
             image, namespace, ..
         } => match store.images().open(namespace, image) {
             Ok((fd, length)) => (Reply::Opened { length }, Some(fd)),
             Err(e) => (Reply::Refused(image_reason(&e)), None),
         },
+    }
+}
+
+fn done(result: Result<(), StepError>) -> Reply {
+    match result {
+        Ok(()) => Reply::Done,
+        Err(e) => Reply::Refused(reason(&e)),
     }
 }
 
@@ -264,21 +300,27 @@ fn list(store: &Store, after: Option<&VolumeId>) -> Reply {
 /// The refusal a store error is sent as.
 pub fn reason(e: &StepError) -> Reason {
     match e {
-        StepError::Missing | StepError::Deleted | StepError::Ended => Reason::NoVolume,
+        StepError::Missing | StepError::Unrecorded | StepError::Deleted | StepError::Ended => {
+            Reason::NoVolume
+        }
         StepError::Owner => Reason::Owner,
         StepError::Fenced { .. } => Reason::Fenced,
         StepError::InUse => Reason::InUse,
         StepError::RollingBack(_) | StepError::Mismatch(_) => Reason::NotReady,
         StepError::BadLength
         | StepError::NoRoom { .. }
-        | StepError::Exists { .. }
         | StepError::Shrink { .. }
         | StepError::NoSnapshot
         | StepError::TooManySnapshots
-        | StepError::OfTry
         | StepError::NotOfTry
         | StepError::Record(_)
         | StepError::Io(_) => Reason::Failed,
+        StepError::Exists { .. } => Reason::Exists,
+        StepError::OfTry => Reason::OfTry,
+        StepError::Try(No::Pieces { .. }) => Reason::Pieces,
+        StepError::Try(No::Room { .. }) => Reason::Room,
+        StepError::NoClones => Reason::NoClones,
+        StepError::Unwatched => Reason::Unwatched,
         StepError::Image(e) => image_reason(e),
     }
 }

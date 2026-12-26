@@ -1,6 +1,6 @@
 # Guest address leases (IPAM)
 
-Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` without a source of leases; this page decides where leases come from. The controller is built in [`plugins/ipam/`](../../plugins/ipam/), and the felixd workload around it in [`system/controllers/`](../../system/controllers/). It isn't deployed: it needs NineLives' own admission ([#504](https://github.com/GetFelix/ninelives/issues/504)).
+Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` with its read of the leases below (`nl-guest-dhcp`), not yet in an image; this page decides where leases come from. The controller is built in [`plugins/ipam/`](../../plugins/ipam/), and the felixd workload around it in [`system/controllers/`](../../system/controllers/). It isn't deployed: it needs NineLives' own admission ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
 ## What it does
 
@@ -29,17 +29,19 @@ image gets it in its cloud-init seed as well.
 A network is a record of the controller's, `network/<name>`:
 
 ```json
-{"format": 1, "kind": "private", "vlan": 3000, "subnet": "10.20.0.0/24",
+{"format": 1, "kind": "private", "vlan": 4096, "subnet": "10.20.0.0/24",
  "gateway": "10.20.0.1", "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.249"],
  "responder": "10.20.0.250", "cause": {"stream": "wl.admission.out", "offset": 8790}}
 ```
 
 The controller writes it from a `network/create@1` or `network/change@1`
 ([volumes-and-networks.md](volumes-and-networks.md)): `vlan` is `0` for the
-LAN, the one named, the one the network had, or the lowest free one of the
-cluster's range (3000 to 3999 unless its settings say otherwise), and the
+LAN, the VLAN named, the number the network had, or the lowest free one from
+4096 up, which is a number of the tunnel
+([volumes-and-networks.md](volumes-and-networks.md#the-tunnel)), and the
 responder takes the last address of the pool asked for, so on a LAN it is in
-the range set aside for NineLives too.
+the range set aside for NineLives too. A cluster has at most 4,096
+networks, copies counted; one more is refused `too_many_networks`.
 
 `pool` is the range the controller hands out, inside `subnet`, holding
 neither the gateway nor the responder's address nor the subnet's own or
@@ -52,7 +54,8 @@ controller decides, since it holds the leases the answer depends on. It is
 the one writer of these entries. It refuses a second network on a VLAN, and
 while a NIC holds a lease on a network, it refuses to delete it, to change
 its VLAN, subnet or responder, or to leave a lease outside its pool or on its
-gateway. New DNS servers or a new gateway are in the network's record alone, and
+gateway. While a NIC waits there for an address, it doesn't delete the network or change its
+VLAN either, since that NIC's VM has the number. New DNS servers or a new gateway are in the network's record alone, and
 the leases on it stand as they are. The request's form is in
 [volumes-and-networks.md](volumes-and-networks.md#networks).
 
@@ -63,12 +66,12 @@ makes a network from one that is there: the same range, pool, responder and DNS 
 and `"copy": "<the copy's name>"`. It has no gateway. Its number is the lowest from 4096
 up that no network has and on which no address is in quarantine, so a second try right
 after the first can have the same addresses. Its range may be another network's, but
-not one's of the same copy. It can be deleted and not changed. The LAN can't be copied,
+not one's of the same copy. The controller keeps which address each card had on the
+original at that moment: the copy's cards have the same MAC addresses, so each gets the
+one that its original had, and nobody else is given it. The request is an item of an
+app's copy, `ninelives:network/copy@1` with `{"of": "prod", "copy": "shop-try"}`; no
+person asks for one by itself. It can be deleted and not changed. The LAN can't be copied,
 and neither can a copy's network.
-
-Numbers from 4096 up are for tunnels
-([volumes-and-networks.md](volumes-and-networks.md#the-tunnel)), which net-bridge doesn't
-have yet, so no copy can start before that.
 
 ### A NIC asks for a network
 
@@ -100,15 +103,19 @@ deleted. The controller doesn't read the network entries: it wrote them, and one
 read back late would undo a later request. For each NIC
 of each VM it sees, in the order it reads them, unless I6 refuses it:
 
-1. A NIC whose lease is still right (same VM, NIC index, MAC, network and,
-   if it asked, address) gets nothing new.
+1. A NIC whose lease is still right (same VM, MAC, network and, if it asked, address)
+   keeps it. If it has another index, because one before it was taken away, the lease goes
+   to the new key with it, and nothing is released.
 2. A fixed address is leased if it is in the network's subnet, is not the
    gateway's, the responder's, the subnet's or its broadcast, and no other
-   lease and no quarantine holds it. Otherwise the NIC's lease is a
-   refusal, with its reason.
-3. Otherwise the lowest address of the pool that no lease and no quarantine
+   lease and no quarantine holds it. On the LAN it has to be in the pool too, or the
+   refusal is `not_in_pool`: a machine there knows a guest by the range it is from
+   ([guest-network.md](guest-network.md#on-the-machines-own-network)). Otherwise the
+   NIC's lease is a refusal, with its reason.
+3. On a copy's network, the address that the original of the card had.
+4. Otherwise the lowest address of the pool that no lease and no quarantine
    holds. A full pool is a refusal.
-4. A NIC that is gone, or whose VM was deleted, has its lease released: the
+5. A NIC that is gone, or whose VM was deleted and runs no more, has its lease released: the
    address is quarantined until twice the responder's lease time has passed
    in the log's time, so a pin a guest port may still hold lapses before
    the address is anyone else's. The quarantine is the VLAN's, so it holds
@@ -140,14 +147,20 @@ offset of admission's decision:
 
 ```json
 {"format": 1, "request": 41, "network": "prod", "outcome": "refused",
- "word": "in_use", "reason": "card 0 of db has an address on it"}
+ "word": "in_use", "reason": "card 0 of db is on it"}
 ```
 
 `outcome` is `written`, `deleted` or `refused`. `request` is the request's own offset on
 `sys.intake`.
 
-The workload has two settings: `lease-seconds`, the responders' lease time, which
-init's firewall has as well, and `vlans`, the range to pick from.
+The workload has two settings, which init's firewall has as well:
+
+- `lease-seconds`, the responders' lease time.
+- `lan-guests`, the ranges set aside for guests on the machines' own network, as
+  `192.168.1.192/26`, with commas between them. It has to say what `lan.guests` in the images does. Left out,
+  a LAN is refused `no_lan`. A LAN whose pool, with the responder's address, isn't in one
+  of them is refused `lan_range`. A LAN that is there when its range goes stays, and can
+  be deleted or given a pool in another range.
 
 Because the controller reads its inputs in log order and picks by a fixed
 rule, a replay gives the same leases, and `fx what-if` can show what a
@@ -160,6 +173,14 @@ host entry, and their networks, from the view the controller keeps (`lease/<vm>/
 `network/<name>`, #274), and keeps one set per VLAN
 (`Service::set_leases`). A refusal or a release takes the NIC out of the
 set. The responder's own address on a VLAN is the network's `responder`.
+It reads again whenever the host's entry changes, and every 15 seconds,
+or every 2 while a lease or a network it needs is still being decided, so
+a new VM's lease is served within a few seconds of ipam writing it. Each
+entry is checked against the controller's output record it names, as the
+drivers check theirs, since any node of `system` can write cache `views`.
+Reading `system` takes, for the responder's own principal: cache.read on
+`views` keys `vm-placement/desired/vm-qemu.*` and `ipam/out/*`, and
+stream.read on `wl.vm-placement.out` and `wl.ipam.out`.
 
 ### cloud-init
 

@@ -237,21 +237,19 @@ fn random() -> Result<[u8; 32], Error> {
     Ok(out)
 }
 
-/// Two machines with one key, one address or one place inside can't both be
-/// reached, and this machine isn't one of the others.
+/// Two machines with one key or one place inside can't both be reached, and this machine isn't one of the others.
 fn check(own: Key, others: &[Machine]) -> Result<(), Error> {
     let usable = |a: Ipv4Addr| {
         !(a.is_unspecified() || a.is_loopback() || a.is_multicast() || a.is_broadcast())
     };
-    let (mut inside, mut addresses) = (BTreeSet::from([own.inside()]), BTreeSet::new());
+    let mut inside = BTreeSet::from([own.inside()]);
     if !others.iter().all(|m| usable(m.address)) {
         return Err(Error::Machines("an address no machine has"));
     }
     if !others.iter().all(|m| inside.insert(m.key.inside())) {
         return Err(Error::Machines("one key twice, or this machine's own"));
     }
-    if !others.iter().all(|m| addresses.insert(m.address)) {
-        return Err(Error::Machines("one address twice"));
-    }
+    // Two may say one address, as when it was given to a new machine before the
+    // old one is off the list. What is sent there opens for the right key alone.
     Ok(())
 }

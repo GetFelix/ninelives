@@ -18,12 +18,21 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::body::vm_name_ok;
-use crate::placement::{Input, VM, VOLUME};
+use crate::placement::{COPY, Input, Said, VM, VOLUME, id_of};
 
 /// The format of the records this build reads.
 pub const FORMAT: u32 = 1;
 /// Longest event read: a status is a few hundred bytes.
 pub const MAX_EVENT: usize = 64 * 1024;
+/// The longest reason taken from a driver, in characters.
+const MAX_WHY: usize = 200;
+
+/// Why a machine doesn't do something, in its driver's words.
+fn why(status: &serde_json::Value) -> Option<String> {
+    let line = |c: char| if c.is_control() { ' ' } else { c };
+    let why = status.get("why")?.as_str()?;
+    Some(why.chars().map(line).take(MAX_WHY).collect())
+}
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -43,6 +52,9 @@ struct ObservedWire {
     epoch: u64,
     host: String,
 }
+
+/// Why a volume that was made on a machine and isn't there now stays so.
+const LOST: &str = "it was made on this machine and isn't there now; delete it, or make another";
 
 /// The most labels a machine has.
 const MAX_LABELS: usize = 64;
@@ -79,7 +91,7 @@ pub fn event(bytes: &[u8]) -> Result<Event, String> {
 }
 
 /// What the controller takes from an event: a VM here or not, a volume's
-/// length and owner or its being gone. `None` for anything else, and for a VM status
+/// length and owner or its being gone, how far a machine is with a copy. `None` for anything else, and for a VM status
 /// that does not say whether anything of it is here.
 pub fn input(e: &Event) -> Option<Input> {
     if let Some(name) = e.resource.strip_prefix(VM) {
@@ -88,12 +100,41 @@ pub fn input(e: &Event) -> Option<Input> {
             host: e.host.clone(),
             name: name.to_owned(),
             here,
+            why: why(&e.status),
+            guest_off: e.status.get("by").and_then(|b| b.as_str()) == Some("guest"),
+        });
+    }
+    if let Some(part) = e.resource.strip_prefix(COPY) {
+        let text = |name: &str| e.status.get(name).and_then(|v| v.as_str());
+        let said = match text("state")? {
+            "new" => Said::New,
+            "ready" => Said::Ready,
+            "cloned" => Said::Cloned,
+            "done" => Said::Done(e.status.get("still_ms")?.as_u64()?),
+            "gave-up" => Said::GaveUp(why(&e.status)?),
+            _ => return None,
+        };
+        return Some(Input::Copied {
+            host: e.host.clone(),
+            id: id_of(&e.host, part)?.to_owned(),
+            said,
         });
     }
     if let Some(id) = e.resource.strip_prefix(VOLUME) {
-        let length = match e.status.get("state")?.as_str()? {
+        let state = e.status.get("state")?.as_str()?;
+        let length = match state {
+            "ended" | "unmade" => {
+                return Some(Input::Ended {
+                    host: e.host.clone(),
+                    id: id.to_owned(),
+                });
+            }
             "present" => Some(e.status.get("length")?.as_u64()?),
-            "absent" | "deleted" => None,
+            // Nothing that a VM can use. Not gone either: a driver that begins
+            // says so before it knows of the delete, and a volume that is off the
+            // list is let go of with whatever is left of it.
+            "absent" | "lost" => Some(0),
+            "deleted" => None,
             _ => return None,
         };
         let owner = e
@@ -106,6 +147,10 @@ pub fn input(e: &Event) -> Option<Input> {
             id: id.to_owned(),
             length,
             owner,
+            why: match state {
+                "lost" => Some(LOST.to_owned()),
+                _ => why(&e.status),
+            },
         });
     }
     None

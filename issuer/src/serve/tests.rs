@@ -119,7 +119,9 @@ impl Lab {
         let people_root = start.people_root;
         let registry = Registry::create(SharedDisk::default(), start).unwrap();
         let clock = TestClock::new();
-        let policy = Policy::new(false, 7000, Vec::new()).unwrap();
+        let policy = Policy::new(false, 7000, Vec::new())
+            .unwrap()
+            .with_lease_keys(crate::testutil::lease_keys());
         let rng = SystemRandom::new();
         let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(
             &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
@@ -786,7 +788,9 @@ fn the_issuer_starts_signing_with_the_key_the_registry_made_active() {
             assertions,
             World::new().cas,
             mem_keys(),
-            Policy::new(false, 7000, Vec::new()).unwrap(),
+            Policy::new(false, 7000, Vec::new())
+                .unwrap()
+                .with_lease_keys(crate::testutil::lease_keys()),
             Box::new(TestClock::new()),
             Box::new(SystemRandom::new()),
             admin::Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap(),

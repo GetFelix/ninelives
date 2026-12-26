@@ -43,13 +43,17 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// the most each may hold (init.md, "Programs it starts" and "What each
 /// service keeps"). Everything else holds none. The firewall holds its
 /// capability during early boot only, so it must be phase 0.
-pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 3] = [
+pub(crate) const CAPABILITIES: [(&str, u8, &[&str]); 4] = [
     ("firewall", 0, &["CAP_NET_ADMIN"]),
     ("time", 1, &["CAP_SYS_TIME"]),
     // The DHCP applier (network.md): `CAP_NET_RAW` only until its packet
     // sockets are open, which it drops itself; no port to bind, so no
     // `CAP_NET_BIND_SERVICE`. Its parser holds nothing.
     ("network", 1, &["CAP_NET_ADMIN", "CAP_NET_RAW"]),
+    // net-bridge's helper on a compute machine (net-bridge.md): bridges,
+    // VLANs, the tunnel's port and taps. It opens /dev/net/tun as its
+    // group's (`group_devices`); creating a tap still needs the capability.
+    ("net-bridge", 4, &["CAP_NET_ADMIN"]),
 ];
 
 /// Directories on the data partition that belong to the init and the join
@@ -190,6 +194,9 @@ pub(crate) struct Config {
     pub(crate) machine: Machine,
     /// `[guest]`: only in the image of a machine that runs VMs.
     pub(crate) guest: Option<Guest>,
+    /// `[lan]`: in every image of a cluster that has guests on the machines'
+    /// own network, issuers' too.
+    pub(crate) lan: Option<Lan>,
     pub(crate) mounts: Vec<MountEntry>,
     pub(crate) services: Vec<Service>,
 }
@@ -230,6 +237,16 @@ pub(crate) struct Guest {
     pub(crate) lease_s: u32,
 }
 
+/// Guests on the machines' own network (guest-network.md, "On the machines' own
+/// network"). On a machine with `[guest]` they are among its own; on any other,
+/// they are only somebody it takes nothing from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Lan {
+    /// The ranges set aside for them in the network's router. No machine has an
+    /// address in one.
+    pub(crate) guests: Vec<Net>,
+}
+
 /// An IPv4 network, with no bits set past its prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Net {
@@ -263,6 +280,11 @@ impl Net {
     fn overlaps(self, other: Net) -> bool {
         let mask = self.mask() & other.mask();
         self.addr.to_bits() & mask == other.addr.to_bits() & mask
+    }
+
+    /// Whether `inner` is a part of it, and not all of it.
+    pub(crate) fn holds(self, inner: Net) -> bool {
+        self.prefix < inner.prefix && self.overlaps(inner)
     }
 }
 
@@ -386,6 +408,14 @@ pub(crate) struct Service {
     /// service's own, 0700, made by PID 1 once the volumes partition is
     /// mounted (volumes-partition.md).
     pub(crate) volumes_dir: bool,
+    /// `groups = [N, ...]`: supplementary groups the service runs with, at
+    /// most [`crate::privilege::MAX_GROUPS`], each the group of another
+    /// service's `run_dir`, so it can enter that directory (init.md, "The
+    /// config").
+    pub(crate) groups: Vec<u32>,
+    /// `group_devices = ["/dev/net/tun"]`: devices PID 1 gives the
+    /// service's gid, 0660, before any service runs (`devices`).
+    pub(crate) group_devices: Vec<String>,
 }
 
 impl Service {
@@ -615,7 +645,7 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
     let top = Fields::new(
         t,
         "init.toml",
-        &["version", "machine", "guest", "mount", "service"],
+        &["version", "machine", "guest", "lan", "mount", "service"],
         p,
     );
     match top.int::<i64>("version", true, p) {
@@ -626,6 +656,10 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
         .table("machine", true, p)
         .and_then(|m| parse_machine(m, p));
     let guest = top.table("guest", false, p).map(|g| parse_guest(g, p));
+    let lan = top.table("lan", false, p).map(|l| {
+        let f = Fields::new(l, "lan", &["guests"], p);
+        parse_nets(&f, "guests", p).map(|guests| Lan { guests })
+    });
     let mounts: Vec<_> = top
         .tables("mount", p)
         .into_iter()
@@ -643,6 +677,10 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
         guest: match guest {
             None => None,
             Some(guest) => Some(guest?),
+        },
+        lan: match lan {
+            None => None,
+            Some(lan) => Some(lan?),
         },
         mounts,
         services,
@@ -757,7 +795,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 35] = [
+const SERVICE_KEYS: [&str; 37] = [
     "name",
     "roles",
     "phase",
@@ -793,6 +831,8 @@ const SERVICE_KEYS: [&str; 35] = [
     "children",
     "run_dir",
     "volumes_dir",
+    "groups",
+    "group_devices",
 ];
 
 fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
@@ -860,6 +900,8 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         .table("run_dir", false, p)
         .and_then(|r| parse_run_dir(r, &f.at("run_dir"), p));
     let volumes_dir = f.boolean("volumes_dir", p).unwrap_or(false);
+    let groups = parse_groups(&f, p);
+    let group_devices = f.strings("group_devices", false, p).unwrap_or_default();
     let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
         Some("reboot") => true,
         Some("fail") | None => false,
@@ -908,7 +950,65 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         children,
         run_dir,
         volumes_dir,
+        groups: groups?,
+        group_devices,
     })
+}
+
+/// `group_devices`, a service's or a pool's: each a device PID 1 may give
+/// (`devices::KNOWN`), once, and in the same sandbox's Landlock `devices`,
+/// since a device the sandbox cannot open needs no group.
+pub(crate) fn check_group_devices(
+    list: &[String],
+    landlock: &[String],
+    at: &str,
+    p: &mut Problems,
+) {
+    let mut seen = BTreeSet::new();
+    for d in list {
+        if crate::devices::known(d).is_none() {
+            let known: Vec<&str> = crate::devices::KNOWN.iter().map(|k| k.0).collect();
+            p.add(
+                at,
+                format!(
+                    "`group_devices` has {d}, which is not one of {}",
+                    known.join(", ")
+                ),
+            );
+        }
+        if !seen.insert(d.as_str()) {
+            p.add(at, format!("`group_devices` has {d} twice"));
+        }
+        if !landlock.contains(d) {
+            p.add(
+                at,
+                format!("`group_devices` has {d}, which its Landlock `devices` does not list"),
+            );
+        }
+    }
+}
+
+/// `groups`: gids, as numbers. Absent is none.
+fn parse_groups(f: &Fields<'_>, p: &mut Problems) -> Option<Vec<u32>> {
+    let Some(value) = f.value("groups", false, p) else {
+        return Some(Vec::new());
+    };
+    let at = f.at("groups");
+    let Value::Array(items) = value else {
+        p.add(&at, "must be a list of gids");
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item.as_integer().and_then(|n| u32::try_from(n).ok()) {
+            Some(n) => out.push(n),
+            None => {
+                p.add(&at, "must be a list of gids");
+                return None;
+            }
+        }
+    }
+    Some(out)
 }
 
 fn parse_run_dir(t: &Table, at: &str, p: &mut Problems) -> Option<RunDir> {
@@ -1150,6 +1250,37 @@ fn check(c: &Config, p: &mut Problems) {
     if c.services.iter().filter(|s| s.console).count() > 1 {
         p.add("services", "more than one `console` service");
     }
+    // A device goes to one group: a second would open it to both.
+    let mut given = BTreeSet::new();
+    for s in &c.services {
+        let pool = s.children.iter().flat_map(|c| c.group_devices.iter());
+        for d in s.group_devices.iter().chain(pool) {
+            if !given.insert(d.as_str()) {
+                p.add(
+                    &format!("service {}", s.name),
+                    format!("`group_devices` has {d}, which another service or pool is given"),
+                );
+            }
+        }
+    }
+    // Nor does it go to a group that lets other services in: one with a
+    // `run_dir` that others enter gives that a group of its own.
+    for s in &c.services {
+        let pool = s.children.iter().map(|p| (&p.group_devices, p.gid));
+        for (devices, gid) in std::iter::once((&s.group_devices, s.gid)).chain(pool) {
+            if !devices.is_empty()
+                && let Some(o) = c.services.iter().find(|o| o.groups.contains(&gid))
+            {
+                p.add(
+                    &format!("service {}", s.name),
+                    format!(
+                        "`group_devices` go to {gid}, which {} has in its `groups`",
+                        o.name
+                    ),
+                );
+            }
+        }
+    }
     // One partition, one holder: the join on a cluster machine, or each
     // provisioning service on an issuer, each with its own label.
     let partitions: Vec<&str> = c
@@ -1179,6 +1310,15 @@ fn check(c: &Config, p: &mut Problems) {
         None => check_join_and_roles(c, p),
     }
     check_network(c, p);
+}
+
+/// The guests' network helper, by its name or by the program it runs, so a
+/// service of another name that runs it counts too.
+fn is_net_bridge(s: &Service) -> bool {
+    s.name == "net-bridge"
+        || s.exec
+            .first()
+            .is_some_and(|e| e.rsplit('/').next() == Some("nl-net-bridge"))
 }
 
 /// The packet filter's inputs (firewall.md): who connects where (S18), what
@@ -1215,6 +1355,28 @@ fn check_network(c: &Config, p: &mut Problems) {
             p.add(
                 "guest",
                 "a machine whose role the image fixes runs no guests",
+            );
+        }
+        // The guests' range is a part of a network that the machines are on, and
+        // the rest of it is theirs: they take nothing from the part.
+        for range in c.lan.iter().flat_map(|l| &l.guests) {
+            if !guest.machines.iter().any(|m| m.holds(*range)) {
+                p.add(
+                    "lan.guests",
+                    format!("{range} is no part of a network that `guest.machines` lists"),
+                );
+            }
+        }
+    }
+    // net-bridge makes the bridges, VLANs and taps that guests' frames cross,
+    // and only the guests' table (`[guest]`) keeps those frames in their
+    // place: without it a guest would reach every machine and service on the
+    // network the machine is on, and its own host.
+    if c.guest.is_none() {
+        for s in c.services.iter().filter(|s| is_net_bridge(s)) {
+            p.add(
+                &format!("service {}", s.name),
+                "net-bridge makes guests' devices, so the image needs the `[guest]` rules",
             );
         }
     }
@@ -1423,6 +1585,42 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     }
     if RESERVED_NAMES.contains(&s.name.as_str()) {
         p.add(at, "this name is the init's own");
+    }
+    if s.groups.len() > crate::privilege::MAX_GROUPS {
+        p.add(
+            at,
+            format!("`groups` lists more than {}", crate::privilege::MAX_GROUPS),
+        );
+    }
+    check_group_devices(&s.group_devices, &s.landlock.devices, at, p);
+    let mut seen = BTreeSet::new();
+    for g in &s.groups {
+        if [0, c.machine.init_gid, STOP_GID, INSPECT_GID].contains(g) {
+            p.add(
+                at,
+                format!("`groups` has {g}: root's, the init's or one of the init's groups"),
+            );
+        }
+        if *g == s.gid || !seen.insert(*g) {
+            p.add(
+                at,
+                format!("`groups` has {g} twice, or the service's own gid"),
+            );
+        }
+        // The group another service gives its `run_dir`: groups are for
+        // entering such a directory, and for nothing else, so a service
+        // never runs in a group a device or another service's files are
+        // given to.
+        if !c
+            .services
+            .iter()
+            .any(|o| o.name != s.name && o.run_dir.is_some_and(|d| d.gid == *g))
+        {
+            p.add(
+                at,
+                format!("`groups` has {g}, which no other service's `run_dir` has"),
+            );
+        }
     }
     if let Some(dir) = s.run_dir {
         if !RUN_DIR_MODES.contains(&dir.mode) {
@@ -1729,7 +1927,7 @@ fn check_ambient(s: &Service, at: &str, p: &mut Problems) {
     let Some((_, phase, allowed)) = entry else {
         p.add(
             at,
-            "only the firewall, time and network services may hold capabilities",
+            "only the firewall, time, network and net-bridge services may hold capabilities",
         );
         return;
     };
@@ -1805,8 +2003,9 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
 }
 
 /// `nl-tpm` (attested-join.md, "Who opens the TPM"): a long-running service
-/// on core machines whose `--callers` are exactly the renewal helpers'
-/// uids, so the config stays the one place the list is written.
+/// on core machines whose `--callers` are exactly the uids of the renewal
+/// helpers that run there, so the config stays the one place the list is
+/// written. A helper of the workers' services alone has nothing it signs.
 fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
     if s.first_boot || s.kind != Kind::LongRunning || s.roles != [Role::Core] {
         p.add(at, "nl-tpm is a long-running service on core machines only");
@@ -1814,7 +2013,7 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
     let mut helpers: Vec<u32> = c
         .services
         .iter()
-        .filter(|h| h.renews.is_some())
+        .filter(|h| h.renews.is_some() && h.roles.iter().any(|r| s.roles.contains(r)))
         .map(|h| h.uid)
         .collect();
     helpers.sort_unstable();
@@ -1841,7 +2040,7 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
         p.add(
             at,
             format!(
-                "nl-tpm's `--callers` must be the renewal helpers' uids, `{}`",
+                "nl-tpm's `--callers` must be the uids of its machines' renewal helpers, `{}`",
                 want.join(",")
             ),
         );

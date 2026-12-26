@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use felixd_core::grants::driver_host_policies;
+use ninelives_join::state::Role;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, IpAddr, Ipv4Addr, Ipv6Addr, PrivateKeyDer, ServerName};
 
@@ -219,6 +221,13 @@ pub(crate) trait ControlPlane {
     /// Revokes one principal of the tenant: its refresh chains and the
     /// broker streams its tokens opened.
     fn revoke(&mut self, principal: &str) -> Result<Revoked, String>;
+}
+
+/// Felix's fleet features (Felix docs/control-plane.md). Tests use a fake.
+pub(crate) trait Features {
+    /// Turns `feature` on for the whole fleet, for good. One that is on
+    /// already stays on.
+    fn finalize(&mut self, feature: &str) -> Result<(), String>;
 }
 
 /// The control plane over HTTPS.
@@ -470,6 +479,26 @@ impl ControlPlane for Https {
     }
 }
 
+impl Features for Https {
+    fn finalize(&mut self, feature: &str) -> Result<(), String> {
+        let path = format!("/v1/fleet/features/{feature}/finalize");
+        let (status, answer) = self.request("POST", &path, "")?;
+        finalized(feature, status, &answer)
+    }
+}
+
+fn finalized(feature: &str, status: u16, answer: &[u8]) -> Result<(), String> {
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+    Err(format!(
+        "the control plane didn't turn on {feature}, for which a storage machine has to be up: it \
+         answered {status}: {}",
+        escape(shown)
+    ))
+}
+
 /// One RBAC rule, as Felix's policy API takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
@@ -506,31 +535,121 @@ impl Grouping {
 /// group for the node holds, which only the issuer can assert (join.md,
 /// "Grants come from groups"). The same rule and grouping the seed writes
 /// for a founder (formation.md, "The seed"), and nothing else.
+///
+/// A worker's two drivers need the same for what is their machine's alone:
+/// their claim on it, in felixd's caches for that. By that claim felixd takes
+/// a driver's word for a machine, so no machine may hold another's. A driver
+/// writes what it does to a stream of its own, too, which it may not make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NodeGrant {
-    pub(crate) rule: Policy,
+    /// Over one node or one machine's claim, all for the grouping's role.
+    pub(crate) rules: Vec<Policy>,
     pub(crate) grouping: Grouping,
+    /// The stream the grant is no use without.
+    pub(crate) log: Option<DriverLog>,
+}
+
+/// A driver's action log on one machine, `drv.<host>.<plugin>.actions` (felixd
+/// docs/driver-workloads.md, "The action log"). It holds what the driver meant
+/// to do and what came of it, so it is kept as the plugin's events are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DriverLog {
+    pub(crate) stream: String,
+    /// The stream it is made after, `obs.<plugin>`, which `felixd init` made.
+    pub(crate) like: String,
 }
 
 impl NodeGrant {
     pub(crate) fn new(iss: &str, node: &str) -> NodeGrant {
         let role = format!("role:node-{node}");
         NodeGrant {
-            rule: Policy {
+            rules: vec![Policy {
                 subject: role.clone(),
                 object: format!("node:{node}"),
                 action: "node.manage".to_owned(),
-            },
+            }],
             grouping: Grouping {
                 user: format!("group:{iss}#node-{node}"),
                 role,
             },
+            log: None,
         }
+    }
+
+    /// The driver of `plugin` on `node`, in the issuer's group for the two
+    /// (issuer.md, "Assertions").
+    fn driver(iss: &str, tenant: &str, node: &str, plugin: &str) -> Result<NodeGrant, String> {
+        let role = format!("role:{plugin}-node-{node}");
+        let rules = driver_host_policies(tenant, FELIXD_NAMESPACE, &role, node, plugin)?;
+        Ok(NodeGrant {
+            rules: rules
+                .into_iter()
+                .map(|r| Policy {
+                    subject: r.subject,
+                    object: r.object,
+                    action: r.action,
+                })
+                .collect(),
+            grouping: Grouping {
+                user: format!("group:{iss}#{plugin}-node-{node}"),
+                role,
+            },
+            log: Some(DriverLog {
+                stream: format!("drv.{node}.{plugin}.actions"),
+                like: format!("obs.{plugin}"),
+            }),
+        })
+    }
+
+    /// What a machine of `role` needs before its token is made. `tenant` is
+    /// `None` when no control plane was named, and stands as `<tenant>` in
+    /// what is shown then.
+    pub(crate) fn for_token(
+        role: Role,
+        iss: &str,
+        tenant: Option<&str>,
+        node: &str,
+    ) -> Result<Vec<NodeGrant>, String> {
+        match role {
+            Role::Core | Role::Storage => Ok(vec![NodeGrant::new(iss, node)]),
+            Role::Worker => DRIVERS
+                .iter()
+                .map(|plugin| NodeGrant::driver(iss, tenant.unwrap_or("<tenant>"), node, plugin))
+                .collect(),
+        }
+    }
+
+    /// The role's rights, each action once with everything it is over.
+    fn rights(&self) -> String {
+        let list = |all: &mut dyn Iterator<Item = &String>| {
+            let mut once: Vec<String> = Vec::new();
+            for one in all {
+                let one = escape(one.as_bytes());
+                if !once.contains(&one) {
+                    once.push(one);
+                }
+            }
+            once.join(" and ")
+        };
+        format!(
+            "{} over {}",
+            list(&mut self.rules.iter().map(|r| &r.action)),
+            list(&mut self.rules.iter().map(|r| &r.object))
+        )
     }
 }
 
-/// The policy calls fx makes. Tests use a fake.
+/// The plugins with a driver on every worker, each a service of its own
+/// (issuer.md, "Assertions").
+pub(crate) const DRIVERS: [&str; 2] = ["vm-qemu", "storage-local"];
+/// The namespace that a machine's felixd is a node of, which NineLives leaves
+/// at felixd's own (felixd-contract.md).
+const FELIXD_NAMESPACE: &str = "default";
+
+/// The calls a node's grant takes. Tests use a fake.
 pub(crate) trait Grants {
+    /// Makes a driver's log in [`FELIXD_NAMESPACE`], if it isn't there.
+    fn make_log(&mut self, log: &DriverLog) -> Result<(), String>;
     /// Adds `rule` to the tenant.
     fn add_rule(&mut self, rule: &Policy) -> Result<(), String>;
     /// Adds `grouping` to the tenant.
@@ -543,7 +662,7 @@ pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String>
     match status {
         204 => Ok(()),
         401 | 403 => Err(format!(
-            "the control plane refused the grant ({status}): it needs {right} over the node"
+            "the control plane refused the grant ({status}): it needs {right} over what it grants"
         )),
         404 => Err("the control plane has no such tenant".to_owned()),
         _ => {
@@ -556,7 +675,59 @@ pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String>
     }
 }
 
+/// What makes `log`, from what the control plane says of the stream it is
+/// like: the same shards, replicas and retention.
+fn log_request(log: &DriverLog, like: &[u8]) -> Result<String, String> {
+    let Ok(serde_json::Value::Object(mut stream)) = serde_json::from_slice(like) else {
+        return Err(format!(
+            "the control plane's answer about {} doesn't read",
+            log.like
+        ));
+    };
+    // Its own, or the control plane's to say.
+    for field in ["tenant_id", "namespace", "routing", "incarnation"] {
+        stream.remove(field);
+    }
+    stream.insert("stream".to_owned(), log.stream.clone().into());
+    Ok(serde_json::Value::Object(stream).to_string())
+}
+
 impl Grants for Https {
+    fn make_log(&mut self, log: &DriverLog) -> Result<(), String> {
+        let streams = format!(
+            "/v1/tenants/{}/namespaces/{FELIXD_NAMESPACE}/streams",
+            self.conn.tenant
+        );
+        let (status, like) = self.request("GET", &format!("{streams}/{}", log.like), "")?;
+        let refused = |what: &str, status: u16, answer: &[u8]| {
+            let shown = answer.get(..answer.len().min(200)).unwrap_or_default();
+            Err(format!("{what} ({status}): {}", escape(shown)))
+        };
+        match status {
+            200 => {}
+            404 => {
+                return Err(format!(
+                    "the cluster has no stream {} in {FELIXD_NAMESPACE}, so felixd isn't set up \
+                     there: run fx cluster init first",
+                    log.like
+                ));
+            }
+            _ => return refused("the control plane didn't say how", status, &like),
+        }
+        let body = log_request(log, &like)?;
+        let (status, answer) = self.request("POST", &streams, &body)?;
+        match status {
+            // There already: from a machine of this name, whose driver's epochs
+            // go on from it.
+            200..=299 | 409 => Ok(()),
+            _ => refused(
+                &format!("the control plane didn't make {}", log.stream),
+                status,
+                &answer,
+            ),
+        }
+    }
+
     fn add_rule(&mut self, rule: &Policy) -> Result<(), String> {
         let path = format!("/v1/tenants/{}/rbac/policies", self.conn.tenant);
         let (status, answer) = self.request("POST", &path, &rule.json().to_string())?;
@@ -572,19 +743,23 @@ impl Grants for Https {
 
 /// The grant in words.
 fn grant_words(grant: &NodeGrant) -> String {
+    let log = match &grant.log {
+        Some(log) => format!(", with its stream {}", escape(log.stream.as_bytes())),
+        None => String::new(),
+    };
     format!(
-        "{} over {} to {}, and {} to {}",
-        grant.rule.action,
-        escape(grant.rule.object.as_bytes()),
-        escape(grant.rule.subject.as_bytes()),
+        "{} to {}, and {} to {}{log}",
+        grant.rights(),
+        escape(grant.grouping.role.as_bytes()),
         escape(grant.grouping.role.as_bytes()),
         escape(grant.grouping.user.as_bytes())
     )
 }
 
-/// What a make-token preview adds for the node grant.
-pub(crate) fn preview_grant(grant: &NodeGrant, conn: Option<&CpConn>) -> String {
-    let what = format!("grant {}", grant_words(grant));
+/// What a make-token preview adds for the node's grants.
+pub(crate) fn preview_grant(grants: &[NodeGrant], conn: Option<&CpConn>) -> String {
+    let what: Vec<String> = grants.iter().map(grant_words).collect();
+    let what = format!("grant {}", what.join("; and "));
     match conn {
         Some(c) => format!(
             "First, at the control plane {} in tenant {}: {what}.\n",
@@ -598,9 +773,12 @@ pub(crate) fn preview_grant(grant: &NodeGrant, conn: Option<&CpConn>) -> String 
     }
 }
 
-/// The line a run prints for the grant.
-pub(crate) fn grant_text(grant: &NodeGrant) -> String {
-    format!("granted {} at the control plane\n", grant_words(grant))
+/// The lines a run prints for the grants.
+pub(crate) fn grant_text(grants: &[NodeGrant]) -> String {
+    grants
+        .iter()
+        .map(|g| format!("granted {} at the control plane\n", grant_words(g)))
+        .collect()
 }
 
 /// `json` with `"grant": "written"` added to its object.
@@ -612,21 +790,26 @@ pub(crate) fn with_grant_json(json: &str) -> String {
     serde_json::Value::Object(map).to_string()
 }
 
-/// Writes the node's rule, then its grouping: Felix assigns only a role
+/// Writes the node's rules, then their role's grouping: Felix assigns only a role
 /// that has rules. fx does not read the tenant first: an operator's
 /// `rbac.view` is over the tenant, and Felix lists a rule over a node only
 /// to a caller who can view a scope holding the node. So a second run
 /// writes both again. Felix keeps every copy it is given; a copy grants
 /// nothing the first did not, and removing a rule or a grouping removes
-/// every copy of it.
+/// every copy of it. A driver's log comes first, since that fails where
+/// felixd isn't set up.
 pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), String> {
-    grants.add_rule(&grant.rule)?;
+    if let Some(log) = &grant.log {
+        grants.make_log(log)?;
+    }
+    for rule in &grant.rules {
+        grants.add_rule(rule)?;
+    }
     grants.add_grouping(&grant.grouping).map_err(|e| {
         format!(
-            "{e}; the rule {} over {} for {} was written and grants nothing without the grouping",
-            grant.rule.action,
-            escape(grant.rule.object.as_bytes()),
-            escape(grant.rule.subject.as_bytes())
+            "{e}; {} for {} was written and grants nothing without the grouping",
+            grant.rights(),
+            escape(grant.grouping.role.as_bytes())
         )
     })
 }

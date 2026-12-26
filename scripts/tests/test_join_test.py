@@ -14,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 import join_test as jt  # noqa: E402
 
 SECRET = bytes(range(32))
-ROOTS = {name: bytes([i]) * 32 for i, name in enumerate(("issuer", "cluster", "internal", "raft", "storage"), 1)}
+ROOTS = {name: bytes([i]) * 32 for i, name in enumerate(jt.ROOT_TAGS, 1)}
 
 
 def record(tag: int, content: bytes) -> bytes:
@@ -27,7 +27,8 @@ def config(roots: dict[str, bytes] = ROOTS, token_secret: bytes = SECRET, people
     body = (record(1, b"\x11" * 16) + record(2, token_secret) + record(3, b"127.0.0.1:7443")
             + record(4, b"issuer.join-test.example")
             + b"".join(record(jt.ROOT_TAGS[n], roots[n]) for n in ("issuer", "cluster", "internal", "raft", "storage"))
-            + (record(jt.PEOPLE_ROOT, people) if people else b""))
+            + (record(jt.PEOPLE_ROOT, people) if people else b"")
+            + record(jt.CREDENTIALS_ROOT, roots["credentials"]))
     head = jt.MAGIC + (1).to_bytes(2, "big") + (0).to_bytes(2, "big") + len(body).to_bytes(4, "big") + body
     out = head + hashlib.sha256(head).digest()
     return out + bytes(jt.PARTITION - len(out))
@@ -101,7 +102,7 @@ class Outputs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.data = pathlib.Path(self.tmp.name)
-        keys = {name: spki_for(i) for i, name in enumerate(("issuer", "cluster", "internal", "raft", "storage"), 1)}
+        keys = {name: spki_for(i) for i, name in enumerate(jt.ROOT_TAGS, 1)}
         self.config = config({n: hashlib.sha256(k).digest() for n, k in keys.items()})
         (self.data / "join").mkdir()
         (self.data / "join" / "role").write_text("storage\n")

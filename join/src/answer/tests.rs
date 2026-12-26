@@ -56,6 +56,7 @@ struct World {
     internal: TestCa,
     raft: TestCa,
     storage: TestCa,
+    credentials: TestCa,
     people: TestCa,
     /// The People root's pin in the config, as a new issuer's token has it.
     people_pin: Option<[u8; 32]>,
@@ -71,6 +72,7 @@ impl World {
             internal: TestCa::new("internal"),
             raft: TestCa::new("raft"),
             storage: TestCa::new("storage"),
+            credentials: TestCa::new("credentials"),
             people: TestCa::new("people"),
             people_pin: None,
             keys: KeySet::generate(kinds_for(role)).unwrap(),
@@ -83,6 +85,7 @@ impl World {
                 internal_root: Vec::new(),
                 raft_root: Vec::new(),
                 storage_root: Vec::new(),
+                credentials_root: Vec::new(),
                 certs: Vec::new(),
                 env: vec![
                     ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
@@ -90,6 +93,7 @@ impl World {
                 ],
                 seed: None,
                 people_root: None,
+                lease_keys: (role != Role::Worker).then(crate::testissuer::lease_keys),
             },
             own_env: 0,
         };
@@ -97,6 +101,7 @@ impl World {
         w.issued.internal_root = w.internal.root_der.clone();
         w.issued.raft_root = w.raft.root_der.clone();
         w.issued.storage_root = w.storage.root_der.clone();
+        w.issued.credentials_root = w.credentials.root_der.clone();
         w.issued.people_root = Some(w.people.root_der.clone());
         w.people_pin = Some(w.people.pin());
         w.issued.certs = w
@@ -114,6 +119,7 @@ impl World {
             Ca::Internal => &self.internal,
             Ca::Raft => &self.raft,
             Ca::Storage => &self.storage,
+            Ca::Credentials => &self.credentials,
         }
     }
 
@@ -138,6 +144,7 @@ impl World {
             internal: self.internal.pin(),
             raft: self.raft.pin(),
             storage: self.storage.pin(),
+            credentials: self.credentials.pin(),
             people: self.people_pin,
         };
         check(
@@ -784,4 +791,17 @@ fn peer_lists_read_as_the_issuer_writes_them() {
         raft_member_uri("lab", 3),
         "felix:principal:raft-member:lab:3"
     );
+}
+
+#[test]
+fn the_lease_keys_come_exactly_to_a_role_with_a_broker() {
+    for role in [Role::Core, Role::Storage, Role::Worker] {
+        let mut w = World::new(role);
+        assert_eq!(w.check(), Ok(()), "{role:?}");
+        w.issued.lease_keys = match w.issued.lease_keys {
+            Some(_) => None,
+            None => Some(crate::testissuer::lease_keys()),
+        };
+        w.fails(Reason::Values);
+    }
 }

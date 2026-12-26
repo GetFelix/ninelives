@@ -163,6 +163,14 @@ pub(crate) fn guest_config() -> String {
     )
 }
 
+/// The table that every machine of a cluster with guests on the LAN has.
+pub(crate) const LAN: &str = "[lan]\nguests = [\"10.77.12.0/22\", \"10.77.8.8/32\"]\n\n[[mount]]";
+
+/// [`guest_config`] with guests on the machines' own network too.
+pub(crate) fn lan_config() -> String {
+    guest_config().replacen("[[mount]]", LAN, 1)
+}
+
 /// `VALID` with one exact substring replaced. Fails if it is not there
 /// exactly once, so a test cannot silently stop seeding its violation.
 fn with(from: &str, to: &str) -> String {
@@ -250,20 +258,28 @@ fn nl_tpm_signs_for_exactly_the_renewal_helpers() {
     refused(&worker, "core machines only");
     // With no renewal helper there is nothing to sign for.
     let alone = text.replacen("renews = \"felixd\"", "", 1);
-    refused(&alone, "renewal helpers' uids");
+    refused(&alone, "renewal helpers, ``");
+    // Nor for one that runs on no core machine.
+    let elsewhere = text.replacen(
+        "name = \"renew-felixd\"\nroles = [\"core\", \"storage\", \"worker\"]",
+        "name = \"renew-felixd\"\nroles = [\"worker\"]",
+        1,
+    );
+    refused(&elsewhere, "renewal helpers, ``");
 }
 
 /// The network service's two halves (network.md): the applier, and the
 /// parser answering it alone.
 /// Two services with directories of their own: one in `/run` that a
-/// group may enter, one on the volumes partition.
+/// group may enter, one on the volumes partition. Not net-bridge itself,
+/// which needs `[guest]` beside it.
 pub(crate) const DIR_SERVICES: &str = r#"
 [[service]]
 name = "bridge"
 roles = ["worker"]
 phase = 3
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-net-bridge"]
+exec = ["/usr/lib/ninelives/nl-bridge"]
 uid = 950
 gid = 950
 seccomp = "/usr/lib/ninelives/seccomp/net-bridge.bpf"
@@ -332,6 +348,45 @@ fn a_run_dir_is_held_to_its_modes_groups_and_names() {
     assert!(plus(&text).is_err());
     let text = DIR_SERVICES.replacen("gid = 951 }", "gid = 951, path = \"/x\" }", 1);
     assert!(plus(&text).is_err());
+}
+
+#[test]
+fn supplementary_groups() {
+    let text = DIR_SERVICES.replacen(
+        "volumes_dir = true",
+        "volumes_dir = true\ngroups = [951]",
+        1,
+    );
+    let c = plus(&text).unwrap_or_else(|p| panic!("{p:#?}"));
+    let store = c.services.iter().find(|s| s.name == "store").unwrap();
+    assert_eq!(store.groups, [951]);
+    let bridge = c.services.iter().find(|s| s.name == "bridge").unwrap();
+    assert!(bridge.groups.is_empty());
+    for (groups, why) in [
+        ("[0]", "root's"),
+        ("[900]", "the init's"),
+        ("[901]", "the init's"),
+        ("[951, 951]", "twice"),
+        // bridge's own gid, not its run_dir's group
+        ("[950]", "no other service's `run_dir`"),
+        ("[953]", "no other service's `run_dir`"),
+        ("[952]", "own gid"),
+        ("[951, 953, 954, 955, 956]", "more than 4"),
+        ("[-1]", "list of gids"),
+        ("\"951\"", "list of gids"),
+        ("[\"951\"]", "list of gids"),
+    ] {
+        let text = DIR_SERVICES.replacen(
+            "volumes_dir = true",
+            &format!("volumes_dir = true\ngroups = {groups}"),
+            1,
+        );
+        let problems = plus(&text).expect_err(groups);
+        assert!(
+            problems.0.iter().any(|p| p.contains(why)),
+            "{groups}: {problems:#?}"
+        );
+    }
 }
 
 pub(crate) const NETWORK_SERVICES: &str = r#"
@@ -409,7 +464,10 @@ fn the_network_services_hold_only_their_capabilities() {
         "uid = 912\ngid = 912\nambient = [\"CAP_NET_RAW\"]\n",
         1,
     );
-    refused(&parser, "only the firewall, time and network services");
+    refused(
+        &parser,
+        "only the firewall, time, network and net-bridge services",
+    );
 }
 
 /// The example in init.md is the design's own. It shows felixd alone, whose
@@ -674,6 +732,36 @@ fn the_guests_networks_are_plain_and_apart_from_the_machines() {
         &fixed_issuer().replacen("[[mount]]", guest, 1),
         "runs no guests",
     );
+}
+
+/// The guests' range on the LAN is a part of it, and a machine that runs none
+/// names it too.
+#[test]
+fn the_lans_guests_have_a_part_of_the_machines_network() {
+    let text = lan_config();
+    let lan = load(text.as_bytes()).unwrap().lan.unwrap();
+    assert_eq!(lan.guests.len(), 2);
+    for (range, why) in [
+        ("10.78.0.0/22", "is no part of"),
+        // All of it, or more: no machine would hear another.
+        ("10.77.0.0/20", "is no part of"),
+        ("10.77.0.0/16", "is no part of"),
+        ("192.0.2.7/32", "is no part of"),
+        ("10.20.4.0/24", "is no part of"),
+        ("10.77.12.1/22", "is not an IPv4 network"),
+        ("10.77.8.8/32", "listed twice"),
+    ] {
+        refused(&text.replacen("10.77.12.0/22", range, 1), why);
+    }
+    refused(
+        &text.replacen("guests = [\"10.77.12.0/22\", \"10.77.8.8/32\"]", "", 1),
+        "guests",
+    );
+    // Without guests of its own, on a worker and on an issuer.
+    for text in [VALID.to_owned(), fixed_issuer()] {
+        let config = load(text.replacen("[[mount]]", LAN, 1).as_bytes()).unwrap();
+        assert!(config.guest.is_none() && config.lan.is_some());
+    }
 }
 
 #[test]
@@ -943,7 +1031,7 @@ fn capabilities_only_for_firewall_time_and_network_and_only_theirs() {
     );
     refused(
         &VALID.replacen(felixd_block(), &felixd_with_cap, 1),
-        "only the firewall, time and network",
+        "only the firewall, time, network and net-bridge",
     );
 }
 
@@ -1809,7 +1897,7 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "6
 fn a_production_init_refuses_the_sysctl_probe() {
     refused(
         &format!("{VALID}{SYSCTL_PROBE_SERVICE}"),
-        "only the firewall, time and network services may hold capabilities",
+        "only the firewall, time, network and net-bridge services may hold capabilities",
     );
 }
 
@@ -1842,7 +1930,7 @@ fn a_test_image_init_takes_exactly_the_sysctl_probe() {
         let service = SYSCTL_PROBE_SERVICE.replacen(from, to, 1);
         refused(
             &format!("{VALID}{service}"),
-            "only the firewall, time and network services may hold capabilities",
+            "only the firewall, time, network and net-bridge services may hold capabilities",
         );
     }
 }
@@ -2499,4 +2587,41 @@ fn a_role_variant_is_its_service_on_roles_no_other_form_runs_on() {
         ),
         "in both `listen` and `listen_local`",
     );
+}
+
+/// N8: net-bridge makes the devices guests' frames cross, which only the
+/// `[guest]` rules hold; an image with it and without them is refused, by
+/// its name or by the program it runs.
+#[test]
+fn net_bridge_needs_the_guest_rules() {
+    let service = |name: &str| {
+        format!(
+            "\n[[service]]\n\
+             name = \"{name}\"\n\
+             roles = [\"worker\"]\n\
+             phase = 4\n\
+             kind = \"long-running\"\n\
+             exec = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
+             uid = 1301\n\
+             gid = 1301\n\
+             seccomp = \"/usr/lib/ninelives/seccomp/net-bridge.bpf\"\n\
+             landlock.execute = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
+             stop_timeout_s = 10\n\
+             cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", \
+             memory_max = \"64M\", io_weight = 100, pids_max = 16 }}\n"
+        )
+    };
+    for name in ["net-bridge", "bridges"] {
+        refused(
+            &format!("{VALID}{}", service(name)),
+            "net-bridge makes guests' devices",
+        );
+        let with_rules = format!("{}{}", guest_config(), service(name));
+        if let Err(Problems(found)) = load(with_rules.as_bytes()) {
+            assert!(
+                !found.iter().any(|f| f.contains("net-bridge makes")),
+                "{found:#?}"
+            );
+        }
+    }
 }

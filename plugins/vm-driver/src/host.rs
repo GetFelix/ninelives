@@ -22,6 +22,7 @@ pub use nl_driver_host::{
     resource_task, run,
 };
 
+use crate::copy;
 use crate::plugin::{Hypervisor, Seen, VmPlugin};
 use crate::wire;
 
@@ -41,10 +42,19 @@ impl<H: Hypervisor + 'static> HostPlugin for VmPlugin<H> {
     }
 
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>> {
-        Ok(wire::host_vms(value)?.iter().map(wire::vm_key).collect())
+        let vms = wire::host_vms(value)?;
+        let copies = wire::host_copies(value)?;
+        Ok(vms.iter().map(wire::vm_key).chain(copies).collect())
     }
 
     async fn on_host(&self, key: &str) -> Result<OnHost> {
+        if copy::is(key) {
+            // What it holds goes on by itself, whoever has its claim.
+            return Ok(OnHost {
+                here: self.host.see_copy(key) != copy::Seen::default(),
+                fenced: false,
+            });
+        }
         let id = wire::vm_of(key).with_context(|| format!("{key} is not a VM's key"))?;
         let seen = self.host.see(&id).await?;
         Ok(OnHost {
@@ -60,10 +70,15 @@ impl<H: Hypervisor + 'static> HostPlugin for VmPlugin<H> {
             .await?
             .iter()
             .map(wire::vm_key)
+            .chain(self.host.copies())
             .collect())
     }
 
     async fn drain(&self, key: &str, epoch: u64, step: &ActionKey) -> Result<Verdict> {
+        if copy::is(key) {
+            self.host.let_go(key);
+            return Ok(Verdict::Done);
+        }
         let id = wire::vm_of(key).with_context(|| format!("{key} is not a VM's key"))?;
         self.host.drain(&id, epoch, step).await
     }

@@ -222,6 +222,7 @@ pub(crate) struct World {
     pub(crate) internal: TestCa,
     pub(crate) raft: TestCa,
     pub(crate) storage: TestCa,
+    pub(crate) credentials: TestCa,
     /// Only its root is used: Issued carries it, nothing chains to it.
     pub(crate) people: TestCa,
     pub(crate) start: Start,
@@ -240,6 +241,7 @@ impl World {
         let internal = TestCa::new("internal");
         let raft = TestCa::new("raft");
         let storage = TestCa::new("storage");
+        let credentials = TestCa::new("credentials");
         let people = TestCa::new("people");
         let issuer_root = crate::operators::tests::Root::new();
         let start = Start {
@@ -252,6 +254,7 @@ impl World {
                 internal: internal.root_key.fingerprint(),
                 raft: raft.root_key.fingerprint(),
                 storage: storage.root_key.fingerprint(),
+                credentials: credentials.root_key.fingerprint(),
             },
             time: NOW * 1000,
             log_key: None,
@@ -262,6 +265,7 @@ impl World {
             internal.ca_key(),
             raft.ca_key(),
             storage.ca_key(),
+            credentials.ca_key(),
         )
         .with_people_root(people.root.clone());
         Self {
@@ -269,6 +273,7 @@ impl World {
             internal,
             raft,
             storage,
+            credentials,
             people,
             start,
             cas,
@@ -336,10 +341,12 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             internal_root: w.internal.root.clone(),
             raft_root: w.raft.root.clone(),
             storage_root: w.storage.root.clone(),
+            credentials_root: w.credentials.root.clone(),
             certs,
             env: vec![("FELIXD_NODE_ID".into(), "node-7".into())],
             seed: None,
             people_root: Some(w.people.root.clone()),
+            lease_keys: (role != Role::Worker).then(crate::testutil::lease_keys),
         };
         let roots = config::Roots {
             issuer: [1; 32],
@@ -347,6 +354,7 @@ fn every_role_s_answer_passes_the_join_s_own_checks() {
             internal: w.start.roots.internal,
             raft: w.start.roots.raft,
             storage: w.start.roots.storage,
+            credentials: w.start.roots.credentials,
             people: w.start.people_root,
         };
         let expected = Expected {

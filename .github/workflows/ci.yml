@@ -339,6 +339,16 @@ jobs:
         # The store's tests run on the runner's own filesystem, so they
         # cover O_DIRECT as ext4 serves it (0021).
         run: cargo test --locked
+      - name: copies made for a try, on file systems of their own
+        # They passed above without checking: mounting takes root, and ext4
+        # can't clone. NL_XFS makes a test that finds no XFS fail.
+        run: |
+          command -v mkfs.xfs || { sudo apt-get update && sudo apt-get install -y xfsprogs; }
+          for t in copies full_disk; do
+            bin=$(cargo test --locked --test "$t" --no-run --message-format=json \
+              | jq -r --arg t "$t" 'select(.profile.test == true and .target.name == $t) | .executable')
+            sudo NL_XFS=1 "$bin"
+          done
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -723,17 +733,18 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         # Without the flattener, as storage-local and nl-backup build it,
-        # and with it, as fx does.
+        # with it, as fx does, and the records alone, as the workload does.
         run: |
           cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --all-targets --features flat -- -D warnings
+          cargo clippy --locked --all-targets --features flat,library -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features --features library -- -D warnings
       - name: test
         # The qcow2 reader against the files in testdata/, which qemu-img
         # made; the runner has no qemu-img, so the comparison with a local
         # one is skipped here. The flattener's disks are read back with
         # fsck.erofs where erofs-utils is installed, and by their layout
         # otherwise.
-        run: cargo test --locked --features flat
+        run: cargo test --locked --features flat,library
       - name: a 4 GiB image's parts and fetch, in release
         run: cargo test --locked --release -- --ignored
       - name: Install cargo-deny
@@ -994,6 +1005,48 @@ jobs:
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: test
+        run: cargo test --locked
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  admission:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.admission == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/admission
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: python3 scripts/check_unsafe.py system/admission
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins, with wasm32-unknown-unknown.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: clippy, the workload
+        run: cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
+      - name: test
+        # The replay tests build the module for wasm32 and run it in felixd's runtime.
         run: cargo test --locked
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
@@ -1276,6 +1329,47 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: test, with the modules in felixd's runtime
         run: cargo test --locked --workspace
+      - name: Install cargo-deny
+        # Pinned by hash so a changed release asset fails the job instead of running (S21).
+        env:
+          CARGO_DENY_VERSION: 0.20.2
+          CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/cargo-deny"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  tunnel:
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.tunnel == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: system/tunnel
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: unsafe only in mod sys (0005)
+        working-directory: .
+        run: |
+          python3 scripts/check_unsafe.py system/tunnel
+          python3 scripts/check_unsafe.py system/machine-felix
+      - name: Toolchain
+        # Installs the version rust-toolchain.toml pins.
+        run: rustup toolchain install
+      - name: rustfmt
+        run: cargo fmt --check
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked
       - name: Install cargo-deny
         # Pinned by hash so a changed release asset fails the job instead of running (S21).
         env:
@@ -1878,6 +1972,7 @@ jobs:
       driver_host: ${{ steps.diff.outputs.driver_host }}
       storage_local_driver: ${{ steps.diff.outputs.storage_local_driver }}
       vm_placement: ${{ steps.diff.outputs.vm_placement }}
+      admission: ${{ steps.diff.outputs.admission }}
       names: ${{ steps.diff.outputs.names }}
       library_workload: ${{ steps.diff.outputs.library_workload }}
       credentials: ${{ steps.diff.outputs.credentials }}
@@ -1885,6 +1980,7 @@ jobs:
       figures_service: ${{ steps.diff.outputs.figures_service }}
       figures_workloads: ${{ steps.diff.outputs.figures_workloads }}
       controllers: ${{ steps.diff.outputs.controllers }}
+      tunnel: ${{ steps.diff.outputs.tunnel }}
       models: ${{ steps.diff.outputs.models }}
       volume_copies: ${{ steps.diff.outputs.volume_copies }}
       vm_ha: ${{ steps.diff.outputs.vm_ha }}
@@ -2542,6 +2638,41 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  # The plugins' programs the compute image installs (compute.toml,
+  # `programs`): built in the init's container with its pinned toolchain from
+  # their own Cargo.lock files, whose crates the pinned cargo vendors first,
+  # each checked against its checksum or the commit images/tools.toml pins
+  # (init_toolchain.py vendor); the build itself is offline.
+  programs-compute:
+    permissions:
+      contents: read
+    needs: kernel-changes
+    if: needs.kernel-changes.outputs.compute == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 # trixie-20261104-slim
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build tools, toolchain and the plugins' crates from the pins
+        run: scripts/init-build.sh prepare --work /__w/_temp/init --plugins
+      - name: Build nl-net-bridge, nl-guest-dhcp, nl-vm-driver and nl-storage-local
+        run: scripts/init-build.sh build --work /__w/_temp/init --plugins
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: programs-compute-x86_64
+          path: |
+            /__w/_temp/init/out/nl-net-bridge
+            /__w/_temp/init/out/nl-guest-dhcp
+            /__w/_temp/init/out/nl-vm-driver
+            /__w/_temp/init/out/nl-storage-local
+          if-no-files-found: error
+
   # The compute image (NL_PROFILE=compute): the production variant with the
   # compute kernel, the volumes partition holding its marker, the empty
   # partition after it and the templates in the root, held to the same
@@ -2549,7 +2680,7 @@ jobs:
   image-compute:
     permissions:
       contents: read
-    needs: [kernel-changes, kernel-compute, init-binary]
+    needs: [kernel-changes, kernel-compute, init-binary, programs-compute]
     if: needs.kernel-changes.outputs.compute == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -2569,6 +2700,12 @@ jobs:
         with:
           name: join-x86_64
           path: ${{ runner.temp }}/image/join
+      # The profile's programs go beside the join's, where image_stage.py
+      # takes them from.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: programs-compute-x86_64
+          path: ${{ runner.temp }}/image/join
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build and check the image
@@ -2578,6 +2715,7 @@ jobs:
           NL_PROFILE: compute
         run: |
           chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
+          chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user
@@ -4641,7 +4779,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, controllers, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation-tools, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64]
+    needs: [lint, python, rebuild, image-sources, init, init-aarch64, fx, mission-control, mission-control-pages, storage-local, ops, vm-backup, ipam, vm-images, vm-import, vm-import-fuzz, vm-runner, vm-console, net-bridge, guest-dhcp, network, library, web, vm-qemu, guest-boot, security-relay, vm-driver, vm-placement, names, library-workload, credentials, figures, figures-service, figures-workloads, controllers, tunnel, models, volume-copies, vm-ha, storage-replicated, driver-host, storage-local-driver, join, fuzz, issuer, kernel-changes, kernel, init-binary, kernel-compute, programs-compute, image-compute, boot-compute, kernel-rebuild, init-rebuild, image, image-rebuild, image-compare, boot, image-test, boot-test, fault-test, smoke, formation, image-development, boot-development, image-issuer, boot-issuer, init-binary-aarch64, kernel-rebuild-aarch64, init-rebuild-aarch64, image-aarch64, image-rebuild-aarch64, image-compare-aarch64, boot-aarch64, image-test-aarch64, boot-test-aarch64, image-development-aarch64, boot-development-aarch64, image-issuer-aarch64, boot-issuer-aarch64, formation-tools]
     runs-on: ubuntu-26.04
     steps:
       - run: |

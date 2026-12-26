@@ -15,12 +15,15 @@ use crate::pick::{self, Clocks, Machine, Promised, Reason};
 use crate::rare::{Few, Rare};
 
 mod copies;
+mod quota;
 mod snapshots;
 pub mod undo;
 
 pub use copies::Said;
 pub(crate) use copies::{COPY, id_of};
 use copies::{Copy, OfCopy};
+use nl_quota::{Over, Quota, Quotas, Used};
+pub use quota::COUNTED;
 pub use snapshots::{Has, MAX_SNAPSHOTS, SnapshotOut};
 use snapshots::{Past, Snap, Told};
 
@@ -61,13 +64,15 @@ pub enum Action {
     Forget,
 }
 
-/// What a request is about. A VM, a volume and a copy may have the same name.
+/// What a request is about. Things of different kinds may have the same name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Of {
     Vm,
     Volume,
     /// An app's copy, all its VMs together.
     Copy,
+    /// The quota of a person, or everyone's.
+    Quota,
     /// A machine, by its name.
     Machine,
 }
@@ -379,6 +384,10 @@ pub enum Refusal {
     OfCopy(String),
     /// The copy was begun and given up, and why. Nothing of it is left.
     GivenUp(String),
+    /// Not a quota, and why.
+    Quota(String),
+    /// Whoever it would belong to has as much as they may have.
+    OverQuota(Over),
     /// The VM's machine keeps no copy of this volume of two copies.
     NotWithCopies(String),
     /// No machine of that name, and nothing on one.
@@ -456,6 +465,8 @@ impl std::fmt::Display for Refusal {
             Self::NotReady(what) => write!(f, "{what} is still being made"),
             Self::OfCopy(what) => write!(f, "{what} is an app's copy's"),
             Self::GivenUp(why) => write!(f, "the copy was given up: {why}"),
+            Self::Quota(why) => f.write_str(why),
+            Self::OverQuota(over) => write!(f, "{over}"),
             Self::NotWithCopies(v) => write!(f, "no machine it can run on keeps a copy of {v}"),
             Self::NoMachine => f.write_str("no such machine"),
             Self::NotQuiet => f.write_str(
@@ -515,6 +526,8 @@ impl Refusal {
             Self::NotReady(_) => "not_ready",
             Self::OfCopy(_) => "of_copy",
             Self::GivenUp(_) => "given_up",
+            Self::Quota(_) => "body",
+            Self::OverQuota(_) => "over_quota",
             Self::NotWithCopies(_) => "not_with_copies",
             Self::NoMachine => "no_machine",
             Self::NotQuiet => "not_quiet",
@@ -695,6 +708,16 @@ pub enum Output {
         nics: Option<Vec<NicOut>>,
         /// The app's copy that the VM is of. It is on that one's networks alone.
         copy: Option<String>,
+    },
+    /// The quota of a person or of everyone, or that there is none (`None`).
+    Quota {
+        key: String,
+        quota: Option<Quota>,
+    },
+    /// What a person's VMs and volumes take, or that they have none (`None`).
+    Used {
+        person: String,
+        used: Option<Used>,
     },
     /// Where a VM is, or the VM gone (`None`).
     Where {
@@ -1017,6 +1040,8 @@ struct Step {
     /// The parts of copies that were written or taken back: the machine, the part
     /// as its list has it, and whether it is there now.
     parts: Vec<(String, String, bool)>,
+    /// What each person had whose VMs or volumes it changes.
+    used: BTreeMap<String, Used>,
 }
 
 /// Whose file a volume id is.
@@ -1096,6 +1121,9 @@ pub struct Placement {
     #[serde(deserialize_with = "crate::sorted::deserialize")]
     files: BTreeMap<String, Whose>,
     lists: BTreeMap<String, Lists>,
+    /// What each person's VMs and volumes take.
+    used: BTreeMap<String, Used>,
+    quotas: Quotas,
     /// What volume-copies says of each volume of two copies, by its id.
     #[serde(deserialize_with = "crate::sorted::deserialize")]
     copied: BTreeMap<String, Copied>,
@@ -1437,6 +1465,7 @@ impl Placement {
         let name_ok = match of {
             Of::Volume => body::volume_name_ok(&name),
             Of::Vm | Of::Copy | Of::Machine => body::vm_name_ok(&name),
+            Of::Quota => nl_quota::key_ok(&name),
         };
         if !name_ok {
             return refused(cause, of, name, Refusal::Name, Vec::new());
@@ -1948,6 +1977,10 @@ impl Placement {
                 Ok(c) => c,
                 Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
             };
+        let used = quota::vm(&ask).plus(&quota::made(&disks));
+        if let Err(r) = self.within(&by, &Used::default(), &used) {
+            return refused(cause, Of::Vm, name, r, Vec::new());
+        }
         let need = ask.base().plus(self.added(&disks));
         let (host, passed) = match self.place(fixed, need, &by, &ask, &disks) {
             Ok(placed) => placed,
@@ -2130,6 +2163,8 @@ impl Placement {
         {
             return Err(Refusal::NoRoomHere(Reason::Spread(s.clone())));
         }
+        let used = quota::vm(&ask).plus(&quota::made(&disks));
+        self.within(&vm.owner, &vm.used(), &used)?;
         let base = Vm {
             ask: ask.clone(),
             ..vm.clone()
@@ -2219,6 +2254,9 @@ impl Placement {
             Ok(image) => image,
             Err(why) => return refused(cause, Of::Volume, name, why, Vec::new()),
         };
+        if let Err(why) = self.within(&by, &Used::default(), &quota::volume(bytes)) {
+            return refused(cause, Of::Volume, name, why, Vec::new());
+        }
         // Placed now only when the person says where. Its file is made with
         // the first VM that uses it, since a file always has a VM.
         let (host, passed) = match &ask.on {
@@ -2294,6 +2332,11 @@ impl Placement {
         if ask.on.as_ref().is_some_and(|on| on.machine.is_some()) {
             return not("a volume of two copies on a machine chosen for it");
         }
+        let bytes = body::gib(ask.size_gib);
+        let used = quota::volume(bytes).plus(&quota::room(bytes));
+        if let Err(why) = self.within(&by, &Used::default(), &used) {
+            return refused(cause, Of::Volume, name, why, Vec::new());
+        }
         let labels = ask.on.map(|on| on.labels).unwrap_or_default();
         self.touch_vol(step, &name);
         self.vols.insert(
@@ -2302,7 +2345,7 @@ impl Placement {
                 id: format!("v{:x}", cause.offset),
                 by,
                 made: cause.offset,
-                bytes: body::gib(ask.size_gib),
+                bytes,
                 image: None,
                 host: None,
                 made_for: None,
@@ -2441,6 +2484,7 @@ impl Placement {
         if bytes <= v.bytes {
             return Err(Refusal::NotLarger);
         }
+        self.within(&v.by, &v.used(), &v.used_at(bytes))?;
         if let Some(host) = &v.host {
             let more = Need {
                 pool_bytes: bytes.saturating_sub(v.bytes),
@@ -2603,6 +2647,12 @@ impl Placement {
         let mut lists: BTreeMap<String, Lists> = BTreeMap::new();
         for (name, was) in mem::take(&mut step.vols) {
             let now = self.vols.get(&name).cloned();
+            // The same volume all along, or one made or gone in this step: a
+            // name is free only once what had it is gone.
+            if let Some(by) = now.as_ref().or(was.as_ref()).map(|v| v.by.clone()) {
+                let used = |v: &Option<Vol>| v.as_ref().map(Vol::used).unwrap_or_default();
+                self.count(step, &by, &used(&was), &used(&now));
+            }
             let unplaced = |v: &Option<Vol>| {
                 u32::from(
                     v.as_ref()
@@ -2662,6 +2712,10 @@ impl Placement {
         let touched: Vec<String> = vms.keys().cloned().collect();
         for (name, was) in vms {
             let now = self.vms.get(&name).cloned();
+            if let Some(owner) = now.as_ref().or(was.as_ref()).map(|vm| vm.owner.clone()) {
+                let used = |vm: &Option<Vm>| vm.as_ref().map(Vm::used).unwrap_or_default();
+                self.count(step, &owner, &used(&was), &used(&now));
+            }
             self.tell_ha(&name, was.as_ref(), now.as_ref(), step);
             if now.is_none()
                 && let Some(copy) = was.as_ref().and_then(|was| was.rare.copy.as_ref())
@@ -2694,6 +2748,7 @@ impl Placement {
         for name in touched {
             self.tell_refused(name, step);
         }
+        self.tell_used(step);
         self.keep_parts(&mut lists, step);
         self.promised.retain(|_, p| *p != Promised::default());
         self.write_lists(lists, &mut step.out);

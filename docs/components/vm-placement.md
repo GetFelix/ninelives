@@ -26,7 +26,7 @@ under another rule.
   ([#333](https://github.com/GetFelix/ninelives/issues/333), vm-ha.md), and
   vm-placement takes that start as its own.
 - **Retry.** No room is an answer with a reason. The person asks again.
-- **Check grants or quotas.** Admission does, before the decision exists.
+- **Check grants.** Admission does, before the decision exists.
 - **Pick addresses.** It hands each VM's NICs to the IPAM controller
   ([guest-leases](https://github.com/GetFelix/ninelives/issues/331)), which
   leases the addresses; the guest gets them by DHCP.
@@ -39,7 +39,7 @@ All read in the workload's merge order.
 
 | Input | Read as |
 |---|---|
-| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1`, `restart@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline, and `ninelives:node/forget@1` ([A machine gone for good](#a-machine-gone-for-good)). Other types are passed over. A body that does not read is refused with its reason |
+| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1`, `restart@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; `ninelives:quota/set@1` and `delete@1`, with whose [quota](volumes-and-networks.md#quotas) it is; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline, and `ninelives:node/forget@1` ([A machine gone for good](#a-machine-gone-for-good)). Other types are passed over. A body that does not read is refused with its reason |
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now. Its subnet's prefix, gateway and DNS servers, for cloud-init |
 | Leases (`lease/<vm>/<nic>` on `wl.ipam.out`) | The address ipam leased to each card, with the MAC it was for. A VM with a cloud-init seed gets it as a static address once there is one for its card's MAC and the network's prefix is known, and DHCP until then ([guest-leases.md](guest-leases.md#cloud-init)) |
 | Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
@@ -130,7 +130,9 @@ Other workloads can read `out` and nothing else of it.
 | `out` | `copies/<id>` | `{"format": 1, "length", "labels", "name"}`: a volume of two copies for volume-copies to place and keep, and the name an operator's `use-copy` names it by. Empty once it is deleted, when volume-copies has its files deleted |
 | `out` | `start/<id>` | `{"format": 1, "number", "machine"}`: the start a volume of two copies may be opened for, the VM's, on its machine (storage-replicated.md, `start`) |
 | `out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks"}`: what vm-ha is told of each VM, its disks by volume id. Empty when the VM is deleted |
-| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused`. A snapshot is `taking`, then `taken`, and a roll back `restoring`, then `restored` |
+| `out` | `quota/<person>`, `quota/everyone` | `{"format": 1, "vms"?, "vcpus"?, "memory_mib"?, "volumes"?, "volumes_gib"?, "networks"?}`: a quota as it was set, networks included, which ipam keeps to. Empty when there is none |
+| `out` | `used/<person>` | `{"format": 1, "vms", "vcpus", "memory_mib", "volumes", "volumes_gib"}`: what the VMs and volumes of a person take. Empty when they have none |
+| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy", "machine" or "quota", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused`. A snapshot is `taking`, then `taken`, and a roll back `restoring`, then `restored` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
 the decision that made it: `v<hex>` for one made by itself, `v<hex>-d<i>` for
@@ -467,9 +469,6 @@ are current. It has no machine of its own here and no file of storage-local's.
   machine has ([`driver-host`](../../plugins/driver-host/)). They aren't services in
   an image yet, the issuer gives a machine no principal for them, and nothing
   writes their three rights in `system`.
-- **Quotas.** Admission will count each person's volumes
-  ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). Until then
-  one person can take all the room there is.
 - **Admission's rule and `fx node forget`** for `ninelives:node/forget@1`
   ([A machine gone for good](#a-machine-gone-for-good)). vm-placement acts on it.
 - **A drain.** felixd's `drains` cache isn't on the log, so a machine that an

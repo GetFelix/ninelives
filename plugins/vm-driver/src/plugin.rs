@@ -16,8 +16,10 @@ use felixd_driver::actions::{ActionKey, Intent, Verdict};
 use felixd_driver::claim::State;
 use felixd_driver::desired;
 use felixd_driver::reconcile::{Next, Plugin};
+use nl_driver_host::Reasons;
 use nl_vm_qemu::{Claim, History, Qemu, Step, VmId, VmSpec, next};
 
+use crate::copy;
 use crate::machine::Machine;
 use crate::wire;
 
@@ -32,8 +34,23 @@ pub struct Seen {
     pub disks_open: Option<u64>,
     /// The spec the QEMU there is was started with, if the host knows it.
     pub spec: Option<VmSpec>,
+    /// It is a copy's VM and stands still, since the machine has little room
+    /// left (0035).
+    pub stands: bool,
+    /// Its guest powered itself off: QEMU exited 0 with nobody asking (F6).
+    pub by_guest: bool,
+    /// A write of its guest found no room on the machine, and QEMU holds the
+    /// guest still until a try of it goes through.
+    pub full: bool,
     /// The host's monotonic clock in ms, the one `qemu`'s times are on.
     pub now: u64,
+}
+
+/// What the host sees of one resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sees {
+    Vm(VmId, Box<Seen>),
+    Copy(copy::Seen),
 }
 
 /// The host's side of a VM's steps. Each step carries the step's key and
@@ -93,6 +110,30 @@ pub trait Hypervisor: Send + Sync {
         intent: &Intent,
         key: &ActionKey,
     ) -> impl Future<Output = Result<Verdict>> + Send;
+    /// Why the VM's last step that failed did, once, if the host knows.
+    fn why(&self, _vm: &VmId) -> Option<String> {
+        None
+    }
+    /// How far the host is with its part of a copy, by the copy's key. A host
+    /// that makes none says nothing.
+    fn see_copy(&self, _key: &str) -> copy::Seen {
+        copy::Seen::default()
+    }
+    /// Every copy it knows of.
+    fn copies(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Lets a copy's VMs go on, and forgets it.
+    fn let_go(&self, _key: &str) {}
+    /// Takes `step` of a copy. How it went is what is seen next.
+    fn copy(
+        &self,
+        _key: &str,
+        _step: &str,
+        _ask: &copy::Ask,
+    ) -> impl Future<Output = Verdict> + Send {
+        async { Verdict::Failed }
+    }
 }
 
 /// The VM plugin over a host.
@@ -100,11 +141,19 @@ pub struct VmPlugin<H> {
     pub host: H,
     /// What VMs may have of the machine.
     pub machine: Machine,
+    reasons: Reasons,
 }
+
+/// How soon a round that can't read an entry is followed by one that says so.
+const SAY_WHY: Duration = Duration::from_millis(100);
 
 impl<H> VmPlugin<H> {
     pub fn new(host: H, machine: Machine) -> Self {
-        Self { host, machine }
+        Self {
+            host,
+            machine,
+            reasons: Reasons::default(),
+        }
     }
 }
 
@@ -118,17 +167,6 @@ fn claim_of(state: &State) -> Claim {
         State::InDoubt => Claim::InDoubt,
         State::Lost => Claim::Lost,
     }
-}
-
-/// Whether a VM running `runs` has to restart to run `wanted`. Its cloud-init
-/// fields don't count: the guest reads its seed on its first boot, so a
-/// restart would change nothing.
-fn needs_restart(runs: &VmSpec, wanted: &VmSpec) -> bool {
-    let wanted = VmSpec {
-        cloud_init: runs.cloud_init.clone(),
-        ..wanted.clone()
-    };
-    *runs != wanted
 }
 
 /// The step `nl_vm_qemu::next` gives for `resource`, and what the loop
@@ -162,17 +200,9 @@ pub fn decide(
         disks_open: wanted
             .as_ref()
             .is_some_and(|d| seen.disks_open == Some(d.version)),
-        other_spec: match (&seen.spec, &wanted) {
-            (Some(runs), Some(d)) => needs_restart(runs, &d.spec),
-            // A QEMU whose spec the host does not know (adopted with no
-            // kept entry) and a newer entry: it may run another spec, so
-            // it is restarted rather than reported settled (#476).
-            (None, Some(d)) => match seen.qemu {
-                Qemu::Running { version } | Qemu::Starting { version, .. } => version < d.version,
-                _ => false,
-            },
-            (_, None) => false,
-        },
+        // Off as its guest left it, until an entry newer than any acted on
+        // (a start, after placement turned it off for this) asks again.
+        guest_off: seen.by_guest && wanted.as_ref().is_some_and(|d| d.version <= acted_on),
     };
     let step = next(
         wanted.as_ref(),
@@ -199,27 +229,96 @@ pub fn decide(
     (Some(step), told)
 }
 
-impl<H: Hypervisor> Plugin for VmPlugin<H> {
-    type Seen = Seen;
+impl<H: Hypervisor> VmPlugin<H> {
+    async fn take(
+        &self,
+        id: &VmId,
+        step: &str,
+        desired: Option<&desired::Desired>,
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> Result<Verdict> {
+        match step {
+            // Both take the spec of the entry `next` saw, at the intent's
+            // version: open-disks for the volumes it names.
+            "open-disks" | "start" => {
+                let (spec, value) = match desired {
+                    Some(desired::Desired::Set { version: v, value }) if *v == version => {
+                        (wire::vm_desired(id, version, value)?.spec, value)
+                    }
+                    _ => bail!("{step} with no desired entry at version {version}"),
+                };
+                if step == "start" {
+                    self.host
+                        .start_entry(&spec, value, version, epoch, key)
+                        .await
+                } else {
+                    self.host.open_disks(&spec, version, epoch, key).await
+                }
+            }
+            "power-down" => self.host.power_down(id, key).await,
+            "kill" => self.host.kill(id, key).await,
+            "drain" => self.host.drain(id, epoch, key).await,
+            other => bail!("no step {other}"),
+        }
+    }
+}
 
-    async fn see(&self, resource: &str) -> Result<Seen> {
-        self.host.see(&vm(resource)?).await
+impl<H: Hypervisor> Plugin for VmPlugin<H> {
+    type Seen = Sees;
+
+    async fn see(&self, resource: &str) -> Result<Sees> {
+        if copy::is(resource) {
+            return Ok(Sees::Copy(self.host.see_copy(resource)));
+        }
+        let id = vm(resource)?;
+        let seen = self.host.see(&id).await?;
+        Ok(Sees::Vm(id, Box::new(seen)))
     }
 
-    fn status(&self, seen: &Seen) -> serde_json::Value {
-        wire::status(seen.qemu, crate::host::runs_here(seen))
+    fn status(&self, seen: &Sees) -> serde_json::Value {
+        match seen {
+            Sees::Vm(id, seen) => {
+                let here = crate::host::runs_here(seen);
+                let status = wire::status(seen.qemu, here, seen.stands, seen.full, seen.by_guest);
+                self.reasons.with(id.as_str(), status)
+            }
+            Sees::Copy(seen) => copy::status(seen),
+        }
     }
 
     fn next(
         &self,
         resource: &str,
         desired: Option<&desired::Desired>,
-        seen: &Seen,
+        seen: &Sees,
         claim: &State,
         acted_on: u64,
         placed: bool,
     ) -> Next {
-        decide(resource, desired, seen, claim, acted_on, placed).1
+        match seen {
+            Sees::Vm(id, seen) => {
+                let (step, next) = decide(resource, desired, seen, claim, acted_on, placed);
+                match (&next, desired) {
+                    (Next::Settled | Next::Release, _) => self.reasons.clear(id.as_str()),
+                    // The entry isn't one that this build can run. This round has
+                    // reported already, so the first time another follows.
+                    (Next::Wait, Some(desired::Desired::Set { version, value }))
+                        if step.is_none() =>
+                    {
+                        if let Err(e) = wire::vm_desired(id, *version, value)
+                            && self.reasons.say(id.as_str(), "read", &format!("{e:#}"))
+                        {
+                            return Next::WaitFor(SAY_WHY);
+                        }
+                    }
+                    _ => {}
+                }
+                next
+            }
+            Sees::Copy(seen) => copy::decide(desired, seen, claim, placed),
+        }
     }
 
     /// Stopping a VM can't be taken back for its guest, so the loop reads
@@ -240,33 +339,28 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
         epoch: u64,
         key: &ActionKey,
     ) -> Result<Verdict> {
-        let id = vm(resource)?;
-        match step {
-            // Both take the spec of the entry `next` saw, at the intent's
-            // version: open-disks for the volumes it names.
-            "open-disks" | "start" => {
-                let (spec, value) = match desired {
-                    Some(desired::Desired::Set { version: v, value }) if *v == version => {
-                        (wire::vm_desired(&id, version, value)?.spec, value)
-                    }
-                    _ => bail!("{resource}: {step} with no desired entry at version {version}"),
-                };
-                if step == "start" {
-                    self.host
-                        .start_entry(&spec, value, version, epoch, key)
-                        .await
-                } else {
-                    self.host.open_disks(&spec, version, epoch, key).await
-                }
+        if copy::is(resource) {
+            if step == "let-go" {
+                self.host.let_go(resource);
+                return Ok(Verdict::Done);
             }
-            "power-down" => self.host.power_down(&id, key).await,
-            "kill" => self.host.kill(&id, key).await,
-            "drain" => self.host.drain(&id, epoch, key).await,
-            other => bail!("{resource}: no step {other}"),
+            let Some(desired::Desired::Set { value, .. }) = desired else {
+                bail!("{resource}: {step} with no desired entry");
+            };
+            return Ok(self.host.copy(resource, step, &copy::read(value)?).await);
         }
+        let id = vm(resource)?;
+        let took = self.take(&id, step, desired, version, epoch, key).await;
+        self.reasons
+            .took(id.as_str(), step, &took, || self.host.why(&id));
+        took
     }
 
     async fn probe(&self, intent: &Intent, key: &ActionKey) -> Result<Verdict> {
+        if copy::is(&intent.resource) {
+            // Its driver ended in the middle, and with it the pause.
+            return Ok(Verdict::Failed);
+        }
         self.host.probe(&vm(&intent.resource)?, intent, key).await
     }
 }

@@ -1,5 +1,8 @@
 use super::*;
 
+/// `nl-issuer`'s header.
+const ISSUER: &[u8] = b"nl-issuer provisioning block v1";
+
 const FP: &str = "0a1b-2c3d-4e5f-6789-abcd-ef01-2345-6789";
 
 /// `chars` base64url characters, cycling through the whole alphabet.
@@ -34,7 +37,7 @@ const REAL: usize = 660;
 fn the_issuer_s_block_is_shown_line_by_line() {
     let text = block(REAL, FP);
     assert_eq!(text.len(), 755);
-    let parsed = parse(text.as_bytes()).unwrap();
+    let parsed = parse(text.as_bytes(), ISSUER).unwrap();
     let lines = parsed.lines();
     assert_eq!(lines.len(), 13);
     let shown: Vec<&[u8]> = lines.iter().map(Line::as_bytes).collect();
@@ -58,11 +61,14 @@ fn the_issuer_s_block_is_shown_line_by_line() {
 #[test]
 fn the_last_line_may_be_short_or_full() {
     for chars in [2, 3, 4, 63, 64, 66, 128, 130] {
-        assert!(parse(block(chars, FP).as_bytes()).is_ok(), "{chars}");
+        assert!(
+            parse(block(chars, FP).as_bytes(), ISSUER).is_ok(),
+            "{chars}"
+        );
     }
     for chars in [1, 5, 65, 129] {
         assert_eq!(
-            parse(block(chars, FP).as_bytes()),
+            parse(block(chars, FP).as_bytes(), ISSUER),
             Err("block malformed"),
             "{chars}"
         );
@@ -119,12 +125,12 @@ fn anything_else_is_malformed() {
     ];
     for content in bad {
         assert_eq!(
-            parse(content.as_bytes()),
+            parse(content.as_bytes(), ISSUER),
             Err("block malformed"),
             "{content:?}"
         );
     }
-    assert!(parse(&[0xff; 755]).is_err());
+    assert!(parse(&[0xff; 755], ISSUER).is_err());
 }
 
 /// More than 1 KiB is malformed, whatever its form; at the limit it is
@@ -135,9 +141,48 @@ fn a_block_over_1_kib_is_malformed() {
     // base64url in 14 full lines and one of 44 take 955 more: 1039.
     let over = block(940, FP);
     assert!(over.len() > FILE_MAX);
-    assert_eq!(parse(over.as_bytes()), Err("block malformed"));
+    assert_eq!(parse(over.as_bytes(), ISSUER), Err("block malformed"));
     // 14 full lines and one of 10: 84 + 14 * 65 + 11 = 1005.
     let under = block(906, FP);
     assert!(under.len() <= FILE_MAX);
-    assert!(parse(under.as_bytes()).is_ok());
+    assert!(parse(under.as_bytes(), ISSUER).is_ok());
+}
+
+/// `nl-people`'s block, as its `Block::text` lays it out: the same form
+/// under its own header.
+fn people_block(chars: usize) -> String {
+    block(chars, FP).replacen("nl-issuer", "nl-people", 1)
+}
+
+#[test]
+fn each_partition_has_its_own_header() {
+    assert_eq!(header(config_partition::LABEL), Some(ISSUER));
+    assert_eq!(
+        header(config_partition::PEOPLE_LABEL),
+        Some(b"nl-people provisioning block v1".as_slice())
+    );
+    assert_eq!(header("ninelives-data"), None);
+    assert_eq!(header(""), None);
+    for label in config_partition::LABELS {
+        assert!(header(label).is_some(), "{label}");
+    }
+}
+
+#[test]
+fn a_block_is_shown_only_under_its_own_partition_s_header() {
+    let people = header(config_partition::PEOPLE_LABEL).unwrap();
+    // `nl-people`'s: three records, 250 characters.
+    let text = people_block(250);
+    let parsed = parse(text.as_bytes(), people).unwrap();
+    assert_eq!(parsed.lines().len(), 6);
+    assert_eq!(
+        parsed.lines()[0].as_bytes(),
+        b"nl-people provisioning block v1"
+    );
+    // Neither service's block passes as the other's.
+    assert_eq!(parse(text.as_bytes(), ISSUER), Err("block malformed"));
+    assert_eq!(
+        parse(block(REAL, FP).as_bytes(), people),
+        Err("block malformed")
+    );
 }

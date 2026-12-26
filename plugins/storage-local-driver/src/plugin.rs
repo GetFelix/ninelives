@@ -8,14 +8,17 @@
 //! listed until it is gone (vm-placement.md). The store's side of each step
 //! is a [`Volumes`], so the rules are tested without a state directory.
 
+use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
 use felixd_driver::claim::State;
 use felixd_driver::desired::Desired;
 use felixd_driver::reconcile::{Next, Plugin};
+use nl_driver_host::Reasons;
 use nl_storage_local::images::ImageError;
 use nl_storage_local::{Action, Key, MAX_KEYS, Observed, Step, StepError, Store, VolumeId};
 use nl_vm_images::ImageId;
@@ -53,10 +56,8 @@ pub trait Volumes: Send + Sync {
 pub struct StoreVolumes(pub Arc<Mutex<Store>>);
 
 impl StoreVolumes {
-    fn store(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -66,15 +67,9 @@ impl Volumes for StoreVolumes {
     }
 
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
-        let all = self.store().probe().map_err(|e| anyhow!("probe: {e}"))?;
-        Ok(all
-            .into_iter()
-            .find(|o| o.volume == *volume)
-            .unwrap_or(Observed {
-                volume: volume.clone(),
-                record: None,
-                file_length: None,
-            }))
+        // Only this one, so a volume whose record can't be read holds up
+        // nobody else's.
+        self.store().see(volume).map_err(|e| anyhow!("{e}"))
     }
 
     async fn step(&self, step: Step) -> Result<Result<(), StepError>> {
@@ -116,6 +111,28 @@ impl<S: ImageSource> Volumes for ImageVolumes<S> {
 pub struct VolumePlugin<V> {
     pub volumes: V,
     pub host: String,
+    /// The volumes that were made here and aren't here now. Only `next` is told
+    /// what was acted on, and only `status` reports it.
+    lost: Mutex<BTreeSet<VolumeId>>,
+    reasons: Reasons,
+}
+
+/// How soon a round that found a volume lost is followed by one that says so.
+const SAY_LOST: Duration = Duration::from_millis(100);
+
+impl<V> VolumePlugin<V> {
+    pub fn new(volumes: V, host: String) -> Self {
+        Self {
+            volumes,
+            host,
+            lost: Mutex::default(),
+            reasons: Reasons::default(),
+        }
+    }
+
+    fn lost(&self) -> MutexGuard<'_, BTreeSet<VolumeId>> {
+        self.lost.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn volume(resource: &str) -> Result<VolumeId> {
@@ -147,7 +164,24 @@ pub fn store_key(key: &ActionKey) -> Result<Key> {
     Key::new(&bytes).map_err(|e| anyhow!("{e}"))
 }
 
-/// What to do next for `resource`. Pure: the plugin's `next` is this.
+/// Whether the volume was made on this machine and nothing of it is here now.
+/// `acted_on` is the desired version of its last step that was done. It is on the
+/// log, so it outlives the machine's disk, and a volume's first step is its
+/// create: past 0 with nothing here, the machine was installed anew, or its
+/// volumes partition was. A try's volume is made by no step, so nothing is
+/// known of it.
+pub fn is_lost(desired: Option<&Desired>, seen: &Observed, host: &str, acted_on: u64) -> bool {
+    let Some(Desired::Set { value, .. }) = desired else {
+        return false;
+    };
+    seen.record.is_none()
+        && seen.file_length.is_none()
+        && acted_on > 0
+        && wire::volume_wanted(value).is_ok_and(|w| w.host == host && w.of_try.is_none())
+}
+
+/// What to do next for `resource`. Pure: the plugin's `next` is this, but for a
+/// volume that [`is_lost`], which is left alone.
 pub fn decide(
     resource: &str,
     desired: Option<&Desired>,
@@ -166,11 +200,17 @@ pub fn decide(
     let record = seen.record.as_ref();
     match desired {
         None => Next::Wait,
-        Some(Desired::Deleted { .. }) => match record {
-            Some(r) if !r.deleted => Next::Step("delete".to_owned()),
-            // Gone, or never made: reported so, and the controller takes it
-            // off the list.
-            _ => Next::Wait,
+        Some(Desired::Deleted { version }) => match record {
+            // Gone: reported so, and the controller takes it off the list. A
+            // file that a crash kept goes first.
+            Some(r) if r.deleted && seen.file_length.is_none() => Next::Wait,
+            // Nothing here, and no word of the controller's that it is deleted:
+            // it may be about to ask for it.
+            None if seen.file_length.is_none() && version.is_none() => Next::Wait,
+            // One that isn't here too, lost or never made: the record that it is
+            // deleted uses up its id, since a clone of it may still be under
+            // way (copies-and-undo.md), and is what the controller waits for.
+            _ => Next::Step("delete".to_owned()),
         },
         Some(Desired::Set { value, .. }) => {
             let Ok(wanted) = wire::volume_wanted(value) else {
@@ -190,9 +230,14 @@ pub fn decide(
                 // A try's volume is made and ended elsewhere, and takes no
                 // other step.
                 _ if wanted.of_try.is_some() => Next::Settled,
+                // Somebody's disk, whose record was lost. The store makes no
+                // other in its place.
+                None if seen.file_length.is_some() => Next::Wait,
                 None => Next::Step("create".to_owned()),
                 // A deleted id is never made again: the status says so.
                 Some(r) if r.deleted => Next::Wait,
+                // Its record without its file: there is nothing to grow.
+                Some(_) if seen.file_length.is_none() => Next::Wait,
                 // What was a try's is to stay.
                 Some(r) if r.of_try.is_some() => Next::Step("keep".to_owned()),
                 // Attached to another VM now (0032). The store refuses it
@@ -208,6 +253,81 @@ pub fn decide(
     }
 }
 
+impl<V: Volumes> VolumePlugin<V> {
+    /// Takes `step`: `Ok(Err(_))` for a refusal, with why.
+    async fn take(
+        &self,
+        id: &VolumeId,
+        step: &str,
+        desired: Option<&Desired>,
+        version: u64,
+        epoch: u64,
+        key: &ActionKey,
+    ) -> Result<Result<(), String>> {
+        let action = match step {
+            "create" | "grow" | "hand" => {
+                let wanted = match desired {
+                    Some(Desired::Set { version: v, value }) if *v == version => {
+                        wire::volume_wanted(value)?
+                    }
+                    _ => bail!("{id}: {step} with no desired entry at version {version}"),
+                };
+                if step == "create" {
+                    match wanted.image.as_deref().map(wire::image_of) {
+                        None => Action::Create {
+                            length: wanted.length,
+                            owner: wanted.owner,
+                        },
+                        Some(Some((namespace, image))) => Action::CreateFromImage {
+                            length: wanted.length,
+                            owner: wanted.owner,
+                            image,
+                            namespace,
+                        },
+                        Some(None) => bail!("{id}: an image that does not read"),
+                    }
+                } else if step == "hand" {
+                    Action::Hand {
+                        owner: wanted.owner,
+                    }
+                } else {
+                    // Never below what it has: the store refuses a shrink.
+                    let has = self.volumes.see(id).await?.record.map_or(0, |r| r.length);
+                    Action::Grow {
+                        length: wanted.length.max(has),
+                    }
+                }
+            }
+            "keep" => Action::Keep,
+            "delete" => Action::Delete,
+            other => bail!("{id}: no step {other}"),
+        };
+        let step = Step {
+            volume: id.clone(),
+            epoch,
+            key: store_key(key)?,
+            action,
+        };
+        let mut result = self.volumes.step(step.clone()).await?;
+        // An image the cache lacks for the namespace: fetched, then the
+        // same step again. A fetch that fails leaves the step refused, and
+        // the next round tries again.
+        if let (
+            Err(StepError::Image(ImageError::Missing | ImageError::Namespace)),
+            Action::CreateFromImage {
+                image, namespace, ..
+            },
+        ) = (&result, &step.action)
+        {
+            match self.volumes.fetch(image, namespace).await {
+                Ok(()) => result = self.volumes.step(step).await?,
+                Err(e) => return Ok(Err(format!("its image: {e}"))),
+            }
+        }
+        Ok(result.map_err(|e| e.to_string()))
+    }
+}
+
 impl<V: Volumes> Plugin for VolumePlugin<V> {
     type Seen = Observed;
 
@@ -216,7 +336,13 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
     }
 
     fn status(&self, seen: &Observed) -> serde_json::Value {
-        wire::status(seen, &self.host)
+        let mut status = wire::status(seen, &self.host);
+        if let Some(state) = status.get_mut("state")
+            && self.lost().contains(&seen.volume)
+        {
+            *state = "lost".into();
+        }
+        self.reasons.with(seen.volume.as_str(), status)
     }
 
     fn next(
@@ -225,10 +351,26 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
         desired: Option<&Desired>,
         seen: &Observed,
         claim: &State,
-        _acted_on: u64,
+        acted_on: u64,
         placed: bool,
     ) -> Next {
-        decide(resource, desired, seen, claim, &self.host, placed)
+        // Never an empty disk in place of one that was made before: a guest
+        // would start on it, and the next backup would be of nothing. A person
+        // decides, by deleting it or by making another from a backup.
+        if placed && *claim == State::Held && is_lost(desired, seen, &self.host, acted_on) {
+            // This round has reported already, so the first time another follows.
+            return if self.lost().insert(seen.volume.clone()) {
+                Next::WaitFor(SAY_LOST)
+            } else {
+                Next::Wait
+            };
+        }
+        self.lost().remove(&seen.volume);
+        let next = decide(resource, desired, seen, claim, &self.host, placed);
+        if matches!(next, Next::Settled | Next::Release) {
+            self.reasons.clear(seen.volume.as_str());
+        }
+        next
     }
 
     /// A delete can't be taken back, so the loop reads the desired entry
@@ -247,69 +389,15 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
         key: &ActionKey,
     ) -> Result<Verdict> {
         let id = volume(resource)?;
-        let action = match step {
-            "create" | "grow" | "hand" => {
-                let wanted = match desired {
-                    Some(Desired::Set { version: v, value }) if *v == version => {
-                        wire::volume_wanted(value)?
-                    }
-                    _ => bail!("{resource}: {step} with no desired entry at version {version}"),
-                };
-                if step == "create" {
-                    match wanted.image.as_deref().map(wire::image_of) {
-                        None => Action::Create {
-                            length: wanted.length,
-                            owner: wanted.owner,
-                        },
-                        Some(Some((namespace, image))) => Action::CreateFromImage {
-                            length: wanted.length,
-                            owner: wanted.owner,
-                            image,
-                            namespace,
-                        },
-                        Some(None) => bail!("{resource}: an image that does not read"),
-                    }
-                } else if step == "hand" {
-                    Action::Hand {
-                        owner: wanted.owner,
-                    }
-                } else {
-                    // Never below what it has: the store refuses a shrink.
-                    let has = self.volumes.see(&id).await?.record.map_or(0, |r| r.length);
-                    Action::Grow {
-                        length: wanted.length.max(has),
-                    }
-                }
-            }
-            "keep" => Action::Keep,
-            "delete" => Action::Delete,
-            other => bail!("{resource}: no step {other}"),
-        };
-        let step = Step {
-            volume: id,
-            epoch,
-            key: store_key(key)?,
-            action,
-        };
-        let mut result = self.volumes.step(step.clone()).await?;
-        // An image the cache lacks for the namespace: fetched, then the
-        // same step again. A fetch that fails leaves the step refused, and
-        // the next round tries again.
-        if let (
-            Err(StepError::Image(ImageError::Missing | ImageError::Namespace)),
-            Action::CreateFromImage {
-                image, namespace, ..
-            },
-        ) = (&result, &step.action)
-            && self.volumes.fetch(image, namespace).await.is_ok()
-        {
-            result = self.volumes.step(step).await?;
-        }
-        Ok(match result {
-            Ok(()) => Verdict::Done,
+        let took = self.take(&id, step, desired, version, epoch, key).await;
+        let (how, why) = match took {
+            Ok(Ok(())) => (Ok(Verdict::Done), None),
             // A refusal is the volume's state, which its status reports.
-            Err(_) => Verdict::Failed,
-        })
+            Ok(Err(why)) => (Ok(Verdict::Failed), Some(why)),
+            Err(e) => (Err(e), None),
+        };
+        self.reasons.took(id.as_str(), step, &how, || why);
+        how
     }
 
     async fn probe(&self, intent: &Intent, key: &ActionKey) -> Result<Verdict> {

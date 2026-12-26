@@ -30,7 +30,8 @@ DHCP responder asks for its own tap on each VLAN the same way.
 
 ### A NIC names its network
 
-A NIC in the VM's desired entry gains `vlan`, the network's number: 1 to 4094 is
+A NIC in the VM's desired entry has `vlan`, the network's number, or `null` for a card with
+its cable out, which gets no tap and has nothing behind it. 1 to 4094 is
 a VLAN, from 4096 up the network goes through the
 [tunnel](#the-tunnel), and `0` is the machines' own network:
 
@@ -53,6 +54,13 @@ helper starts. A machine with no uplink, or whose uplink's MAC no NIC has,
 refuses every VLAN with `no uplink`; the machines' own network and the
 tunnel's networks still work. There is no configuration file: every value
 is the image's, and the command line is where `init.toml` reviews it.
+
+The compute image runs it as the `net-bridge` service (`images/profiles/compute/production/init.toml`)
+with no `--uplink` yet: the NIC a VLAN goes out on is the machine's, which
+one image can't name for every machine, so its VLANs are refused `no
+uplink` and private networks go through the tunnel until a machine's own
+config can name it.
+
 
 ### Devices
 

@@ -1,0 +1,61 @@
+# net-bridge's helper's seccomp profile (docs/components/init.md, "Service
+# profiles"), for the compute profile's `net-bridge` service
+# (images/profiles/compute/production/init.toml). scripts/image_seccomp.py
+# compiles it at image build into /usr/lib/ninelives/seccomp/net-bridge.bpf
+# for each architecture; a call not listed here is refused with
+# EKEYREJECTED.
+#
+# Recorded under `strace -f` from the crate's own tests, which make real
+# bridges, VLANs, the tunnel's port and taps in a network namespace of
+# their own and serve the taps socket to a peer, then read against its
+# source. One thread and a poll loop: no tokio, no Felix, no IPv4 or IPv6
+# socket. The test harness's own calls (unshare, the capability reads,
+# the threads it runs tests on) are left out. Calls only aarch64 has are
+# listed beside their x86_64 forms; scripts/image_seccomp.py leaves out
+# what an architecture lacks.
+
+program = "/usr/lib/ninelives/nl-net-bridge"
+
+[[allow]]
+why = "The loop: the taps socket and its peers, routing netlink's answers"
+calls = ["poll", "ppoll", "read", "write", "recvmsg", "sendmsg", "recvfrom", "sendto", "accept4", "fcntl"]
+
+[[allow]]
+why = "Routing netlink to make the bridges, VLANs, the tunnel's port and taps' links, and the taps socket: no IPv4, IPv6 or packet socket"
+calls = ["socket"]
+args = [{ arg = 0, in = [1, 16] }]   # AF_UNIX, AF_NETLINK
+
+[[allow]]
+why = "The taps socket (bound and listened on once, its peers' uids read back) and netlink's buffers and strict checking"
+calls = ["bind", "listen", "getsockname", "getsockopt", "setsockopt"]
+
+[[allow]]
+why = "std's set_nonblocking, and TUNSETIFF on /dev/net/tun for each tap"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421, 0x400454ca] }]   # FIONBIO, TUNSETIFF
+
+[[allow]]
+why = "Files: /dev/net/tun, the epochs' directory (each VM's epoch written to a temporary and renamed, a stale one removed) and the taps socket's mode"
+calls = ["openat", "open", "close", "fstat", "statx", "newfstatat", "lseek", "pread64", "getdents64", "mkdir",
+         "mkdirat", "chmod", "fchmodat", "renameat", "renameat2", "unlinkat", "access", "faccessat", "faccessat2"]
+
+[[allow]]
+why = "std's runtime: Once and locks"
+calls = ["futex"]
+
+[[allow]]
+why = "Memory: glibc's allocator"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Signals: std's and tokio's handlers, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "getpid", "gettid",
+         "uname", "exit", "exit_group"]

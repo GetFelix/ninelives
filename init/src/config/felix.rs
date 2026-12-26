@@ -36,6 +36,16 @@ pub(crate) const BIND_SUBJECT: &str = "FELIX_CONTROLPLANE_TLS_CLIENT_CERT_BIND_S
 /// The control-plane API's client CA, which [`BIND_SUBJECT`] must follow.
 const CONTROLPLANE_CLIENT_CA: &str = "FELIX_CONTROLPLANE_TLS_CLIENT_CA";
 
+/// The client CA bundle the join writes with the People root beside the
+/// cluster root (join.md, J5).
+pub(crate) const PEOPLE_BUNDLE: &str = "trust/client-ca.pem";
+
+/// The only settings that may name [`PEOPLE_BUNDLE`]: brokers' client
+/// listeners and the control-plane API, the two places a person's or an
+/// operator's People certificate completes a handshake (sign-in.md, I7).
+pub(crate) const PEOPLE_BUNDLE_READERS: [&str; 2] =
+    ["FELIX_TLS_CLIENT_CA", "FELIX_CONTROLPLANE_TLS_CLIENT_CA"];
+
 /// Plain HTTP binds that default to every interface; only loopback is
 /// allowed, and a scraper carries the metrics off the machine.
 pub(crate) const METRICS_BINDS: [&str; 2] = [
@@ -74,6 +84,17 @@ pub(super) fn check(s: &Service, at: &str, p: &mut Problems) {
                 at,
                 format!(
                     "`{cert}` without `{ca}`: the listener must require a client certificate (S10)"
+                ),
+            );
+        }
+    }
+    for (name, value) in &s.env {
+        if value.contains(PEOPLE_BUNDLE) && !PEOPLE_BUNDLE_READERS.contains(&name.as_str()) {
+            p.add(
+                at,
+                format!(
+                    "`{name}` names `{PEOPLE_BUNDLE}`, which holds the People root: only `{}` and `{}` read it (I7)",
+                    PEOPLE_BUNDLE_READERS[0], PEOPLE_BUNDLE_READERS[1]
                 ),
             );
         }

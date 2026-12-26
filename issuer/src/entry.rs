@@ -37,7 +37,7 @@ pub const MAX_SUBJECT: usize = 64;
 /// The longest a token may live, in milliseconds: 60 minutes (0008).
 pub const MAX_TOKEN_LIFETIME: u64 = 60 * 60 * 1000;
 
-/// The five roots' SHA-256 fingerprints, over their SubjectPublicKeyInfo.
+/// The six roots' SHA-256 fingerprints, over their SubjectPublicKeyInfo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Roots {
     /// The issuer root, which signs the operator list and break-glass.
@@ -50,6 +50,8 @@ pub struct Roots {
     pub raft: Hash,
     /// The storage CA's root (0029).
     pub storage: Hash,
+    /// The credentials CA's root (0034).
+    pub credentials: Hash,
 }
 
 /// Start: the first entry, written once at provisioning.
@@ -69,6 +71,11 @@ pub struct Start {
     /// records and head (security-log.md). Registries provisioned before
     /// it have none, and their issuer answers no Log.
     pub log_key: Option<[u8; SPKI_LEN]>,
+    /// Tag 9: the People root's fingerprint (sign-in.md), which the issuer
+    /// pins in each join config it makes and sends in Issued. Registries
+    /// provisioned before it have none, and their machines' client
+    /// listeners trust the cluster root alone (join.md, J5).
+    pub people_root: Option<Hash>,
 }
 
 /// Where a token may be redeemed from: an IPv4 or IPv6 prefix with no host
@@ -309,7 +316,7 @@ pub enum OperatorChange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
     /// Type 1.
-    Start(Start),
+    Start(Box<Start>),
     /// Type 2.
     TokenMade(TokenMade),
     /// Type 3.
@@ -641,13 +648,14 @@ impl Entry {
                 records::push(&mut out, 3, s.issuer.as_bytes())?;
                 records::push(&mut out, 4, s.broker.as_bytes())?;
                 records::push(&mut out, 5, s.control_plane.as_bytes())?;
-                let mut roots = Vec::with_capacity(160);
+                let mut roots = Vec::with_capacity(192);
                 for h in [
                     s.roots.issuer,
                     s.roots.cluster,
                     s.roots.internal,
                     s.roots.raft,
                     s.roots.storage,
+                    s.roots.credentials,
                 ] {
                     roots.extend_from_slice(&h);
                 }
@@ -655,6 +663,9 @@ impl Entry {
                 records::push(&mut out, 7, &s.time.to_be_bytes())?;
                 if let Some(key) = &s.log_key {
                     records::push(&mut out, 8, key)?;
+                }
+                if let Some(people) = &s.people_root {
+                    records::push(&mut out, 9, people)?;
                 }
             }
             Entry::TokenMade(t) => {
@@ -895,19 +906,21 @@ impl Entry {
             .map_err(|_| EntryError::Type)?;
         let entry = match ty {
             1 => {
-                f.last(8)?;
+                f.last(9)?;
                 if u16::from_be_bytes(exact(2, f.one(2)?)?) != VERSION {
                     return Err(EntryError::Field(2));
                 }
-                let roots: [u8; 160] = exact(6, f.one(6)?)?;
+                let roots: [u8; 192] = exact(6, f.one(6)?)?;
                 let (issuer, rest) = roots
                     .split_first_chunk::<32>()
                     .ok_or(EntryError::Field(6))?;
                 let (cluster, rest) = rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
                 let (internal, rest) =
                     rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
-                let (raft, storage) = rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
-                Entry::Start(Start {
+                let (raft, rest) = rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
+                let (storage, credentials) =
+                    rest.split_first_chunk::<32>().ok_or(EntryError::Field(6))?;
+                Entry::Start(Box::new(Start {
                     issuer: dns_name(3, f.one(3)?)?,
                     broker: dns_name(4, f.one(4)?)?,
                     control_plane: dns_name(5, f.one(5)?)?,
@@ -916,11 +929,13 @@ impl Entry {
                         cluster: *cluster,
                         internal: *internal,
                         raft: *raft,
-                        storage: exact(6, storage)?,
+                        storage: *storage,
+                        credentials: exact(6, credentials)?,
                     },
                     time: time(7, f.one(7)?)?,
                     log_key: f.opt(8)?.map(|c| exact(8, c)).transpose()?,
-                })
+                    people_root: f.opt(9)?.map(|c| exact(9, c)).transpose()?,
+                }))
             }
             2 => {
                 f.last(11)?;

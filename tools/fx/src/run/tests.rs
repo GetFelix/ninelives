@@ -112,13 +112,9 @@ impl Cluster {
         if admission == Admission::Idle {
             return offset;
         }
-        let mut decision = admission::decide(
-            &self.policy,
-            &mut self.owners.borrow_mut(),
-            offset,
-            Some(who),
-            &payload,
-        );
+        let owners = &mut self.owners.borrow_mut();
+        let decided = admission::decide(&self.policy, owners, offset, 0, Some(who), &payload);
+        let mut decision = decided.into_iter().next().unwrap();
         if let Outcome::Accepted { spec, .. } = &mut decision.outcome {
             match admission {
                 Admission::Older => spec.snapshot_every = spec.snapshot_every.saturating_add(1),
@@ -708,6 +704,19 @@ fn the_same_module_and_inputs_again_go_through() {
     );
     let submitted = submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
     assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+}
+
+#[test]
+fn a_stopped_workload_is_run_again_as_it_was() {
+    let cluster = Cluster::new(Admission::Decides);
+    let mut stopped = spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]);
+    stopped.state = WorkloadState::Stopped;
+    existing(&cluster, &stopped, true);
+    let submitted = submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+    let requests = cluster.requests();
+    let asked = requests.iter().find(|r| r.id == ID).unwrap();
+    assert_eq!(asked.spec.state, WorkloadState::Running);
 }
 
 #[test]

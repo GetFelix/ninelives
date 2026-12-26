@@ -22,7 +22,7 @@ use ninelives_reader::walk::{self, Log, ReadError};
 use ninelives_start::writes::Intake;
 use ninelives_start::{Accepted, Module};
 
-use crate::at;
+use crate::instance::Instance;
 use crate::render::escape;
 
 pub(crate) use ninelives_start::Settled;
@@ -50,7 +50,7 @@ pub(crate) fn read_configured(path: &str, settings: &GuestSettings) -> Result<(M
     let runtime = Runtime::new().map_err(|e| anyhow::anyhow!("start the Wasm host: {e}"))?;
     let Module { hash, bytes } = &module;
     let given = Given::from(settings.clone());
-    at::instance(&runtime, hash, bytes, spec::Limits::default(), &given)
+    Instance::new(&runtime, hash, bytes, spec::Limits::default(), &given)
         .map_err(|why| anyhow::anyhow!("{path}: {}", escape(format!("{why:#}").as_bytes())))?;
     Ok((module, reads))
 }

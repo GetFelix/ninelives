@@ -31,6 +31,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::retention::{self, Policy};
 
 /// How long a backup may take, from its start report.
@@ -48,7 +50,7 @@ pub const COLLECT_RETRY: i64 = 24 * 3600;
 pub const MIN_EVERY: i64 = 3600;
 
 /// A VM's backup schedule: how often, and what retention keeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     /// Seconds between backups, at least [`MIN_EVERY`].
     pub every_s: i64,
@@ -110,7 +112,7 @@ pub struct Record {
 }
 
 /// A step `nl-backup` is asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum What {
     /// The step's own name is the backup's id.
     BackUp {
@@ -145,9 +147,11 @@ pub enum Output {
         backup: String,
         time: i64,
     },
+    /// A prune ended, and these backups of `vm` are gone.
+    Pruned { vm: String, backups: Vec<String> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Live {
     what: What,
     asked_s: i64,
@@ -171,8 +175,8 @@ impl Live {
     }
 }
 
-/// The controller.
-#[derive(Debug, Clone, Default)]
+/// The controller. Its state is what a snapshot keeps.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Controller {
     schedules: BTreeMap<String, Schedule>,
     hosts: BTreeMap<String, String>,
@@ -270,6 +274,7 @@ impl Controller {
                         kept.remove(b);
                     }
                 }
+                out.push(Output::Pruned { vm, backups });
             }
             (What::Collect, Ended::Collected) => {
                 self.collect_at_s = Some(now.saturating_add(COLLECT_EVERY));
@@ -488,6 +493,12 @@ impl Controller {
     /// Whether `step` is live: asked, not ended, not given up.
     pub fn is_live(&self, step: &str) -> bool {
         self.live.contains_key(step)
+    }
+
+    /// Whether an outcome of `step` still counts: it is live, or it is a
+    /// backup let go of whose outcome may still come.
+    pub fn knows(&self, step: &str) -> bool {
+        self.live.contains_key(step) || self.lost.contains_key(step)
     }
 }
 

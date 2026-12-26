@@ -9,6 +9,7 @@ admission accepted into what machines should do. What it decides is in its own c
 | `shell` | felixd's workload contract 0.5 around a state: the bindings, the settings and the snapshots. Its `sys` module has the only `unsafe` but for the link section in each workload's own (0005) |
 | `ipam` | Networks, and an address for each VM's card ([guest-leases.md](../../docs/components/guest-leases.md)). It is `nl_ipam::controller` |
 | `vm-placement` | VMs and volumes, each on a machine ([vm-placement.md](../../docs/components/vm-placement.md)). It is `nl_vm_placement::controller` |
+| `vm-backup` | Backups of VMs on a schedule, pruned by keep rules ([vm-backup.md](../../docs/components/vm-backup.md)). It is `nl_vm_backup::workload` around `nl_vm_backup::controller` |
 | `tunnel` | Which machines private networks go to ([tunnel.md](../../docs/components/tunnel.md)). It is `nl_tunnel_list::list`, in [`tunnel/`](../tunnel/) |
 | `replay` | The tests, which run the modules in felixd's runtime |
 
@@ -34,6 +35,11 @@ is a little over half of what felixd gives by default. Before a cluster has 8,00
 `limits.snapshot_fuel` higher in `vm-placement`'s spec: it takes snapshots long after it can
 no longer be restored from one.
 
+`vm-backup`, under the id `vm-backup`, reads `wl.admission.out`, `wl.vm-placement.out` and
+`obs.vm-backup`, with the setting `issuer`, no effects and the view `desired`. It takes a
+driver's report only from the machine's own backup driver, so the brokers have to record
+publishers for it too.
+
 `tunnel` reads `inputs.tunnel`, with the setting `issuer`, no effects and the view `out`. Its
 input is written by the machines and not by admission, so felixd's own admission takes it.
 
@@ -41,7 +47,7 @@ input is written by the machines and not by admission, so felixd's own admission
 
 ```sh
 cargo test --workspace
-cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload
+cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload -p nl-vm-backup-workload
 ```
 
 The tests play a small cluster's requests, and compare what comes out with the controllers' own
@@ -50,3 +56,5 @@ drivers that do what they are told: a network and a VM by request, until the VM'
 told to start it and its card has an address, and back to nothing. Two more have 5,000 VMs,
 and check how much of felixd's limits a step, a snapshot and a restore take.
 `tunnel` has two hours of four machines, and 1,024 that all start at once.
+`vm-backup` has 1,500 records of schedules, backups now, VMs that move and drivers that
+start, end, fail and go away.

@@ -5,6 +5,7 @@
 use crate::cgroups;
 use crate::config::{self, Config, Machine, Service};
 use crate::data;
+use crate::devices;
 use crate::iocost;
 use crate::machine::{Failure, REQUEST_STEP, emergency_record};
 use crate::mounts::{self, Mount};
@@ -50,6 +51,9 @@ pub(crate) trait BootOps {
     /// Step 5: gives `/dev/ptp0`, the hypervisor's clock, to the time
     /// service's group (`ptp`).
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32>;
+    /// Step 5: gives one device to the group of the service or pool that
+    /// lists it in `group_devices` (`devices`).
+    fn device(&mut self, give: devices::Give) -> Result<devices::Given, i32>;
     /// Step 5 on `/run`: makes or fixes one node beneath it.
     fn run_node(&mut self, node: &runtime::Node) -> Result<(), i32>;
     /// One step of the cgroup tree, under `cgroups::MOUNT`.
@@ -296,6 +300,24 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
             error: given.err(),
             ..Record::new(MachineState::Booting)
         });
+    }
+    // Step 5, with or without the data partition: the devices services and
+    // pools are given (`devices`), each recorded with its path. It never
+    // stops boot or makes it `degraded`: a service or child whose sandbox
+    // names a device that was not given fails to start on its own.
+    if emergency.is_none()
+        && let Some(c) = config
+    {
+        for give in devices::gives(c) {
+            let given = ops.device(give);
+            ops.record(&Record {
+                step: Some(devices::STEP),
+                action: Some(give.path),
+                result: given.ok().map(devices::Given::result),
+                error: given.err(),
+                ..Record::new(MachineState::Booting)
+            });
+        }
     }
     // Step 5 on `/run`, with or without the data partition: the request
     // FIFO and the network service's `resolv.conf` are needed on a degraded

@@ -163,6 +163,11 @@ mod tests {
                 "main.rs",
                 "typed.rs",
             ];
+            // These two make what a request says and what is checked of it, and
+            // ask for nothing.
+            let code = code
+                .replace("ninelives_start::given", "")
+                .replace("ninelives_start::describe", "");
             if !asks.contains(&file.as_str()) {
                 assert!(!code.contains("ninelives_start"), "{file} names it");
             }

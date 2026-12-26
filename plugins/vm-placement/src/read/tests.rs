@@ -81,6 +81,7 @@ fn placed() -> Placement {
     });
     let body = json!({"vcpus": 2, "memory_mib": 2048, "disks": [{"size_gib": 1, "boot": true}]});
     p.step(Input::Decision {
+        by: "ann".to_owned(),
         cause: crate::Cause {
             stream: "wl.admission.out".to_owned(),
             offset: 1,

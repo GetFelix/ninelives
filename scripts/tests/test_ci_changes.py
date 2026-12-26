@@ -27,7 +27,7 @@ def arches(event: str, *files: str) -> list[str]:
 class Outputs(unittest.TestCase):
     def test_anything_but_a_pull_request_runs_everything(self):
         for event in ("push", "schedule", "workflow_dispatch"):
-            self.assertEqual(ran(event), {"run", "full", "guest_boot", *CRATES}, event)
+            self.assertEqual(ran(event), {"run", "full", "sources", "guest_boot", *CRATES}, event)
             self.assertEqual(arches(event), ["x86_64", "aarch64"])
 
     def test_docs_and_the_site_run_no_image_and_no_crate_job(self):
@@ -186,6 +186,23 @@ class Workflow(unittest.TestCase):
     def test_the_job_runs_this_script(self):
         self.assertIn("scripts/ci_changes.py", self.job("kernel-changes"))
 
+
+
+class Sources(unittest.TestCase):
+    def test_a_pin_of_a_source_or_its_scripts_makes_the_archive(self):
+        for f in ("images/components.toml", "images/debian.lock", "images/debian-aarch64.lock", "kernel/VERSION",
+                  "kernel/resolved/qemu-x86_64.config", "scripts/image_sources.py", "scripts/image_lock.py",
+                  "scripts/image_common.py", ".github/workflows/ci.yml"):
+            self.assertIn("sources", ran("pull_request", f), f)
+
+    def test_others_do_not(self):
+        for f in ("init/src/main.rs", "images/init.toml", "kernel/README.md", "scripts/image_sbom.py", "docs/requirements.md"):
+            self.assertNotIn("sources", ran("pull_request", f), f)
+
+    def test_the_job_is_one_main_requires(self):
+        ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("if: needs.kernel-changes.outputs.sources == 'true'", ci)
+        self.assertRegex(ci, r"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\bimage-sources\b")
 
 
 class GuestBoot(unittest.TestCase):

@@ -861,7 +861,8 @@ Grants come from groups. Felix maps each group in an assertion to
 ([Felix auth](https://github.com/GetFelix/felix/blob/v0.7.2/docs/auth.md#group-based-role-assignment-from-idp-groups_claim)),
 so formation grants felixd's node role to `group:<iss>#felixd` once, and the
 operator's token command grants `node.manage` over `node:<id>` to
-`group:<iss>#node-<id>` when it creates a storage or core token.
+`group:<iss>#node-<id>`, through a role of that node's own, when it creates
+a storage or core token ([formation](formation.md#a-storage-machine-joined-after-formation)).
 
 The issuer holds no Felix token or admin credential, but its assertion key is
 a Felix credential in effect: it can sign any subject with any group of its

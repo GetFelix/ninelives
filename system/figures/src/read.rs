@@ -143,6 +143,17 @@ pub fn memory(meminfo: &str) -> Option<(u64, u64)> {
     Some((all.checked_sub(kib("MemAvailable:")?)?, all))
 }
 
+/// `/proc/uptime`: milliseconds since the machine started, asleep or not.
+pub fn uptime(uptime: &str) -> Option<u64> {
+    let (seconds, rest) = uptime.split_once('.')?;
+    let (hundredths, _) = rest.split_once(' ')?;
+    let (seconds, hundredths): (u64, u64) = (seconds.parse().ok()?, hundredths.parse().ok()?);
+    let hundredths = Some(hundredths).filter(|h| *h < 100)?;
+    seconds
+        .checked_mul(1000)?
+        .checked_add(hundredths.checked_mul(10)?)
+}
+
 /// `/proc/diskstats`: bytes read and written of each disk in `disks`. The
 /// caller names whole disks, since a partition's bytes are in its disk's too.
 pub fn disks(diskstats: &str, disks: &BTreeSet<String>) -> BTreeMap<String, (u64, u64)> {
@@ -179,28 +190,86 @@ pub fn group_cpu(stat: &str) -> Option<u64> {
 /// without what is after the point.
 ///
 /// The text is a service's, which may have been broken into, so it is read a
-/// line at a time and nothing in it is kept. `port` text is cut at 1 MiB.
+/// line at a time and nothing in it is kept. `port` text is cut at 1 MiB, and
+/// the line at the cut is left out, since half a number is another number.
 pub fn metric(port: &str, name: &str) -> Option<u64> {
-    let mut end = port.len().min(1 << 20);
-    while !port.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
     let mut sum: Option<u64> = None;
-    for line in port.get(..end)?.lines() {
-        let Some(rest) = line.strip_prefix(name) else {
-            continue;
-        };
-        let value = match rest.as_bytes().first() {
-            Some(b' ' | b'\t') => rest,
-            // A label's value may hold a brace, and never a bare quote.
-            Some(b'{') => after_labels(rest)?,
-            _ => continue,
-        };
-        // A time may follow the value.
-        let word = value.split_ascii_whitespace().next()?;
-        sum = Some(sum.unwrap_or(0).checked_add(whole(word)?)?);
+    for sample in samples(port, name) {
+        sum = Some(sum.unwrap_or(0).checked_add(sample?.1)?);
     }
     sum
+}
+
+/// What the port says of `name` for each value of `label`, summed over the
+/// other labels. A sample without the label, or whose value has an escape in
+/// it, is passed over: no name of ours has one.
+pub fn metric_by(port: &str, name: &str, label: &str) -> BTreeMap<String, u64> {
+    let mut sums: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    for (labels, value) in samples(port, name).flatten() {
+        let Some(of) = labels.and_then(|labels| label_of(labels, label)) else {
+            continue;
+        };
+        let sum = sums.entry(of.to_owned()).or_insert(Some(0));
+        *sum = sum.and_then(|sum| sum.checked_add(value));
+    }
+    let whole = |(of, sum): (String, Option<u64>)| Some((of, sum?));
+    sums.into_iter().filter_map(whole).collect()
+}
+
+/// The samples of `name`: the labels between the braces, and the value. `None`
+/// for one that can't be read.
+fn samples<'a>(
+    port: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = Option<(Option<&'a str>, u64)>> {
+    let lines = match port.as_bytes().get(..1 << 20) {
+        Some(most) => {
+            let end = most.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+            port.get(..end).unwrap_or_default()
+        }
+        None => port,
+    };
+    lines.lines().filter_map(move |line| {
+        let rest = line.strip_prefix(name)?;
+        match rest.as_bytes().first() {
+            Some(b' ' | b'\t') => Some(value(rest).map(|value| (None, value))),
+            // A label's value may hold a brace, and never a bare quote.
+            Some(b'{') => Some(after_labels(rest).and_then(|after| {
+                let labels = rest.get(1..rest.len().checked_sub(after.len())?.checked_sub(1)?)?;
+                Some((Some(labels), value(after)?))
+            })),
+            _ => None,
+        }
+    })
+}
+
+/// The number after a name and its labels. A time may follow it.
+fn value(text: &str) -> Option<u64> {
+    whole(text.split_ascii_whitespace().next()?)
+}
+
+/// The value of `label` in `a="x",b="y"`.
+fn label_of<'a>(mut labels: &'a str, label: &str) -> Option<&'a str> {
+    loop {
+        let (key, rest) = labels.split_once("=\"")?;
+        let mut escaped = false;
+        let end = rest.find(|c| match c {
+            _ if escaped => {
+                escaped = false;
+                false
+            }
+            '\\' => {
+                escaped = true;
+                false
+            }
+            c => c == '"',
+        })?;
+        let (value, rest) = rest.split_at_checked(end)?;
+        if key.trim_start_matches([',', ' ']) == label {
+            return Some(value).filter(|value| !value.contains('\\'));
+        }
+        labels = rest.get(1..)?;
+    }
 }
 
 fn after_labels(text: &str) -> Option<&str> {

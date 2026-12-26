@@ -1,8 +1,8 @@
 # Bringing VMs over from Proxmox and ESXi (`fx vm import`)
 
 Status: design, in review ([#341](https://github.com/GetFelix/ninelives/issues/341)).
-Built so far: `fx vm import <backup> --dry-run` for a Proxmox backup, on the reader and
-the report in [`plugins/vm-import/`](../../plugins/vm-import/). It sends nothing yet.
+Built so far: `fx vm import <file> --dry-run` for a Proxmox backup and for an `.ova` or
+`.ovf`, on the readers and the report in [`plugins/vm-import/`](../../plugins/vm-import/). It sends nothing yet.
 
 ## What it does
 
@@ -39,7 +39,7 @@ fx vm import vzdump-qemu-104-2026_12_24.vma.zst \
 | It reads | From |
 |---|---|
 | `.vma`, `.vma.zst`, `.vma.gz`, or `-` for one on standard input | `vzdump` on Proxmox |
-| `.ova`, or an `.ovf` with its files beside it | ESXi, vCenter, Workstation, VirtualBox |
+| `.ova`, or an `.ovf` with its files beside it. Not on standard input, since the manifest may come last | ESXi, vCenter, Workstation, VirtualBox |
 | `--conf 104.conf` and `--disk scsi0=file.qcow2` | Anything else: a copied configuration and its disks, raw or qcow2 |
 
 `.vma.lzo` is refused with the command that turns it into `.vma`: the LZO library is
@@ -101,6 +101,20 @@ Both read the whole backup first, since only that shows whether it is whole.
 
 From an OVF: the name, processors, memory, each disk with its controller, each
 network card with its MAC and network name, and the firmware (`vmw:firmware`).
+
+- Disks get names as on Proxmox, by controller and place: `scsi0`, `sata1`, `nvme0`.
+  Those on a second SCSI controller begin at `scsi16`. These are the names that
+  `--without` takes.
+- The first disk in the file is the boot disk, since an OVF doesn't say which it is.
+- An export has no variable store that can be used here, so for UEFI the report says
+  that the boot entries don't come over.
+- vCenter leaves the MAC out unless told otherwise. Such a card gets a new one, and the
+  report says so.
+- Properties for the guest, which can hold passwords, are never read past their being
+  there.
+- An export with several VMs isn't read. Neither is a `vmdk` in several files, a
+  snapshot's, or one of the old `COWD` kind: the error gives the `qemu-img` command that makes
+  one file of it.
 
 ### Disks and firmware
 
@@ -193,7 +207,7 @@ NineLives can't see the other one.
 
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
-| The file is cut off or damaged | The checksums in a `vma`'s headers, or the manifest of an `ova`, don't match: it stops and names the place. A damaged block inside a `vma` has no checksum of its own, only the compression's | It is as sure as the backup itself |
+| The file is cut off or damaged | The checksums in a `vma`'s headers, or the manifest of an `ova`, don't match: it stops and names the place. A damaged block inside a `vma` has no checksum of its own, only the compression's. An export without a manifest is read too: its compressed blocks have checksums | It is as sure as the backup itself |
 | The upload stops | The same command goes on where it was ([vm-images.md](vm-images.md)) | |
 | No machine has room | The request is refused with every machine's reason, and the images stay for the next try | |
 | The guest doesn't start | It is on the console, and the old one is still there | Which is why the first import is a trial |
@@ -239,10 +253,11 @@ NineLives can't see the other one.
    Needs [#504](https://github.com/GetFelix/ninelives/issues/504).
 4. The upload and the request from `fx`. Reserved addresses need the address
    controller ([#331](https://github.com/GetFelix/ninelives/issues/331)).
-5. OVA, OVF and `vmdk`.
+5. OVA, OVF and `vmdk`. Built, but for the fuzz targets and a test against a file that
+   ESXi made.
 6. A page in Mission Control's desktop build, on the same library.
 
-Pieces 2 and 5 can be built today.
+Piece 2 can be built today.
 
 ## Open questions
 

@@ -70,6 +70,8 @@ pub struct Report {
     pub machine: String,
     /// The kernel's id of this boot.
     pub boot: String,
+    /// How long the machine had been up when the span ended.
+    pub up_ms: u64,
     pub span_ms: u64,
     /// How long ago the span ended when the report was sent.
     pub ago_ms: u64,
@@ -100,6 +102,7 @@ impl Report {
         out.insert("format".to_owned(), 1.into());
         out.insert("machine".to_owned(), self.machine.clone().into());
         out.insert("boot".to_owned(), self.boot.clone().into());
+        out.insert("up_ms".to_owned(), self.up_ms.into());
         out.insert("span_ms".to_owned(), self.span_ms.into());
         out.insert("ago_ms".to_owned(), self.ago_ms.into());
         out.insert("node".to_owned(), object(&self.node));
@@ -125,6 +128,7 @@ impl Report {
             text.map(str::to_owned).ok_or(Refused::Unreadable)
         };
         let number = |key: &str| value.get(key).and_then(Value::as_u64);
+        let up_ms = number("up_ms").ok_or(Refused::Unreadable)?;
         let span_ms = number("span_ms").ok_or(Refused::Unreadable)?;
         let ago_ms = number("ago_ms").ok_or(Refused::Unreadable)?;
         if !(1..=MAX_SPAN_MS).contains(&span_ms) || ago_ms > MAX_AGO_MS {
@@ -133,6 +137,7 @@ impl Report {
         let mut report = Report {
             machine: text("machine")?,
             boot: text("boot")?,
+            up_ms,
             span_ms,
             ago_ms,
             node: value.get("node").map(figures).unwrap_or_default(),
@@ -187,6 +192,27 @@ impl Flood {
         }
         self.seen = self.seen.saturating_add(1);
         self.seen <= MAX_IN_A_MINUTE
+    }
+}
+
+/// Passes over what one machine sends again. A machine whose answer from Felix
+/// was lost can't know whether its report is on the log.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Repeats {
+    boot: String,
+    up_ms: u64,
+}
+
+impl Repeats {
+    /// Whether the report is about a later time than the last one that was
+    /// admitted. A machine sends its reports in order.
+    pub fn admits(&mut self, report: &Report) -> bool {
+        if report.boot == self.boot && report.up_ms <= self.up_ms {
+            return false;
+        }
+        self.boot.clone_from(&report.boot);
+        self.up_ms = report.up_ms;
+        true
     }
 }
 

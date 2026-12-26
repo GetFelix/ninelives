@@ -10,11 +10,14 @@ The web gateway ([web-gateway.md](../docs/components/web-gateway.md), [#548](htt
 | `headers` | What every answer carries |
 | `certs::order::obtain` | A checked certificate for a host name, from an authority that speaks ACME, over HTTP-01; `obtain_by` with `Proof::Record` shows the name by DNS-01 instead |
 | `certs::dns` | DNS-01's record, which observed records the DNS provider's workload may act on (`read`), and what it sends Cloudflare (`cloudflare`) |
+| `request::parse` | A browser's request head, read strictly: what two readers could read two ways is refused |
+| `call` | A request under a `calls` path as felixd's call, and its answer as what the browser gets |
+| `serve::Gateway` | One connection: files, calls and their answers, and the limits a stranger meets, with the log behind a trait |
 | `certs::kept` | Keys and certificates on disk |
 | `certs::plan` | Which name is due, and when a failure is tried again |
 | `certs::port80` | What port 80 answers |
 
-Outside `certs`, everything is a function of its arguments: no socket, no clock, no file. A site's tar and a request's path come from outside the cluster, so both are read with limits, and what is unclear is refused.
+`nl-web` (`src/bin/nl-web/`) is the service: `nl-web <config.json>` serves one address to anyone, over TLS with a certificate from a file, and sends calls to programs on the log with its own Felix token ([As built](../docs/components/web-gateway.md#as-built-piece-1)). Outside `certs` and that service, everything is a function of its arguments: no socket, no clock, no file. A site's tar and a request's path come from outside the cluster, so both are read with limits, and what is unclear is refused.
 
 ```
 cargo test

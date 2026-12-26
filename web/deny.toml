@@ -1,28 +1,39 @@
-# cargo deny for the web gateway, as for the init (decision 0005). ring, its
-# untrusted and rustls-webpki are ISC, and rustls's subtle is BSD-3-Clause, as
-# in the join. Each is allowed for those crates only, so a new ISC or BSD crate
-# still needs a decision.
+# cargo deny for the web gateway, as for the init (decision 0005), and for
+# nl-web, the service, as for vm-console: felix-client's stack needs the
+# permissive licenses listed below.
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# The service feature too: it is what nl-web runs.
+all-features = true
 
 [advisories]
 yanked = "deny"
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
-confidence-threshold = 0.93
-exceptions = [
-    { name = "ring", allow = ["ISC"] },
-    { name = "untrusted", allow = ["ISC"] },
-    { name = "rustls-webpki", allow = ["ISC"] },
-    { name = "subtle", allow = ["BSD-3-Clause"] },
+# The library's own crates are as in the join. The service's felix-client adds
+# its TLS and QUIC stack's permissive licenses, as for vm-console and fx.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "MIT-0",
+    "Zlib",
+    "Unicode-3.0",
 ]
+confidence-threshold = 0.93
 
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
 # The join crate, by path. Both are publish = false.
 allow-wildcard-paths = true
+skip = [
+    # ring 0.17 takes getrandom 0.2, beside the 0.4 that felix-client's ahash
+    # and rand take, as in fx.
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 and the join, beside ahash's and rand's 0.4" },
+]
 
 [sources]
 unknown-registry = "deny"

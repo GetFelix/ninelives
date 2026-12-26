@@ -7,8 +7,9 @@ Status: design, in review ([#548](https://github.com/GetFelix/ninelives/issues/5
 [0030](../decisions/0030-web-software-in-a-vm.md), and on felixd's
 [requests with answers](https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md).
 [`web/`](../../web/) reads a site and answers for its files, turns a view into
-events, and gets a certificate from an authority. Nothing listens yet, and no service
-runs it.
+events, and gets a certificate from an authority. `nl-web`, its service, serves one
+address to `anyone` with a certificate from a file (piece 1); see
+[As built](#as-built-piece-1).
 
 ## What it does
 
@@ -369,6 +370,30 @@ says so before it is sent.
 7. `pages`, after sign-in.
 8. DNS-01, after web calls: the order and the record's checks first
    (`certs::dns`), then the provider's workload, on requests with answers.
+
+## As built: piece 1
+
+`nl-web <config.json>` serves one address, to `anyone`, with a certificate and
+its key read from PEM files at start, a site's tar if the config names one, and
+calls under its `calls` paths. It publishes each call to `wl.<to>.in` with its own
+token and reads the answer from cache `views` under its principal, which the
+config names. Where it differs from the text above, or says more:
+
+- **Answers.** felixd's answer is a head with `outcome` and a body (#457). For
+  `answered` the body is the web's own answer, framed the same way: a head with
+  `status` and `headers`, then the bytes. Anything else is 502.
+- **Refusals** are 409 with the program's numeric `code` and `detail`. The 403
+  for `not_allowed` waits for that code to have a number. `unknown` is 502 with
+  the call's id, saying that whether it was carried out is unknown.
+- **Limits.** A head of at most 16 KiB and 100 headers, a target of 8 KiB;
+  `transfer-encoding` is refused with 411 and a refused request ends its
+  connection; 10 calls a second from one client address, 40 in a burst, then
+  429; at most 256 calls wait at once, then 503; 1,024 connections, 1,000
+  requests each, 10 s without a byte either way.
+- **Not yet:** sign-in and `as` (piece 6), `Idempotency-Key` (with sign-in, as
+  it is ignored for `anyone`), live views over the connection, more than one
+  address, `web/open` (piece 2), renewal (`nl-web-certs`), and the `edge`
+  profile's sandbox (piece 5).
 
 ## Open questions
 

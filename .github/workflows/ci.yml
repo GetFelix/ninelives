@@ -598,9 +598,9 @@ jobs:
       - name: rustfmt
         run: cargo fmt --check
       - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: test
-        run: cargo test --locked
+        run: cargo test --locked --all-features
       - name: certificates from a test authority
         # Pebble, in a container pinned by digest (#548).
         run: ../scripts/web_certs_test.sh

@@ -17,13 +17,26 @@ ninelives-join = { path = "../join" }
 # join's library, features and all.
 ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
-# Only to see whether a value is JSON, without building it.
-serde = { version = "1.0.230", default-features = false, features = ["std"] }
+# To see whether a value is JSON, and nl-web's config.
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
 serde_json = "1.0.157"
 # The hash a site is fixed by, and each file's etag. RustCrypto, as in the join.
 sha2 = { version = "0.11.3", default-features = false }
+# nl-web, the service, with the `service` feature: its errors, the client of
+# the log, and the runtime that client needs. felix-client at the version
+# tools/reader uses. The library stays without them.
+anyhow = { version = "1.0.100", optional = true }
+felix-client = { version = "=0.8.1", optional = true }
+tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "time"], optional = true }
 # A private key is wiped when it is dropped.
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[features]
+service = ["dep:anyhow", "dep:felix-client", "dep:tokio"]
+
+[[bin]]
+name = "nl-web"
+required-features = ["service"]
 
 [lints]
 workspace = true

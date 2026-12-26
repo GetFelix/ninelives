@@ -88,6 +88,7 @@ These are assumptions, not threats we defend against:
 | X5 | **Malicious upstream** | A release of Felix or felixd, a Debian package, the kernel source, a Rust crate, mkosi, a GitHub Action or CI tool | Get code into every image |
 | X6 | **Compromised CI or release pipeline** | Control of a workflow, a runner, a maintainer's GitHub account, or (from M4) a signing key | Publish an image that machines accept |
 | X7 | **Physical access** | The disk (stolen, decommissioned, or a cloud snapshot), the console, or a device port | Read the data partition, change what boots |
+| X9 | **Stranger on the web** | Connections to an edge machine's ports 443 and 80 from anywhere, as many addresses as a botnet has, any bytes; public certificate logs, which name every address opened | Run code on an edge machine, reach the log or the cluster, make a program act for them as someone else, read another's answers, fill the log, take an address down |
 | X8 | **Hostile VM guest** | Root inside a VM, which its tenant controls by design, with the guest's virtual devices and its network | Escape to the host, reach other guests' disks and networks, the host's and Felix's ports, or another tenant's secrets through shared hardware |
 
 X2 is treated as X3 for felixd. A plugin's host part that is compromised is X3
@@ -106,6 +107,7 @@ also has a kernel exploit.
 | B5 | **Control plane** | Who may mint credentials, change RBAC and membership, and place shards, versus everyone else | Raft peer token plus mutual TLS between members (S10), though any Raft certificate can speak for any member ([felix#2802](https://github.com/GetFelix/felix/issues/2802)); `felix-controlplane` audience tokens over server-authenticated TLS, since Felix's API takes no client certificate; the join (S20) |
 | B6 | **Build pipeline** | Source and upstream inputs, and the bytes a machine boots | Pinned and verified inputs (S4, S21, S23), reproducible builds (S5), signatures and verified boot (S13), authenticated updates (S22) |
 | B7 | **Actuation** | The log and the world outside it: hypervisors, storage, network, BMCs and other services an effect or a driver calls | A fencing token on every call, checked at the target; callers authenticated by machine certificate and role; typed calls only; no secrets on the log (S26, [0013](decisions/0013-actuation-contract.md)). Not built: felixd serves only `time/now`, which acts on nothing |
+| B9 | **Edge** | The web and the log: what a browser sends and what reaches a program | `nl-web` on `edge` machines only, which run no broker and no felixd; strangers get no Felix rights, and the gateway publishes as itself only to programs an open address names (W3); requests read strictly before anything is published; who is there is the gateway's word alone (W2); no cookie, token, client address or key on the log (W4) ([web gateway](components/web-gateway.md)). Built in `web/`, piece 1: calls, files, limits; not built: the service's sandbox, `edge` (piece 5) |
 | B8 | **VM** | A guest and its host: QEMU's device model, KVM and the host kernel, the guest's disks and taps, and the guest network | Not built. Planned: QEMU at a uid of its own per VM from a reserved range, under its own seccomp sandbox and Landlock ([#345](https://github.com/GetFelix/ninelives/issues/345), [0017](decisions/0017-jailed-child-pools.md)); no host address on guest bridges and per-port anti-spoofing ([#346](https://github.com/GetFelix/ninelives/issues/346)); a compute kernel profile ([#347](https://github.com/GetFelix/ninelives/issues/347)); untrusted tenants only on workers labelled for them ([#348](https://github.com/GetFelix/ninelives/issues/348)) |
 
 ```mermaid
@@ -556,6 +558,23 @@ against them ([0015](decisions/0015-plugins.md)).
 | T55 | Firmware or bootloader implants, cold-boot memory reads | X7 | B1 | None | accepted (hardware and firmware are trusted) |
 | T56 | Read another service's or workload's memory through CPU flaws | X2, X3 | B2, B3 | Current microcode, kernel mitigations on | gap: S17 |
 
+### The web gateway
+
+Before anything listens (#548, piece 1). X9 reaches `nl-web` only; what it can
+do from there is what B9 lets through.
+
+| # | Threat | X | B | Mitigation | Check |
+|---|---|---|---|---|---|
+| T100 | Exploit the gateway's TLS or HTTP parsing | X9 | B9 | rustls; a head of at most 16 KiB and 100 headers, a target of 8 KiB, a body of at most the address's limit (1 MiB, 4 MiB at most), read with the connection's timeout so a slow sender is dropped; `nl-web` has its own user and no secret but its certificates and its Felix token, on a machine with no broker and no felixd | `web/src/request/tests.rs`; gap: fuzzing, the service's sandbox and `edge` (piece 5) |
+| T101 | Smuggle a second request past the gateway, so a program gets one nobody checked | X9 | B9 | `transfer-encoding` refused (411), one `content-length` of digits only, no folded or control characters, one `host`; a refused request ends its connection, so nothing after it is read | `web/tests/serve.rs` `a_smuggled_request_is_never_published` |
+| T102 | Act for someone else: set `as`, or another's identity | X9 | B9 | `as` is the gateway's word, `anyone` until sign-in (piece 6); a program believes it only from the gateway's principal (W2); no header a browser sends sets it, and `Idempotency-Key` is ignored for `anyone` | `web/src/call/tests.rs` |
+| T103 | Put another's secrets on the log, or read another's answer | X9 | B9 | `cookie`, `authorization`, `forwarded` and the client's address are never passed on, whatever an address lists (W4); each call has a new random id, and the gateway reads its answer by that id under its own principal, so a stranger can't name another's | `web/src/call/tests.rs`, `web/tests/serve.rs` |
+| T104 | Fill the log, or the program's input, by calls | X9 | B9 | Each client address may send 10 calls a second, 40 in a burst; files cost the log nothing; a body is bounded by the address. Felix's limit per publisher bounds the gateway as a whole ([felix#4184](https://github.com/GetFelix/felix/issues/4184)) | `web/tests/serve.rs` `one_client_can_only_call_so_often`; gap: a botnet's many addresses still write at the per-address rate each, up to Felix's limit |
+| T105 | Hold every connection open on slow programs | X9 | B9 | At most 256 calls wait per address, then 503 at once; `by` is at most 30 s; 1,000 requests a connection | W5: a dropped connection loses nothing |
+| T106 | Make an answer set the gateway's cookie, weaken its security headers, or split the reply | X2, X9 | B9 | An answer's `set-cookie` and connection headers are dropped; `strict-transport-security`, `x-content-type-options`, `referrer-policy` and `content-security-policy` are the gateway's; a header with a line break, or a status outside 200 to 599, is answered 502 | `web/src/call/tests.rs` |
+| T107 | Reach an address through another's name, or by the machine's own address | X9 | B9 | `host` must be the open address, or 421; an address in place of a name is refused | `web/src/request/tests.rs`, `web/tests/serve.rs` |
+| T108 | Have the DNS provider's workload set a record of the attacker's choosing | X4 | B9, B7 | Any machine may write observed records, so the workload sets nothing but `_acme-challenge.<host>` of an open address with a challenge's value | `web/tests/dns.rs` |
+
 ### Denial of service
 
 | # | Threat | X | B | Mitigation | Check |
@@ -592,6 +611,8 @@ Closed by new requirements on this repository:
 - PID 1 does not parse the join config (T21), the join runs only on first boot (T71), and the image never grants node trims (T28): rules for the init and join designs.
 - The time client's `CAP_SYS_TIME` and the DHCP applier's `CAP_NET_ADMIN` are bounded from outside the helper (T69, T70), decided in [#69](https://github.com/GetFelix/ninelives/issues/69): PID 1 reboots on a clock change outside the policy, and the applier cannot get past the packet filter. Left for Felix: brokers rejecting a token whose `iat` is ahead of their clock.
 - Core brokers serve no tenant clients (T72): decided in [#77](https://github.com/GetFelix/ninelives/issues/77), designed in the [join design](components/join.md#core-machines-are-internal-only), not built. Core brokers set `FELIX_NODE_ROLE=internal`; T72 closes once the pinned Felix contains [felix#2841](https://github.com/GetFelix/felix/pull/2841).
+
+- The web gateway (T100, T104): `nl-web` runs in no sandbox of its own until the `edge` profile ([#548](https://github.com/GetFelix/ninelives/issues/548), piece 5), and its parser isn't fuzzed. A stranger with many addresses writes calls at the per-address rate from each.
 
 Upstream, where only Felix or felixd can fix it:
 

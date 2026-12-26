@@ -1,5 +1,7 @@
 //! The answer to one request.
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -16,12 +18,54 @@ use crate::records::{Records, find};
 const PATIENCE: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_millis(250);
 
+/// How many requests of one person wait at a time. One more is answered by the
+/// records as they are, so nobody takes all the room there is.
+const WAITING: usize = 4;
+
 /// What signs and seals.
 pub struct Links {
     pub signer: Signer,
     pub random: SystemRandom,
     /// The time, in Unix seconds.
     pub now: fn() -> i64,
+    /// Whose requests wait, and how many of each.
+    pub waiting: Waiting,
+}
+
+#[derive(Default)]
+pub struct Waiting(Mutex<BTreeMap<String, usize>>);
+
+/// A request that waits, until it is dropped.
+struct Place<'a> {
+    waiting: &'a Waiting,
+    principal: &'a str,
+}
+
+impl Waiting {
+    fn all(&self) -> MutexGuard<'_, BTreeMap<String, usize>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn place<'a>(&'a self, principal: &'a str) -> Option<Place<'a>> {
+        let mut all = self.all();
+        let n = all.get(principal).copied().unwrap_or(0);
+        let more = n.checked_add(1).filter(|n| *n <= WAITING)?;
+        all.insert(principal.to_owned(), more);
+        Some(Place {
+            waiting: self,
+            principal,
+        })
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut all = self.waiting.all();
+        match all.get_mut(self.principal) {
+            Some(n) if *n > 1 => *n = n.saturating_sub(1),
+            _ => drop(all.remove(self.principal)),
+        }
+    }
 }
 
 impl Links {
@@ -31,11 +75,18 @@ impl Links {
         let until = Instant::now()
             .checked_add(PATIENCE)
             .unwrap_or_else(Instant::now);
+        let mut place = None;
         let answer = loop {
             let answer = self.once(records, ask).await?;
             // A machine asks again by itself, for an image that is there.
             let soon = matches!(&answer, Answer::Refused(why) if why == "state" || why == "record");
             if !soon || ask.who.machine || Instant::now() >= until {
+                break answer;
+            }
+            if place.is_none() {
+                place = self.waiting.place(&ask.who.principal);
+            }
+            if place.is_none() {
                 break answer;
             }
             sleep(LOOK).await;

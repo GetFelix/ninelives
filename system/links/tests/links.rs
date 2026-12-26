@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use nl_links::answer::Links;
+use nl_links::answer::{Links, Waiting};
 use nl_links::ask::Ask;
 use nl_links::records::{Records, entry_key};
 use nl_vm_backup::links::Signer;
@@ -106,6 +106,7 @@ fn links() -> Links {
         },
         random: SystemRandom::new(),
         now: || NOW,
+        waiting: Waiting::default(),
     }
 }
 
@@ -250,6 +251,35 @@ async fn a_person_waits_for_the_records_and_a_machine_does_not() {
     let before = tokio::time::Instant::now();
     assert_eq!(machine(&images, &image).await, refused("state"));
     assert_eq!(before.elapsed().as_millis(), 0);
+}
+
+/// One who asks for what isn't there, again and again, doesn't keep anybody
+/// else waiting.
+#[tokio::test(start_paused = true)]
+async fn only_a_few_requests_of_one_person_wait() {
+    let (images, links) = (Images::default(), links());
+    let image = entry("a", 5, vec![0; 60]);
+    let ask = |who: &str| {
+        let abort = What::Abort {
+            upload_id: "none".to_owned(),
+        };
+        let body = body::write_links(&request(&image, abort).0).unwrap();
+        Ask::of_decision(&images.ask(who, "upload-links", "team_a", body)).unwrap()
+    };
+    let asks: Vec<Ask> = [[ANN; 6], [BEN; 6]].concat().into_iter().map(ask).collect();
+    let took = |ask| {
+        let (images, links) = (&images, &links);
+        async move {
+            let before = tokio::time::Instant::now();
+            links.answer(images, ask).await.unwrap();
+            before.elapsed().as_secs()
+        }
+    };
+    let a = |n: usize| took(&asks[n]);
+    let anns = tokio::join!(a(0), a(1), a(2), a(3), a(4), a(5), a(6));
+    assert_eq!(anns, (5, 5, 5, 5, 0, 0, 5));
+    // They are over, so there is room again.
+    assert_eq!(a(4).await, 5);
 }
 
 /// A day later the upload is given up, and another one begins with a new key.

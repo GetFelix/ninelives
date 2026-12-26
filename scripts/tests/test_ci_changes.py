@@ -42,7 +42,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         # nl-backup fetches images with its record and checks; storage-local
         # keeps them, and the VM driver and storage-local's driver link it.
-        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver"})
+        self.assertEqual(ran("pull_request", "plugins/vm-images/src/lib.rs"), {"vm_images", "vm_backup", "storage_local", "vm_driver", "storage_local_driver", "controllers"})
         # fx reads backups with it.
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
@@ -219,7 +219,8 @@ class Compute(unittest.TestCase):
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
                   "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
                   "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "scripts/init_toolchain.py",
-                  "scripts/init-build.sh", "scripts/image_inventory.py", ".github/workflows/ci.yml"):
+                  "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
+                  "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
 
     def test_others_do_not(self):

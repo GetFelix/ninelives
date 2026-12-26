@@ -106,6 +106,7 @@ impl Cluster {
                             name: name.to_owned(),
                             here: false,
                             why: None,
+                            guest_off: false,
                         }));
                     }
                 }

@@ -16,10 +16,14 @@
 //!    never moved backwards.
 //! 4. Otherwise the driver moves QEMU toward the desired power state:
 //!    starts it once its volumes are open, powers it down through ACPI
-//!    and kills it only when it has not gone in [`STOP_GRACE`], restarts
-//!    it for another spec, and restarts it after a crash with a growing
-//!    wait. A newer entry with the same spec restarts nothing: a controller
-//!    may write an entry again as it was.
+//!    and kills it only when it has not gone in [`STOP_GRACE`], and
+//!    restarts it after a crash with a growing wait. A running VM whose
+//!    entry now has another spec (a disk attached or detached, more
+//!    memory) runs on as it is: the change takes effect at its next start,
+//!    as volumes-and-networks.md and `fx` say, and nothing powers it down
+//!    for it. A newer entry with the same spec changes nothing either. A guest
+//!    that powered itself off is no crash, and stays off until an entry
+//!    newer than any the driver acted on asks for it.
 
 use crate::spec::VmSpec;
 
@@ -89,10 +93,9 @@ pub struct History {
     /// Whether storage-local has passed the VM's volumes, open, for the
     /// desired version.
     pub disks_open: bool,
-    /// Whether the QEMU there is was started with another spec than the
-    /// desired entry's. `false` when the driver cannot tell, so a doubt
-    /// restarts nothing.
-    pub other_spec: bool,
+    /// Its guest powered itself off, and no entry newer than any acted on
+    /// asks for it on since: it stays off, as a guest's own stop.
+    pub guest_off: bool,
 }
 
 /// The next step for one VM.
@@ -127,8 +130,6 @@ pub enum Why {
     /// only after a second read finds the entry still gone
     /// (driver-workloads.md, "When the cache is behind").
     Deleted,
-    /// Another spec needs a restart.
-    NewSpec,
     /// It did not power down in [`STOP_GRACE_MS`].
     StopTimeout,
     /// Its control socket did not answer in [`START_TIMEOUT_MS`].
@@ -210,11 +211,12 @@ pub fn next(
         (Some(why), _, Qemu::Running { .. }) => Step::PowerDown(why),
         (Some(Why::Deleted), _, Qemu::Absent | Qemu::Exited { .. }) => Step::Release,
         (Some(_), _, _) => Step::Nothing,
-        // Wanted on.
-        (None, Some(d), Qemu::Running { version }) if version < d.version && history.other_spec => {
-            Step::PowerDown(Why::NewSpec)
-        }
+        // Wanted on, and running: with this spec or an older one, which
+        // stays until its next start.
         (None, Some(_), Qemu::Running { .. }) => Step::Nothing,
+        // Its guest powered it off: no crash, and not started again for the
+        // entry the driver had acted on when it did (F6).
+        (None, Some(_), Qemu::Absent | Qemu::Exited { .. }) if history.guest_off => Step::Nothing,
         // A crash: the loop counts it in `history.crashes`; one it has not
         // counted yet waits as the first.
         (None, Some(d), Qemu::Exited { at, asked: false }) => {

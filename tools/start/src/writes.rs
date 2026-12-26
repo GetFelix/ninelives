@@ -209,7 +209,14 @@ mod tests {
         seen.sort();
         assert_eq!(
             seen,
-            ["ask.rs", "lib.rs", "library.rs", "ready.rs", "start.rs"]
+            [
+                "ask.rs",
+                "lib.rs",
+                "library.rs",
+                "ready.rs",
+                "start.rs",
+                "stop.rs"
+            ]
         );
     }
 }

@@ -358,6 +358,7 @@ def check(a, stack, work, processes):
     # The name of the first machine of the list.
     shot("2f-machine", (447, 329), "node-1")
     shot("2g-audit", "audit", "Audit")
+    save_audit(a, env, shot)
 
     start_entries(a, stack, env, work, admin, follow, processes)
 
@@ -398,6 +399,19 @@ def check(a, stack, work, processes):
     follow.wait("a new token is taken up", r"counter@node-\d:running", 60, since)
     time.sleep(3)
     shot("8-new-token")
+
+
+def save_audit(a, env, shot):
+    """Exports the audit as CSV and looks for the file, whole."""
+    if not a.app:
+        return
+    # Export CSV. Export JSON Lines and then Download follow it by the keyboard.
+    shot("2h-export", (1214, 412), "Audit")
+    run("xdotool", "key", "Tab", "Tab", "Return", env=shot.env)
+    shot("2i-saved", page="Audit")
+    files = list(pathlib.Path(env["HOME"]).glob("ninelives-audit-*.csv"))
+    if len(files) != 1 or "counter" not in files[0].read_text():
+        raise SystemExit(f"FAILED: the audit was not saved: {files}")
 
 
 def screens(a, env, processes, display=":97"):

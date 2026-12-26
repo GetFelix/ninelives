@@ -24,6 +24,41 @@ fn is_step(key: &str) -> bool {
     matches!(key, "[" | "]" | "l" | "L")
 }
 
+/// Writes `text` to a file of this name in `dir`, or of the next free one, and
+/// never over a file that is there. Only the person may read it: it can hold
+/// what others may not see.
+#[cfg(any(feature = "desktop", feature = "mobile"))]
+fn write_new(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::io::{ErrorKind, Write};
+    const TRIES: u32 = 100;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let (stem, end) = name.rsplit_once('.').unwrap_or((name, "txt"));
+    for n in 0..TRIES {
+        let path = dir.join(match n {
+            0 => format!("{stem}.{end}"),
+            n => format!("{stem} ({n}).{end}"),
+        });
+        let mut file = match options.open(&path) {
+            Ok(file) => file,
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => continue,
+            Err(why) => return Err(why),
+        };
+        // Half an export would read as a whole one.
+        if let Err(why) = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            let _ = std::fs::remove_file(&path);
+            return Err(why);
+        }
+        return Ok(path);
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
 #[cfg(not(any(feature = "desktop", feature = "mobile")))]
 mod imp {
     use dioxus::core::Runtime;
@@ -87,10 +122,13 @@ mod imp {
         }
     }
 
-    /// Saves `text` as a file the person downloads.
-    pub(crate) fn save(name: &str, mime: &str, text: &str) {
+    /// Hands `text` to the browser as a file to download. The browser says
+    /// where it went, so this has no words for it.
+    pub(crate) fn save(name: &str, mime: &str, text: &str) -> Result<Option<String>, String> {
         // Each step fails only if the browser lacks the interface.
-        let _ = try_save(name, mime, text);
+        try_save(name, mime, text)
+            .map(|()| None)
+            .map_err(|_| "this browser cannot save files".to_string())
     }
 
     fn try_save(name: &str, mime: &str, text: &str) -> Result<(), JsValue> {
@@ -151,17 +189,40 @@ mod imp {
         document::document().set_title(title.to_string());
     }
 
-    /// Saves `text` as a file the person downloads.
-    pub(crate) fn save(name: &str, mime: &str, text: &str) {
-        // The text goes to the page as a message, never spliced into the
-        // script, so a record cannot run as code.
-        let script = document::eval(
-            r#"const [name, mime, text] = await dioxus.recv();
-            const url = URL.createObjectURL(new Blob([text], { type: mime }));
-            const a = document.createElement('a');
-            a.href = url; a.download = name; a.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);"#,
-        );
-        let _ = script.send((name, mime, text));
+    /// Writes `text` to a new file among the person's downloads and says where
+    /// it is. The web view is not asked: its window refuses every address but
+    /// the app's own, a download's too, and without a word.
+    pub(crate) fn save(name: &str, _mime: &str, text: &str) -> Result<Option<String>, String> {
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .ok_or("there is no home directory")?;
+        let downloads = home.join("Downloads");
+        let dir = if downloads.is_dir() { downloads } else { home };
+        super::write_new(&dir, name, text)
+            .map(|path| Some(path.display().to_string()))
+            .map_err(|why| format!("{}: {why}", dir.display()))
+    }
+}
+
+#[cfg(all(test, feature = "desktop", unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_saved_file_is_new_whole_and_the_persons_own() {
+        let dir = std::env::temp_dir().join(format!("mc-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = write_new(&dir, "audit-1.csv", "one").unwrap();
+        let second = write_new(&dir, "audit-1.csv", "two").unwrap();
+        assert_eq!(first, dir.join("audit-1.csv"));
+        assert_eq!(second, dir.join("audit-1 (1).csv"));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "two");
+        let mode = std::fs::metadata(&first).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(write_new(&dir.join("gone"), "audit-1.csv", "x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

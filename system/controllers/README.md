@@ -18,7 +18,7 @@ None is deployed yet. The spec of `ipam`, in the namespace `system`, under that 
 | | |
 |---|---|
 | Inputs | `wl.admission.out`, `wl.vm-placement.out` |
-| Settings | `lease-seconds`, the responders' lease time, and `vlans`, such as `3000-3999`, which is that without it |
+| Settings | `lease-seconds`, the responders' lease time |
 | Effects | none |
 | View | `out` |
 

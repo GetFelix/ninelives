@@ -198,11 +198,8 @@ machines its frames go through an encrypted tunnel or in a VLAN.
   [How](#the-tunnel).
 - **A VLAN, when it is named.** For a company whose switches and routers use VLANs, and
   for speed. Naming one needs `network.vlan`.
-- **The first version has VLANs only.** Until the tunnel is built, the controller picks
-  a VLAN when none is named. Networks made then keep it.
-
-- **Until then nobody has to pick the VLAN either.** The controller takes the lowest
-  free one from a range that the cluster's settings reserve, 3000 to 3999 unless changed.
+- **It can be given a VLAN later,** while no VM is on it. The way back is to delete it and make
+  it anew.
 - **A VLAN often passes a plain switch.** Many unmanaged switches pass frames with a
   VLAN tag on unchanged, and none promises it. A managed switch drops them until told
   otherwise. So the machines check: `nl-guest-dhcp` already has a port on each
@@ -558,7 +555,8 @@ that answers for the router there (the same).
 1. Request types and grants in admission's rules for VMs, volumes and networks.
 2. Volumes in `vm-placement`: by themselves, attach, detach, `made for`; the new
    `owner` in storage-local.
-3. The address controller picks a VLAN when none is named, and takes `kind`.
+3. The address controller takes `kind`, and gives a network without a VLAN a number of the
+   tunnel.
 4. `/vol` and `/net` in the reader and `fx volume`, `fx network`.
 5. The LAN: `nll0` in the init, `nl-network` on it, the rules, VLAN `0` in net-bridge.
 6. The switch check for VLANs.

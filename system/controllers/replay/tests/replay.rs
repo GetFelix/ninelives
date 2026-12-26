@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 /// 2026-12-26 00:00 UTC.
 const T: u64 = 1_798_243_200_000;
-const SET: &[(&str, &str)] = &[("lease-seconds", "600"), ("vlans", "3000-3999")];
+const SET: &[(&str, &str)] = &[("lease-seconds", "600")];
 
 #[path = "replay/tunnel.rs"]
 mod tunnel;
@@ -278,20 +278,17 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
 
 #[test]
 fn settings_are_checked_and_new_ones_hold_after_a_restart() {
-    for bad in [&[][..], &[("lease-seconds", "1")], &[("vlan", "7")]] {
+    for bad in [&[][..], &[("lease-seconds", "1")], &[("vlans", "7-9")]] {
         assert!(load_with(bad).is_err(), "{bad:?}");
     }
     let mut workload = load_with(SET).unwrap();
     run(&mut workload, 0, &asked(1, "create", "n1", network(1))).unwrap();
-    let mut workload = restarted(
-        &mut workload,
-        &[("lease-seconds", "600"), ("vlans", "70-79")],
-    );
+    let mut workload = restarted(&mut workload, &[("lease-seconds", "60")]);
     let out = run(&mut workload, 1, &asked(2, "create", "n2", network(2))).unwrap();
     let written: Value = serde_json::from_str(&out[1].2).unwrap();
     assert_eq!(
         (out[1].1.as_str(), &written["vlan"]),
-        ("network/n2", &json!(70))
+        ("network/n2", &json!(4097))
     );
 }
 

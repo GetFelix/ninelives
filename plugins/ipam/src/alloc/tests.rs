@@ -512,7 +512,7 @@ fn unnamed(n: &Network) -> NetworkAsk {
 }
 
 #[test]
-fn a_vlan_is_picked_from_the_range_and_kept() {
+fn a_network_without_a_vlan_goes_through_the_tunnel() {
     let mut l = Log::new();
     let entry = |out: &[Outcome]| match &out[0] {
         Outcome::NetworkEntry {
@@ -525,7 +525,7 @@ fn a_vlan_is_picked_from_the_range_and_kept() {
         "one",
         NetworkRequest::Create(Kind::Private, unnamed(&lab())),
     ));
-    assert_eq!(one.vlan, 3000);
+    assert_eq!(one.vlan, 4096);
     // The responder is the pool's last address, out of what is handed out.
     assert_eq!(
         (one.pool.1, one.responder),
@@ -541,28 +541,35 @@ fn a_vlan_is_picked_from_the_range_and_kept() {
         "two",
         NetworkRequest::Create(Kind::Private, unnamed(&other)),
     ));
-    assert_eq!(two.vlan, 3001);
+    assert_eq!(two.vlan, 4097);
     // A change that names none keeps it.
     let mut wider = unnamed(&lab());
     wider.pool.1 = ip("10.30.0.40");
     assert_eq!(
         entry(&l.ask(3, "one", NetworkRequest::Change(wider))).vlan,
-        3000
+        4096
     );
-    // A range with no VLAN left.
-    let mut l = Log::new();
-    l.ipam = Ipam::with_vlans(1, 3000..=3000);
-    l.ask(
-        1,
-        "one",
-        NetworkRequest::Create(Kind::Private, unnamed(&lab())),
+    // One can be named later, and a change that names none keeps that.
+    let mut named = unnamed(&lab());
+    named.vlan = Some(30);
+    l.ask(4, "one", NetworkRequest::Change(named));
+    let out = l.ask(5, "one", NetworkRequest::Change(unnamed(&lab())));
+    assert_eq!(entry(&out).vlan, 30);
+    // The number is free again for the next.
+    let mut third = other.clone();
+    third.subnet = ip("10.32.0.0");
+    third.pool = (ip("10.32.0.10"), ip("10.32.0.13"));
+    let out = l.ask(
+        6,
+        "three",
+        NetworkRequest::Create(Kind::Private, unnamed(&third)),
     );
-    let out = summary(&l.ask(
-        2,
-        "two",
-        NetworkRequest::Create(Kind::Private, unnamed(&other)),
-    ));
-    assert_eq!(out, ["network two refused NoVlan"]);
+    assert_eq!(entry(&out).vlan, 4096);
+    // Nobody names a number of the tunnel.
+    let mut named = unnamed(&lab());
+    named.vlan = Some(4099);
+    let out = summary(&l.ask(7, "one", NetworkRequest::Change(named)));
+    assert_eq!(out, ["network one refused Check(Vlan)"]);
 }
 
 #[test]

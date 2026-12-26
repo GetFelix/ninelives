@@ -8,11 +8,11 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
-use std::ops::{Bound, RangeInclusive};
+use std::ops::Bound;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Kind, LAN_VLAN, Network, NetworkError, TUNNELS};
+use crate::{Kind, LAN_VLAN, Network, NetworkError, TUNNELS, VLANS};
 
 pub mod undo;
 
@@ -158,8 +158,6 @@ pub enum NetworkRefusal {
     LanVlan,
     /// Another network has the VLAN.
     VlanTaken { network: String },
-    /// No VLAN of the cluster's range is free.
-    NoVlan,
     /// No number for a tunnel is free.
     NoTunnel,
     /// A copy of the LAN, or of a network that is a copy's itself.
@@ -175,6 +173,9 @@ pub enum NetworkRefusal {
     InUse { vm: String, nic: u8 },
     /// No such network to delete.
     NoNetwork,
+    /// It has a VLAN, and no request takes it back into the tunnel. Only
+    /// [`undo`] says so.
+    HasVlan,
 }
 
 /// A record the step writes to `ipam.leases`, or, for a network, the
@@ -216,10 +217,6 @@ pub enum Outcome {
     },
 }
 
-/// The cluster's VLANs for private networks unless its settings say
-/// otherwise (volumes-and-networks.md).
-pub const DEFAULT_VLANS: RangeInclusive<u16> = 3000..=3999;
-
 type NicKey = (String, u8);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,8 +257,6 @@ const BATCH: usize = 100;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ipam {
     quarantine_ms: u64,
-    /// The VLANs a private network gets when none is named.
-    vlans: RangeInclusive<u16>,
     networks: BTreeMap<String, Network>,
     leases: BTreeMap<NicKey, Held>,
     /// The leases again, by network, so that a step looks only at its own
@@ -281,14 +276,8 @@ impl Ipam {
     /// A controller that holds a released address for `quarantine_ms` of
     /// the log's time: twice the responder's lease time.
     pub fn new(quarantine_ms: u64) -> Self {
-        Self::with_vlans(quarantine_ms, DEFAULT_VLANS)
-    }
-
-    /// As [`Ipam::new`], with the cluster's range of VLANs to pick from.
-    pub fn with_vlans(quarantine_ms: u64, vlans: RangeInclusive<u16>) -> Self {
         Self {
             quarantine_ms,
-            vlans,
             networks: BTreeMap::new(),
             leases: BTreeMap::new(),
             on: BTreeMap::new(),
@@ -299,11 +288,9 @@ impl Ipam {
         }
     }
 
-    /// Takes other settings from here on. What is leased, picked or in
-    /// quarantine already stays as it is.
-    pub fn set(&mut self, quarantine_ms: u64, vlans: RangeInclusive<u16>) {
+    /// Holds an address that is released from here on for `quarantine_ms`.
+    pub fn set_quarantine(&mut self, quarantine_ms: u64) {
         self.quarantine_ms = quarantine_ms;
-        self.vlans = vlans;
     }
 
     /// The network of that name.
@@ -448,13 +435,12 @@ impl Ipam {
         let vlan = match (kind, ask.vlan, old) {
             (Kind::Lan, None, _) => LAN_VLAN,
             (Kind::Lan, Some(_), _) => return Err(NetworkRefusal::LanVlan),
+            (Kind::Private, Some(v), _) if !VLANS.contains(&v) => {
+                return Err(NetworkRefusal::Check(NetworkError::Vlan));
+            }
             (Kind::Private, Some(v), _) => v,
             (Kind::Private, None, Some(o)) => o.vlan,
-            (Kind::Private, None, None) => {
-                let taken = self.numbers();
-                let mut free = self.vlans.clone().filter(|v| !taken.contains(v));
-                free.next().ok_or(NetworkRefusal::NoVlan)?
-            }
+            (Kind::Private, None, None) => self.free_tunnel()?,
         };
         let n = ask.network(kind, vlan).map_err(NetworkRefusal::Check)?;
         if let Some((other, _)) = others().find(|(_, o)| o.kind == Kind::Lan && n.kind == Kind::Lan)
@@ -504,22 +490,8 @@ impl Ipam {
         if was.kind != Kind::Private || was.copy.is_some() {
             return Err(NetworkRefusal::NotCopied);
         }
-        // A number whose last network is gone still has its addresses in
-        // quarantine, and the next copy of the same app wants the same ones.
-        let numbers = self.numbers();
-        let taken = |v: u16| {
-            numbers.contains(&v)
-                || self
-                    .quarantined
-                    .range((v, Ipv4Addr::UNSPECIFIED)..=(v, Ipv4Addr::BROADCAST))
-                    .next()
-                    .is_some()
-        };
         let n = Network {
-            vlan: TUNNELS
-                .clone()
-                .find(|v| !taken(*v))
-                .ok_or(NetworkRefusal::NoTunnel)?,
+            vlan: self.free_tunnel()?,
             gateway: None,
             copy: Some(copy.to_owned()),
             ..was.clone()
@@ -539,9 +511,17 @@ impl Ipam {
         Ok(n)
     }
 
-    /// The number of each network.
-    fn numbers(&self) -> BTreeSet<u16> {
-        self.networks.values().map(|n| n.vlan).collect()
+    /// The lowest number of a tunnel that no network has. One whose last
+    /// network is gone may still have addresses in quarantine, and who makes a
+    /// network again, or the next copy of an app, wants the same ones.
+    fn free_tunnel(&self) -> Result<u16, NetworkRefusal> {
+        let numbers: BTreeSet<u16> = self.networks.values().map(|n| n.vlan).collect();
+        let quarantined = |v: u16| {
+            let of = (v, Ipv4Addr::UNSPECIFIED)..=(v, Ipv4Addr::BROADCAST);
+            self.quarantined.range(of).next().is_some()
+        };
+        let free = |v: &u16| !numbers.contains(v) && !quarantined(*v);
+        TUNNELS.clone().find(free).ok_or(NetworkRefusal::NoTunnel)
     }
 
     /// Ends the quarantines that are over at `now`, and says on which numbers.

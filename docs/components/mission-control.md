@@ -272,9 +272,11 @@ an entry never uploads its module: when a cluster lacks one, `fx library start
 
 **Stopping a program.** On a cluster, the program picked on Programs has a Stop
 button, unless it is one of the cluster's own or is stopped already. Pressing it
-says what happens: the program stops, its streams and records stay, and it can
-be started again from where it stopped with the same module, inputs and
-settings. It also shows the `fx stop` command that does the same. Confirming
+says what happens: the program stops, its streams and records stay, and one
+started with `fx run` is started again from where it stopped by the same module,
+inputs and settings. One started from the Library cannot be started again yet:
+the Library refuses a name that is taken, and `fx run` refuses to drop the label
+the Library gave it. It also shows the `fx stop` command that does the same. Confirming
 sends one request, as the person: the program's spec with the state `stopped`.
 The page then says what became of it, with a link to admission's decision in
 Why. Only the program's owner or an operator may stop it. One stop waits for an

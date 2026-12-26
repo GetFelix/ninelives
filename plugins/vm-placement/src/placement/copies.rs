@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    Answer, Cause, File, Lists, Of, Outcome, Output, Phase, Placement, Refusal, Resolved, Step, Vm,
-    Vol, Whose, nics_out, refused, serial,
+    Answer, Cause, File, Has, Lists, Of, Outcome, Output, Past, Phase, Placement, Refusal,
+    Resolved, Step, Vm, Vol, Whose, nics_out, refused, serial,
 };
 use crate::body::{self, CopiedAsk, CopyAsk, DiskAsk, Need, Volumes};
 
@@ -128,6 +128,17 @@ struct New {
 }
 
 impl Placement {
+    /// The copy that is being made of the VM `vm`.
+    pub(super) fn being_copied(&self, vm: &str) -> Option<String> {
+        let of = |new: &String| {
+            let copy = self.vms.get(new).and_then(|new| new.copy.as_ref());
+            copy.is_some_and(|copy| copy.of == vm)
+        };
+        let mut copies = self.copies.iter();
+        let copy = copies.find(|(_, c)| c.stage.making() && c.vms.iter().any(of))?;
+        Some(copy.0.clone())
+    }
+
     pub(super) fn copy(
         &mut self,
         cause: Cause,
@@ -249,6 +260,7 @@ impl Placement {
                         owner: None,
                         deleting: None,
                         written: None,
+                        past: Past::default(),
                         file: File::default(),
                         of_try: Some(copy_id(cause)),
                         bytes: vol.bytes,
@@ -568,7 +580,7 @@ impl Placement {
             // theirs away: it is a volume that isn't there.
             Some(Stage::Kept) => {
                 let why = "its machine ended it before it was kept".to_owned();
-                self.reported(step, host, id, Some((0, None)), Some(why));
+                self.reported(step, host, id, Some((0, None)), Has::default(), Some(why));
             }
             _ => {}
         }

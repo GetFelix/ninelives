@@ -11,6 +11,7 @@ pub mod body;
 pub mod controller;
 pub mod pick;
 pub mod placement;
+mod rare;
 pub mod read;
 mod sorted;
 

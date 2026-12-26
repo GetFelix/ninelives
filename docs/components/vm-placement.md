@@ -119,18 +119,18 @@ Other workloads can read `out` and nothing else of it.
 
 | Output | Key | Value |
 |---|---|---|
-| `desired` | `storage-local.volume.<id>` | `{"format": 1, "host", "owner", "length", "image"?, "try"?}`, or deleted. `try` is the id of the copy that it is a clone for |
+| `desired` | `storage-local.volume.<id>` | `{"format": 1, "host", "owner"?, "length", "image"?, "try"?, "from"?, "snapshots"?, "roll_back"?}`, or deleted. `try` is the id of the copy that it is a clone for. The last three are for [its snapshots](#a-volumes-snapshots) |
 | `desired` | `vm-qemu.vm.<name>` | The entry vm-driver reads (`wire::vm_desired`): power and spec, checked with `VmSpec::check` first. Deleted with the VM |
 | `desired` | `vm-qemu.copy.<id>.<host>` | A machine's part of a copy that is being made ([copies-and-undo.md](copies-and-undo.md#one-moment)). Deleted once the copy is made or given up |
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...], "copies"?: [...]}`: the VMs whose entry is written, by name, and the parts of copies, `<id>.<host>` |
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
 | `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made", "refused"?}`: the machine a VM is on, who asked for it (the decision's `requester`), the offset of the decision that made it, and [what its machine refuses](#what-a-machine-refuses). Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
-| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?, "refused"?, "copies"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it; `copies` is 2 for one kept on two machines, which has no `host`. Empty when it is gone |
+| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"? or "from"?, "host"?, "vm"?, "deleting"?, "snapshots"?, "restoring"?, "refused"?, "copies"?}`: a volume, whose it is, the machine it is on once it is on one, the VM that has it, and its snapshots, the oldest first, each `{"name", "length", "made", "state"?}` with the state `taking` or `deleting` until that is done; `copies` is 2 for one kept on two machines, which has no `host`. Empty when it is gone |
 | `out` | `copies/<id>` | `{"format": 1, "length", "labels", "name"}`: a volume of two copies for volume-copies to place and keep, and the name an operator's `use-copy` names it by. Empty once it is deleted, when volume-copies has its files deleted |
 | `out` | `start/<id>` | `{"format": 1, "number", "machine"}`: the start a volume of two copies may be opened for, the VM's, on its machine (storage-replicated.md, `start`) |
 | `out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks"}`: what vm-ha is told of each VM, its disks by volume id. Empty when the VM is deleted |
-| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
+| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused`. A snapshot is `taking`, then `taken`, and a roll back `restoring`, then `restored` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
 the decision that made it: `v<hex>` for one made by itself, `v<hex>-d<i>` for
@@ -221,9 +221,8 @@ lost this way is restored as a new VM.
 1. **Made by itself** (`volume/create@1`): on no machine, or on the one the
    person chose (`on`, a machine or labels), whose room is then promised.
    Nothing is written yet, since storage-local's file always has a VM
-   (storage-local.md, L2): it is made with the first VM that uses it.
-   `from` is refused as `not_supported`. No more than 4,096
-   volumes are on no machine, since no machine's room holds those back; one more
+   (storage-local.md, L2): it is made with the first VM that uses it. No more
+   than 4,096 volumes are on no machine, since no machine's room holds those back; one more
    is refused as `too_many_volumes`. With `copies: 2` it is kept on two
    machines that volume-copies chooses, by `on`'s labels, and nothing of it
    is promised here: [below](#a-volume-of-two-copies).
@@ -248,6 +247,39 @@ lost this way is restored as a new VM.
 A volume made with a VM is marked as made for it until it is detached or
 attached to another VM. Deleting a VM with `volumes: delete` deletes only
 the volumes made for it; the rest are detached.
+
+## A volume's snapshots
+
+`volume/snapshot@1`, `volume/rollback@1` and `volume/delete-snapshot@1` each name a snapshot
+of the volume, and `volume/create@1` takes one as `from`, written `volume/snapshot`.
+storage-local makes them ([0033](../decisions/0033-vm-volumes-on-xfs.md)). Here is what it is
+told, when, and who waits.
+
+- **By an id.** The volume's entry lists the `snapshots` it is to have, each by an id from
+  the decision that asked for it, `snap-<hex>`. So one that is deleted and taken again
+  under its name is another. storage-local takes what is missing, and deletes the ones named so that
+  aren't listed. A backup's own have other names and are left alone. An entry of a
+  volume that never had one says nothing of them, and then none is touched.
+- **A roll back has a number**, its decision's offset: `"roll_back": {"to", "number"}`. It stays
+  in the entry, and storage-local does only one with a higher number than the last it
+  did. The volume is then as long as it was when the snapshot was taken.
+- **Only while nothing writes.** Both are refused as `running` while the VM that has the
+  volume is wanted on, or storage-local says that a VM has the file open still. A VM that is
+  started before it is done waits. A volume that no VM has had is `no_disk`: there is nothing
+  in it. If its machine is off, the request is refused as `machine_down` rather than
+  kept for later, since a snapshot is of the moment a person asked for.
+- **One at a time.** Until it is done, another, a roll back or a grow is `not_ready`. A
+  snapshot that can't be taken is given up by deleting it. The volume's record says why, as
+  for anything a machine refuses.
+- **Room is promised in full:** a snapshot takes the volume's whole length and one place
+  among the machine's volumes until storage-local reports it gone. A volume has 15 at most, which
+  leaves storage-local's sixteenth to a backup.
+- **A volume from a snapshot** goes to the snapshot's machine, or is refused as
+  `snapshot_elsewhere`. Its file is made at once, for no VM yet, so the snapshot can be
+  deleted after it. Until it is there, neither the snapshot nor its volume can be
+  (`not_ready`).
+- **They go with their volume.** Deleting it deletes them. A volume of a copy that was made
+  for a try has none.
 
 ## A VM's life
 
@@ -394,10 +426,10 @@ are current. It has no machine of its own here and no file of storage-local's.
 
 ## Not yet
 
-- **Snapshots, roll backs and copies** of a single volume (`volume/snapshot@1`,
-  `rollback@1`, `delete-snapshot@1`, `from`), which come with 0033's XFS
-  partition. **Two copies** (0022) are placed and moved, and wait for
-  storage-replicated's service on the machines and vm-driver's part of it.
+- **Snapshots while a VM runs**, once 0033 has measured them with real guests, and of all
+  a VM's volumes at one moment (`vm/snapshot@1`), and of a volume of two copies.
+  A volume from a backup. **Two copies** (0022) are placed and moved, and wait
+  for storage-replicated's service on the machines and vm-driver's part of it.
 - **A volume made at once on the machine chosen with `on`.** Its room is
   promised then, and its file is made with the first VM that uses it, since
   storage-local's file always belongs to a VM.

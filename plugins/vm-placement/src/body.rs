@@ -114,7 +114,8 @@ pub struct VolumeAsk {
     pub size_gib: u32,
     #[serde(default)]
     pub image: Option<String>,
-    /// A snapshot or a backup to copy: not offered yet.
+    /// A snapshot to copy in place of an image, as `volume/snapshot`
+    /// ([`snapshot_of`]).
     #[serde(default)]
     pub from: Option<String>,
     /// How many machines hold it: 1, and 2 once replicated volumes are
@@ -134,6 +135,15 @@ fn one() -> u8 {
 #[serde(deny_unknown_fields)]
 pub struct GrowAsk {
     pub size_gib: u32,
+}
+
+/// The body of `volume/snapshot@1`, `volume/rollback@1` and
+/// `volume/delete-snapshot@1`: the snapshot's name, which it has among its
+/// volume's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotAsk {
+    pub name: String,
 }
 
 /// One NIC: the NineLives network it is on. Its VLAN is the network's, and its
@@ -349,6 +359,14 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
     if ask.image.as_deref().is_some_and(|i| !image_ok(i)) {
         return Err(BodyError::Limit("image is not namespace/name"));
     }
+    if let Some(from) = &ask.from {
+        if snapshot_of(from).is_none() {
+            return Err(BodyError::Limit("from is not volume/snapshot"));
+        }
+        if ask.image.is_some() {
+            return Err(BodyError::Limit("a volume is of an image or a snapshot"));
+        }
+    }
     if !(1..=2).contains(&ask.copies) {
         return Err(BodyError::Limit("copies is not 1 or 2"));
     }
@@ -369,6 +387,24 @@ pub fn grow(value: &serde_json::Value) -> Result<GrowAsk, BodyError> {
     let ask: GrowAsk = parse(value)?;
     size_ok(ask.size_gib)?;
     Ok(ask)
+}
+
+/// A `volume/snapshot@1`, `volume/rollback@1` or `volume/delete-snapshot@1`
+/// body, checked.
+pub fn snapshot(value: &serde_json::Value) -> Result<SnapshotAsk, BodyError> {
+    let ask: SnapshotAsk = parse(value)?;
+    if !volume_name_ok(&ask.name) {
+        return Err(BodyError::Limit(
+            "a snapshot's name is 1 to 64 of a-z, 0-9 and -",
+        ));
+    }
+    Ok(ask)
+}
+
+/// The volume and the snapshot that `volume/snapshot` names.
+pub fn snapshot_of(from: &str) -> Option<(&str, &str)> {
+    let (volume, snapshot) = from.split_once('/')?;
+    (volume_name_ok(volume) && volume_name_ok(snapshot)).then_some((volume, snapshot))
 }
 
 /// A `volume/delete@1` body: nothing.

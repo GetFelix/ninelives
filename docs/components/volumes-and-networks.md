@@ -70,9 +70,9 @@ One intake and one form, as for every request
 
 | Type | Body | Grant on `volume:<name>` | First version |
 |---|---|---|---|
-| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot or a backup); `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. `from` a backup comes with backups |
+| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot, `<volume>/<snapshot>`) or a backup; `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. One from a backup comes with backups |
 | `ninelives:volume/grow@1` | `size_gib`, larger than now | `volume.grow` | Yes, seen by the VM at its next start |
-| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes. While its VM runs, once measured (0033) |
+| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes, while no VM has it open. While its VM runs, once measured (0033) |
 | `ninelives:volume/rollback@1` | `name` | `volume.rollback` | Yes, while no VM has it open |
 | `ninelives:vm/snapshot@1` (key: the VM) | `name` | `vm.snapshot` | Second. All its volumes at one moment |
 | `ninelives:volume/delete-snapshot@1` | `name` | `volume.snapshot` | Yes |

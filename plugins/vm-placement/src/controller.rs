@@ -656,6 +656,10 @@ fn answer(a: &Answer) -> Vec<u8> {
         }
         Outcome::Deleting => "deleting",
         Outcome::Deleted => "deleted",
+        Outcome::Taking => "taking",
+        Outcome::Taken => "taken",
+        Outcome::Restoring => "restoring",
+        Outcome::Restored => "restored",
         Outcome::Forgotten { vms, volumes } => {
             said.insert("vms".to_owned(), json!(vms));
             said.insert("volumes".to_owned(), json!(volumes));

@@ -124,6 +124,9 @@ mod tests {
         // What names a way to write, and the one file here that may.
         let names = [
             ("felix_client", "intake.rs"),
+            // `fx vm console`'s write, its own adapter's (console/link.rs).
+            ("send_console", "console.rs"),
+            ("Link::over", "main.rs"),
             ("NameRequests", "bind.rs"),
             ("publish_name_request", "bind.rs"),
             ("Submitter", "main.rs"),
@@ -146,7 +149,10 @@ mod tests {
             let code = code.replace("felix_client::root_store_from_pem_file(", "");
             for (name, may) in names {
                 let itself = file == "intake.rs" && !name.contains("ninelives_start");
-                if itself || file == may || (name == "Intake" && file == "library.rs") {
+                // The console's adapter names the client and its own write.
+                let console =
+                    file == "console/link.rs" && matches!(name, "felix_client" | "send_console");
+                if itself || console || file == may || (name == "Intake" && file == "library.rs") {
                     continue;
                 }
                 assert!(!code.contains(name), "{file} names {name}");
@@ -169,7 +175,7 @@ mod tests {
         assert_eq!(main.matches("ninelives_start").count(), 2);
         assert_eq!(main.matches("ninelives_start::connect(").count(), 2);
         assert_eq!(main.matches("Submitter::over").count(), 1);
-        assert_eq!(main.matches("felix::client(").count(), 1);
+        assert_eq!(main.matches("felix::client(").count(), 2);
         let part = |start: &str, end: &str| {
             let rest = &main[main.find(start).unwrap() + start.len()..];
             rest[..rest.find(end).unwrap_or(rest.len())].to_owned()
@@ -177,6 +183,9 @@ mod tests {
         assert!(part("Command::Run{", "Command::").contains("ninelives_start::connect("));
         let bind = part("Command::Bind{", "Command::");
         assert!(bind.contains("Submitter::over") && bind.contains("felix::client("));
+        let console = part("fnvm_console(", "///");
+        assert!(console.contains("felix::client(") && console.contains("Link::over"));
+        assert!(!console.contains("Submitter"));
         assert!(part("fnlibrary_start(", "///").contains("ninelives_start::connect("));
         // Defined once, and called once: by the library command that starts.
         assert_eq!(main.matches("library_start(").count(), 2);

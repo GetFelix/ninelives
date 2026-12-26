@@ -15,6 +15,7 @@ mod cat;
 mod cluster;
 mod computed;
 mod config;
+mod console;
 mod controlplane;
 mod import;
 mod intake;
@@ -57,6 +58,7 @@ fn run(command: Command) -> ExitCode {
             ),
             ExitCode::SUCCESS,
         ),
+        Command::VmConsole(ask) => vm_console(&ask),
         Command::Import(ask) => match import::run(&ask) {
             Ok((plan, text)) => out(&text, ExitCode::from(u8::from(!plan.possible()))),
             Err(error) => fail(&error),
@@ -1217,6 +1219,28 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
             }
         }
     }
+}
+
+/// `fx vm console`: a VM's console, over Felix (vm-console.md).
+fn vm_console(ask: &console::Ask) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let client = match felix::client(&ask.conn).await {
+            Ok(client) => client,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let link = console::Link::over(client, &ask.conn, &ask.vm);
+        console::run(ask, &link).await
+    })
 }
 
 /// Prints an error, escaped, and exits 2.

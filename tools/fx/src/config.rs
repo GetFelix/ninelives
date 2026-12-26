@@ -60,6 +60,8 @@ pub(crate) enum Command {
     },
     /// `fx vm import --dry-run`: a report on a backup or an export, with no cluster.
     Import(Box<crate::import::Ask>),
+    /// `fx vm console <name>`: a VM's serial console or screen, over Felix.
+    VmConsole(Box<crate::console::Ask>),
     /// `fx cluster token|init`: an operator's Felix tokens, and `felixd init`.
     Cluster(Box<crate::cluster::Cluster>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
@@ -168,6 +170,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              or --conf <id>.conf [--disk <drive>=<file>]... in place of the file
              [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
              [--without <disk|card|tpmstate0>]... [--notes] [--json]
+       fx vm console <name> [--screen [--port <n>]] [settings]
 
 why walks back from a record to the input that produced it, through every
 workload on the way, and prints each step.
@@ -298,6 +301,17 @@ settings, and sends and writes nothing; sending the VM isn't built yet. A
 setting's value that it has no use for, such as a password, is never shown.
 It exits 1 when something isn't possible.
 
+vm console opens a VM's serial console in this terminal: what you type goes
+to the VM and what it prints comes back, carried over Felix by the console
+service on the VM's machine (docs/components/vm-console.md). The terminal is
+raw while it is open, so Ctrl-C goes to the VM; Ctrl-] leaves. --screen shows
+the VM's screen instead, to one VNC viewer pointed at 127.0.0.1 on this
+computer, at --port or one the system picks, and Ctrl-C ends it. Either takes
+vm.console on the VM, which is publish on plg.vm.console.<name>.in and
+subscribe on plg.vm.console.<name>.out in system. The VM's machine keeps a
+record of who opened it and when, never what was typed or shown. It exits 1
+when the cluster refused or closed it, and 0 when you left.
+
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
 fx maps itself; /vm, /vol, /node, /lib and /app, computed as above; /net,
 kept for a computed path not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
@@ -384,6 +398,12 @@ pub(crate) fn parse(
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
+            }
+            if let Some((first, rest)) = args.as_slice().split_first()
+                && first == "console"
+            {
+                return crate::console::parse(rest, env)
+                    .map(|ask| Command::VmConsole(Box::new(ask)));
             }
             return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
         }

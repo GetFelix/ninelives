@@ -31,9 +31,10 @@ ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.49", default-features = false }
 rustls-pki-types = { version = "1.16.0", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
-# Whose the token directory is, as ninelives-reader checks a key file's owner. The
+# Whose the token directory is, as ninelives-reader checks a key file's owner,
+# and the terminal's raw mode for `fx vm console` (termios, with no unsafe). The
 # version it uses.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "termios"] }
 # The name service's requests and path checks, from the program's own crate
 # (names.md). ninelives-reader reads its tree. Natively it is plain Rust over
 # serde_json; its Wasm bindings are for wasm32 only.
@@ -44,6 +45,9 @@ nl-names = { path = "../../system/names" }
 nl-vm-import = { path = "../../plugins/vm-import" }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
+# `fx vm console`: the session streams' messages and names, the crate's
+# plain half alone (no driver socket, no service).
+nl-vm-console = { path = "../../plugins/vm-console", default-features = false }
 # For `fx bind`'s one publish. The version ninelives-reader uses.
 felix-client = "=0.8.1"
 # The commit of felixd's tag v0.2.0-preview.5. A tag can be moved.
@@ -52,7 +56,9 @@ felixd-runtime = { version = "=0.2.0-preview.5", git = "https://github.com/GetFe
 # fx why reads spec records as JSON values. 1.0.157 has the fixes for
 # RUSTSEC-2026-0649, -0650 and -0659.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"] }
+# `fx vm console` also takes its channels, select!, the screen's one local
+# port and the signals that end a session.
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "time", "sync", "macros", "net", "io-util", "signal"] }
 
 [dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }

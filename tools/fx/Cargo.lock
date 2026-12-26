@@ -1051,6 +1051,7 @@ dependencies = [
  "ninelives-start",
  "nl-library",
  "nl-names",
+ "nl-vm-console",
  "nl-vm-import",
  "ring",
  "rustix",
@@ -1122,6 +1123,10 @@ dependencies = [
  "serde_json",
  "wit-bindgen",
 ]
+
+[[package]]
+name = "nl-vm-console"
+version = "0.1.0"
 
 [[package]]
 name = "nl-vm-import"

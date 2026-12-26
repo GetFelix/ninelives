@@ -19,10 +19,12 @@
 
 mod alerts;
 mod apps;
+mod backups;
 mod images;
 mod library;
 mod machines;
 mod networks;
+mod quotas;
 mod vms;
 mod volumes;
 
@@ -68,6 +70,30 @@ pub const TYPES: &[TypeRule] = &[
         volumes::create,
     ),
     rule("ninelives:volume/grow@1", "volume.grow", &[], volumes::grow),
+    rule(
+        "ninelives:volume/snapshot@1",
+        volumes::SNAPSHOT,
+        &[],
+        volumes::snapshot,
+    ),
+    rule(
+        "ninelives:volume/delete-snapshot@1",
+        volumes::SNAPSHOT,
+        &[],
+        volumes::snapshot,
+    ),
+    rule(
+        "ninelives:volume/rollback@1",
+        "volume.rollback",
+        &[],
+        volumes::snapshot,
+    ),
+    rule(
+        volumes::USE_COPY,
+        volumes::USE_COPY_GRANT,
+        &[],
+        volumes::use_copy,
+    ),
     rule(
         "ninelives:volume/delete@1",
         "volume.delete",
@@ -153,6 +179,8 @@ pub const TYPES: &[TypeRule] = &[
         apps::start,
     ),
     rule("ninelives:app/stop@1", "app.stop", &[], apps::stop),
+    rule(backups::SCHEDULE, "vm.backup", &[], backups::schedule),
+    rule(backups::NOW, "vm.backup", &[], backups::now),
     rule(
         "ninelives:app/update@1",
         "app.update",
@@ -172,6 +200,8 @@ pub const TYPES: &[TypeRule] = &[
         &[],
         alerts::delete,
     ),
+    rule(nl_quota::SET, quotas::SET, &[], quotas::set),
+    rule(nl_quota::DELETE, quotas::SET, &[], quotas::delete),
 ];
 
 /// The streams any workload may read though they are another's: the decisions
@@ -204,7 +234,11 @@ const fn program(id: &'static str, reads: &'static [&'static str]) -> Program {
 /// to: who asked first owns an id for good, and an operator asks for these
 /// before anybody else holds a right in `system`.
 pub const PROGRAMS: &[Program] = &[
-    program("ipam", &["wl.admission.out", "wl.vm-placement.out"]),
+    // `wl.vm-ha.out`: where `vm-ha` moved a VM's port.
+    program(
+        "ipam",
+        &["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"],
+    ),
     program(
         "vm-placement",
         &[
@@ -213,7 +247,40 @@ pub const PROGRAMS: &[Program] = &[
             "wl.images.out",
             "obs.vm-qemu",
             "obs.storage-local",
+            // A volume of two copies, and a VM that `vm-ha` started again
+            // elsewhere (vm-placement.md, "A volume of two copies").
+            "wl.volume-copies.out",
+            "wl.vm-ha.out",
         ],
+    ),
+    // The record of each volume of two copies (storage-replicated.md): what
+    // vm-placement and vm-ha ask of it, and what each machine's service says.
+    program(
+        "volume-copies",
+        &[
+            "wl.admission.out",
+            "wl.vm-placement.out",
+            "wl.vm-ha.out",
+            "obs.storage-replicated",
+        ],
+    ),
+    // A VM whose machine is gone, started again where its disks are current
+    // (vm-ha.md).
+    program(
+        "vm-ha",
+        &[
+            "wl.admission.out",
+            "wl.vm-placement.out",
+            "wl.volume-copies.out",
+            "wl.ipam.out",
+            "obs.vm-qemu",
+        ],
+    ),
+    // Scheduled backups and their keep rules (vm-backup.md), and the steps
+    // each machine reports.
+    program(
+        "vm-backup",
+        &["wl.admission.out", "wl.vm-placement.out", "obs.vm-backup"],
     ),
     program("images", SHARED),
     program("library", &["wl.admission.out", "inputs.library"]),
@@ -238,8 +305,12 @@ const READ_BY_PROGRAMS: &[&str] = &[
     "wl.vm-placement.out",
     "wl.ipam.out",
     "wl.images.out",
+    "wl.volume-copies.out",
+    "wl.vm-ha.out",
     "obs.vm-qemu",
     "obs.storage-local",
+    "obs.storage-replicated",
+    "obs.vm-backup",
     "inputs.library",
     "inputs.figures",
     "inputs.tunnel",

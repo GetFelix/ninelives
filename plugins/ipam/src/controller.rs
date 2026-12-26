@@ -6,8 +6,10 @@
 //! felixd workload around it (`system/controllers`) has nothing to decide
 //! either.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
+use nl_quota::{Quotas, Used, What};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -21,6 +23,8 @@ use crate::{Kind, Network, Range, body};
 pub const DECISIONS: &str = "wl.admission.out";
 /// What vm-placement writes for other workloads.
 pub const PLACEMENT: &str = "wl.vm-placement.out";
+/// What vm-ha writes: a VM's port to move to another machine, `port/<vm>`.
+pub const HA: &str = "wl.vm-ha.out";
 
 /// The key of a VM's NICs on [`PLACEMENT`].
 pub const NICS: &str = "nics/";
@@ -116,12 +120,33 @@ pub struct Read<'a> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Controller {
     ipam: Ipam,
+    /// Whose each network is: who asked for it. A VM and its volumes are counted
+    /// by vm-placement, and networks here (volumes-and-networks.md, "Who may do
+    /// what").
+    owners: BTreeMap<String, String>,
+    used: BTreeMap<String, Used>,
+    quotas: Quotas,
 }
+
+/// One network, as it counts for its owner.
+const ONE: Used = Used {
+    vms: 0,
+    vcpus: 0,
+    memory_mib: 0,
+    volumes: 0,
+    volumes_gib: 0,
+    networks: 1,
+};
 
 impl Default for Controller {
     fn default() -> Self {
         // Each step sets what the settings say.
-        Self { ipam: Ipam::new(0) }
+        Self {
+            ipam: Ipam::new(0),
+            owners: BTreeMap::new(),
+            used: BTreeMap::new(),
+            quotas: Quotas::default(),
+        }
     }
 }
 
@@ -133,6 +158,7 @@ struct Decision {
     #[serde(rename = "type")]
     kind: Option<String>,
     key: Option<String>,
+    requester: Option<String>,
     #[serde(default)]
     body: Value,
 }
@@ -174,6 +200,7 @@ impl Controller {
         match read.stream {
             DECISIONS => self.decided(read),
             PLACEMENT => self.placed(read),
+            HA => moved(read),
             other => Err(NotTaken::Input(other.to_owned())),
         }
     }
@@ -200,7 +227,13 @@ impl Controller {
                 body::copy(&decision.body).map(|(of, copy)| NetworkRequest::Copy { of, copy })
             }
             Some("ninelives:network/delete@1") => Ok(NetworkRequest::Delete),
-            _ => return Ok(Vec::new()),
+            Some(kind) => {
+                // vm-placement writes the record of a quota.
+                let key = decision.key.as_deref().unwrap_or_default();
+                self.quotas.take(kind, key, &decision.body);
+                return Ok(Vec::new());
+            }
+            None => return Ok(Vec::new()),
         };
         let name = decision
             .key
@@ -227,11 +260,28 @@ impl Controller {
             // didn't. Nothing later could make it read.
             Err(no) => return Ok(vec![answer("refused", Some(("body", no.to_string())))]),
         };
+        let by = decision
+            .requester
+            .ok_or(NotTaken::Unreadable("a request without who asked"))?;
+        let makes = matches!(
+            ask,
+            NetworkRequest::Create(..) | NetworkRequest::Copy { .. }
+        );
+        // One that is there already is refused for that.
+        if makes && !self.owners.contains_key(&name) {
+            let used = self.used.get(&by).copied().unwrap_or_default();
+            let quota = self.quotas.of(&by);
+            if let Err(over) = quota.allows(&used, &Used::default(), &ONE) {
+                let why = ("over_quota", over.to_string());
+                return Ok(vec![answer("refused", Some(why))]);
+            }
+        }
         let input = Input::Request {
             name: name.clone(),
             ask,
         };
         let done = self.ipam.step(&record(read, input));
+        let counted = self.count(&done, by);
         let first = done.iter().find_map(|o| match o {
             Outcome::NetworkEntry { network, .. } => Some(match network {
                 Some(_) => answer("written", None),
@@ -242,7 +292,37 @@ impl Controller {
             }
             _ => None,
         });
-        Ok(first.into_iter().chain(Self::written(done)).collect())
+        let written = first.into_iter().chain(Self::written(done));
+        Ok(written.chain(counted).collect())
+    }
+
+    /// Counts the networks that are there or gone since a request of `by`, and
+    /// writes how many their owner has.
+    fn count(&mut self, done: &[Outcome], by: String) -> Option<Written> {
+        let (name, there) = done.iter().find_map(|o| match o {
+            Outcome::NetworkEntry { name, network, .. } => Some((name, network.is_some())),
+            _ => None,
+        })?;
+        let owner = if !there {
+            self.owners.remove(name)?
+        } else if self.owners.contains_key(name) {
+            return None;
+        } else {
+            self.owners.insert(name.clone(), by.clone());
+            by
+        };
+        let had = self.used.remove(&owner).unwrap_or_default();
+        let has = if there {
+            had.plus(&ONE)
+        } else {
+            had.minus(&ONE)
+        };
+        let used = (!has.is_none()).then(|| has.record(&[What::Networks]));
+        let key = format!("used/{owner}");
+        if used.is_some() {
+            self.used.insert(owner, has);
+        }
+        Some(kept(key, used))
     }
 
     /// What vm-placement writes: a VM's NICs, under `nics/<vm>`. Where a VM is
@@ -366,6 +446,39 @@ fn record(read: Read, input: Input) -> Record {
         },
         input,
     }
+}
+
+#[derive(Deserialize)]
+struct PortWire {
+    format: u32,
+    to: String,
+}
+
+/// vm-ha's move of a VM's port to the machine it restarts the VM on
+/// (vm-ha.md): the port is said to be there, `port/<vm>` `{"format": 1,
+/// "machine"}`, which vm-ha waits for before the VM's new start. Its leases
+/// stay: they are the VM's, not a machine's, and the responder of the
+/// machine that vm-placement then lists the VM on serves them
+/// (guest-leases.md). Taken out once vm-ha takes its own out.
+fn moved(read: Read) -> Result<Vec<Written>, NotTaken> {
+    let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+    let Some(vm) = key.strip_prefix("port/") else {
+        return Ok(Vec::new());
+    };
+    if vm.is_empty() || vm.contains('/') {
+        return Err(NotTaken::Unreadable("its key isn't a VM's"));
+    }
+    let value = match read.payload {
+        [] => None,
+        bytes => {
+            let wire = serde_json::from_slice(bytes)
+                .ok()
+                .filter(|p: &PortWire| p.format == 1 && !p.to.is_empty())
+                .ok_or(NotTaken::Unreadable("it isn't a port's move"))?;
+            Some(json!({"format": 1, "machine": wire.to}))
+        }
+    };
+    Ok(vec![kept(key.to_owned(), value)])
 }
 
 fn kept(key: String, value: Option<Value>) -> Written {

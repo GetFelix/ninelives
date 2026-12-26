@@ -70,9 +70,9 @@ One intake and one form, as for every request
 
 | Type | Body | Grant on `volume:<name>` | First version |
 |---|---|---|---|
-| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot or a backup); `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. `from` a backup comes with backups |
+| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot, `<volume>/<snapshot>`) or a backup; `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. One from a backup comes with backups |
 | `ninelives:volume/grow@1` | `size_gib`, larger than now | `volume.grow` | Yes, seen by the VM at its next start |
-| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes. While its VM runs, once measured (0033) |
+| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes, while no VM has it open. While its VM runs, once measured (0033) |
 | `ninelives:volume/rollback@1` | `name` | `volume.rollback` | Yes, while no VM has it open |
 | `ninelives:vm/snapshot@1` (key: the VM) | `name` | `vm.snapshot` | Second. All its volumes at one moment |
 | `ninelives:volume/delete-snapshot@1` | `name` | `volume.snapshot` | Yes |
@@ -149,18 +149,45 @@ place in the list, since a guest mounts by it.
 `fx volume attach pgdata db` and the button in Mission Control read the VM's
 description, add the disk, and send the `reconfigure` with `if`.
 
-- **It takes effect at the VM's next start** in the first version, and the answer
-  says so. The button offers *Attach and restart*. Doing it while the VM runs is
-  the next step.
+- **A data disk added while the VM runs reaches it at once**, as in
+  [Attaching while a VM runs](#attaching-while-a-vm-runs). Any other change takes
+  effect at the VM's next start, and the answer says so. The button offers
+  *Attach and restart* for those.
 - **One VM at a time.** A second one is refused as `attached`, with the holder's
   name. Under that rule is a lock on the file itself (storage-local.md, L6), so
   that even a mistake in a controller never puts two writers on a disk.
 - **Same owner.** A VM and the volumes it uses have one owner. Giving a volume to
   another owner is later.
 
+### Attaching while a VM runs
+
+A `reconfigure` that only adds disks after the ones the VM has, each a volume on
+`virtio` that is not the boot disk, is given to the running guest. The guest sees a
+new disk, as when one is plugged into a running PC, under its serial.
+
+- **Where it plugs in.** q35's main bus takes no new device while it runs, so each
+  start leaves a PCIe port free for every disk the VM could still have, up to 8 in
+  all. They go at the end of QEMU's command line, after every other device, so the
+  guest's devices and its NICs' names stay where they were.
+- **The steps.** The driver sees that the newest entry is the one QEMU runs plus
+  those disks. It asks storage-local for each one, under the VM's epoch, as a start
+  does, and hands the file to QEMU over QMP (`add-fd`). Then `blockdev-add` makes the
+  disk over that file and `device_add` plugs it into its port. The VM then counts as
+  running the new entry, which the driver keeps as a start keeps it, so a driver that
+  restarts knows the disks its QEMU has.
+- **Tried again.** What QEMU already has is not added twice, so a step that got
+  part of the way and is tried again finishes.
+- **What waits for the next start.** Anything else in the same `reconfigure`: a
+  disk put before another, one on `scsi` or `sata`, a CD, a new boot disk, more
+  memory. So does a disk storage-local won't open now or QEMU won't take, such as a
+  VM started before there were ports: the driver says so in its log and does not try
+  that entry again. A newer entry is tried.
+
 ### Detaching
 
-Also a `reconfigure`, without that disk. The volume is free once storage-local
+Also a `reconfigure`, without that disk. A running VM keeps the disk until its next
+start; taking one away while it runs needs storage-local to close one volume of a
+VM, where today it closes all of them. The volume is free once storage-local
 reports that no QEMU has its file. Until then it reads `detaching from db`, and a
 VM that asks for it is refused as `attached`. A VM has exactly one boot disk, so a
 `reconfigure` that leaves it out and marks no other is refused.
@@ -404,9 +431,37 @@ own needs `volume.create` on that name: a volume made under a name somebody else
 about to use would be found there and booted from. Admission checks all of them in one
 request and names the first that is missing.
 
-**Quotas** are counted per owner in admission: number of volumes, GiB of volumes,
-number of networks, beside the VMs and memory it plans already. They are off
-until an operator sets one.
+### Quotas
+
+A quota limits what the things of one person take together. There is none until an
+operator sets one, for a person or for everyone:
+
+| Type (`ninelives:…@1`) | Key | Grant | Body |
+|---|---|---|---|
+| `quota/set` | A person's principal, or `everyone` | `quota.set` | Any of `vms`, `vcpus`, `memory_mib`, `volumes`, `volumes_gib` and `networks`, each a whole number, at least one |
+| `quota/delete` | the same | `quota.set` | nothing |
+
+- **`set` gives the quota whole.** What it doesn't name is not limited.
+- **A person's own quota stands in place of everyone's**, also as a whole. So one with
+  more VMs may still have as many networks as they like, unless theirs says so too.
+- **It is held against what a request adds**, with the word `over_quota` and both
+  numbers. A quota set below what somebody has stops nothing and takes nothing away.
+  They can delete, make things smaller and start what they have, and get no more.
+- **Everything there is counts**, a VM that is off too: whoever has it may start it.
+  A thing counts for whoever it belongs to, whoever asks for a change of it, and until
+  it is gone from its machine.
+- **A snapshot counts** for the length its volume had, in `volumes_gib`, and a volume of
+  two copies counts its length twice there: that is the room they are promised. A roll
+  back to a longer one is held against the quota too.
+- **A copy made for a try** counts its VMs, and its volumes once it is kept: until then
+  no room is promised to them ([copies-and-undo.md](copies-and-undo.md)).
+
+`vm-placement` counts VMs and volumes, and the address controller networks, not
+admission: only they know what there is. Admission doesn't see that a create found no
+room, or that a volume was in use and its delete refused, and would count wrong from then
+on. [`plugins/quota/`](../../plugins/quota/) is what they share, and admission reads the
+body with. Each writes what a person has as `used/<principal>` on its output `out`, and
+`vm-placement` each quota as `quota/<key>`, which `fx quota ls` shows together.
 
 ## What comes when
 
@@ -419,7 +474,7 @@ until an operator sets one.
 | Images | First | Built ([vm-images.md](vm-images.md)); they get a page beside these |
 | SSH keys | First, small | `cloud_init.ssh_keys` exists. The form remembers a person's own keys and fills them in |
 | Who may do what | First | A grant that comes later is a hole until then |
-| Quotas | First, off | Counting later would start from a wrong number |
+| [Quotas](#quotas) | First, off | Counting later would start from a wrong number |
 | Attach while a VM runs | Second | QEMU can do it, and the driver needs one more step for it. A restart does until then |
 | Volumes from a snapshot | First, with 0033 | The same call as an image's copy |
 | Volumes from a backup | Second | Needs the backup program that is being built |
@@ -499,8 +554,8 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
                     └─► address controller ─► networks, leases ─► net-bridge, guest-dhcp, vm-placement
 ```
 
-- **Admission** checks the form, the grants and the quotas. It doesn't know what
-  exists beyond names it has decided itself.
+- **Admission** checks the form and the grants. It doesn't know what exists beyond
+  names it has decided itself.
 - **`vm-placement`** decides everything about volumes, since a volume's machine and
   a VM's are one question. It stays the only writer of `desired` for both.
 - **The address controller** decides everything about networks and addresses.
@@ -581,7 +636,7 @@ address on the LAN or the router's (T102), and one that reaches a machine from t
 7. Mission Control: the pages, the picker, the Start form.
 8. Volumes on XFS (0033): the partition, clones in storage-local, snapshots while a VM
    runs once measured. Before the first machine that keeps data.
-9. Second version: the tunnel, all disks at one moment, attach while running, two ports
+9. Second version: the tunnel, all disks at one moment, detach while running, two ports
    as one, backups to a share, volumes from backups, the router VM.
 10. Third: storage on another box, two disks as one.
 

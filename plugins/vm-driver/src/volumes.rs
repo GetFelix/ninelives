@@ -17,7 +17,7 @@ use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
 use nl_storage_local::{Part as Clones, VolumeId};
 use nl_vm_images::ImageId;
-use nl_vm_qemu::{Source, VmId, VmSpec};
+use nl_vm_qemu::{Disk, Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
 use rustix::io::{Errno, pread, pwrite};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
@@ -86,29 +86,46 @@ impl StorageLocal {
                     continue;
                 }
             };
-            let request = Request::Open(Open {
-                vm: as_volume(spec.id.as_str())?,
-                volume: as_volume(volume)?,
-                epoch,
-                version,
-                read_only,
-                direct,
-            });
-            match self.ask(request).await? {
-                (Reply::Opened { length }, Some(fd)) => {
-                    let size = u64::try_from(fstat(&fd)?.st_size).unwrap_or(0);
-                    if size != length {
-                        bail!(
-                            "volume {volume}: storage-local said {length} bytes, the file has {size}"
-                        );
-                    }
-                    fds.push(fd);
-                }
-                (Reply::Refused(reason), _) => return Err(refused(volume, reason)),
-                (other, _) => bail!("volume {volume}: open answered {other:?}"),
-            }
+            fds.push(
+                self.open_volume(&spec.id, volume, read_only, direct, version, epoch)
+                    .await?,
+            );
         }
         Ok(fds)
+    }
+
+    /// One volume's file for the VM's QEMU, checked against the length that
+    /// storage-local gives with it.
+    async fn open_volume(
+        &self,
+        vm: &VmId,
+        volume: &str,
+        read_only: bool,
+        direct: bool,
+        version: u64,
+        epoch: u64,
+    ) -> Result<OwnedFd> {
+        let request = Request::Open(Open {
+            vm: as_volume(vm.as_str())?,
+            volume: as_volume(volume)?,
+            epoch,
+            version,
+            read_only,
+            direct,
+        });
+        match self.ask(request).await? {
+            (Reply::Opened { length }, Some(fd)) => {
+                let size = u64::try_from(fstat(&fd)?.st_size).unwrap_or(0);
+                if size != length {
+                    bail!(
+                        "volume {volume}: storage-local said {length} bytes, the file has {size}"
+                    );
+                }
+                Ok(fd)
+            }
+            (Reply::Refused(reason), _) => Err(refused(volume, reason)),
+            (other, _) => bail!("volume {volume}: open answered {other:?}"),
+        }
     }
 
     /// A cached image, read-only, from storage-local's `open-image`
@@ -203,6 +220,16 @@ fn refused(volume: &str, reason: Reason) -> anyhow::Error {
 }
 
 impl Volumes for StorageLocal {
+    async fn disk(&self, vm: &VmId, disk: &Disk, version: u64, epoch: u64) -> Result<OwnedFd> {
+        match &disk.source {
+            Source::Volume(v) => {
+                self.open_volume(vm, v, disk.read_only, true, version, epoch)
+                    .await
+            }
+            Source::Image { .. } => bail!("an image's disk isn't added while a VM runs"),
+        }
+    }
+
     async fn open(
         &self,
         spec: &VmSpec,

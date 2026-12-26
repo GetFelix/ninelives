@@ -47,8 +47,11 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops", "admission"})
-        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
+        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup", "admission", "controllers"})
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission", "fx"})
+        # Who keeps to a quota, who decides on one, and who shows it.
+        self.assertEqual(ran("pull_request", "plugins/quota/src/lib.rs"),
+                         {"ipam", "vm_placement", "vm_driver", "controllers", "admission", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers"})
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
@@ -79,8 +82,8 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
-        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies"})
-        self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha"})
+        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers"})
+        self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})

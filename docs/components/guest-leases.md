@@ -88,9 +88,13 @@ networks.
 
 ### The controller
 
-`ipam` is a felixd workload in the `system` namespace with two inputs:
+`ipam` is a felixd workload in the `system` namespace with three inputs:
 admission's decisions (`wl.admission.out`), of which it takes the accepted requests about
-networks, and what vm-placement writes for others (`wl.vm-placement.out`), of
+networks; vm-ha's (`wl.vm-ha.out`), of which it takes `port/<vm>`, a VM's
+port to move to the machine vm-ha restarts it on (vm-ha.md), and answers
+`port/<vm>` `{"format": 1, "machine"}` before vm-ha writes the new start,
+its leases unchanged, since they are the VM's and the responder of the
+machine it is then listed on serves them; and what vm-placement writes for others (`wl.vm-placement.out`), of
 which it takes `nics/<vm>`:
 
 ```json
@@ -128,7 +132,9 @@ the next records. A step has a limit on what it may compute, and one that ran
 into it would stop the controller for everybody.
 
 Networks and leases are records of the output `out`, on `wl.ipam.out`. felixd keeps
-the latest of each key as a view. A NIC's is `lease/<vm>/<nic>`:
+the latest of each key as a view. How many networks a person has is
+`used/<person>`, `{"format": 1, "networks": 2}`, for their
+[quota](volumes-and-networks.md#quotas). A NIC's is `lease/<vm>/<nic>`:
 
 ```json
 {"format": 1, "network": "prod", "mac": "02:4e:00:00:00:01", "address": "10.20.0.40",

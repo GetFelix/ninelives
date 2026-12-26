@@ -135,6 +135,17 @@ fn a_vm_from_its_request_to_its_drivers_and_back() {
                 &json!({"format": 1, "host": "b", "owner": "p:ann", "made": made})
             ),
             ("volume/web-disk0", &disk),
+            // As vm-ha's PlacedWire reads it.
+            (
+                "ha/web",
+                &json!({"format": 1, "machine": "b", "start": 1, "vcpus": 1,
+                    "memory_mib": 1024, "disks": [format!("v{made:x}-d0")]})
+            ),
+            (
+                "used/p:ann",
+                &json!({"format": 1, "vms": 1, "vcpus": 1, "memory_mib": 1024,
+                    "volumes": 1, "volumes_gib": 1})
+            ),
         ]
     );
     let (vars, d0) = (
@@ -168,8 +179,46 @@ fn a_vm_from_its_request_to_its_drivers_and_back() {
             &json!({"format": 1, "request": 899 + gone, "vm": "web", "outcome": "deleted"})
         )]
     );
-    assert_eq!(on(&out, To::Out), [("volume/web-disk0", &Value::Null)]);
+    assert_eq!(
+        on(&out, To::Out),
+        [
+            ("volume/web-disk0", &Value::Null),
+            ("used/p:ann", &Value::Null)
+        ]
+    );
     assert_eq!(run.c.placement().counts(), [2, 1, 0, 0]);
+}
+
+#[test]
+fn a_quota_is_kept_to_and_written_for_who_shows_it() {
+    let mut run = cluster();
+    let out = run.asked("quota/set", "everyone", json!({"vms": 1, "networks": 3}));
+    // The networks are ipam's to count, and the quota is one.
+    let quota = json!({"format": 1, "vms": 1, "networks": 3});
+    assert_eq!(on(&out, To::Out), [("quota/everyone", &quota)]);
+    let made = run.offset;
+    let said =
+        json!({"format": 1, "request": 899 + made, "quota": "everyone", "outcome": "changed"});
+    assert_eq!(on(&out, To::Answers), [(made.to_string().as_str(), &said)]);
+    run.asked("vm/create", "web", web());
+    let out = run.asked("vm/create", "two", web());
+    let said = on(&out, To::Answers)[0].1;
+    assert_eq!(
+        (&said["word"], &said["reason"]),
+        (
+            &json!("over_quota"),
+            &json!("that would be 2 VMs in all, over the quota of 1")
+        )
+    );
+    assert_eq!(on(&out, To::Out), []);
+    let out = run.asked("quota/delete", "everyone", json!({}));
+    assert_eq!(on(&out, To::Out), [("quota/everyone", &Value::Null)]);
+    let out = run.asked("vm/create", "two", web());
+    assert_eq!(on(&out, To::Answers)[0].1["outcome"], "placed");
+    // Admission refuses this one. It would change nothing here.
+    let out = run.asked("quota/set", "everyone", json!({"cpus": 1}));
+    assert_eq!(on(&out, To::Answers)[0].1["word"], "body");
+    assert_eq!(on(&out, To::Out), []);
 }
 
 #[test]
@@ -658,4 +707,65 @@ fn leases_are_read_by_their_card() {
     ] {
         assert_eq!(mac_bytes(bad), None, "{bad}");
     }
+}
+
+/// A volume of two copies, as volume-copies and vm-ha read and write it:
+/// `copies/` for the one, `start/` and `ha/` for both, and `volume/` and
+/// `moved/` read back.
+#[test]
+fn a_volume_of_two_copies_through_the_other_controllers() {
+    let mut run = cluster();
+    let out = run.asked("volume/create", "data", json!({"size_gib": 1, "copies": 2}));
+    let id = format!("v{:x}", run.offset);
+    assert_eq!(
+        on(&out, To::Out)
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("copies/"))
+            .collect::<Vec<_>>(),
+        [(
+            format!("copies/{id}").as_str(),
+            &json!({"format": 1, "length": 1u64 << 30, "labels": [], "name": "data"})
+        )]
+    );
+    // As volume-copies' workload writes it.
+    let record = json!({"format": 1, "hosts": ["a", "b"],
+        "record": {"length": 1u64 << 30, "placed": ["a", "b"], "copies": {}, "current": []}});
+    assert_eq!(
+        run.take(COPIES, &format!("volume/{id}"), &record, None)
+            .unwrap(),
+        []
+    );
+    assert!(matches!(
+        run.take(COPIES, &format!("volume/{id}"), &json!({"format": 2}), None),
+        Err(NotTaken::Unreadable(_))
+    ));
+    let body = json!({"vcpus": 1, "memory_mib": 1024, "disks": [{"volume": "data", "boot": true}],
+        "nics": [{"network": "prod"}]});
+    let out = run.asked("vm/create", "web", body);
+    let start = on(&out, To::Out)
+        .into_iter()
+        .find(|(k, _)| *k == format!("start/{id}"))
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(start, json!({"format": 1, "number": 1, "machine": "b"}));
+    // vm-ha's move, and a deleted VM's, which is nothing.
+    let moved = json!({"format": 1, "number": 5, "machine": "a"});
+    let out = run.take(HA, "moved/web", &moved, None).unwrap();
+    let ha = on(&out, To::Out)
+        .into_iter()
+        .find(|(k, _)| *k == "ha/web")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(
+        ha,
+        json!({"format": 1, "machine": "a", "start": 5, "vcpus": 1, "memory_mib": 1024,
+            "disks": [id]})
+    );
+    assert_eq!(run.take(HA, "moved/web", &Value::Null, None).unwrap(), []);
+    assert_eq!(
+        run.take(HA, &format!("start/{id}"), &moved, None).unwrap(),
+        []
+    );
 }

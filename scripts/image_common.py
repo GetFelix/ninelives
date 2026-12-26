@@ -162,6 +162,18 @@ def volumes_sizes(target: dict) -> tuple[int, int]:
     return mib, -(-mib // 100)
 
 
+def budget_for(arch: str, profile: dict, budget: dict | None = None) -> dict[str, int]:
+    """images/budget.toml's limits for arch, with the profile's own table
+    ([<arch>.<profile>]) over them where it has one: a profile with a kernel
+    of its own has a larger kernel image."""
+    table = (budget if budget is not None else load_toml(IMAGES / "budget.toml"))[arch]
+    limits = {k: v for k, v in table.items() if not isinstance(v, dict)}
+    own = table.get(profile["profile"], {})
+    if not isinstance(own, dict) or set(own) - set(limits):
+        raise ValueError(f"budget.toml: [{arch}.{profile['profile']}] may only change {sorted(limits)}")
+    return {**limits, **own}
+
+
 def kernel_resolved(arch: str, profile: dict, resolved: pathlib.Path | None = None) -> pathlib.Path:
     """The reviewed kernel config a profile's image is built from."""
     resolved = resolved or RESOLVED

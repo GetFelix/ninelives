@@ -877,7 +877,7 @@ def main() -> int:
     links = {l["path"]: l["target"] for l in (ic.load_toml(ic.IMAGES / "symlinks.toml").get("symlink", [])
                                               if (ic.IMAGES / "symlinks.toml").exists() else [])}
     public_keys = ic.load_for_target(ic.IMAGES / "public-keys.toml", target)["file"]
-    budget = ic.load_toml(ic.IMAGES / "budget.toml")[arch]
+    budget = ic.budget_for(arch, profile)
 
     errors: list[str] = list(range_errors)
     parts = read_gpt(args.image)

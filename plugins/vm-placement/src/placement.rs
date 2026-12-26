@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
+use std::net::Ipv4Addr;
 
 use nl_vm_qemu::{Addressing, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, VmId, VmSpec};
 use serde::{Deserialize, Serialize};
@@ -269,6 +270,8 @@ pub struct NicOut {
     pub nic: u8,
     pub mac: [u8; 6],
     pub network: String,
+    /// The address it asks for, if it does.
+    pub address: Option<Ipv4Addr>,
 }
 
 /// Where a VM is and whose, for the programs that follow VMs and not their
@@ -918,7 +921,7 @@ impl Placement {
                 Some(n) => n.clone(),
                 None => {
                     let free = (i..)
-                        .map(|n| format!("{vm}-disk{n}"))
+                        .map(|n| body::default_name(vm, n))
                         .find(|n| !taken.contains(n) && !self.vols.contains_key(n))
                         .unwrap_or_default();
                     taken.insert(free.clone());
@@ -1752,6 +1755,7 @@ fn nics_out(name: &str, vm: &Vm) -> Output {
                     nic: u8::try_from(i).unwrap_or(u8::MAX),
                     mac: *mac,
                     network: ask.network.clone(),
+                    address: ask.address,
                 })
                 .collect(),
         ),

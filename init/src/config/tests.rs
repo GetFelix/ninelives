@@ -163,6 +163,14 @@ pub(crate) fn guest_config() -> String {
     )
 }
 
+/// The table that every machine of a cluster with guests on the LAN has.
+pub(crate) const LAN: &str = "[lan]\nguests = [\"10.77.12.0/22\", \"10.77.8.8/32\"]\n\n[[mount]]";
+
+/// [`guest_config`] with guests on the machines' own network too.
+pub(crate) fn lan_config() -> String {
+    guest_config().replacen("[[mount]]", LAN, 1)
+}
+
 /// `VALID` with one exact substring replaced. Fails if it is not there
 /// exactly once, so a test cannot silently stop seeding its violation.
 fn with(from: &str, to: &str) -> String {
@@ -711,6 +719,36 @@ fn the_guests_networks_are_plain_and_apart_from_the_machines() {
         &fixed_issuer().replacen("[[mount]]", guest, 1),
         "runs no guests",
     );
+}
+
+/// The guests' range on the LAN is a part of it, and a machine that runs none
+/// names it too.
+#[test]
+fn the_lans_guests_have_a_part_of_the_machines_network() {
+    let text = lan_config();
+    let lan = load(text.as_bytes()).unwrap().lan.unwrap();
+    assert_eq!(lan.guests.len(), 2);
+    for (range, why) in [
+        ("10.78.0.0/22", "is no part of"),
+        // All of it, or more: no machine would hear another.
+        ("10.77.0.0/20", "is no part of"),
+        ("10.77.0.0/16", "is no part of"),
+        ("192.0.2.7/32", "is no part of"),
+        ("10.20.4.0/24", "is no part of"),
+        ("10.77.12.1/22", "is not an IPv4 network"),
+        ("10.77.8.8/32", "listed twice"),
+    ] {
+        refused(&text.replacen("10.77.12.0/22", range, 1), why);
+    }
+    refused(
+        &text.replacen("guests = [\"10.77.12.0/22\", \"10.77.8.8/32\"]", "", 1),
+        "guests",
+    );
+    // Without guests of its own, on a worker and on an issuer.
+    for text in [VALID.to_owned(), fixed_issuer()] {
+        let config = load(text.replacen("[[mount]]", LAN, 1).as_bytes()).unwrap();
+        assert!(config.guest.is_none() && config.lan.is_some());
+    }
 }
 
 #[test]

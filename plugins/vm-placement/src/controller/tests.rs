@@ -624,3 +624,38 @@ fn a_card_with_an_address_of_its_own() {
         {"nic": 1, "mac": "02:4e:00:00:00:01", "network": "prod"}]});
     assert!(on(&out, To::Out).contains(&("nics/web", &cards)));
 }
+
+/// ipam's lease records: a key that names no card is unreadable; a refused
+/// card, or one whose record doesn't read, has no lease.
+#[test]
+fn leases_are_read_by_their_card() {
+    let mut run = cluster();
+    let unreadable = |r: Result<Out, NotTaken>| matches!(r, Err(NotTaken::Unreadable(_)));
+    for key in ["lease/web", "lease/web/x", "lease/web/300"] {
+        assert!(
+            unreadable(run.take(NETWORKS, key, &json!({}), None)),
+            "{key}"
+        );
+    }
+    let leased = json!({"format": 1, "network": "prod", "mac": "02:4e:00:00:00:00",
+        "address": "10.0.0.7", "cause": {"stream": DECISIONS, "offset": 1}});
+    assert_eq!(run.take(NETWORKS, "lease/web/0", &leased, None), Ok(vec![]));
+    let refused = json!({"format": 1, "network": "prod",
+        "refused": {"word": "full", "reason": "no address is free"}});
+    assert_eq!(
+        run.take(NETWORKS, "lease/web/0", &refused, None),
+        Ok(vec![])
+    );
+    assert_eq!(
+        mac_bytes("02:4e:00:0a:ff:01"),
+        Some([2, 0x4e, 0, 10, 0xff, 1])
+    );
+    for bad in [
+        "02:4e:00:0a:ff",
+        "02:4e:00:0a:ff:01:02",
+        "2:4e:00:0a:ff:01",
+        "zz:4e:00:0a:ff:01",
+    ] {
+        assert_eq!(mac_bytes(bad), None, "{bad}");
+    }
+}

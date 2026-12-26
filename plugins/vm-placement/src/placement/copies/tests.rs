@@ -103,6 +103,7 @@ impl Run {
             name: name.to_owned(),
             vlan: Some(vlan),
             copy: copy.map(str::to_owned),
+            addr: None,
         });
     }
 

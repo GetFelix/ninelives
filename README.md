@@ -82,7 +82,7 @@ history and lists each decision it would change.
 > Felix and felixd on three VMs in CI and checks a failover. What runs today is in
 > [felixd](https://github.com/GetFelix/felixd) and here: leases, fenced output
 > and failover, `felixd replay` with `--diff` and `--what-if` (felixd
-> 0.2.0-preview.5), and `fx why`, `fx at` and `fx what-if` in
+> 0.2.0-preview.6), and `fx why`, `fx at` and `fx what-if` in
 > [tools/fx](tools/fx/), tested against an in-memory log with felixd's own
 > record formats and runtime. VMs need hypervisor
 > effects, which are not built. The choices for the first

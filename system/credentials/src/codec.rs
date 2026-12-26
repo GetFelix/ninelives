@@ -65,9 +65,14 @@ pub(crate) struct In<'a>(&'a [u8]);
 
 impl<'a> In<'a> {
     pub(crate) fn new(raw: &'a [u8], kind: &str) -> Result<In<'a>, Unreadable> {
-        if raw.len() > MAX {
-            return Err(Unreadable);
+        match raw.len() <= MAX {
+            true => In::long(raw, kind),
+            false => Err(Unreadable),
         }
+    }
+
+    /// A record of this machine's own, of any length.
+    pub(crate) fn long(raw: &'a [u8], kind: &str) -> Result<In<'a>, Unreadable> {
         let mut read = In(raw);
         match (read.text()? == kind, read.u8()?) {
             (true, 1) => Ok(read),
@@ -126,6 +131,10 @@ impl<'a> In<'a> {
             return Err(Unreadable);
         }
         (0..n).map(|_| item(self)).collect()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub(crate) fn end(self) -> Result<(), Unreadable> {

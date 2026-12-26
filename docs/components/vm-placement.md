@@ -38,8 +38,9 @@ All read in the workload's merge order.
 
 | Input | Read as |
 |---|---|
-| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
-| Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now |
+| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline, and `ninelives:node/forget@1` ([A machine gone for good](#a-machine-gone-for-good)). Other types are passed over. A body that does not read is refused with its reason |
+| Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now. Its subnet's prefix, gateway and DNS servers, for cloud-init |
+| Leases (`lease/<vm>/<nic>` on `wl.ipam.out`) | The address ipam leased to each card, with the MAC it was for. A VM with a cloud-init seed gets it as a static address once there is one for its card's MAC and the network's prefix is known, and DHCP until then ([guest-leases.md](guest-leases.md#cloud-init)) |
 | Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
 | storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`). `absent` and `lost` are none of these: nothing that a VM can use, and its delete not yet taken |
@@ -95,7 +96,13 @@ with vm-qemu's limits: 1 to 64 vCPUs; 128 to 1048576 MiB, even; 1 to 8
 disks counting the cloud-init seed, exactly one boot disk; at most 4 NICs,
 each naming a network, and an `address` in it if it wants a certain one; labels the machine must carry. A disk is a new
 volume (`size_gib`, 1 to 65536, with `image`, as `namespace/name`, and `name`) or one that exists
-(`volume`), never both, with an optional `serial`.
+(`volume`), never both, with an optional `serial` and `bus` (`virtio` when left
+out, or `scsi` or `sata`: at most 6 SATA disks, none read-only). `firmware` is
+`uefi` when left out, or `bios`, whose entry names no variable store (the
+volume is made all the same, so a reconfigure can turn it to UEFI). A create's
+`start: false` places the VM and leaves it off, as an import does
+([vm-import.md](vm-import.md)); a reconfigure has no `start`. A VM with
+neither field has the entry it always had.
 What the controller picks, a machine, MACs, volume ids and VLANs, is never in a
 body. It passes the address a card asks for on to ipam and answers without waiting:
 whether the card can have it is in its lease, as a refusal if not
@@ -117,7 +124,7 @@ Other workloads can read `out` and nothing else of it.
 | `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made", "refused"?}`: the machine a VM is on, who asked for it (the decision's `requester`), the offset of the decision that made it, and [what its machine refuses](#what-a-machine-refuses). Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
 | `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?, "refused"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it. Empty when it is gone |
-| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume" or "copy", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
+| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
 the decision that made it: `v<hex>` for one made by itself, `v<hex>-d<i>` for
@@ -174,6 +181,34 @@ both its drivers have claimed the machine anew. If that doesn't come, because
 `nl-ops` didn't act, it is until five minutes after the request's deadline. By
 then a machine that did stop is quiet.
 
+## A machine gone for good
+
+A granted `ninelives:node/forget@1`, with the machine's name as its key and an
+empty body, says that a machine will never come back: it died, or was taken out of
+the cluster. Without it a quiet machine keeps its VMs and volumes for good, since
+nobody can tell off from gone, and a VM there can't be deleted, because its delete
+waits for the drivers to say that nothing of it runs.
+
+- **Only a quiet machine** can be forgotten. One that was heard from within five
+  minutes, that never said when it was heard from, or that is only about to stop, is
+  refused as `not_quiet`: it may still run what it has. A name with no machine and
+  nothing on it is refused as `no_machine`.
+- **What was on it goes at once.** Every VM there is deleted with every volume on the
+  machine: those made with it, those only attached to it, those its own delete was to
+  keep and those attached to nothing. A delete that was waiting for the drivers ends
+  then, with its own answer. The entries are written empty, the VMs' cards are given
+  back to the address controller, and the names are free.
+- **The answer** is of `machine`, `outcome: "forgotten"`, and lists the VMs and the
+  volumes that went (`vms`, `volumes`), so that the request's record says what was lost.
+- **Its drivers aren't heard again.** The controller passes over everything that the
+  drivers it knew there publish. A machine that joins again under that name has a new
+  incarnation and so new drivers, and is a new, empty machine. If the old one does
+  come back after all, its drivers' reports are passed over and what it still runs is
+  nobody's: the operator reinstalls it.
+
+Admission grants it by `node.forget` on the machine's name. A backup of a VM that was
+lost this way is restored as a new VM.
+
 ## A volume's life
 
 1. **Made by itself** (`volume/create@1`): on no machine, or on the one the
@@ -216,8 +251,11 @@ the volumes made for it; the rest are detached.
    machine at its length or longer and handed to it, and the machine's list
    with it. Order matters only through what was observed.
 3. **Start and stop.** The VM entry's power. A stop's `how` and `within_s`
-   are kept for the driver that reads them; the first driver powers down
-   and kills after its own limit. Neither waits for the disks of a
+   (an hour at most) go beside it as `stop` when the stop asked for
+   either: vm-qemu then kills at once for `forced`, or powers down and
+   kills after `within_s` in place of its own 120 s. An ordinary stop's
+   entry has no `stop`, so a driver from before reads it as it did, and a
+   start takes it away. Neither waits for the disks of a
    reconfigure under way: the power is written on the spec the VM has. A
    guest that powers itself off is a stop too: vm-qemu reports it
    (`"by": "guest"`), its entry is written off, and a start turns it on
@@ -328,8 +366,8 @@ between (`if`), come next.
 - **Quotas.** Admission will count each person's volumes
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). Until then
   one person can take all the room there is.
-- **A machine taken out of the cluster** stays in the list as quiet, with what it
-  had on it. No request says yet that it is gone for good.
+- **Admission's rule and `fx node forget`** for `ninelives:node/forget@1`
+  ([A machine gone for good](#a-machine-gone-for-good)). vm-placement acts on it.
 - **A drain.** felixd's `drains` cache isn't on the log, so a machine that an
   operator drains still gets VMs.
 - **`fx why` and `fx what-if`** over its answers.

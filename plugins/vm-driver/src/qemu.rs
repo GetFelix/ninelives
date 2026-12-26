@@ -128,14 +128,76 @@ pub trait Taps: Send + Sync {
     fn close(&self, vm: &VmId, epoch: u64) -> impl Future<Output = Result<()>> + Send;
 }
 
+/// What one VM's QEMU may use, set on its slot's group before each start
+/// (0017: the slot's limit files are the service's). The pool's ceiling
+/// still holds every slot together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// `memory.max`, in bytes: the guest's memory and QEMU's own beside it.
+    pub memory: u64,
+    /// `cpu.max`'s quota, in microseconds of each [`CPU_PERIOD_US`].
+    pub cpu_quota_us: u64,
+    /// `pids.max`: QEMU's threads.
+    pub pids: u32,
+}
+
+/// `cpu.max`'s period.
+pub const CPU_PERIOD_US: u64 = 100_000;
+/// What QEMU holds beside the guest's memory, at least: its own code and
+/// heap, the firmware, the devices' and disks' buffers, KVM's tables.
+const QEMU_MEMORY_MIB: u64 = 512;
+/// Threads beside the vCPUs: the main loop, RCU, the disks' worker pool
+/// (QEMU's default of 64 per context, two contexts) and room to spare. A
+/// thread QEMU can't make ends it, so this errs high.
+const QEMU_THREADS: u32 = 256;
+
+impl Limits {
+    /// For `spec`: its memory, plus QEMU's own 512 MiB and a sixteenth
+    /// for what grows with the guest's memory (its page tables, the
+    /// dirty-page maps); its vCPUs, plus one for the main loop and I/O
+    /// threads; its vCPUs and QEMU's other threads.
+    #[must_use]
+    pub fn of(spec: &VmSpec) -> Self {
+        let mib = u64::from(spec.memory_mib);
+        let vcpus = u64::from(spec.vcpus);
+        // A spec's memory is at most a few TiB and its vCPUs a u16, so
+        // none of these comes near a u64's or u32's end.
+        Self {
+            memory: mib
+                .saturating_add(QEMU_MEMORY_MIB)
+                .saturating_add(mib.div_ceil(16))
+                .saturating_mul(1 << 20),
+            cpu_quota_us: vcpus.saturating_add(1).saturating_mul(CPU_PERIOD_US),
+            pids: QEMU_THREADS.saturating_add(u32::from(spec.vcpus)),
+        }
+    }
+
+    /// Writes them into `slot`'s group under `children`.
+    pub fn write(&self, children: &Path, slot: u16) -> std::io::Result<()> {
+        let group = children.join(slot.to_string());
+        for (file, text) in [
+            ("memory.max", self.memory.to_string()),
+            ("cpu.max", format!("{} {CPU_PERIOD_US}", self.cpu_quota_us)),
+            ("pids.max", self.pids.to_string()),
+        ] {
+            std::fs::write(group.join(file), text).map_err(|e| {
+                std::io::Error::new(e.kind(), format!("{}: {e}", group.join(file).display()))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// The child pool, as the host needs it: [`PoolLauncher`] is the live one.
 pub trait Launcher: Send + Sync {
-    /// Starts QEMU with `args` and `fds`: its slot, and its exit to come.
-    /// `note` is told the slot before anything starts there.
+    /// Starts QEMU with `args` and `fds`, in a slot whose group gets
+    /// `limits` before anything starts there: its slot, and its exit to
+    /// come. `note` is told the slot before anything starts there.
     fn start(
         &self,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> impl Future<Output = Result<(u16, oneshot::Receiver<Exit>), PoolError>> + Send;
@@ -173,9 +235,17 @@ impl Launcher for PoolLauncher {
         &self,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
+        // The limits go on once the slot is picked and before the start is
+        // sent; a slot whose limits can't be written starts nothing.
+        let children = self.children.clone();
+        let note: Note = Box::new(move |slot| {
+            limits.write(&children, slot)?;
+            note(slot)
+        });
         let child = self.pool.start_picked(args, fds, note, pick).await?;
         Ok((child.slot, child.exited))
     }
@@ -343,6 +413,62 @@ fn kept_spec(dir: &Path, id: &VmId, version: u64) -> Option<VmSpec> {
 /// Writes a VM's record whole or not at all.
 fn write_record(dir: &Path, text: &str) -> std::io::Result<()> {
     write_whole(dir, "record", text.as_bytes())
+}
+
+/// How long a VM's QMP may take to give its counters: well within the time
+/// that a reader has for the whole answer ([`crate::metrics`]).
+const FIGURES_WITHIN: Duration = Duration::from_secs(2);
+
+/// One VM's figures for the metrics port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Figures {
+    pub vm: String,
+    pub slot: u16,
+    /// None for a VM an earlier driver started and this one adopted, whose
+    /// spec it hasn't read.
+    pub vcpus: Option<u16>,
+    /// Read and written, in bytes.
+    pub disks: Option<(u64, u64)>,
+    /// In (to the guest) and out (from it), in bytes, over its taps.
+    pub network: Option<(u64, u64)>,
+}
+
+/// A tap's name, as the kernel tells it for the descriptor
+/// (`/proc/self/fdinfo`'s `iff:` line), which needs no ioctl.
+fn tap_name(fd: &OwnedFd) -> Option<String> {
+    use std::os::fd::AsRawFd as _;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
+    let name = info.lines().find_map(|l| l.strip_prefix("iff:"))?.trim();
+    is_tap_name(name).then(|| name.to_owned())
+}
+
+/// A name net-bridge gives a guest port (`nlt` and hex), which is all a
+/// path under `/sys/class/net` is built from.
+fn is_tap_name(name: &str) -> bool {
+    name.len() <= 15
+        && name
+            .strip_prefix("nlt")
+            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The bytes into and out of the guest over the taps named in `names`, one
+/// to a line: a tap sends what the guest receives. None when a counter of
+/// one of them can't be read, so a sum is never short.
+fn tap_bytes(net: &Path, names: &str) -> Option<(u64, u64)> {
+    let counter = |name: &str, which: &str| -> Option<u64> {
+        let path = net.join(name).join("statistics").join(which);
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    };
+    let mut into = 0u64;
+    let mut out = 0u64;
+    for name in names.lines().filter(|n| !n.is_empty()) {
+        if !is_tap_name(name) {
+            return None;
+        }
+        into = into.checked_add(counter(name, "tx_bytes")?)?;
+        out = out.checked_add(counter(name, "rx_bytes")?)?;
+    }
+    Some((into, out))
 }
 
 /// Writes `dir/name` whole or not at all.
@@ -622,6 +748,39 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
 
     fn now(&self) -> u64 {
         u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Each running VM's figures for the metrics port (figures.md): its
+    /// slot and vCPUs from what the driver started, its disks' bytes from
+    /// QMP, its taps' from their counters under `net` (`/sys/class/net`).
+    /// A VM whose QMP doesn't answer in time has no disk figures this time,
+    /// and the others have theirs.
+    pub async fn figures(&self, net: &Path) -> Vec<Figures> {
+        let running: Vec<(String, u16, Option<u16>)> = Self::lock(&self.vms)
+            .iter()
+            .filter(|(_, vm)| vm.stopping.is_none())
+            .filter(|(_, vm)| matches!(vm.exit, ExitState::Waiting(_) | ExitState::Orphaned))
+            .map(|(name, vm)| (name.clone(), vm.slot, vm.spec.as_ref().map(|s| s.vcpus)))
+            .collect();
+        futures_util::future::join_all(running.into_iter().map(|(vm, slot, vcpus)| async move {
+            let dir = self.run.join(&vm);
+            let asked = qmp_session(dir.join("qmp.sock"), |s| {
+                s.execute(Command::QueryBlockstats)
+            });
+            let disks = tokio::time::timeout(FIGURES_WITHIN, asked).await;
+            let disks = disks.ok().and_then(Result::ok);
+            let network = std::fs::read_to_string(dir.join("taps"))
+                .ok()
+                .and_then(|names| tap_bytes(net, &names));
+            Figures {
+                vm,
+                slot,
+                vcpus,
+                disks: disks.and_then(|reply| qmp::disk_bytes(&reply)),
+                network,
+            }
+        }))
+        .await
     }
 
     fn dir(&self, vm: &VmId) -> PathBuf {
@@ -1191,6 +1350,14 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
         let dir = self.dir(id);
         std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+        // The taps' names, for the VM's network figures; a driver that
+        // restarts reads them back. When one can't be read, the VM starts
+        // and has no network figures, rather than a sum without that tap.
+        let names: Option<Vec<String>> = taps.iter().map(tap_name).collect();
+        match names {
+            Some(names) => write_whole(&dir, "taps", names.join("\n").as_bytes())?,
+            None => drop(std::fs::remove_file(dir.join("taps"))),
+        }
         let control = listen(&dir.join("qmp.sock"))?;
         let console = listen(&dir.join("console.sock"))?;
         // The app's channel only for a VM with an app; a stale socket of an
@@ -1263,7 +1430,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 Ok(())
             })
         };
-        let (slot, exited) = match self.launcher.start(args, fds, note, pick).await {
+        let limits = Limits::of(spec);
+        let (slot, exited) = match self.launcher.start(args, fds, limits, note, pick).await {
             Ok(started) => started,
             // Whether it started is not known: the record stays for the
             // next driver.
@@ -1317,6 +1485,16 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
     }
 
     async fn kill(&self, id: &VmId, _key: &ActionKey) -> Result<Verdict> {
+        self.end(id).await
+    }
+
+    async fn force_off(&self, id: &VmId, _key: &ActionKey) -> Result<Verdict> {
+        // Stopping from the ask, as a power-down is: its exit was asked
+        // for, so it is no crash and nothing starts it again.
+        let now = self.now();
+        if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str()) {
+            vm.stopping.get_or_insert(now);
+        }
         self.end(id).await
     }
 

@@ -63,6 +63,43 @@ fn a_vm_entry() {
     let d = vm_desired(&id(), 1, off.as_bytes()).unwrap();
     assert_eq!(d.power, Power::Off);
     assert!(d.spec.nics.is_empty() && d.spec.cloud_init.is_none());
+    // A stop with nothing asked is the default: the power button and the
+    // driver's own time.
+    assert_eq!(d.stop, nl_vm_qemu::Stop::default());
+}
+
+/// vm/stop@1's `how` and `within_s`, which vm-placement writes only when
+/// the stop asked for one of them; an hour at most.
+#[test]
+fn a_stops_way_and_time() {
+    let base: serde_json::Value = serde_json::from_str(VM).unwrap();
+    let read = |stop: serde_json::Value| {
+        let mut v = base.clone();
+        v["power"] = "off".into();
+        v["stop"] = stop;
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+    };
+    let forced = read(serde_json::json!({"how": "forced"})).unwrap().stop;
+    assert!(forced.forced && forced.within_ms.is_none());
+    let within = read(serde_json::json!({"how": "clean", "within_s": 30}))
+        .unwrap()
+        .stop;
+    assert_eq!(
+        within,
+        nl_vm_qemu::Stop {
+            forced: false,
+            within_ms: Some(30_000)
+        }
+    );
+    assert!(read(serde_json::json!({"how": "clean", "within_s": 3600})).is_ok());
+    for bad in [
+        serde_json::json!({"how": "clean", "within_s": 3601}),
+        serde_json::json!({"how": "gentle"}),
+        serde_json::json!({"within_s": 5}),
+        serde_json::json!({"how": "forced", "now": true}),
+    ] {
+        assert!(read(bad.clone()).is_err(), "{bad}");
+    }
 }
 
 /// An entry from before there was a choice reads as it did, so no VM restarts

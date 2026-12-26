@@ -34,6 +34,12 @@ zeroize = { version = "1.9.2", default-features = false }
 # Whose the token directory is, as ninelives-reader checks a key file's owner. The
 # version it uses.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
+# The VM and address controllers' own state and their undo, for `fx undo`
+# (copies-and-undo.md, "Putting back"): their snapshots read as their crates
+# write them, with postcard as the controllers' shell does.
+nl-ipam = { path = "../../plugins/ipam" }
+nl-vm-placement = { path = "../../plugins/vm-placement" }
+postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 # The name service's requests and path checks, from the program's own crate
 # (names.md). ninelives-reader reads its tree. Natively it is plain Rust over
 # serde_json; its Wasm bindings are for wasm32 only.

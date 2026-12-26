@@ -257,7 +257,9 @@ NineLives can't see the other one.
 2. `firmware` and `bus` in `vm-qemu`, with the boot tests. Built, with Debian. Alma is
    still to do.
 3. The new fields in the request, in admission and in `vm-placement`, and the grant.
-   Needs [#504](https://github.com/GetFelix/ninelives/issues/504).
+   Admission and `vm-placement` take `firmware`, a disk's `bus` and a create's `start`.
+   Left: the NIC's `mac`, `from` and the grant, which need
+   [#504](https://github.com/GetFelix/ninelives/issues/504).
 4. The upload and the request from `fx`. Reserved addresses need the address
    controller ([#331](https://github.com/GetFelix/ninelives/issues/331)).
 5. OVA, OVF and `vmdk`. Built, but for a test against a file that ESXi made.

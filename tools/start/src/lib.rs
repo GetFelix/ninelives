@@ -7,7 +7,11 @@
 //! - [`stop()`](stop::stop): stops a workload.
 //! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
-//! - [`writes`]: the two things this crate can write, and nothing else (I13
+//! - [`typed`]: one typed request about a volume, a network or a VM, what
+//!   admission decided and what the controller answered.
+//! - [`vm`]: attaching and detaching, as a VM's description changed by one
+//!   disk or card.
+//! - [`writes`]: the three things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
 //!
 //! It reads through [`ninelives_reader`], so everything here also runs on that
@@ -21,6 +25,8 @@ pub mod library;
 mod ready;
 mod start;
 pub mod stop;
+pub mod typed;
+pub mod vm;
 pub mod writes;
 
 pub use ask::{

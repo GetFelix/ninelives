@@ -1270,3 +1270,39 @@ fn one_bad_volume_does_not_hide_the_other_tries() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].volumes, [(id("c0"), MAX_PIECES)]);
 }
+
+/// A backup reads a snapshot by its own descriptor, at the length the record
+/// has for it, and nothing that isn't a snapshot of the volume.
+#[test]
+fn a_snapshot_opens_to_read_for_a_backup() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    store.step(&step("d0", 1, 1, create(4 * MIB))).unwrap();
+    write_at(&file(&dir, "d0"), MIB, b"before");
+    store
+        .step(&step("d0", 1, 2, Action::Snapshot { name: id("s1") }))
+        .unwrap();
+    write_at(&file(&dir, "d0"), MIB, b"after!");
+    let (fd, length) = store.open_snapshot(&id("d0"), &id("s1")).unwrap();
+    assert_eq!(length, 4 * MIB);
+    let mut read = vec![0; 6];
+    rustix::io::pread(&fd, &mut read, MIB).unwrap();
+    assert_eq!(read, b"before");
+    // Read-only.
+    assert!(rustix::io::pwrite(&fd, b"x", 0).is_err());
+    assert!(matches!(
+        store.open_snapshot(&id("d0"), &id("s2")),
+        Err(StepError::NoSnapshot)
+    ));
+    assert!(matches!(
+        store.open_snapshot(&id("d1"), &id("s1")),
+        Err(StepError::Missing)
+    ));
+    store
+        .step(&step("d0", 1, 3, Action::DeleteSnapshot { name: id("s1") }))
+        .unwrap();
+    assert!(matches!(
+        store.open_snapshot(&id("d0"), &id("s1")),
+        Err(StepError::NoSnapshot)
+    ));
+}

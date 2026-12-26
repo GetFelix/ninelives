@@ -1323,6 +1323,40 @@ impl Store {
         Ok(out)
     }
 
+    /// Opens snapshot `name` of volume `id` to read, with its length: what a
+    /// backup reads, through `nl-backup` (vm-backup.md, B6). The file is the
+    /// one the record names, at the length the record has for it.
+    pub fn open_snapshot(
+        &self,
+        id: &VolumeId,
+        name: &VolumeId,
+    ) -> Result<(OwnedFd, u64), StepError> {
+        let r = Self::live(self.read_record(id)?)?;
+        let Some(&(_, length)) = r.snapshots.iter().find(|(n, _)| n == name) else {
+            return Err(StepError::NoSnapshot);
+        };
+        let fd = match openat(
+            &self.snapshots,
+            snapshot_file(id, name),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => {
+                return Err(StepError::Mismatch(format!("{id}@{name}: no file")));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let have =
+            regular_length(&fd).map_err(|e| StepError::Mismatch(format!("{id}@{name}: {e}")))?;
+        if have != length {
+            return Err(StepError::Mismatch(format!(
+                "{id}@{name}: file is {have} bytes, record {length}"
+            )));
+        }
+        Ok((fd, length))
+    }
+
     /// One volume's record and file.
     pub fn see(&self, id: &VolumeId) -> Result<Observed, StepError> {
         Ok(Observed {

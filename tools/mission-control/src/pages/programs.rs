@@ -259,7 +259,12 @@ pub(crate) fn Programs() -> Element {
                                     }
                                 },
                                 td { class: "mono",
-                                    "{row.name}"
+                                    // For the keyboard. Its press goes up to the row's.
+                                    button {
+                                        class: "row-name",
+                                        "aria-pressed": if row.name == w.name { "true" } else { "false" },
+                                        "{row.name}"
+                                    }
                                     if row.system {
                                         " "
                                         span { class: "dim", "system" }

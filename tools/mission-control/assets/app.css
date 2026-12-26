@@ -204,6 +204,7 @@ ul.plain{list-style:disc;margin:var(--space-2) 0;padding-left:var(--space-5);dis
 .table tr.sel td{background:var(--accent-soft)}
 .table tr.sel :is(td:first-child,td.check+td){font-weight:var(--weight-bold)}
 .table tr.click{cursor:pointer}
+.row-name{all:unset;cursor:pointer}.row-name:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .scroll{overflow-x:auto}
 .count-row{display:grid;grid-template-columns:170px minmax(0,1fr) 260px;gap:var(--space-3);align-items:center;border-top:1px solid var(--line);padding:var(--space-1) 0}
 /* dense tables: admin-console rows, a header that stays, a ticked column */

@@ -242,6 +242,14 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
         "ben/secret",
         "image.read on ben.secret",
     );
+    // A name for a new disk is a volume of that name, as made by itself.
+    let mut body = vm();
+    body["disks"][0]["name"] = json!("db-data");
+    let decided = admission.all(ANA, "vm/create", "web-1", body.clone());
+    assert_eq!(word(&decided[0]), "no_grant");
+    assert!(detail(&decided[0]).contains("volume.create on db-data"));
+    let mut all = Admission::anas();
+    assert_eq!(all.ask(ANA, "vm/create", "web-1", body), "ok");
     // Ben may make VMs, but not from that image.
     assert_eq!(admission.ask(BEN, "vm/create", "web-1", vm()), "no_grant");
 }
@@ -378,6 +386,21 @@ fn one_machine_goes_at_a_time() {
     assert_eq!(
         admission.ask(ANA, "node/reboot", "core-1", stop(1000)),
         "one_at_a_time"
+    );
+
+    // A second request with an earlier deadline doesn't end the first's wait.
+    let mut admission = Admission::anas();
+    assert_eq!(admission.ask(ANA, "node/reboot", "core-1", stop(900)), "ok");
+    assert_eq!(admission.ask(ANA, "node/reboot", "core-1", stop(1)), "ok");
+    admission.now = NOW + 900 + 599;
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(1600)),
+        "one_at_a_time"
+    );
+    admission.now += 1;
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(1600)),
+        "ok"
     );
 
     let mut admission = Admission::anas();

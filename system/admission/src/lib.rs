@@ -38,6 +38,8 @@ mod sys;
 const NETWORK_ATTACH: &str = "network.attach";
 /// A grant on a volume, for each one a VM is given.
 const VOLUME_ATTACH: &str = "volume.attach";
+/// A grant to make a volume, also for each that a VM's description names.
+const VOLUME_CREATE: &str = "volume.create";
 /// A grant on an image, for each one a volume is filled from.
 const IMAGE_READ: &str = "image.read";
 
@@ -56,7 +58,7 @@ pub const TYPES: &[TypeRule] = &[
     rule("ninelives:vm/delete@1", "vm.delete", &[], vms::delete),
     rule(
         "ninelives:volume/create@1",
-        "volume.create",
+        VOLUME_CREATE,
         volumes::ALSO,
         volumes::create,
     ),

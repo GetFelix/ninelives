@@ -2328,6 +2328,10 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
                     "image": id, "namespace": namespace, "serial": d.serial,
                     "read_only": d.read_only, "boot": d.boot
                 }),
+                Source::Replicated { volume, start } => json!({
+                    "volume": volume, "provider": "storage-replicated", "start": start,
+                    "serial": d.serial, "read_only": d.read_only, "boot": d.boot
+                }),
             };
             // Virtio is what an entry without a bus means, so a VM's entry
             // reads as it did before there was a choice.

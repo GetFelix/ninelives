@@ -144,6 +144,11 @@ pub enum Source {
     /// own or `system`, which the controller checked when it wrote the
     /// entry; storage-local opens it only if it was fetched for that one.
     Image { id: String, namespace: String },
+    /// A volume of two copies (storage-replicated.md), opened for this
+    /// start of the VM by the machine's `nl-storage-replicated`, which
+    /// writes each write to both copies before it answers. QEMU reads and
+    /// writes it over NBD, on a connection the driver hands it.
+    Replicated { volume: String, start: u64 },
 }
 
 /// The controller a disk is on. A new VM's disks are virtio-blk. The others
@@ -336,7 +341,7 @@ impl VmSpec {
         let vars = self.firmware.vars().into_iter();
         let volumes: Vec<&str> = vars
             .chain(self.disks.iter().filter_map(|d| match &d.source {
-                Source::Volume(v) => Some(v.as_str()),
+                Source::Volume(v) | Source::Replicated { volume: v, .. } => Some(v.as_str()),
                 Source::Image { .. } => None,
             }))
             .collect();

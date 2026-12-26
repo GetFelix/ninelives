@@ -432,3 +432,28 @@ fn an_image_disk_is_opened_read_only_like_a_volume() {
     // Nothing of the image's id reaches the command line: it is an fd.
     assert!(!a.iter().any(|x| x.contains(&"ab".repeat(32))));
 }
+
+/// A disk of two copies is an NBD connection the driver hands in: no
+/// `-add-fd`, no file, and the raw node and device as any disk's.
+#[test]
+fn a_disk_of_two_copies_is_an_nbd_connection_handed_in() {
+    let mut s = spec(2, 0);
+    s.disks[1].source = Source::Replicated {
+        volume: "v1f-d1".to_owned(),
+        start: 3,
+    };
+    let a = args(&s).unwrap();
+    assert_eq!(after(&a, "-add-fd"), ["fd=4,set=4", "fd=5,set=5"]);
+    let blockdevs = after(&a, "-blockdev");
+    assert!(blockdevs.contains(
+        &"driver=nbd,node-name=disk1-file,server.type=fd,server.str=6,export=v1f-d1,read-only=on"
+    ));
+    assert!(
+        blockdevs
+            .contains(&"driver=raw,node-name=disk1,file=disk1-file,read-only=on,discard=unmap")
+    );
+    assert_eq!(fd_order(&s).len(), fd_order(&spec(2, 0)).len());
+    // Its volume is one of the VM's: no other disk may name it.
+    s.disks[0].source = Source::Volume("v1f-d1".to_owned());
+    assert!(args(&s).is_err());
+}

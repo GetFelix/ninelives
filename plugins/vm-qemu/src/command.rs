@@ -1,6 +1,6 @@
 //! The command line, and the order of the fds it names.
 
-use crate::spec::{Bus, Firmware, SpecError, VmSpec};
+use crate::spec::{Bus, Firmware, Source, SpecError, VmSpec};
 
 /// OVMF's code from Debian's `ovmf` package, read-only under `/usr`. The 4M
 /// build without Secure Boot, which needs SMM (see [`Firmware`]).
@@ -201,15 +201,27 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     for (i, disk) in spec.disks.iter().enumerate() {
         let fd = n(Fd::Disk(i));
         let ro = on_off(disk.read_only);
-        push(&["-add-fd", &format!("fd={fd},set={fd}")]);
-        // O_DIRECT and native AIO (0021): the guest's own cache does the
-        // caching, and the host's page cache stays out of the way.
-        push(&[
-            "-blockdev",
-            &format!(
-                "driver=file,node-name=disk{i}-file,filename=/dev/fdset/{fd},cache.direct=on,aio=native,read-only={ro},discard=unmap"
-            ),
-        ]);
+        if let Source::Replicated { volume, .. } = &disk.source {
+            // An NBD connection the driver opened to nl-storage-replicated:
+            // the service writes both copies before it answers, and QEMU
+            // makes no socket of its own (#345).
+            push(&[
+                "-blockdev",
+                &format!(
+                    "driver=nbd,node-name=disk{i}-file,server.type=fd,server.str={fd},export={volume},read-only={ro}"
+                ),
+            ]);
+        } else {
+            push(&["-add-fd", &format!("fd={fd},set={fd}")]);
+            // O_DIRECT and native AIO (0021): the guest's own cache does the
+            // caching, and the host's page cache stays out of the way.
+            push(&[
+                "-blockdev",
+                &format!(
+                    "driver=file,node-name=disk{i}-file,filename=/dev/fdset/{fd},cache.direct=on,aio=native,read-only={ro},discard=unmap"
+                ),
+            ]);
+        }
         push(&[
             "-blockdev",
             &format!("driver=raw,node-name=disk{i},file=disk{i}-file,read-only={ro},discard=unmap"),

@@ -93,6 +93,17 @@ the disk of a later start.
 
 The disk is offered only after its open is confirmed (V8 below).
 
+**As built, the VM driver's side.** vm-placement's entry names such a disk
+with `"provider": "storage-replicated"` and its `start`. The VM driver asks
+nl-storage-replicated to `open` it for that start (on
+`/run/ninelives/storage-replicated/attach`, naming its own uid), connects to
+the socket it answers with, and hands QEMU that connection as the disk:
+`driver=nbd,server.type=fd`, since QEMU in its jail makes no socket of its
+own (#345). At the VM's close it asks `close` for each. What this lacks is
+the reconnect above: a restart of nl-storage-replicated ends the connection,
+and QEMU can't open another, so the guest sees I/O errors until the VM is
+started again. Which way closes that is open (see "Open questions").
+
 ### Between machines
 
 One TCP port, TLS 1.3 with both machines' certificates (S10, S19). A session

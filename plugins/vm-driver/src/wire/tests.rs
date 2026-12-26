@@ -358,3 +358,32 @@ fn an_app_entry_that_does_not_hold() {
     );
     assert!(vm_desired(&id(), 2, both.as_bytes()).is_err());
 }
+
+/// A disk of two copies names its provider and the start it is opened for;
+/// a provider without its start, another provider, or either on an image is
+/// no entry.
+#[test]
+fn a_disk_of_two_copies_names_its_provider_and_start() {
+    let data = r#"{"volume": "vm-7f3c-data", "serial": "v-data"}"#;
+    let two =
+        r#"{"volume": "v1f-d1", "provider": "storage-replicated", "start": 3, "serial": "v-data"}"#;
+    let d = vm_desired(&id(), 2, APP_VM.replace(data, two).as_bytes()).unwrap();
+    assert_eq!(
+        d.spec.disks[2].source,
+        Source::Replicated {
+            volume: "v1f-d1".into(),
+            start: 3
+        }
+    );
+    for disk in [
+        r#"{"volume": "v1f-d1", "provider": "storage-replicated", "serial": "v-data"}"#,
+        r#"{"volume": "v1f-d1", "start": 3, "serial": "v-data"}"#,
+        r#"{"volume": "v1f-d1", "provider": "ceph", "start": 3, "serial": "v-data"}"#,
+        r#"{"image": "abababababababababababababababababababababababababababababababab", "namespace": "acme", "provider": "storage-replicated", "start": 3, "serial": "v-data", "read_only": true}"#,
+    ] {
+        assert!(
+            vm_desired(&id(), 2, APP_VM.replace(data, disk).as_bytes()).is_err(),
+            "{disk}"
+        );
+    }
+}

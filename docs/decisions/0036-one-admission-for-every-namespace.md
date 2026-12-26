@@ -99,6 +99,10 @@ nothing of this.
 - **Nothing new starts while no core machine runs admission.** What runs keeps
   running, and its scheduler still moves it. Felix itself is gone when the core
   machines are, so this adds no new way to fail.
+- **Every machine can read every decision**, the ones about VMs, networks and apps
+  too, since it checks its programs against them. A decision carries what was asked
+  for, so a request may name a secret but never hold one, and what a machine
+  shouldn't know of other machines' work has to stay out of a request.
 - One program decides everything, so its speed bounds the cluster's requests, and a
   mistake in it reaches further. Its rules are plain functions that are replayed over
   the past before an update ([admission.md](../components/admission.md)).

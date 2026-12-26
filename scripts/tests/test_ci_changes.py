@@ -211,7 +211,8 @@ class Compute(unittest.TestCase):
         for f in ("images/profiles/compute.toml", "kernel/profiles/compute.toml", "kernel/fragments/profile-compute.config",
                   "kernel/resolved/qemu-compute-x86_64.config", "scripts/volumes_templates.py", "init/src/volumes.rs",
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
-                  "images/tools.toml", ".github/workflows/ci.yml"):
+                  "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
+                  ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
 
     def test_others_do_not(self):

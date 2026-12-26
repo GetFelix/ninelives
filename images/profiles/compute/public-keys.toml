@@ -1,0 +1,8 @@
+# Private-key text the compute root's packages carry, in
+# images/public-keys.toml's format.
+
+[[file]]
+path = "/usr/lib/{triplet}/libgio-2.0.so.0.8400.4"
+package = "libglib2.0-0t64"
+keys = 1
+reason = "GIO's PEM parser: the \"-----BEGIN ENCRYPTED PRIVATE KEY-----\" header it looks for in gtlscertificate.c, a string and no key. QEMU links GIO"

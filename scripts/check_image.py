@@ -876,7 +876,7 @@ def main() -> int:
     shell_paths, shell_packages = (frozenset(x) for x in ic.variant_shells(args.variant, target))
     links = {l["path"]: l["target"] for l in (ic.load_toml(ic.IMAGES / "symlinks.toml").get("symlink", [])
                                               if (ic.IMAGES / "symlinks.toml").exists() else [])}
-    public_keys = ic.load_for_target(ic.IMAGES / "public-keys.toml", target)["file"]
+    public_keys = ic.public_keys(target, profile)
     budget = ic.budget_for(arch, profile)
 
     errors: list[str] = list(range_errors)

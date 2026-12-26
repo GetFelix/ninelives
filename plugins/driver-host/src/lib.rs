@@ -4,11 +4,14 @@
 //!
 //! 1. Claims the host for the plugin (`<host>.<plugin>` in `driver-hosts`)
 //!    and holds it from that moment. Its lease token writes the host's
-//!    action log and event stream, so a driver that lost the host writes
-//!    neither.
-//! 2. Opens the action log under that claim, and the reporter.
-//! 3. Follows `<plugin>.host.<host>` in `desired`, the resources placed
-//!    here ([`HostPlugin::list`]), and runs a [`resource_task`] for each one
+//!    action log, so a driver that lost the host doesn't write it.
+//! 2. Opens the action log under that claim, and says what the machine has
+//!    ([`HostPlugin::has`]) on `obs.<plugin>`, the plugin's one stream for
+//!    every machine. The controller places nothing here before that, and takes
+//!    no other event of this driver's. It says so again every two minutes, by
+//!    which the controller knows that the machine is on.
+//! 3. Follows `<plugin>.host.<host>` in the controller's view
+//!    ([`placement`]), the resources placed here ([`HostPlugin::list`]), and runs a [`resource_task`] for each one
 //!    listed. One taken off the list is marked not placed, so its task lets
 //!    the plugin act on that (a VM is stopped, a volume let go of) and then
 //!    lets its claim go. After each list, every resource that still has
@@ -41,6 +44,9 @@
 
 #![deny(unsafe_code)]
 
+pub mod felix;
+mod reasons;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io::Write as _;
@@ -52,10 +58,11 @@ use felix_client::Client;
 use felixd_core::lease::{Lease, LeaseTiming};
 use felixd_driver::actions::{self, ActionKey, ActionLog, Verdict};
 use felixd_driver::claim::{self, Claim, Claimer, State, Store as _, Tokens};
-use felixd_driver::desired::{self, Tracker, Watch};
-use felixd_driver::observed::{self, FelixEvents, Reporter};
-use felixd_driver::reconcile::{Plugin, Resource};
+use felixd_driver::desired::{self, Found, Place, Tracker, Watch};
+use felixd_driver::observed::{self, Event, Events, FelixEvents, Observed, Reporter};
+use felixd_driver::reconcile::{Plugin, Resource, settle_others};
 use felixd_driver::{DRIVER_EPOCHS, DRIVER_HOST_EPOCHS, DRIVER_HOSTS, DRIVER_LEASES};
+pub use reasons::Reasons;
 use tokio::sync::{Mutex, watch};
 use tokio::task::{Id, JoinSet};
 
@@ -68,12 +75,18 @@ pub struct OnHost {
     pub fenced: bool,
 }
 
+/// The fields of what a machine has.
+pub type Has = serde_json::Map<String, serde_json::Value>;
+
 /// What the host loop needs of a plugin beyond felixd-driver's [`Plugin`].
 pub trait HostPlugin: Plugin + 'static {
     /// The plugin's name: `<host>.<name>` is the host's claim,
     /// `<name>.host.<host>` its list, and every resource's key starts with
     /// `<name>.`.
     fn name(&self) -> &str;
+    /// What the machine has for the plugin's resources, in the fields that the
+    /// controller reads (vm-placement.md, "A machine's drivers").
+    fn has(&self) -> impl Future<Output = Result<Has>> + Send;
     /// The resource keys a list entry's value names.
     fn list(&self, value: &[u8]) -> Result<BTreeSet<String>>;
     /// What of `key` is on this host now.
@@ -100,6 +113,10 @@ pub const WATCH_RETRY: Duration = Duration::from_secs(1);
 /// How often the host loop looks for VMs that run here with no task, once it
 /// has read its list.
 pub const LOOK: Duration = Duration::from_secs(60);
+/// How often the host loop says what the machine has, and settles the steps of
+/// resources that are no longer here. The controller places nothing on a
+/// machine that has missed two (`nl_vm_placement::pick::QUIET_MS`).
+pub const CHECK: Duration = Duration::from_secs(120);
 /// How often the action log is checkpointed, so a restart reads only from
 /// the oldest open intent.
 pub const CHECKPOINT: Duration = Duration::from_secs(600);
@@ -115,12 +132,33 @@ pub struct Config {
     /// This driver process's own id, new each time it starts. Its claims
     /// name the host too ([`Config::holder`]).
     pub owner: String,
+    /// Which of the machines that had this name: 32 hex digits, from its node
+    /// certificate (0009). The controller checks it against who publishes.
+    pub incarnation: String,
     pub tenant: String,
+    /// Where the driver's claims, action log and observed entries are: the
+    /// namespace that the machine's felixd agent is a node of.
     pub namespace: String,
+    /// Where the controller runs, [`SYSTEM`]: the driver reads what is wanted
+    /// there, writes its events there, and has no other right (0019).
+    pub control: String,
+    /// Where the desired state is there: [`placement`].
+    pub place: Place,
     pub timing: LeaseTiming,
     /// A directory the driver keeps across restarts, on the machine's own
     /// disk: what it must not forget, such as the newest host list acted on.
     pub state: std::path::PathBuf,
+}
+
+/// The namespace of NineLives' own programs (0019).
+pub const SYSTEM: &str = "system";
+
+/// The view of the controller that places VMs and volumes.
+pub fn placement() -> Place {
+    Place::View {
+        controller: "vm-placement".to_owned(),
+        view: "desired".to_owned(),
+    }
 }
 
 impl Config {
@@ -158,7 +196,7 @@ pub fn placed_keys<P: HostPlugin>(
 ) -> Result<BTreeSet<String>> {
     Ok(match entry {
         desired::Desired::Set { value, .. } => plugin.list(value)?,
-        desired::Desired::Deleted => BTreeSet::new(),
+        desired::Desired::Deleted { .. } => BTreeSet::new(),
     })
 }
 
@@ -258,9 +296,10 @@ impl Stops {
 }
 
 /// The host's list read again, for [`Stops`]: its keys if the read found it
-/// at `at_least` or newer, the empty list if it found none and the list
-/// followed is a delete, `None` otherwise (an error, an older version, or no
-/// entry where there should be one).
+/// at `at_least` or newer, the empty list if it found a delete as new or, in a
+/// place that has none, no entry where the list followed is a delete. `None`
+/// otherwise (an error, an older version, or no entry where there should be
+/// one).
 async fn read_again<P: HostPlugin>(
     plugin: &P,
     source: &impl desired::Source,
@@ -269,16 +308,49 @@ async fn read_again<P: HostPlugin>(
     deleted: bool,
 ) -> Option<BTreeSet<String>> {
     match source.get(key).await {
-        Ok(Some((version, value))) if version >= at_least => {
+        Ok(Found::Set { version, value }) if version >= at_least => {
             placed_keys(plugin, &desired::Desired::Set { version, value }).ok()
         }
-        Ok(None) if deleted => Some(BTreeSet::new()),
+        Ok(Found::Deleted { version }) if version >= at_least => Some(BTreeSet::new()),
+        Ok(Found::Absent) if deleted => Some(BTreeSet::new()),
         Ok(_) => None,
         Err(error) => {
             tracing::warn!(error = %format!("{error:#}"), "the host's list could not be read again");
             None
         }
     }
+}
+
+/// The event that says what the machine `config.host` has for the plugin
+/// `name`, as the status of its host claim, held at `epoch`.
+pub fn machine_event(config: &Config, name: &str, epoch: u64, mut has: Has) -> Event {
+    has.insert("incarnation".to_owned(), config.incarnation.clone().into());
+    Event {
+        resource: list_key(&config.host, name),
+        observed: Observed {
+            status: has.into(),
+            acted_on: 0,
+            epoch,
+            host: config.host.clone(),
+        },
+    }
+}
+
+/// Says what the machine `has` for the plugin `name`.
+async fn say(
+    has: Result<Has>,
+    config: &Config,
+    name: &str,
+    epoch: u64,
+    events: &impl Events,
+) -> Result<()> {
+    let has = has.context("what the machine has")?;
+    let event = machine_event(config, name, epoch, has);
+    events
+        .publish(&event.resource, event.encode())
+        .await
+        .context("saying what the machine has")?;
+    Ok(())
 }
 
 /// What a VM's task needs of Felix: its claim, who holds it when this
@@ -445,6 +517,11 @@ impl Roster {
         self.listed.contains(key).then(|| (key.to_owned(), true))
     }
 
+    /// Whether `key` has a task, or is to get one.
+    pub fn has(&self, key: &str) -> bool {
+        self.listed.contains(key) || self.tasks.contains_key(key)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }
@@ -502,7 +579,8 @@ fn desired_source(client: &Arc<Client>, config: &Config) -> desired::Felix {
     desired::Felix {
         client: client.clone(),
         tenant: config.tenant.clone(),
-        namespace: config.namespace.clone(),
+        namespace: config.control.clone(),
+        place: config.place.clone(),
     }
 }
 
@@ -642,6 +720,11 @@ pub async fn run<P: HostPlugin>(
     plugin: Arc<P>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    anyhow::ensure!(
+        config.incarnation.len() == 32 && config.incarnation.bytes().all(hex),
+        "the machine's incarnation is not 32 of 0 to 9 and a to f"
+    );
     let hosts = claimer(&client, &config, "", DRIVER_HOSTS, DRIVER_HOST_EPOCHS);
     let host_key = host_claim_key(&config.host, plugin.name());
     let Some(host) = claim_host(&hosts, &host_key, &mut stop).await else {
@@ -653,7 +736,17 @@ pub async fn run<P: HostPlugin>(
         let stream =
             actions::Felix::under(&client, &config.tenant, &config.namespace, &host).await?;
         let (log, _open) = ActionLog::open(stream, &host, &config.holder()).await?;
-        let events = FelixEvents::under(&client, &config.tenant, &config.namespace, &host).await?;
+        let events = FelixEvents::of(&client, &config.tenant, &config.control, &host)?;
+        // Before anything else of this driver's on that stream: until then the
+        // controller doesn't know who this is.
+        say(
+            plugin.has().await,
+            &config,
+            plugin.name(),
+            host.epoch,
+            &events,
+        )
+        .await?;
         std::fs::create_dir_all(&config.state)
             .with_context(|| format!("{}", config.state.display()))?;
         let floor = read_floor(&floor_path)?;
@@ -685,7 +778,7 @@ pub async fn run<P: HostPlugin>(
         log: log.clone(),
         reporter: Arc::new(Reporter {
             host: config.host.clone(),
-            events,
+            events: events.clone(),
         }),
         claimer: claimer(
             &client,
@@ -720,6 +813,8 @@ pub async fn run<P: HostPlugin>(
     let mut checkpoint = tokio::time::interval(CHECKPOINT);
     checkpoint.tick().await;
     let mut look = tokio::time::interval(LOOK);
+    let mut check = tokio::time::interval(CHECK);
+    check.tick().await;
     // Nothing runs here unlisted until a list was read: the newest one read,
     // its version (the delete's offset for a delete), and whether it is one.
     let mut list: Option<(BTreeSet<String>, u64, bool)> = None;
@@ -762,7 +857,7 @@ pub async fn run<P: HostPlugin>(
                 if let Err(error) = raise_floor(&floor_path, version) {
                     tracing::warn!(error = %format!("{error:#}"), "the host's list version was not kept");
                 }
-                let deleted = matches!(entry, desired::Desired::Deleted);
+                let deleted = matches!(entry, desired::Desired::Deleted { .. });
                 // VMs taken off wait for the look, which reads the list
                 // again before it stops one; new ones start now.
                 let doubtful = stops.doubtful(&now, roster.listed(), &[]);
@@ -801,6 +896,19 @@ pub async fn run<P: HostPlugin>(
                 stops.ended(&key);
                 if let Some(order) = roster.ended(&key) {
                     spawn(&mut roster, &mut tasks, &mut ids, order);
+                }
+            }
+            _ = check.tick() => {
+                let has = plugin.has().await;
+                if let Err(error) = say(has, &config, plugin.name(), host.epoch, &events).await {
+                    tracing::warn!(error = %format!("{error:#}"), "the controller was not told what the machine has");
+                }
+                // A resource's own task settles its steps. Those of one that
+                // moved away would stay open, and no checkpoint pass them.
+                if list.is_some()
+                    && let Err(error) = settle_others(plugin.as_ref(), &log, |key| roster.has(key)).await
+                {
+                    tracing::warn!(error = %format!("{error:#}"), "steps of resources that are not here stay open");
                 }
             }
             _ = checkpoint.tick() => {

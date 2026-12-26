@@ -72,6 +72,25 @@ fn vm_qemus_limits_and_unknown_fields_are_refused() {
         with(&|v| v["nics"][0]["network"] = json!("Prod")),
         Err(BodyError::Limit(_))
     ));
+    // A fixed address is one card's, and is one.
+    let two = |a: &str, b: &str| {
+        with(&|v| {
+            v["nics"] = json!([{"network": "prod", "address": "10.20.0.40"},
+                {"network": a, "address": b}, {"network": "prod"}, {"network": "prod"}]);
+        })
+    };
+    assert!(two("prod", "10.20.0.41").is_ok());
+    assert!(two("lab", "10.20.0.40").is_ok());
+    assert!(matches!(
+        two("prod", "10.20.0.40"),
+        Err(BodyError::Limit(_))
+    ));
+    for bad in ["10.20.0", "10.20.0.40/24", "", "fd00::1"] {
+        assert!(
+            matches!(two("prod", bad), Err(BodyError::Shape(_))),
+            "{bad}"
+        );
+    }
     // The seed takes a disk's place.
     assert!(matches!(
         with(
@@ -123,11 +142,31 @@ fn volume_bodies() {
     assert_eq!(grow(&json!({"size_gib": 200})).unwrap().size_gib, 200);
     assert!(grow(&json!({})).is_err());
     assert!(empty(&json!({})).is_ok());
-    assert!(volume_name_ok(&"a".repeat(80)) && !volume_name_ok(&"a".repeat(81)));
+    assert!(volume_name_ok(&"a".repeat(64)) && !volume_name_ok(&"a".repeat(65)));
     assert!(!volume_name_ok("") && !volume_name_ok("pg_data"));
     // A disk that names a volume adds nothing to what the VM needs.
     let ask = vm(&json!({"vcpus": 1, "memory_mib": 512,
         "disks": [{"size_gib": 2, "boot": true}, {"volume": "pgdata", "serial": "pg"}]}))
     .unwrap();
     assert_eq!(ask.need().pool_bytes, (2 << 30) + crate::VARS_BYTES);
+}
+
+/// The disks of two VMs whose long names begin alike still get names that a
+/// path takes. Which are free is for the controller to look up.
+#[test]
+fn a_disks_default_name_fits_whatever_the_vms_is() {
+    assert_eq!(default_name("web-1", 0), "web-1-disk0");
+    let long = "a".repeat(64);
+    for (vm, n) in [
+        ("a", 0),
+        (&long[..58], 0),
+        (&long, 0),
+        (&long, 12),
+        (&long, 5000),
+    ] {
+        let name = default_name(vm, n);
+        assert!(volume_name_ok(&name), "{name}");
+        assert!(name.ends_with(&format!("-disk{n}")));
+    }
+    assert_eq!(default_name(&long[..58], 7).len(), 64);
 }

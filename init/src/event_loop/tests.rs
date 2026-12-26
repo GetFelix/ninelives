@@ -118,8 +118,12 @@ impl Os for FakeOs {
         self.fingerprint_unreadable.map_or(Ok(()), Err)
     }
 
-    fn read_block(&mut self, service: &'static str, dir: &'static str) -> Result<(), &'static str> {
-        self.calls.push(Call::ReadBlock(service, dir));
+    fn read_block(
+        &mut self,
+        service: &'static str,
+        block: crate::provisioning::Provisions,
+    ) -> Result<(), &'static str> {
+        self.calls.push(Call::ReadBlock(service, block.dir));
         self.block_unreadable.map_or(Ok(()), Err)
     }
 
@@ -343,7 +347,10 @@ fn a_block_that_cannot_be_read_is_recorded() {
         now,
         vec![Action::ReadBlock {
             service: "issuer-provision",
-            dir: "issuer",
+            block: crate::provisioning::Provisions {
+                dir: "issuer",
+                header: b"nl-issuer provisioning block v1",
+            },
         }],
     );
     let read = os

@@ -131,7 +131,9 @@ fn a_production_init_refuses_the_test_images_config() {
     let problems: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
     assert!(problems.iter().all(|l| l.contains("probe-sysctl")), "{err}");
     assert!(
-        err.contains("only the firewall, time and network services may hold capabilities"),
+        err.contains(
+            "only the firewall, time, network and net-bridge services may hold capabilities"
+        ),
         "{err}"
     );
 }

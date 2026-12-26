@@ -57,6 +57,11 @@ pub use pause::{LONGEST_PAUSE, Pause, Paused, Refused, TEND};
 pub const STEADY: Duration = Duration::from_secs(600);
 /// How long a kill waits for the slot's launcher to say that QEMU is gone.
 pub const KILL_WAIT: Duration = Duration::from_secs(5);
+/// How long after the last try a guest that QEMU holds still for want of
+/// room on the machine is let go on to try its write again. QEMU keeps the
+/// write and tries it at `cont`, so once there is room the guest goes on
+/// with nothing lost; while there is none, it is held again at once.
+pub const FULL_AGAIN: Duration = Duration::from_secs(10);
 
 /// A plugin refused the driver's epoch for a VM: a newer holder has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,14 +128,76 @@ pub trait Taps: Send + Sync {
     fn close(&self, vm: &VmId, epoch: u64) -> impl Future<Output = Result<()>> + Send;
 }
 
+/// What one VM's QEMU may use, set on its slot's group before each start
+/// (0017: the slot's limit files are the service's). The pool's ceiling
+/// still holds every slot together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// `memory.max`, in bytes: the guest's memory and QEMU's own beside it.
+    pub memory: u64,
+    /// `cpu.max`'s quota, in microseconds of each [`CPU_PERIOD_US`].
+    pub cpu_quota_us: u64,
+    /// `pids.max`: QEMU's threads.
+    pub pids: u32,
+}
+
+/// `cpu.max`'s period.
+pub const CPU_PERIOD_US: u64 = 100_000;
+/// What QEMU holds beside the guest's memory, at least: its own code and
+/// heap, the firmware, the devices' and disks' buffers, KVM's tables.
+const QEMU_MEMORY_MIB: u64 = 512;
+/// Threads beside the vCPUs: the main loop, RCU, the disks' worker pool
+/// (QEMU's default of 64 per context, two contexts) and room to spare. A
+/// thread QEMU can't make ends it, so this errs high.
+const QEMU_THREADS: u32 = 256;
+
+impl Limits {
+    /// For `spec`: its memory, plus QEMU's own 512 MiB and a sixteenth
+    /// for what grows with the guest's memory (its page tables, the
+    /// dirty-page maps); its vCPUs, plus one for the main loop and I/O
+    /// threads; its vCPUs and QEMU's other threads.
+    #[must_use]
+    pub fn of(spec: &VmSpec) -> Self {
+        let mib = u64::from(spec.memory_mib);
+        let vcpus = u64::from(spec.vcpus);
+        // A spec's memory is at most a few TiB and its vCPUs a u16, so
+        // none of these comes near a u64's or u32's end.
+        Self {
+            memory: mib
+                .saturating_add(QEMU_MEMORY_MIB)
+                .saturating_add(mib.div_ceil(16))
+                .saturating_mul(1 << 20),
+            cpu_quota_us: vcpus.saturating_add(1).saturating_mul(CPU_PERIOD_US),
+            pids: QEMU_THREADS.saturating_add(u32::from(spec.vcpus)),
+        }
+    }
+
+    /// Writes them into `slot`'s group under `children`.
+    pub fn write(&self, children: &Path, slot: u16) -> std::io::Result<()> {
+        let group = children.join(slot.to_string());
+        for (file, text) in [
+            ("memory.max", self.memory.to_string()),
+            ("cpu.max", format!("{} {CPU_PERIOD_US}", self.cpu_quota_us)),
+            ("pids.max", self.pids.to_string()),
+        ] {
+            std::fs::write(group.join(file), text).map_err(|e| {
+                std::io::Error::new(e.kind(), format!("{}: {e}", group.join(file).display()))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// The child pool, as the host needs it: [`PoolLauncher`] is the live one.
 pub trait Launcher: Send + Sync {
-    /// Starts QEMU with `args` and `fds`: its slot, and its exit to come.
-    /// `note` is told the slot before anything starts there.
+    /// Starts QEMU with `args` and `fds`, in a slot whose group gets
+    /// `limits` before anything starts there: its slot, and its exit to
+    /// come. `note` is told the slot before anything starts there.
     fn start(
         &self,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> impl Future<Output = Result<(u16, oneshot::Receiver<Exit>), PoolError>> + Send;
@@ -168,9 +235,17 @@ impl Launcher for PoolLauncher {
         &self,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
+        // The limits go on once the slot is picked and before the start is
+        // sent; a slot whose limits can't be written starts nothing.
+        let children = self.children.clone();
+        let note: Note = Box::new(move |slot| {
+            limits.write(&children, slot)?;
+            note(slot)
+        });
         let child = self.pool.start_picked(args, fds, note, pick).await?;
         Ok((child.slot, child.exited))
     }
@@ -238,6 +313,8 @@ enum ExitState {
     Exited {
         at: u64,
         asked: bool,
+        /// The guest powered itself off: QEMU exited 0 with nobody asking.
+        by_guest: bool,
     },
 }
 
@@ -271,6 +348,9 @@ pub struct QemuHost<L, V, T> {
     pauses: Arc<Mutex<BTreeSet<String>>>,
     /// The VMs of copies that stand still for want of room ([`Self::tend`]).
     stands: Arc<Mutex<BTreeSet<String>>>,
+    /// When the driver last let each VM that QEMU held still, since a write
+    /// found no room, go on to try it again ([`FULL_AGAIN`]).
+    full: Mutex<BTreeMap<String, u64>>,
     /// What this driver does of copies, by key.
     copies: Mutex<BTreeMap<String, copying::Copying>>,
     clock: Instant,
@@ -482,6 +562,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             pins: Arc::new(Mutex::new(BTreeMap::new())),
             pauses: Arc::new(Mutex::new(BTreeSet::new())),
             stands: Arc::new(Mutex::new(BTreeSet::new())),
+            full: Mutex::new(BTreeMap::new()),
             copies: Mutex::new(BTreeMap::new()),
             clock: Instant::now(),
             adopted: std::sync::atomic::AtomicBool::new(false),
@@ -746,6 +827,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             let exited = ExitState::Exited {
                 at: now,
                 asked: false,
+                by_guest: false,
             };
             let exit = if busy.contains(&slot) {
                 match self.launcher.adopt(slot).await {
@@ -805,15 +887,22 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     }
 
     /// The VM's QEMU is gone: its record goes, and an exit nobody asked for
-    /// counts as a crash.
-    fn ended(&self, id: &VmId, vm: &mut Vm) {
+    /// counts as a crash, unless QEMU exited 0, which it does only when its
+    /// guest powered off (F6): that is the guest's own stop.
+    fn ended(&self, id: &VmId, vm: &mut Vm, exit: Option<Exit>) {
         let now = self.now();
         let asked = vm.stopping.is_some();
-        vm.exit = ExitState::Exited { at: now, asked };
+        let by_guest = !asked && exit == Some(Exit::Code(0));
+        vm.exit = ExitState::Exited {
+            at: now,
+            asked,
+            by_guest,
+        };
         let _ = drop_record_of(&self.dir(id), vm.slot);
+        Self::lock(&self.full).remove(id.as_str());
         let ran = Duration::from_millis(now.saturating_sub(vm.since));
         let mut crashes = Self::lock(&self.crashes);
-        if asked {
+        if asked || by_guest {
             crashes.remove(id.as_str());
         } else {
             let n = crashes.entry(id.as_str().to_owned()).or_insert(0);
@@ -845,8 +934,8 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                 ExitState::Exited { .. } => return false,
             };
             match rx.try_recv() {
-                Ok(_) => {
-                    self.ended(id, vm);
+                Ok(exit) => {
+                    self.ended(id, vm, Some(exit));
                     return false;
                 }
                 Err(oneshot::error::TryRecvError::Empty) => return true,
@@ -873,7 +962,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                 vm.exit = ExitState::Orphaned;
                 return true;
             }
-            self.ended(id, vm);
+            self.ended(id, vm, None);
         }
         false
     }
@@ -889,7 +978,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             && vm.slot == slot
             && matches!(vm.exit, ExitState::Orphaned)
         {
-            self.ended(id, vm);
+            self.ended(id, vm, None);
         }
         false
     }
@@ -980,27 +1069,40 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 disks_open,
                 spec: None,
                 stands: false,
+                by_guest: false,
+                full: false,
                 now: self.now(),
             });
         }
         // Running: does it answer?
-        let answers = if runs {
+        let (answers, full) = if runs {
             let (pauses, stands) = (self.pauses.clone(), self.stands.clone());
             let name = id.as_str().to_owned();
-            qmp_session(self.dir(id).join("qmp.sock"), move |s| {
-                pause::look(s, &[&pauses, &stands], &name)
+            let now = self.now();
+            let again = Self::lock(&self.full).get(id.as_str()).is_none_or(|tried| {
+                Duration::from_millis(now.saturating_sub(*tried)) >= FULL_AGAIN
+            });
+            let state = qmp_session(self.dir(id).join("qmp.sock"), move |s| {
+                pause::look(s, &[&pauses, &stands], &name, again)
             })
-            .await
-            .map(|state| state != RunState::Shutdown)
-            .unwrap_or(false)
+            .await;
+            if matches!(state, Ok((_, true))) {
+                Self::lock(&self.full).insert(id.as_str().to_owned(), now);
+            }
+            let state = state.map(|(state, _)| state);
+            let full = matches!(state, Ok(RunState::IoError));
+            (state.is_ok_and(|s| s != RunState::Shutdown), full)
         } else {
-            false
+            (false, false)
         };
         let mut vms = Self::lock(&self.vms);
         let crashes = Self::lock(&self.crashes)
             .get(id.as_str())
             .copied()
             .unwrap_or(0);
+        let by_guest = vms
+            .get(id.as_str())
+            .is_some_and(|vm| matches!(vm.exit, ExitState::Exited { by_guest: true, .. }));
         let (qemu, spec) = match vms.get_mut(id.as_str()) {
             None => (Qemu::Absent, None),
             Some(vm) => {
@@ -1008,9 +1110,16 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                     vm.answered = true;
                 }
                 let qemu = match (&vm.exit, vm.stopping) {
-                    (ExitState::Exited { at, asked }, _) => Qemu::Exited {
+                    (
+                        ExitState::Exited {
+                            at,
+                            asked,
+                            by_guest,
+                        },
+                        _,
+                    ) => Qemu::Exited {
                         at: *at,
-                        asked: *asked,
+                        asked: *asked || *by_guest,
                     },
                     (_, Some(since)) => Qemu::Stopping { since },
                     (_, None) if vm.answered => Qemu::Running {
@@ -1029,6 +1138,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             crashes,
             disks_open,
             spec,
+            by_guest,
+            full,
             stands: runs
                 && self
                     .stands
@@ -1222,7 +1333,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 Ok(())
             })
         };
-        let (slot, exited) = match self.launcher.start(args, fds, note, pick).await {
+        let limits = Limits::of(spec);
+        let (slot, exited) = match self.launcher.start(args, fds, limits, note, pick).await {
             Ok(started) => started,
             // Whether it started is not known: the record stays for the
             // next driver.

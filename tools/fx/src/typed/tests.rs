@@ -349,8 +349,12 @@ fn out(name: &str, key: &str, value: &Value) -> Vec<u8> {
 struct System {
     log: RefCell<MemLog>,
     intake: RefCell<Vec<Value>>,
-    /// The controller's answer to the next request.
+    /// The controller's answer to every request but the next.
     answer: Value,
+    /// Its answer to the next.
+    next: RefCell<Option<Value>>,
+    /// Whether the library has every image, uploaded.
+    images: bool,
 }
 
 impl System {
@@ -375,6 +379,8 @@ impl System {
             log: RefCell::new(log),
             intake: RefCell::new(vec![json!({})]),
             answer,
+            next: RefCell::default(),
+            images: false,
         }
     }
 }
@@ -384,8 +390,15 @@ impl Log for System {
         self.log.borrow().page(stream, from, end).await
     }
 
-    async fn cache_get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, ReadError> {
-        panic!("no cache is read")
+    async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        assert_eq!((cache, key), ("views", "images/out/image/public/debian-13"));
+        let record = json!({"format": 1, "id": "ab".repeat(32), "kind": "disk", "length": 1,
+            "bytes": 1, "owner": "ann", "made": 0, "state": "uploaded"});
+        let entry = felixd_core::views::Entry {
+            at: 0,
+            value: felixd_core::views::Value::Payload(record.to_string().into_bytes()),
+        };
+        Ok(self.images.then(|| entry.encode()))
     }
 
     async fn tail(&self, stream: &StreamRef) -> Result<u64, ReadError> {
@@ -412,15 +425,16 @@ impl Requests for System {
         let mut log = self.log.borrow_mut();
         let decision = json!({"format": 1, "request": tail, "id": "x", "outcome": "granted",
             "type": request["type"], "key": request["key"], "body": request["body"]});
-        log.put(DECIDED, 1, out("out", "x", &decision));
+        log.put(DECIDED, tail, out("out", "x", &decision));
         let answers = if request["type"].as_str().unwrap().contains("network/") {
             "wl.ipam.out"
         } else {
             PLACEMENT
         };
-        let mut answer = self.answer.clone();
+        let mut answer = self.next.take().unwrap_or(self.answer.clone());
         answer["request"] = json!(tail);
-        log.put(answers, 2, out("answers", "1", &answer));
+        let key = tail.to_string();
+        log.put(answers, 1 + tail, out("answers", &key, &answer));
         Ok(Published::Written(tail))
     }
 }
@@ -429,6 +443,45 @@ fn send_with(answer: Value, ask: &Ask) -> (Done, Vec<Value>) {
     let system = System::new(answer);
     let done = run(send(&system, &system, ask, Duration::from_secs(5))).unwrap();
     (done, system.intake.into_inner())
+}
+
+#[test]
+fn a_disk_from_an_image_waits_until_the_controller_has_heard_of_it() {
+    let asks = [
+        ask(
+            "volume",
+            &[
+                "create",
+                "a",
+                "--size",
+                "1GiB",
+                "--image",
+                "public/debian-13",
+            ],
+        ),
+        Ask::VmCreate {
+            name: "a".to_owned(),
+            body: json!({"vcpus": 1, "memory_mib": 512,
+                "disks": [{"size_gib": 1, "image": "public/debian-13"}, {"volume": "b"}]}),
+        },
+    ];
+    for ask in asks {
+        for (images, word, sent) in [
+            (true, "no_image", 2),
+            (true, "image_not_ready", 2),
+            // It is no matter of time.
+            (true, "no_room", 1),
+            (false, "no_image", 1),
+        ] {
+            let mut system = System::new(json!({"format": 1, "outcome": "made"}));
+            let not_yet = json!({"format": 1, "outcome": "refused", "word": word, "reason": "r"});
+            system.next.replace(Some(not_yet));
+            system.images = images;
+            let done = run(send(&system, &system, &ask, Duration::from_secs(5))).unwrap();
+            assert_eq!(done.code(), u8::from(sent == 1), "{word}");
+            assert_eq!(system.intake.borrow().len(), 1 + sent, "{word}");
+        }
+    }
 }
 
 #[test]
@@ -615,6 +668,8 @@ fn with_network(record: &Value) -> System {
         log: RefCell::new(log),
         intake: RefCell::new(vec![json!({})]),
         answer: json!({"format": 1, "network": "lab", "outcome": "written"}),
+        next: RefCell::default(),
+        images: false,
     }
 }
 

@@ -1,6 +1,6 @@
 # VM console (`nl-vm-console`)
 
-Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). The proxy's sessions, its messages, and the driver's console socket with both consoles are built in [`plugins/vm-console/`](../../plugins/vm-console/), the VM driver and vm-qemu; the service on the Felix streams, `fx vm console` and mission control's viewer are not. The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
+Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). Built: the proxy's sessions, its messages, the driver's console socket with both consoles (in [`plugins/vm-console/`](../../plugins/vm-console/), the VM driver and vm-qemu), the `nl-vm-console` program over Felix, and `fx vm console` with `--screen`. Not yet: the program in the compute image, its identity from the issuer, the streams' creation, `fx grant` for `vm.console`, and mission control's viewer ([Where it runs](#where-it-runs-and-as-whom)). The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
 
 ## What it does
 
@@ -71,7 +71,8 @@ leaves the list (`moved`).
 
 ### The session streams (person to proxy)
 
-Per VM, in the plugin's namespace:
+Per VM, in `system`, where the VM controllers run and an operator writes
+people's `vm.*` grants (0019, 0036):
 
 | Stream | Who writes | Who reads |
 |---|---|---|
@@ -117,12 +118,65 @@ On start, the proxy reads `sessions` for sessions its machine opened with
 no close record and writes one for each (`restart`): their descriptors went with
 the old process.
 
+### Where it runs, and as whom
+
+`nl-vm-console` is one program on each compute machine, beside the VM
+driver, under a user of its own with no capabilities. Its flags are the
+driver's console socket (`--socket`, the vm-qemu service's run directory's
+`console`) and the session streams' namespace (`--namespace`, `system`);
+its environment is the other compute services': `FELIXD_NODE_ID`, which
+each record names as its machine, and Felix's settings and its own
+credential files. It connects as its own principal with `publishers` asked
+for, reads `sessions` whole and closes what this machine's last start left
+open, and only then serves. A read of `sessions` that fails is tried again
+every 5 s, serving nothing meanwhile.
+
+Its Felix rights, all in `system`: `stream.subscribe` on
+`plg.vm.console.*.in`, `stream.publish` on `plg.vm.console.*.out`, and
+`stream.publish` and `stream.subscribe` on `plg.vm.console.sessions`.
+Felix's rules name streams, not machines, so every compute machine's
+proxy may read every VM's `in` and write every VM's `out`, as every
+machine's driver may read every VM's desired entry. A machine taken over
+could read what people type into other machines' VMs and show them false
+output; it still cannot reach another machine's QEMU, and the open records
+are written by the machine that served each session. Narrowing that needs
+a right per machine's VMs, which Felix does not have.
+
+The `vm.console` grant is two Felix rules for a person or a group, written
+by an operator: `stream.publish` on `stream:<t>/system/plg.vm.console.<vm>.in`
+and `stream.subscribe` on `stream:<t>/system/plg.vm.console.<vm>.out`, with
+`<vm>` a name or a pattern. It is not a request through admission: nothing
+is decided per byte. Both rules are needed; the second alone reads what
+every session of that VM shows.
+
+**Not yet:**
+
+- **The program in the compute image** (init service, user, group,
+  seccomp filter, `--console-proxy` on the VM driver, the console socket's
+  directory reachable by the proxy's group, the build with `--features
+  felix`).
+- **Its identity**: a service `vm-console` at the issuer and the join, with
+  its own certificate and Felix token renewed as the drivers' are, and the
+  rights above in the seed.
+- **The streams' creation.** Felix serves no stream it was not asked to
+  create, and nothing creates a VM's `in` and `out` or `sessions` yet.
+  `sessions` is one durable stream a new cluster's start can create.
+  Each VM's pair, in memory and kept for minutes, wants a creator that
+  holds `stream.create` over `plg.vm.console.*` in `system`; the proxy
+  itself, when its driver first lists the VM, is the narrowest one, with a
+  control plane token that has that right alone.
+- **`fx grant` for `vm.console`**, writing the two rules above.
+- Mission control's viewer.
+
 ### fx
 
-`fx vm console <vm> [--screen]` opens a session and connects it to the
-terminal (serial), or prints a local RFB address for a viewer of the
-person's choice to connect to, bound to 127.0.0.1 on the person's
-computer (screen). `Ctrl-]` closes a serial session.
+`fx vm console <vm> [--screen [--port <n>]]` opens a session and connects
+it to the terminal (serial), or listens on 127.0.0.1 on the person's
+computer, at `--port` or one the system picks, for one RFB viewer of the
+person's choice (screen). The serial session puts the terminal in raw mode;
+`Ctrl-]` leaves it, and the terminal is put back on every way out. fx sends
+`alive` every 30 s and waits 30 s for the answer to `open`. The steps,
+refusals and exit statuses are in [fx.md](fx.md#fx-vm-console).
 
 ## Invariants
 
@@ -172,6 +226,8 @@ computer (screen). `Ctrl-]` closes a serial session.
 | Test | Where |
 |---|---|
 | The message codecs, each refusal and the session state machine (open record before `opened`, other principals dropped, idle, close) | Unit, against fake streams and a fake driver |
+| The program: old sessions closed as `restart` before any is served, and only this machine's; a serial session through a real driver socket to a fake QEMU, carried both ways; another principal's bytes never reach the guest; the close record before `closed`; a VM the driver lists but will not hand over fails with both records; a start that cannot read `sessions` serves nothing until it can | Unit (`program`), against fake Felix streams |
+| `fx vm console`: `open` first and its own answer, refusals, framing, `Ctrl-]`, `alive`, the proxy's `closed`, the console's one write | Unit (fx's `console`), against fake streams |
 | The driver answers `console` only for a VM it runs; `screen` adds a VNC client through `add_client` | Unit, against the driver's fakes |
 | A serial session in the test image: the login prompt comes back over `out` | The test image, with the driver, the proxy and a broker |
 | A screen session gets an RFB handshake | The test image |

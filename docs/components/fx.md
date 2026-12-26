@@ -116,6 +116,7 @@ refused. A path names exactly one stream.
 | `fx cluster init` | What `fx cluster token` reads, for both audiences | Nothing itself: with `--yes`, it runs `felixd init`, which creates the namespace, its caches and grants and admission's spec | [`fx cluster`](#fx-cluster) |
 | `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
 | `fx vm import <backup or export> --dry-run` | A Proxmox backup, or an `.ova` or `.ovf`, on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
+| `fx vm console <vm> [--screen [--port <n>]]` | The VM's `plg.vm.console.<vm>.out` in `system`, from its tail | The session's `open`, `data`, `alive` and `close` on `plg.vm.console.<vm>.in` in `system` | [`fx vm console`](#fx-vm-console), [vm-console.md](vm-console.md) |
 
 How `fx at`, `fx what-if` and `fx run` reuse felixd's code is below.
 
@@ -828,7 +829,36 @@ admission rejected it, or it was not settled, as for `fx run`; 2 for a usage,
 settings or connection error, a wrong form, or an entry or a module that
 cannot be started anywhere.
 
-### The `why` walk
+### `fx vm console`
+
+`fx vm console <vm>` opens the VM's serial console in the terminal;
+`--screen` its screen, for a VNC viewer of the person's choice
+([vm-console.md](vm-console.md)). The bytes go over Felix, as the person:
+
+1. fx subscribes to `plg.vm.console.<vm>.out` in `system` from its tail, so
+   the answer is not missed, and picks a session id of 16 random bytes.
+2. It sends `open` on `plg.vm.console.<vm>.in` and waits up to 30 s for the
+   proxy's `opened` or `closed` for that id, skipping every other session's.
+   A publish Felix refuses says which grant it takes; `closed` says why
+   (`busy`, `moved`, `failed`); no answer says the VM may not be running or
+   its machine's console service may be down. Each exits 1.
+3. Serial: the terminal goes raw, so every key, Ctrl-C too, goes to the VM
+   as `data` (up to 64 KiB a message), and what the proxy sends for this
+   session is written to standard output. `Ctrl-]` sends what came before it
+   and `close`, and fx exits 0. So does the end of standard input, and
+   SIGINT, SIGTERM or SIGHUP from outside. `alive` goes out every 30 s. A
+   `closed` from the proxy (`idle`, `moved`, `gone`, `restart`) ends it with
+   its reason, exit 1; Felix refusing a write or ending the subscription,
+   exit 2. The terminal is put back on each of these ways out, after what
+   came before the end is shown.
+4. Screen: fx binds `127.0.0.1` at `--port` (1024 to 65535) or one the
+   system picks, prints the address, takes one viewer and stops listening,
+   then opens the session and carries the viewer's bytes both ways, with no
+   escape byte. The viewer closing, or Ctrl-C, sends `close`.
+
+Standard input that is not a terminal is read as it is, with no raw mode,
+so a script can type into a console.
+
 
 For a record at offset `o` on workload `W`'s output stream:
 
@@ -1191,7 +1221,11 @@ without the fields this fx does not know.
   a library entry names. A start that is refused has written nothing. `fx
   bind` and `fx unbind` use the third: one request on `sys.names.in`, written
   only after the request passes the name service's own checks that need
-  neither the requester nor the tree. No command writes a spec, a lease, a
+  neither the requester nor the tree. `fx vm console` writes through its
+  own adapter (`console/link.rs`), which has one write, a publish on the
+  VM's `plg.vm.console.<vm>.in` in `system`, and one read, a subscription
+  to its `out`; only `console.rs` calls it, with a session's four messages.
+  No command writes a spec, a lease, a
   workload's streams, the tree or any other cache, and the read-only commands
   cannot reach either adapter. `fx cluster init` writes nothing itself: it
   runs `felixd init`, the one program fx starts, only from `cluster.rs`, with
@@ -1320,6 +1354,11 @@ grant that only an operator gives.
 target's stream or `cache.read` on its cache. `fx bind` and `fx unbind` need
 publish on `stream:t/n.sys/sys.names.in`, read on `wl.names.out` and
 `cache.read` on `workloads`.
+`fx vm console <vm>` needs `vm.console` on the VM, which is exactly
+`stream.publish` on `stream:t/system/plg.vm.console.<vm>.in` and
+`stream.subscribe` on `stream:t/system/plg.vm.console.<vm>.out`
+([vm-console.md](vm-console.md)). Both are needed: the second alone can
+read what every session of that VM shows, but opens none.
 
 ### Requirements and threats
 
@@ -1355,6 +1394,7 @@ answered by I2.
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
 | I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag but the drivers'; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the three writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the writes, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
+| I13, `fx vm console` | The console's adapter calls only a subscribe on the VM's `out` and an acknowledged publish on its `in`, in `system`, and only `console.rs` calls it; against fake streams: `open` goes first and waits for its own session's answer, skipping others'; a proxy's `busy`, no answer in 30 s and Felix refusing the publish each refuse with the reason or the grant it takes; keys go out as `data`, a paste over 64 KiB as two, `Ctrl-]` sends what came before it and `close` and nothing after; the screen carries that byte; `alive` every 30 s; the proxy's `closed` ends with its reason and sends nothing more; a refused write and an ended subscription stop it; the command table and its flags | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

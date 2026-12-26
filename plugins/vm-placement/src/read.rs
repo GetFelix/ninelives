@@ -93,7 +93,11 @@ pub fn input(e: &Event) -> Option<Input> {
     if let Some(id) = e.resource.strip_prefix(VOLUME) {
         let length = match e.status.get("state")?.as_str()? {
             "present" => Some(e.status.get("length")?.as_u64()?),
-            "absent" | "deleted" => None,
+            // Nothing that a VM can use. Not gone either: a driver that begins
+            // says so before it knows of the delete, and a volume that is off the
+            // list is let go of with whatever is left of it.
+            "absent" | "lost" => Some(0),
+            "deleted" => None,
             _ => return None,
         };
         let owner = e

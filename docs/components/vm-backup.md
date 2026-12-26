@@ -10,7 +10,7 @@ MinIO, Ceph's object gateway and the cloud providers' stores with one
 client. Snapshots come from `storage-local` (#336, part 1); which backups
 to keep is `plugins/vm-backup`'s retention (part 2).
 
-**Status:** design. Snapshots, retention and the controller's step are built; the rest below is not.
+**Status:** design. Snapshots, retention, the controller's step and its workload are built; the rest below is not.
 
 ## What it does
 
@@ -152,9 +152,52 @@ machine, and backups run in between, so a dead machine or a bucket that
 refuses deletes never stops them. A backup's id is its step's name and its
 time is its start report's on the log, which `nl-backup` writes in the
 manifest, so no machine's clock decides what retention prunes. A backup whose
-outcome comes after the controller let it go is still recorded. The request types for a schedule and for a backup
-now are not in admission's table yet (`ninelives:backup/schedule@1` and
-`backup/now@1` are proposed), nor is a restore.
+outcome comes after the controller let it go is still recorded.
+
+### As built: the controller's workload
+
+The controller runs as the felixd workload `vm-backup` in `system`
+([`system/controllers/vm-backup`](../../system/controllers/vm-backup/)), and
+`plugins/vm-backup`'s `workload` is what it reads and writes.
+
+| Request | Key | Body | Grant on the key |
+|---|---|---|---|
+| `ninelives:backup/schedule@1` | The VM | `{"every_s": 86400, "keep": {"last": 7, "daily": 7, "weekly": 4, "monthly": 6}}`, or `{"off": true}` | `vm.backup` |
+| `ninelives:backup/now@1` | The VM | `{}` | `vm.backup` |
+
+`every_s` is an hour to a year, and each count is at most 1,000. A schedule
+belongs to the VM's name: taking it away, or deleting the VM, keeps the
+backups there are, and a backup or prune runs only while the VM is on a
+machine. `plugins/vm-backup`'s `body` reads both bodies, for admission and
+for the controller alike.
+
+It reads admission's decisions, `vm/<name>` in vm-placement's output for the
+machine each VM is on, and `obs.vm-backup`, the backup drivers' events. A
+driver first says what its machine is, as the status of its claim
+`vm-backup.host.<host>` with the machine's incarnation; its events count
+only from the principal that gives (0009), and a step's only from the
+machine it was asked of, under the newest claim epoch heard. The steps run
+in storage-local's program on each machine, which holds the snapshots, so
+that principal is storage-local's service's. It writes:
+
+| Output | Key | Value |
+|---|---|---|
+| `desired` | `vm-backup.host.<host>` | `{"format": 1, "steps": [...]}`, the steps that machine's driver runs |
+| `desired` | `vm-backup.step.<step>` | `{"format": 1, "host", "what", "deadline_s"}`; `what` is `{"kind": "back_up", "vm", "backup"}`, `{"kind": "prune", "vm", "backups"}` or `{"kind": "collect"}`. Once its start report is taken it is written again with `"go": true` and `started_s`, the report's time on the log |
+| `out` | `backup/<vm>/<backup>` | `{"format": 1, "vm", "backup", "time"}`, taken out once pruned |
+| `out` | `schedule/<vm>` | The schedule, taken out with it |
+| `answers` | The request's offset | `{"format": 1, "request", "vm", "outcome"}`: `scheduled`, `unscheduled`, `asked`, `no_vm` (a backup now of a VM on no machine), `too_many` (past 8,192 schedules) or `invalid` |
+
+A step's driver reports its status `started`, and sends nothing to the
+bucket until its entry says `go`: no `go`, or the step off its machine's
+list, means that it does not begin. A backup's time is `started_s`. It ends with `backed_up`, `pruned`, `collected`, `failed`
+(with a `reason`) or `unknown`. A step leaves its machine's list once it
+ended, or once nothing of it can still be running. One record asks for at
+most 100 steps and lets go of at most 100, and a prune names at most 500
+backups; the next record, or the next prune, takes the rest. A backup let go
+of without an outcome waits a week for it. The driver that runs the
+steps on each machine (the snapshot, the pause, `nl-backup` with its
+descriptors) and restore are not built yet.
 
 ### Retention and collection
 

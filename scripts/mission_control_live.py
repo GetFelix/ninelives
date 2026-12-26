@@ -59,6 +59,14 @@ LEASE_S = 4
 SLACK_S = 6
 
 
+# The app asks the desktop for a file, or zenity where there is no desktop, as
+# here. This one keeps what it was asked and picks the module.
+PICKER = """#!/bin/sh
+printf '%s\\n' "$*" >> '{asked}'
+echo '{module}'
+"""
+
+
 def run(*args, check=True, **kwargs):
     done = subprocess.run([str(a) for a in args], capture_output=True, text=True, **kwargs)
     if check and done.returncode:
@@ -193,9 +201,14 @@ def start_entries(a, stack, env, work, admin, follow, processes):
         raise SystemExit("FAILED: a new name on a cluster that is up left something unchecked")
     follow.wait("the entry fx started runs", r"kiln-alert@node-\d:running", 60)
     alerts(stack, fx, env, "kiln-alert")
+    stop_entry(fx, env, follow)
     if not a.app:
         return
-    shot = screens(a, env, processes, ":98")
+    picker = work / "bin" / "zenity"
+    picker.parent.mkdir(exist_ok=True)
+    picker.write_text(PICKER.format(asked=picker.parent / "asked", module=(a.wasm / "counter.wasm").resolve()))
+    picker.chmod(0o755)
+    shot = screens(a, env | {"PATH": f"{picker.parent}:{env['PATH']}"}, processes, ":98")
     shot("9-library-entry", "threshold alert", "Threshold alert")
     # "Start", beside "See all", then the form: its name, and by Tab past the
     # stream, the copies, the number to read and the thing's name to the limit.
@@ -216,7 +229,50 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     shot("9d-started", page="boiler is started")
     alerts(stack, fx, env, "boiler-alert")
     shot("9e-running", "boiler-alert", "Programs")
+    # "Hide" folds the requests away from over the program, then its "Stop",
+    # which asks first. Its question has the focus, and Tab goes to its button.
+    shot("9f-room", (267, 717))
+    shot("9g-stop", (1210, 721))
+    since = time.time()
+    run("xdotool", "key", "--delay", "200", "Tab", "Return", env=shot.env)
+    follow.wait("no node has what the app stopped", r"boiler-alert@none:stopped", 30, since)
+    shot("9h-stopped", page="Programs")
+    run_module(shot, follow, picker.parent / "asked")
     shot.close()
+
+
+def run_module(shot, follow, asked):
+    """Runs the counter's module from its file, with the form on Run."""
+    # "Choose File".
+    shot("9i-module", "run", "Run")
+    shot("9j-picked", (338, 505))
+    if "*.wasm" not in (asked.read_text() if asked.exists() else ""):
+        raise SystemExit("FAILED: the app did not ask for a .wasm file")
+    # Over the name the file suggests, then the stream it reads.
+    run("xdotool", "key", "--delay", "200", "Tab", "ctrl+a", env=shot.env)
+    run("xdotool", "type", "tally", env=shot.env)
+    run("xdotool", "key", "Tab", env=shot.env)
+    run("xdotool", "type", "in", env=shot.env)
+    # Back in the name, where Return sends. Run is off until the page has asked
+    # the cluster about all of it.
+    run("xdotool", "key", "shift+Tab", env=shot.env)
+    time.sleep(10)
+    shot("9k-ready")
+    run("xdotool", "key", "Return", env=shot.env)
+    follow.wait("the module the app ran runs", r"tally@node-\d:running", 60)
+    shot("9l-accepted", page="Run")
+
+
+def stop_entry(fx, env, follow):
+    """Stops what fx started, and is refused somebody else's."""
+    other = subprocess.run([fx, "stop", "/proc/counter"], env=env, capture_output=True, text=True)
+    if other.returncode != 1 or "not_owner" not in other.stdout:
+        raise SystemExit(f"FAILED: another's program: {other.returncode}: {other.stdout}{other.stderr}")
+    since = time.time()
+    print(run(fx, "stop", "/proc/kiln-alert", env=env), flush=True)
+    follow.wait("no node has the stopped entry", r"kiln-alert@none:stopped", 30, since)
+    if "stopped already" not in run(fx, "stop", "/proc/kiln-alert", env=env):
+        raise SystemExit("FAILED: a stopped program was asked for again")
 
 
 def alerts(stack, fx, env, workload):
@@ -333,6 +389,11 @@ def check(a, stack, work, processes):
     shot("2b-requests", "requests", "Requests")
     shot("2c-run", "run", "Run")
     shot("2d-cluster", "cluster", "Cluster")
+    shot("2e-machines", "machines", "Machines")
+    # The name of the first machine of the list.
+    shot("2f-machine", (447, 329), "node-1")
+    shot("2g-audit", "audit", "Audit")
+    save_audit(a, env, shot)
 
     start_entries(a, stack, env, work, admin, follow, processes)
 
@@ -373,6 +434,19 @@ def check(a, stack, work, processes):
     follow.wait("a new token is taken up", r"counter@node-\d:running", 60, since)
     time.sleep(3)
     shot("8-new-token")
+
+
+def save_audit(a, env, shot):
+    """Exports the audit as CSV and looks for the file, whole."""
+    if not a.app:
+        return
+    # Export CSV. Export JSON Lines and then Download follow it by the keyboard.
+    shot("2h-export", (1214, 412), "Audit")
+    run("xdotool", "key", "Tab", "Tab", "Return", env=shot.env)
+    shot("2i-saved", page="Audit")
+    files = list(pathlib.Path(env["HOME"]).glob("ninelives-audit-*.csv"))
+    if len(files) != 1 or "counter" not in files[0].read_text():
+        raise SystemExit(f"FAILED: the audit was not saved: {files}")
 
 
 def screens(a, env, processes, display=":97"):

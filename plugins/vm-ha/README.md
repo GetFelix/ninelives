@@ -7,7 +7,9 @@ The step that restarts a VM on another machine once its own is lost ([vm-ha.md](
 - The port moves first; the new start, one higher, follows once it has. A refused open is reported for a person.
 - VMs move in the order they were placed, and count each other's room.
 
-**Not yet:** the workload around the step, and the kill test on three machines.
+`workload` is what the felixd workload `vm-ha` (system/controllers/vm-ha) reads and writes: vm-placement's `ha/<vm>`, volume-copies' `volume/<volume>`, the network controller's `port/<vm>` and the VM drivers' reports on `obs.vm-qemu`, to `port/`, `moved/` (a VM's new start), `start/` (its disks') and `report/` records. A machine has its lease while its VM driver is heard from, and loses it after six minutes of the plugin's time without a report.
+
+**Not yet:** vm-placement writing `ha/<vm>` and taking vm-ha's `moved/<vm>`, the network controller moving a port and writing `port/<vm>`, a refused open reaching the step, and the kill test on three machines.
 
 ```
 cargo test

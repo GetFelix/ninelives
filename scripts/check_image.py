@@ -67,7 +67,10 @@ ROOT_TYPES = {
 LINUX_DATA = "0fc63daf-8483-4772-8e79-3d69d8477de4"
 
 
-def gpt_partitions(arch: str, volumes: bool = False) -> list[tuple[str, str]]:  # name, type GUID
+def gpt_partitions(arch: str, volumes: bool = False, variant: str = "production") -> list[tuple[str, str]]:  # name, type GUID
+    """The layout image_assemble.py writes: the issuer variant has
+    nl-people's provisioning partition after the config partition, and a
+    profile with volumes the volumes partition and its sums after the data."""
     root, verity = ROOT_TYPES[arch]
     extra = [(asm.VOLUMES_LABEL, LINUX_DATA), (asm.SUMS_LABEL, LINUX_DATA)] if volumes else []
     return [
@@ -76,7 +79,7 @@ def gpt_partitions(arch: str, volumes: bool = False) -> list[tuple[str, str]]:  
         ("ninelives-verity-a", verity),
         ("ninelives-root-b", root),
         ("ninelives-verity-b", verity),
-        ("ninelives-config", asm.CONFIG_TYPE),
+        *asm.provisioning_partitions(variant),
         ("ninelives-data", LINUX_DATA),
         *extra,
     ]
@@ -632,12 +635,15 @@ def cut(path: pathlib.Path, part: dict, dest: pathlib.Path, limit: int | None = 
             left -= len(chunk)
 
 
-def check_gpt(parts: list[dict], sizes: dict, config_is_zero: bool, arch: str = "x86_64", volumes: bool = False):
-    """Names, types and the sizes the design fixes: ESP 256 MiB, config 1 MiB, A and B slots alike;
-    for a profile with volumes, the volumes partition at the target's size and the empty
-    one right after it, at least 1% of it (docs/components/volumes-partition.md)."""
+def check_gpt(parts: list[dict], sizes: dict, config_is_zero: bool, arch: str = "x86_64", volumes: bool = False,
+              variant: str = "production"):
+    """Names, types and the sizes the design fixes: ESP 256 MiB, each
+    provisioning partition 1 MiB, A and B slots alike; for a profile with
+    volumes, the volumes partition at the target's size and the empty one
+    right after it, at least 1% of it (docs/components/volumes-partition.md).
+    config_is_zero: every provisioning partition reads all zeros."""
     names = [p["name"] for p in parts]
-    layout = gpt_partitions(arch, volumes)
+    layout = gpt_partitions(arch, volumes, variant)
     want = [n for n, _ in layout]
     if names != want:
         return [f"GPT: partitions are {names}, expected {want}"]
@@ -646,7 +652,8 @@ def check_gpt(parts: list[dict], sizes: dict, config_is_zero: bool, arch: str = 
         if p["type"] != t:
             out.append(f"GPT: {n} has type {p['type']}, expected {t}")
     by = {p["name"]: p for p in parts}
-    for name, mib in (("esp", sizes["esp_mib"]), ("ninelives-config", sizes["config_mib"])):
+    for name, mib in (("esp", sizes["esp_mib"]),
+                      *((n, sizes["config_mib"]) for n, _ in asm.provisioning_partitions(variant))):
         if by[name]["size"] != mib * (1 << 20):
             out.append(f"GPT: {name} is {by[name]['size']} bytes, the design fixes {mib} MiB")
     if by["ninelives-root-a"]["size"] != by["ninelives-root-b"]["size"] or by["ninelives-verity-a"]["size"] != by["ninelives-verity-b"]["size"]:
@@ -654,7 +661,7 @@ def check_gpt(parts: list[dict], sizes: dict, config_is_zero: bool, arch: str = 
     if by["ninelives-data"]["size"] < sizes["data_mib"] * (1 << 20):
         out.append("GPT: the data partition is smaller than the image's minimum")
     if not config_is_zero:
-        out.append("GPT: the config partition is not all zeros")
+        out.append("GPT: a provisioning partition is not all zeros")
     if volumes:
         vol, sums = by[asm.VOLUMES_LABEL], by[asm.SUMS_LABEL]
         want_vol, want_sums = ic.volumes_sizes({"sizes": sizes})
@@ -887,8 +894,9 @@ def main() -> int:
         d = pathlib.Path(d)
         erofs, verity, esp = d / "root.erofs", d / "root.verity", d / "esp.img"
         uki_path = pathlib.Path(base + ".efi")
-        errors += check_gpt(parts, sizes_cfg, set(config_bytes(args.image, by_name["ninelives-config"])) <= {0}, arch,
-                            profile["volumes"])
+        zero = all(set(config_bytes(args.image, by_name[n])) <= {0}
+                   for n, _ in asm.provisioning_partitions(args.variant) if n in by_name)
+        errors += check_gpt(parts, sizes_cfg, zero, arch, profile["volumes"], args.variant)
         vol_part, sums_part = by_name.get(asm.VOLUMES_LABEL), by_name.get(asm.SUMS_LABEL)
         if profile["volumes"] and vol_part and sums_part:
             head = config_bytes(args.image, {"offset": vol_part["offset"], "size": 512})

@@ -41,6 +41,11 @@ impl Name {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     }
 
+    /// Its last part, which a request has as its key.
+    pub fn last(&self) -> &str {
+        &self.name
+    }
+
     /// Whether both are in the same tenant and namespace.
     pub fn beside(&self, other: &Name) -> bool {
         (&self.tenant, &self.namespace) == (&other.tenant, &other.namespace)

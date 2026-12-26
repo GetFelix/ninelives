@@ -476,28 +476,70 @@ impl<'a, S: Store> Repo<'a, S> {
             }
             fds.push(fd);
         }
+        for (disk, fd) in manifest.disks.iter().zip(fds) {
+            self.write_disk(disk, fd, deadline)?;
+        }
+        Ok(manifest)
+    }
+
+    /// Restores one disk of backup `backup` of `vm`, by its place in the
+    /// manifest, into `target`: a new volume at least as long as the disk.
+    /// Past the disk's end the target is left as it is (a new file reads as
+    /// zeros there). Checked as [`Self::restore`] checks; on an error the
+    /// target holds part of the disk and is the caller's to delete.
+    pub fn restore_one<F: AsFd>(
+        &self,
+        vm: &str,
+        backup: &str,
+        index: usize,
+        target: F,
+        deadline: Instant,
+    ) -> Result<Manifest, RepoError> {
+        let manifest = self.manifest(vm, backup)?;
+        let disk = manifest.disks.get(index).ok_or_else(|| {
+            RepoError::Targets(format!(
+                "disk {index}, of a backup with {}",
+                manifest.disks.len()
+            ))
+        })?;
+        let size = fstat(&target).map_err(RepoError::Disk)?.st_size;
+        if u64::try_from(size).unwrap_or(0) < disk.length {
+            return Err(RepoError::Targets(format!(
+                "the disk is {} bytes, larger than the volume's {size}",
+                disk.length
+            )));
+        }
+        self.write_disk(disk, target, deadline)?;
+        Ok(manifest)
+    }
+
+    /// Writes every chunk of `disk` into `fd`, each checked against its id.
+    fn write_disk<F: AsFd>(
+        &self,
+        disk: &ManifestDisk,
+        fd: F,
+        deadline: Instant,
+    ) -> Result<(), RepoError> {
         let max = usize::try_from(CHUNK)
             .unwrap_or(usize::MAX)
             .saturating_add(TAG);
-        for (disk, fd) in manifest.disks.iter().zip(fds) {
-            for (offset, id) in &disk.chunks {
-                before(deadline)?;
-                let object = self
-                    .store
-                    .get(&id.object(&self.prefix), max)?
-                    .ok_or(RepoError::Chunk(*id))?;
-                let bytes = self
-                    .key
-                    .open_chunk(id, object)
-                    .map_err(|_| RepoError::Chunk(*id))?;
-                // A shorter one would leave a hole where the disk had data.
-                if bytes.len() as u64 != disk.length.saturating_sub(*offset).min(CHUNK) {
-                    return Err(RepoError::Chunk(*id));
-                }
-                write_chunk(fd, *offset, &bytes).map_err(RepoError::Disk)?;
+        for (offset, id) in &disk.chunks {
+            before(deadline)?;
+            let object = self
+                .store
+                .get(&id.object(&self.prefix), max)?
+                .ok_or(RepoError::Chunk(*id))?;
+            let bytes = self
+                .key
+                .open_chunk(id, object)
+                .map_err(|_| RepoError::Chunk(*id))?;
+            // A shorter one would leave a hole where the disk had data.
+            if bytes.len() as u64 != disk.length.saturating_sub(*offset).min(CHUNK) {
+                return Err(RepoError::Chunk(*id));
             }
+            write_chunk(&fd, *offset, &bytes).map_err(RepoError::Disk)?;
         }
-        Ok(manifest)
+        Ok(())
     }
 
     /// Every backup in the bucket, as (vm, backup), in key order.

@@ -70,16 +70,17 @@ One intake and one form, as for every request
 
 | Type | Body | Grant on `volume:<name>` | First version |
 |---|---|---|---|
-| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot or a backup); `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. `from` a backup comes with backups |
+| `ninelives:volume/create@1` | `size_gib`; `image`? or `from`? (a snapshot, `<volume>/<snapshot>`) or a backup; `copies`? (1); `on`? (`machine` or `labels`) | `volume.create`, and for `from` also `volume.snapshot` on that volume | Yes. One from a backup comes with backups |
 | `ninelives:volume/grow@1` | `size_gib`, larger than now | `volume.grow` | Yes, seen by the VM at its next start |
-| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes. While its VM runs, once measured (0033) |
+| `ninelives:volume/snapshot@1` | `name` | `volume.snapshot` | Yes, while no VM has it open. While its VM runs, once measured (0033) |
 | `ninelives:volume/rollback@1` | `name` | `volume.rollback` | Yes, while no VM has it open |
 | `ninelives:vm/snapshot@1` (key: the VM) | `name` | `vm.snapshot` | Second. All its volumes at one moment |
 | `ninelives:volume/delete-snapshot@1` | `name` | `volume.snapshot` | Yes |
 | `ninelives:volume/delete@1` | nothing | `volume.delete` | Yes. Refused while attached, `attached` with the VM's name |
 
-A volume's name is 1 to 80 of `a-z`, `0-9` and `-`, so that `<vm>-disk<n>` fits
-for every VM. Inside, a volume keeps an id that is never used again, `v<hex>`, and
+A volume's name is 1 to 64 of `a-z`, `0-9` and `-`, as a VM's is, since it is one
+segment of the path `/vol/<name>`. A VM's disk that is given none gets `<vm>-disk<n>`,
+with the end of a long VM's name left out where it doesn't fit. Inside, a volume keeps an id that is never used again, `v<hex>`, and
 a file is named by that. A name can be used again after a delete, an id can't.
 
 A volume does not shrink. A snapshot shares its blocks with the volume, so it takes a
@@ -127,7 +128,7 @@ place that says which disks a VM has, and one lock against two people editing it
 A disk in `vm/create@1` and `vm/reconfigure@1` is one of two things and never both:
 
 ```json
-"disks": [{"size_gib": 20, "image": "debian/13", "boot": true},
+"disks": [{"size_gib": 20, "image": "public/debian-13", "boot": true},
           {"volume": "pgdata", "serial": "pgdata"}]
 ```
 
@@ -148,18 +149,45 @@ place in the list, since a guest mounts by it.
 `fx volume attach pgdata db` and the button in Mission Control read the VM's
 description, add the disk, and send the `reconfigure` with `if`.
 
-- **It takes effect at the VM's next start** in the first version, and the answer
-  says so. The button offers *Attach and restart*. Doing it while the VM runs is
-  the next step.
+- **A data disk added while the VM runs reaches it at once**, as in
+  [Attaching while a VM runs](#attaching-while-a-vm-runs). Any other change takes
+  effect at the VM's next start, and the answer says so. The button offers
+  *Attach and restart* for those.
 - **One VM at a time.** A second one is refused as `attached`, with the holder's
   name. Under that rule is a lock on the file itself (storage-local.md, L6), so
   that even a mistake in a controller never puts two writers on a disk.
 - **Same owner.** A VM and the volumes it uses have one owner. Giving a volume to
   another owner is later.
 
+### Attaching while a VM runs
+
+A `reconfigure` that only adds disks after the ones the VM has, each a volume on
+`virtio` that is not the boot disk, is given to the running guest. The guest sees a
+new disk, as when one is plugged into a running PC, under its serial.
+
+- **Where it plugs in.** q35's main bus takes no new device while it runs, so each
+  start leaves a PCIe port free for every disk the VM could still have, up to 8 in
+  all. They go at the end of QEMU's command line, after every other device, so the
+  guest's devices and its NICs' names stay where they were.
+- **The steps.** The driver sees that the newest entry is the one QEMU runs plus
+  those disks. It asks storage-local for each one, under the VM's epoch, as a start
+  does, and hands the file to QEMU over QMP (`add-fd`). Then `blockdev-add` makes the
+  disk over that file and `device_add` plugs it into its port. The VM then counts as
+  running the new entry, which the driver keeps as a start keeps it, so a driver that
+  restarts knows the disks its QEMU has.
+- **Tried again.** What QEMU already has is not added twice, so a step that got
+  part of the way and is tried again finishes.
+- **What waits for the next start.** Anything else in the same `reconfigure`: a
+  disk put before another, one on `scsi` or `sata`, a CD, a new boot disk, more
+  memory. So does a disk storage-local won't open now or QEMU won't take, such as a
+  VM started before there were ports: the driver says so in its log and does not try
+  that entry again. A newer entry is tried.
+
 ### Detaching
 
-Also a `reconfigure`, without that disk. The volume is free once storage-local
+Also a `reconfigure`, without that disk. A running VM keeps the disk until its next
+start; taking one away while it runs needs storage-local to close one volume of a
+VM, where today it closes all of them. The volume is free once storage-local
 reports that no QEMU has its file. Until then it reads `detaching from db`, and a
 VM that asks for it is refused as `attached`. A VM has exactly one boot disk, so a
 `reconfigure` that leaves it out and marks no other is refused.
@@ -256,20 +284,31 @@ bridge does in Proxmox. A cluster has at most one.
 A machine with one network port has no port to spare for a bridge, so the port
 joins a bridge, `nll0`, and the machine's own address moves onto that.
 
-- `nl-init` makes `nll0` in phase 0, with the port's MAC, when the image's profile
-  says `guest.lan = true`. The default is `false`. `nl-network` then treats `nll0`
-  as the machine's port.
+- **The image says the range.** `[lan] guests = ["192.168.1.192/26"]` in `init.toml` is
+  what turns it on, in every image of the cluster, those without VMs too. Without it
+  there is no LAN. The address controller has the same range as its setting
+  `lan-guests`, and refuses a LAN whose `pool` isn't in it.
+- `nl-init` makes `nll0` in early boot, with the port's MAC, on a machine that runs
+  VMs and whose image has that range ([init.md](init.md#boot-as-root), step 7).
+  `nl-network` then treats `nll0` as the machine's port: `--nic any` takes it, and
+  never a bridge's port. *Built.*
 - `nl-net-bridge` makes a guest's port on `nll0` when a card's VLAN is `0`, with
   the same steps as on any other bridge. Without `nll0` it refuses.
-- **A guest doesn't reach a machine of the cluster directly.** Three fixed rules,
+- **A guest doesn't reach a machine of the cluster.** Four fixed rules,
   loaded at boot like the others and never changed after:
   1. what comes in on a guest's port and would go up to the host is dropped;
-  2. a guest's port on `nll0` sends only from a `02:4e:…` MAC;
-  3. every machine drops what comes in from such a MAC.
+  2. a guest's port on `nll0` sends only from a `02:4e:…` MAC, and from an address
+     of the range;
+  3. every machine drops what comes in from such a MAC;
+  4. and what comes in from an address of the range.
 - Pins, DHCP and the check on addresses are guest-network.md's, unchanged. One of its
   rules can't hold here: it drops what a guest sends to the network the machines
-  are on, and on the LAN that is everyone. On `nll0` the three rules above stand in
-  for it.
+  are on, and on the LAN that is everyone. On `nll0` the four rules above stand in
+  for it ([guest-network.md](guest-network.md#on-the-machines-own-network)).
+- **Every address on the LAN is from the pool,** a fixed one too, so that rule 4 knows
+  it. On a private network a fixed one may be outside it.
+- **Another range** is a new image. Both can be there at once: first images with both,
+  then the setting, then the network's pool, and at last images without the old one.
 
 Tried on Dec 25 in network namespaces, with one port per machine and a switch
 between them ([lan-bridge](../experiments/lan-bridge/README.md)): a laptop reaches
@@ -279,19 +318,18 @@ other. That is without `nl-network`, without the pins and without a real switch.
 
 **The way around, by the router.** A guest can hand the home's router a packet for
 a machine. The router passes it back onto the same wire with its own MAC, and
-rule 3 lets it in: in the same trial the guest reached the other machine that way.
-To that machine the guest is then what any computer in the home is. It finds the
-ports that are open to the LAN and gets no further without a certificate, but the
-rules alone don't keep it out. [Open questions](#open-questions) has a fourth rule
-that closes most of it.
+rule 3 lets it in: in the same trial, which had three rules, the guest reached the
+other machine that way. Rule 4 is for that. It doesn't help where the router puts its
+own address on what it passes back within the home. To the machine the guest is then
+what any computer in the home is: it finds the ports that are open to the LAN and gets
+no further without a certificate.
 
 What it costs: a VM on the LAN can't open Mission Control or an app published by
 the web gateway on a machine's own address. The gateway's address for guests is an
 [open question](#open-questions).
 
-This changes guest-network.md, whose rule G4 says that no guest bridge has an
-address. It holds for private networks. For `nll0` the rule becomes: nothing that
-comes in on a guest's port goes up to the host, whatever address the host has there.
+The rules are built and tried with real frames, those by way of a router too
+([guest-network.md](guest-network.md#test-plan)).
 
 ### Ways in and out
 
@@ -382,14 +420,48 @@ Grants are per action and per name, with patterns, as for VMs.
 | Operators of a small company | `network.*`, `volume.*`, `network.lan`, `network.vlan` |
 | A team | `volume.*` on `volume:web-*`, `vm.*` on `vm:web-*`, and `network.attach` on the networks made for it |
 
+An operator gives them with `fx grant <principal> <grant> <name-pattern>`, such as
+`fx grant <principal> volume.attach web-.*`, and takes them back with `fx revoke`
+([fx](fx.md#fx-grant-and-fx-revoke)).
+
 A VM's description that names a network, a volume or an image needs a grant on that
 too: `network.attach`, `volume.attach`, `image.read`. Without it, anyone who may
-make a VM could read any volume by naming it. Admission checks all of them in one
+make a VM could read any volume by naming it. A new disk that is given a name of its
+own needs `volume.create` on that name: a volume made under a name somebody else is
+about to use would be found there and booted from. Admission checks all of them in one
 request and names the first that is missing.
 
-**Quotas** are counted per owner in admission: number of volumes, GiB of volumes,
-number of networks, beside the VMs and memory it plans already. They are off
-until an operator sets one.
+### Quotas
+
+A quota limits what the things of one person take together. There is none until an
+operator sets one, for a person or for everyone:
+
+| Type (`ninelives:…@1`) | Key | Grant | Body |
+|---|---|---|---|
+| `quota/set` | A person's principal, or `everyone` | `quota.set` | Any of `vms`, `vcpus`, `memory_mib`, `volumes`, `volumes_gib` and `networks`, each a whole number, at least one |
+| `quota/delete` | the same | `quota.set` | nothing |
+
+- **`set` gives the quota whole.** What it doesn't name is not limited.
+- **A person's own quota stands in place of everyone's**, also as a whole. So one with
+  more VMs may still have as many networks as they like, unless theirs says so too.
+- **It is held against what a request adds**, with the word `over_quota` and both
+  numbers. A quota set below what somebody has stops nothing and takes nothing away.
+  They can delete, make things smaller and start what they have, and get no more.
+- **Everything there is counts**, a VM that is off too: whoever has it may start it.
+  A thing counts for whoever it belongs to, whoever asks for a change of it, and until
+  it is gone from its machine.
+- **A snapshot counts** for the length its volume had, in `volumes_gib`, and a volume of
+  two copies counts its length twice there: that is the room they are promised. A roll
+  back to a longer one is held against the quota too.
+- **A copy made for a try** counts its VMs, and its volumes once it is kept: until then
+  no room is promised to them ([copies-and-undo.md](copies-and-undo.md)).
+
+`vm-placement` counts VMs and volumes, and the address controller networks, not
+admission: only they know what there is. Admission doesn't see that a create found no
+room, or that a volume was in use and its delete refused, and would count wrong from then
+on. [`plugins/quota/`](../../plugins/quota/) is what they share, and admission reads the
+body with. Each writes what a person has as `used/<principal>` on its output `out`, and
+`vm-placement` each quota as `quota/<key>`, which `fx quota ls` shows together.
 
 ## What comes when
 
@@ -402,7 +474,7 @@ until an operator sets one.
 | Images | First | Built ([vm-images.md](vm-images.md)); they get a page beside these |
 | SSH keys | First, small | `cloud_init.ssh_keys` exists. The form remembers a person's own keys and fills them in |
 | Who may do what | First | A grant that comes later is a hole until then |
-| Quotas | First, off | Counting later would start from a wrong number |
+| [Quotas](#quotas) | First, off | Counting later would start from a wrong number |
 | Attach while a VM runs | Second | QEMU can do it, and the driver needs one more step for it. A restart does until then |
 | Volumes from a snapshot | First, with 0033 | The same call as an image's copy |
 | Volumes from a backup | Second | Needs the backup program that is being built |
@@ -482,8 +554,8 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
                     └─► address controller ─► networks, leases ─► net-bridge, guest-dhcp, vm-placement
 ```
 
-- **Admission** checks the form, the grants and the quotas. It doesn't know what
-  exists beyond names it has decided itself.
+- **Admission** checks the form and the grants. It doesn't know what exists beyond
+  names it has decided itself.
 - **`vm-placement`** decides everything about volumes, since a volume's machine and
   a VM's are one question. It stays the only writer of `desired` for both.
 - **The address controller** decides everything about networks and addresses.
@@ -502,8 +574,8 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
 - **V5.** An address, and an entry under `/net`, always leads to the decision that
   made it.
 - **V6.** No frame from a guest's port reaches a cluster machine's own address, on
-  either kind of network. On the LAN that is the guest's own frames, not what a
-  router passes on for it.
+  either kind of network. On the LAN also none that a router passes on for it, unless
+  the router puts its own address on it.
 - **V7.** Nothing writes the packet filter after boot (G1).
 
 ## Failure modes
@@ -521,11 +593,11 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
 ## Security
 
 - **The LAN is the bigger step.** A guest there shares a wire with the machines. V6
-  rests on three rules in the filter that is loaded at boot, and on every machine
-  having them, those without VMs too. So `guest.lan` puts rule 3 into every image
-  of the cluster, issuers included. By way of the home's router a guest still
-  reaches the machines' open ports, as a laptop there does. So what keeps it out is
-  what keeps the laptop out: certificates and tokens.
+  rests on four rules in the filter that is loaded at boot, and on every machine
+  having them, those without VMs too. So `[lan]` is in every image
+  of the cluster, issuers included. By way of a router that hides who sent a packet a
+  guest still reaches the machines' open ports, as a laptop there does. So what keeps it
+  out then is what keeps the laptop out: certificates and tokens.
   The check on who may join is still by certificate, not by address.
 - **A guest on the LAN reaches the home's other devices**, as any computer there
   does. That is why it needs `network.lan`, and why the form names it.
@@ -534,9 +606,9 @@ request ─► admission ─► vm-placement ─► desired: volumes, VMs ─►
   system and read as zeros by the next one.
 - **Names in a request are checked against grants**, see above.
 
-New rows for the threat model come with the build: a guest that claims a machine's
-address on the LAN (its frames are dropped at its port, by the pin), and a guest
-that answers for the router there (the same).
+The [threat model](../threat-model.md) has both: a guest that claims a machine's
+address on the LAN or the router's (T102), and one that reaches a machine from there
+(T103).
 
 ## Test plan
 
@@ -559,11 +631,12 @@ that answers for the router there (the same).
    tunnel.
 4. `/vol` and `/net` in the reader and `fx volume`, `fx network`.
 5. The LAN: `nll0` in the init, `nl-network` on it, the rules, VLAN `0` in net-bridge.
+   All four built.
 6. The switch check for VLANs.
 7. Mission Control: the pages, the picker, the Start form.
 8. Volumes on XFS (0033): the partition, clones in storage-local, snapshots while a VM
    runs once measured. Before the first machine that keeps data.
-9. Second version: the tunnel, all disks at one moment, attach while running, two ports
+9. Second version: the tunnel, all disks at one moment, detach while running, two ports
    as one, backups to a share, volumes from backups, the router VM.
 10. Third: storage on another box, two disks as one.
 
@@ -577,14 +650,8 @@ around `vm-placement` do, which this page doesn't change.
   compiled into the image today, so a network outside it needs a new image. Either
   the profile allows a wide block (10.0.0.0/8 less the machines' own), or the list
   becomes a signed setting read at boot. Proposed: the wide block.
-- **What a guest on the LAN sends by way of the router.** Rule 3 knows a guest by
-  its MAC, which the router replaces. Proposed: the setting that turns the LAN on
-  also names the guests' range, every address given to a LAN card is from that range,
-  fixed ones too, and each machine drops what comes from it. The range is then in the
-  image and a new one needs a new image. A router that puts its own address on what
-  it passes back would still get through.
-- **An address of the web gateway that guests on the LAN may reach.** Rule 3 drops
-  them today. One port let through would do.
+- **An address of the web gateway that guests on the LAN may reach.** Rules 3 and 4
+  drop them today. One port let through would do.
 - **A probe before a LAN address is leased**, so that one the router gave out is
   passed over.
 - **The switch check's frame**: how often it is sent, and what it holds. Proposed: a

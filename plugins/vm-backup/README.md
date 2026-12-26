@@ -4,6 +4,8 @@ The deciding parts of VM backups ([#336](https://github.com/GetFelix/ninelives/i
 
 So far: **retention**, and the **controller**'s step (`controller::Controller`): from schedules, backups asked for, where each VM is, `nl-backup`'s start reports and each step's outcome, all at the log's time, which backups, prunes and collections to ask for. A collection never runs beside a backup: a due one goes first, and waits for the live backups. A start report for a step given up is refused, a step not started within its deadline is given up, and one whose outcome is unknown counts as live until its deadline and 10 minutes have passed since it started. A collection that fails is tried again a day later on the next machine, with backups in between.
 
+The **workload** (`workload::Workload`) is what the controller reads and writes as the felixd workload `vm-backup` (in `system/controllers`): admission's decisions, where vm-placement put each VM, and the backup drivers' events, to each machine's list of steps and the records of backups. `body` reads the requests `ninelives:backup/schedule@1` and `ninelives:backup/now@1`, for admission and the workload alike.
+
 Retention: `plan(policy, backups)` says which backups a policy keeps and which it prunes, newest first, with the rules that kept each.
 
 | Rule | Keeps |
@@ -26,7 +28,7 @@ With the `host` feature, the **repository format** `nl-backup` writes ([vm-backu
 | `stored_chunks(fd, length, each)` | The 4 MiB chunks of a snapshot that hold data, found with `SEEK_DATA`; all-zero chunks skipped |
 | `write_chunk(fd, offset, bytes)` | Writes one chunk into a restore's volume |
 
-The cryptography is ring's, the library the join and the issuer already carry. Retention needs none of it, so the controller's build has no dependencies.
+The cryptography is ring's, the library the join and the issuer already carry. Retention needs none of it, so the controller's build has only serde, serde_json and sha2 (a driver's principal).
 
 ### `nl-backup`
 
@@ -44,12 +46,16 @@ nl-backup --config PATH [--timeout SECS] STEP
   image-fetch --record-fd FD --link-fd FD --out-fd FD   a VM image by a signed link
 ```
 
+`nl-backup serve --config PATH --socket PATH --peer UID` does the same steps for a service on the machine, each over a connection to its socket ([vm-backup.md](../../docs/components/vm-backup.md#nl-backups-socket)). `call`, with the feature of that name and nothing else, is the caller's side.
+
+With `standin`, for tests, there is a bucket on this machine: HTTPS on a port of its own, with certificates that `openssl` makes, and only signed links are let in.
+
 The config is `name value` lines: `endpoint`, `port` (optional), `region`, `bucket`, `prefix`, `ca`, and the paths of three secret files, `access-key-file`, `secret-key-file` and `repository-key-file` (64 hex digits). The config holds no secret itself, so the files can come from whichever secret source the cluster settles on (vm-backup.md, "Keys and credentials").
 
-Not yet: the init service entry and user, and the host side that runs it (storage-local's descriptors, the VM driver's steps), which come with #264's runtime.
+Not yet: the init service entry and user, and the backup and restore steps' side in storage-local's driver.
 
 ```
-cargo test --features host
+cargo test --features standin
 ```
 
 ### Images

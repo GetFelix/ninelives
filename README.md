@@ -74,18 +74,16 @@ history and lists each decision it would change.
   replayed without asking the model again, or refused by admission. The design
   is [inference as an effect](docs/inference-as-effect.md).
 
-> **Status:** early build, so most of the above is the design, not something
-> you can run on NineLives yet. An image builds and boots in qemu in CI (x86_64
-> and aarch64), with our init as PID 1. The init is written as far as starting
-> services, but the production image's config lists none yet, so a booted
-> machine runs no services and has not joined a cluster. The test image runs
-> Felix and felixd on three VMs in CI and checks a failover. What runs today is in
-> [felixd](https://github.com/GetFelix/felixd) and here: leases, fenced output
-> and failover, `felixd replay` with `--diff` and `--what-if` (felixd
-> 0.2.0-preview.5), and `fx why`, `fx at` and `fx what-if` in
-> [tools/fx](tools/fx/), tested against an in-memory log with felixd's own
-> record formats and runtime. VMs need hypervisor
-> effects, which are not built. The choices for the first
+> **Status:** early build, with no release yet. Images build and boot in qemu in
+> CI (x86_64 and aarch64), with our init as PID 1. In CI, machines that boot them
+> join, form a cluster and start Felix and felixd, and `fx` makes a network, a
+> volume and a VM on that cluster. The test image runs Felix and felixd on three
+> VMs and checks a failover. Nothing runs on real hardware yet. Leases, fenced
+> output and failover, and `felixd replay` with `--diff` and `--what-if`, run in
+> [felixd](https://github.com/GetFelix/felixd) (0.2.0-preview.6), and `fx why`,
+> `fx at` and `fx what-if` are in [tools/fx](tools/fx/).
+> [The architecture page](https://ninelives.getfelix.dev/architecture/) says how
+> far each part is. The choices for the first
 > three milestones are recorded in [docs/decisions](docs/decisions/), the plan
 > and open questions are in [docs/design.md](docs/design.md), and the work is
 > tracked in [milestones](https://github.com/GetFelix/ninelives/milestones).
@@ -143,7 +141,7 @@ look at one machine as a failure domain in
 | `kernel/` | The pinned Linux version and the config fragments we change |
 | `init/` | Our init (PID 1), in Rust: mounts, the data partition, cgroups, the packet filter, one sandboxed launcher per service, restart and ordered shutdown. See [init/README.md](init/README.md) |
 | `rootfs/` | The image definition: read-only root, data partition, A/B partitions (proposed) |
-| `join/` | `nl-join`, the first-boot join, in Rust. So far the join config partition, the clock rules, the run's steps around the exchange with the issuer, the exchange's messages, the machine's keys, the checks on the issuer's answer, the TLS connection to the issuer, the order of the exchange, the credential writes, and the `nl-join` binary that runs them; no image runs it yet. See [join/README.md](join/README.md) |
+| `join/` | `nl-join`, the first-boot join, in Rust. So far the join config partition, the clock rules, the run's steps around the exchange with the issuer, the exchange's messages, the machine's keys, the checks on the issuer's answer, the TLS connection to the issuer, the order of the exchange, the credential writes, and the `nl-join` binary that runs them, on the first boot of the production image. See [join/README.md](join/README.md) |
 | `system/` | Programs that run on the log: scheduler and name service (M5) |
 | `library/` | The workload library's entries, and the crate that reads and checks one ([library.md](docs/components/library.md)) |
 | `tools/` | Image build and qemu boot wrappers (`image.sh`, `boot.sh`), the `fx` client in `tools/fx/` ([0011](docs/decisions/0011-fx-is-a-client.md)) and the crate it reads the log through in `tools/reader/`, and later flashing |
@@ -180,12 +178,13 @@ power button and the request FIFO start an ordered shutdown, which is recorded,
 and the next boot reports how the previous one ended. The details are in
 [init/README.md](init/README.md) and [docs/components/init.md](docs/components/init.md).
 
-The production image's `init.toml` has no services in it yet, so on that
-image none of the service steps run. The test image starts Felix and felixd
-as services for the three-VM failover check in CI
+On the production image, the first boot joins the machine to its cluster, and
+then the services of its role start, Felix and felixd among them. The compute
+image adds the services that run VMs. The test image starts Felix and felixd
+for the three-VM failover check in CI
 ([#265](https://github.com/GetFelix/ninelives/issues/265)), and the issuer
-image runs the issuer. The first-boot join, and M2, which boots five machines
-into a cluster that survives losing one, are not built.
+image runs the issuer. M2, which boots five machines into a cluster that
+survives losing one, is not built.
 
 On the console the init prints a banner naming the variant, build and kernel
 before its first record. On x86_64 the kernel image also draws the NineLives

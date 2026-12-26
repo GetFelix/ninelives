@@ -20,7 +20,8 @@ use nl_ipam::controller::{Controller, DECISIONS, NotTaken, PLACEMENT, Read, Sett
 use runtime::{Limits, Module, Record, T, Taken, Workload, chance, run, step};
 use serde_json::{Value, json};
 
-const SET: &[(&str, &str)] = &[("lease-seconds", "600")];
+/// With the sixth network's range set aside on the machines' own.
+const SET: &[(&str, &str)] = &[("lease-seconds", "600"), ("lan-guests", "10.6.0.0/16")];
 
 fn module() -> &'static Module {
     static BUILT: OnceLock<Module> = OnceLock::new();
@@ -101,8 +102,21 @@ fn records() -> Vec<Record> {
         let (n, vm) = (1 + roll(6), format!("vm{}", roll(12)));
         let name = format!("n{n}");
         all.push(match roll(12) {
+            0 if roll(4) == 0 => {
+                let body = json!({"networks": roll(4)});
+                let quota = asked(at, "quota", "everyone", body);
+                let payload = quota.payload.replace("network/quota@1", "quota/set@1");
+                assert_ne!(payload, quota.payload);
+                Record { payload, ..quota }
+            }
             0 => asked(at, "delete", &name, json!({})),
-            1 => asked(at, "create", &name, network(n)),
+            1 => {
+                let mut body = network(n);
+                if n == 6 {
+                    body["kind"] = json!("lan");
+                }
+                asked(at, "create", &name, body)
+            }
             2 => {
                 let mut body = network(n);
                 let fields = body.as_object_mut().unwrap();
@@ -167,13 +181,26 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
 
 #[test]
 fn settings_are_checked_and_new_ones_hold_after_a_restart() {
-    for bad in [&[][..], &[("lease-seconds", "1")], &[("vlans", "7-9")]] {
+    for bad in [
+        &[][..],
+        &[("lease-seconds", "1")],
+        &[("vlans", "7-9")],
+        &[SET[0], ("lan-guests", "10.6.0.0")],
+    ] {
         assert!(module().load(bad).is_err(), "{bad:?}");
     }
     let mut workload = module().load(SET).unwrap();
     run(&mut workload, 0, &asked(1, "create", "n1", network(1))).unwrap();
+    let mut lan = network(6);
+    lan["kind"] = json!("lan");
+    let mut body = lan.clone();
+    body.as_object_mut().unwrap().remove("kind");
+    run(&mut workload, 1, &asked(1, "create", "home", lan)).unwrap();
+    run(&mut workload, 2, &asked(1, "change", "home", body.clone())).unwrap();
     let mut workload = module().restarted(&mut workload, &[("lease-seconds", "60")]);
-    let out = run(&mut workload, 1, &asked(2, "create", "n2", network(2))).unwrap();
+    let out = run(&mut workload, 3, &asked(1, "change", "home", body)).unwrap();
+    assert!(out.len() == 1 && out[0].2.contains("no_lan"), "{out:?}");
+    let out = run(&mut workload, 4, &asked(2, "create", "n2", network(2))).unwrap();
     let written: Value = serde_json::from_str(&out[1].2).unwrap();
     assert_eq!(
         (out[1].1.as_str(), &written["vlan"]),
@@ -230,7 +257,7 @@ fn a_large_cluster_stays_far_below_the_limits() {
         step(&mut workload, placed(1_000 + vm, &name, Some(cards)));
     }
     let out = step(&mut workload, asked(9_000, "create", "large", network(1)));
-    assert_eq!(out.len(), 102);
+    assert_eq!(out.len(), 103);
     for n in 0..49 {
         let out = step(&mut workload, placed(9_001 + n, "other", None));
         assert_eq!(out.len(), 100);
@@ -318,7 +345,7 @@ fn no_more_networks_than_stay_within_the_limits() {
             &asked(n, "create", &format!("n{n}"), small(n)),
         )
         .unwrap();
-        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out.len(), 3, "{out:?}");
     }
     let limit = Limits::default().fuel_per_call;
     let fuel = workload.step_fuel();
@@ -345,7 +372,8 @@ fn no_more_networks_than_stay_within_the_limits() {
     .enumerate()
     {
         let out = run(&mut workload, most + 1 + n as u64, record).unwrap();
-        assert_eq!(out.len(), 2, "{out:?}");
+        // Two of them change how many there are.
+        assert_eq!(out.len(), if n == 0 { 2 } else { 3 }, "{out:?}");
         assert!(workload.step_fuel() < limit / 3);
     }
 }

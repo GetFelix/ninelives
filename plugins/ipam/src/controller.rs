@@ -6,8 +6,10 @@
 //! felixd workload around it (`system/controllers`) has nothing to decide
 //! either.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
+use nl_quota::{Quotas, Used, What};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -15,12 +17,14 @@ use crate::alloc::{
     Cause, Input, Ipam, MAX_NETWORKS, NetworkRefusal, NetworkRequest, NicAsk, Outcome, Record,
     Refusal,
 };
-use crate::{Kind, Network, body};
+use crate::{Kind, Network, Range, body};
 
 /// Admission's decisions.
 pub const DECISIONS: &str = "wl.admission.out";
 /// What vm-placement writes for other workloads.
 pub const PLACEMENT: &str = "wl.vm-placement.out";
+/// What vm-ha writes: a VM's port to move to another machine, `port/<vm>`.
+pub const HA: &str = "wl.vm-ha.out";
 
 /// The key of a VM's NICs on [`PLACEMENT`].
 pub const NICS: &str = "nics/";
@@ -34,12 +38,16 @@ pub struct Settings {
     /// The lease time that the responders give, which init's firewall has too
     /// (guest-network.md).
     pub lease_ms: u64,
+    /// The ranges set aside for guests on the machines' own network, which the
+    /// firewall of every machine has too (`[lan]`). None is no LAN.
+    pub lan: Vec<Range>,
 }
 
 impl Settings {
-    /// `lease-seconds`, which has to be given.
+    /// `lease-seconds`, which has to be given, and `lan-guests`.
     pub fn read<'a>(set: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, String> {
         let mut lease_ms = None;
+        let mut lan = Vec::new();
         for (name, value) in set {
             match name {
                 "lease-seconds" => {
@@ -50,11 +58,16 @@ impl Settings {
                         .ok_or("lease-seconds is not 60 to 86400")?;
                     lease_ms = Some(seconds.saturating_mul(1000));
                 }
+                "lan-guests" => {
+                    let ranges: Option<Vec<Range>> = value.split(',').map(Range::read).collect();
+                    lan = ranges.ok_or("lan-guests is not a list such as 192.168.1.192/26")?;
+                }
                 _ => return Err(format!("no setting is called {name}")),
             }
         }
         Ok(Self {
             lease_ms: lease_ms.ok_or("lease-seconds is not set")?,
+            lan,
         })
     }
 
@@ -107,12 +120,33 @@ pub struct Read<'a> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Controller {
     ipam: Ipam,
+    /// Whose each network is: who asked for it. A VM and its volumes are counted
+    /// by vm-placement, and networks here (volumes-and-networks.md, "Who may do
+    /// what").
+    owners: BTreeMap<String, String>,
+    used: BTreeMap<String, Used>,
+    quotas: Quotas,
 }
+
+/// One network, as it counts for its owner.
+const ONE: Used = Used {
+    vms: 0,
+    vcpus: 0,
+    memory_mib: 0,
+    volumes: 0,
+    volumes_gib: 0,
+    networks: 1,
+};
 
 impl Default for Controller {
     fn default() -> Self {
         // Each step sets what the settings say.
-        Self { ipam: Ipam::new(0) }
+        Self {
+            ipam: Ipam::new(0),
+            owners: BTreeMap::new(),
+            used: BTreeMap::new(),
+            quotas: Quotas::default(),
+        }
     }
 }
 
@@ -124,6 +158,7 @@ struct Decision {
     #[serde(rename = "type")]
     kind: Option<String>,
     key: Option<String>,
+    requester: Option<String>,
     #[serde(default)]
     body: Value,
 }
@@ -158,12 +193,14 @@ impl Controller {
     /// Takes one record, and gives what it causes, in order.
     pub fn step(&mut self, settings: &Settings, read: Read) -> Result<Vec<Written>, NotTaken> {
         self.ipam.set_quarantine(settings.quarantine_ms());
+        self.ipam.set_lan(&settings.lan);
         if read.payload.len() > MAX_RECORD {
             return Err(NotTaken::Unreadable("it is over 64 KiB"));
         }
         match read.stream {
             DECISIONS => self.decided(read),
             PLACEMENT => self.placed(read),
+            HA => moved(read),
             other => Err(NotTaken::Input(other.to_owned())),
         }
     }
@@ -185,8 +222,18 @@ impl Controller {
             Some("ninelives:network/change@1") => {
                 body::change(&decision.body).map(NetworkRequest::Change)
             }
+            // Only as a part of an app's copy, which admission asks for.
+            Some("ninelives:network/copy@1") => {
+                body::copy(&decision.body).map(|(of, copy)| NetworkRequest::Copy { of, copy })
+            }
             Some("ninelives:network/delete@1") => Ok(NetworkRequest::Delete),
-            _ => return Ok(Vec::new()),
+            Some(kind) => {
+                // vm-placement writes the record of a quota.
+                let key = decision.key.as_deref().unwrap_or_default();
+                self.quotas.take(kind, key, &decision.body);
+                return Ok(Vec::new());
+            }
+            None => return Ok(Vec::new()),
         };
         let name = decision
             .key
@@ -213,11 +260,28 @@ impl Controller {
             // didn't. Nothing later could make it read.
             Err(no) => return Ok(vec![answer("refused", Some(("body", no.to_string())))]),
         };
+        let by = decision
+            .requester
+            .ok_or(NotTaken::Unreadable("a request without who asked"))?;
+        let makes = matches!(
+            ask,
+            NetworkRequest::Create(..) | NetworkRequest::Copy { .. }
+        );
+        // One that is there already is refused for that.
+        if makes && !self.owners.contains_key(&name) {
+            let used = self.used.get(&by).copied().unwrap_or_default();
+            let quota = self.quotas.of(&by);
+            if let Err(over) = quota.allows(&used, &Used::default(), &ONE) {
+                let why = ("over_quota", over.to_string());
+                return Ok(vec![answer("refused", Some(why))]);
+            }
+        }
         let input = Input::Request {
             name: name.clone(),
             ask,
         };
         let done = self.ipam.step(&record(read, input));
+        let counted = self.count(&done, by);
         let first = done.iter().find_map(|o| match o {
             Outcome::NetworkEntry { network, .. } => Some(match network {
                 Some(_) => answer("written", None),
@@ -228,7 +292,37 @@ impl Controller {
             }
             _ => None,
         });
-        Ok(first.into_iter().chain(Self::written(done)).collect())
+        let written = first.into_iter().chain(Self::written(done));
+        Ok(written.chain(counted).collect())
+    }
+
+    /// Counts the networks that are there or gone since a request of `by`, and
+    /// writes how many their owner has.
+    fn count(&mut self, done: &[Outcome], by: String) -> Option<Written> {
+        let (name, there) = done.iter().find_map(|o| match o {
+            Outcome::NetworkEntry { name, network, .. } => Some((name, network.is_some())),
+            _ => None,
+        })?;
+        let owner = if !there {
+            self.owners.remove(name)?
+        } else if self.owners.contains_key(name) {
+            return None;
+        } else {
+            self.owners.insert(name.clone(), by.clone());
+            by
+        };
+        let had = self.used.remove(&owner).unwrap_or_default();
+        let has = if there {
+            had.plus(&ONE)
+        } else {
+            had.minus(&ONE)
+        };
+        let used = (!has.is_none()).then(|| has.record(&[What::Networks]));
+        let key = format!("used/{owner}");
+        if used.is_some() {
+            self.used.insert(owner, has);
+        }
+        Some(kept(key, used))
     }
 
     /// What vm-placement writes: a VM's NICs, under `nics/<vm>`. Where a VM is
@@ -322,6 +416,7 @@ impl Controller {
                     released.push(key.clone());
                     (key, None)
                 }
+                Outcome::Vacant { vm, nic } => (lease_key(&vm, nic), None),
             };
             // What a NIC gets in the step that takes its old lease is all that
             // the view needs.
@@ -351,6 +446,39 @@ fn record(read: Read, input: Input) -> Record {
         },
         input,
     }
+}
+
+#[derive(Deserialize)]
+struct PortWire {
+    format: u32,
+    to: String,
+}
+
+/// vm-ha's move of a VM's port to the machine it restarts the VM on
+/// (vm-ha.md): the port is said to be there, `port/<vm>` `{"format": 1,
+/// "machine"}`, which vm-ha waits for before the VM's new start. Its leases
+/// stay: they are the VM's, not a machine's, and the responder of the
+/// machine that vm-placement then lists the VM on serves them
+/// (guest-leases.md). Taken out once vm-ha takes its own out.
+fn moved(read: Read) -> Result<Vec<Written>, NotTaken> {
+    let key = std::str::from_utf8(read.key).map_err(|_| NotTaken::Unreadable("its key"))?;
+    let Some(vm) = key.strip_prefix("port/") else {
+        return Ok(Vec::new());
+    };
+    if vm.is_empty() || vm.contains('/') {
+        return Err(NotTaken::Unreadable("its key isn't a VM's"));
+    }
+    let value = match read.payload {
+        [] => None,
+        bytes => {
+            let wire = serde_json::from_slice(bytes)
+                .ok()
+                .filter(|p: &PortWire| p.format == 1 && !p.to.is_empty())
+                .ok_or(NotTaken::Unreadable("it isn't a port's move"))?;
+            Some(json!({"format": 1, "machine": wire.to}))
+        }
+    };
+    Ok(vec![kept(key.to_owned(), value)])
 }
 
 fn kept(key: String, value: Option<Value>) -> Written {
@@ -426,6 +554,8 @@ impl NetworkRefusal {
             Self::NotCopied => "not_copied",
             Self::IsCopy => "is_copy",
             Self::Overlap { .. } => "overlap",
+            Self::NoLan => "no_lan",
+            Self::LanRange { .. } => "lan_range",
             Self::LanTaken { .. } => "lan_taken",
             Self::InUse { .. } => "in_use",
             Self::NoNetwork => "no_network",
@@ -449,8 +579,18 @@ impl fmt::Display for NetworkRefusal {
             Self::NotCopied => f.write_str("only an app's own private network is copied"),
             Self::IsCopy => f.write_str("it is the network of an app's copy, which isn't changed"),
             Self::Overlap { network } => write!(f, "its range overlaps {network}'s"),
+            Self::NoLan => f.write_str(
+                "this cluster's machines take no guests on their own network: no range is set aside for them",
+            ),
+            Self::LanRange { ranges } => {
+                f.write_str("pool isn't in the range set aside for guests")?;
+                for (i, range) in ranges.iter().enumerate() {
+                    write!(f, "{}{range}", if i == 0 { ", " } else { " or " })?;
+                }
+                Ok(())
+            }
             Self::LanTaken { network } => write!(f, "the cluster has a LAN already, {network}"),
-            Self::InUse { vm, nic } => write!(f, "card {nic} of {vm} has an address on it"),
+            Self::InUse { vm, nic } => write!(f, "card {nic} of {vm} is on it"),
             Self::NoNetwork => f.write_str("no such network"),
             Self::HasVlan => f.write_str(
                 "it has a VLAN now, and goes through the tunnel again only if it is deleted and made anew",
@@ -465,6 +605,7 @@ impl Refusal {
         match self {
             Self::NoNetwork => "no_network",
             Self::NotInSubnet => "not_in_subnet",
+            Self::NotInPool => "not_in_pool",
             Self::Infrastructure => "infrastructure",
             Self::Taken { .. } => "taken",
             Self::Quarantined => "quarantined",
@@ -480,6 +621,9 @@ impl fmt::Display for Refusal {
         match self {
             Self::NoNetwork => f.write_str("there is no such network"),
             Self::NotInSubnet => f.write_str("the address isn't in the network's range"),
+            Self::NotInPool => {
+                f.write_str("the address isn't in the pool, and on the LAN it has to be")
+            }
             Self::Infrastructure => {
                 f.write_str("the address is the gateway's or NineLives' own on this network")
             }

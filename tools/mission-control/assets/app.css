@@ -29,6 +29,7 @@ button,input{font:inherit;color:inherit}
 .console{display:grid;grid-template-columns:var(--sidebar-width) minmax(0,1fr);grid-template-rows:var(--topbar-height) minmax(0,1fr) auto;grid-template-areas:"top top" "tree page" "tree strip";height:100vh;height:100dvh;overflow:hidden}
 .top{grid-area:top;z-index:3;display:flex;align-items:center;gap:var(--space-3);padding:0 var(--space-4);background:var(--panel);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;flex:none;height:100%}
+.skip{position:absolute;z-index:8;top:var(--space-3);left:var(--space-4)}.skip:not(:focus){transform:translateY(-300%)}
 .brand:hover{text-decoration:none}
 /* the brand's horizontal lockup (docs/brand), on the bar itself: no chip behind it */
 .logo{display:block;height:30px;width:auto}
@@ -76,6 +77,8 @@ button,input{font:inherit;color:inherit}
 .avatar{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:none;border-radius:var(--radius-pill);background:var(--inset-strong);color:var(--text);font:var(--weight-bold) var(--text-xs) var(--font-sans)}
 .search{display:flex;align-items:center;gap:var(--space-2);flex:0 1 420px;margin:0 auto;height:var(--control-md);padding:0 var(--space-3);border-radius:var(--radius-md);background:var(--raised);border:1px solid var(--line);color:var(--muted)}
 .search input{flex:1;border:0;background:none;outline:none;color:var(--text);font-size:var(--text-sm)}
+/* The box is what looks like the field, so it carries the mark. */
+.search:has(input:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
 .search input::placeholder{color:var(--subtle)}
 .top-end{display:flex;align-items:center;gap:var(--space-2);flex:none}
 .pos{display:inline-flex;align-items:center;gap:var(--space-2);height:var(--control-sm);padding:0 var(--space-3);border-radius:var(--radius-md);border:1px solid var(--line);background:var(--raised);font:var(--weight-medium) var(--text-xs) var(--font-mono);color:var(--text);cursor:pointer;white-space:nowrap}
@@ -122,9 +125,13 @@ a.chip,button.chip{cursor:pointer}
 .start .acts{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;margin-top:var(--space-3)}
 .start .callout{margin-top:var(--space-3)}
 .start [role=status]>p:first-child{margin-top:0}
+.start details{margin-top:var(--space-4)}
+.start summary{cursor:pointer;font-weight:var(--weight-medium);min-height:var(--control-sm)}
+.start details>.setting{margin-top:var(--space-4)}
 /* what is asked for stays beside a long form */
 .start-side{position:sticky;top:var(--surface-gap);align-self:start}
 textarea.input{height:auto;padding:var(--space-2) var(--space-3);resize:vertical}
+input[type=file].input{height:auto;padding:var(--space-1);font:var(--weight-regular) var(--text-sm) var(--font-sans)}input[type=file].input::file-selector-button{height:28px;margin-right:var(--space-3);padding:0 var(--space-3);background:var(--panel);border:1px solid var(--line-strong);border-radius:var(--radius-sm);font:inherit;color:var(--text)}
 .choice{border:0;margin:0;padding:0;display:grid;gap:var(--space-2);min-width:0}
 .choice legend{font-weight:var(--weight-medium);padding:0;margin-bottom:var(--space-2)}
 .choice>label{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-2);align-items:start;min-height:var(--control-sm);cursor:pointer}
@@ -199,6 +206,7 @@ ul.plain{list-style:disc;margin:var(--space-2) 0;padding-left:var(--space-5);dis
 .table tr.sel td{background:var(--accent-soft)}
 .table tr.sel :is(td:first-child,td.check+td){font-weight:var(--weight-bold)}
 .table tr.click{cursor:pointer}
+.row-name{all:unset;cursor:pointer}.row-name:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .scroll{overflow-x:auto}
 .count-row{display:grid;grid-template-columns:170px minmax(0,1fr) 260px;gap:var(--space-3);align-items:center;border-top:1px solid var(--line);padding:var(--space-1) 0}
 /* dense tables: admin-console rows, a header that stays, a ticked column */
@@ -209,7 +217,7 @@ ul.plain{list-style:disc;margin:var(--space-2) 0;padding-left:var(--space-5);dis
 .table .check{width:32px;padding-right:0}
 .table input[type=checkbox],.menu-item input{accent-color:var(--accent);width:15px;height:15px;margin:0;vertical-align:middle}
 .table .group-row td{height:28px;background:var(--inset);color:var(--magenta);font:var(--weight-medium) var(--text-xs)/1.3 var(--font-sans);text-transform:uppercase;letter-spacing:var(--tracking-label)}
-.th-sort{all:unset;cursor:pointer}.th-sort:hover{color:var(--text)}
+.th-sort{all:unset;cursor:pointer}.th-sort:focus-visible{outline:2px solid var(--focus);outline-offset:2px}.th-sort:hover{color:var(--text)}
 .table .ell{max-width:340px;overflow:hidden;text-overflow:ellipsis}
 .panel.flush{padding:0;overflow:hidden}
 /* The panel cuts off an outline drawn outside a box that fills it. */

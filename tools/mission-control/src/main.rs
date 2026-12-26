@@ -7,6 +7,8 @@
 mod access;
 mod alerts;
 mod audit;
+#[cfg(all(feature = "desktop", unix))]
+mod auditing;
 mod chart;
 mod connect;
 mod data;
@@ -23,6 +25,9 @@ mod page;
 mod pages;
 mod plan;
 mod plugins;
+mod run;
+#[cfg(all(feature = "desktop", unix))]
+mod running;
 mod shell;
 #[cfg(all(feature = "desktop", unix))]
 mod spec;
@@ -215,6 +220,10 @@ fn App() -> Element {
     // first screen: a request that was sent still gets its answer.
     let starter = start::use_starter(cluster);
     use_context_provider(|| starter);
+    let stopper = start::use_stopper(cluster);
+    use_context_provider(|| stopper);
+    let runner = run::use_runner(cluster);
+    use_context_provider(|| runner);
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );

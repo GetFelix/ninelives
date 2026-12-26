@@ -28,6 +28,15 @@ impl Role {
         }
     }
 
+    /// The same role as the join has it.
+    fn joined(self) -> ninelives_join::state::Role {
+        match self {
+            Role::Core => ninelives_join::state::Role::Core,
+            Role::Storage => ninelives_join::state::Role::Storage,
+            Role::Worker => ninelives_join::state::Role::Worker,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Role::Core => "core",
@@ -121,7 +130,9 @@ pub(crate) fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Re
         Some("replace") => {}
         _ => {
             return Err(
-                "give fx node replace <id> --role <core|storage|worker> --reason <text>".to_owned(),
+                "give fx node replace <id> --role <core|storage|worker> --reason <text>, or \
+                 fx node forget <machine> --machine-off"
+                    .to_owned(),
             );
         }
     }

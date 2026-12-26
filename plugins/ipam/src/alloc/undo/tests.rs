@@ -6,6 +6,7 @@
 )]
 
 use super::*;
+use crate::Range;
 use crate::alloc::NicAsk;
 
 fn ip(s: &str) -> Ipv4Addr {
@@ -28,7 +29,9 @@ struct Log(Ipam, u64);
 
 impl Log {
     fn new() -> Self {
-        Self(Ipam::new(1000), 0)
+        let mut ipam = Ipam::new(1000);
+        ipam.set_lan(&[Range::read("10.0.0.0/8").unwrap()]);
+        Self(ipam, 0)
     }
 
     fn put(&mut self, input: Input) -> Vec<Outcome> {

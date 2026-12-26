@@ -69,6 +69,16 @@ pub enum Stopped {
     Unsettled { request: u64, why: Error },
 }
 
+/// How far a module's upload got, for a caller that says what was left behind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Upload {
+    #[default]
+    NotTried,
+    /// Some of it may be in the `modules` cache.
+    Tried,
+    Stored,
+}
+
 /// A spec admission accepted, or its projector recorded.
 #[derive(Clone, Copy, Debug)]
 pub struct Accepted<'a> {
@@ -98,6 +108,20 @@ pub async fn ask<L: Log, I: Intake>(
     wait: Duration,
     as_asked: impl Fn(Accepted<'_>) -> Result<()>,
 ) -> Result<(u64, Settled), Stopped> {
+    let mut upload = Upload::default();
+    ask_noting(log, intake, module, request, wait, as_asked, &mut upload).await
+}
+
+/// As [`ask`], saying in `upload` how far the module got.
+pub(crate) async fn ask_noting<L: Log, I: Intake>(
+    log: &L,
+    intake: &I,
+    module: Option<&Module>,
+    request: Vec<u8>,
+    wait: Duration,
+    as_asked: impl Fn(Accepted<'_>) -> Result<()>,
+    upload: &mut Upload,
+) -> Result<(u64, Settled), Stopped> {
     let decisions = decisions_stream();
     let specs = StreamRef::named(names::SPECS);
     // Read before the request is published, so its decision and record are
@@ -107,7 +131,9 @@ pub async fn ask<L: Log, I: Intake>(
         specs: tail(log, &specs).await.map_err(Stopped::Unasked)?,
     };
     if let Some(module) = module {
+        *upload = Upload::Tried;
         put_module(intake, module).await.map_err(Stopped::Unasked)?;
+        *upload = Upload::Stored;
     }
     let offset = publish_at_tail(
         names::INTAKE,
@@ -265,7 +291,9 @@ async fn settle<L: Log>(
         })?;
     let at = format!("{}:{decision_at}", decisions.name);
     match decision.outcome {
-        Outcome::Rejected { reason, detail } => {
+        // A request for a workload is refused by felixd's own reasons, which
+        // give no word of a type's rule.
+        Outcome::Rejected { reason, detail, .. } => {
             return Ok(Settled::Rejected {
                 decision: decision_at,
                 reason: reason.to_string(),
@@ -278,6 +306,10 @@ async fn settle<L: Log>(
             json: &json,
             recorded: false,
         })?,
+        Outcome::Granted { .. } | Outcome::Stopped { .. } => bail!(
+            "admission's answer at {at} is not one to a request for a workload; is admission's \
+             module one of this felixd?"
+        ),
     }
     let specs = StreamRef::named(names::SPECS);
     let ((record, json), record_at) = wait_for(log, &specs, from.specs, deadline, |payload| {

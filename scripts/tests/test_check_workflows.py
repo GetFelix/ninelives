@@ -227,6 +227,14 @@ n: |
             with self.subTest(text=text), self.assertRaises(cw.YamlError):
                 cw.load(text)
 
+    def test_ci_ok_waits_for_every_job(self):
+        job = "\n  {}:\n    runs-on: ubuntu-24.04\n"
+        gate = job.format("ci-ok") + "    needs: [{}]\n"
+        first = next(iter(cw.load(GOOD)["jobs"]))
+        both = GOOD + job.format("other") + job.format("sizes")
+        self.assertEqual(cw.check(cw.load(both + gate.format(f"{first}, other")), "w"), [])
+        self.assertEqual(cw.check(cw.load(both + gate.format(first)), "w"), ["w: ci-ok does not wait for job other"])
+
     def test_a_workflow_it_cannot_read_fails(self):
         with tempfile.TemporaryDirectory() as d:
             f = pathlib.Path(d) / "w.yml"

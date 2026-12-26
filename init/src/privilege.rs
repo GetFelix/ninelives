@@ -89,6 +89,25 @@ pub(crate) const STEPS: [Step; 9] = [
     Step::NoNewPrivs,
 ];
 
+/// The most supplementary groups a service may have (`groups` in its
+/// config).
+pub(crate) const MAX_GROUPS: usize = 4;
+
+/// Supplementary groups as the read-back compares them: the first
+/// [`MAX_GROUPS`] in ascending order, then zeros.
+pub(crate) type GroupIds = [u32; MAX_GROUPS];
+
+/// `groups` as [`GroupIds`]: sorted, cut at [`MAX_GROUPS`], zeros after.
+pub(crate) fn group_ids(groups: impl IntoIterator<Item = u32>) -> GroupIds {
+    let mut all: Vec<u32> = groups.into_iter().collect();
+    all.sort_unstable();
+    let mut out = [0; MAX_GROUPS];
+    for (o, g) in out.iter_mut().zip(all) {
+        *o = g;
+    }
+    out
+}
+
 /// What the kernel reports for the calling thread, read back after the
 /// drop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +116,8 @@ pub(crate) struct State {
     pub(crate) uid: [u32; 3],
     pub(crate) gid: [u32; 3],
     pub(crate) groups: usize,
+    /// The supplementary groups themselves ([`group_ids`]).
+    pub(crate) group_ids: GroupIds,
     pub(crate) permitted: u64,
     pub(crate) effective: u64,
     pub(crate) inheritable: u64,

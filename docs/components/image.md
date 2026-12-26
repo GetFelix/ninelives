@@ -198,9 +198,10 @@ The `boot` job is part of `CI ok`.
   contains no secret, key or token.
 - **No filesystem work on the machine.** The build writes the data
   partition's empty ext4 filesystem ([data partition design](data.md));
-  nothing on the machine formats, checks or grows it. Encryption
-  ([#60](https://github.com/GetFelix/ninelives/issues/60), S16, M3) and
-  growing to a cloud disk (M5) are open questions there.
+  nothing on the machine formats or checks it, and only the kernel
+  [grows it](data.md#growing). Encryption
+  ([#60](https://github.com/GetFelix/ninelives/issues/60), S16, M3) is an
+  open question there.
 - **No initrd.** The kernel is built without initrd support
   (`CONFIG_BLK_DEV_INITRD=n`, [kernel design](kernel.md)), sets up dm-verity
   and mounts the root itself (see [Boot](#boot-without-an-initrd)). An
@@ -234,9 +235,10 @@ partitions only by GPT name, on the root's disk (init design, boot step 4).
 | 3 | `ninelives-verity-a` | root verity (per architecture) | Set by the root's size | The dm-verity hash tree over partition 2 | The build | Never; the kernel reads it |
 | 4, 5 | `ninelives-root-b`, `ninelives-verity-b` | as 2 and 3 | as 2 and 3 | Empty until M3 | The M3 updater | Proposed: reserved now so the layout does not change at M3. #8 decides. |
 | 6 | `ninelives-config` | NineLives config, no filesystem | 1 MiB, fixed | Zeros in the image. Provisioning writes the join config here before first boot; on a cloud it stays empty and the join reads cloud metadata. Format: [join design](join.md#the-config-partition). | Provisioning, before first boot; zeroed by the join after it succeeds | Never. The join reads it raw through an fd PID 1 opens before the drop ([join design](join.md#reading-it-without-root)). |
-| 7 | `ninelives-data` | Linux data | The target's `data_mib`, fixed (qemu: 128 MiB); growing to the disk is M5's | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
-| 8 | `ninelives-volumes` | Linux data | Images of a profile with volumes only, the compute profile's ([#584](https://github.com/GetFelix/ninelives/issues/584)). The target's `volumes_mib`, fixed at first (qemu: 512 MiB) | A marker, then zeros, and the templates in the root at `/usr/lib/ninelives/volumes/`. An empty XFS from first boot on ([volumes partition design](volumes-partition.md)) | The init, once (planned); then the storage service | `nosuid,nodev,noexec`, by the init (planned) |
-| 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB, right after it | Zeros, for dm-integrity later (0033) | Nobody yet | Never |
+| 6a | `ninelives-people` (issuer image only) | NineLives provisioning, no filesystem, its own type | 1 MiB, fixed | Zeros in the image. The ceremony writes `nl-people`'s provisioning request here, then its answer ([issuer design](issuer.md#nl-people-beside-the-issuer)) | The ceremony; zeroed by `nl-people provision` once provisioned | Never. `nl-people provision` reads it raw through an fd PID 1 opens for it alone ([init design](init.md#the-config-partition-for-provisioning)) |
+| 7 | `ninelives-data` | Linux data | The target's `data_mib` (qemu: 128 MiB); where it is the last partition, [grown to the disk](data.md#growing) at boot | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
+| 8 | `ninelives-volumes` | Linux data | Images of a profile with volumes only, the compute profile's ([#584](https://github.com/GetFelix/ninelives/issues/584)). The target's `volumes_mib` in the image (qemu: 512 MiB), grown to the disk by the init at first boot | A marker, then zeros, and the templates in the root at `/usr/lib/ninelives/volumes/`. An empty XFS from first boot on ([volumes partition design](volumes-partition.md)) | The init, once (planned); then the storage service | `nosuid,nodev,noexec`, by the init (planned) |
+| 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB, right after it, on the grown disk too | Zeros, for dm-integrity later (0033) | Nobody yet | Never |
 
 **Profiles.** `NL_PROFILE` picks the deployment profile ([plugins](../plugins.md#deployment-profiles),
 0015): `base` when unset, the image above without partitions 8 and 9, byte for byte as before
@@ -246,12 +248,20 @@ with (`kernel/profiles/`) and whether the disk has the volumes partitions. Its i
 says `NINELIVES_PROFILE=<profile>`, and `check_image.py` holds it to the profile's partitions,
 kernel policy and templates. A profile also names the architectures it is built for (`arch`), and
 its directory `images/profiles/<name>/` may add to the image's lists: `packages.toml`,
-`executables.toml`, `users.toml`, `init.toml` (services and `[guest]`), and `removals.toml`,
+`executables.toml`, `users.toml`, `init.toml` (services and `[guest]`), `production/init.toml`
+and `production/users.toml` (the production variant's only: a joined machine's services), and `removals.toml`,
 `prune.toml` and `public-keys.toml` for what its packages pull in and its root doesn't need. Each
 architecture's lock resolves every profile built for it. The only profile so far is `compute`,
 x86_64 only: QEMU (`qemu-system-x86_64`, OVMF and SeaBIOS) for the VM driver's pool, trimmed to
 the devices and firmware vm-qemu's command line uses, with its own root and raw size limits;
-the plugins' host parts join it with the plugin bundles. CI builds the compute image on x86_64
+the guests' rules (`[guest]`) in every variant; and in the production image the seven services
+that run VMs on a joined worker, each under a uid and seccomp profile of its own, with a
+renewal helper for each of the five that reach Felix: `net-bridge`
+(the only one with `CAP_NET_ADMIN`, `/dev/net/tun` its gid's), `storage-local`,
+`storage-replicated` with `disk-relay` in front of it, `guest-dhcp`, `tunnel` and `vm-qemu`, the VM driver, whose pool runs each VM's QEMU in one of 64 slots under
+`images/seccomp/qemu.toml`, with `/dev/kvm` the pool's group's. The image build writes the
+join's `--join-env` from the whole config, since these take names (`NINELIVES_INCARNATION`)
+the variant's own services don't. CI builds the compute image on x86_64
 when a change touches the profile, its kernel or the volumes partition, and on every push to
 main.
 
@@ -261,6 +271,7 @@ What is mutable where, at run time:
 |---|---|---|
 | ESP, root, verity partitions | No. The root is erofs, which the kernel cannot write at all, and dm-verity refuses any changed block. | The M3 updater replaces an inactive slot |
 | Config partition | Once: the join zeroes it after a successful join | Provisioning before first boot; the join, through the one fd PID 1 hands it on first boot |
+| `ninelives-people` (issuer image) | Once: `nl-people provision` zeroes it once provisioned | The ceremony; `nl-people provision`, through the one fd PID 1 hands it while `$DATA/people/config` is absent |
 | Data partition | Yes, the one writable disk | Services, in their own directories (init design) |
 | `/run`, `/tmp` | Yes, tmpfs, `nosuid,nodev,noexec`, lost at reboot. The init mounts both: `/run` as a fixed early mount, `/tmp` from the `[[mount]]` entry in `init.toml` ([init design](init.md#boot-as-root)). The root only provides the empty mount points. | Services |
 
@@ -438,7 +449,7 @@ repository; changing one is a reviewed pull request
 | **Kernel source** | `kernel/VERSION`: the version, the `.tar.xz` URL on cdn.kernel.org and its SHA-256 | The SHA-256 first, then the `.tar.sign` signature over the decompressed tarball with `gpgv` against `kernel/keys/`. The signing key's fingerprint must be in the pinned list (0007). Both checks, because a hash alone trusts the reviewer and a signature alone accepts any release the maintainers signed. The bump job also compares the tarball with `git archive` of the signed stable tag ([Tarballs against tags](#tarballs-against-tags)). The kernel job does this; the image job takes its artifact. | Build fails |
 | **Microcode** (x86_64) | Debian's `intel-microcode` and `amd64-microcode`, in the lock | As Debian packages. Built into the kernel with `CONFIG_EXTRA_FIRMWARE`, never installed in the root ([kernel design](kernel.md)). *Not built yet:* the qemu kernel is built without microcode; it arrives with the real-hardware targets. | Build fails |
 | **Felix and felixd** | `images/components.toml` | As 0004: SHA-256, and for felixd the Sigstore bundle on `SHA256SUMS` against the identity and issuer in the manifest, verified offline against a Sigstore trusted root pinned in `images/keys/sigstore/`. Felix 0.7.2 has no signature and is checked by hash only. On main, after v0.7.2, the server `SHA256SUMS` is signed with Sigstore ([felix#2845](https://github.com/GetFelix/felix/pull/2845)); once M1 pins a release that has the bundle, the manifest records it like felixd's and the fetch verifies it. A nightly is never pinned. The fetch downloads `SHA256SUMS` and its bundle, verifies the bundle offline with the pinned cosign, checks that the certificate carries exactly the manifest's identity and issuer, and then requires the artifact's hash to match the manifest and the signed line for its file name. *Not built yet:* Felix is checked by hash only until a pinned release carries a bundle ([#93](https://github.com/GetFelix/ninelives/issues/93)). | Build fails |
-| **NineLives' own programs** (init, join, the firewall loader) | This commit, `Cargo.lock`, and the Rust toolchain by exact version in `rust-toolchain.toml`. `images/tools.toml` pins the `rustc`, `cargo` and `rust-std` archives of that version by URL and SHA-256, for each architecture, and the `build` set of the lock pins gcc and the C library the linker needs | Cargo checks each crate's checksum against `Cargo.lock`. The toolchain archives are checked against the SHA-256s in `images/tools.toml`, because rustup does not enforce its signatures. The build runs in the bootstrap container, installs the archives offline and builds with `--locked --offline` ([Building the init](#building-the-init)). A bump checks the published signature once. The join's programs (`nl-join`, `nl-tpm`, `nl-renew`, `nl-form`) build the same way, from `join/Cargo.lock`, and the network service's `nl-network` from `network/Cargo.lock` ([Building the init](#building-the-init)). The firewall loader is the init itself (`init firewall load`). | Build fails |
+| **NineLives' own programs** (init, join, the firewall loader) | This commit, `Cargo.lock`, and the Rust toolchain by exact version in `rust-toolchain.toml`. `images/tools.toml` pins the `rustc`, `cargo` and `rust-std` archives of that version by URL and SHA-256, for each architecture, and the `build` set of the lock pins gcc and the C library the linker needs | Cargo checks each crate's checksum against `Cargo.lock`. The toolchain archives are checked against the SHA-256s in `images/tools.toml`, because rustup does not enforce its signatures. The build runs in the bootstrap container, installs the archives offline and builds with `--locked --offline` ([Building the init](#building-the-init)). A bump checks the published signature once. The join's programs (`nl-join`, `nl-tpm`, `nl-renew`, `nl-form`) build the same way, from `join/Cargo.lock`, and the network service's `nl-network` from `network/Cargo.lock`, and `nl-credentials` and a profile's plugin programs from their own locks with felixd's crates at a pinned commit ([Building the init](#building-the-init)). The firewall loader is the init itself (`init firewall load`). | Build fails |
 | **mkosi** | `images/tools.toml`: an exact release, its source archive URL and SHA-256 | SHA-256. mkosi needs only Python's standard library, so it runs from the archive with nothing resolved from PyPI. The version is chosen in #1. | Build fails |
 | **Bootstrap container** | `images/tools.toml`: the official Debian 13 slim container image by digest, plus the `bootstrap` set of `images/debian.lock` (python3, `gpgv`, xz-utils, ca-certificates and their dependencies) | The container runtime checks the digest. `scripts/bootstrap.sh` checks each bootstrap `.deb` against the lock's SHA-256 with `sha256sum` before `dpkg` unpacks it, and the lock is then regenerated against the signed archive, which catches drift but not a tampered lock ([Bootstrap](#bootstrap)). | Build fails |
 | **Build tools** (`mkfs.erofs`, `veritysetup`, `ukify`, `sbsign`, Clang (the kernel's compiler, [kernel design](kernel.md)), the Sigstore verifier, diffoscope) | mkosi's tools tree, built from the same Debian snapshot and listed in the lock; the Sigstore verifier (cosign, a static binary not in Debian 13), by version and SHA-256 in `images/tools.toml` | As Debian packages *Built so far:* `mkfs.erofs`, `veritysetup`, `ukify`, `systemd-repart` and their dependencies from Debian, in the lock, and diffoscope as the lock's `compare` set. cosign is fetched and hash-checked before it runs. *Not built yet:* `sbsign` and Clang in the image job; the tools are installed straight from the verified store, not through mkosi's tools tree. | Build fails |
@@ -483,6 +494,36 @@ under their own seccomp profiles (`images/seccomp/network.toml`,
 `/run/resolv/resolv.conf`, where the applier writes its lease's DNS
 servers (`images/symlinks.toml`). A change under
 `join/` runs the x86_64 image jobs, as one under `init/` does.
+
+Two kinds of program are not in every image (`image_common.PROGRAMS`). The
+production variant of every profile installs `nl-credentials` and `nl-links`
+(`PRODUCTION_PROGRAMS`; [credentials.md](credentials.md), [vm-images.md](vm-images.md)),
+which only a joined machine runs. A profile may install plugins' programs, which it lists
+as `programs` in `images/profiles/<name>.toml`: the compute profile's
+`nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver`, `nl-storage-local`,
+`nl-storage-replicated`, `nl-disk-relay` and `nl-tunnel`.
+`prepare --plugins` and `build --plugins [NAME...]` build them with the same
+toolchain from each crate's own `Cargo.lock`, into the same directory as the
+join's, and from a copy of `system/` and `plugins/` at `/build`, for the
+issuer's reason: each has path dependencies outside its workspace. Those locks take felixd's driver crates from git,
+which a directory of `.crate` files cannot hold, so `prepare --plugins` has
+the pinned cargo, once installed from the checked archives, lay their crates
+out (`init_toolchain.py vendor`, `cargo vendor --locked`). Before it runs,
+every package of the seven locks must be a crates.io one with a checksum,
+which cargo checks each download against, or come from a git source
+`images/tools.toml` pins (`[[plugins.git]]`, a repository and a full commit
+id, which git checks every object against); the config cargo prints must
+replace exactly crates.io and those sources. `build --plugins` is then
+offline, with the vendored crates' paths remapped for rustc and for the C
+that aws-lc's build script compiles (`-ffile-prefix-map`). The image
+installs each in `/usr/lib/ninelives`, with its libraries pinned in the
+profile's `executables.toml` or `images/production/`'s, its hash and crate in
+the inventory (`programs`) and an SBOM entry. CI builds the production image's in the
+init's jobs, for the join's artifact, and the others in `programs-compute` for
+`image-compute`. A change to one of their locks or toolchain files runs the
+image's jobs or the compute ones. `image-compare` holds the production image's to the
+same bytes. The image build B does not build a profile, so it does not hold the
+others to them yet.
 
 Builds are native, so each architecture pins its own host archives and builds
 for its own target. The two builds of the reproducibility check differ in
@@ -761,35 +802,47 @@ and the init must take it as an ordered stop and power the machine off;
 `image-development-aarch64` and `boot-development-aarch64` do the same for
 aarch64. The issuer image (`NL_VARIANT=issuer`) is an issuer machine's
 ([issuer design](issuer.md#where-it-runs)): the production build and init,
-`nl-issuer` at `/usr/lib/ninelives/nl-issuer`, and `images/issuer/`
-appended the same way. Its two services run as one user, `nl-issuer`:
-`nl-issuer` (`nl-issuer provision`, `once`, phase 2, the
-`config_partition` service) and `nl-issuer-serve` (`nl-issuer serve` on
-TCP 7443, phase 3, `state_of` the first; init.md, "Serving the provisioned
-state"). A variant's `init.toml` holds only services, so the build writes
+`nl-issuer` at `/usr/lib/ninelives/nl-issuer`, `nl-people` at
+`/usr/lib/ninelives/nl-people`, and `images/issuer/` appended the same way.
+The issuer's two services run as one user, `nl-issuer`: `nl-issuer`
+(`nl-issuer provision`, `once`, phase 2, the `config_partition` service of
+`ninelives-config`) and `nl-issuer-serve` (`nl-issuer serve` on TCP 7443,
+phase 3, `state_of` the first; init.md, "Serving the provisioned state").
+`nl-people`'s two run as another, `nl-people` (uid 1202), the same way:
+`nl-people` (`nl-people provision`, `once`, phase 2, the
+`config_partition` service of `ninelives-people`, `state_dir = "people"`)
+and `nl-people-serve` (`nl-people serve` on TCP 7444, phase 3, `state_of
+= "nl-people"`; [issuer design](issuer.md#nl-people-beside-the-issuer)).
+Its disk has one more partition than the others: `ninelives-people`, 1 MiB
+of zeros, after the config partition (the layout above). A variant's `init.toml` holds only services, so the build writes
 the machine's fixed role, `role = "issuer"`, into the base config's
 `[machine]` table itself (`image_common.fix_issuer_role`; init.md, "A
-fixed role"). Its `executables.toml` adds `nl-issuer` with its shared
-libraries pinned, and its seccomp program is allow-all behind the same
-rules, until `nl-issuer` has a seccomp profile of its own
-([#272](https://github.com/GetFelix/ninelives/issues/272)).
-`scripts/init-build.sh build --issuer` builds `nl-issuer` in the
-`init-binary` job with the init's pinned toolchain and the crates of
-`issuer/Cargo.lock`, which `prepare` now fetches and checks with the
-init's; `tools/image.sh --issuer FILE` installs it, and the inventory and
-SBOM list it. The `image-issuer` job builds the image and `boot-issuer`
-boots it (`boot_image.py --issuer`): the init must open the config
-partition for provisioning, `nl-issuer provision` must exit 75 and be
-started again, `nl-issuer-serve` must not start, and the power button must
-power the machine off. The image has no time client yet, so provisioning
-waits at the clock (exit 75, "not synchronized yet") before it reads the
-partition: chrony comes in its own pull request, since adding its package
-moves the lock (I12). `image-issuer-aarch64` and `boot-issuer-aarch64` do
-the same on aarch64. `init-rebuild` builds `nl-issuer` a second time and
-`image-compare` requires the two to be identical, as for the init
+fixed role"). Its `executables.toml` adds `nl-issuer` and `nl-people`
+with their shared libraries pinned, and the four services' seccomp program
+is allow-all behind the same rules, until `nl-issuer` has a seccomp profile
+of its own ([#272](https://github.com/GetFelix/ninelives/issues/272));
+`nl-people` is built from the same crate with the same calls, so it takes
+the same program and gets its profile with it. `scripts/init-build.sh build
+--issuer` builds `nl-issuer` and `nl-people` in the `init-binary` job with
+the init's pinned toolchain and the crates of `issuer/Cargo.lock`, which
+`prepare` now fetches and checks with the init's; `tools/image.sh --issuer
+FILE` installs FILE and the `nl-people` beside it, and the inventory and
+SBOM list both. The `image-issuer` job builds the image and `boot-issuer`
+boots it (`boot_image.py --issuer`) from a copy with the test ceremony's
+request on each provisioning partition: the init must open each partition
+for its own service, `nl-issuer provision` and `nl-people provision` must
+each exit 75 and be started again, neither serving service may start, and
+the power button must power the machine off. With the hypervisor's clock
+(chrony on `/dev/ptp0`), each must also show its own block on the console,
+under its own header; without it, provisioning waits at the clock (exit
+75, "not synchronized yet") before it reads the partition, and no block
+can show. `image-issuer-aarch64` and `boot-issuer-aarch64` do
+the same on aarch64. `init-rebuild` builds `nl-issuer` and `nl-people` a
+second time and `image-compare` requires each pair to be identical, as for
+the init
 ([Reproducibility](#reproducibility)); the issuer image itself is not built
 twice, since its root is the production root, which `image-compare`
-already checks, plus `nl-issuer` and files from the commit. *Not built
+already checks, plus `nl-issuer`, `nl-people` and files from the commit. *Not built
 yet:* chrony and the other fault hooks
 ([#98](https://github.com/GetFelix/ninelives/issues/98)).
 

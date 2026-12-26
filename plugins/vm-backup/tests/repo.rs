@@ -372,6 +372,58 @@ fn a_target_that_does_not_fit_stops_the_restore_before_any_write() {
     assert_eq!(fs::metadata(&ra.0).unwrap().blocks(), 0);
 }
 
+/// One disk into a new volume at least as long: the disk's bytes at its
+/// start, the rest left as the new file has it, and a volume too small, or a
+/// disk the backup hasn't, refused before any write.
+#[test]
+fn one_disk_restores_into_a_volume_at_least_as_long() {
+    let store = Memory::default();
+    let key = RepoKey::new(&[8; 32]).unwrap();
+    let repo = Repo::open(&store, "nl", &key).unwrap();
+    let (a, b) = (temp("one-a"), temp("one-b"));
+    let len = 2 * CHUNK + 7;
+    let disks = [
+        Source {
+            serial: "boot".to_owned(),
+            fd: disk(&a, CHUNK, &[(0, b"boot")]),
+            length: CHUNK,
+        },
+        Source {
+            serial: "data".to_owned(),
+            fd: disk(&b, len, &[(5, b"data"), (2 * CHUNK, b"end")]),
+            length: len,
+        },
+    ];
+    repo.back_up("vm-7", "b-1", 10, SPEC, &disks, later())
+        .unwrap();
+
+    let r = temp("one-r");
+    let manifest = repo
+        .restore_one("vm-7", "b-1", 1, target(&r, 3 * CHUNK), later())
+        .unwrap();
+    assert_eq!(manifest.disks[1].serial, "data");
+    let got = fs::read(&r.0).unwrap();
+    assert_eq!(got.len() as u64, 3 * CHUNK);
+    assert_eq!(&got[..len as usize], &fs::read(&b.0).unwrap()[..]);
+    assert!(got[len as usize..].iter().all(|b| *b == 0));
+
+    let small = temp("one-small");
+    assert!(matches!(
+        repo.restore_one("vm-7", "b-1", 1, target(&small, len - 1), later()),
+        Err(RepoError::Targets(_))
+    ));
+    assert_eq!(fs::metadata(&small.0).unwrap().blocks(), 0);
+    let other = temp("one-other");
+    assert!(matches!(
+        repo.restore_one("vm-7", "b-1", 2, target(&other, len), later()),
+        Err(RepoError::Targets(_))
+    ));
+    assert!(matches!(
+        repo.restore_one("vm-7", "b-9", 0, target(&other, len), later()),
+        Err(RepoError::NoBackup)
+    ));
+}
+
 #[test]
 fn bad_names_are_refused_before_any_upload() {
     let store = Memory::default();

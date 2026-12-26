@@ -4,6 +4,7 @@ const GOOD: State = State {
     uid: [INIT_UID; 3],
     gid: [INIT_GID; 3],
     groups: 0,
+    group_ids: [0; MAX_GROUPS],
     permitted: KEPT,
     effective: 0,
     inheritable: 0,

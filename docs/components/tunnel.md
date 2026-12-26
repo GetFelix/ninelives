@@ -4,8 +4,8 @@ Status: design, in review ([#585](https://github.com/GetFelix/ninelives/issues/5
 fills in one paragraph of [volumes-and-networks.md](volumes-and-networks.md#the-tunnel),
 which is accepted. The report, the list and both programs are built:
 [`system/tunnel/`](../../system/tunnel/) and the workload in
-[`system/controllers/tunnel/`](../../system/controllers/tunnel/). They are in no image and no
-cluster yet.
+[`system/controllers/tunnel/`](../../system/controllers/tunnel/). The compute
+profile's image runs the service, and `fx cluster init` starts the workload.
 
 ## What it does
 
@@ -83,7 +83,8 @@ doesn't have the machine itself with the key of this boot. Such a list is from b
 the machine started, or from while it couldn't be heard, and then it can't say whom to cut
 off.
 
-It is started with `--incarnation` and felixd's own environment for reaching Felix.
+It is started with felixd's own environment for reaching Felix, and the join's
+`NINELIVES_INCARNATION`.
 
 ## Invariants
 
@@ -153,5 +154,3 @@ least is speaking, that is the time that passes.
   machine is stopped first ([replace-compromised.md](replace-compromised.md)). If a
   request to take a machine out comes to be decided by admission, the workload can read that
   decision and do it at once.
-- **Its place in the image.** A certificate, a token and a renewal helper of its own, as
-  `nl-figures` needs. Pick: together with that one.

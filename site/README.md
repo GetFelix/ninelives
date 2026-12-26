@@ -34,7 +34,7 @@ python3 site/scripts/ship.py vm-driver runs plugins/vm-driver --news "A cluster 
 That sets the state, today's date and what shows it, and checks the file. `--news` adds a line to "Recently shipped"; leave it out for small things. Editing the line yourself is the same.
 
 - `runs`: it is released, or CI runs it.
-- `built`: it is on main and tested on its own, and no cluster uses it yet.
+- `built`: it is on main and tested on its own, and our cluster tests don't use it yet.
 - `decided`: there is an accepted record or a design.
 - `proposed`: it is still open. `see` names what it waits for.
 
@@ -42,4 +42,6 @@ That sets the state, today's date and what shows it, and checks the file. `--new
 
 **A new decision record** needs its number in the `records` of a part. Its title and status come from the record.
 
-`scripts/check_architecture.py` runs on every pull request. It fails when a record is on no part, a path or record that is named doesn't exist, or a state and its record disagree. When a pull request touches files behind something that doesn't run yet and leaves the data alone, it prints a reminder and passes.
+`scripts/check_architecture.py` runs on every pull request. It fails when a record is on no part, a path or record that is named doesn't exist, or a state and its record disagree. When a pull request touches the code behind something that doesn't run yet and leaves its line alone, it prints a reminder and passes.
+
+**What moves by itself:** "Latest changes" on each part, and "Merged lately" on the roadmap. They come from git's history when the site is built, by the paths that the things of a part name in `see`. A deploy a day keeps them current. The states, the texts and the summary don't move by themselves.

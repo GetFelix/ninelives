@@ -11,7 +11,7 @@ labels = { runs = "Runs today", built = "Built, not in use", decided = "Decided,
 [[show]]
 id = "design"
 name = "Design"
-note = "This is the whole design. Programs go all the way through it in our tests today. Virtual machines can’t yet: their parts are written, and nothing connects them."
+note = "This is the whole design. In our tests today, programs go all the way through it, and so do virtual machines: one is made with fx, placed on a machine, started, and reached over its network."
 [[show]]
 id = "runs"
 name = "Runs"
@@ -19,7 +19,7 @@ note = "Runs today: it is released, or our tests run it."
 [[show]]
 id = "built"
 name = "Built"
-note = "Built, not in use: on our main branch and tested on its own. No cluster uses it yet, and some of it still lacks the program that runs it."
+note = "Built, not in use: on our main branch and tested on its own. Our cluster tests don’t use it yet, and some of it still lacks the program that runs it."
 [[show]]
 id = "decided"
 name = "Decided"
@@ -42,53 +42,56 @@ note = "Proposed: still open."
 mission-control = { is = "runs", since = 2026-12-25, see = ["scripts/mission_control_live.py", "tools/mission-control"], news = "Mission Control’s desktop app follows a live cluster." }
 fx = { is = "runs", since = 2026-12-25, see = ["scripts/mission_control_live.py", "tools/fx"] }
 browser-sample = { is = "runs", since = 2026-12-24, see = ["scripts/mission_control_pages.py", "0020"] }
-iaas-requests = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+iaas-requests = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "tools/fx/tests/cluster.rs", "0032"] }
+grants = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "tools/fx/src/grants.rs", "#690"] }
 felix-checks = { is = "runs", since = 2026-08-07, see = ["https://github.com/GetFelix/felix/blob/main/docs/auth.md"] }
 company-sign-in = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md"] }
-operator-key = { is = "built", since = 2026-12-18, see = ["issuer/src/operators.rs", "docs/components/sign-in.md"] }
-sign-in = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md", "#338"] }
-people-tokens = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md", "docs/components/felix-tokens.md"] }
-teams = { is = "proposed", since = 2026-12-19, see = ["0016"] }
+operator-key = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "issuer/src/operators.rs", "docs/components/sign-in.md"] }
+sign-in = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "issuer/src/people.rs", "#338"], news = "An operator gets a certificate with their own key, and fx trades it for a token." }
+people-tokens = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "docs/components/sign-in.md", "docs/components/felix-tokens.md"] }
+teams = { is = "decided", since = 2026-12-26, see = ["0016"] }
+audit = { is = "runs", since = 2026-12-26, see = ["scripts/mission_control_live.py", "#667", "#709"], news = "Mission Control shows who asked for what on a cluster, and saves it to a file." }
 # The log
 streams = { is = "runs", since = 2026-09-07, see = ["https://github.com/GetFelix/felix/blob/main/docs/projections.md"] }
 caches = { is = "runs", since = 2026-09-15, see = ["https://github.com/GetFelix/felix/blob/main/docs/cache-on-log.md"] }
 queues = { is = "runs", since = 2026-09-15, see = ["https://github.com/GetFelix/felix/blob/main/docs/projections.md"] }
 three-copies = { is = "runs", since = 2026-09-18, see = ["https://github.com/GetFelix/felix/blob/main/docs/semantics.md", "scripts/smoke_cluster.py"] }
 control-plane = { is = "runs", since = 2026-09-18, see = ["https://github.com/GetFelix/felix/blob/main/docs/control-plane.md", "scripts/smoke_cluster.py"] }
-core-brokers = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "scripts/formation_test.py"] }
-storage-brokers = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "docs/components/formation.md"] }
+core-brokers = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "images/production/init.toml"] }
+storage-brokers = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "images/production/init.toml", "docs/components/formation.md"] }
 room-yours = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/design.md"] }
-room-system = { is = "decided", since = 2026-12-23, see = ["0019", "#273"] }
+room-system = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "images/production/init.toml", "0019"] }
 room-plugin = { is = "decided", since = 2026-12-23, see = ["0019", "0015"] }
 # Names
 name-proc = { is = "runs", since = 2026-12-25, see = ["scripts/mission_control_live.py", "tools/fx/src/cat.rs"] }
 name-stream = { is = "built", since = 2026-12-13, see = ["tools/reader/src/path.rs"] }
 name-sys = { is = "built", since = 2026-12-13, see = ["tools/reader/src/path.rs"] }
 name-node = { is = "runs", since = 2026-12-25, see = ["scripts/mission_control_live.py", "tools/reader/src/cluster.rs"] }
-name-vm = { is = "built", since = 2026-12-25, see = ["tools/reader/src/resources.rs", "tools/fx/src/computed.rs"] }
-name-vol = { is = "built", since = 2026-12-25, see = ["tools/reader/src/resources.rs", "tools/fx/src/computed.rs"] }
+name-vm = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "tools/reader/src/resources.rs"] }
+name-vol = { is = "runs", since = 2026-12-26, see = ["tools/fx/tests/cluster.rs", "tools/reader/src/resources.rs"] }
 name-app = { is = "built", since = 2026-12-25, see = ["tools/fx/src/computed/apps.rs", "tools/reader/src/apps.rs"] }
 name-lib = { is = "built", since = 2026-12-25, see = ["tools/fx/src/computed/library.rs", "tools/reader/src/library.rs"] }
 name-svc = { is = "runs", since = 2026-12-25, see = ["system/names", "scripts/mission_control_live.py"] }
 name-u = { is = "built", since = 2026-12-25, see = ["system/names", "tools/fx/src/bind.rs"] }
-name-net = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+name-net = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "tools/fx/src/computed/networks.rs", "0032"] }
 name-web = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
 # Who decides
 intake = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
 admission = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
 admit-programs = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
-admit-vms = { is = "decided", since = 2026-12-25, see = ["0032", "#504"] }
-admit-machines = { is = "decided", since = 2026-12-25, see = ["0031", "0025"] }
+admit-vms = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "system/admission", "0032"], news = "NineLives’ own admission decides about VMs, volumes and networks on a cluster." }
+admit-machines = { is = "built", since = 2026-12-26, see = ["system/admission", "docs/components/admission.md", "0031"] }
+quotas = { is = "built", since = 2026-12-26, see = ["plugins/quota", "tools/fx/src/quota.rs", "#705"] }
 decisions = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/records.md", "scripts/mission_control_live.py"] }
 scheduler = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md", "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"] }
-placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "system/controllers/vm-placement", "docs/components/vm-placement.md"] }
-addresses = { is = "built", since = 2026-12-25, see = ["plugins/ipam", "system/controllers/ipam", "docs/components/guest-leases.md"] }
-copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "0022"] }
-restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "docs/components/vm-ha.md"] }
-backups = { is = "built", since = 2026-12-25, see = ["plugins/vm-backup/src/controller.rs", "docs/components/vm-backup.md"] }
+placement = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/vm-placement", "system/controllers/vm-placement"] }
+addresses = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/ipam", "system/controllers/ipam"] }
+copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "system/controllers/volume-copies", "0022"] }
+restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "system/controllers/vm-ha", "docs/components/vm-ha.md"] }
+backups = { is = "built", since = 2026-12-25, see = ["plugins/vm-backup/src/controller.rs", "system/controllers/vm-backup", "docs/components/vm-backup.md"] }
 apps-library = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "library/src/state.rs", "system/library"] }
 figures = { is = "built", since = 2026-12-25, see = ["system/figures", "system/figures-service", "system/figures-workloads"] }
-core-only = { is = "decided", since = 2026-12-23, see = ["0019", "0018"] }
+core-only = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "images/production/init.toml", "0019"] }
 # Programs
 program = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/contract.md", "scripts/smoke_cluster.py"] }
 one-holder = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/failover.rs", "scripts/smoke_cluster.py"] }
@@ -96,68 +99,69 @@ no-late-writes = { is = "runs", since = 2026-11-14, see = ["https://github.com/G
 snapshots = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/snapshots.rs"] }
 replay = { is = "runs", since = 2026-12-19, see = ["https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/replay.rs"] }
 ask-time = { is = "runs", since = 2026-12-19, see = ["https://github.com/GetFelix/felixd/blob/main/docs/contract.md"] }
-ask-timer = { is = "decided", since = 2026-12-25, see = ["https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md"] }
-ask-web = { is = "decided", since = 2026-12-25, see = ["https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"] }
-ask-programs = { is = "decided", since = 2026-12-25, see = ["0027", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md"] }
-rust-kit = { is = "decided", since = 2026-12-25, see = ["https://github.com/GetFelix/felixd/blob/main/docs/proposals/458-sdk.md"] }
-own-names = { is = "built", since = 2026-12-25, see = ["0026", "https://github.com/GetFelix/felixd/blob/main/crates/core/src/guest_names.rs"] }
-effects = { is = "decided", since = 2026-12-25, see = ["0027", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"] }
+ask-timer = { is = "runs", since = 2026-12-26, see = ["https://github.com/GetFelix/felixd/blob/main/CHANGELOG.md", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md"] }
+ask-web = { is = "runs", since = 2026-12-26, see = ["https://github.com/GetFelix/felixd/tree/main/crates/http", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"], news = "A program can call the web, by a name that its description gives." }
+ask-programs = { is = "built", since = 2026-12-26, see = ["0027", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md"] }
+rust-kit = { is = "built", since = 2026-12-26, see = ["https://github.com/GetFelix/felixd/tree/main/crates/sdk", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/458-sdk.md"] }
+own-names = { is = "runs", since = 2026-12-26, see = ["0026", "https://github.com/GetFelix/felixd/blob/main/crates/core/src/guest_names.rs"] }
+effects = { is = "runs", since = 2026-12-26, see = ["https://github.com/GetFelix/felixd/blob/main/CHANGELOG.md", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"] }
 # Apps
 library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfelix", "scripts/mission_control_live.py"], news = "All nine workloads in the library can be started." }
 part-stream = { is = "runs", since = 2026-12-25, see = ["tools/start", "scripts/mission_control_live.py"] }
 part-container = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
-part-system = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver", "plugins/vm-qemu"] }
-updates = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "docs/components/apps.md"] }
+part-system = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/vm-driver", "plugins/vm-qemu"] }
+updates = { is = "built", since = 2026-12-26, see = ["library/src/drive.rs", "system/controllers/apps", "docs/components/apps.md"] }
 web-gateway = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
+web-pieces = { is = "built", since = 2026-12-25, see = ["web/src", "docs/components/web-gateway.md", "#548"] }
 web-to-program = { is = "decided", since = 2026-12-25, see = ["0027", "docs/components/web-gateway.md"] }
 web-to-vm = { is = "decided", since = 2026-12-25, see = ["0030"] }
 ask-model = { is = "proposed", since = 2026-12-25, see = ["docs/components/models-and-people.md", "#552"] }
 ask-person = { is = "proposed", since = 2026-12-25, see = ["docs/components/models-and-people.md", "#552"] }
 try-update = { is = "proposed", since = 2026-12-25, see = ["docs/components/trying-updates.md", "#553"] }
 # Virtual machines
-vm-driver = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver/src", "#479"] }
-full-vm = { is = "built", since = 2026-12-24, see = ["plugins/vm-qemu/src", "scripts/guest_boot.py"], news = "Debian’s cloud image boots as a VM, with the setup it is given." }
+vm-driver = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/vm-driver/src"], news = "A VM runs on a cluster of our machine images, made with fx." }
+full-vm = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "scripts/guest_boot.py", "plugins/vm-qemu/src"], news = "Debian’s cloud image boots as a VM, with the setup it is given." }
 small-vm = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
-jail = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver/src/pool.rs", "0017"] }
+jail = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/vm-driver/src/pool.rs", "0017"] }
 console = { is = "built", since = 2026-12-25, see = ["plugins/vm-console/src", "#530"] }
 guest-questions = { is = "decided", since = 2026-12-25, see = ["0027", "docs/components/app-runner.md"] }
-from-backup = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/service.rs", "#442"] }
+from-backup = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/service.rs", "plugins/storage-local-driver/src/backup.rs", "#336"] }
 import = { is = "built", since = 2026-12-25, see = ["plugins/vm-import/src", "tools/fx/src/import.rs"] }
 # Storage
-volume = { is = "decided", since = 2026-12-25, see = ["0032", "docs/components/volumes-and-networks.md"] }
-one-copy = { is = "built", since = 2026-12-23, see = ["plugins/storage-local/src", "0021"] }
-two-copies = { is = "built", since = 2026-12-25, see = ["plugins/storage-replicated/src", "0022"] }
-app-copy = { is = "decided", since = 2026-12-25, see = ["docs/components/copies-and-undo.md", "0035"] }
-password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "docs/components/credentials.md", "0034"] }
-instant-snapshots = { is = "decided", since = 2026-12-25, see = ["0033", "docs/experiments/instant-snapshots"] }
-images = { is = "built", since = 2026-12-25, see = ["plugins/vm-images/src", "#526"] }
+volume = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "tools/fx/tests/cluster.rs", "0032"] }
+one-copy = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/storage-local/src", "0021"] }
+two-copies = { is = "built", since = 2026-12-25, see = ["plugins/storage-replicated/src", "scripts/replicated_kill_test.py", "0022"] }
+app-copy = { is = "built", since = 2026-12-26, see = ["plugins/storage-local/src", "docs/components/copies-and-undo.md", "0035"] }
+password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "system/credentials-service", "docs/components/credentials.md", "0034"] }
+instant-snapshots = { is = "built", since = 2026-12-26, see = ["plugins/storage-local/src", "system/controllers/vm-placement", "0033"], news = "A stopped VM’s volumes can be snapshotted and rolled back, by request." }
+images = { is = "built", since = 2026-12-25, see = ["plugins/vm-images/src", "system/controllers/images", "tools/fx/src/image.rs", "#328"] }
 backup-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/repo.rs", "#442"] }
-links = { is = "decided", since = 2026-12-25, see = ["docs/components/vm-images.md", "docs/components/vm-backup.md"] }
+links = { is = "built", since = 2026-12-26, see = ["system/links", "docs/components/vm-images.md", "docs/components/vm-backup.md"] }
 iscsi = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
 nfs = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
 ceph = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
 # Networks
-vm-card = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/taps.rs", "docs/components/guest-network.md"] }
-bridge = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src", "#483"] }
-vlan = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/devices.rs", "#483"] }
+vm-card = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/net-bridge/src/taps.rs", "docs/components/guest-network.md"] }
+bridge = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/net-bridge/src"] }
+vlan = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/net-bridge/src/devices.rs"] }
 tunnel = { is = "built", since = 2026-12-26, see = ["plugins/net-bridge/src/devices/tunnel.rs", "system/tunnel", "docs/components/tunnel.md", "0032"] }
-home-lan = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/lan-bridge"] }
-address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "system/controllers/ipam", "#576"] }
-address-answer = { is = "built", since = 2026-12-24, see = ["plugins/guest-dhcp/src", "#489"] }
-guest-rules = { is = "built", since = 2026-12-26, see = ["init/src/firewall/guests.rs", "#346"] }
+home-lan = { is = "built", since = 2026-12-26, see = ["init/src/lan.rs", "0032", "docs/experiments/lan-bridge"] }
+address-program = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/ipam/src", "system/controllers/ipam"] }
+address-answer = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/guest-dhcp/src"] }
+guest-rules = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "init/src/firewall/guests.rs", "#346"] }
 router-vm = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
-vm-rules = { is = "proposed", since = 2026-12-19, see = ["#340"] }
+vm-rules = { is = "proposed", since = 2026-12-25, see = ["0023", "#340"] }
 # Plugins
 plugin-programs = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
 plugin-sandbox = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
 plugin-host = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
-first-plugins = { is = "built", since = 2026-12-25, see = ["plugins", "plugins/driver-host/src"] }
-desired = { is = "built", since = 2026-12-24, see = ["https://github.com/GetFelix/felixd/blob/main/crates/driver/src/desired.rs"] }
-observed = { is = "built", since = 2026-12-24, see = ["https://github.com/GetFelix/felixd/blob/main/crates/driver/src/observed.rs"] }
-driver = { is = "built", since = 2026-12-24, see = ["https://github.com/GetFelix/felixd/blob/main/crates/driver/src/reconcile.rs", "plugins/driver-host/src"] }
-target = { is = "built", since = 2026-12-24, see = ["plugins/storage-local/src/store.rs", "0013"] }
+first-plugins = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins", "plugins/driver-host/src"] }
+desired = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "https://github.com/GetFelix/felixd/blob/main/crates/driver/src/desired.rs"] }
+observed = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "https://github.com/GetFelix/felixd/blob/main/crates/driver/src/observed.rs"] }
+driver = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "https://github.com/GetFelix/felixd/blob/main/crates/driver/src/reconcile.rs", "plugins/driver-host/src"] }
+target = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "plugins/storage-local/src/store.rs", "0013"] }
 image-base = { is = "runs", since = 2026-11-19, see = ["images/production", "scripts/boot_image.py"] }
-image-compute = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
+image-compute = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "images/profiles/compute.toml", "0015"], news = "A second image, for machines that run VMs." }
 image-edge = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
 # The machine
 felix-felixd = { is = "runs", since = 2026-12-18, see = ["scripts/smoke_cluster.py", "images/components.toml"], news = "Felix and felixd run on three machines, and a program carries on when one is lost." }
@@ -171,29 +175,29 @@ disk-boot = { is = "runs", since = 2026-11-19, see = ["scripts/boot_image.py", "
 disk-root = { is = "runs", since = 2026-11-19, see = ["scripts/boot_image.py", "docs/components/image.md"] }
 disk-next = { is = "proposed", since = 2026-11-18, see = ["#8", "docs/components/image.md"] }
 disk-data = { is = "runs", since = 2026-12-12, see = ["init/src/data.rs", "docs/components/data.md"] }
-disk-vms = { is = "decided", since = 2026-12-25, see = ["0033"] }
-signed-boot = { is = "decided", since = 2026-11-18, see = ["docs/requirements.md", "#9"] }
+disk-vms = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "init/src/volumes.rs", "0033"] }
+signed-boot = { is = "decided", since = 2026-11-18, see = ["docs/requirements.md", "0037", "#9"] }
 reboot = { is = "built", since = 2026-12-23, see = ["ops/src", "0031"] }
 role-core = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "#579"] }
-role-storage = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "#574"] }
-role-worker = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "#568"] }
+role-storage = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "images/production/init.toml"] }
+role-worker = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "images/profiles/compute/init.toml"] }
 role-issuer = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "images/issuer"] }
 role-edge = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
 # Joining
-join-token = { is = "built", since = 2026-12-23, see = ["tools/fx/src/issuer.rs", "#424"] }
+join-token = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "scripts/vm_cluster_test.py", "tools/fx/src/issuer.rs"] }
 join-boot = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "join/src/main.rs"] }
 join-sign = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "issuer/src/join.rs"] }
-join-renew = { is = "built", since = 2026-12-24, see = ["join/src/renewd.rs", "#486"] }
+join-renew = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "join/src/renewd.rs", "#486"] }
 join-form = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "join/src/formd.rs"], news = "Machines join and form a cluster by themselves, in our tests." }
-join-start = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "docs/components/formation.md"] }
+join-start = { is = "runs", since = 2026-12-26, see = ["scripts/formation_test.py", "images/production/init.toml", "docs/components/formation.md"], news = "Felix and felixd start by themselves on machines that have joined." }
 security-log = { is = "built", since = 2026-12-23, see = ["issuer/src/mirror.rs", "security-relay/src"] }
 new-roots = { is = "built", since = 2026-12-23, see = ["join/src/trustdir.rs", "#414"] }
 own-linux = { is = "proposed", since = 2026-12-03, see = ["0010"] }
 # Outside
-web-services = { is = "decided", since = 2026-12-25, see = ["0027", "docs/inference-as-effect.md"] }
+web-services = { is = "runs", since = 2026-12-26, see = ["https://github.com/GetFelix/felixd/tree/main/crates/http", "0027"] }
 s3-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/s3.rs", "plugins/vm-images/src"] }
 storage-box = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
-your-networks = { is = "decided", since = 2026-12-25, see = ["0032", "docs/components/volumes-and-networks.md"] }
+your-networks = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_test.py", "0032", "docs/components/volumes-and-networks.md"] }
 
 # ---------------------------------------------------------------- the overview
 # The lists can grow and shrink. The arrows want Mission Control first among people, and the
@@ -231,7 +235,7 @@ names = ["app", "proc", "vm", "vol", "net", "node", "stream", "lib", "svc", "web
 programs = { id = "program", name = "Programs", code = "felixd", part = "programs", text = "WebAssembly. One machine holds each one, and another takes over when it dies." }
 asks = [
   { id = "ask-time", name = "Ask the time", part = "programs" },
-  { id = "effects", name = "Ask the web, a timer or each other", part = "programs" },
+  { id = "effects", name = "Ask the web, or for a timer", part = "programs" },
 ]
 kinds = [
   { id = "one-copy", name = "Volumes", part = "storage", text = "files on disk" },
@@ -260,7 +264,7 @@ outside = [
   { id = "web-services", name = "Web services and models", part = "programs", text = "each named in a program’s spec" },
   { id = "s3-store", name = "S3 store", part = "storage", text = "images and backups" },
   { id = "storage-box", name = "Storage box or Ceph", part = "storage", text = "iSCSI, NFS, RBD" },
-  { id = "your-networks", name = "Your networks", part = "networks", text = "VLANs, home LAN, a tunnel" },
+  { id = "your-networks", name = "Your networks", part = "networks", text = "VLANs today, then a home LAN and a tunnel" },
 ]
 
 # One request, step by step. The numbers are the beads on the picture.
@@ -299,7 +303,7 @@ text = "Mission Control shows it running. fx why walks back from the VM, record 
 id = "people"
 at = "mission-control"
 lane = "ask"
-today = "Our tests run fx and Mission Control’s desktop app against a live cluster. Neither is in a release yet. Signing in through a company account is designed and not built."
+today = "Our tests run fx and Mission Control’s desktop app against a live cluster, and with fx they make a network, a volume and a VM. An operator signs in with a key of their own. Neither tool is in a release yet, Mission Control can’t send requests for VMs yet, and signing in through a company account isn’t built."
 records = ["0011", "0012", "0014", "0016", "0020"]
 read = [
   { name = "fx", file = "docs/components/fx.md" },
@@ -314,7 +318,11 @@ rows = [
   ] },
   { boxes = [
     { id = "browser-sample", name = "In a browser", text = "Sample data only, on purpose" },
-    { id = "iaas-requests", name = "Requests for VMs and volumes", text = "The forms work on sample data" },
+    { id = "iaas-requests", name = "Requests for VMs and volumes", text = "fx sends them. Mission Control’s forms work on sample data" },
+  ] },
+  { boxes = [
+    { id = "grants", name = "Rights", code = "fx grant", text = "Who may ask for what, by name" },
+    { id = "audit", name = "Audit", text = "Every request and its answer, to read or save" },
   ] },
   { arrows = ["down"], label = "with your own token" },
   { boxes = [{ id = "felix-checks", tone = "log", name = "Felix checks every read and write" }] },
@@ -327,17 +335,17 @@ rows = [
     { id = "operator-key", tone = "out", name = "Key on the operator list", text = "a list signed offline" },
   ] },
   { arrows = ["down", "down"] },
-  { boxes = [{ id = "sign-in", name = "A certificate for a person", code = "nl-people", text = "For the key on this device. 12 hours for a person, 1 hour for an operator." }] },
+  { boxes = [{ id = "sign-in", name = "A certificate for a person", code = "nl-people", text = "For the key on this device. An operator gets one for an hour today. With a company account it will last 12." }] },
   { arrows = ["down"] },
-  { boxes = [{ id = "people-tokens", tone = "log", name = "Felix trades it for a token", text = "with exactly the rights your groups have" }] },
-  { boxes = [{ id = "teams", name = "Teams, tenants, audit export", text = "Roles are Felix’s own, with no server beside it" }] },
+  { boxes = [{ id = "people-tokens", tone = "log", name = "Felix trades it for a token", text = "with the rights an operator has, and later with those your groups have" }] },
+  { boxes = [{ id = "teams", name = "Teams and tenants", text = "Roles are Felix’s own, with no server beside it" }] },
 ]
 
 [[parts]]
 id = "log"
 at = "log"
 lane = "log"
-today = "Felix is released. Our tests run it on three machines and take one away. In another test, new machines form a cluster and their core brokers report in. Storage brokers can’t do that yet."
+today = "Felix is released. Our tests run it on three machines and take one away. In another test, new machines form a cluster by themselves, and a storage machine that joins later keeps a stream for them."
 records = ["0009", "0019"]
 read = [
   { name = "Cluster topology", url = "/design/topology/" },
@@ -377,7 +385,7 @@ rows = [
 id = "names"
 at = "names"
 lane = "log"
-today = "fx and Mission Control open programs, machines and named things by path in our tests. The paths for VMs, volumes, apps and the library can be read, but nothing writes to them yet."
+today = "fx and Mission Control open programs, machines and named things by path in our tests, and fx lists a cluster’s VMs, volumes, networks and addresses. The paths for apps and the library can be read, but nothing on a cluster writes to them yet."
 records = ["0025", "0026"]
 read = [
   { name = "Name service", file = "docs/components/names.md" },
@@ -412,7 +420,7 @@ list = [
 id = "deciders"
 at = "admission"
 lane = "decide"
-today = "Admission decides for programs today, and a scheduler can place them. For VMs, disks and addresses the rules are written and tested, and the programs that will run them aren’t."
+today = "Our tests make a VM on a cluster this way: admission decides, placement picks the machine, and the address program gives it an address. The programs for copies, restarts, backups, the library and figures are written too, and our cluster tests don’t start them yet."
 records = ["0018", "0019", "0031", "0036"]
 read = [
   { name = "VM placement", file = "docs/components/vm-placement.md" },
@@ -429,6 +437,7 @@ rows = [
     { id = "admit-vms", name = "VMs, volumes, networks" },
     { id = "admit-machines", name = "Machines, apps" },
   ] },
+  { boxes = [{ id = "quotas", name = "Quotas", code = "fx quota", text = "What one person’s VMs, volumes and networks may take together. Off until an operator sets one." }] },
   { arrows = ["down"] },
   { boxes = [{ id = "decisions", tone = "log", name = "Decisions", code = "wl.admission.out" }] },
   { arrows = ["down"] },
@@ -459,7 +468,7 @@ rows = [
 id = "programs"
 at = "program"
 lane = "do"
-today = "The top half of this runs in felixd today. So far a program can ask only for the time: the other questions are designed, and names of its own are in no release yet."
+today = "This runs in felixd today, and so do questions about the time, a timer and web calls. Web calls go through a small service that you have to build yourself for now. Questions between programs and the Rust kit are on felixd’s main branch, in no release yet."
 records = ["0026", "0027"]
 read = [
   { name = "Inference as an effect", url = "/design/inference-as-effect/" },
@@ -496,14 +505,14 @@ rows = [
     { id = "ask-programs", name = "Other programs", text = "questions with answers" },
     { id = "rust-kit", name = "A Rust kit", text = "to write programs with" },
   ] },
-  { boxes = [{ id = "own-names", name = "Its own names for things", text = "On felixd’s main branch, in no release yet" }] },
+  { boxes = [{ id = "own-names", name = "Its own names for things", text = "Each is tied to one stream or one address, so the same program runs against a test and the real thing" }] },
 ]
 
 [[parts]]
 id = "apps"
 at = "web-gateway"
 lane = "ask"
-today = "All nine library entries can be started, each as one program. Apps made of several programs come later, and so does opening one to a browser."
+today = "All nine library entries can be started, each as one program. Apps made of several programs come later. Of the web gateway, the parts that serve files and get certificates are written, and nothing listens for a browser yet."
 records = ["0024", "0025", "0027", "0030"]
 read = [
   { name = "The workload library", file = "docs/workload-library.md" },
@@ -530,6 +539,7 @@ rows = [
 title = "Open to a browser"
 rows = [
   { boxes = [{ id = "web-gateway", name = "Web gateway", code = "nl-web, nl-web-certs", text = "On edge machines, the only ones strangers can reach. It ends HTTPS, checks who it is and keeps the certificates valid." }] },
+  { boxes = [{ id = "web-pieces", name = "Files and certificates", text = "The first two pieces of it. No service runs them yet." }] },
   { arrows = ["down", "down"] },
   { boxes = [
     { id = "web-to-program", tone = "out", name = "To a program", text = "Each call is a record before anything acts on it" },
@@ -550,7 +560,7 @@ rows = [
 id = "vms"
 at = "vm-driver"
 lane = "do"
-today = "The parts for full VMs are written and tested one by one, and Debian’s cloud image boots in our tests. Small VMs are designed. No cluster starts a VM yet."
+today = "A cluster starts a VM in our tests. Machines join, fx makes a network, a volume and a VM, and Debian boots, takes a login and keeps its files over a stop and a start. Consoles, a restart on another machine and backups are built, and those tests don’t use them yet. Small VMs are designed."
 records = ["0017", "0028"]
 read = [
   { name = "Small VMs and what runs in them", file = "docs/components/app-runner.md" },
@@ -583,15 +593,15 @@ rows = [
     { id = "restart", name = "Restart elsewhere", text = "with the other copy of its disk" },
     { id = "from-backup", name = "From a backup", text = "when there was one copy" },
   ] },
-  { boxes = [{ id = "import", name = "Import from Proxmox", text = "fx reads a backup and says what would come over. The import itself is still in review." }] },
+  { boxes = [{ id = "import", name = "Import from Proxmox", text = "Or from ESXi. fx reads the export and says what would come over. It doesn’t bring it over yet." }] },
 ]
 
 [[parts]]
 id = "storage"
 at = "one-copy"
 lane = "do"
-today = "The store for VM disks, the second copy, and image and backup handling are written. No cluster uses them yet."
-records = ["0021", "0022", "0029", "0032", "0033", "0034", "0035"]
+today = "In our tests, a VM on a cluster boots from a volume and finds its files again after a stop and a start. The second copy, snapshots, the image library, backups and the password keeper are built, and those tests don’t use them yet. Disks on a storage box are designed."
+records = ["0021", "0022", "0029", "0032", "0033", "0034", "0035", "0037"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "Disks on two machines", file = "docs/components/storage-replicated.md" },
@@ -610,7 +620,7 @@ text = "A raw file, made with no special rights"
 rows = [
   { boxes = [
     { id = "one-copy", name = "One copy", code = "storage-local", text = "Its VM stays where the disk is." },
-    { id = "two-copies", name = "Two copies", code = "storage-replicated", text = "A write waits for both. Offered once it is measured on real disks." },
+    { id = "two-copies", name = "Two copies", code = "storage-replicated", text = "A write waits for both. Not offered yet: it has to be measured on real disks first." },
   ] },
   { boxes = [{ id = "instant-snapshots", name = "Instant snapshots", text = "on a disk area of its own, formatted as XFS" },
     { id = "app-copy", name = "A copy to try things on", code = "fx app copy", text = "Cut off from everything, and the first to go when the disk fills up" }] },
@@ -623,7 +633,7 @@ rows = [
     { id = "backup-store", name = "Backups", code = "nl-backup", text = "Only what changed is sent" },
   ] },
   { arrows = ["down"], label = "ask for a link" },
-  { boxes = [{ id = "links", tone = "out", name = "Links that expire", code = "nl-links", text = "One service will have the store’s key and sign a link for each fetch, so machines that run VMs never hold the key." }] },
+  { boxes = [{ id = "links", tone = "out", name = "Links that expire", code = "nl-links", text = "One service has the store’s key and signs a link for each fetch, so machines that run VMs never hold the key." }] },
 ]
 [[parts.blocks]]
 title = "Passwords for stores and boxes"
@@ -645,8 +655,8 @@ after = "Through one jailed QEMU storage process per volume. Nothing is mounted.
 id = "networks"
 at = "bridge"
 lane = "do"
-today = "The code for bridges, VLANs, the tunnel, guest addresses and the guest rules is written, and no cluster uses it yet. The home LAN is designed."
-records = ["0032"]
+today = "In our tests, a VM on a VLAN made with fx gets the address the cluster chose for it, and answers there. The tunnel and the home LAN are built, and those tests don’t use them yet. The router VM is designed."
+records = ["0023", "0032"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "What a guest may do", file = "docs/components/guest-network.md" },
@@ -687,7 +697,7 @@ rows = [
 id = "plugins"
 at = "driver"
 lane = "do"
-today = "The first drivers are written and tested on their own. The bundle that carries and installs a plugin isn’t built."
+today = "The first drivers run on a cluster in our tests, as part of the compute image. The bundle that carries and installs a plugin isn’t built."
 records = ["0013", "0015"]
 read = [
   { name = "Plugins", file = "docs/plugins.md" },
@@ -732,8 +742,8 @@ rows = [
 id = "machine"
 at = "init"
 lane = "out"
-today = "The image boots in qemu on x86-64 and Arm. In our tests, machines with the production image join and form a cluster, and Felix and felixd run together on three machines. felixd can’t run programs on the production image yet: one setup step isn’t built."
-records = ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0018"]
+today = "The image boots in qemu on x86-64 and Arm. In our tests, machines with the production images join, form a cluster and run Felix, felixd and a VM. In another test, a program carries on when one of three machines is lost. A second root for updates and encrypted disks aren’t built."
+records = ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0018", "0037"]
 read = [
   { name = "What boots on each machine", url = "/design/os/" },
   { name = "Roles and cluster sizes", url = "/design/topology/" },
@@ -764,7 +774,7 @@ rows = [
     { id = "disk-vms", name = "VMs" },
   ] },
   { boxes = [
-    { id = "signed-boot", name = "Signed boot, encrypted data", text = "a later milestone" },
+    { id = "signed-boot", name = "Signed boot, encrypted data", text = "decided, and a later milestone" },
     { id = "reboot", name = "Reboot by request", code = "nl-ops", text = "nothing sends the request yet" },
   ] },
 ]
@@ -783,7 +793,7 @@ list = [
 id = "join"
 at = "role-issuer"
 lane = "out"
-today = "Our tests start an issuer and one or three core machines, and they join and form a cluster. Making the token with fx, renewal and the last setup step aren’t tested that way yet."
+today = "Our tests start an issuer and one or three core machines, and these form a cluster. With fx, an operator then makes tokens for a storage machine and a worker, and both join. Every machine gets its certificates and Felix tokens. The renewal after 12 hours is tested on its own."
 records = ["0008", "0009", "0010", "0029"]
 read = [
   { name = "Joining", file = "docs/components/join.md" },
@@ -803,7 +813,7 @@ steps = [
 ]
 [[parts.blocks]]
 title = "Kept offline"
-text = "Five root keys: cluster, internal, Raft, issuer and storage. Each does one job, so a worker can’t pass for a core machine. A sixth, for people, comes with sign-in."
+text = "Six root keys: cluster, internal, Raft, issuer, storage and credentials. Each does one job, so a worker can’t pass for a core machine. A seventh, for people, comes with sign-in."
 rows = [
   { boxes = [
     { id = "security-log", name = "Security log", text = "every join and change, signed by the issuer; not on the log yet" },

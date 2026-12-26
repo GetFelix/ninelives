@@ -51,6 +51,14 @@ fn a_core_machine_speaks_for_itself() {
             lines: vec![line(1, false), line(2, false)],
         },
         Says::Begins { book: [6; 16] },
+        Says::None {
+            speaks: speaks(),
+            to: [6; 16],
+        },
+        Says::Wrote {
+            speaks: speaks(),
+            lines: Vec::new(),
+        },
         Says::Drew {
             name: nas(),
             version: 1,

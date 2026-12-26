@@ -14,6 +14,9 @@ use crate::id::VolumeId;
 
 /// How often the free room is looked at while there is a try.
 pub const LOOK: Duration = Duration::from_millis(100);
+/// No copy is made for a try if the last look was longer ago: whatever looks is
+/// dead or stuck then, and the copy would take the room of others.
+pub const STALE: Duration = Duration::from_secs(1);
 
 /// The lowest line, however slow the disk is.
 pub const LEAST_LINE: u64 = 2 << 30;

@@ -16,16 +16,25 @@ mod cluster;
 mod computed;
 mod config;
 mod controlplane;
+mod credential;
+mod grants;
+mod image;
 mod import;
+mod instance;
 mod intake;
 mod issuer;
 mod library;
 mod ls;
 mod people;
+mod quota;
 mod render;
 mod replace;
 mod run;
+mod stop;
 mod tokens;
+mod typed;
+mod undo;
+mod vm;
 mod whatif;
 
 use std::io::Write;
@@ -68,20 +77,25 @@ fn run(command: Command) -> ExitCode {
             conn,
             control_plane,
         } => {
-            // A storage or core token's node grant, written before the
+            // What the new node may do that no other may, written before its
             // token: a grant with no token is no use to anyone, a token with
-            // no grant joins a machine whose broker cannot manage its node.
-            let node_grant = match &ask {
-                issuer::Ask::MakeToken { role, node, .. } if config::needs_grant(*role) => {
-                    Some(controlplane::NodeGrant::new(&conn.name, node))
+            // no grant joins a machine whose broker cannot manage its node,
+            // or whose drivers cannot claim it.
+            let node_grants = match &ask {
+                issuer::Ask::MakeToken { role, node, .. } => {
+                    let tenant = control_plane.as_deref().map(|c| c.tenant.as_str());
+                    match controlplane::NodeGrant::for_token(*role, &conn.name, tenant, node) {
+                        Ok(grants) => grants,
+                        Err(error) => return fail(&error),
+                    }
                 }
-                _ => None,
+                _ => Vec::new(),
             };
             if ask.writes() && !yes {
                 let mut text = issuer::preview(&ask, &conn);
-                if let Some(node_grant) = &node_grant {
+                if !node_grants.is_empty() {
                     text.push_str(&controlplane::preview_grant(
-                        node_grant,
+                        &node_grants,
                         control_plane.as_deref(),
                     ));
                 }
@@ -102,10 +116,10 @@ fn run(command: Command) -> ExitCode {
                 Err(error) => return fail(&error),
             };
             let mut granted = false;
-            if let Some(node_grant) = &node_grant {
+            if !node_grants.is_empty() {
                 let Some(cp) = control_plane.as_deref() else {
                     return fail(
-                        "a storage or core token needs its node's grant at the control plane: give \
+                        "a token needs its node's grant at the control plane: give \
                          --control-plane and its settings; no token was made",
                     );
                 };
@@ -113,10 +127,12 @@ fn run(command: Command) -> ExitCode {
                     Ok(grants) => grants,
                     Err(error) => return fail(&error),
                 };
-                match controlplane::grant(&mut grants, node_grant) {
-                    Ok(()) => granted = true,
-                    Err(error) => return fail(&format!("{error}; no token was made")),
+                for node_grant in &node_grants {
+                    if let Err(error) = controlplane::grant(&mut grants, node_grant) {
+                        return fail(&format!("{error}; no token was made"));
+                    }
                 }
+                granted = true;
             }
             match issuer::run(&mut link, &ask) {
                 Ok(got) => {
@@ -129,8 +145,8 @@ fn run(command: Command) -> ExitCode {
                         j
                     } else {
                         let mut t = String::new();
-                        if let (Some(node_grant), true) = (&node_grant, granted) {
-                            t.push_str(&controlplane::grant_text(node_grant));
+                        if granted {
+                            t.push_str(&controlplane::grant_text(&node_grants));
                         }
                         t.push_str(&issuer::text(&ask, &got));
                         t
@@ -144,6 +160,7 @@ fn run(command: Command) -> ExitCode {
             }
         }
         Command::Cluster(c) => cluster_command(&c),
+        Command::Grant(g) => grant_command(&g),
         Command::Why { record, json, conn } => {
             let (bare, offset) = record
                 .split_once('@')
@@ -598,6 +615,13 @@ fn run(command: Command) -> ExitCode {
             }
             library::Ask::Start(ask) => library_start(&ask),
         },
+        Command::Typed(given) => typed_request(&given),
+        Command::Image(given) => image_library(&given),
+        Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::Credential(given) => credential_command(&given),
+        Command::RecoveryKey(given) => recovery_key(&given),
+        Command::QuotaList(ask) => quota_list(&ask),
+        Command::Undo(given) => undo_dry_run(&given),
         Command::Run {
             module,
             path,
@@ -613,14 +637,9 @@ fn run(command: Command) -> ExitCode {
             };
             let mut streams = Vec::new();
             for input in &inputs {
-                match path::parse_path(input) {
-                    Ok(stream) if stream.space == path::Space::Workload => {
-                        streams.push(stream.name)
-                    }
-                    Ok(_) => {
-                        return fail(&format!("--in {input}: a workload reads no system stream"));
-                    }
-                    Err(error) => return fail(&format!("--in {input}: {error}")),
+                match run::input_stream(input) {
+                    Ok(stream) => streams.push(stream),
+                    Err(why) => return fail(&format!("--in {input}: {why}")),
                 }
             }
             // Read, compiled and run on its settings before connecting, so
@@ -644,13 +663,7 @@ fn run(command: Command) -> ExitCode {
                     Ok(connected) => connected,
                     Err(error) => return fail(&format!("{error:#}")),
                 };
-                let ask = run::Ask {
-                    id,
-                    inputs: streams,
-                    settings,
-                    reads,
-                    wait,
-                };
+                let ask = run::Ask::new(id, streams, settings, reads, wait);
                 match run::run(&felix, &intake, &ask, &file).await {
                     Ok(submitted) => {
                         let text = if json {
@@ -675,6 +688,60 @@ fn run(command: Command) -> ExitCode {
                     }
                     Err(run::Stopped::Unsettled { request, why }) => request_stopped(
                         "run",
+                        &format!("the request at sys.intake:{request}: {why:#}"),
+                        Some(request),
+                        json,
+                    ),
+                }
+            })
+        }
+        Command::Stop {
+            path,
+            wait,
+            json,
+            conn,
+        } => {
+            let id = match at::parse_workload(&path) {
+                Ok(id) => id,
+                Err(_) => return fail("give the workload as /proc/<id>, such as /proc/stats"),
+            };
+            if let Err(error) = conn::check_files(&conn) {
+                return fail(&error);
+            }
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => return fail(&format!("start: {error}")),
+            };
+            runtime.block_on(async {
+                let (felix, intake) = match ninelives_start::connect(&conn).await {
+                    Ok(connected) => connected,
+                    Err(error) => return fail(&format!("{error:#}")),
+                };
+                match stop::stop(&felix, &intake, &id, wait).await {
+                    Ok(answer) => {
+                        let text = if json {
+                            stop::json(&id, &answer) + "\n"
+                        } else {
+                            stop::text(&id, &answer)
+                        };
+                        let rejected = matches!(
+                            answer,
+                            stop::Answer::Asked {
+                                settled: run::Settled::Rejected { .. },
+                                ..
+                            }
+                        );
+                        out(&text, ExitCode::from(u8::from(rejected)))
+                    }
+                    Err(stop::Stopped::Unasked(error)) => fail(&format!("fx stop: {error:#}")),
+                    Err(stop::Stopped::MayHaveAsked { asked_at, why }) => {
+                        request_stopped("stop", &format!("{why:#}"), Some(asked_at), json)
+                    }
+                    Err(stop::Stopped::Unsettled { request, why }) => request_stopped(
+                        "stop",
                         &format!("the request at sys.intake:{request}: {why:#}"),
                         Some(request),
                         json,
@@ -1020,6 +1087,310 @@ fn refused(wrong: &[String], code: ExitCode) -> ExitCode {
 /// with nothing settled, escaped, with exit status 1. `request` is the offset it asked
 /// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
 /// look for the decision rather than ask twice.
+/// `fx volume` and `fx network`: one typed request, decided and answered in
+/// `system`.
+fn typed_request(given: &typed::Given) -> ExitCode {
+    let command = given.ask.command();
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::send(&control, &intake, &given.ask, given.wait).await {
+            Ok(done) => {
+                let text = if given.json {
+                    typed::json(&done) + "\n"
+                } else {
+                    typed::text(&done)
+                };
+                out(&text, ExitCode::from(done.code()))
+            }
+            Err(typed::Stopped::Unasked(error)) => fail(&format!("fx {command}: {error:#}")),
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(asked_at), given.json)
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(request), given.json)
+            }
+        }
+    })
+}
+
+/// `fx image`: the library's images, read and asked for in `system`.
+fn image_library(given: &image::Given) -> ExitCode {
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let word = given.ask.word();
+    let say: image::Say = std::sync::Arc::new(|line: &str| {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    });
+    let done =
+        runtime.block_on(async {
+            let connected = ninelives_start::connect(&given.conn).await;
+            let (felix, intake) = connected.map_err(|e| format!("{e:#}"))?;
+            let control = typed::control(&felix);
+            let cluster = image::Cluster {
+                control: &control,
+                intake: &intake,
+                wait: given.wait,
+            };
+            match &given.ask {
+                image::Ask::Upload(upload) => image::upload(&cluster, upload, &say)
+                    .await
+                    .map(|done| image::uploaded(&done, given.json)),
+                image::Ask::List => image::list(&control)
+                    .await
+                    .map(|(images, unread)| match given.json {
+                        true => image::listed_json(&images, unread),
+                        false => image::listed(&images, unread).trim_end().to_owned(),
+                    }),
+                image::Ask::Delete { name, store_ca } => {
+                    image::delete(&cluster, name, store_ca.as_deref())
+                        .await
+                        .map(|id| image::deleted(name, id, given.json))
+                }
+            }
+        });
+    match done {
+        Ok(text) => out(&(text + "\n"), ExitCode::SUCCESS),
+        Err(error) => stopped(&format!("image {word}"), &error, given.json),
+    }
+}
+
+/// `fx credential`: a value sealed here and sent, or another request for one,
+/// decided in `system` and then taken by the core machines; or, for `ls`, what
+/// they tell of them.
+fn credential_command(given: &credential::Given) -> ExitCode {
+    let command = given.ask.command();
+    let failed = |why: &str| fail(&format!("fx {command}: {why}"));
+    // Everything on this device comes first, and the value last of it, so
+    // that nobody types one for nothing.
+    let root = match &given.ask {
+        credential::Ask::Set { root, .. } => match credential::root(root) {
+            Ok(root) => Some(root),
+            Err(error) => return failed(&error),
+        },
+        _ => None,
+    };
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let signer = match &given.ask {
+        credential::Ask::List => None,
+        _ => match credential::signer(&given.conn) {
+            Ok(signer) => Some(signer),
+            Err(error) => return failed(&error),
+        },
+    };
+    let value = match &given.ask {
+        credential::Ask::Set { name, .. } => match credential::value(name) {
+            Ok(value) => Some(value),
+            Err(error) => return failed(&error),
+        },
+        _ => None,
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let json = given.json;
+    runtime.block_on(async {
+        let sends = credential::sends(&given.ask, value);
+        let (Some((name, ask)), Some(signer)) = (sends, &signer) else {
+            let felix = match felix::Felix::connect(&given.conn).await {
+                Ok(felix) => felix,
+                Err(error) => return fail(&format!("{error:#}")),
+            };
+            let control = typed::control(&felix);
+            let tenant = &given.conn.tenant;
+            return match ninelives_reader::credentials::Credentials::read(&control, tenant).await {
+                Ok(all) if json => out(&(credential::list_json(&all) + "\n"), ExitCode::SUCCESS),
+                Ok(all) => out(&credential::list_text(&all), ExitCode::SUCCESS),
+                Err(why) => stopped(
+                    command,
+                    &format!("{:#}", ninelives_reader::error::said(why)),
+                    json,
+                ),
+            };
+        };
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        let person = credential::person(&given.conn, signer, root.as_ref(), tokens::now());
+        let sent =
+            ninelives_start::credential::send(&control, &intake, &person, name, ask, given.wait);
+        match sent.await {
+            Ok(sent) => {
+                let text = match json {
+                    true => credential::json(&given.ask, name, &sent) + "\n",
+                    false => credential::text(&given.ask, name, &sent, given.wait),
+                };
+                out(&text, ExitCode::from(credential::code(&sent)))
+            }
+            Err(typed::Stopped::Unasked(error)) => failed(&format!("{error:#}")),
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(asked_at), json)
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(request), json)
+            }
+        }
+    })
+}
+
+/// `fx credential recovery-key`: made here, shown once, and its public half
+/// named in the tenant's rules.
+fn recovery_key(given: &credential::RecoveryKey) -> ExitCode {
+    let conn = &given.control_plane;
+    if !given.yes {
+        return out(&credential::recovery_preview(conn), ExitCode::SUCCESS);
+    }
+    let mut show = |text: &str| {
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(text.as_bytes())?;
+        stdout.flush()
+    };
+    let made = controlplane::Https::new(conn)
+        .and_then(|mut cp| credential::recovery_key(&conn.tenant, &mut cp, &mut show));
+    match made {
+        Ok(()) => out(
+            "Every credential is sealed to it from now on, those there are within a few minutes.\n",
+            ExitCode::SUCCESS,
+        ),
+        Err(why) => fail(&format!("fx credential recovery-key: {why}")),
+    }
+}
+
+/// `fx vm describe`: a VM's description as a reconfigure names it, read in
+/// the namespace admission runs in.
+fn vm_describe(ask: &vm::Describe) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::describe(&control, &ask.name).await {
+            Ok((body, decision, seen)) => {
+                if !ask.json {
+                    let mut stderr = std::io::stderr().lock();
+                    let _ = writeln!(
+                        stderr,
+                        "{} as granted at wl.admission.out:{decision} in {}; send it back \
+                         changed with fx vm reconfigure {} -f <file> --if {seen}",
+                        ask.name,
+                        typed::CONTROL,
+                        ask.name
+                    );
+                }
+                let text = vm::described(&ask.name, &body, decision, seen, ask.json);
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
+/// `fx quota ls`: what the controllers count, read in the namespace they run in.
+fn quota_list(ask: &quota::List) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match ninelives_reader::quotas::Counted::read(&control).await {
+            Ok(found) => {
+                let text = if ask.json {
+                    quota::json(&found) + "\n"
+                } else {
+                    quota::text(&found)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => {
+                let error = ninelives_reader::error::said(error);
+                let why = format!("read in {}: {error:#}", typed::CONTROL);
+                stopped("quota ls", &why, ask.json)
+            }
+        }
+    })
+}
+
+fn undo_dry_run(given: &undo::Given) -> ExitCode {
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&given.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match undo::dry_run(&control, given).await {
+            Ok(shown) => {
+                let text = match given.json {
+                    true => undo::json(&shown),
+                    false => undo::text(&shown),
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("undo", &format!("{error:#}"), given.json),
+        }
+    })
+}
+
 fn request_stopped(command: &str, why: &str, request: Option<u64>, json: bool) -> ExitCode {
     if json {
         let mut j = render::run_stopped_json(why, request);
@@ -1093,6 +1464,24 @@ fn remove_operator(
         text
     };
     out(&text, ExitCode::from(code))
+}
+
+/// `fx grant`, `fx grant list` and `fx revoke`: a preview without
+/// `--yes`, which reads and sends nothing; otherwise the tenant's rules read,
+/// and one added or removed.
+fn grant_command(g: &grants::Grants) -> ExitCode {
+    if !g.yes && !matches!(g.ask, grants::Ask::List(_)) {
+        return out(&grants::preview(g), ExitCode::SUCCESS);
+    }
+    let mut cp = match controlplane::Https::new(&g.control_plane) {
+        Ok(cp) => cp,
+        Err(error) => return fail(&error),
+    };
+    match grants::run(&mut cp, g) {
+        Ok((grants::Ended::Done, text)) => out(&text, ExitCode::SUCCESS),
+        Ok((grants::Ended::NotHeld, text)) => out(&text, ExitCode::from(1)),
+        Err(error) => fail(&error),
+    }
 }
 
 /// `fx cluster token` and `fx cluster init`.
@@ -1185,28 +1574,50 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
             }
         }
         cluster::Ask::Init(init) => {
-            match cluster::init(
+            let mut open = |token: &std::path::Path| {
+                let conn = controlplane::CpConn {
+                    token_file: Some(token.to_owned()),
+                    ..c.control_plane.clone()
+                };
+                let cp = controlplane::Https::new(&conn)?;
+                Ok(Box::new(cp) as Box<dyn controlplane::Setup>)
+            };
+            let ended = cluster::init(
                 c,
                 init,
-                &store,
+                &cluster::Kept {
+                    store: &store,
+                    now: &tokens::now,
+                },
                 &mut link,
                 &mut felix,
+                &mut open,
                 &mut cluster::Process,
-                tokens::now(),
-            ) {
-                Ok(cluster::Exit::Code(0)) => out(
+            );
+            let ended = match ended {
+                Ok(ended) => ended,
+                Err(error) => return fail(&error),
+            };
+            match ended.exit {
+                cluster::Exit::Code(0) if init.programs.is_some() => out(
+                    "the namespace, its caches and grants and admission are in place, and \
+                     admission accepted the programs\n",
+                    ExitCode::SUCCESS,
+                ),
+                cluster::Exit::Code(0) => out(
                     "felixd init finished: the namespace, its caches and grants and admission's spec are in place\n",
                     ExitCode::SUCCESS,
                 ),
-                Ok(cluster::Exit::Code(n)) => stopped(
+                cluster::Exit::Code(n) => stopped(
                     "cluster init",
-                    &format!("felixd init exited with {n}"),
+                    &format!("{} exited with {n}", ended.last),
                     c.json,
                 ),
-                Ok(cluster::Exit::Signal) => {
-                    stopped("cluster init", "felixd init was killed by a signal", c.json)
-                }
-                Err(error) => fail(&error),
+                cluster::Exit::Signal => stopped(
+                    "cluster init",
+                    &format!("{} was killed by a signal", ended.last),
+                    c.json,
+                ),
             }
         }
     }

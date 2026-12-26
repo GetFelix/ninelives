@@ -130,6 +130,10 @@ def sbom(inv: dict, name: str, image_sha256: str) -> dict:
         # The issuer image's nl-issuer, built from the same commit (issuer/Cargo.toml).
         parts.append(package("SPDXRef-issuer", "ninelives-issuer", inv["commit"], inv["issuer"]["sha256"], INIT_LICENSE,
                              download=f"git+{REPO}@{inv['commit']}"))
+    if "people" in inv:
+        # nl-people, the People CA beside the issuer, from the same crate.
+        parts.append(package("SPDXRef-people", "nl-people", inv["commit"], inv["people"]["sha256"], INIT_LICENSE,
+                             download=f"git+{REPO}@{inv['commit']}", comment="Built from issuer/ (ninelives-issuer)."))
     for name, item in sorted(inv.get("join", {}).items()):
         # The join's programs, built from the same commit (join/Cargo.toml).
         parts.append(package(spdx_ref("join", name), name, inv["commit"], item["sha256"], INIT_LICENSE,
@@ -138,6 +142,10 @@ def sbom(inv: dict, name: str, image_sha256: str) -> dict:
         # The network service's program, built from the same commit (network/Cargo.toml).
         parts.append(package(spdx_ref("network", name), name, inv["commit"], item["sha256"], INIT_LICENSE,
                              download=f"git+{REPO}@{inv['commit']}", comment="Built from network/ (nl-network)."))
+    for name, item in sorted(inv.get("programs", {}).items()):
+        # The variant's own programs and the profile's, built from the same commit (image_common.PROGRAMS).
+        parts.append(package(spdx_ref("program", name), name, inv["commit"], item["sha256"], INIT_LICENSE,
+                             download=f"git+{REPO}@{inv['commit']}", comment=f"Built from {item['crate']}/ ({name})."))
     refs = [x["SPDXID"] for x in parts]
     if len(set(refs)) != len(refs):
         raise SystemExit("two packages have the same SPDX identifier")

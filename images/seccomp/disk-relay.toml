@@ -1,0 +1,59 @@
+# The disk relay's seccomp profile (docs/components/init.md, "Service
+# profiles"), for the compute profile's `disk-relay` service
+# (images/profiles/compute/production/init.toml). scripts/image_seccomp.py
+# compiles it at image build into /usr/lib/ninelives/seccomp/disk-relay.bpf
+# for each architecture; a call not listed here is refused with EKEYREJECTED.
+#
+# Recorded under `strace -f` from its own tests, then read against its
+# source. It passes on what guests send, so it gets little: Unix sockets, no
+# network, and no file beyond its sockets' names. Calls only aarch64 has are
+# listed beside their x86_64 forms; scripts/image_seccomp.py leaves out what
+# an architecture lacks.
+
+program = "/usr/lib/ninelives/nl-disk-relay"
+
+[[allow]]
+why = "Its sockets' names and their directory, its own uid from /proc/self, and what the loader and std open at the start"
+calls = ["openat", "open", "close", "statx", "newfstatat", "fstat", "lseek", "pread64", "access", "faccessat",
+         "faccessat2", "mkdir", "mkdirat", "unlink", "unlinkat", "fchmodat", "chmod", "readlink", "readlinkat"]
+
+[[allow]]
+why = "Unix sockets alone: the VM driver's requests, each disk's NBD, with the caller's uid read back (SO_PEERCRED), and the service's"
+calls = ["socket"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
+why = "What goes over them, one or two threads for each connection"
+calls = ["listen", "accept4", "connect", "bind", "read", "write", "writev", "recvfrom", "sendto", "recvmsg", "sendmsg",
+         "poll", "ppoll", "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "fcntl", "futex"]
+
+[[allow]]
+why = "std's set_nonblocking"
+calls = ["ioctl"]
+args = [{ arg = 1, in = [0x5421] }]   # FIONBIO
+
+[[allow]]
+why = "Threads: glibc's pthread_create (clone3 only; seccomp cannot read its flags, see init.md)"
+calls = ["clone3", "sched_getaffinity", "sched_yield"]
+
+[[allow]]
+why = "Thread names and glibc's named mappings"
+calls = ["prctl"]
+args = [{ arg = 0, in = [15, 0x53564d41] }]   # PR_SET_NAME, PR_SET_VMA
+
+[[allow]]
+why = "Memory: glibc's allocator"
+calls = ["mmap", "munmap", "mprotect", "madvise", "mremap", "brk"]
+
+[[allow]]
+why = "Signals: std's handlers, abort"
+calls = ["rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sigaltstack", "tgkill", "restart_syscall"]
+
+[[allow]]
+why = "Time and randomness: clock_gettime and gettimeofday only when the clock source has no vDSO"
+calls = ["clock_gettime", "gettimeofday", "clock_nanosleep", "nanosleep", "getrandom"]
+
+[[allow]]
+why = "Start and exit: the dynamic loader, std's runtime setup, the launcher's execve"
+calls = ["execve", "arch_prctl", "set_tid_address", "set_robust_list", "rseq", "prlimit64", "getpid", "gettid",
+         "uname", "exit", "exit_group"]

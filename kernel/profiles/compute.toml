@@ -21,6 +21,7 @@ CONFIG_VLAN_8021Q = "0015, #330: each guest bridge sits on an 802.1Q interface o
 CONFIG_VXLAN = "0032, #585: a guest network between the machines without a VLAN"
 CONFIG_WIREGUARD = "0032, #585: every VXLAN packet goes through it, so nobody on the wire reads or writes one"
 CONFIG_NF_TABLES_BRIDGE = "S7, #346: per-port rules in the bridge family pin each tap to its lease and keep guests off the host"
+CONFIG_AIO = "0021: QEMU serves a VM's disks with native AIO; its seccomp profile is the only one that allows the calls"
 
 [common.set]
 CONFIG_KVM = "y"
@@ -34,6 +35,8 @@ CONFIG_NF_TABLES_BRIDGE = "y"
 CONFIG_SCHED_CORE = "y"
 # 0033, #584: the volumes partition, where a VM's disks are cloned in a moment.
 CONFIG_XFS_FS = "y"
+# 0021: O_DIRECT and native AIO for a VM's disks.
+CONFIG_AIO = "y"
 
 [common]
 unset = [

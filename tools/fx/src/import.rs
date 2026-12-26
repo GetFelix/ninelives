@@ -35,7 +35,8 @@ pub(crate) struct Ask {
     pub(crate) json: bool,
 }
 
-/// `fx vm`'s words and flags, after the word `vm`.
+/// `fx vm import`'s words and flags, after the word `vm`. The other words
+/// are [`crate::vm`]'s.
 pub(crate) fn parse(args: &[String]) -> Result<Ask, String> {
     let mut args = args.iter();
     if args.next().map(String::as_str) != Some("import") {

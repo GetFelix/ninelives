@@ -6,12 +6,13 @@
 //! core machine that joins adds an entry and changes no hash.
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use aws_lc_rs::agreement;
 use aws_lc_rs::digest::{Context, Digest, SHA256, digest};
 use rustls::crypto::aws_lc_rs::hpke::DH_KEM_P256_HKDF_SHA256_AES_256;
 use rustls::crypto::hpke::{EncapsulatedSecret, Hpke as _, HpkePrivateKey, HpkePublicKey};
 use zeroize::Zeroizing;
 
-use crate::codec::{In, Out, Unreadable};
+use crate::codec::{In, Out, Unreadable, unhex};
 use crate::name::Name;
 use crate::target::Targets;
 
@@ -20,8 +21,7 @@ pub const MAX_VALUE: usize = 8 << 10;
 /// What AES-GCM adds.
 const TAG: usize = 16;
 
-/// SHA-256.
-pub type Hash = [u8; 32];
+pub use crate::request::Hash;
 
 pub(crate) fn sha256(bytes: &[u8]) -> Hash {
     fixed(&digest(&SHA256, bytes))
@@ -79,6 +79,11 @@ impl PublicKey {
         (point.first() == Some(&4)).then_some(PublicKey(point))
     }
 
+    /// As a rule of the cluster names the recovery key.
+    pub fn from_hex(text: &str) -> Option<PublicKey> {
+        PublicKey::new(&unhex(text)?)
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -127,6 +132,17 @@ impl Boxed {
     }
 }
 
+/// How a recovery key on paper begins.
+const PAPER: &str = "nl-recovery";
+
+fn check(secret: &[u8]) -> [u8; 4] {
+    let mut hash = Context::new(&SHA256);
+    hash.update(b"ninelives recovery key\0");
+    hash.update(secret);
+    let [a, b, c, d, ..] = fixed(&hash.finish());
+    [a, b, c, d]
+}
+
 /// A private key that things are sealed to: a core machine's, the recovery
 /// key, or one that is made for a single ask.
 pub struct SealingKey {
@@ -163,6 +179,42 @@ impl SealingKey {
 
     pub fn public(&self) -> PublicKey {
         self.public
+    }
+
+    /// The private key as a person keeps the recovery key on paper: in groups
+    /// of four, with a check at the end that finds a mistake in copying.
+    pub fn to_paper(&self) -> Zeroizing<String> {
+        let secret = self.private.secret_bytes();
+        let check = check(secret);
+        // At its full length from the start: a string that grows leaves what
+        // it held behind in memory.
+        let mut text = Zeroizing::new(String::with_capacity(PAPER.len().saturating_add(96)));
+        text.push_str(PAPER);
+        for (at, byte) in secret.iter().chain(&check).enumerate() {
+            if at % 2 == 0 {
+                text.push('-');
+            }
+            for half in [byte >> 4, byte & 15] {
+                text.extend(char::from_digit(half.into(), 16));
+            }
+        }
+        text
+    }
+
+    /// From what [`SealingKey::to_paper`] gave, with or without its dashes,
+    /// and with spaces and capitals as people write them.
+    pub fn from_paper(text: &str) -> Option<SealingKey> {
+        let mut plain = Zeroizing::new(String::with_capacity(text.len()));
+        let written = text.chars().filter(|c| *c != '-' && !c.is_whitespace());
+        plain.extend(written.map(|c| c.to_ascii_lowercase()));
+        let kept = Zeroizing::new(unhex(plain.strip_prefix(&PAPER.replace('-', ""))?)?);
+        let (secret, given) = kept.split_at_checked(32)?;
+        if given != check(secret) {
+            return None;
+        }
+        let private = agreement::PrivateKey::from_private_key(&agreement::ECDH_P256, secret);
+        let public = private.ok()?.compute_public_key().ok()?;
+        SealingKey::from_bytes(&Zeroizing::new([secret, public.as_ref()].concat()))
     }
 
     pub(crate) fn open(&self, info: &[u8], sealed: &Boxed) -> Result<Zeroizing<Vec<u8>>, Closed> {

@@ -471,3 +471,41 @@ fn a_disk_of_two_copies_is_an_nbd_connection_handed_in() {
     s.disks[0].source = Source::Volume("v1f-d1".to_owned());
     assert!(args(&s).is_err());
 }
+
+/// An ISO on a CD drive (vm-images.md): on the SATA controller's next port,
+/// whatever came before it, booted from when it is the boot disk, read-only
+/// and opened by fd like any image.
+#[test]
+fn an_iso_is_a_cd_drive_on_the_sata_ports() {
+    let mut s = spec(3, 0);
+    s.disks[0].bus = Bus::Sata;
+    s.disks[0].boot = false;
+    s.disks[2] = Disk {
+        bus: Bus::Cd,
+        source: Source::Image {
+            id: "cd".repeat(32),
+            namespace: "acme".into(),
+        },
+        serial: "cd0".to_owned(),
+        read_only: true,
+        boot: true,
+    };
+    let a = args(&s).unwrap();
+    let devices: Vec<_> = after(&a, "-device")
+        .into_iter()
+        .filter(|d| d.contains("drive=disk"))
+        .collect();
+    assert_eq!(
+        devices,
+        [
+            "ide-hd,bus=ide.0,drive=disk0,serial=d0",
+            "virtio-blk-pci,drive=disk1,serial=d1",
+            "ide-cd,bus=ide.1,drive=disk2,serial=cd0,bootindex=0",
+        ]
+    );
+    let blocks = after(&a, "-blockdev");
+    assert!(
+        blocks.contains(&"driver=raw,node-name=disk2,file=disk2-file,read-only=on,discard=unmap")
+    );
+    assert!(!a.iter().any(|x| x.contains(&"cd".repeat(32))));
+}

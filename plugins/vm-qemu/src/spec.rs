@@ -50,8 +50,8 @@ pub enum SpecError {
     /// An app description that is empty, over 64 KiB, or holds a NUL; or a
     /// spec with both an app and cloud-init.
     App,
-    /// An image disk that is not read-only, or an image id that is not 64
-    /// lower-case hex digits.
+    /// An image disk that is not read-only, an image id that is not 64
+    /// lower-case hex digits, or a CD drive with a volume in it.
     Image,
 }
 
@@ -63,7 +63,7 @@ impl fmt::Display for SpecError {
             Self::Memory => "memory is not 128 MiB to 1 TiB in whole MiB, a multiple of 2",
             Self::Disks => "not 1 to 8 disks",
             Self::Boot => "not exactly one boot disk",
-            Self::Sata => "more than 6 SATA disks, or a read-only one",
+            Self::Sata => "more than 6 SATA disks and CD drives, or a read-only SATA disk",
             Self::Serial => {
                 "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same, or one is the seed's"
             }
@@ -78,7 +78,7 @@ impl fmt::Display for SpecError {
             Self::App => {
                 "the app description is not 1 byte to 64 KiB without a NUL, or the spec has both app and cloud_init"
             }
-            Self::Image => "an image disk is not read-only, its id is not 64 lower-case hex digits, or its namespace is not an id",
+            Self::Image => "an image disk is not read-only, its id is not 64 lower-case hex digits, or its namespace is not an id; or a CD drive holds a volume",
         })
     }
 }
@@ -162,6 +162,9 @@ pub enum Bus {
     Scsi,
     /// The SATA controller that every `q35` machine has.
     Sata,
+    /// A CD drive on that controller, which takes one of its ports: an ISO
+    /// image, read-only, that an installer boots from (vm-images.md).
+    Cd,
 }
 
 /// One disk: a volume or an image the provider opens and the driver passes
@@ -306,8 +309,19 @@ impl VmSpec {
             return Err(SpecError::Boot);
         }
         let sata = || self.disks.iter().filter(|d| d.bus == Bus::Sata);
-        if sata().count() > MAX_SATA || sata().any(|d| d.read_only) {
+        let ports = self
+            .disks
+            .iter()
+            .filter(|d| matches!(d.bus, Bus::Sata | Bus::Cd))
+            .count();
+        if ports > MAX_SATA || sata().any(|d| d.read_only) {
             return Err(SpecError::Sata);
+        }
+        // A CD is an image's, and never written.
+        if self.disks.iter().any(|d| {
+            d.bus == Bus::Cd && (!d.read_only || !matches!(d.source, Source::Image { .. }))
+        }) {
+            return Err(SpecError::Image);
         }
         let serial_ok = |s: &str| {
             !s.is_empty()

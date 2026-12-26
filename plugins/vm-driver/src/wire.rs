@@ -144,6 +144,8 @@ enum BusWire {
     Virtio,
     Scsi,
     Sata,
+    /// A CD drive with an ISO in it (vm-images.md).
+    Cd,
 }
 
 /// The provider of a volume of two copies.
@@ -249,6 +251,10 @@ struct VmEntry {
     spec: SpecWire,
     #[serde(default)]
     stop: Option<StopWire>,
+    /// How many restarts were asked for: a QEMU started from an entry with
+    /// fewer is stopped by `stop` and started again.
+    #[serde(default)]
+    restarts: u64,
 }
 
 fn mac(s: &str) -> Result<Mac> {
@@ -349,6 +355,7 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
                         BusWire::Virtio => Bus::Virtio,
                         BusWire::Scsi => Bus::Scsi,
                         BusWire::Sata => Bus::Sata,
+                        BusWire::Cd => Bus::Cd,
                     },
                     serial: d.serial,
                     read_only: d.read_only,
@@ -400,6 +407,7 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
         },
         spec,
         stop,
+        restarts: e.restarts,
     })
 }
 

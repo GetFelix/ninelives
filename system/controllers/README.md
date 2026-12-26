@@ -11,6 +11,9 @@ admission accepted into what machines should do. What it decides is in its own c
 | `ipam` | Networks, and an address for each VM's card ([guest-leases.md](../../docs/components/guest-leases.md)). It is `nl_ipam::controller` |
 | `vm-placement` | VMs and volumes, each on a machine ([vm-placement.md](../../docs/components/vm-placement.md)). It is `nl_vm_placement::controller` |
 | `images` | The disk images that VMs are made from, by name ([vm-images.md](../../docs/components/vm-images.md)). It is `nl_vm_images::library::controller` |
+| `vm-backup` | Backups of VMs on a schedule, pruned by keep rules ([vm-backup.md](../../docs/components/vm-backup.md)). It is `nl_vm_backup::workload` around `nl_vm_backup::controller` |
+| `volume-copies` | Where each volume of two copies lives, which copies count, and who holds it ([storage-replicated.md](../../docs/components/storage-replicated.md)). It is `nl_volume_copies::workload` |
+| `vm-ha` | A VM started on another machine once its own is lost ([vm-ha.md](../../docs/components/vm-ha.md)). It is `nl_vm_ha::workload` |
 | `tunnel` | Which machines private networks go to ([tunnel.md](../../docs/components/tunnel.md)). It is `nl_tunnel_list::list`, in [`tunnel/`](../tunnel/) |
 | `replay` | The tests, which run the modules in felixd's runtime |
 
@@ -37,6 +40,19 @@ is a little over half of what felixd gives by default. Before a cluster has 8,00
 `limits.snapshot_fuel` higher in `vm-placement`'s spec: it takes snapshots long after it can
 no longer be restored from one.
 
+`vm-backup`, under the id `vm-backup`, reads `wl.admission.out`, `wl.vm-placement.out` and
+`obs.vm-backup`, with the setting `issuer`, no effects and the view `desired`. It takes a
+driver's report only from the machine's own backup driver, so the brokers have to record
+publishers for it too.
+
+`volume-copies` reads `wl.admission.out`, `wl.vm-placement.out`, `wl.vm-ha.out` and
+`obs.storage-replicated`; `vm-ha` reads `wl.vm-placement.out`, `wl.volume-copies.out`,
+`wl.ipam.out` and `obs.vm-qemu`. Both take the setting `issuer`, no effects, and the view
+`desired` (`volume-copies`) or `out` (`vm-ha`). In a cluster that runs them, `ipam` reads
+`wl.vm-ha.out` too, and `vm-placement` `wl.volume-copies.out` and `wl.vm-ha.out`. Without them
+those streams don't exist, and a workload waits for each of its inputs, so the table leaves
+them out. `fx cluster init` starts neither until a machine has storage-replicated's service.
+
 `tunnel` reads `inputs.tunnel`, with the setting `issuer`, no effects and the view `out`. Its
 input is written by the machines and not by admission, so felixd's own admission takes it.
 
@@ -44,7 +60,8 @@ input is written by the machines and not by admission, so felixd's own admission
 
 ```sh
 cargo test --workspace
-cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload -p nl-apps-workload
+cargo build --release --target wasm32-unknown-unknown -p nl-ipam-workload -p nl-vm-placement-workload -p nl-images-workload \
+  -p nl-apps-workload -p nl-vm-backup-workload -p nl-volume-copies-workload -p nl-vm-ha-workload
 ```
 
 The tests play a small cluster's requests, and compare what comes out with the controllers' own
@@ -53,3 +70,7 @@ drivers that do what they are told: a network, an image and a VM from it by requ
 told to start it and its card has an address, and back to nothing. Two more have 5,000 VMs,
 and check how much of felixd's limits a step, a snapshot and a restore take. `apps` is run with
 200 apps. `tunnel` has two hours of four machines, and 1,024 that all start at once.
+`vm-backup` has 1,500 records of schedules, backups now, VMs that move and drivers that
+start, end, fail and go away.
+`volume-copies` and `vm-ha` have 1,500 records each of machines that go away and come back,
+volumes and VMs made and deleted, and every request or move.

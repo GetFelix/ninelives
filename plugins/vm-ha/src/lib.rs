@@ -8,5 +8,6 @@
 #![deny(unsafe_code)]
 
 pub mod step;
+pub mod workload;
 
 pub use step::{Input, Machine, Need, Output, Report, Step};

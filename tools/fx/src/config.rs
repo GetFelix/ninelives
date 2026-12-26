@@ -244,7 +244,8 @@ setting it takes. The entries are the cluster's own, from the library
 program's view in system. fx comes with some too: they are used, and it says
 so, when the settings name no cluster, when the cluster keeps no library or
 it can't be read, for one entry the cluster does not have, and with
---built-in. start asks the cluster to run
+--built-in. start takes one of them for a library it can't read only with
+--built-in, since the entry may be withdrawn there. start asks the cluster to run
 one as <app>, a new name: --set gives a setting, --in names the stream to
 read for one of its names. A name with no --in gets a new, empty stream that
 is made with the app, and start prints it, since that is where you send

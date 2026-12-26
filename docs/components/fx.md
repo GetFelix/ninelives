@@ -692,7 +692,8 @@ reason, and is not replaced by fx's own.
 
 fx also carries the entries it was built with. It uses those, and says so and
 why, when the cluster keeps no library yet, when it can't be read, and for an
-entry that the cluster does not have. `--built-in` asks for them, and so do
+entry that the cluster does not have. `start` doesn't when the library can't be
+read, since the entry may be withdrawn or blocked there. `--built-in` asks for them, and so do
 `list` and `show` with no connection given, which then connect to nothing. In
 JSON `from` is `cluster`, `fx` or `file`, and `not-cluster` is the reason.
 

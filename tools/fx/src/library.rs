@@ -392,8 +392,9 @@ fn not_read(error: ReadError) -> String {
 }
 
 /// The entry `id` of the cluster's library. The one fx carries, when the
-/// cluster doesn't have it or can't be read.
-pub(crate) async fn entry<C: Log>(control: &C, id: &str) -> Result<Kept, String> {
+/// cluster doesn't have it or can't be read. The latter not to start it
+/// (`starts`): the cluster may have it withdrawn or blocked.
+pub(crate) async fn entry<C: Log>(control: &C, id: &str, starts: bool) -> Result<Kept, String> {
     let Some((publisher, name)) = id.split_once('/') else {
         return find(id, None);
     };
@@ -410,6 +411,13 @@ pub(crate) async fn entry<C: Log>(control: &C, id: &str) -> Result<Kept, String>
         Ok(None) => "the cluster's library does not have it".to_owned(),
         // Nothing of the namespace is there, so no program ever ran in it.
         Err(ReadError::NoStream) => NO_LIBRARY.to_owned(),
+        Err(error) if starts => {
+            return Err(format!(
+                "{}, so whether it was withdrawn isn't known; --built-in starts it as it came \
+                 with this fx",
+                not_read(error)
+            ));
+        }
         Err(error) => not_read(error),
     };
     find(id, Some(why))

@@ -582,7 +582,7 @@ fn run(command: Command) -> ExitCode {
             library::Ask::Show { id, json, conn } => {
                 let kept = match conn {
                     None => library::find(&id, None),
-                    Some(conn) => in_library(&conn, async |c| library::entry(c, &id).await)
+                    Some(conn) => in_library(&conn, async |c| library::entry(c, &id, false).await)
                         .unwrap_or_else(|why| library::find(&id, Some(why))),
                 };
                 match kept {
@@ -950,7 +950,7 @@ fn library_start(ask: &library::StartAsk) -> ExitCode {
             Some(prepared) => prepared,
             None => {
                 let control = felix.beside(ninelives_reader::library::NAMESPACE);
-                let kept = library::entry(&control, &ask.id).await;
+                let kept = library::entry(&control, &ask.id, true).await;
                 let kept = kept.map_err(|why| vec![why]);
                 match kept.and_then(|kept| library::prepare(ask, kept)) {
                     Ok(prepared) => prepared,

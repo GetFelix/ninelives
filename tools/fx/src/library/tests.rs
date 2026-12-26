@@ -586,7 +586,7 @@ fn the_clusters_entries_are_the_ones_listed_and_started() {
     assert_eq!(json["entries"][0]["since"], "2026-12-26T00:00:00Z");
     assert_eq!(json["entries"][1]["replaced-by"], "acme/boiler");
 
-    let kept = on_paused_clock(entry(&log, "acme/boiler")).unwrap();
+    let kept = on_paused_clock(entry(&log, "acme/boiler", false)).unwrap();
     assert!(show_text(&kept).contains("in the cluster's library since 2026-12-26T00:00:00Z\n"));
     let json: Value = serde_json::from_str(&show_json(&kept)).unwrap();
     assert_eq!(
@@ -603,7 +603,7 @@ fn the_clusters_entries_are_the_ones_listed_and_started() {
 
     // One the publisher took back is not started, though fx carries it.
     ask.id = ALERT.to_owned();
-    let kept = on_paused_clock(entry(&log, ALERT)).unwrap();
+    let kept = on_paused_clock(entry(&log, ALERT, false)).unwrap();
     let wrong = prepare(&ask, kept).unwrap_err();
     assert_eq!(wrong.len(), 1);
     assert!(
@@ -634,11 +634,18 @@ fn without_the_clusters_entries_fx_says_that_these_are_its_own() {
         assert!(json["not-cluster"].as_str().unwrap().contains(why));
     }
     for (log, why) in [(&none, "does not have it"), (&refused, "can't be read")] {
-        let kept = on_paused_clock(entry(log, ALERT)).unwrap();
+        let kept = on_paused_clock(entry(log, ALERT, false)).unwrap();
         assert!(show_text(&kept).contains(why));
-        let gone = on_paused_clock(entry(log, "acme/none")).unwrap_err();
+        let gone = on_paused_clock(entry(log, "acme/none", false)).unwrap_err();
         assert!(gone.contains("no entry acme/none in this fx, and ") && gone.contains(why));
     }
+    // Nothing is started for a library that may have it withdrawn.
+    on_paused_clock(entry(&none, ALERT, true)).unwrap();
+    let why = on_paused_clock(entry(&refused, ALERT, true)).unwrap_err();
+    assert!(
+        why.contains("can't be read") && why.contains("--built-in"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -666,6 +673,6 @@ fn an_entry_this_fx_cannot_use_is_listed_and_not_replaced_by_its_own() {
         (&json["complete"], &json["unread"][0]["id"]),
         (&json!(false), &json!(ALERT))
     );
-    let why = on_paused_clock(entry(&log, ALERT)).unwrap_err();
+    let why = on_paused_clock(entry(&log, ALERT, false)).unwrap_err();
     assert!(why.contains("this fx can't use it"), "{why}");
 }

@@ -602,3 +602,241 @@ fn an_answer_says_where_and_what_was_passed_over_escaped() {
     let json: Value = serde_json::from_str(&json(&placed)).unwrap();
     assert_eq!(json["answer"]["host"], "node\\x1b2");
 }
+
+/// `system` in memory with network `lab`, made by the request at 0, as the
+/// address controller's record `record` has it.
+fn with_network(record: &Value) -> System {
+    let mut log = MemLog::default();
+    let made = json!({"format": 1, "request": 0, "id": "network/lab", "outcome": "granted",
+        "type": "ninelives:network/create@1", "key": "lab", "body": {}});
+    log.put(DECIDED, 0, out("out", "network/lab", &made));
+    log.put("wl.ipam.out", 0, out("out", "network/lab", record));
+    System {
+        log: RefCell::new(log),
+        intake: RefCell::new(vec![json!({})]),
+        answer: json!({"format": 1, "network": "lab", "outcome": "written"}),
+    }
+}
+
+/// A record as the address controller writes it (plugins/ipam's
+/// `network_value`, and reader/src/networks/tests.rs): the pool it hands out
+/// ends one before the responder, the last address asked for.
+fn lab() -> Value {
+    json!({"format": 1, "kind": "private", "vlan": 4100, "subnet": "10.20.0.0/24",
+        "gateway": "10.20.0.1", "dns": ["10.20.0.1"], "pool": ["10.20.0.10", "10.20.0.98"],
+        "responder": "10.20.0.99", "cause": {"stream": "wl.admission.out", "offset": 0}})
+}
+
+fn changed(record: &Value, words: &[&str]) -> Result<Value, String> {
+    let system = with_network(record);
+    let mut all = vec!["change", "lab"];
+    all.extend(words);
+    match run(send(
+        &system,
+        &system,
+        &ask("network", &all),
+        Duration::from_secs(5),
+    )) {
+        Ok(done) => {
+            assert_eq!(done.code(), 0);
+            Ok(system.intake.into_inner().remove(1))
+        }
+        Err(Stopped::Unasked(why)) => Err(format!("{why}")),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_network_change_sends_it_whole_from_its_record() {
+    let sent = changed(&lab(), &["--dns", "1.1.1.1", "--dns", "9.9.9.9"]).unwrap();
+    // The pool goes back as asked, to the responder; the VLAN, a tunnel's
+    // here, is the controller's to keep, so it isn't named.
+    assert_eq!(
+        sent,
+        json!({"format": 2, "type": "ninelives:network/change@1", "key": "lab", "if": 0,
+            "body": {"subnet": "10.20.0.0/24", "pool": ["10.20.0.10", "10.20.0.99"],
+                "gateway": "10.20.0.1", "dns": ["1.1.1.1", "9.9.9.9"]}})
+    );
+    let sent = changed(&lab(), &["--no-gateway", "--no-dns", "--vlan", "30"]).unwrap();
+    assert_eq!(
+        sent["body"],
+        json!({"subnet": "10.20.0.0/24", "pool": ["10.20.0.10", "10.20.0.99"], "vlan": 30})
+    );
+    let sent = changed(
+        &lab(),
+        &[
+            "--subnet",
+            "10.30.0.0/24",
+            "--pool",
+            "10.30.0.10-10.30.0.99",
+            "--gateway",
+            "10.30.0.1",
+            "--dns",
+            "10.30.0.1",
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        sent["body"],
+        json!({"subnet": "10.30.0.0/24", "pool": ["10.30.0.10", "10.30.0.99"],
+            "gateway": "10.30.0.1", "dns": ["10.30.0.1"]})
+    );
+}
+
+#[test]
+fn a_network_change_that_cant_be_made_sends_nothing() {
+    let same = changed(&lab(), &["--gateway", "10.20.0.1"]).unwrap_err();
+    assert!(same.contains("is so already"), "{same}");
+    let mut lan = lab();
+    lan["kind"] = json!("lan");
+    lan["vlan"] = json!(0);
+    let why = changed(&lan, &["--vlan", "3"]).unwrap_err();
+    assert!(why.contains("no VLAN"), "{why}");
+    let mut copy = lab();
+    copy["copy"] = json!("shop-2");
+    assert!(changed(&copy, &["--no-dns"]).unwrap_err().contains("copy"));
+    let mut old = lab();
+    old.as_object_mut().unwrap().remove("responder");
+    let why = changed(&old, &["--no-dns"]).unwrap_err();
+    assert!(why.contains("--pool"), "{why}");
+    // With the pool given, the record's responder isn't needed.
+    assert!(changed(&old, &["--pool", "10.20.0.10-10.20.0.50"]).is_ok());
+    let none = System::new(json!({}));
+    let ask = ask("network", &["change", "lab", "--no-dns"]);
+    let Err(Stopped::Unasked(why)) = run(send(&none, &none, &ask, Duration::from_secs(5))) else {
+        panic!()
+    };
+    assert!(format!("{why}").contains("has no network lab"), "{why}");
+}
+
+#[test]
+fn network_change_flags_are_checked() {
+    for words in [
+        vec!["change", "lab"],
+        vec!["change", "lab", "--gateway", "10.0.0.1", "--no-gateway"],
+        vec!["change", "lab", "--dns", "10.0.0.1", "--no-dns"],
+        vec!["change", "lab", "--lan", "--no-dns"],
+        vec!["change", "lab", "--vlan", "0"],
+        vec!["change", "lab", "--subnet", "10.0.0.0/7"],
+        vec![
+            "create",
+            "lab",
+            "--no-dns",
+            "--subnet",
+            "10.0.0.0/24",
+            "--pool",
+            "10.0.0.1-10.0.0.9",
+        ],
+        vec!["delete", "lab", "--dns", "1.1.1.1"],
+    ] {
+        assert!(parsed("network", &words).is_err(), "{words:?}");
+    }
+    let Ask::NetworkChange { name, change } = ask("network", &["change", "lab", "--no-gateway"])
+    else {
+        panic!()
+    };
+    assert_eq!(name, "lab");
+    assert_eq!(
+        change,
+        NetworkChange {
+            gateway: Some(None),
+            ..NetworkChange::default()
+        }
+    );
+}
+
+#[test]
+fn a_vm_is_made_and_its_machine_said() {
+    let create = Ask::VmCreate {
+        name: "web".to_owned(),
+        body: json!({"vcpus": 1, "memory_mib": 512, "disks": [{"size_gib": 8, "boot": true}]}),
+    };
+    let placed = json!({"format": 1, "vm": "web", "outcome": "placed", "host": "node-2"});
+    let (done, sent) = send_with(placed, &create);
+    assert_eq!(done.code(), 0);
+    assert_eq!(sent[1]["type"], "ninelives:vm/create@1");
+    assert!(sent[1].get("if").is_none());
+    assert!(
+        text(&done).ends_with(
+            "vm-placement (wl.vm-placement.out:2): placed, on node-2: its new volumes are made \
+             there, and then it starts\n"
+        ),
+        "{}",
+        text(&done)
+    );
+    let changed = json!({"format": 1, "vm": "db", "outcome": "changed"});
+    let (done, sent) = send_with(
+        changed.clone(),
+        &Ask::VmStart {
+            name: "db".to_owned(),
+        },
+    );
+    assert_eq!(sent[1]["body"], json!({}));
+    assert!(text(&done).ends_with("changed, its machine starts it\n"));
+    let (done, _) = send_with(
+        changed,
+        &Ask::VmStop {
+            name: "db".to_owned(),
+        },
+    );
+    assert!(text(&done).contains("its machine powers it down"));
+}
+
+#[test]
+fn a_reconfigure_names_the_latest_grant_unless_given_one() {
+    let changed = json!({"format": 1, "vm": "db", "outcome": "changed"});
+    let size = Ask::Vm {
+        vm: "db".to_owned(),
+        change: Change::Size {
+            vcpus: Some(4),
+            memory_mib: None,
+        },
+    };
+    let (done, sent) = send_with(changed.clone(), &size);
+    assert_eq!(done.command, "vm reconfigure");
+    assert_eq!(
+        sent[1],
+        json!({"format": 2, "type": "ninelives:vm/reconfigure@1", "key": "db", "if": 0,
+            "body": {"vcpus": 4, "memory_mib": 2048, "disks": [
+                {"volume": "db-disk0", "boot": true}, {"volume": "pgdata"}]}})
+    );
+    let body =
+        json!({"vcpus": 1, "memory_mib": 512, "disks": [{"volume": "pgdata", "boot": true}]});
+    let whole = |seen| Ask::VmWhole {
+        vm: "db".to_owned(),
+        body: body.clone(),
+        seen,
+    };
+    let (_, sent) = send_with(changed.clone(), &whole(None));
+    assert_eq!(
+        (sent[1]["if"].clone(), sent[1]["body"].clone()),
+        (json!(0), body.clone())
+    );
+    let (_, sent) = send_with(changed, &whole(Some(9)));
+    assert_eq!(sent[1]["if"], 9);
+    // A VM that isn't there has nothing to change.
+    let system = System::new(json!({}));
+    let other = Ask::VmWhole {
+        vm: "web".to_owned(),
+        body,
+        seen: None,
+    };
+    assert!(run(send(&system, &system, &other, Duration::from_secs(5))).is_err());
+}
+
+#[test]
+fn describe_names_every_disk_by_its_volume() {
+    let system = System::new(json!({}));
+    let (body, decision, seen) = run(describe(&system, "db")).unwrap();
+    assert_eq!((decision, seen), (0, 0));
+    assert_eq!(
+        body,
+        json!({"vcpus": 2, "memory_mib": 2048, "disks": [
+            {"volume": "db-disk0", "boot": true}, {"volume": "pgdata"}]})
+    );
+    assert!(
+        run(describe(&system, "web"))
+            .unwrap_err()
+            .contains("no VM web")
+    );
+}

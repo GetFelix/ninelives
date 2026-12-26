@@ -1,8 +1,8 @@
 # ninelives-start
 
 Starts a workload on a NineLives cluster and says what became of it, and
-sends the typed requests that make volumes and networks and attach them. It
-holds what a start may write to Felix, what is checked before, and the wait
+sends the typed requests that make volumes, networks and VMs, attach them
+and change them. It holds what a start may write to Felix, what is checked before, and the wait
 for admission's answer and the controller's. It is a library on the user's own computer:
 [`fx`](../fx/) uses it for `fx run` and `fx library start`, and mission
 control's desktop app uses it to start entries of the
@@ -18,7 +18,8 @@ thing and give the same reasons.
 | `start(log, intake, start, module, wait)` | Checks both again, asks once, and waits for admission's decision and the spec record |
 | `ask(log, intake, module, request, wait, as_asked)` | One request on `sys.intake` and its answer, for a caller that makes its own request |
 | `typed::send(control, intake, request, wait)` | One typed request on `sys.intake` in `system`, admission's decision, and the answer of the controller that carries it out (`vm-placement` or `ipam`), keyed by the decision's offset; a refusal's word and reason |
-| `vm::reconfigure(vm, described, disks, change)` | The `ninelives:vm/reconfigure@1` that attaches or detaches one volume or network: the VM's description whole, each disk by its volume, with `if` |
+| `vm::reconfigure(vm, described, disks, change)` | The `ninelives:vm/reconfigure@1` that attaches or detaches one volume or network, or sets another number of vCPUs or MiB: the VM's description whole, each disk by its volume, with `if` |
+| `vm::by_volume(described, disks)` | The description as a reconfigure names it, every disk by its volume, for `fx vm describe` |
 
 A `Reason` is a word for programs (`Reason::word`) and a sentence for people
 (its `Display`). `Ready::unchecked` lists what could not be checked, such as

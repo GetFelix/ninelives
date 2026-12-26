@@ -84,6 +84,10 @@ pub struct Network {
     pub dns: Vec<Ipv4Addr>,
     /// The first and last address it hands out.
     pub pool: (Ipv4Addr, Ipv4Addr),
+    /// The address its DHCP responder answers from: the last of the pool
+    /// that was asked for, so a request that keeps the pool names
+    /// `[pool.0, responder]`. `None` in a record without one.
+    pub responder: Option<Ipv4Addr>,
     /// The app copy it is the network of, if it is one.
     pub copy: Option<String>,
     pub cause: Cause,
@@ -173,6 +177,10 @@ pub fn network(bytes: &[u8]) -> Result<Network, String> {
         gateway,
         dns,
         pool,
+        responder: match map.get("responder") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(address(value, "responder")?),
+        },
         copy: map.get("copy").and_then(Value::as_str).map(str::to_owned),
         cause: cause(&map)?,
     })

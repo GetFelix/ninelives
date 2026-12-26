@@ -1,5 +1,5 @@
 //! Attaching and detaching: a VM's description with one disk or card more
-//! or less, sent whole as `ninelives:vm/reconfigure@1`
+//! or less, or another size, sent whole as `ninelives:vm/reconfigure@1`
 //! (volumes-and-networks.md, "Attaching"). There is no request to attach.
 //!
 //! Every disk the VM keeps is named by its volume, never made anew, so a
@@ -26,6 +26,25 @@ pub enum Change {
     AttachNetwork(String),
     /// The card on the network.
     DetachNetwork(String),
+    /// Another number of vCPUs or of MiB of memory, or both.
+    Size {
+        vcpus: Option<u16>,
+        memory_mib: Option<u32>,
+    },
+}
+
+/// `described` as a `reconfigure` names it: every disk by its volume, from
+/// `disks`, and the rest as it is.
+pub fn by_volume(described: &Described, disks: &[Disk]) -> Result<Value, String> {
+    let mut body = described.body.clone();
+    let Some(fields) = body.as_object_mut() else {
+        return Err("the description is not an object".to_owned());
+    };
+    fields.insert(
+        "disks".to_owned(),
+        Value::Array(disks.iter().map(Disk::json).collect()),
+    );
+    Ok(body)
 }
 
 /// The `reconfigure` of VM `vm` that makes `change` to `described`, whose
@@ -82,15 +101,27 @@ pub fn reconfigure(
             };
             nics.remove(at);
         }
+        Change::Size { vcpus, memory_mib } => {
+            let now = |field: &str| described.body.get(field).and_then(Value::as_u64);
+            let same = vcpus.is_none_or(|v| now("vcpus") == Some(u64::from(v)))
+                && memory_mib.is_none_or(|m| now("memory_mib") == Some(u64::from(m)));
+            if same {
+                return Err(format!("{vm} has that size already"));
+            }
+        }
     }
-    let mut body = described.body.clone();
+    let mut body = by_volume(described, &disks)?;
     let Some(fields) = body.as_object_mut() else {
         return Err("the description is not an object".to_owned());
     };
-    fields.insert(
-        "disks".to_owned(),
-        Value::Array(disks.iter().map(Disk::json).collect()),
-    );
+    if let Change::Size { vcpus, memory_mib } = change {
+        if let Some(vcpus) = vcpus {
+            fields.insert("vcpus".to_owned(), (*vcpus).into());
+        }
+        if let Some(memory_mib) = memory_mib {
+            fields.insert("memory_mib".to_owned(), (*memory_mib).into());
+        }
+    }
     if nics.is_empty() {
         fields.remove("nics");
     } else {

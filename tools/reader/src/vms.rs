@@ -73,8 +73,9 @@ struct Granted {
     body: Value,
 }
 
-/// The granted decision about VM `vm` that `record` holds, if it holds one.
-fn granted(record: &Rec, vm: &str) -> Option<Granted> {
+/// The granted decision about `key` of `resource` (`vm` for
+/// `ninelives:vm/*`) that `record` holds, if it holds one.
+fn granted(record: &Rec, resource: &str, key: &str) -> Option<Granted> {
     let output::Record::Output(_, addressed) = output::decode(&record.payload).ok()? else {
         return None;
     };
@@ -86,7 +87,8 @@ fn granted(record: &Rec, vm: &str) -> Option<Granted> {
         return None;
     }
     let kind = value.get("type")?.as_str()?;
-    if !kind.starts_with("ninelives:vm/") || value.get("key")?.as_str()? != vm {
+    let of = kind.strip_prefix("ninelives:")?.split_once('/')?.0;
+    if of != resource || value.get("key")?.as_str()? != key {
         return None;
     }
     Some(Granted {
@@ -96,22 +98,34 @@ fn granted(record: &Rec, vm: &str) -> Option<Granted> {
     })
 }
 
-/// VM `vm`'s description, read back from the end of admission's decisions in
-/// `control`, the namespace admission and `vm-placement` run in.
-pub async fn described<C: Log>(control: &C, vm: &str) -> Result<Found, ReadError> {
+/// What a look back over admission's decisions came to.
+enum Scanned<T> {
+    Hit(T),
+    Never,
+    Unread { from: u64 },
+}
+
+/// Reads admission's decisions in `control` back from the end, and gives
+/// each granted one about `key` of `resource`, with its offset, to `hit`,
+/// latest first, until `hit` has an answer.
+async fn scan<C: Log, T>(
+    control: &C,
+    resource: &str,
+    key: &str,
+    mut hit: impl FnMut(Granted, u64) -> Option<T>,
+) -> Result<Scanned<T>, ReadError> {
     let stream = StreamRef::named(&names::output_stream(names::ADMISSION));
     let Some(tail) = walk::known_tail(control, &stream).await? else {
-        return Ok(Found::Never);
+        return Ok(Scanned::Never);
     };
     let floor = tail.saturating_sub(SCAN);
-    let mut seen = None;
     let mut hi = tail;
     while hi > floor {
         let lo = hi.saturating_sub(PAGE).max(floor);
         let (records, trimmed) = match walk::read(control, &stream, lo, hi).await {
             Ok(records) => (records, None),
             Err(ReadError::Trimmed { oldest }) if oldest >= hi => {
-                return Ok(Found::Unread { from: oldest });
+                return Ok(Scanned::Unread { from: oldest });
             }
             Err(ReadError::Trimmed { oldest }) if oldest > lo => {
                 let records = walk::read(control, &stream, oldest, hi).await?;
@@ -120,37 +134,63 @@ pub async fn described<C: Log>(control: &C, vm: &str) -> Result<Found, ReadError
             Err(e) => return Err(e),
         };
         for record in records.iter().rev() {
-            let Some(granted) = granted(record, vm) else {
+            let Some(granted) = granted(record, resource, key) else {
                 continue;
             };
-            let seen = *seen.get_or_insert(granted.request);
-            match granted.kind.as_str() {
-                CREATE | RECONFIGURE => {
-                    return Ok(Found::There(Described {
-                        body: granted.body,
-                        decision: record.offset,
-                        seen,
-                    }));
-                }
-                // What is granted about the name after a delete is refused
-                // by vm-placement, as there is no VM.
-                DELETE => {
-                    return Ok(Found::Deleted {
-                        decision: record.offset,
-                    });
-                }
-                _ => {}
+            if let Some(found) = hit(granted, record.offset) {
+                return Ok(Scanned::Hit(found));
             }
         }
         if let Some(oldest) = trimmed {
-            return Ok(Found::Unread { from: oldest });
+            return Ok(Scanned::Unread { from: oldest });
         }
         hi = lo;
     }
     if floor > 0 {
-        return Ok(Found::Unread { from: floor });
+        return Ok(Scanned::Unread { from: floor });
     }
-    Ok(Found::Never)
+    Ok(Scanned::Never)
+}
+
+/// VM `vm`'s description, read back from the end of admission's decisions in
+/// `control`, the namespace admission and `vm-placement` run in.
+pub async fn described<C: Log>(control: &C, vm: &str) -> Result<Found, ReadError> {
+    let mut seen = None;
+    let scanned = scan(control, "vm", vm, |granted, offset| {
+        let seen = *seen.get_or_insert(granted.request);
+        match granted.kind.as_str() {
+            CREATE | RECONFIGURE => Some(Found::There(Described {
+                body: granted.body,
+                decision: offset,
+                seen,
+            })),
+            // What is granted about the name after a delete is refused
+            // by vm-placement, as there is no VM.
+            DELETE => Some(Found::Deleted { decision: offset }),
+            _ => None,
+        }
+    })
+    .await?;
+    Ok(match scanned {
+        Scanned::Hit(found) => found,
+        Scanned::Never => Found::Never,
+        Scanned::Unread { from } => Found::Unread { from },
+    })
+}
+
+/// The `request` of the latest granted decision about `key` of `resource`,
+/// such as `network`: what a change of it names as `if`. `None` when there
+/// is none in admission's last [`SCAN`] records.
+pub async fn seen<C: Log>(
+    control: &C,
+    resource: &str,
+    key: &str,
+) -> Result<Option<u64>, ReadError> {
+    let scanned = scan(control, resource, key, |granted, _| Some(granted.request)).await?;
+    Ok(match scanned {
+        Scanned::Hit(request) => Some(request),
+        Scanned::Never | Scanned::Unread { .. } => None,
+    })
 }
 
 /// One of a VM's disks, by its volume, as a reconfigure names it.

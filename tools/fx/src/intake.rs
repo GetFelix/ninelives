@@ -179,7 +179,7 @@ mod tests {
         let bind = part("Command::Bind{", "Command::");
         assert!(bind.contains("Submitter::over") && bind.contains("felix::client("));
         assert!(part("fnlibrary_start(", "///").contains("ninelives_start::connect("));
-        // And for fx volume and fx network, whose one write is a typed request.
+        // And for fx volume, fx network and fx vm, whose one write is a typed request.
         assert!(part("fntyped_request(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("typed_request(").count(), 2);
         // Defined once, and called once: by the library command that starts.

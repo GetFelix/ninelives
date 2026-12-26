@@ -93,3 +93,42 @@ fn a_card_is_added_or_taken_out_by_its_network() {
         json!({"volume": "pgdata", "serial": "pg"})
     );
 }
+
+#[test]
+fn another_size_keeps_the_rest_and_names_disks_by_volume() {
+    let size = Change::Size {
+        vcpus: Some(4),
+        memory_mib: None,
+    };
+    let request = change(size).unwrap();
+    assert_eq!(request.seen, Some(30));
+    assert_eq!(
+        request.body,
+        json!({"vcpus": 4, "memory_mib": 2048, "cloud_init": {"user": "ann"},
+            "disks": [{"volume": "db-disk0", "boot": true},
+                      {"volume": "pgdata", "serial": "pg"}],
+            "nics": [{"network": "office"}]})
+    );
+    let memory = Change::Size {
+        vcpus: Some(2),
+        memory_mib: Some(8192),
+    };
+    assert_eq!(change(memory).unwrap().body["memory_mib"], 8192);
+    // The size it has is no change.
+    let same = Change::Size {
+        vcpus: Some(2),
+        memory_mib: Some(2048),
+    };
+    assert!(change(same).unwrap_err().contains("that size already"));
+}
+
+#[test]
+fn by_volume_is_the_description_as_a_reconfigure_names_it() {
+    assert_eq!(
+        by_volume(&described(), &disks()).unwrap(),
+        json!({"vcpus": 2, "memory_mib": 2048, "cloud_init": {"user": "ann"},
+            "disks": [{"volume": "db-disk0", "boot": true},
+                      {"volume": "pgdata", "serial": "pg"}],
+            "nics": [{"network": "office"}]})
+    );
+}

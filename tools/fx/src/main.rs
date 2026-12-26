@@ -27,6 +27,7 @@ mod replace;
 mod run;
 mod tokens;
 mod typed;
+mod vm;
 mod whatif;
 
 use std::io::Write;
@@ -600,6 +601,7 @@ fn run(command: Command) -> ExitCode {
             library::Ask::Start(ask) => library_start(&ask),
         },
         Command::Typed(given) => typed_request(&given),
+        Command::VmDescribe(ask) => vm_describe(&ask),
         Command::Run {
             module,
             path,
@@ -1058,6 +1060,46 @@ fn typed_request(given: &typed::Given) -> ExitCode {
             Err(typed::Stopped::Unsettled { request, why }) => {
                 request_stopped(command, &format!("{why:#}"), Some(request), given.json)
             }
+        }
+    })
+}
+
+/// `fx vm describe`: a VM's description as a reconfigure names it, read in
+/// the namespace admission runs in.
+fn vm_describe(ask: &vm::Describe) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::describe(&control, &ask.name).await {
+            Ok((body, decision, seen)) => {
+                if !ask.json {
+                    let mut stderr = std::io::stderr().lock();
+                    let _ = writeln!(
+                        stderr,
+                        "{} as granted at wl.admission.out:{decision} in {}; send it back \
+                         changed with fx vm reconfigure {} -f <file> --if {seen}",
+                        ask.name,
+                        typed::CONTROL,
+                        ask.name
+                    );
+                }
+                let text = vm::described(&ask.name, &body, decision, seen, ask.json);
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("vm describe", &error, ask.json),
         }
     })
 }

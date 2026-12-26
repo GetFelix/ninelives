@@ -131,6 +131,29 @@ fn what_is_trimmed_or_too_far_back_is_unread() {
     );
 }
 
+#[test]
+fn seen_is_the_latest_grant_about_the_key_of_that_resource() {
+    let mut log = decisions();
+    log.put(
+        DECIDED,
+        7,
+        granted(16, "ninelives:network/create@1", "office", json!({})),
+    );
+    log.put(
+        DECIDED,
+        8,
+        granted(17, "ninelives:network/change@1", "office", json!({})),
+    );
+    // A VM of the same name is another resource.
+    log.put(DECIDED, 9, granted(18, CREATE, "office", description()));
+    assert_eq!(run(seen(&log, "network", "office")).unwrap(), Some(17));
+    assert_eq!(run(seen(&log, "volume", "db")).unwrap(), Some(14));
+    assert_eq!(run(seen(&log, "vm", "db")).unwrap(), Some(15));
+    assert_eq!(run(seen(&log, "network", "lab")).unwrap(), None);
+    // A resource whose name only starts the same is not it.
+    assert_eq!(run(seen(&log, "net", "office")).unwrap(), None);
+}
+
 fn placement(volumes: &[(&str, &str)]) -> Volumes {
     let mut log = MemLog::default();
     for (at, (name, id)) in volumes.iter().enumerate() {

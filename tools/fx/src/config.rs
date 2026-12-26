@@ -102,6 +102,8 @@ pub(crate) enum Command {
     /// `fx volume ...` and `fx network ...`: one typed request about a
     /// volume, a network or the VM one is given to.
     Typed(Box<crate::typed::Given>),
+    /// `fx vm describe <name>`: a VM's description, read.
+    VmDescribe(Box<crate::vm::Describe>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -158,9 +160,25 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx network create <name> [--private|--lan] --subnet <cidr>
              --pool <first>-<last> [--gateway <ip>] [--dns <ip>]...
              [--vlan <n>] [--wait-secs <n>] [--json] [settings]
+       fx network change <name> [--subnet <cidr>] [--pool <first>-<last>]
+             [--gateway <ip>|--no-gateway] [--dns <ip>...|--no-dns] [--vlan <n>]
+             [--wait-secs <n>] [--json] [settings]
        fx network delete <name> [--wait-secs <n>] [--json] [settings]
        fx network attach|detach <network> <vm> [--wait-secs <n>] [--json]
              [settings]
+       fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
+             [--image <namespace>/<id>] [--network <network>]... [--label <label>]...
+             [--user <name> [--ssh-key <file>]... [--host-name <name>]]
+             [--wait-secs <n>] [--json] [settings]
+       fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
+       fx vm start|stop <name> [--wait-secs <n>] [--json] [settings]
+       fx vm delete <name> --volumes keep|delete [--wait-secs <n>] [--json]
+             [settings]
+       fx vm reconfigure <name> [--vcpus <n>] [--memory <size>]
+             [--wait-secs <n>] [--json] [settings]
+       fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
+             [--json] [settings]
+       fx vm describe <name> [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -285,7 +303,9 @@ everything that is missing at once. --entry reads the entry from a file, and
 is how many machines keep the app's streams (3).
 
 volume and network make volumes and networks by name and give them to VMs
-(docs/components/volumes-and-networks.md). Each sends one typed request to
+(docs/components/volumes-and-networks.md), and vm makes, starts, stops,
+changes and deletes VMs. Each but vm import and vm describe sends one typed
+request to
 sys.intake in system, where admission and the controllers that carry it out
 run, and waits up to 60 seconds (or --wait-secs) for admission's decision and
 the answer of vm-placement, for volumes and VMs, or of the address
@@ -298,7 +318,29 @@ one disk or card more or less, as a reconfigure that names the latest
 request about the VM, so a change someone made in between is refused, not
 undone. A VM sees the change from its next start. network create makes a
 --private network (the default) or the one --lan, on the machines' own
-network, whose --pool you set aside in the home's router.
+network, whose --pool you set aside in the home's router. network change
+reads the network's record from the address controller and sends it whole
+with what is given in place, naming the latest request about it; its pool's
+last address is the DHCP responder's, as on create, and its VLAN is the
+one it has unless --vlan names another.
+
+vm create makes a VM and starts it once vm-placement has put it on a
+machine and made its new volumes there. --disk is new:<size>, a new volume,
+with ,image=<namespace>/<id>, ,name=<volume> or neither, or the name of a
+volume that is there; either takes ,serial=<serial>, ,boot and ,ro. The disk
+that says boot boots, or else the first, and --image fills it, so it has to
+be new. --memory is in MiB, or with M, MiB, G or GiB, such as 2GiB. --user,
+--ssh-key (a public key file) and --host-name are told to cloud-init. -f
+gives the description whole as JSON, the body of ninelives:vm/create@1, in
+place of the flags. Everything vm-placement would refuse of a description by
+itself is refused before sending. start and stop turn a VM on and off: stop
+powers it down and ends it after the driver's own limit. delete takes it off
+its machine and says what becomes of its volumes, kept for another VM or
+deleted with it. reconfigure changes its --vcpus or --memory, or sends a
+description whole with -f, as describe prints it, every disk named by its
+volume; the VM sees it from its next start. describe prints that
+description, and on standard error the --if to send it back with, so a change
+someone made in between is refused, not undone.
 
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
@@ -425,6 +467,9 @@ pub(crate) fn parse(
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
+            }
+            if args.as_slice().first().map(String::as_str) != Some("import") {
+                return crate::vm::parse(args.as_slice(), env);
             }
             return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
         }

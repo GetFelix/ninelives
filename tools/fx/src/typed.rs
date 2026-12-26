@@ -1,5 +1,7 @@
-//! `fx volume` and `fx network`: volumes and networks made by name, given to
-//! VMs and taken back (volumes-and-networks.md, decision 0032).
+//! `fx volume`, `fx network` and `fx vm`'s requests: volumes and networks
+//! made by name, given to VMs and taken back (volumes-and-networks.md,
+//! decision 0032), and VMs made, started, stopped, changed and deleted
+//! (vm-placement.md).
 //!
 //! Each sends one typed request through `ninelives-start`, on `sys.intake`
 //! of `system`, where admission and the controllers that carry the requests
@@ -12,7 +14,10 @@
 //! description as admission last granted it, and `vm-placement`'s records of
 //! the volumes its disks are, and send the description whole with one disk
 //! or card more or less, as `ninelives:vm/reconfigure@1`, naming the latest
-//! granted request about the VM as `if`.
+//! granted request about the VM as `if`. So does `fx vm reconfigure`, with
+//! another size or a description given whole, and `fx network change` sends
+//! the network whole, from the address controller's record of it, with the
+//! latest granted request about the network as `if`.
 
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
@@ -23,13 +28,16 @@ use serde_json::{Map, Value, json};
 
 use ninelives_reader::conn::Conn;
 use ninelives_reader::felix::Felix;
+use ninelives_reader::networks::{self, Networks};
 use ninelives_reader::path::valid_id;
 use ninelives_reader::settings::Setting as Connection;
 use ninelives_reader::vms::{self, Found};
 use ninelives_reader::volumes::Volumes;
 use ninelives_reader::walk::Log;
-use ninelives_start::typed::{self as sent, CONTROL, Request, Sent, Settled};
-use ninelives_start::vm::{self, Change};
+pub(crate) use ninelives_start::typed::CONTROL;
+use ninelives_start::typed::{self as sent, Request, Sent, Settled};
+use ninelives_start::vm;
+pub(crate) use ninelives_start::vm::Change;
 use ninelives_start::writes::Requests;
 
 pub(crate) use ninelives_start::Stopped;
@@ -76,11 +84,62 @@ pub(crate) enum Ask {
     NetworkDelete {
         name: String,
     },
+    /// The network made otherwise: what is given, and the rest as its
+    /// record says.
+    NetworkChange {
+        name: String,
+        change: NetworkChange,
+    },
     /// A change of VM `vm`'s description.
     Vm {
         vm: String,
         change: Change,
     },
+    /// `ninelives:vm/create@1` of VM `name`, with its description.
+    VmCreate {
+        name: String,
+        body: Value,
+    },
+    /// The description of VM `vm` given whole, sent as a reconfigure with
+    /// `if` set to `seen`, or to the latest granted request about it.
+    VmWhole {
+        vm: String,
+        body: Value,
+        seen: Option<u64>,
+    },
+    VmStart {
+        name: String,
+    },
+    /// A clean stop, the only one admission takes.
+    VmStop {
+        name: String,
+    },
+    VmDelete {
+        name: String,
+        /// Whether its volumes go too.
+        volumes: AfterDelete,
+    },
+}
+
+/// What happens to a deleted VM's volumes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AfterDelete {
+    Keep,
+    Delete,
+}
+
+/// What `fx network change` gives. What is `None` is kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NetworkChange {
+    /// Such as `10.20.0.0/24`.
+    pub(crate) subnet: Option<String>,
+    /// The first and last address, the last the DHCP responder's.
+    pub(crate) pool: Option<(Ipv4Addr, Ipv4Addr)>,
+    /// `Some(None)` takes the gateway away.
+    pub(crate) gateway: Option<Option<Ipv4Addr>>,
+    /// `Some` of an empty list takes the DNS servers away.
+    pub(crate) dns: Option<Vec<Ipv4Addr>>,
+    pub(crate) vlan: Option<u16>,
 }
 
 /// A request to send, as given.
@@ -101,18 +160,25 @@ impl Ask {
             Ask::VolumeDelete { .. } => "volume delete",
             Ask::NetworkCreate { .. } => "network create",
             Ask::NetworkDelete { .. } => "network delete",
+            Ask::NetworkChange { .. } => "network change",
             Ask::Vm { change, .. } => match change {
                 Change::AttachVolume { .. } => "volume attach",
                 Change::DetachVolume(_) => "volume detach",
                 Change::AttachNetwork(_) => "network attach",
                 Change::DetachNetwork(_) => "network detach",
+                Change::Size { .. } => "vm reconfigure",
             },
+            Ask::VmCreate { .. } => "vm create",
+            Ask::VmWhole { .. } => "vm reconfigure",
+            Ask::VmStart { .. } => "vm start",
+            Ask::VmStop { .. } => "vm stop",
+            Ask::VmDelete { .. } => "vm delete",
         }
     }
 
-    /// The request, for all but a change of a VM, which needs its
-    /// description first.
-    fn request(&self) -> Option<Request> {
+    /// The request, for all but a change of a VM or a network, which needs
+    /// what is there first.
+    pub(crate) fn request(&self) -> Option<Request> {
         let request = |kind: &str, key: &str, body: Value| Request {
             kind: format!("ninelives:{kind}@1"),
             key: key.to_owned(),
@@ -150,7 +216,17 @@ impl Ask {
             Ask::VolumeDelete { name } => request("volume/delete", name, json!({})),
             Ask::NetworkCreate { name, body } => request("network/create", name, body.clone()),
             Ask::NetworkDelete { name } => request("network/delete", name, json!({})),
-            Ask::Vm { .. } => return None,
+            Ask::VmCreate { name, body } => request("vm/create", name, body.clone()),
+            Ask::VmStart { name } => request("vm/start", name, json!({})),
+            Ask::VmStop { name } => request("vm/stop", name, json!({"how": "clean"})),
+            Ask::VmDelete { name, volumes } => {
+                let volumes = match volumes {
+                    AfterDelete::Keep => "keep",
+                    AfterDelete::Delete => "delete",
+                };
+                request("vm/delete", name, json!({"volumes": volumes}))
+            }
+            Ask::Vm { .. } | Ask::VmWhole { .. } | Ask::NetworkChange { .. } => return None,
         })
     }
 }
@@ -192,11 +268,16 @@ pub(crate) async fn send<L: Log, R: Requests>(
     ask: &Ask,
     wait: Duration,
 ) -> Result<Done, Stopped> {
+    let unsent = |why| Stopped::Unasked(anyhow!("{why}; nothing was sent"));
     let request = match (ask, ask.request()) {
         (_, Some(request)) => request,
-        (Ask::Vm { vm, change }, None) => changed(control, vm, change)
+        (Ask::Vm { vm, change }, None) => changed(control, vm, change).await.map_err(unsent)?,
+        (Ask::VmWhole { vm, body, seen }, None) => {
+            whole(control, vm, body, *seen).await.map_err(unsent)?
+        }
+        (Ask::NetworkChange { name, change }, None) => network_changed(control, name, change)
             .await
-            .map_err(|why| Stopped::Unasked(anyhow!("{why}; nothing was sent")))?,
+            .map_err(unsent)?,
         (_, None) => return Err(Stopped::Unasked(anyhow!("nothing to send"))),
     };
     let sent = sent::send(control, intake, &request, wait).await?;
@@ -210,8 +291,50 @@ pub(crate) async fn send<L: Log, R: Requests>(
 
 /// The `reconfigure` of VM `vm` that makes `change`.
 async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<Request, String> {
-    let read = |e| format!("read in {CONTROL}: {:#}", ninelives_reader::error::said(e));
-    let described = match vms::described(control, vm).await.map_err(read)? {
+    let described = description(control, vm).await?;
+    let volumes = Volumes::read(control).await.map_err(read)?;
+    let disks = vms::disks(&described, &volumes)?;
+    vm::reconfigure(vm, &described, &disks, change)
+}
+
+/// What a read in [`CONTROL`] that failed says.
+fn read(e: ninelives_reader::walk::ReadError) -> String {
+    format!("read in {CONTROL}: {:#}", ninelives_reader::error::said(e))
+}
+
+/// The `reconfigure` of VM `vm` to `body`, given whole, naming `seen` as
+/// `if`, or the latest granted request about the VM, which is read.
+async fn whole<L: Log>(
+    control: &L,
+    vm: &str,
+    body: &Value,
+    seen: Option<u64>,
+) -> Result<Request, String> {
+    let seen = match seen {
+        Some(seen) => seen,
+        None => description(control, vm).await?.seen,
+    };
+    Ok(Request {
+        kind: vms::RECONFIGURE.to_owned(),
+        key: vm.to_owned(),
+        seen: Some(seen),
+        body: body.clone(),
+    })
+}
+
+/// VM `vm`'s description with its disks named by their volumes, as
+/// `fx vm reconfigure -f` takes it, and the `if` to send it back with.
+pub(crate) async fn describe<L: Log>(control: &L, vm: &str) -> Result<(Value, u64, u64), String> {
+    let described = description(control, vm).await?;
+    let volumes = Volumes::read(control).await.map_err(read)?;
+    let disks = vms::disks(&described, &volumes)?;
+    let body = vm::by_volume(&described, &disks)?;
+    Ok((body, described.decision, described.seen))
+}
+
+/// VM `vm`'s description as admission last granted it, or why there is none.
+async fn description<L: Log>(control: &L, vm: &str) -> Result<vms::Described, String> {
+    Ok(match vms::described(control, vm).await.map_err(read)? {
         Found::There(described) => described,
         Found::Deleted { decision } => {
             return Err(format!(
@@ -227,10 +350,92 @@ async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<Reque
                  on, and what is before was not read"
             ));
         }
+    })
+}
+
+/// The `network/change@1` of network `name` that makes `change`: the
+/// network whole, from the address controller's record of it, with what
+/// `change` gives in place. Its VLAN is named only when given, since naming
+/// one takes a grant of its own, and the controller keeps the one it has.
+async fn network_changed<L: Log>(
+    control: &L,
+    name: &str,
+    change: &NetworkChange,
+) -> Result<Request, String> {
+    let all = Networks::read(control).await.map_err(read)?;
+    let stream = networks::stream();
+    let Some(found) = all.networks.get(name) else {
+        return Err(match all.whole {
+            true => format!("the address controller in {CONTROL} has no network {name}"),
+            false => format!(
+                "no record of network {name} on {stream} in {CONTROL} from offset {} on, and \
+                 what is before was not read",
+                all.from
+            ),
+        });
     };
-    let volumes = Volumes::read(control).await.map_err(read)?;
-    let disks = vms::disks(&described, &volumes)?;
-    vm::reconfigure(vm, &described, &disks, change)
+    let at = found.at;
+    let now = found
+        .value
+        .as_ref()
+        .map_err(|why| format!("the record of {name} at {stream}:{at} does not read: {why}"))?;
+    if let Some(copy) = &now.copy {
+        return Err(format!(
+            "{name} is the network of {copy}, an app's copy, and changes with it"
+        ));
+    }
+    if now.kind == "lan" && change.vlan.is_some() {
+        return Err(format!(
+            "{name} is the LAN, which has no VLAN: it is the machines' own network"
+        ));
+    }
+    let pool = match (change.pool, now.responder) {
+        (Some(pool), _) => pool,
+        (None, Some(responder)) => (now.pool.0, responder),
+        (None, None) => {
+            return Err(format!(
+                "the record of {name} at {stream}:{at} has no responder, so its pool can't be \
+                 sent back as it is; give it with --pool"
+            ));
+        }
+    };
+    let subnet = change.subnet.clone().unwrap_or_else(|| now.subnet.clone());
+    let gateway = change.gateway.unwrap_or(now.gateway);
+    let dns = change.dns.clone().unwrap_or_else(|| now.dns.clone());
+    let unchanged = subnet == now.subnet
+        && Some(pool.1) == now.responder
+        && pool.0 == now.pool.0
+        && gateway == now.gateway
+        && dns == now.dns
+        && change.vlan.is_none_or(|v| u64::from(v) == now.vlan);
+    if unchanged {
+        return Err(format!(
+            "{name} is so already, by its record at {stream}:{at}"
+        ));
+    }
+    let mut body = Map::new();
+    body.insert("subnet".to_owned(), subnet.into());
+    body.insert(
+        "pool".to_owned(),
+        json!([pool.0.to_string(), pool.1.to_string()]),
+    );
+    if let Some(gateway) = gateway {
+        body.insert("gateway".to_owned(), gateway.to_string().into());
+    }
+    if !dns.is_empty() {
+        let dns: Vec<Value> = dns.iter().map(|a| a.to_string().into()).collect();
+        body.insert("dns".to_owned(), Value::Array(dns));
+    }
+    if let Some(vlan) = change.vlan {
+        body.insert("vlan".to_owned(), vlan.into());
+    }
+    let seen = vms::seen(control, "network", name).await.map_err(read)?;
+    Ok(Request {
+        kind: "ninelives:network/change@1".to_owned(),
+        key: name.to_owned(),
+        seen,
+        body: Value::Object(body),
+    })
 }
 
 /// What came of it, for people.
@@ -316,11 +521,22 @@ pub(crate) fn text(done: &Done) -> String {
 fn meaning(done: &Done, answer: &Value) -> String {
     let host = answer.get("host").and_then(Value::as_str);
     let key = escape(done.request.key.as_bytes());
+    let kind = done.request.kind.as_str();
     match (answer.get("outcome").and_then(Value::as_str), host) {
+        (Some("placed"), Some(host)) => format!(
+            ", on {}: its new volumes are made there, and then it starts",
+            escape(host.as_bytes())
+        ),
         (Some("made"), Some(host)) => format!(", on {}", escape(host.as_bytes())),
         (Some("made"), None) => ", on no machine yet: the first VM that uses it decides".to_owned(),
-        (Some("changed"), _) if done.request.kind == vms::RECONFIGURE => {
+        (Some("changed"), _) if kind == vms::RECONFIGURE => {
             format!(", from {key}'s next start")
+        }
+        (Some("changed"), _) if kind == "ninelives:vm/start@1" => {
+            ", its machine starts it".to_owned()
+        }
+        (Some("changed"), _) if kind == "ninelives:vm/stop@1" => {
+            ", its machine powers it down, and ends it if it doesn't go".to_owned()
         }
         (Some("changed"), _) => ", seen by its VM from that VM's next start".to_owned(),
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),
@@ -385,6 +601,8 @@ pub(crate) fn parse(
     let mut json = false;
     let mut lan = false;
     let mut private = false;
+    let mut no_gateway = false;
+    let mut no_dns = false;
     let mut once: Map<String, Value> = Map::new();
     let mut labels: Vec<String> = Vec::new();
     let mut dns: Vec<String> = Vec::new();
@@ -400,6 +618,8 @@ pub(crate) fn parse(
             "--json" => json = true,
             "--lan" if of == "network" => lan = true,
             "--private" if of == "network" => private = true,
+            "--no-gateway" if of == "network" => no_gateway = true,
+            "--no-dns" if of == "network" => no_dns = true,
             "--label" if of == "volume" => labels.push(value("a label")?),
             "--dns" if of == "network" => dns.push(value("an address")?),
             flag @ ("--size" | "--image" | "--machine" | "--serial" | "--wait-secs")
@@ -450,15 +670,33 @@ pub(crate) fn parse(
         if lan && private {
             return Err("a network is --private or --lan, not both".to_owned());
         }
-        network(&words, &mut take, lan, &dns)?
+        let given = Addresses {
+            dns: &dns,
+            no_gateway,
+            no_dns,
+        };
+        network(&words, &mut take, lan, &given)?
     };
     // A flag that the words do not take is said, not passed over.
     if let Some(flag) = once.keys().next() {
         return Err(format!("{flag} is not for fx {}", ask.command()));
     }
-    if !matches!(ask, Ask::NetworkCreate { .. }) && (lan || private || !dns.is_empty()) {
+    if !matches!(ask, Ask::NetworkCreate { .. }) && (lan || private) {
         return Err(format!(
-            "--lan, --private and --dns are for fx network create, not fx {}",
+            "--lan and --private are for fx network create, not fx {}",
+            ask.command()
+        ));
+    }
+    let changes = matches!(ask, Ask::NetworkChange { .. });
+    if !changes && (no_gateway || no_dns) {
+        return Err(format!(
+            "--no-gateway and --no-dns are for fx network change, not fx {}",
+            ask.command()
+        ));
+    }
+    if !changes && !matches!(ask, Ask::NetworkCreate { .. }) && !dns.is_empty() {
+        return Err(format!(
+            "--dns is for fx network create and change, not fx {}",
             ask.command()
         ));
     }
@@ -531,13 +769,21 @@ fn volume(
     })
 }
 
+/// The DNS servers and what is taken away, as given to `fx network`.
+struct Addresses<'a> {
+    dns: &'a [String],
+    no_gateway: bool,
+    no_dns: bool,
+}
+
 fn network(
     words: &[&str],
     take: &mut dyn FnMut(&str) -> Option<String>,
     lan: bool,
-    dns: &[String],
+    given: &Addresses<'_>,
 ) -> Result<Ask, String> {
-    let usage = "give fx network create|delete <name> or fx network attach|detach <network> <vm>";
+    let usage = "give fx network create|change|delete <name> or fx network attach|detach \
+                 <network> <vm>";
     Ok(match words {
         ["create", name] => {
             let name = network_name(name)?;
@@ -548,10 +794,7 @@ fn network(
                 "give the addresses it hands out with --pool <first>-<last>, such as \
                  10.20.0.100-10.20.0.199",
             )?;
-            let (first, last) = pool
-                .split_once('-')
-                .and_then(|(a, b)| Some((a.parse::<Ipv4Addr>().ok()?, b.parse::<Ipv4Addr>().ok()?)))
-                .ok_or("--pool is two addresses, <first>-<last>")?;
+            let (first, last) = pool_of(&pool)?;
             let mut body = Map::new();
             body.insert(
                 "kind".to_owned(),
@@ -563,38 +806,60 @@ fn network(
                 json!([first.to_string(), last.to_string()]),
             );
             if let Some(gateway) = take("--gateway") {
-                let gateway: Ipv4Addr = gateway
-                    .parse()
-                    .map_err(|_| "--gateway is an IPv4 address".to_owned())?;
-                body.insert("gateway".to_owned(), gateway.to_string().into());
+                body.insert(
+                    "gateway".to_owned(),
+                    address(&gateway, "--gateway")?.to_string().into(),
+                );
             }
-            if dns.len() > MAX_DNS {
-                return Err(format!("--dns is given {MAX_DNS} times at most"));
-            }
+            let dns = dns_of(given.dns)?;
             if !dns.is_empty() {
-                let mut servers = Vec::with_capacity(dns.len());
-                for server in dns {
-                    let server: Ipv4Addr = server
-                        .parse()
-                        .map_err(|_| "--dns is an IPv4 address".to_owned())?;
-                    servers.push(Value::from(server.to_string()));
-                }
-                body.insert("dns".to_owned(), Value::Array(servers));
+                let dns: Vec<Value> = dns.iter().map(|a| a.to_string().into()).collect();
+                body.insert("dns".to_owned(), Value::Array(dns));
             }
             if let Some(vlan) = take("--vlan") {
                 if lan {
                     return Err("a LAN has no VLAN: it is the machines' own network".to_owned());
                 }
-                let vlan = vlan
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|v| (1..=4094).contains(v))
-                    .ok_or("--vlan is 1 to 4094")?;
-                body.insert("vlan".to_owned(), vlan.into());
+                body.insert("vlan".to_owned(), vlan_of(&vlan)?.into());
             }
             Ask::NetworkCreate {
                 name,
                 body: Value::Object(body),
+            }
+        }
+        ["change", name] => {
+            let gateway = take("--gateway");
+            if gateway.is_some() && given.no_gateway {
+                return Err("give --gateway or --no-gateway, not both".to_owned());
+            }
+            if !given.dns.is_empty() && given.no_dns {
+                return Err("give --dns or --no-dns, not both".to_owned());
+            }
+            let change = NetworkChange {
+                subnet: take("--subnet").map(|s| cidr(&s)).transpose()?,
+                pool: take("--pool").map(|p| pool_of(&p)).transpose()?,
+                gateway: match (gateway, given.no_gateway) {
+                    (Some(gateway), _) => Some(Some(address(&gateway, "--gateway")?)),
+                    (None, true) => Some(None),
+                    (None, false) => None,
+                },
+                dns: match (given.dns, given.no_dns) {
+                    (_, true) => Some(Vec::new()),
+                    ([], false) => None,
+                    (dns, false) => Some(dns_of(dns)?),
+                },
+                vlan: take("--vlan").map(|v| vlan_of(&v)).transpose()?,
+            };
+            if change == NetworkChange::default() {
+                return Err(
+                    "say what changes: --subnet, --pool, --gateway, --no-gateway, --dns, \
+                     --no-dns or --vlan"
+                        .to_owned(),
+                );
+            }
+            Ask::NetworkChange {
+                name: network_name(name)?,
+                change,
             }
         }
         ["delete", name] => Ask::NetworkDelete {
@@ -610,6 +875,32 @@ fn network(
         },
         _ => return Err(usage.to_owned()),
     })
+}
+
+/// `<first>-<last>`.
+fn pool_of(text: &str) -> Result<(Ipv4Addr, Ipv4Addr), String> {
+    text.split_once('-')
+        .and_then(|(a, b)| Some((a.parse::<Ipv4Addr>().ok()?, b.parse::<Ipv4Addr>().ok()?)))
+        .ok_or_else(|| "--pool is two addresses, <first>-<last>".to_owned())
+}
+
+fn address(text: &str, flag: &str) -> Result<Ipv4Addr, String> {
+    text.parse()
+        .map_err(|_| format!("{flag} is an IPv4 address"))
+}
+
+fn dns_of(dns: &[String]) -> Result<Vec<Ipv4Addr>, String> {
+    if dns.len() > MAX_DNS {
+        return Err(format!("--dns is given {MAX_DNS} times at most"));
+    }
+    dns.iter().map(|server| address(server, "--dns")).collect()
+}
+
+fn vlan_of(text: &str) -> Result<u16, String> {
+    text.parse::<u16>()
+        .ok()
+        .filter(|v| (1..=4094).contains(v))
+        .ok_or_else(|| "--vlan is 1 to 4094".to_owned())
 }
 
 /// `100`, `100G` or `100GiB`, 1 to 65536.

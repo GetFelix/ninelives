@@ -449,7 +449,6 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(values(ipam, "--set"), ["lease-seconds=3600"]);
     assert_eq!(values(ipam, "--view"), ["out"]);
     assert_eq!(values(ipam, "--namespace"), ["system"]);
-    assert_eq!(values(ipam, "--admission-namespace"), ["system"]);
     assert_eq!(values(ipam, "--replication-factor"), ["1"]);
     let placement = &runner.ran[2].1;
     assert_eq!(values(placement, "--id"), ["vm-placement"]);

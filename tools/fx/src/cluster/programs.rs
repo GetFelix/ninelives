@@ -10,7 +10,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{Cluster, Init, SYSTEM, Tokens, connected};
+use super::{Cluster, Init, Tokens, connected};
 use crate::controlplane::Rbac;
 use crate::grants;
 
@@ -103,8 +103,6 @@ pub(crate) fn run_args(
 ) -> Vec<OsString> {
     let mut args = connected("run", c, init, tokens);
     let mut pair = |flag: &str, value: String| args.extend([flag.into(), value.into()]);
-    // A request that names no namespace is for `default`.
-    pair("--admission-namespace", SYSTEM.to_owned());
     pair("--id", program.id.to_owned());
     for input in program.inputs {
         pair("--input", (*input).to_owned());

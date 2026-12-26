@@ -63,7 +63,8 @@ fn built() -> &'static (Runtime, Compiled) {
 
 fn load() -> Workload {
     let (runtime, compiled) = built();
-    let settings = [("copiers".to_owned(), COPIER.to_owned())];
+    let settings = [("copiers", COPIER), ("namespace", "system")];
+    let settings = settings.map(|(name, value)| (name.to_owned(), value.to_owned()));
     let settings = GuestSettings::try_from(BTreeMap::from(settings)).unwrap();
     let limits = Limits {
         fuel_per_call: FUEL_PER_CALL,

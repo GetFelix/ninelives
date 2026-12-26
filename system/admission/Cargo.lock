@@ -397,7 +397,7 @@ dependencies = [
 [[package]]
 name = "felixd-core"
 version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=4204fefaf9a54851793b422ccd488016c7a0afc0#4204fefaf9a54851793b422ccd488016c7a0afc0"
+source = "git+https://github.com/GetFelix/felixd?rev=1c701921f7cb25b0597353d2d9204dc2105f21c2#1c701921f7cb25b0597353d2d9204dc2105f21c2"
 dependencies = [
  "serde",
  "serde_json",
@@ -409,7 +409,7 @@ dependencies = [
 [[package]]
 name = "felixd-runtime"
 version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=4204fefaf9a54851793b422ccd488016c7a0afc0#4204fefaf9a54851793b422ccd488016c7a0afc0"
+source = "git+https://github.com/GetFelix/felixd?rev=1c701921f7cb25b0597353d2d9204dc2105f21c2#1c701921f7cb25b0597353d2d9204dc2105f21c2"
 dependencies = [
  "anyhow",
  "felixd-core",
@@ -668,6 +668,7 @@ dependencies = [
  "nl-ipam",
  "nl-library",
  "nl-ops",
+ "nl-vm-backup",
  "nl-vm-images",
  "nl-vm-placement",
  "serde_json",
@@ -707,6 +708,15 @@ name = "nl-ops"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "nl-vm-backup"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

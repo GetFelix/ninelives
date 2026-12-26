@@ -19,6 +19,7 @@
 
 mod alerts;
 mod apps;
+mod backups;
 mod images;
 mod library;
 mod machines;
@@ -27,7 +28,7 @@ mod vms;
 mod volumes;
 
 use felixd_core::admission::{
-    Allowed, Asked, Change, Decision, Owners, Policy, Refusal, Request, TypeRule, step as decide,
+    Allowed, Asked, Change, Decision, Owners, Policy, Refusal, Request, TypeRule, step_at as decide,
 };
 use serde_json::Value;
 
@@ -68,6 +69,12 @@ pub const TYPES: &[TypeRule] = &[
         volumes::create,
     ),
     rule("ninelives:volume/grow@1", "volume.grow", &[], volumes::grow),
+    rule(
+        volumes::USE_COPY,
+        volumes::USE_COPY_GRANT,
+        &[],
+        volumes::use_copy,
+    ),
     rule(
         "ninelives:volume/delete@1",
         "volume.delete",
@@ -148,6 +155,8 @@ pub const TYPES: &[TypeRule] = &[
     ),
     rule("ninelives:app/start@1", "app.start", &[], apps::start),
     rule("ninelives:app/stop@1", "app.stop", &[], apps::stop),
+    rule(backups::SCHEDULE, "vm.backup", &[], backups::schedule),
+    rule(backups::NOW, "vm.backup", &[], backups::now),
     rule("ninelives:app/update@1", "app.update", &[], apps::update),
     rule("ninelives:app/step@1", apps::STEP, &[], apps::step),
     rule(
@@ -207,7 +216,11 @@ const fn program(id: &'static str, reads: &'static [&'static str]) -> Program {
 /// The namespace and the id are the rule, and `workload.run` on both says who
 /// may ask. A workload of the same id in another namespace is none of them.
 pub const PROGRAMS: &[Program] = &[
-    program("ipam", &["wl.admission.out", "wl.vm-placement.out"]),
+    // `wl.vm-ha.out`: where `vm-ha` moved a VM's port.
+    program(
+        "ipam",
+        &["wl.admission.out", "wl.vm-placement.out", "wl.vm-ha.out"],
+    ),
     program(
         "vm-placement",
         &[
@@ -216,7 +229,40 @@ pub const PROGRAMS: &[Program] = &[
             "wl.images.out",
             "obs.vm-qemu",
             "obs.storage-local",
+            // A volume of two copies, and a VM that `vm-ha` started again
+            // elsewhere (vm-placement.md, "A volume of two copies").
+            "wl.volume-copies.out",
+            "wl.vm-ha.out",
         ],
+    ),
+    // The record of each volume of two copies (storage-replicated.md): what
+    // vm-placement and vm-ha ask of it, and what each machine's service says.
+    program(
+        "volume-copies",
+        &[
+            "wl.admission.out",
+            "wl.vm-placement.out",
+            "wl.vm-ha.out",
+            "obs.storage-replicated",
+        ],
+    ),
+    // A VM whose machine is gone, started again where its disks are current
+    // (vm-ha.md).
+    program(
+        "vm-ha",
+        &[
+            "wl.admission.out",
+            "wl.vm-placement.out",
+            "wl.volume-copies.out",
+            "wl.ipam.out",
+            "obs.vm-qemu",
+        ],
+    ),
+    // Scheduled backups and their keep rules (vm-backup.md), and the steps
+    // each machine reports.
+    program(
+        "vm-backup",
+        &["wl.admission.out", "wl.vm-placement.out", "obs.vm-backup"],
     ),
     program("images", SHARED),
     program("library", &["wl.admission.out", "inputs.library"]),
@@ -241,8 +287,12 @@ const READ_BY_PROGRAMS: &[&str] = &[
     "wl.vm-placement.out",
     "wl.ipam.out",
     "wl.images.out",
+    "wl.volume-copies.out",
+    "wl.vm-ha.out",
     "obs.vm-qemu",
     "obs.storage-local",
+    "obs.storage-replicated",
+    "obs.vm-backup",
     "inputs.library",
     "inputs.figures",
     "inputs.tunnel",
@@ -308,9 +358,9 @@ pub fn step(
         owners,
         offset,
         timestamp_micros,
-        publisher,
-        payload,
+        (publisher, payload),
         copiers,
+        Some(SYSTEM),
     )
 }
 

@@ -83,14 +83,26 @@ impl settings::Guest for Component {
     /// `copiers`: the principals, separated by commas, whose copies of the
     /// tenant's rules and revocations admission takes. Without it, none:
     /// every typed request is refused as holding no grant.
+    /// `namespace`: where admission runs, which `felixd init` says. The rules
+    /// here are for `system`.
     fn configure(settings: Vec<Setting>) -> Result<(), String> {
         let mut copiers = Vec::new();
         for setting in settings {
-            if setting.name != "copiers" {
-                return Err(format!("admission takes no setting {:?}", setting.name));
+            let value = setting.value.as_str();
+            match setting.name.as_str() {
+                "copiers" => {
+                    let named = value.split(',').map(str::trim);
+                    copiers = named.filter(|p| !p.is_empty()).map(str::to_owned).collect();
+                }
+                "namespace" if value.trim() == crate::SYSTEM => {}
+                "namespace" => {
+                    return Err(format!(
+                        "NineLives' admission decides for the cluster in {}, not in {value:?}",
+                        crate::SYSTEM
+                    ));
+                }
+                other => return Err(format!("admission takes no setting {other:?}")),
             }
-            let named = setting.value.split(',').map(str::trim);
-            copiers = named.filter(|p| !p.is_empty()).map(str::to_owned).collect();
         }
         COPIERS.set(copiers);
         Ok(())

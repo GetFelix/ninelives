@@ -22,6 +22,7 @@ volumes = true
 
 # The plugins' programs it installs in /usr/lib/ninelives, built from this
 # commit with the init's pins (scripts/init-build.sh build --plugins): the
-# bridge helper, the guest DHCP responder, and the two drivers. init.toml
-# here runs each as a service.
-programs = ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local"]
+# bridge helper, the guest DHCP responder, the two drivers, and the service
+# that says who is in the machines' tunnel. init.toml here runs each as a
+# service.
+programs = ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local", "nl-tunnel"]

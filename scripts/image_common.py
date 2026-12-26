@@ -76,8 +76,8 @@ JOIN_DIR = "/usr/lib/ninelives"
 NETWORK_BINS = ("nl-network",)
 # The programs that aren't in every image, each built from its own crate with
 # the init's pins (scripts/init-build.sh build --plugins) into the same
-# directory as the join's, and installed in JOIN_DIR like them: the plugins'
-# programs a profile may install (its `programs`), and those every profile's
+# directory as the join's, and installed in JOIN_DIR like them: those a
+# profile may install (its `programs`), and those every profile's
 # production image has (PRODUCTION_PROGRAMS). The executables.toml and
 # init.toml of whichever installs one name the same path.
 PROGRAMS = {
@@ -86,6 +86,7 @@ PROGRAMS = {
     "nl-guest-dhcp": "plugins/guest-dhcp",
     "nl-vm-driver": "plugins/vm-driver",
     "nl-storage-local": "plugins/storage-local-driver",
+    "nl-tunnel": "system/tunnel",
 }
 # What a joined machine runs in every profile, and nothing else does: the
 # production variant's (images/production/), since only that one joins.

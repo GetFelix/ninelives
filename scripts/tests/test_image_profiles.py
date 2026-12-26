@@ -69,7 +69,7 @@ class Profiles(unittest.TestCase):
     def test_the_compute_profile(self):
         p = ic.load_profile("compute")
         self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
-                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local"]})
+                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local", "nl-tunnel"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
@@ -182,9 +182,9 @@ class ProfileLists(unittest.TestCase):
                          {e["path"] for e in ic.variant_executables("production", self.target, profile=ic.BASE_PROFILE)})
 
     def test_the_compute_services_are_the_production_images_only(self):
-        # [guest] in every variant; the four services and their users only
+        # [guest] in every variant; the five services and their users only
         # where a join gives them a role and Felix's settings.
-        services = ("net-bridge", "storage-local", "guest-dhcp", "vm-qemu")
+        services = ("net-bridge", "storage-local", "guest-dhcp", "tunnel", "vm-qemu")
         for variant in ("production", "test", "development"):
             config = ic.tomllib.loads(ic.variant_init_config(variant, profile=self.compute).decode())
             names = {s["name"] for s in config["service"]}
@@ -205,6 +205,16 @@ class ProfileLists(unittest.TestCase):
         dhcp = next(s for s in config["service"] if s["name"] == "guest-dhcp")
         at = dhcp["exec"].index("--lease-seconds")
         self.assertEqual(int(dhcp["exec"][at + 1]), config["guest"]["lease_s"])
+
+    def test_net_bridge_takes_each_of_its_peers_uids(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        services = {s["name"]: s for s in config["service"]}
+        bridge = services["net-bridge"]
+        for flag, name in (("--driver", "vm-qemu"), ("--responder", "guest-dhcp"), ("--tunnel", "tunnel")):
+            peer = services[name]
+            self.assertEqual(int(bridge["exec"][bridge["exec"].index(flag) + 1]), peer["uid"], name)
+            # Its socket's directory lets them in by this group.
+            self.assertIn(bridge["run_dir"]["gid"], peer["groups"], name)
 
     def test_the_joins_list_is_every_services_join_env(self):
         for profile in (ic.BASE_PROFILE, self.compute):

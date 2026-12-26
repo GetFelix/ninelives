@@ -41,9 +41,10 @@ esp_files = 8233574
 # every NineLives program is: nl-vm-driver 19.1 MB, nl-storage-local 17.9,
 # nl-guest-dhcp 13.5 (each with Felix's client and its TLS) and
 # nl-net-bridge; the first build with them, 267530240 bytes of root and
-# 947933184 raw, plus 20%.
-root_erofs = 339471264
-raw = 1174389772
+# 947933184 raw, plus 20%. nl-credentials, above, and nl-tunnel, 13408888
+# bytes, came after that build and are added to its sizes.
+root_erofs = 355561929
+raw = 1206571104
 
 # The first aarch64 build's sizes (UKI and ESP files 10970624, raw 490754048)
 # plus 20 percent; root_erofs is above. The UKI is larger than x86_64's because the

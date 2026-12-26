@@ -224,7 +224,7 @@ class Compute(unittest.TestCase):
                   "kernel/resolved/qemu-compute-x86_64.config", "scripts/volumes_templates.py", "init/src/volumes.rs",
                   "init/src/volumes/tests.rs", "scripts/image-build.sh", "scripts/check_image.py", "tools/image.sh",
                   "images/tools.toml", "images/budget.toml", "images/debian.lock", "images/profiles/compute/packages.toml",
-                  "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "scripts/init_toolchain.py",
+                  "plugins/vm-driver/Cargo.lock", "plugins/net-bridge/rust-toolchain.toml", "system/tunnel/Cargo.lock", "scripts/init_toolchain.py",
                   "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
                   "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
@@ -232,7 +232,7 @@ class Compute(unittest.TestCase):
     def test_others_do_not(self):
         # Anything under kernel/ moves a pin and runs everything (`full`).
         for f in ("init/src/main.rs", "images/init.toml", "images/test/init.toml", "rootfs/prune.toml",
-                  "plugins/vm-driver/src/lib.rs", "docs/components/volumes-partition.md"):
+                  "plugins/vm-driver/src/lib.rs", "system/tunnel/service/src/main.rs", "docs/components/volumes-partition.md"):
             self.assertNotIn("compute", ran("pull_request", f), f)
 
     def test_the_jobs_wait_for_it(self):

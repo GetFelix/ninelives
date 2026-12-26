@@ -721,10 +721,13 @@ name = "nl-storage-local-driver"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "felix-client",
  "felixd-core",
  "felixd-driver",
  "nl-driver-host",
  "nl-storage-local",
+ "nl-views",
+ "nl-vm-backup",
  "nl-vm-images",
  "ring",
  "rustix",
@@ -732,6 +735,25 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "nl-views"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+]
+
+[[package]]
+name = "nl-vm-backup"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -773,6 +795,8 @@ version = "0.1.0"
 dependencies = [
  "miniz_oxide",
  "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

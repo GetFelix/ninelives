@@ -430,7 +430,9 @@ impl Request {
         for (k, v) in &self.headers {
             let _ = write!(s, "{k}: {v}\r\n");
         }
-        if self.method == Method::Put {
+        // A POST without a body has a length too: a store may refuse one that
+        // doesn't say.
+        if matches!(self.method, Method::Put | Method::Post) {
             let _ = write!(s, "content-length: {}\r\n", self.length);
         }
         s.push_str("\r\n");

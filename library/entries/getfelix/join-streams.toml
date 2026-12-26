@@ -1,4 +1,4 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is join.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/join-streams"
 version = "1.0.0"
@@ -6,6 +6,7 @@ name = "Join two streams"
 summary = "Adds to each record what a slower stream last said of the same thing, such as the product to a sale."
 licence = "MIT"
 for = ["home", "company"]
+category = "routing"
 needs-client = 1
 
 [needs]
@@ -15,7 +16,7 @@ level = 14
 name = "join"
 kind = "stream"
 contract = "0.6"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:40bcec612b17a904514588b9a22da293e5571957532840d45cacb60d9f150694"
 
 [program.names]
 in = { read = "?", label = "Records" }
@@ -46,8 +47,9 @@ default = "reference"
 id = "missing"
 type = "text"
 label = "When nothing is known"
-help = "pass, drop or reject the record. One that comes before its thing is known counts too."
+help = "What becomes of the record. One that comes before its thing is known counts too."
 default = "pass"
+choices = ["pass", "drop", "reject"]
 
 [[program.setting]]
 id = "gone"

@@ -62,6 +62,12 @@ fn samples() -> Vec<Message> {
         Message::Fetched {
             ciphertext: vec![0x77; 200],
         },
+        Message::Certify,
+        Message::Certified {
+            leaf: vec![0x30; 300],
+            intermediate: vec![0x31; MAX_CERT],
+            time: Duration::from_millis(1_765_779_205_000),
+        },
         Message::Join {
             version: ATTESTED_VERSION,
             token_id: [0x12; 16],
@@ -132,6 +138,7 @@ fn issued() -> Issued {
             ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
             ("FELIX_BROKERS".to_owned(), "a=b, c".to_owned()),
         ],
+        seed: None,
     }
 }
 
@@ -257,13 +264,13 @@ fn the_type_comes_first_and_must_be_known() {
         err(&records(&[(1, &[1, 1])])),
         MessageError::WrongLength { tag: 1, length: 2 }
     );
-    for ty in [0u8, 18, 255] {
+    for ty in [0u8, 20, 255] {
         assert_eq!(err(&records(&[(1, &[ty])])), MessageError::UnknownType(ty));
     }
     assert_eq!(err(&records(&[(1, &[5])])), MessageError::Missing(2));
     assert_eq!(
-        err(&records(&[(1, &[1]), (12, &[])])),
-        MessageError::Record(RecordError::UnknownTag(12))
+        err(&records(&[(1, &[1]), (13, &[])])),
+        MessageError::Record(RecordError::UnknownTag(13))
     );
     assert_eq!(
         err(&records(&[(1, &[1]), (5, &[])])),
@@ -771,6 +778,50 @@ fn issued_needs_every_single_field_once() {
     }
 }
 
+#[test]
+fn issued_carries_a_seed_as_tag_12_of_printable_ascii() {
+    let mut i = issued();
+    i.seed = Some(br#"{"display_name":"lab"}"#.to_vec());
+    let b = issued_body(&i);
+    let recs = records::split(&b, 12, &[9, 10]).unwrap();
+    let last = recs.last().unwrap();
+    assert_eq!(
+        (last.tag, last.content),
+        (12, &br#"{"display_name":"lab"}"#[..])
+    );
+    assert_eq!(decode_issued_ok(&b), i);
+    // The longest, then one past it, empty, and a byte that is not
+    // printable, on both sides.
+    i.seed = Some(vec![b'x'; MAX_SEED]);
+    assert_eq!(decode_issued_ok(&issued_body(&i)), i);
+    for bad in [
+        vec![b'x'; MAX_SEED + 1],
+        Vec::new(),
+        b"a\nb".to_vec(),
+        vec![b'{', 0x80],
+    ] {
+        let mut i = issued();
+        i.seed = Some(bad.clone());
+        assert_eq!(
+            Message::Issued(Box::new(i)).encode().unwrap_err(),
+            MessageError::BadSeed
+        );
+        let mut body = issued_body(&issued());
+        if !bad.is_empty() && bad.len() <= usize::from(u16::MAX) {
+            records::push(&mut body, 12, &bad).unwrap();
+            assert_eq!(err(&body), MessageError::BadSeed);
+        }
+    }
+    let mut body = issued_body(&issued());
+    records::push(&mut body, 12, &[]).unwrap();
+    assert_eq!(err(&body), MessageError::BadSeed);
+    // Tag 12 is no other message's.
+    assert!(matches!(
+        err(&records(&[(1, &[6]), (2, &[1; 32]), (12, b"x")])),
+        MessageError::UnexpectedTag { tag: 12, .. }
+    ));
+}
+
 fn renew_entry(kind: Kind, fill: u8) -> RenewEntry {
     let proof = entry(kind, fill);
     let current = entry(kind, fill.wrapping_add(0x20));
@@ -1204,4 +1255,52 @@ fn a_renew_s_tpm_signature_is_tag_4_of_1_to_256_bytes() {
         ])),
         MessageError::UnexpectedTag { tag: 5, .. }
     ));
+}
+
+#[test]
+fn certify_has_no_fields_and_certified_its_three() {
+    assert_eq!(body(&Message::Certify), records(&[(1, &[18])]));
+    assert_eq!(
+        err(&records(&[(1, &[18]), (2, &[0x30])])),
+        MessageError::UnexpectedTag {
+            message: 18,
+            tag: 2
+        }
+    );
+    let time = 1_765_779_205_000u64.to_be_bytes();
+    let good = |leaf: &[u8], intermediate: &[u8]| {
+        records(&[(1, &[19]), (2, leaf), (3, intermediate), (4, &time)])
+    };
+    assert_eq!(
+        body(&Message::Certified {
+            leaf: vec![0x30, 1],
+            intermediate: vec![0x30, 2],
+            time: Duration::from_millis(1_765_779_205_000),
+        }),
+        good(&[0x30, 1], &[0x30, 2])
+    );
+    assert_eq!(
+        err(&good(&[], &[0x30])),
+        MessageError::WrongLength { tag: 2, length: 0 }
+    );
+    assert_eq!(
+        err(&good(&[0x30], &vec![0x30; MAX_CERT + 1])),
+        MessageError::WrongLength {
+            tag: 3,
+            length: MAX_CERT + 1
+        }
+    );
+    assert_eq!(
+        err(&records(&[(1, &[19]), (2, &[0x30]), (4, &time)])),
+        MessageError::Missing(3)
+    );
+    assert!(
+        Message::Certified {
+            leaf: Vec::new(),
+            intermediate: vec![0x30],
+            time: Duration::ZERO,
+        }
+        .encode()
+        .is_err()
+    );
 }

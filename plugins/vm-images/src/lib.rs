@@ -12,10 +12,14 @@
 //!   to the asker (G6).
 //! - [`qcow2`]: a bounded qcow2 reader, so fx converts on the person's
 //!   computer and no cluster machine parses an image format (G1).
+//! - [`flat`]: a container image flattened into one read-only EROFS disk
+//!   (app-runner.md), on the person's computer or in the library's CI (R1).
 
 #![deny(unsafe_code)]
 
 pub mod blocks;
+#[cfg(feature = "flat")]
+pub mod flat;
 pub mod links;
 pub mod parts;
 pub mod qcow2;

@@ -22,8 +22,9 @@ it:
 - **Renew.** It renews a service's certificates while they are still current.
 - **Assert.** It signs a 60-second assertion that a service exchanges at the
   Felix control plane for its tokens.
-- **Fetch.** It hands a new core member the Raft peer token, encrypted to that
-  member.
+- **Fetch.** Retired: it handed a new core member the Raft peer token. With
+  Raft peer mTLS ([formation](formation.md)) every Fetch is
+  refused.
 - **Admin.** It takes operator commands: tokens, approvals, revocations, the
   alert feed.
 
@@ -91,6 +92,7 @@ what is required:
 |---|---|
 | Join | Must be absent (join check 1) |
 | Renew, Assert, Fetch | A current certificate of an active node, as in [Which certificates are current](#which-certificates-are-current) |
+| Assert | Or an operator certificate, as for Admin ([Assertions](#assertions)) |
 | Admin | An operator certificate, as in [Operators](#operators) |
 
 rustls checks only that a client certificate chains to the cluster, internal,
@@ -146,7 +148,7 @@ unsynchronized, every request gets Refused(`retry`).
 | Renewed | 9 | Tag 2, repeated once per kind as in Issued's tag 9. Tag 3, the issuer's time, 8 bytes |
 | Assert | 10 | No fields |
 | Assertion | 11 | Tag 2, the JWT, 1 to 2048 ASCII bytes. Tag 3, the issuer's time, 8 bytes |
-| Fetch | 12 | Tag 2, what to fetch, 1 byte: `1` Raft peer token |
+| Fetch | 12 | Tag 2, what to fetch, 1 byte: `1` Raft peer token. Retired: always refused with `bad_request` |
 | Fetched | 13 | Tag 2, the ciphertext, 1 to 4096 bytes |
 | Admin | 14 | Tag 2, the command, 1 byte. Tags 3 and up, its arguments, in [Admin commands](#admin-commands) |
 | AdminAnswer | 15 | Tag 2, the outcome, 1 byte: `1` done, `2` refused, `3` not found. Tags 3 and up, its results |
@@ -180,13 +182,31 @@ Decided, for the issuer's side:
   slow machine should not need a new token. Proof kinds that are not the
   Challenge's are `bad_request`; every other refusal of a token or its keys
   is `token_refused`.
-- `FELIX_BROKERS` is every active storage broker as `<node id>:<port>`,
-  comma-separated, in node id order, with the client port from `config`. A
+- `FELIX_BROKERS` is every active storage broker as `<address>:<port>`,
+  at the fixed address its token gave it ([formation](formation.md)), an
+  IPv6 one in brackets, comma-separated, in node id order, with the client
+  port from `config`. A node id is no address a client can reach. A storage
+  machine whose token carried no address, one made before storage tokens
+  did, is left out. A
   node is active while it is not revoked and holds a certificate that has
   not run out. The list is a seed list, so when it would pass the 1023 bytes
   an env value may hold, it stops at the last broker that fits. A core join
-  gets it only when it is not empty. `FELIXD_NODE_ID` is the node id. Every
-  other value comes from `config` and may not use those two names.
+  before any storage machine gets it empty, never not at all: felixd lists
+  it on every role, and the init refuses a machine's whole join env when a
+  value its role's services list is missing. `FELIXD_NODE_ID` is the node id, and so
+  is `FELIX_NODE_ID` on every role that runs a broker (core and storage).
+  On those roles `FELIX_NODE_ADVERTISE_ADDR` is the machine's fixed address
+  at the broker's internal port, 5001, and on storage
+  `FELIX_CLIENT_ADVERTISE_ADDR` is the same address at the client port from
+  `config` ([formation](formation.md#a-brokers-own-address)); a core
+  machine's is its Raft member address. A storage token without an address,
+  one made before storage machines had one, is refused with
+  `token_refused`, and the token stays open.
+  Every other value comes from `config`, which may not use those names, the
+  Raft values below, or the join's own (`NINELIVES_*`,
+  `FELIX_BOOTSTRAP_TOKEN`). The image must list `FELIX_NODE_ID` and the
+  advertised addresses in a service's `join_env` before machines join an
+  issuer that sends them.
 - A re-delivery signs each certificate again with the same serial, key,
   incarnation and validity: `notBefore` and `notAfter` are worked out from
   the Joined entry's time, so the to-be-signed bytes are those of the first
@@ -197,6 +217,44 @@ Decided, for the issuer's side:
   redeemed with other keys does. An unknown, expired or revoked token, a
   revoked node and a node with an active incarnation are refused with no
   alert; the issuer's output names which.
+- A core join waits for Form (following
+  [cluster formation](formation.md#the-founding-set)). With approval, it is
+  held as before and answered AwaitingApproval until it is both approved
+  and formed, in either order. A development issuer has nothing to approve,
+  so a core join before Form is a `retry`. A core node that joins after Form
+  is given the next Raft member number, once per node id; numbers are never
+  reused.
+- Following [formation](formation.md#what-a-core-machine-is-given),
+  a core join after Form also gets `FELIX_RAFT_NODE_ID` (its member
+  number), `FELIX_RAFT_PEERS` and `FELIX_RAFT_INITIAL_CLUSTER_STATE`. A
+  founder gets exactly the founding set at the addresses Form recorded, so
+  every founder's list is the same, and `new`. Any later core node gets
+  `existing` and every numbered member that is not revoked, at the address
+  Form recorded for a founder and its token's for the rest, with itself.
+  Each peer is `<number>=<address>:9444`, an IPv6 address in brackets, in
+  number order. A list past 1023 bytes, or one naming an address twice, is
+  refused (`token_refused`, logged as a peer list). A later core node whose
+  token has no address, one made before formation, is refused for a new
+  token.
+- Those values and the certificates below name the Raft group by
+  `FELIX_RAFT_CLUSTER_ID`, which comes from `config` with the other shared
+  values: 1 to 63 letters, digits, `-`, `.` or `_`, checked at startup. A
+  core join after Form on an issuer without it is a `retry`, logged, until
+  an operator adds it; Form itself does not check it.
+- A founder's Issued answer also carries the control plane's bootstrap
+  seed, tag 12, which the join installs as
+  `credentials/form/seed.json` for `nl-form`. The issuer writes it as
+  [formation](formation.md#the-cluster-tenant) gives it, from Start's
+  names, the cluster id as `display_name`, the active then the standby
+  assertion key as the inline JWKS, and the founding set; the same bytes
+  for every founder. It grants felixd's node role,
+  `role:felixd.default.node` (felixd's name for its node role in the
+  `default` namespace NineLives uses), and two roles of NineLives' own
+  with cluster-scope rules, which only the bootstrap can write:
+  `role:ninelives.broker` (`node.view`) and `role:ninelives.operator`
+  (`tenant.manage`, `node.view`, `node.manage`, and since 2026-12-25
+  `rbac.policy.manage` and `rbac.assignment.manage`, for node grants after
+  formation: [formation](formation.md#a-storage-machine-joined-after-formation)).
 
 ### Renewal
 
@@ -314,16 +372,22 @@ Assert over a connection with the service's `felix:principal:` client
 certificate: the felixd client for felixd, the broker control-plane client
 for a broker. The control plane asks for none.
 
-The issuer answers only for a current certificate of one of those two kinds.
-It answers with an ES256 JWT, signed by the active assertion key, with:
+An operator asks for one too, over a connection with their operator
+certificate, as for Admin ([formation](formation.md#operators-felix-access)):
+it is how an operator gets a Felix token, since the issuer is the only
+identity provider the cluster tenant trusts.
+
+The issuer answers only for a current certificate of one of those two kinds,
+or for a listed operator. It answers with an ES256 JWT, signed by the active
+assertion key, with:
 
 | Claim | Value |
 |---|---|
 | header `kid` | The active key's id: the first 16 bytes of `SHA-256` of its SubjectPublicKeyInfo, base64url |
 | `iss` | The cluster's issuer name, the one on `server.pem` |
-| `sub` | `nl/<node id>/<incarnation>/<service>`, the incarnation as 32 lowercase hex |
+| `sub` | `nl/<node id>/<incarnation>/<service>`, the incarnation as 32 lowercase hex. `op/<operator name>` for an operator |
 | `aud` | The cluster's control-plane name, from `config` |
-| `groups` | `["felixd"]` for felixd. `["broker", "node-<node id>"]` for a broker |
+| `groups` | `["felixd"]` for felixd. `["broker", "node-<node id>"]` for a broker. `["operators"]` for an operator, which the cluster tenant makes tenant admin ([formation](formation.md#the-cluster-tenant)) |
 | `iat`, `exp` | The issuer's time in seconds, and that plus exactly 60 |
 | `jti` | 16 random bytes, base64url |
 
@@ -358,12 +422,34 @@ Decided, for assertions:
   whitespace. Every value is a DNS name, a node id, hex, digits or
   base64url, so nothing needs escaping; the issuer and audience names are
   checked for that when the issuer starts.
+- An operator's certificate is read as Admin reads it, under the
+  registry's lock: its key's SHA-256 against the current list. A key on
+  no list is read as a machine's certificate, so a stranger's self-signed
+  one is refused as a foreign certificate. A listed key that was removed,
+  or any listed key once the list has run out, is refused with
+  `token_refused` and counts as a failed request against the source, so a
+  removed operator gets none (formation.md). The machine checks never
+  read an operator's certificate.
+- An operator's assertions are counted and alerted on as a machine's are:
+  the principal is `op/<name>`, 24 in any 24 hours, an `assertions` alert
+  on the sixth, whose subject is that `sub`. The issuer's log line names
+  the operator, as for Admin. Nothing is written to the registry, as for a
+  machine: the alert is the record.
 - An operator's Activate key writes KeyActive, so it outlives a restart:
   the issuer signs with the key the registry last made active, and stops
   at start if the config no longer holds that key. With no KeyActive, the
   active key is the one the config names first.
 
 ### Fetch: the Raft peer token
+
+Retired, following [formation](formation.md#what-a-core-machine-is-given):
+Felix 0.8.0 has Raft peer mTLS
+([felix#2802](https://github.com/GetFelix/felix/issues/2802)), whose
+certificates name each member, so there is no peer token. Every Fetch is
+answered `bad_request` and is not counted as a failed request; Store Raft
+token is answered `refused` and writes nothing. The wire still reads both,
+and the registry still reads RaftToken entries written before, so an old
+registry opens. What follows is the design as it was.
 
 Until [felix#2802](https://github.com/GetFelix/felix/issues/2802), the
 operator encrypts the Raft peer token to a new core member during core
@@ -408,7 +494,17 @@ Decided, for Fetch:
 | Validity | `notBefore` the issuer's time minus 5 minutes. `notAfter` the earlier of the issuer's time plus 24 hours, and the intermediate's `notAfter` |
 | Subject | `CN=<node id>, serialNumber=<incarnation as 32 lowercase hex>` |
 | Public key | The proven P-256 key |
-| Extensions | `basicConstraints` critical, `cA` false. `keyUsage` critical, `digitalSignature` only. `extendedKeyUsage` as the [kind's row](join.md#certificates-per-role), in that order. `subjectAltName` as the kind's row: the URI or the DNS names, never both. `authorityKeyIdentifier` the intermediate's key id |
+| Extensions | `basicConstraints` critical, `cA` false. `keyUsage` critical, `digitalSignature` only. `extendedKeyUsage` as the [kind's row](join.md#certificates-per-role), in that order. `subjectAltName` as the kind's row: a principal's one URI and nothing else, or the DNS names, and for a Raft member the names below. `authorityKeyIdentifier` the intermediate's key id |
+
+Following [formation](formation.md#what-a-core-machine-is-given),
+a core node that is a Raft member (it has a member number and an address)
+gets more names, at its join and every renewal: the Raft certificate
+`DNS = node id`, then the URI
+`felix:principal:raft-member:<cluster id>:<member number>`, then an IP
+address with the node's address; the API certificate its two DNS names,
+then the same IP address. Without `FELIX_RAFT_CLUSTER_ID` such a renewal is
+a `retry` and writes nothing. A core node that joined before formation keeps
+the names it had.
 
 Decided: the node id and incarnation go in the subject, not in a second
 subject alternative name. Felix binds a client certificate to its token by
@@ -446,7 +542,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | Entry | Type | Fields |
 |---|---|---|
 | Start | 1 | Version `1`; the cluster's issuer name, broker name and control-plane name; the five roots' fingerprints, the storage root's last ([0029](../decisions/0029-storage-peer-certificates.md)); the log key's public key (tag 8, absent in registries provisioned before it). Written once, at provisioning |
-| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)) |
+| TokenMade | 2 | Token id; SHA-256 of the secret; role; node id; expiry; source range, if any; operator; time; for a core token, the EK's pin, if any ([attested join](attested-join.md)); for a core or storage token, the machine's address, tag 11, 4 or 16 bytes, absent in core tokens made before it and storage tokens made before storage machines had one, never on a worker's ([formation](formation.md)) |
 | TokenRevoked | 3 | Token id; operator; time |
 | Held | 4 | Token id; the proven kinds and public keys; time; for an attested join, the cluster key |
 | Blocked | 5 | Token id; time |
@@ -464,6 +560,7 @@ The first entry chains from 32 zero bytes. Every write is appended,
 | ImageAllowed | 17 | The UKI's Authenticode hash; its PCR 11; its name; operator; time; the kernel's hash, if the firmware measures it |
 | ImageRemoved | 18 | The UKI's hash; operator; time |
 | AttestationFailed | 19 | Token id; the number of the check that failed; time. It closes the token |
+| Formed | 20 | The founding set, one record (tag 2, repeated) per member in order: its 8-byte member number (1 to N), its address's length (4 or 16) and address, then its node id; operator; time. Written once ([formation](formation.md)) |
 
 Every public key the registry has ever seen is in a Held, Joined or Renewed
 entry, so join check 6 and the renew check need no separate list.
@@ -496,12 +593,12 @@ is left to M2, when the first cluster gets old enough to need it (see
 
 | Command | Code | Arguments | Result |
 |---|---|---|---|
-| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)) | The join config blob, ready for the config partition |
+| Make token | 1 | Role; node id; lifetime in minutes, `1..=60`; source range, optional; for a core token, the EK's pin, optional ([attested join](attested-join.md)); the machine's fixed address, required on a core or storage token and refused on a worker's ([formation](formation.md)) | The join config blob, ready for the config partition; refused for a core or storage token without a usable address (not unspecified, multicast, broadcast, IPv6 link-local or an IPv4 address written as IPv6) or with one another machine has ([formation](formation.md#a-brokers-own-address)), or for a founder at another address than Form recorded |
 | Revoke token | 2 | Token id | done, also if it was revoked already; not found; refused once the token is used or blocked |
 | Approve | 3 | Token id; the fingerprint the operator read on the console: the first 16 bytes of the held keys' SHA-256, all the console shows | done; not found; refused if no Held matches, if the token is Blocked, or if the 16 bytes differ from the first 16 of the Held keys' fingerprint |
 | Revoke node | 4 | Node id | done, also if it was revoked already; not found. Its current serials are refused from then on |
 | Refuse serial | 5 | Serial | done, also if it was refused already; not found if the issuer never signed it |
-| Store Raft token | 6 | Node id; the ciphertext | done; not found; refused unless the node is an active core node |
+| Store Raft token | 6 | Node id; the ciphertext | Retired with [Fetch](#fetch-the-raft-peer-token): refused, nothing written |
 | List | 7 | What: tokens, nodes, intermediates or allowed images; a cursor, optional | Up to 100 rows and the next cursor; refused if the cursor is not shaped like the table's keys |
 | Alerts | 8 | A cursor, optional: the hash of the last alert's entry read | The alerts after it, up to 100, oldest first, and the next cursor; not found if no alert has that hash |
 | Export keys | 9 | None | Both assertion public keys, with their ids, and which is active |
@@ -513,6 +610,7 @@ is left to M2, when the first cluster gets old enough to need it (see
 | Log | 15 | The index of the last entry read, optional; the most entries wanted, `1..=100` | The entries after it as signed mirror records, oldest first, at most 100 and 48 KiB, and the signed head ([security-log.md](security-log.md#records)); not found past the last entry; refused when Start names no log key |
 | Allow image | 16 | The UKI's Authenticode hash; its PCR 11; a name; optionally the kernel's Authenticode hash, where the firmware measures it after the UKI | done, also if allowed already with the same PCR 11 and kernel; refused for another PCR 11 or kernel, or past 64 images ([attested join](attested-join.md#allowed-images)) |
 | Remove image | 17 | The UKI's hash | done, also if removed already; not found if never allowed |
+| Form | 18 | The founding core nodes, in order: 1, 3 or 5 node ids, none twice ([formation](formation.md)) | done, writing Formed with member numbers 1 to N in that order and each node's address from its tokens; refused if formed already, once any core node has joined, when two nodes share an address, since Form cannot be sent again, or for a node without an unrevoked core token, with one of another role too, or whose tokens disagree on its address |
 
 Decided, for the Admin wire:
 
@@ -521,6 +619,9 @@ Decided, for the Admin wire:
   lifetime, 1 byte, and tag 6, the source range
   as the registry's TokenMade keeps it (the family, `4` or `6`, the address,
   then the prefix length). Without tag 5 the issuer's default applies.
+- Make token's address is tag 8, 4 bytes for IPv4 or 16 for IPv6. Form's
+  node ids are tag 3, as records from tag 1, one node id each, in member
+  order.
 - A node id is checked as the join checks one, and an operator name on the
   wire is 1 to 64 bytes of visible ASCII; which names a list may hold is
   the issuer's to check.
@@ -655,8 +756,9 @@ expired while every issuer was down. Decided, for break-glass:
 and never revoked (join check 5). The default lifetime is 15 minutes, or 60
 for a core role. `core-dev` is refused unless the issuer runs in development
 mode. A core or storage token also needs the Felix grant the operator tool
-then writes: `node.manage` over `node:<id>` for `group:<iss>#node-<id>`
-(0009). The issuer does not write it.
+then writes: `node.manage` over `node:<id>` for `role:node-<id>`, and
+that role's grouping for `group:<iss>#node-<id>` (0009; formation.md, "A
+storage machine joined after formation"). The issuer does not write it.
 
 **Revoke node** is step 1 of the operator tool's revocation
 ([join design](join.md#renewal-and-revocation)). Renewals, assertions and
@@ -719,9 +821,9 @@ Decided, for operators:
 - A revocation or refusal that already holds answers `done` and writes
   nothing, so the operator tool can repeat a step it is unsure of. A token
   that was used or blocked is not open, so revoking it is refused.
-- Store Raft token seals to the node's current incarnation, the one its
-  Raft certificate carries, so a ciphertext stored before a rejoin is
-  never relayed to the new incarnation.
+- Store Raft token sealed to the node's current incarnation, the one its
+  Raft certificate carries, so a ciphertext stored before a rejoin was
+  never relayed to the new incarnation. It is retired and refused now.
 - The handshake does not read the operator list. It lets any lone
   self-signed P-256 certificate through to the request, and the request
   refuses one that is not a listed operator's, counting it against its
@@ -740,6 +842,15 @@ cannot be extended by anyone without the offline root. Why not Felix
 credentials: the issuer must work before the cluster exists, and must not
 trust the system it issues identities to.
 
+An operator's own Felix access needs a client certificate for their Felix
+principal, `op/<name>` under the cluster issuer, which Felix's listeners
+trust. The issuer signs none: `nl-people`, beside it on the issuer machine,
+certifies a listed operator's key for that principal under the People CA
+([sign-in, Operators' certificates](sign-in.md#operators-certificates)).
+That certificate is never an operator credential here: the issuer's Admin
+takes only the self-signed certificate of a listed key, and the People CA is
+not among the roots it takes client certificates under.
+
 ### Alerts
 
 An alert is a registry entry, so it survives a restart, and one line of the
@@ -754,7 +865,7 @@ The operator tool polls Alerts with a cursor. M1 has no push.
 | `token-blocked` | A second key set reaches a held core token |
 | `serial-superseded` | A superseded serial is presented for renewal, outside re-delivery: two holders of one certificate (0008) |
 | `serial-refused` | A refused serial, or a revoked node's certificate, is presented |
-| `assertions` | The sixth assertion for one principal in 24 hours |
+| `assertions` | The sixth assertion for one principal in 24 hours, a machine's service or an operator (`op/<name>`) |
 | `intermediate-expiry` | Daily, from 90 days before an intermediate expires (0008) |
 | `operators-expiry` | Daily, from 30 days before the operator list expires |
 | `registry-torn` | A torn final entry was truncated at startup |
@@ -882,6 +993,140 @@ Ceremony tooling beyond these steps, such as the yearly intermediates,
 operator lists and break-glass authorizations, is `nl-ceremony`'s. It is
 offline, signs files and talks to no network.
 
+### A test ceremony
+
+Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
+`nl-test-ceremony`, a throwaway ceremony in `issuer/` (`src/ceremony.rs`,
+`src/bin/nl-test-ceremony.rs`):
+
+- `request` makes six root keys (the People root among them) and one
+  operator key on the spot, keeps them in a state directory (0700, files
+  0600), and writes the 1 MiB provisioning request for the issuer's config
+  partition. Its addresses
+  are the ones every join config will carry.
+- `answer` reads the block exactly as the issuer wrote it
+  (`$DATA/issuer/block`, or the console's copy), refusing anything whose
+  fingerprint or line breaks are not the issuer's, and writes the 1 MiB
+  answer: the server leaf, the four intermediates and the five roots,
+  valid from a day back for 365 days, and an operator list naming its one
+  operator, `test`, for 300 days.
+- `make-token` is that operator's Make token over the issuer's port,
+  through the join crate's own pinned TLS client with the operator's
+  self-signed certificate, as `fx issuer make-token` sends it, with the
+  machine's fixed address for a core token. It writes
+  the config padded to 1 MiB to a new file, mode 0600.
+- `form` and `approve` are the same operator's Form, with the founding
+  core nodes in member order, and Approve, with a held join's token id and
+  the fingerprint its console showed, over the same connection.
+- `request` takes the brokers' client port (`--broker-port`, Felix's 7000
+  unless given) and the env every machine gets (`--env NAME=value`,
+  repeated), so a test that boots the production image can ask for the
+  port its storage broker binds, 5000, and the cluster's names
+  (`scripts/formation_test.py`).
+- `people-request`, `people-answer` and `certify` do the same for
+  `nl-people` ([below](#nl-people-beside-the-issuer)): its request pinning
+  the issuer and People roots, the answer for the block it wrote, and the
+  operator's Certify over its port, writing the leaf and the intermediate
+  as PEM to a new file.
+
+The issuer cannot tell these roots from a ceremony's, so a test takes the
+production code path from the request to the join. `scripts/join_test.py
+host` uses it ([join design](join.md#test-plan)).
+
+Decided, for the test ceremony:
+
+- **Behind a feature, never in an image.** The module and the binary exist
+  only with the crate's `test-ceremony` feature (the binary's
+  `required-features`, and `autobins = false` so no file becomes a program
+  by being in `src/bin/`). The image build asks for `--bin nl-issuer` with
+  no features (`scripts/init-build.sh --issuer`) and copies that one
+  binary, and the image's executable list would refuse any other. A unit
+  test (`scripts/tests/test_join_test.py`) holds both rules. Its keys are
+  made where it runs, for one test cluster, and are in no build input.
+- **Its own TLS client, not `fx`.** `fx` is the operator tool, but it links
+  felixd's runtime, which is far more to build in the issuer's CI job than
+  one Admin command needs. The client side is the same code `fx` uses
+  (`ninelives_join::tls::client_config_as`, the wire's Admin), and the
+  issuer side is the real port, so what the test leaves out is `fx`'s
+  argument parsing and preview.
+- **Not `nl-ceremony --dev`.** It makes no development cluster: it writes
+  no development machine's config and runs offline steps and an online one
+  in one tool, which `nl-ceremony` must not. It is what that tool's
+  certificate code can start from.
+
+### `nl-people` beside the issuer
+
+`nl-people` ([sign-in design](sign-in.md#nl-people)) runs on the issuer
+machine at its own uid, from this crate's code but none of its files: it
+keeps everything under `$DATA/people/`, 0700, files 0600, and `nl-issuer`
+keeps everything under `$DATA/issuer/`, so neither uid reads the other's
+keys. It is a second program, `nl-people`, with the same two commands.
+
+| Path | Holds |
+|---|---|
+| `people/keys/server.key`, `intermediate.key` | Its server key and the People intermediate's key, PKCS#8 in PEM, made there |
+| `people/server.pem` | Its server leaf, then the issuer root |
+| `people/ca.pem` | The People intermediate, then the People root |
+| `people/roster` | Its copy of the operator list and the removals made under it |
+| `people/request`, `people/block` | While a provisioning waits for its answer |
+| `people/config` | The issuer's name and the two root pins; written last, so its presence means provisioned |
+
+Decided, for `nl-people`:
+
+- **Provisioning is the issuer's, with its own formats.** A request
+  (`NLPEOU01`: the issuer's name, the issuer root's and the People root's
+  fingerprints, a one-time code), a block (`nl-people provisioning block
+  v1`: the code, its server key and the intermediate's key) and an answer
+  (`NLPEOA01`: its server leaf under the issuer root, the issuer root, the
+  intermediate under the People root, the People root and the operator
+  list), in the partition layout above. The answer is refused unless the
+  server leaf is for `people.<issuer name>` and not valid for the issuer's
+  own name, so `nl-people`'s certificate can never pass a joining machine's
+  check of the issuer.
+- **Its port, 7444,** takes no client certificate but a lone self-signed
+  P-256 one, and trusts no CA for its clients. Certify and Admin (Operators
+  and Remove operator only, by the issuer's rules) read the roster under
+  one lock, so a removal holds from the next connection. Every other
+  message and command is `bad_request`. A refusal of the client's own
+  counts against its source, 10 a minute, as at the issuer.
+- **What it signs** is one profile, read back and checked, chain included,
+  before it leaves: sign-in.md's, for an operator one hour and for a person
+  12, never past the intermediate.
+- **Built:** the formats and the provisioning step, the roster, Certify,
+  the certificate profile, Person's checks of an ID token as a pure
+  function, the port, the `nl-people` program, and the test ceremony's
+  side. **Not built:** Person on the wire, the identity provider registry
+  and its Admin commands (Trust IdP, Keys, Untrust), and the image (below).
+
+**Open: how `nl-people`'s provisioning reaches it.** The init gives the
+config partition to one service on a machine, and on an issuer that is
+`nl-issuer provision` ([init design](init.md#the-config-partition-for-provisioning)).
+`nl-people` cannot share it through files, since each service's directory
+is its own, 0700, and the block the init shows on the console is that one
+service's. Its keys must be made where they are used, or `nl-issuer` would
+have held the People key. So something in the init has to change before
+the issuer image can run `nl-people`, and the choice is its owner's:
+
+1. **A second partition for a second provisioning service:** the init
+   opens a partition by its own label (`ninelives-people`) for the service
+   that names it, and shows that service's block on the console too. One
+   partition, one holder, as now; the ceremony writes two.
+2. **Two `config_partition` services in turn on one partition,** told
+   apart by their magic: each holds it while its own file is absent. This
+   breaks the init design's one-holder rule, and the ceremony would have to
+   come back between the two.
+3. **`nl-issuer provision` passes public files across** through a
+   directory the init shares between the two uids. The keys stay apart,
+   but the public keys `nl-people` shows would reach the console through
+   `nl-issuer`, which could swap them.
+
+Recommended: 1. Until it is decided, the issuer image's entries wait:
+`nl-people` (`once`, phase 2, `state_dir = "people"`, its own uid and
+partition) and `nl-people-serve` (phase 3, `state_of = "nl-people"`,
+`listen = ["tcp/7444"]`, S7's row), its user, its executable, and its
+seccomp program. `nl-issuer` has no profile of its own yet either (#272),
+so both would start on `issuer.bpf`.
+
 ### Changes this design needs elsewhere
 
 | Where | Change | Status |
@@ -894,6 +1139,8 @@ offline, signs files and talks to no network.
 | [image design](image.md) | An issuer image, or the `issuer` role in the production image, with `nl-issuer` and `nl-ceremony`'s provisioning formats | Built: the `issuer` variant (`NL_VARIANT=issuer`, `images/issuer/`), with `nl-issuer` built from the commit by the init's pinned toolchain, built by `image-issuer` and booted by `boot-issuer`, and on aarch64 by `image-issuer-aarch64` and `boot-issuer-aarch64`, which check that provisioning holds the partition, exits 75 and is retried, and that serving waits ([image design](image.md#building-the-root), "Variants"). `nl-issuer` is built twice and compared with the init in `image-compare` ([Reproducibility](image.md#reproducibility)). Not built: chrony; until chrony, provisioning waits at the clock |
 | S7's port list, [packet filter](firewall.md) | TCP 7443 inbound on `issuer` (and `core-dev` on development images); outbound TCP 7443 for the join's and every `nl-renew`'s uid | With the issuer's code |
 | [join design](join.md) | The `nl-issuer` design row of its own table points here | This change |
+| `issuer/`, CI | A test ceremony to provision a real issuer and make tokens for join tests ([A test ceremony](#a-test-ceremony)) | Built, behind the `test-ceremony` feature; the `issuer` job lints and tests it with the feature and runs `scripts/join_test.py host` |
+| [init design](init.md), the issuer image | `nl-people`'s provisioning partition, then its two services, user, executable and seccomp program, and S7's 7444 on `issuer` ([`nl-people` beside the issuer](#nl-people-beside-the-issuer)) | Not built: the init choice above is open |
 | `nl-renew` design | Renew, Assert and Fetch as fixed here; `renew/pending.key`; which certificate each service presents | Written: [renew.md](renew.md), in review |
 
 ## Invariants
@@ -1003,13 +1250,14 @@ admin commands.
 
 | Test | Where | Proves |
 |---|---|---|
-| Every join-design test row that names a test issuer runs against the real `nl-issuer` instead | qemu | Join checks 1 to 10 |
+| Every join-design test row that names a test issuer runs against the real `nl-issuer` instead, provisioned by the test ceremony. *Built so far:* a storage machine's happy path with the real programs and no image (`scripts/join_test.py host`); the qemu rows wait on the production image's network and `join_env` ([join design](join.md#test-plan)) | host, then qemu | Join checks 1 to 10 |
 | Kill the issuer after the registry write and before the answer, at every request type: the retry gets the same answer, and the registry has one entry | unit (a fake disk that fails at a chosen write) and fault test | I1, I3, re-delivery |
 | Truncate the registry at every byte of its last entry: startup truncates and alerts. Flip any byte before it: startup exits 78 | unit | I10, torn writes |
 | Every signed certificate is reparsed by the join's reader and compared to the profile; a property test over random registries and kinds | unit | I4, I5, I6 |
 | Renew with a superseded serial (alert), a refused serial (alert), a revoked node, an expired certificate, a missing kind, a kind of another service, a reused key, a wrong current-key signature, a signature from another connection's exporter | unit | Renewal checks, I7 |
 | Lose a Renewed answer, then renew again with the same keys: same certificates, no alert; with different keys: refused and alerted | unit and qemu | Re-delivery |
 | An assertion's claims for felixd and a broker; a control-plane certificate is refused; a 25th assertion is refused and the sixth alerted | unit | I9, limits |
+| A listed operator's assertion names `op/<name>` in group `operators`, is counted and alerted as a machine's; a removed operator's, or any once the list has run out, is refused; a self-signed certificate off the list is refused as foreign | unit | formation.md, operators' Felix access |
 | A Felix control plane, with the issuer's exported keys inline, accepts an assertion's exchange and refuses one 121 seconds old | qemu, with the pinned Felix | 0009 end to end |
 | Admin without an operator certificate, with one off the list, with an old list replayed, with a removal-only list sent by another operator | unit | Operators |
 | Make, approve and redeem a core token; a mismatched fingerprint is refused; a second key set blocks the token | unit and qemu | Join check 9 |

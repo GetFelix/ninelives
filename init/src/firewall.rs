@@ -50,6 +50,8 @@ pub(crate) enum Match {
     CtState(u32),
     /// The input interface is loopback (ifindex 1 in every namespace).
     Loopback,
+    /// The output interface is loopback: the packet goes to this machine.
+    LoopbackOut,
     /// The socket that sent the packet belongs to this uid.
     SkUid(u32),
     Ipv6,
@@ -166,6 +168,17 @@ pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
             Verdict::Accept,
         ));
     }
+    // `connect_local`: the same, to this machine only.
+    let local: BTreeSet<(u32, Port)> = running
+        .iter()
+        .flat_map(|s| s.connect_local.iter().map(|p| (s.uid, *p)))
+        .collect();
+    for (uid, port) in local {
+        output.push(rule(
+            &[Match::SkUid(uid), Match::LoopbackOut, Match::Port(port)],
+            Verdict::Accept,
+        ));
+    }
 
     Ruleset { input, output }
 }
@@ -223,6 +236,7 @@ fn show_rule(r: &Rule) -> String {
                 format!("ct state {}", names.join(","))
             }
             Match::Loopback => "iif \"lo\"".to_string(),
+            Match::LoopbackOut => "oif \"lo\"".to_string(),
             Match::SkUid(uid) => format!("meta skuid {uid}"),
             // nft prints the family only through the match that needs it.
             Match::Ipv6 => continue,
@@ -296,6 +310,7 @@ const NFTA_EXPR_DATA: u16 = 2;
 const NFTA_META_DREG: u16 = 1;
 const NFTA_META_KEY: u16 = 2;
 const NFT_META_IIF: u32 = 4;
+const NFT_META_OIF: u32 = 5;
 const NFT_META_SKUID: u32 = 10;
 const NFT_META_NFPROTO: u32 = 15;
 const NFT_META_L4PROTO: u32 = 16;
@@ -454,6 +469,10 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
             }
             Match::Loopback => {
                 list.extend(meta(NFT_META_IIF)?);
+                list.extend(cmp(NFT_CMP_EQ, &1u32.to_ne_bytes())?);
+            }
+            Match::LoopbackOut => {
+                list.extend(meta(NFT_META_OIF)?);
                 list.extend(cmp(NFT_CMP_EQ, &1u32.to_ne_bytes())?);
             }
             Match::SkUid(uid) => {

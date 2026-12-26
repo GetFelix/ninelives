@@ -9,13 +9,15 @@
 
 use std::cell::{Cell, RefCell};
 
-use felixd_core::admission::{self, Owners, Policy};
-use felixd_core::output::{Addressed, OutputHeader};
+use felixd_core::admission::{self, Outcome, Owners, Policy};
+use felixd_core::output::{self, Addressed, OutputHeader};
+use felixd_core::spec::SpecRecord;
 
 use super::*;
-use crate::at::tests::{COUNTER, FAULTY};
+use crate::at::tests::{COUNTER, FAULTY, THRESHOLD, set};
 use ninelives_reader::testing::{MemLog, run as on_paused_clock};
 use ninelives_reader::walk::{Page, ReadError};
+use ninelives_start::writes::{Published, WriteError};
 
 const ID: &str = "stats";
 const ME: &str = "alice";
@@ -69,6 +71,9 @@ impl Cluster {
         let decisions = names::output_stream(names::ADMISSION);
         log.streams.insert(decisions.clone(), Vec::new());
         log.streams.insert(names::SPECS.to_owned(), Vec::new());
+        for input in ["orders", "prices", "sys.names.in", "wl.prices.out"] {
+            log.streams.insert(input.to_owned(), Vec::new());
+        }
         let cluster = Cluster {
             log: RefCell::new(log),
             intake: RefCell::new(Vec::new()),
@@ -210,14 +215,6 @@ impl Intake for Cluster {
         }
         Ok(Published::Written(offset))
     }
-
-    async fn publish_name_request(
-        &self,
-        _payload: Vec<u8>,
-        _expected: u64,
-    ) -> Result<Published, WriteError> {
-        panic!("fx run publishes no request to the name service")
-    }
 }
 
 fn ask(inputs: &[&str]) -> Ask {
@@ -286,6 +283,33 @@ fn runs_a_module_through_admission_as_the_user() {
     ));
     // The tail came from a refused write, then one write at it.
     assert_eq!(*cluster.publishes.borrow(), [u64::MAX, 2]);
+}
+
+/// Admission would accept it, and the workload would wait for a stream nobody
+/// writes.
+#[test]
+fn a_mistyped_input_is_refused_before_anything_is_written() {
+    let cluster = Cluster::new(Admission::Decides);
+    let asked = ask(&["orders", "ordres"]);
+    let Err(Stopped::Unasked(why)) = submit(&cluster, &asked, &counter()) else {
+        panic!()
+    };
+    let why = why.to_string();
+    assert!(why.starts_with("there is no stream ordres,"), "{why}");
+    assert!(cluster.puts.borrow().is_empty() && cluster.publishes.borrow().is_empty());
+}
+
+#[test]
+fn an_input_that_is_there_or_made_with_the_workload_is_not_refused() {
+    let cluster = Cluster::new(Admission::Decides);
+    // Felix says there is none for a moment, as of one just made.
+    let log = cluster.log.borrow();
+    log.unserved.borrow_mut().insert("orders".to_owned(), 1);
+    drop(log);
+    submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+    let own = names::input_stream(ID);
+    let submitted = submit(&cluster, &ask(&[&own]), &counter()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
 }
 
 #[test]
@@ -360,6 +384,45 @@ fn a_module_felixd_would_refuse_is_refused_before_connecting() {
     let module = read_module(good.to_str().unwrap()).unwrap();
     assert_eq!(module.hash, module::hash(COUNTER));
     assert!(read_module(dir.join("missing.wasm").to_str().unwrap()).is_err());
+}
+
+#[test]
+fn a_module_that_takes_settings_is_not_run_without_them() {
+    let dir = std::env::temp_dir().join(format!("fx-run-set-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let (threshold, counter) = (file("t.wasm", THRESHOLD), file("c.wasm", COUNTER));
+    let error = read_plain_module(&threshold).unwrap_err().to_string();
+    assert!(
+        error.contains("contract 0.5.0, which takes settings"),
+        "{error}"
+    );
+    assert!(read_plain_module(&counter).is_ok());
+    // A library entry gives them, so its module is taken.
+    assert!(read_module(&threshold).is_ok());
+}
+
+#[test]
+fn the_name_service_is_not_run_through_admission() {
+    // It is a system workload, which may read its own requests, so felixd-core
+    // lets the inputs pass and admission says no.
+    let cluster = Cluster::new(Admission::Decides);
+    let names = Ask {
+        id: names::NAME_SERVICE.to_owned(),
+        ..ask(&["sys.names.in"])
+    };
+    let submitted = submit(&cluster, &names, &counter()).unwrap();
+    assert!(
+        matches!(submitted.settled, Settled::Rejected { .. }),
+        "{submitted:?}"
+    );
+    // Another workload may still read no system stream.
+    let other = submit(&cluster, &ask(&["sys.names.in"]), &counter());
+    assert!(matches!(other, Err(Stopped::Unasked(_))));
 }
 
 #[test]
@@ -459,36 +522,6 @@ fn a_skipped_spec_record_is_not_a_run() {
 }
 
 #[test]
-fn a_large_module_goes_up_in_chunks_with_its_head_last() {
-    let cluster = Cluster::new(Admission::Decides);
-    // Past what one cache value holds; only the upload is tried.
-    let bytes: Vec<u8> = (0..(module::CHUNK_BYTES * 2 + 7))
-        .map(|i| (i % 251) as u8)
-        .collect();
-    let module = Module {
-        hash: module::hash(&bytes),
-        bytes,
-    };
-    on_paused_clock(put_module(&cluster, &module)).unwrap();
-    let puts = cluster.puts.borrow();
-    assert_eq!(
-        *puts,
-        [
-            module::chunk_key(&module.hash, 0),
-            module::chunk_key(&module.hash, 1),
-            module::chunk_key(&module.hash, 2),
-            module.hash.clone()
-        ]
-    );
-    let log = cluster.log.borrow();
-    let head = &log.caches[&(names::MODULES.to_owned(), module.hash.clone())];
-    let Ok(module::Head::Chunked(manifest)) = module::read_head(&module.hash, head) else {
-        panic!()
-    };
-    assert_eq!(manifest.len(), 3);
-}
-
-#[test]
 fn fx_runs_spec_needs_no_record_level() {
     // So every admission module reads it whole, and the level check felixd
     // makes before a request with newer settings has nothing to check.
@@ -573,4 +606,23 @@ fn settings_fx_run_cannot_send_are_not_reset_without_a_word() {
     assert!(why.contains("sets limits, snapshot every"), "{why}");
     assert!(!why.contains("owner"), "{why}");
     assert!(cluster.publishes.borrow().is_empty());
+}
+
+#[test]
+fn settings_are_kept_whether_or_not_the_workload_ran() {
+    for (ran, said) in [
+        (true, "it began with other settings"),
+        (false, "sets reads, settings"),
+    ] {
+        let cluster = Cluster::new(Admission::Decides);
+        let mut spec = spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]);
+        spec.settings = set(&[("above", "80")]);
+        existing(&cluster, &spec, ran);
+        let Err(Stopped::Unasked(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
+            panic!()
+        };
+        let why = format!("{why:#}");
+        assert!(why.contains(said), "{why}");
+        assert!(cluster.publishes.borrow().is_empty());
+    }
 }

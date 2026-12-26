@@ -1,9 +1,8 @@
 # Bringing VMs over from Proxmox and ESXi (`fx vm import`)
 
 Status: design, in review ([#341](https://github.com/GetFelix/ninelives/issues/341)).
-Nothing in it is built, apart from what it stands on: the image library
-([vm-images.md](vm-images.md)) and `vm-placement`'s step
-([vm-placement.md](vm-placement.md)).
+Built so far: `fx vm import <file> --dry-run` for a Proxmox backup and for an `.ova` or
+`.ovf`, on the readers and the report in [`plugins/vm-import/`](../../plugins/vm-import/). It sends nothing yet.
 
 ## What it does
 
@@ -40,7 +39,7 @@ fx vm import vzdump-qemu-104-2026_12_24.vma.zst \
 | It reads | From |
 |---|---|
 | `.vma`, `.vma.zst`, `.vma.gz`, or `-` for one on standard input | `vzdump` on Proxmox |
-| `.ova`, or an `.ovf` with its files beside it | ESXi, vCenter, Workstation, VirtualBox |
+| `.ova`, or an `.ovf` with its files beside it. Not on standard input, since the manifest may come last | ESXi, vCenter, Workstation, VirtualBox |
 | `--conf 104.conf` and `--disk scsi0=file.qcow2` | Anything else: a copied configuration and its disks, raw or qcow2 |
 
 `.vma.lzo` is refused with the command that turns it into `.vma`: the LZO library is
@@ -59,43 +58,63 @@ that takes, and stops before it starts if there isn't enough.
 the same. For a common VM:
 
 ```
-shop, from Proxmox VM 104 "shop", backed up 2026-12-24 21:04
+shop, from Proxmox VM 104 "shop", backed up 2026-12-24 21:04 UTC
 
-Comes over     4 vCPUs, 8 GiB memory, 2 disks (32 GiB, 200 GiB; 61 GiB of data)
+Comes over     4 vCPUs, 8 GiB memory
+               2 disks: 32 GiB, 200 GiB (61 GiB of data)
                2 network cards with their MAC addresses
                192.0.2.14 on office, as a reserved address
+               BIOS firmware
 Will differ    The processor is the machine's own, was kvm64
-               Network cards may get other names in Linux (ens18 before).
-               A guest that sets its address by that name starts without a
-               network. Its console works. See "Names of network cards".
-Stays behind   3 snapshots
-               The firewall rules of net0
-               The cloud-init drive. What it set is in the VM already
+               Network cards may get other names in Linux (such as ens18
+                 before). A guest that sets its address by that name starts
+                 without a network. Its console works
+Stays behind   The firewall rules of net0
+               The cloud-init settings. What they set is in the VM already
 Not possible   nothing
 ```
 
 "Not possible" stops the import. Each line there has its reason and, if there is one,
-the option that goes on without it.
+the option that goes on without it: `--without scsi3` leaves a disk behind, and the same
+goes for a network card and for `tpmstate0`.
+
+Both read the whole backup first, since only that shows whether it is whole.
 
 ### What becomes of each setting
 
 | In Proxmox | Here |
 |---|---|
 | `cores`, `sockets`, `vcpus` | Their product, or `vcpus` if set. Over 64 isn't possible |
-| `memory` | As it is. `balloon` stays behind |
-| `scsi`, `virtio`, `sata`, `ide` disks | A disk each, in the order of the old names, on the bus described [below](#disks-and-firmware) |
+| `memory` | As it is, from 128 MiB to 1 TiB, and one MiB more if it is odd. `balloon` stays behind |
+| `scsi`, `virtio`, `sata`, `ide` disks | A disk each, in the order of the old names, on the bus described [below](#disks-and-firmware). Up to 8, 6 of them on SATA, of up to 2 TiB each, which is what a VM and an image here can have. A size that isn't whole GiB is rounded up |
 | An empty or an ISO drive | Stays behind |
-| `net…` | The MAC, and the network that `--network` gives for the bridge and VLAN tag. A bridge without one isn't possible |
+| `net…` | The MAC, and the network that `--network` gives for the bridge and VLAN tag. A bridge without one isn't possible. Up to 4. A card here is always `virtio`, and the report says so of any other: Windows needs the driver installed before the move |
 | `ipconfig…`, or `--address net0=192.0.2.14` | A reserved lease. Otherwise the VM gets an address by DHCP under its old MAC |
 | `bios`, `efidisk0` | The same firmware, and for UEFI the variable store with its boot entries |
-| `tpmstate0` | Not possible, or `--without-tpm`. A Windows with BitLocker then asks for its recovery key |
-| `boot` | The first disk in it is the boot disk |
+| `tpmstate0` | Not possible, or `--without tpmstate0`. A Windows with BitLocker then asks for its recovery key |
+| `boot` | The first disk in it is the boot disk. Without one, the first disk there is, as Proxmox does |
+| `efidisk0` with `pre-enrolled-keys` | Secure Boot is off here ([#347](https://github.com/GetFelix/ninelives/issues/347)), and the report says so |
+| `arch` other than `x86_64` | Not possible |
 | `hostpci…`, `usb…` | Stays behind, by name |
 | `cipassword`, `sshkeys`, `args`, `hookscript` | Never read past their name, and never sent |
 | `description`, `tags` | Sent only with `--notes`, since people keep passwords in them |
 
 From an OVF: the name, processors, memory, each disk with its controller, each
 network card with its MAC and network name, and the firmware (`vmw:firmware`).
+
+- Disks get names as on Proxmox, by controller and place: `scsi0`, `sata1`, `nvme0`.
+  Those on a second SCSI controller begin at `scsi16`. These are the names that
+  `--without` takes.
+- The first disk in the file is the boot disk, since an OVF doesn't say which it is.
+- An export has no variable store that can be used here, so for UEFI the report says
+  that the boot entries don't come over.
+- vCenter leaves the MAC out unless told otherwise. Such a card gets a new one, and the
+  report says so.
+- Properties for the guest, which can hold passwords, are never read past their being
+  there.
+- An export with several VMs isn't read. Neither is a `vmdk` in several files, a
+  snapshot's, or one of the old `COWD` kind: the error gives the `qemu-img` command that makes
+  one file of it.
 
 ### Disks and firmware
 
@@ -107,7 +126,9 @@ needs two things of `vm-qemu`, as fields that every VM's spec may have:
 
 - **`firmware`: `uefi` or `bios`.** `bios` is SeaBIOS, which is in QEMU's own package.
   It runs in the guest, so it adds nothing that a guest could attack, and such a VM
-  has no variable store. For `uefi`, the volume of the variable store may be made
+  has no variable store. Its display is a VGA card, not `bochs-display`: a system
+  started by BIOS writes its text to VGA's own memory, and without that its screen
+  stops at the boot loader. For `uefi`, the volume of the variable store may be made
   from an image, as a disk is. Proxmox's 4 MB kind has the size of ours. For the older
   2 MB kind, a system that also lies at the standard path starts, and the report
   says that others need their entry added by hand.
@@ -188,7 +209,7 @@ NineLives can't see the other one.
 
 | Failure | What happens | Why that is acceptable |
 |---|---|---|
-| The file is cut off or damaged | The checksums in a `vma`'s headers, or the manifest of an `ova`, don't match: it stops and names the place. A damaged block inside a `vma` has no checksum of its own, only the compression's | It is as sure as the backup itself |
+| The file is cut off or damaged | The checksums in a `vma`'s headers, or the manifest of an `ova`, don't match: it stops and names the place. A damaged block inside a `vma` has no checksum of its own, only the compression's. An export without a manifest is read too: its compressed blocks have checksums | It is as sure as the backup itself |
 | The upload stops | The same command goes on where it was ([vm-images.md](vm-images.md)) | |
 | No machine has room | The request is refused with every machine's reason, and the images stay for the next try | |
 | The guest doesn't start | It is on the console, and the old one is still there | Which is why the first import is a trial |
@@ -206,10 +227,10 @@ NineLives can't see the other one.
   the person's own, such as a key, to the cluster as a disk.
 - **A file that unpacks to something huge.** A disk's length is checked against 64 TiB
   and the room there is before a byte is written, and zeros take none.
-- **A hostile guest** is what every guest is taken for (T86, T88). `virtio-scsi` and
-  the disk emulation behind it, and SATA's, are more code in QEMU that a guest can
-  reach. Only a VM whose spec names them has the first. The second is in every `q35`
-  machine already, with nothing attached.
+- **A hostile guest** is what every guest is taken for (T86, T88). `virtio-scsi` with
+  the disk emulation behind it, SATA's, and the VGA card of a VM with BIOS are more code
+  in QEMU that a guest can reach. Only a VM whose spec asks for them has the first and
+  the last. The second is in every `q35` machine already, with nothing attached.
 - **Requirements.** S26 for the VM as for any other. No new port.
 
 ## Test plan
@@ -227,16 +248,17 @@ NineLives can't see the other one.
 ## Order of work
 
 1. The `vma` reader and the Proxmox configuration, with `--dry-run`. It needs no
-   cluster, and is useful by itself to see what a move would bring.
-2. `firmware` and `bus` in `vm-qemu`, with the boot tests.
+   cluster, and is useful by itself to see what a move would bring. Built, but for
+   `--conf` with `--disk`, the fuzz targets and a test against a file that Proxmox made.
+2. `firmware` and `bus` in `vm-qemu`, with the boot tests. Built, with Debian. Alma is
+   still to do.
 3. The new fields in the request, in admission and in `vm-placement`, and the grant.
    Needs [#504](https://github.com/GetFelix/ninelives/issues/504).
 4. The upload and the request from `fx`. Reserved addresses need the address
    controller ([#331](https://github.com/GetFelix/ninelives/issues/331)).
-5. OVA, OVF and `vmdk`.
+5. OVA, OVF and `vmdk`. Built, but for the fuzz targets and a test against a file that
+   ESXi made.
 6. A page in Mission Control's desktop build, on the same library.
-
-Pieces 1, 2 and 5 can be built today.
 
 ## Open questions
 
@@ -251,7 +273,3 @@ Pieces 1, 2 and 5 can be built today.
   their cards from the machine they run on, which could give a card its old name with
   nothing changed in the guest. Pick: try it on the distributions people have before
   promising anything.
-- **The screen under `bios`.** The display device that VMs have was picked with UEFI in
-  mind. Whether the boot loader's text shows on it under SeaBIOS has to be tried in
-  piece 2. If not, such a VM gets a standard VGA device, which is more code for a guest
-  to reach.

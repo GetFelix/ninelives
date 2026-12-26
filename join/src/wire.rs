@@ -9,8 +9,9 @@
 //! machine, so a frame is read as hostile: a wrong one is refused whole.
 //!
 //! Every message is here, the join's, the later ones a joined machine
-//! sends the issuer, and an operator's Admin ([`admin`]) (issuer.md,
-//! "Frames and records"). This module reads and
+//! sends the issuer, an operator's Admin ([`admin`]) (issuer.md,
+//! "Frames and records"), and an operator's Certify to `nl-people`
+//! (sign-in.md, "Operators' certificates"). This module reads and
 //! writes their layout only; what an Issued answer must hold to be accepted
 //! is [`crate::answer`]'s.
 
@@ -48,7 +49,10 @@ pub const MAX_EVENT_LOG: usize = 32 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
 
 const TAG_TYPE: u16 = 1;
-const LAST_TAG: u16 = 11;
+const LAST_TAG: u16 = 12;
+/// Issued's tag for a founding core member's bootstrap seed
+/// (formation.md, "The seed").
+const TAG_SEED: u16 = 12;
 /// Issued's repeatable tags: one record per kind's certificates, and one per
 /// env value.
 const TAG_CERTS: u16 = 9;
@@ -76,6 +80,9 @@ pub const MAX_RENEW_KINDS: usize = 3;
 pub const MAX_JWT: usize = 2048;
 /// The longest Fetched ciphertext.
 pub const MAX_CIPHERTEXT: usize = 4096;
+/// The longest bootstrap seed an Issued carries: JSON of a few names, two
+/// public keys and one grant per founding member.
+pub const MAX_SEED: usize = 16 * 1024;
 
 const TYPE_HELLO: u8 = 1;
 const TYPE_JOIN: u8 = 2;
@@ -94,6 +101,8 @@ const TYPE_ADMIN: u8 = 14;
 const TYPE_ADMIN_ANSWER: u8 = 15;
 const TYPE_ENDORSE: u8 = 16;
 const TYPE_ACTIVATE: u8 = 17;
+const TYPE_CERTIFY: u8 = 18;
+const TYPE_CERTIFIED: u8 = 19;
 
 const FETCH_RAFT_TOKEN: u8 = 1;
 
@@ -237,6 +246,18 @@ pub struct Issued {
     pub certs: Vec<IssuedCert>,
     /// `join/env`'s values, names strictly increasing.
     pub env: Vec<(String, String)>,
+    /// For a founding core member, the control plane's bootstrap seed:
+    /// `credentials/control-plane/seed.json` (formation.md, "The seed").
+    /// JSON in printable ASCII, 1 to [`MAX_SEED`] bytes. Tag 12, after
+    /// the env values.
+    pub seed: Option<Vec<u8>>,
+}
+
+/// Whether `seed` is one Issued may carry: 1 to [`MAX_SEED`] bytes of
+/// printable ASCII, as the issuer writes its JSON.
+#[must_use]
+pub fn valid_seed(seed: &[u8]) -> bool {
+    (1..=MAX_SEED).contains(&seed.len()) && seed.iter().all(|b| (0x20..=0x7e).contains(b))
 }
 
 /// The bytes of one [`ProofEntry`] on the wire.
@@ -372,6 +393,22 @@ pub enum Message {
     Admin(admin::Command),
     /// Issuer to operator: what came of it.
     AdminAnswer(admin::Answer),
+    /// Operator to `nl-people`: a People CA certificate for the key of this
+    /// connection's client certificate, for the operator's own Felix
+    /// principal (sign-in.md, "Operators' certificates"). No fields: the
+    /// handshake proved the key, and `nl-people` takes the principal from
+    /// its list, never from the request.
+    Certify,
+    /// `nl-people` to operator: the certificate.
+    Certified {
+        /// The leaf, DER, 1 to [`MAX_CERT`] bytes.
+        leaf: Vec<u8>,
+        /// The People intermediate it chains to, DER, 1 to [`MAX_CERT`]
+        /// bytes.
+        intermediate: Vec<u8>,
+        /// `nl-people`'s clock.
+        time: Duration,
+    },
 }
 
 /// Why a frame could not be read.
@@ -452,6 +489,8 @@ pub enum MessageError {
     /// An env value that is not `NAME=value` with a valid name and a
     /// printable value, names not increasing, or too many.
     BadEnv,
+    /// A seed that is empty, too long or not printable ASCII.
+    BadSeed,
     /// A delay this side cannot encode.
     Unencodable,
     /// An assertion that is empty, too long, or not visible ASCII.
@@ -476,6 +515,10 @@ pub enum MessageError {
     BadOperator,
     /// A List table, or a row in a List's answer, that does not read.
     BadRow,
+    /// A Form whose founding set is not 1, 3 or 5 distinct node ids.
+    BadFounders,
+    /// A machine address that is not 4 or 16 bytes.
+    BadAddress,
 }
 
 impl fmt::Display for MessageError {
@@ -503,6 +546,7 @@ impl fmt::Display for MessageError {
             Self::BadRole(r) => write!(f, "unknown role code {r}"),
             Self::BadCert => f.write_str("a certificate record that does not read"),
             Self::BadEnv => f.write_str("an env value that does not read"),
+            Self::BadSeed => f.write_str("a seed that does not read"),
             Self::Unencodable => f.write_str("a value that cannot be encoded"),
             Self::TooManyKinds => write!(f, "more than {MAX_RENEW_KINDS} kinds"),
             Self::BadJwt => f.write_str("an assertion that is not 1 to 2048 visible ASCII bytes"),
@@ -521,6 +565,10 @@ impl fmt::Display for MessageError {
                 f.write_str("an operator name that is not 1 to 64 visible ASCII bytes")
             }
             Self::BadRow => f.write_str("a list table or row that does not read"),
+            Self::BadFounders => {
+                f.write_str("a founding set that is not 1, 3 or 5 distinct node ids")
+            }
+            Self::BadAddress => f.write_str("an address that is not 4 or 16 bytes"),
         }
     }
 }
@@ -601,6 +649,8 @@ impl Message {
             Message::Fetched { .. } => TYPE_FETCHED,
             Message::Admin(_) => TYPE_ADMIN,
             Message::AdminAnswer(_) => TYPE_ADMIN_ANSWER,
+            Message::Certify => TYPE_CERTIFY,
+            Message::Certified { .. } => TYPE_CERTIFIED,
         }
     }
 
@@ -763,6 +813,19 @@ impl Message {
             }
             Message::Admin(command) => admin::encode_command(&mut body, command)?,
             Message::AdminAnswer(answer) => admin::encode_answer(&mut body, answer)?,
+            Message::Certify => {}
+            Message::Certified {
+                leaf,
+                intermediate,
+                time,
+            } => {
+                if !cert_len_ok(leaf) || !cert_len_ok(intermediate) {
+                    return Err(MessageError::Unencodable);
+                }
+                records::push(&mut body, 2, leaf)?;
+                records::push(&mut body, 3, intermediate)?;
+                records::push(&mut body, 4, &time_bytes(*time)?)?;
+            }
         }
         let length = u32::try_from(body.len()).map_err(|_| MessageError::Unencodable)?;
         let mut frame = Zeroizing::new(Vec::with_capacity(body.len().saturating_add(4)));
@@ -778,7 +841,7 @@ impl Message {
     /// See [`MessageError`].
     pub fn decode(body: &[u8]) -> Result<Message, MessageError> {
         let records = records::split(body, LAST_TAG, &[TAG_RENEWED_CERTS, TAG_CERTS, TAG_ENV])?;
-        let mut fields: [Option<&[u8]>; 11] = [None; 11];
+        let mut fields: [Option<&[u8]>; 12] = [None; 12];
         for r in &records {
             if let Some(slot) = fields.get_mut(usize::from(r.tag)) {
                 *slot = Some(r.content);
@@ -804,12 +867,13 @@ impl Message {
             TYPE_AWAITING_APPROVAL => &[2],
             TYPE_ACTIVATE => &[2, 3],
             TYPE_REFUSED => &[2, 3],
-            TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10, TAG_STORAGE_ROOT],
+            TYPE_ISSUED => &[2, 3, 4, 5, 6, 7, 8, 9, 10, TAG_STORAGE_ROOT, TAG_SEED],
             TYPE_RENEW => &[2, 3, 4],
             TYPE_RENEWED | TYPE_ASSERTION => &[2, 3],
-            TYPE_ASSERT => &[],
+            TYPE_ASSERT | TYPE_CERTIFY => &[],
+            TYPE_CERTIFIED => &[2, 3, 4],
             TYPE_FETCH | TYPE_FETCHED => &[2],
-            TYPE_ADMIN => &[2, 3, 4, 5, 6, 7],
+            TYPE_ADMIN => &[2, 3, 4, 5, 6, 7, 8],
             TYPE_ADMIN_ANSWER => &[2, 3, 4, 5, 6, 7],
             _ => return Err(MessageError::UnknownType(ty)),
         };
@@ -965,6 +1029,24 @@ impl Message {
                 decode_renew(get(2)?, get(3)?, tpm_signature)
             }
             TYPE_ASSERT => Ok(Message::Assert),
+            TYPE_CERTIFY => Ok(Message::Certify),
+            TYPE_CERTIFIED => {
+                let cert = |tag: u16| -> Result<Vec<u8>, MessageError> {
+                    let der = get(tag)?;
+                    if !cert_len_ok(der) {
+                        return Err(MessageError::WrongLength {
+                            tag,
+                            length: der.len(),
+                        });
+                    }
+                    Ok(der.to_vec())
+                };
+                Ok(Message::Certified {
+                    leaf: cert(2)?,
+                    intermediate: cert(3)?,
+                    time: time(exact::<8>(4, get(4)?)?),
+                })
+            }
             TYPE_ASSERTION => {
                 let jwt = get(2)?;
                 if !valid_jwt(jwt) {
@@ -1137,6 +1219,12 @@ fn encode_issued(body: &mut Vec<u8>, issued: &Issued) -> Result<(), MessageError
         return Err(MessageError::BadCert);
     }
     records::push(body, TAG_STORAGE_ROOT, &issued.storage_root)?;
+    if let Some(seed) = &issued.seed {
+        if !valid_seed(seed) {
+            return Err(MessageError::BadSeed);
+        }
+        records::push(body, TAG_SEED, seed)?;
+    }
     Ok(())
 }
 
@@ -1204,6 +1292,12 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
     check_env(env.iter().map(|(n, v)| (n.as_str(), v.as_str())))?;
     let storage_root = root(TAG_STORAGE_ROOT)?;
 
+    let seed = match records.iter().find(|r| r.tag == TAG_SEED) {
+        Some(r) if valid_seed(r.content) => Some(r.content.to_vec()),
+        Some(_) => return Err(MessageError::BadSeed),
+        None => None,
+    };
+
     Ok(Message::Issued(Box::new(Issued {
         node_id,
         role,
@@ -1215,6 +1309,7 @@ fn decode_issued(records: &[records::Record<'_>]) -> Result<Message, MessageErro
         storage_root,
         certs,
         env,
+        seed,
     })))
 }
 

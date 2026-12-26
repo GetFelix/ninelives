@@ -11,7 +11,7 @@ files cannot match. The two builds match only if both files are identical and
 every line in each is true of the files next to it, so a stale or edited
 SHA256SUMS cannot pass. The kernel, init, issuer and join directories are
 the kernel job's and the init job's artifacts of each build (the init job
-also builds nl-issuer, and nl-join, nl-tpm and nl-renew); their files are
+also builds nl-issuer, nl-join, nl-tpm, nl-renew, nl-form and nl-network); their files are
 compared by hash too.
 On a mismatch this writes a summary and the per-partition hashes of any
 differing disk, runs diffoscope on every output that differs, and exits 1. A
@@ -42,7 +42,9 @@ def kernel_files() -> tuple[str, ...]:
 
 INIT_FILES = ("init",)
 ISSUER_FILES = ("nl-issuer",)
-JOIN_FILES = ("nl-join", "nl-tpm", "nl-renew")
+JOIN_FILES = ("nl-join", "nl-tpm", "nl-renew", "nl-form")
+# nl-network is built into the join's directory (init-build.sh --network).
+NETWORK_FILES = ("nl-network",)
 
 
 def read_sums(d: pathlib.Path) -> dict[str, str]:
@@ -155,6 +157,7 @@ def main() -> int:
         ("init", args.init_a, args.init_b, INIT_FILES),
         ("issuer", args.issuer_a, args.issuer_b, ISSUER_FILES),
         ("join", args.join_a, args.join_b, JOIN_FILES),
+        ("network", args.join_a, args.join_b, NETWORK_FILES),
     ):
         for n in names if da else ():
             if not (da / n).is_file() or not (db / n).is_file():

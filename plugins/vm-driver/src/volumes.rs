@@ -16,7 +16,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::VolumeId;
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
-use nl_vm_qemu::{VmId, VmSpec};
+use nl_vm_images::ImageId;
+use nl_vm_qemu::{Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
 use rustix::io::{Errno, pread, pwrite};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
@@ -77,7 +78,14 @@ impl StorageLocal {
     /// retry or a newer holder wants anyway.
     async fn open_all(&self, spec: &VmSpec, version: u64, epoch: u64) -> Result<Vec<OwnedFd>> {
         let mut fds = Vec::with_capacity(spec.disks.len().saturating_add(1));
-        for (volume, read_only, direct) in plan(spec) {
+        for part in plan(spec) {
+            let (volume, read_only, direct) = match part {
+                Part::Volume(v, read_only, direct) => (v, read_only, direct),
+                Part::Image(id, namespace) => {
+                    fds.push(self.open_image(&spec.id, id, namespace).await?);
+                    continue;
+                }
+            };
             let request = Request::Open(Open {
                 vm: as_volume(spec.id.as_str())?,
                 volume: as_volume(volume)?,
@@ -103,6 +111,34 @@ impl StorageLocal {
         Ok(fds)
     }
 
+    /// A cached image, read-only, from storage-local's `open-image`
+    /// (vm-images.md, "Fetching onto a machine"). It carries no epoch: an
+    /// image is never written, so a stale holder can only read it.
+    async fn open_image(&self, vm: &VmId, id: &str, namespace: &str) -> Result<OwnedFd> {
+        let image = ImageId::parse(id).ok_or_else(|| anyhow!("{id:?} is not an image id"))?;
+        let request = Request::OpenImage {
+            vm: as_volume(vm.as_str())?,
+            image,
+            namespace: as_volume(namespace)?,
+        };
+        match self.ask(request).await? {
+            (Reply::Opened { length }, Some(fd)) => {
+                let size = u64::try_from(fstat(&fd)?.st_size).unwrap_or(0);
+                if size != length {
+                    bail!("image {id}: storage-local said {length} bytes, the file has {size}");
+                }
+                Ok(fd)
+            }
+            // Fetching onto the machine comes with nl-backup's image-fetch;
+            // until then a start waits for an image already in the cache.
+            (Reply::Refused(Reason::NoImage), _) => {
+                bail!("image {id}: not in this machine's cache")
+            }
+            (Reply::Refused(reason), _) => bail!("image {id} for {namespace}: {reason}"),
+            (other, _) => bail!("image {id}: open-image answered {other:?}"),
+        }
+    }
+
     /// Every volume attached here, all pages.
     async fn attached(&self) -> Result<Vec<nl_storage_local::attach::wire::Entry>> {
         let mut all = Vec::new();
@@ -124,16 +160,24 @@ impl StorageLocal {
     }
 }
 
-/// The vars store (read-write, through the page cache, as QEMU opens it),
-/// then each disk as the command line opens it: `O_DIRECT`, read-only
-/// where the disk is.
-fn plan(spec: &VmSpec) -> Vec<(&str, bool, bool)> {
-    std::iter::once((spec.vars.as_str(), false, false))
-        .chain(
-            spec.disks
-                .iter()
-                .map(|d| (d.volume.as_str(), d.read_only, true)),
-        )
+/// One file a start opens, in the order the command line takes them.
+enum Part<'a> {
+    /// A volume, whether it is read-only, and whether `O_DIRECT`.
+    Volume(&'a str, bool, bool),
+    /// An image and its namespace, read-only and shared.
+    Image(&'a str, &'a str),
+}
+
+/// The vars store, but for a VM with BIOS (read-write, through the page cache, as QEMU opens it),
+/// then each disk as the command line opens it: a volume `O_DIRECT`,
+/// read-only where the disk is; an image read-only.
+fn plan(spec: &VmSpec) -> Vec<Part<'_>> {
+    let vars = spec.firmware.vars().into_iter();
+    vars.map(|v| Part::Volume(v, false, false))
+        .chain(spec.disks.iter().map(|d| match &d.source {
+            Source::Volume(v) => Part::Volume(v.as_str(), d.read_only, true),
+            Source::Image { id, namespace } => Part::Image(id.as_str(), namespace.as_str()),
+        }))
         .collect()
 }
 
@@ -162,7 +206,13 @@ impl Volumes for StorageLocal {
         // stay attached at its old version, so the VM would never count as
         // open for this one. The socket closes a VM's volumes together, so
         // all go, and those still named are opened again below.
-        let named: Vec<&str> = plan(spec).into_iter().map(|(v, _, _)| v).collect();
+        let named: Vec<&str> = plan(spec)
+            .into_iter()
+            .filter_map(|p| match p {
+                Part::Volume(v, _, _) => Some(v),
+                Part::Image(..) => None,
+            })
+            .collect();
         let id = spec.id.as_str();
         if self
             .attached()
@@ -196,8 +246,11 @@ impl Volumes for StorageLocal {
         spec: &VmSpec,
         version: u64,
         epoch: u64,
-    ) -> Result<(OwnedFd, Vec<OwnedFd>)> {
+    ) -> Result<(Option<OwnedFd>, Vec<OwnedFd>)> {
         let mut fds = self.open_all(spec, version, epoch).await?.into_iter();
+        if spec.firmware.vars().is_none() {
+            return Ok((None, fds.collect()));
+        }
         let vars = fds.next().context("no vars store opened")?;
         let template = self.template.clone();
         let vars = tokio::task::spawn_blocking(move || {
@@ -207,7 +260,7 @@ impl Volumes for StorageLocal {
         })
         .await
         .map_err(|e| anyhow!("vars store: {e}"))??;
-        Ok((vars, fds.collect()))
+        Ok((Some(vars), fds.collect()))
     }
 
     async fn close(&self, vm: &VmId, epoch: u64, _key: &ActionKey) -> Result<Verdict> {

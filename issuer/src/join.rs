@@ -14,7 +14,12 @@ use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use ninelives_join::answer::{NODE_ID_ENV, kinds_for};
+use ninelives_join::answer::{
+    BROKER_INTERNAL_PORT, BROKER_NODE_ID_ENV, CLIENT_ADVERTISE_ENV, ISSUER_OWN_ENV, JOIN_OWN_ENV,
+    NODE_ADVERTISE_ENV, NODE_ID_ENV, RAFT_CLUSTER_ID_ENV, RAFT_EXISTING, RAFT_NEW,
+    RAFT_NODE_ID_ENV, RAFT_PEERS_ENV, RAFT_STATE_ENV, kinds_for, raft_peer, socket_address,
+    valid_cluster_id,
+};
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX, proof_message};
 use ninelives_join::state::Role;
 use ninelives_join::wire::{
@@ -24,13 +29,14 @@ use ring::rand::SecureRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use sha2::{Digest, Sha256};
 
-use crate::cert::{self, Cas, Leaf, SignError};
+use crate::cert::{self, Cas, Leaf, Member, SignError};
 use ninelives_join::attest::qualifying;
 use ninelives_join::tpm::{self, Public, eventlog};
 
 use crate::credential;
 use crate::entry::{AlertKind, AttestedJoin, Entry, Hash, HeldKey, Id, Joined, JoinedCert, Source};
 use crate::registry::{CommitError, Disk, Registry};
+use crate::seed::{self, SeedKey};
 use crate::state::{self, Owner, State, Token, held_fingerprint_attested, key_hash};
 
 /// The delay every `retry` this module sends asks for.
@@ -38,8 +44,7 @@ pub const RETRY: Duration = Duration::from_secs(30);
 /// How long after the Challenge its Proof is taken, in milliseconds
 /// (check 7).
 pub const PROOF_WINDOW: u64 = 30_000;
-/// The env name for the storage brokers' seed list.
-pub const BROKERS_ENV: &str = "FELIX_BROKERS";
+pub use ninelives_join::answer::BROKERS_ENV;
 
 /// The issuer's settings for joins, from its config.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +52,7 @@ pub struct Policy {
     approval: bool,
     broker_port: u16,
     env: Vec<(String, String)>,
+    cluster: Option<String>,
 }
 
 /// Why a [`Policy`] was refused.
@@ -76,8 +82,11 @@ impl Policy {
     /// `approval`: core joins wait for an operator (production). Development
     /// and test issuers skip it. `broker_port`: the storage brokers' client
     /// port, for `FELIX_BROKERS`. `env`: the values every machine gets,
-    /// names strictly increasing, never `FELIXD_NODE_ID` or `FELIX_BROKERS`,
-    /// which the issuer sets per machine.
+    /// names strictly increasing, never one the issuer sets per machine
+    /// (`answer::ISSUER_OWN_ENV`) or the join fills itself
+    /// (`answer::JOIN_OWN_ENV`). Its `FELIX_RAFT_CLUSTER_ID`, which core
+    /// machines need once the cluster is formed (formation.md),
+    /// must be one a certificate's URI can carry.
     ///
     /// # Errors
     ///
@@ -90,22 +99,34 @@ impl Policy {
         for (name, value) in &env {
             if !wire::valid_env_name(name)
                 || !wire::valid_env_value(value)
-                || name == NODE_ID_ENV
-                || name == BROKERS_ENV
+                || ISSUER_OWN_ENV.contains(&name.as_str())
+                || JOIN_OWN_ENV.contains(&name.as_str())
+                || (name == RAFT_CLUSTER_ID_ENV && !valid_cluster_id(value))
             {
                 return Err(PolicyError::Env(name.clone()));
             }
         }
         if env.windows(2).any(|w| matches!(w, [a, b] if a.0 >= b.0))
-            || env.len() > MAX_ENV.saturating_sub(2)
+            || env.len() > MAX_ENV.saturating_sub(ISSUER_OWN_ENV.len())
         {
             return Err(PolicyError::Order);
         }
+        let cluster = env
+            .iter()
+            .find(|(n, _)| n == RAFT_CLUSTER_ID_ENV)
+            .map(|(_, v)| v.clone());
         Ok(Self {
             approval,
             broker_port,
             env,
+            cluster,
         })
+    }
+
+    /// The Raft group's name, `FELIX_RAFT_CLUSTER_ID`, if the env has one.
+    #[must_use]
+    pub fn cluster_id(&self) -> Option<&str> {
+        self.cluster.as_deref()
     }
 }
 
@@ -231,6 +252,23 @@ pub enum Why {
     /// An attested join failed this check (0 the AK, 1 to 6 step 6's);
     /// the token is spent and alerted.
     Attestation(u8),
+    /// A core join before Form, on an issuer that needs no approval
+    /// (formation.md): `retry`, since it clears once Form is sent.
+    NotFormed,
+    /// A core join after Form on an issuer whose config has no
+    /// `FELIX_RAFT_CLUSTER_ID`, which the Raft certificate names: `retry`,
+    /// once an operator fixes the config.
+    NoClusterId,
+    /// A core node joining after Form, or a storage node, whose token
+    /// carries no address: one made before formation.md gave that role one.
+    /// A new token is needed.
+    NoAddress,
+    /// The peer list is longer than one env value, or names an address
+    /// twice (two live members at one address).
+    PeerList,
+    /// The bootstrap seed could not be written: `retry`, since an operator
+    /// fixes it.
+    Seed,
 }
 
 /// The issuer must stop with exit 78: a signed certificate failed its
@@ -272,8 +310,30 @@ pub struct Joins<'a, D: Disk> {
     pub cas: &'a Cas,
     /// The settings.
     pub policy: &'a Policy,
+    /// The assertion keys, active first, for a founding member's seed.
+    pub keys: &'a [SeedKey],
     /// Randomness for nonces, incarnations, serials and signatures.
     pub rng: &'a dyn SecureRandom,
+}
+
+/// What the Issued answer carries besides the certificates.
+struct Parts {
+    env: Vec<(String, String)>,
+    /// A Raft member's number and address, which its Raft and API
+    /// certificates name.
+    member: Option<(u64, IpAddr)>,
+    /// The machine's fixed address, which its broker's certificates name
+    /// (formation.md, "A broker's own address").
+    address: Option<IpAddr>,
+    seed: Option<Vec<u8>>,
+}
+
+/// A core node's place in the Raft group.
+struct Raft {
+    number: u64,
+    address: IpAddr,
+    founding: bool,
+    peers: String,
 }
 
 /// The refusal the wire carries for `why`: `retry` for what clears by
@@ -282,7 +342,13 @@ pub struct Joins<'a, D: Disk> {
 #[must_use]
 pub fn refusal(why: Why) -> Refusal {
     match why {
-        Why::Late | Why::NoBrokers | Why::Intermediate | Why::Disk => Refusal::Retry(RETRY),
+        Why::Late
+        | Why::NoBrokers
+        | Why::Intermediate
+        | Why::Disk
+        | Why::NotFormed
+        | Why::NoClusterId
+        | Why::Seed => Refusal::Retry(RETRY),
         Why::Kinds | Why::EkUnsupported => Refusal::BadRequest,
         _ => Refusal::TokenRefused,
     }
@@ -676,18 +742,25 @@ impl<D: Disk> Joins<'_, D> {
             }
         }
         let cluster_key = attested.as_ref().map(|a| a.cluster_key.as_slice());
-        if token.role == Role::Core
-            && self.policy.approval
-            && !self.approved(ch, &token, entries, cluster_key, req)?
-        {
-            return Ok((
-                Message::AwaitingApproval {
-                    fingerprint: held_fingerprint_attested(&held_keys(entries), cluster_key),
-                },
-                Note::Awaiting,
-            ));
+        // A core join waits for Form as it waits for approval
+        // (formation.md, "The founding set"): with approval, it is held and
+        // answered AwaitingApproval until both are in, in either order;
+        // without, there is nothing to approve, so it is told to retry.
+        let formed = state.formed().is_some();
+        if token.role == Role::Core && self.policy.approval {
+            let approved = self.approved(ch, &token, entries, cluster_key, req)?;
+            if !approved || !formed {
+                return Ok((
+                    Message::AwaitingApproval {
+                        fingerprint: held_fingerprint_attested(&held_keys(entries), cluster_key),
+                    },
+                    Note::Awaiting,
+                ));
+            }
+        } else if token.role == Role::Core && !formed {
+            return Err(Why::NotFormed.into());
         }
-        let env = self.env(&token.node, token.role, req.now)?;
+        let parts = self.parts(&token, req.now)?;
         let now = req.now / 1000;
         let mut incarnation = [0u8; 16];
         self.rng.fill(&mut incarnation).map_err(|_| Why::Disk)?;
@@ -717,7 +790,7 @@ impl<D: Disk> Joins<'_, D> {
             time: req.now,
             attested,
         }))?;
-        let issued = self.issued(&token, incarnation, now, &signing, env, req)?;
+        let issued = self.issued(&token, incarnation, now, &signing, parts, req)?;
         Ok((Message::Issued(Box::new(issued)), Note::Issued))
     }
 
@@ -785,7 +858,7 @@ impl<D: Disk> Joins<'_, D> {
             self.alert(AlertKind::TokenReuse, ch.token.to_vec(), req.now)?;
             return Err(Why::Reused.into());
         };
-        let env = self.env(&token.node, token.role, req.now)?;
+        let parts = self.parts(token, req.now)?;
         let since = node.since / 1000;
         let mut signing = Vec::with_capacity(entries.len());
         for e in entries {
@@ -800,28 +873,39 @@ impl<D: Disk> Joins<'_, D> {
                 spki: e.spki,
             });
         }
-        let issued = self.issued(token, node.incarnation, since, &signing, env, req)?;
+        let issued = self.issued(token, node.incarnation, since, &signing, parts, req)?;
         Ok((Message::Issued(Box::new(issued)), Note::Redelivered))
     }
 
     /// Check 10 and the env values: the policy's, the node id, and every
-    /// active storage broker as `<node id>:<port>`, counting this machine
-    /// when it is one. A storage or worker join with no broker to list
+    /// active storage broker as `<address>:<port>`, at the fixed address its
+    /// token gave it (formation.md, "A broker's own address"), counting this
+    /// machine, at `own`, when it is one. A storage broker with no address,
+    /// from a token made before storage tokens carried one, can't be reached
+    /// and is left out. A storage or worker join with no broker to list
     /// waits; a core join never does.
-    fn env(&self, node: &str, role: Role, now: u64) -> Result<Vec<(String, String)>, Why> {
+    fn env(
+        &self,
+        node: &str,
+        role: Role,
+        own: Option<IpAddr>,
+        now: u64,
+    ) -> Result<Vec<(String, String)>, Why> {
         let state = self.registry.state();
-        let mut brokers: Vec<&str> = state
+        let mut brokers: Vec<(&str, IpAddr)> = state
             .nodes()
             .filter(|(id, n)| *id != node && n.role == Role::Storage && n.active(now))
-            .map(|(id, _)| id)
+            .filter_map(|(id, n)| n.address.map(|a| (id, a)))
             .collect();
-        if role == Role::Storage {
-            brokers.push(node);
-            brokers.sort_unstable();
+        if role == Role::Storage
+            && let Some(at) = own
+        {
+            brokers.push((node, at));
         }
+        brokers.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let mut list = String::new();
-        for id in brokers {
-            let item = format!("{id}:{}", self.policy.broker_port);
+        for (_, at) in brokers {
+            let item = socket_address(at, self.policy.broker_port);
             let sep = usize::from(!list.is_empty());
             if list.len().saturating_add(sep).saturating_add(item.len()) > MAX_ENV_VALUE {
                 break;
@@ -836,11 +920,163 @@ impl<D: Disk> Joins<'_, D> {
         }
         let mut env = self.policy.env.clone();
         env.push((NODE_ID_ENV.to_owned(), node.to_owned()));
-        if !list.is_empty() {
-            env.push((BROKERS_ENV.to_owned(), list));
+        // Always, empty on a core machine that joins before any storage
+        // machine: felixd lists it in its `join_env` on every role, and the
+        // init refuses a machine's whole join env when a value a service on
+        // its role lists is missing, the control plane's included.
+        env.push((BROKERS_ENV.to_owned(), list));
+        // The broker's node id, on every role that runs one.
+        if kinds_for(role).contains(&Kind::BrokerTls) {
+            env.push((BROKER_NODE_ID_ENV.to_owned(), node.to_owned()));
         }
         env.sort();
         Ok(env)
+    }
+
+    /// The env values, the broker's advertised addresses, and for a core
+    /// node of a formed cluster its Raft values, its certificates' member
+    /// names and, for a founder, the bootstrap seed (formation.md, "What a
+    /// core machine is given" and "A broker's own address").
+    fn parts(&self, token: &Token, now: u64) -> Result<Parts, Why> {
+        let mut env = self.env(&token.node, token.role, token.address, now)?;
+        let raft = match token.role {
+            Role::Core => self.raft(&token.node, token.address)?,
+            Role::Storage | Role::Worker => None,
+        };
+        // A Raft member's broker is at the address its peers know it by,
+        // which Form fixed for a founder; a storage machine's at its
+        // token's. A worker runs no broker.
+        let address = match (token.role, &raft) {
+            (Role::Core, Some(r)) => Some(r.address),
+            (Role::Core, None) => token.address,
+            (Role::Storage, _) => Some(token.address.ok_or(Why::NoAddress)?),
+            (Role::Worker, _) => None,
+        };
+        if let Some(at) = address {
+            env.push((
+                NODE_ADVERTISE_ENV.to_owned(),
+                socket_address(at, BROKER_INTERNAL_PORT),
+            ));
+            // Only a storage broker serves clients (join.md, "Core machines
+            // are internal-only"), at the port FELIX_BROKERS names.
+            if token.role == Role::Storage {
+                env.push((
+                    CLIENT_ADVERTISE_ENV.to_owned(),
+                    socket_address(at, self.policy.broker_port),
+                ));
+            }
+            env.sort();
+        }
+        let Some(raft) = raft else {
+            return Ok(Parts {
+                env,
+                member: None,
+                address,
+                seed: None,
+            });
+        };
+        let state = if raft.founding {
+            RAFT_NEW
+        } else {
+            RAFT_EXISTING
+        };
+        env.push((RAFT_NODE_ID_ENV.to_owned(), raft.number.to_string()));
+        env.push((RAFT_PEERS_ENV.to_owned(), raft.peers));
+        env.push((RAFT_STATE_ENV.to_owned(), state.to_owned()));
+        env.sort();
+        let seed = if raft.founding {
+            Some(self.seed()?)
+        } else {
+            None
+        };
+        Ok(Parts {
+            env,
+            member: Some((raft.number, raft.address)),
+            address,
+            seed,
+        })
+    }
+
+    /// A core node's member number, address and peer list, once Form has
+    /// fixed the founding set; `None` before, when no core node joins.
+    ///
+    /// A founder gets exactly the founding set, so every founder's list is
+    /// the same, and `new`. Any other core node gets its number (the one it
+    /// was given, or the next, which its Joined gives it), `existing`, and
+    /// every member not revoked, at the address Form fixed for a founder
+    /// and its token's for the rest, with itself.
+    fn raft(&self, node: &str, token_address: Option<IpAddr>) -> Result<Option<Raft>, Why> {
+        let state = self.registry.state();
+        let Some(formed) = state.formed() else {
+            return Ok(None);
+        };
+        self.policy.cluster_id().ok_or(Why::NoClusterId)?;
+        let (number, address, founding, mut peers) = match state.founder(node) {
+            Some(f) => (
+                f.member,
+                f.address,
+                true,
+                formed.iter().map(|f| (f.member, f.address)).collect(),
+            ),
+            None => {
+                let number = state
+                    .member(node)
+                    .or_else(|| state.next_member())
+                    .ok_or(Why::NotFormed)?;
+                let address = token_address.ok_or(Why::NoAddress)?;
+                let mut peers: Vec<(u64, IpAddr)> = state
+                    .members()
+                    .iter()
+                    .filter(|(id, _)| id.as_str() != node)
+                    .filter(|(id, _)| state.node(id).is_none_or(|n| !n.revoked))
+                    .filter_map(|(id, n)| {
+                        let at = state
+                            .founder(id)
+                            .map(|f| f.address)
+                            .or_else(|| state.node(id).and_then(|n| n.address))?;
+                        Some((*n, at))
+                    })
+                    .collect();
+                peers.push((number, address));
+                (number, address, false, peers)
+            }
+        };
+        peers.sort_unstable();
+        let twice = peers
+            .iter()
+            .enumerate()
+            .any(|(i, (_, a))| peers.iter().skip(i.saturating_add(1)).any(|(_, b)| a == b));
+        let peers = peers
+            .iter()
+            .map(|(n, a)| raft_peer(*n, *a))
+            .collect::<Vec<_>>()
+            .join(",");
+        if twice || peers.len() > MAX_ENV_VALUE {
+            return Err(Why::PeerList);
+        }
+        Ok(Some(Raft {
+            number,
+            address,
+            founding,
+            peers,
+        }))
+    }
+
+    /// The bootstrap seed, the same for every founder (formation.md, "The
+    /// seed").
+    fn seed(&self) -> Result<Vec<u8>, Why> {
+        let state = self.registry.state();
+        let start = state.start().ok_or(Why::Registry(state::Refusal::Start))?;
+        let cluster = self.policy.cluster_id().ok_or(Why::NoClusterId)?;
+        let founders = state.formed().ok_or(Why::NotFormed)?;
+        seed::build(&seed::Inputs {
+            display_name: cluster,
+            issuer: &start.issuer,
+            audience: &start.control_plane,
+            keys: self.keys,
+            founders,
+        })
+        .map_err(|_| Why::Seed)
     }
 
     /// Signs each certificate and builds the answer. Runs only after the
@@ -851,7 +1087,7 @@ impl<D: Disk> Joins<'_, D> {
         incarnation: Id,
         now: u64,
         signing: &[ToSign],
-        env: Vec<(String, String)>,
+        parts: Parts,
         req: &Request,
     ) -> Result<Issued, Fail> {
         let start = self
@@ -859,6 +1095,14 @@ impl<D: Disk> Joins<'_, D> {
             .state()
             .start()
             .ok_or(Why::Registry(state::Refusal::Start))?;
+        let member = match parts.member {
+            Some((number, address)) => Some(Member {
+                cluster: self.policy.cluster_id().ok_or(Why::NoClusterId)?,
+                number,
+                address,
+            }),
+            None => None,
+        };
         let mut certs = Vec::with_capacity(signing.len());
         for s in signing {
             let leaf = cert::sign(
@@ -870,6 +1114,8 @@ impl<D: Disk> Joins<'_, D> {
                     serial: s.serial,
                     spki: s.spki,
                     now,
+                    member,
+                    address: parts.address,
                 },
                 start,
                 self.cas,
@@ -892,7 +1138,8 @@ impl<D: Disk> Joins<'_, D> {
             raft_root: self.cas.raft.root().to_vec(),
             storage_root: self.cas.storage.root().to_vec(),
             certs,
-            env,
+            env: parts.env,
+            seed: parts.seed,
         })
     }
 

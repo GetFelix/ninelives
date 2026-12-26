@@ -26,7 +26,7 @@
 //! driver's epoch from either is [`Fenced`]: the VM is then reported
 //! fenced and drained.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::io::Write as _;
@@ -45,6 +45,9 @@ use tokio::sync::oneshot;
 
 use crate::plugin::{Hypervisor, Seen};
 use crate::pool::{Exit, Note, Pick, PoolError, Reason};
+
+mod pause;
+pub use pause::{LONGEST_PAUSE, Pause, Paused, Refused};
 
 /// How long a VM runs before a crash counts as the first again.
 pub const STEADY: Duration = Duration::from_secs(600);
@@ -80,14 +83,14 @@ pub trait Volumes: Send + Sync {
     ) -> impl Future<Output = Result<Verdict>> + Send;
     /// The desired version the VM's volumes are open for, if they are.
     fn opened(&self, vm: &VmId) -> impl Future<Output = Result<Option<u64>>> + Send;
-    /// For a start: the firmware variable store, then each of `spec`'s
+    /// For a start: the firmware variable store, if the VM has one, then each of `spec`'s
     /// disks in its order, each opened as its disk is (read-only or not).
     fn fds(
         &self,
         spec: &VmSpec,
         version: u64,
         epoch: u64,
-    ) -> impl Future<Output = Result<(OwnedFd, Vec<OwnedFd>)>> + Send;
+    ) -> impl Future<Output = Result<(Option<OwnedFd>, Vec<OwnedFd>)>> + Send;
     /// Closes them, fenced by `epoch`. A refusal means that a newer holder
     /// has them, so there is nothing of this host's left to close.
     fn close(
@@ -249,6 +252,8 @@ pub struct QemuHost<L, V, T> {
     /// The slot each VM keeps while its disks are here (until `drain`), by
     /// VM: its `slot` file, read back by `adopt`.
     pins: Arc<Mutex<BTreeMap<String, u16>>>,
+    /// The VMs a pause of this driver holds now.
+    pauses: Arc<Mutex<BTreeSet<String>>>,
     clock: Instant,
     /// Set once [`Self::adopt`] has run: nothing is started before the
     /// driver knows what an earlier one left running (#474).
@@ -411,11 +416,23 @@ fn seed(spec: &VmSpec) -> Result<Option<OwnedFd>> {
     let Some(ci) = &spec.cloud_init else {
         return Ok(None);
     };
+    sealed("cidata", &ci.image(&spec.id, &spec.nics)).map(Some)
+}
+
+/// The app's description disk (app-runner.md, "The VM"), the same way.
+fn description(spec: &VmSpec) -> Result<Option<OwnedFd>> {
+    let Some(app) = &spec.app else {
+        return Ok(None);
+    };
+    sealed("app", &app.image()).map(Some)
+}
+
+/// `image` in a sealed memfd, opened again read-only.
+fn sealed(name: &str, image: &[u8]) -> Result<OwnedFd> {
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
-    let image = ci.image(&spec.id, &spec.nics);
-    let fd = memfd_create("cidata", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
+    let fd = memfd_create(name, MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
     let mut file = std::fs::File::from(fd);
-    file.write_all(&image)?;
+    file.write_all(image)?;
     fcntl_add_seals(
         &file,
         SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
@@ -425,7 +442,7 @@ fn seed(spec: &VmSpec) -> Result<Option<OwnedFd>> {
         "/proc/self/fd/{}",
         std::os::fd::AsRawFd::as_raw_fd(&file)
     ))?;
-    Ok(Some(OwnedFd::from(reopened)))
+    Ok(OwnedFd::from(reopened))
 }
 
 impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
@@ -440,6 +457,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             fenced: Mutex::new(BTreeMap::new()),
             owners: Arc::new(Mutex::new(BTreeMap::new())),
             pins: Arc::new(Mutex::new(BTreeMap::new())),
+            pauses: Arc::new(Mutex::new(BTreeSet::new())),
             clock: Instant::now(),
             adopted: std::sync::atomic::AtomicBool::new(false),
         }
@@ -542,7 +560,37 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                 .map(OwnedFd::from)
                 .map_err(|_| ConsoleReason::Failed),
             Which::Screen => screen(&dir.join("qmp.sock")).map_err(|_| ConsoleReason::Failed),
+            // The channel is nl-guest's alone, on the app socket ([`AppHost`]):
+            // the console socket never hands it out.
+            Which::App => Err(ConsoleReason::NotRunning),
         }
+    }
+
+    /// A VM's app channel for `nl-guest` (app-runner.md, "`nl-guest`"): a
+    /// new connection to the socket QEMU listens on for the virtio serial
+    /// port, on the same terms as a console: a VM with an app, running
+    /// here now under a claim not fenced, not being stopped.
+    pub fn app_channel(&self, vm: &str) -> std::result::Result<OwnedFd, ConsoleReason> {
+        if !self.app_vms().iter().any(|v| v == vm) {
+            return Err(ConsoleReason::NotRunning);
+        }
+        // The id is one `app_vms` listed: no `/` or `..`.
+        connect_within(&self.run.join(vm).join("app.sock"), CONSOLE_WITHIN)
+            .map(OwnedFd::from)
+            .map_err(|_| ConsoleReason::Failed)
+    }
+
+    /// The VMs [`Self::app_channel`] answers for now: those of
+    /// [`Self::console_vms`] whose running spec has an app.
+    pub fn app_vms(&self) -> Vec<String> {
+        let running = self.console_vms();
+        Self::lock(&self.vms)
+            .iter()
+            .filter(|(id, vm)| {
+                vm.spec.as_ref().is_some_and(|s| s.app.is_some()) && running.contains(id)
+            })
+            .map(|(id, _)| id.to_string())
+            .collect()
     }
 
     /// The VMs [`Self::console`] would answer for now: running, not being
@@ -789,6 +837,23 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     }
 }
 
+/// The app socket's view of a host: only the app channel, only VMs with an
+/// app. Served on `nl_vm_console::driver::APP_SOCKET` with `nl-guest`'s uid.
+pub struct AppHost<'a, L: Launcher, V: Volumes, T: Taps>(pub &'a QemuHost<L, V, T>);
+
+impl<L: Launcher, V: Volumes, T: Taps> nl_vm_console::driver::Host for AppHost<'_, L, V, T> {
+    fn console(&self, request: &ConsoleRequest) -> std::result::Result<OwnedFd, ConsoleReason> {
+        match request.which {
+            Which::App => self.0.app_channel(&request.vm),
+            Which::Serial | Which::Screen => Err(ConsoleReason::NotRunning),
+        }
+    }
+
+    fn running(&self) -> Vec<String> {
+        self.0.app_vms()
+    }
+}
+
 /// The console socket answers from this host.
 impl<L: Launcher, V: Volumes, T: Taps> nl_vm_console::driver::Host for QemuHost<L, V, T> {
     fn console(&self, request: &ConsoleRequest) -> std::result::Result<OwnedFd, ConsoleReason> {
@@ -815,10 +880,14 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
         // Running: does it answer?
         let answers = if runs {
-            qmp_session(self.dir(id).join("qmp.sock"), |s| s.status())
-                .await
-                .map(|state| state != RunState::Shutdown)
-                .unwrap_or(false)
+            let pauses = self.pauses.clone();
+            let name = id.as_str().to_owned();
+            qmp_session(self.dir(id).join("qmp.sock"), move |s| {
+                pause::look(s, &pauses, &name)
+            })
+            .await
+            .map(|state| state != RunState::Shutdown)
+            .unwrap_or(false)
         } else {
             false
         };
@@ -964,10 +1033,18 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
         let control = listen(&dir.join("qmp.sock"))?;
         let console = listen(&dir.join("console.sock"))?;
+        // The app's channel only for a VM with an app; a stale socket of an
+        // earlier start without one is left for the directory's next use.
+        let app = match spec.app {
+            Some(_) => Some(listen(&dir.join("app.sock"))?),
+            None => None,
+        };
         let seed = seed(spec)?;
+        let mut description = description(spec)?;
         let mut control = Some(control);
         let mut console = Some(console);
-        let mut vars = Some(vars);
+        let mut app = app;
+        let mut vars = vars;
         let mut disks = disks.into_iter();
         let mut seed = seed;
         let mut taps = taps.into_iter();
@@ -979,6 +1056,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 Fd::FirmwareVars => vars.take(),
                 Fd::Disk(_) => disks.next(),
                 Fd::Seed => seed.take(),
+                Fd::AppChannel => app.take(),
+                Fd::Description => description.take(),
                 Fd::Nic(_) => taps.next(),
             };
             fds.push(next.ok_or_else(|| anyhow!("{}: no fd for {fd:?}", id.as_str()))?);

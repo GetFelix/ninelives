@@ -14,19 +14,19 @@ use crate::provision::tests::Ceremony;
 use crate::renew::tests::MemDisk;
 
 /// The config partition in memory.
-struct MemDevice(RefCell<Vec<u8>>);
+pub(crate) struct MemDevice(RefCell<Vec<u8>>);
 
 impl MemDevice {
-    fn holding(bytes: Vec<u8>) -> Self {
+    pub(crate) fn holding(bytes: Vec<u8>) -> Self {
         assert_eq!(bytes.len(), PARTITION);
         Self(RefCell::new(bytes))
     }
 
-    fn zeroed(&self) -> bool {
+    pub(crate) fn zeroed(&self) -> bool {
         self.0.borrow().iter().all(|&b| b == 0)
     }
 
-    fn put(&self, bytes: Vec<u8>) {
+    pub(crate) fn put(&self, bytes: Vec<u8>) {
         *self.0.borrow_mut() = bytes;
     }
 }
@@ -62,7 +62,7 @@ pub(crate) struct MemData(
 );
 
 impl MemData {
-    fn files(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
+    pub(crate) fn files(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
         self.0.lock().unwrap()
     }
 

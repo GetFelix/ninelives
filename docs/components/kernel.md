@@ -150,7 +150,9 @@ kernel/
     qemu-x86_64.config        the full resolved .config, committed
     qemu-aarch64.config
     qemu-compute-<arch>.config  the compute profile's, committed
+    qemu-guest-<arch>.config  the guest profile's, committed
   profiles/compute.toml       what the compute profile changes in policy.toml
+  profiles/guest.toml         what the guest profile changes in policy.toml
   policy.toml                 options that must be set or unset, expected
                               sysctls, required command line words and the
                               image parameters allowed beside them; a common
@@ -263,6 +265,20 @@ The profile's file can only do what review can see:
 A hardening-checker exception may name the profiles it holds for
 (`profiles`); one the profile fixes is limited to `base`.
 
+**The guest profile** ([app-runner.md](app-runner.md), [#508](https://github.com/GetFelix/ninelives/issues/508))
+is not a machine's kernel: it is the app runner's VM kernel, which runs one
+program's containers under `nl-runner`, so what it adds is surface inside a
+guest whose root is nobody on the host. It keeps every other line of the
+policy, no modules, no user or network namespaces among them.
+
+| On | Why |
+|---|---|
+| `BLK_DEV_INITRD`, no `RD_*` decompressor | `nl-runner` is the initial file system, uncompressed in the UKI |
+| `VIRTIO_CONSOLE` | The channel to `nl-guest` is one virtio serial port |
+| `OVERLAY_FS`, `TMPFS_XATTR` | A container runs on its read-only image with an overlay in memory |
+| `IPC_NS`, `UTS_NS` | Each container's own IPC and host name |
+| `SYSVIPC`, `POSIX_MQUEUE`, `BINFMT_SCRIPT` | What programs packaged as images expect: PostgreSQL's interlock segment, Docker's `/dev/mqueue`, entry points that are scripts |
+
 **The compute profile** ([#347](https://github.com/GetFelix/ninelives/issues/347))
 is for machines that run VMs ([#264](https://github.com/GetFelix/ninelives/issues/264),
 [#345](https://github.com/GetFelix/ninelives/issues/345)). Each option it
@@ -278,6 +294,7 @@ virtio devices needs:
 | `NF_TABLES_BRIDGE` | nftables' bridge family, for the per-port rules that pin each tap to its lease's MAC and IP and keep guests off the host, Felix and the metadata address ([#346](https://github.com/GetFelix/ninelives/issues/346)). They load with the packet filter and need no bridge meta keys, reject or connection tracking |
 | `SCHED_CORE` (and `SCHED_SMT` on aarch64) | The VM driver gives each VM's vCPU threads a core scheduling cookie (`prctl(PR_SCHED_CORE)`), so two tenants never share a core's SMT threads at once. Turning SMT off on machines with more than one tenant was the other answer; it costs every machine its second thread whether or not it shares |
 | `MITIGATION_VMSCAPE` (x86_64), `ARM64_ERRATUM_834220` (aarch64) | The VMSCAPE mitigation and the Cortex-A57 KVM erratum, which only a KVM host builds |
+| `XFS_FS` | The volumes partition ([0033](../decisions/0033-vm-volumes-on-xfs.md), [volumes-partition.md](volumes-partition.md)): a snapshot, a copy or a volume from an image is a clone of an open file, which needs no capability. Without its v4 format, case-folding, quotas, ACLs, realtime device, online repair and debugging. `EXPORTFS` comes with it |
 
 | Off | Why |
 |---|---|

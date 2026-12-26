@@ -1,10 +1,11 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is summary.wasm of felixd 0.2.0-preview.4, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/rolling-summary"
 version = "1.0.0"
 name = "Rolling summary"
 summary = "The count, mean, least and most of a number, for each thing and stretch of time."
 licence = "MIT"
+category = "summaries"
 for = ["home", "company"]
 needs-client = 1
 
@@ -14,7 +15,7 @@ level = 12
 [[program]]
 name = "summary"
 kind = "stream"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:9b273c492621b29f299c9ed2fb196d13cfaf015854cfac7734f6739f561d5d43"
 view = "summary"
 
 [program.names]

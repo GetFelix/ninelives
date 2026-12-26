@@ -123,8 +123,8 @@ fi"#
 
 /// Brings loopback up, loads the core ruleset, listens on loopback as root
 /// and connects as several uids. The unit config gives uid 1105 (felixd and
-/// its renewal helper) `udp/7000` and `tcp/8443`, and uid 1002 (time) only
-/// `udp/123`.
+/// its renewal helper) `udp/7000` and `tcp/8443`, and `tcp/9095` on
+/// loopback alone, and uid 1002 (time) only `udp/123`.
 const BEHAVIOUR: &str = r#"
 import fcntl, os, socket, struct, subprocess, sys
 init, config = sys.argv[1], sys.argv[2]
@@ -138,6 +138,9 @@ subprocess.run([init, "firewall", "load", d, "core"], check=True, stdout=subproc
 listener = socket.socket()
 listener.bind(("127.0.0.1", 8443))
 listener.listen()
+local = socket.socket()
+local.bind(("127.0.0.1", 9095))
+local.listen()
 def connect(uid, proto, port):
     pid = os.fork()
     if pid == 0:
@@ -153,7 +156,8 @@ def connect(uid, proto, port):
             os._exit(1)
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
 for uid, proto, port in [(1105, "tcp", 8443), (1105, "udp", 7000), (1002, "tcp", 8443),
-                         (1002, "udp", 7000), (1105, "udp", 7001), (0, "tcp", 8443)]:
+                         (1002, "udp", 7000), (1105, "udp", 7001), (0, "tcp", 8443),
+                         (1105, "tcp", 9095), (1002, "tcp", 9095)]:
     print(uid, f"{proto}/{port}", "open" if connect(uid, proto, port) else "refused")
 "#;
 
@@ -173,7 +177,9 @@ fn the_loaded_ruleset_lets_through_only_what_is_listed() {
          1002 tcp/8443 refused\n\
          1002 udp/7000 refused\n\
          1105 udp/7001 refused\n\
-         0 tcp/8443 refused\n"
+         0 tcp/8443 refused\n\
+         1105 tcp/9095 open\n\
+         1002 tcp/9095 refused\n"
     );
     let _ = std::fs::remove_file(&path);
 }

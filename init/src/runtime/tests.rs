@@ -67,3 +67,33 @@ fn parents_come_first_and_no_path_leaves_run() {
         }
     }
 }
+
+/// `/run/ninelives/network`, the parser's socket directory, is the
+/// parser's, 0755, as `nl-tpm`'s is (network.md); without a parser it is
+/// not made.
+#[test]
+fn the_network_parser_gets_its_socket_directory() {
+    assert!(!nodes(&valid()).iter().any(|n| n.path == NETWORK_DIR));
+    let text = format!(
+        "{}{}",
+        config::tests::VALID,
+        config::tests::NETWORK_SERVICES
+    );
+    let c = match config::load(text.as_bytes()) {
+        Ok(c) => c,
+        Err(p) => panic!("{p:?}"),
+    };
+    let all = nodes(&c);
+    assert!(
+        all.contains(&n("resolv", Kind::Dir, 911, 911, 0o755)),
+        "{all:?}"
+    );
+    assert_eq!(
+        all.last(),
+        Some(&n(NETWORK_DIR, Kind::Dir, 912, 912, 0o755))
+    );
+    assert_eq!(
+        node_step(&n(NETWORK_DIR, Kind::Dir, 0, 0, 0)),
+        "run /run/ninelives/network"
+    );
+}

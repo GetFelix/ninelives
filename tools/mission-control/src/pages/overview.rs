@@ -36,7 +36,7 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
             kv: [
                 ("Machines", "8 of 9 reporting".to_string()),
                 (
-                    "Workloads",
+                    "Programs",
                     known(|t| format!("{} running, {}", t.running, t.needing("you"))),
                 ),
                 ("Last move", "temp-stats, 13:52:19".to_string()),
@@ -53,20 +53,12 @@ fn sections(tally: Option<&Tally>) -> [Section; 6] {
             ],
         },
         Section {
-            name: "Workloads",
-            to: Route::Workloads {},
-            q: "Is each workload keeping up?",
+            name: "Programs",
+            to: Route::Programs {},
+            q: "Is each program keeping up?",
             kv: [
-                ("Workloads", known(|t| t.all.to_string())),
-                (
-                    "Most behind",
-                    known(|t| {
-                        t.most_behind.as_ref().map_or_else(
-                            || "none".to_string(),
-                            |(name, lag)| format!("{name}, {lag}"),
-                        )
-                    }),
-                ),
+                ("Programs", known(|t| t.all.to_string())),
+                ("Most behind", known(Tally::furthest)),
                 ("Effects in flight", "2".to_string()),
             ],
         },
@@ -144,8 +136,8 @@ fn sample_needs() -> Vec<Need> {
             "cam-dedupe needs an operator.",
             "Its module was never stored (module_missing), so no machine can run it.",
             "13:58:40",
-            Route::Workloads {},
-            "Workloads",
+            Route::Programs {},
+            "Programs",
         ),
         need(
             "worker-2 stopped reporting.",
@@ -156,7 +148,7 @@ fn sample_needs() -> Vec<Need> {
         ),
         need(
             "GPU memory on gpu-1 is at 81%.",
-            "Inference requests still finish; a second vision workload may not fit.",
+            "Inference requests still finish; a second vision program may not fit.",
             "13:40:00",
             Route::Capacity {},
             "Capacity",
@@ -164,7 +156,7 @@ fn sample_needs() -> Vec<Need> {
     ]
 }
 
-/// The workloads and machines that need a person, as far as they were read.
+/// The programs and machines that need a person, as far as they were read.
 fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> Needs {
     let stuck = workloads
         .value()
@@ -178,15 +170,15 @@ fn found_needs(workloads: &Read<Vec<Workload>>, machines: &Read<Vec<Host>>) -> N
                 what: format!("{} needs an operator.", w.name),
                 detail: format!("State: {}.", w.state),
                 since: "–".to_string(),
-                page: Route::Workloads {},
-                page_name: "Workloads",
+                page: Route::Programs {},
+                page_name: "Programs",
             })
             .chain(lost.map(|m| Need {
                 what: format!("{} stopped reporting.", m.id),
                 detail: "What it held moves to another machine when its leases end.".to_string(),
                 since: "–".to_string(),
-                page: Route::Workloads {},
-                page_name: "Workloads",
+                page: Route::Programs {},
+                page_name: "Programs",
             }))
             .collect(),
         // One that could not be read may need someone too.
@@ -294,7 +286,7 @@ pub(crate) fn Overview() -> Element {
 
         div { class: "kpis",
             Kpi {
-                label: "Workloads running",
+                label: "Programs running",
                 value: running,
                 small: of_all,
                 hero: "primary",
@@ -350,7 +342,7 @@ pub(crate) fn Overview() -> Element {
                 meta: if whole { format!("{} items · newest first", needs.len()) } else if sure || !needs.is_empty() { format!("{} item{}", needs.len(), if needs.len() == 1 { "" } else { "s" }) } else { "not known".to_string() },
                 style: "margin-bottom:0".to_string(),
                 if !sure {
-                    p { class: "note", "Workloads or machines are not read or not current, so this list may be wrong." }
+                    p { class: "note", "Programs or machines are not read or not current, so this list may be wrong." }
                 } else if needs.is_empty() {
                     p { class: "note", "Nothing needs you." }
                 }
@@ -383,21 +375,21 @@ pub(crate) fn Overview() -> Element {
                 }
             }
             Panel {
-                title: "Workloads by state",
-                meta: "Open Workloads".to_string(),
-                meta_link: Route::Workloads {},
+                title: "Programs by state",
+                meta: "Open Programs".to_string(),
+                meta_link: Route::Programs {},
                 if none {
                     p { class: "note",
                         if old {
                             "There were none when last read."
                         } else {
-                            "There are no workloads."
+                            "There are no programs."
                         }
                     }
                 } else if let Some(parts) = parts {
-                    Donut { parts, noun: "workloads" }
+                    Donut { parts, noun: "programs" }
                 } else {
-                    p { class: "note", "Not known: the workloads have not been read." }
+                    p { class: "note", "Not known: the programs have not been read." }
                 }
             }
         }
@@ -459,7 +451,7 @@ pub(crate) fn Overview() -> Element {
             ol { style: "margin:0;padding-left:20px;max-width:820px",
                 li { style: "margin-bottom:var(--space-2)",
                     span { class: "strong", "Move between pages" }
-                    " with the menu on the left, grouped into Watch, Work and Measure. It is the same on every page, and Overview always brings you back here."
+                    " with the menu on the left. It is the same on every page, and Overview always brings you back here."
                 }
                 li { style: "margin-bottom:var(--space-2)",
                     span { class: "strong",
@@ -473,7 +465,7 @@ pub(crate) fn Overview() -> Element {
                 }
                 li { style: "margin-bottom:var(--space-2)",
                     span { class: "strong", "Nothing here sends anything yet." }
-                    " Submit on Run and Stop on a workload show the exact request they would write to sys.intake, and stop there; admission would decide."
+                    " Submit on Run and Stop on a program show the exact request they would write to sys.intake, and stop there; admission would decide."
                 }
                 li {
                     span { class: "strong", "Keys:" }
@@ -485,7 +477,7 @@ pub(crate) fn Overview() -> Element {
                     kbd { "L" }
                     " back to live, "
                     kbd { "Ctrl K" }
-                    " jump to a workload, machine or path from the search box."
+                    " jump to a program, machine, page or path from the search box."
                 }
             }
             p { class: "note",

@@ -34,7 +34,7 @@ pub const fn secret_tags(entry_type: u8) -> Option<&'static [u16]> {
     match entry_type {
         2 => Some(&[3]),
         11 => Some(&[4]),
-        1 | 3..=10 | 12..=19 => Some(&[]),
+        1 | 3..=10 | 12..=20 => Some(&[]),
         _ => None,
     }
 }
@@ -63,7 +63,8 @@ pub fn secret_tags_of(entry: &Entry) -> &'static [u16] {
         | Entry::Alert { .. }
         | Entry::ImageAllowed { .. }
         | Entry::ImageRemoved { .. }
-        | Entry::AttestationFailed { .. } => &[],
+        | Entry::AttestationFailed { .. }
+        | Entry::Formed { .. } => &[],
     }
 }
 
@@ -730,18 +731,18 @@ mod tests {
         assert_eq!(verify(&r, &spki), Err(Invalid::Redaction));
         // A type this build does not know, with nothing removed.
         let mut unknown = Vec::new();
-        records::push(&mut unknown, 1, &[20]).unwrap();
+        records::push(&mut unknown, 1, &[21]).unwrap();
         let r = signed_by_hand(&pair, &spki, &unknown, &[]);
         assert_eq!(verify(&r, &spki), Err(Invalid::Redaction));
     }
 
     #[test]
     fn every_known_type_has_a_redaction_rule_and_none_else() {
-        for code in 1..=19u8 {
+        for code in 1..=20u8 {
             assert!(secret_tags(code).is_some(), "{code}");
         }
         assert_eq!(secret_tags(0), None);
-        assert_eq!(secret_tags(20), None);
+        assert_eq!(secret_tags(21), None);
         for e in [start(), token_made(1, Role::Worker, "w"), raft_token()] {
             assert_eq!(secret_tags(e.type_code()), Some(secret_tags_of(&e)));
         }

@@ -33,8 +33,9 @@ needed = ["libm.so.6", "libnettle.so.8", "libgnutls.so.30", "libcap.so.2", "libs
 
 # The join's programs (scripts/init-build.sh build --join), in every
 # variant: nl-join, the first-boot join (#5); nl-tpm, which signs with the
-# cluster key (#268); nl-renew, the renewal helper (#63). No service runs
-# them yet. As for nl-issuer, the loader is a DT_NEEDED entry on x86_64 only.
+# cluster key (#268); nl-renew, the renewal helper (#63); nl-form, which
+# makes the cluster tenant (#6). Only the
+# production image runs them (images/production/init.toml). As for nl-issuer, the loader is a DT_NEEDED entry on x86_64 only.
 [[executable]]
 path = "/usr/lib/ninelives/nl-join"
 origin = "ninelives-join (this commit)"
@@ -75,6 +76,37 @@ path = "/usr/lib/ninelives/nl-renew"
 origin = "ninelives-join (this commit)"
 arches = ["aarch64"]
 requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-form"
+origin = "ninelives-join (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-form"
+origin = "ninelives-join (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libc.so.6"]
+
+# The network service's program (network.md; scripts/init-build.sh build
+# --network), in every variant: `network` and `network-parse` both run it.
+# It reads frames from the network, so its libraries are pinned too.
+[[executable]]
+path = "/usr/lib/ninelives/nl-network"
+origin = "ninelives-network (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4, T20"
+needed = ["libgcc_s.so.1", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-network"
+origin = "ninelives-network (this commit)"
+arches = ["aarch64"]
+requirement = "S1, S4, T20"
 needed = ["libgcc_s.so.1", "libc.so.6"]
 
 # Components. Their shared libraries are pinned, so a new one fails the build.

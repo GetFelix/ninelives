@@ -18,7 +18,7 @@ use crate::walk::{Log, Page, ReadError, Rec};
 pub mod names;
 
 /// The bytes each felixd release wrote, one `name hex` pair a line.
-pub const FIXTURES: [(&str, &str); 4] = [
+pub const FIXTURES: [(&str, &str); 5] = [
     ("0.1.0", include_str!("../tests/fixtures/felixd-0.1.0.txt")),
     (
         "0.2.0-preview.1",
@@ -31,6 +31,10 @@ pub const FIXTURES: [(&str, &str); 4] = [
     (
         "0.2.0-preview.3",
         include_str!("../tests/fixtures/felixd-0.2.0-preview.3.txt"),
+    ),
+    (
+        "0.2.0-preview.4",
+        include_str!("../tests/fixtures/felixd-0.2.0-preview.4.txt"),
     ),
 ];
 
@@ -85,19 +89,28 @@ pub struct MemLog {
     pub slow: HashMap<String, std::time::Duration>,
     /// What listing a cache fails with.
     pub broken: Option<ReadError>,
+    /// The caches the reader has no grant to read.
+    pub refused: Vec<String>,
     pub reads: std::cell::Cell<u64>,
     /// The most offsets each next page of a stream covers: 0 for a page
     /// with no progress. Whole pages once used up.
     pub cuts: RefCell<HashMap<String, VecDeque<u64>>>,
     /// Offsets at or past this are in the stream's tail and never served.
     pub commits: HashMap<String, u64>,
-    /// How many more times Felix says it knows no such stream.
+    /// How many more times Felix says no broker was given the stream.
     pub unserved: RefCell<HashMap<String, u32>>,
     /// What `offset_for_time` answers, in place of the first such offset.
     pub time_answer: Option<Option<u64>>,
 }
 
 impl MemLog {
+    fn granted(&self, cache: &str) -> Result<(), ReadError> {
+        if self.refused.iter().any(|refused| refused == cache) {
+            return Err(ReadError::Refused(format!("no cache.read on {cache}")));
+        }
+        Ok(())
+    }
+
     pub fn put(&mut self, stream: &str, offset: u64, payload: Vec<u8>) {
         self.streams
             .entry(stream.to_owned())
@@ -116,9 +129,11 @@ impl MemLog {
             && *left > 0
         {
             *left -= 1;
-            return Err(ReadError::NoStream);
+            return Err(ReadError::Unassigned);
         }
-        self.streams.get(&stream.name).ok_or(ReadError::NoStream)
+        // As Felix 0.8.1 answers for a stream that does not exist.
+        let records = self.streams.get(&stream.name);
+        records.ok_or(ReadError::Unassigned)
     }
 }
 
@@ -164,6 +179,7 @@ impl Log for MemLog {
     }
 
     async fn cache_get(&self, cache: &str, key: &str) -> Result<Option<Vec<u8>>, ReadError> {
+        self.granted(cache)?;
         if cache == "workloads" {
             return Ok(self.cache.get(key).cloned());
         }
@@ -201,6 +217,7 @@ impl Caches for MemLog {
         if let Some(error) = &self.broken {
             return Err(error.clone());
         }
+        self.granted(cache)?;
         if cache == "workloads" {
             return Ok(self.cache.clone().into_iter().collect());
         }

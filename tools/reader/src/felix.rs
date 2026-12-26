@@ -6,7 +6,7 @@
 //! writes, or another file names the client.
 //!
 //! The client itself can write, so it stays in here. Only the `write` feature
-//! hands it out, for `fx run`.
+//! hands it out, for `ninelives-start` and `fx bind`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -226,6 +226,27 @@ impl Felix {
         Felix::reading(client, conn)
     }
 
+    /// A reader of `namespace` in the same tenant, over the same connection
+    /// and as the same principal: where a computed path's records are kept
+    /// when the program that writes them runs in another namespace than the
+    /// one connected to (docs/components/names.md, "Where a kind's records
+    /// are"). It reads, as this one does, and nothing more.
+    pub fn beside(&self, namespace: &str) -> Felix {
+        Felix {
+            client: Arc::clone(&self.client),
+            tenant: self.tenant.clone(),
+            namespace: namespace.to_owned(),
+            system: format!("{namespace}.sys"),
+            timeout: self.timeout,
+            lists: Mutex::default(),
+        }
+    }
+
+    /// The namespace this reads.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     fn reading(client: Arc<Client>, conn: &Conn) -> Felix {
         Felix {
             client,
@@ -249,6 +270,11 @@ impl Felix {
     }
 }
 
+/// The reason a broker gives with `ShardUnavailable` for a stream it knows no
+/// owner of. felix-wire's `shard_unavailable_reason::NOT_ASSIGNED`, which
+/// felix-client does not export.
+const NOT_ASSIGNED: &str = "not_assigned";
+
 pub fn read_error(error: &anyhow::Error) -> ReadError {
     if let Some(cursor) = error.downcast_ref::<SubscribeCursorError>() {
         return match cursor.reason {
@@ -258,8 +284,14 @@ pub fn read_error(error: &anyhow::Error) -> ReadError {
             _ => ReadError::NotWritten,
         };
     }
-    match error.downcast_ref::<BrokerError>().map(|b| &b.code) {
+    let broker = error.downcast_ref::<BrokerError>();
+    match broker.map(|b| &b.code) {
         Some(ErrorCode::NotFound) => ReadError::NoStream,
+        Some(ErrorCode::ShardUnavailable)
+            if broker.and_then(BrokerError::reason) == Some(NOT_ASSIGNED) =>
+        {
+            ReadError::Unassigned
+        }
         Some(ErrorCode::ShardUnavailable) => ReadError::NotReady(format!("{error:#}")),
         Some(ErrorCode::Forbidden) => ReadError::Refused(format!("{error:#}")),
         _ => ReadError::Failed(format!("{error:#}")),
@@ -405,15 +437,24 @@ impl Felix {
     }
 }
 
+/// What a cache holds that could not be listed: nothing when nobody made it
+/// yet. `Unassigned` does not say that, as a broker that just came up may
+/// answer so for a cache that is full.
+fn unlisted(error: ReadError) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+    match error {
+        ReadError::NoStream => Ok(BTreeMap::new()),
+        error => Err(error),
+    }
+}
+
 impl Caches for Felix {
     async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
         let held = self.lists().remove(cache);
         let kept = match held {
             Some(kept) if self.current(cache, &kept).await => kept,
             _ => match self.list(cache).await {
-                // A cache nobody made yet holds nothing.
-                Err(ReadError::NoStream) => return Ok(BTreeMap::new()),
-                listed => listed?,
+                Ok(kept) => kept,
+                Err(error) => return unlisted(error),
             },
         };
         let entries = kept.listed.borrow().entries.clone();
@@ -434,6 +475,47 @@ impl Caches for Felix {
 
 #[cfg(test)]
 mod tests {
+    use felix_client::{ErrorDetail, RetryClass};
+
+    use super::*;
+
+    /// What a broker answers a read with, wrapped as felix-client does.
+    fn refused(code: ErrorCode, reason: Option<&str>) -> ReadError {
+        let mut broker = BrokerError::new(code, RetryClass::Retry, "in Felix's words");
+        broker.detail = reason.map(|reason| ErrorDetail {
+            reason: Some(reason.to_owned()),
+            ..ErrorDetail::default()
+        });
+        read_error(&anyhow::Error::new(broker).context("gave up after 5 attempt(s)"))
+    }
+
+    /// Felix 0.8.1 says so of a stream that does not exist.
+    #[test]
+    fn a_stream_no_broker_was_given_is_told_from_one_not_served() {
+        let shard = |reason| refused(ErrorCode::ShardUnavailable, reason);
+        assert_eq!(shard(Some("not_assigned")), ReadError::Unassigned);
+        for reason in [
+            None,
+            Some("owner_unavailable"),
+            Some("not_ready"),
+            Some("moving"),
+        ] {
+            let error = shard(reason);
+            assert!(matches!(error, ReadError::NotReady(_)), "{error:?}");
+        }
+        // The reason counts with that code only.
+        let gone = refused(ErrorCode::NotFound, Some("not_assigned"));
+        assert_eq!(gone, ReadError::NoStream);
+    }
+
+    #[test]
+    fn a_cache_no_broker_was_given_is_not_an_empty_one() {
+        assert_eq!(unlisted(ReadError::NoStream), Ok(BTreeMap::new()));
+        for error in [ReadError::Unassigned, ReadError::NotReady("moving".into())] {
+            assert_eq!(unlisted(error.clone()), Err(error));
+        }
+    }
+
     #[test]
     fn i1_no_other_module_reaches_the_client() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

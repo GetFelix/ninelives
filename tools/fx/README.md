@@ -3,15 +3,15 @@
 The `fx` command: asks a NineLives cluster's log why a record exists, what a
 workload's state was after an input, and what a changed module would have
 decided over its history, and what a name in the name service's tree names
-and holds; asks the cluster's admission to run a module, and its name
-service to bind a name. It is a
+and holds; asks the cluster's admission to run a module or start an
+entry of the workload library, and its name service to bind a name. It is a
 client a person runs on their own computer, with their own Felix credentials
 ([decision 0011](../../docs/decisions/0011-fx-is-a-client.md)); it is never
 in the image. The design is [docs/components/fx.md](../../docs/components/fx.md)
 ([#12](https://github.com/GetFelix/ninelives/issues/12)).
 
 `fx why`, `fx at`, `fx what-if` and `fx run` are built, and `fx issuer`'s
-commands but Log. So are `fx ls`, `fx cat`, `fx bind` and `fx unbind`, and the
+commands but Log. So are `fx library list`, `show` and `start`, `fx ls`, `fx cat`, `fx bind` and `fx unbind`, and the
 computed paths `/vm` and `/node`.
 
 ## What it does
@@ -50,6 +50,7 @@ holds.
 ```sh
 fx what-if policy.wasm /proc/scheduler
 fx what-if policy.wasm /proc/scheduler --from 2026-12-01T00:00:00Z --json
+fx what-if desk.wasm /proc/receipts-desk --calls
 ```
 
 runs `policy.wasm`, a component file on this computer (or the sha256 of a
@@ -76,11 +77,30 @@ to 60 seconds (`--wait-secs`) for admission's decision and the spec record
 for it. Admission decides under the cluster's policy, and the requester is
 you as the broker authenticated you, so only a workload's owner (or an
 operator) can change it. Everything but the module and its inputs is
-felixd's default; other settings stay with `felixd run`. On a workload that
+felixd's default; other settings stay with `felixd run`. Each `--in` has to
+name a stream that exists, or nothing is written. On a workload that
 exists, it refuses before writing anything if the workload has output and the
 module or inputs differ (admission would accept it and the node would park it
 as a spec conflict), or if its spec sets anything fx run would send as the
 default.
+
+```sh
+fx library list
+fx library show getfelix/threshold-alert
+fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3m
+```
+
+list the [workload library](../../docs/workload-library.md), ready-made
+workloads that need settings and no code; show what one reads and the
+settings it takes; and start one as the new app `boiler`. `--in in=readings`
+would read stream `readings`; without it the app gets a new stream, which
+`start` prints, since records go there. An operator has to grant whoever sends
+them publish on it. `start` first checks that the cluster can run the entry,
+says everything that is missing at once, and writes nothing if anything is.
+Four entries have a published module: threshold alert, rolling summary, latest
+value, and filter and route. `start` refuses the other four for now.
+`--entry` reads an entry from a file, and `--module` uploads its module from
+one.
 
 ```sh
 fx bind /svc/orders stream:orders
@@ -134,14 +154,49 @@ with your name. These take their own settings (`--issuer`, `--issuer-name`,
 
 ```sh
 fx issuer revoke-node node-7 --yes
-fx issuer make-token storage node-8 --out node-8.cfg --yes
+fx issuer make-token storage node-8 --address 10.0.0.21 --out node-8.cfg --yes
+fx issuer make-token core core-1 --address 10.0.0.11 --out core-1.cfg --yes
+fx issuer form core-1 core-2 core-3 --yes
 ```
 
-change the registry: revoke a node or a token, or make a join token. Without
+change the registry: revoke a node or a token, make a join token, or form
+the cluster. A core or storage token needs the machine's fixed address,
+which its Raft peers, its broker's peers and a storage broker's clients
+dial, and which no other machine may have; a worker's takes none; `form` names the founding core nodes, member 1 first, once per
+cluster (the formation design, docs/components/formation.md). Without
 `--yes` each prints what it would send, to which issuer and as whom, and
 sends nothing. With it the command is sent once. `make-token` writes the
 token's config, padded to a config partition, to a new file only you can
 read; the file holds the token's secret, so fx prints only the token's id.
+
+```sh
+fx cluster token --audience controlplane
+fx cluster init --felixd ./felixd --admission ./admission.wasm \
+  --brokers 10.0.0.21:5000 --server-name broker.issuer.example --yes
+fx issuer remove-operator bo --yes
+```
+
+are an operator's own Felix access (the formation design, "Operators' Felix
+access"). `token` asks the issuer for an assertion for your operator
+certificate, exchanges it at the control plane with your client
+certificate, keeps the refresh token, and prints the access token's file for
+`--token-file`; later runs use or refresh it. `init` gets a control plane and
+a broker token and runs `felixd init` with them once, after formation;
+without `--yes` it prints what it would run and both files' SHA-256.
+`remove-operator` removes an operator at the issuer, then revokes them in
+Felix. They take the issuer settings and the control plane settings, with
+`--cert-file` and `--key-file` required and `--token-dir` in place of
+`--token-file`. The client certificate has to be under the cluster CA, and
+nothing issues an operator one yet.
+
+```sh
+fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
+```
+
+says what of a Proxmox backup, or of an `.ova` or `.ovf` from ESXi or
+VirtualBox, would come over to a cluster, what would differ and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
+needs no cluster and no settings, and sends nothing: moving the VM isn't built
+yet.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
@@ -154,10 +209,11 @@ and CA file are required.
   `src/felix.rs` in [`tools/reader`](../reader/) calls only what reads, and a
   test fails if it names anything else. A stream's tail is read by asking for
   a record past its end.
-- `fx run` writes only the module's hash-named values in `modules` and one
-  request on `sys.intake`, and `fx bind` and `fx unbind` only one request on
-  `sys.names.in` (I13), through `src/intake.rs`, which a test holds to those
-  three calls and which no other command's code names.
+- `fx run` and `fx library start` write only the module's hash-named values in
+  `modules` and one request on `sys.intake`, through
+  [`ninelives-start`](../start/), and `fx bind` and `fx unbind` only one
+  request on `sys.names.in`, through `src/intake.rs` (I13). Tests hold both to
+  those calls, and no other command's code names either.
 - Everything printed from the log is escaped to printable ASCII (I2).
 - A walk is bounded: 64 hops, 65,536 records searched for a claim, no
   record visited twice (I3).
@@ -166,7 +222,7 @@ and CA file are required.
 - It refuses token and key files others can read, and starts only with a CA
   file (I7).
 - It reads the records of felixd 0.1.0, 0.1.1 and 0.2.0-preview.1 to
-  preview.3 with felixd's own decoders, tested against bytes each release
+  preview.4 with felixd's own decoders, tested against bytes each release
   wrote ([tools/reader](../reader/)), and a
   test fails if `images/components.toml` pins a felixd it does not list (I9).
   `fx version` names them.
@@ -185,14 +241,17 @@ and CA file are required.
 Exit status: 0 when the walk reached a source record, a record felixd wrote
 itself or the answer to an effect request, the state was rebuilt, the
 comparison ran, whatever it found, the workload was accepted and recorded,
-the name service accepted the request, or `fx ls` or `fx cat` showed the
-path; 1 when any stopped early (the reason is printed), or `fx run`'s,
-`fx bind`'s or `fx unbind`'s request was rejected, not settled in time, or
-may have been published with its answer lost (the offset it asked at is
+the name service accepted the request, `fx ls` or `fx cat` showed the
+path, or `fx library` showed its entries; 1 when any stopped early (the reason
+is printed), or the cluster is not ready for the entry `fx library start` was
+given, or `fx run`'s, `fx library start`'s, `fx bind`'s or `fx unbind`'s
+request was rejected, not settled in time, or may have been published with its
+answer lost (the offset it asked at is
 printed), or admission or the name service does not run, or `fx ls` or
 `fx cat` found nothing bound or nothing there; 2 for a usage, settings or
 connection error, a module file that cannot be read or that felixd would
-refuse, a name request the name service rejects from anyone, or a write
+refuse, an entry that cannot be started or a wrong setting for it, a name
+request the name service rejects from anyone, or a write
 Felix refused.
 
 ## Building and testing

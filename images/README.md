@@ -19,7 +19,7 @@ build on a Linux host with docker or podman:
 
 ```sh
 tools/image.sh --kernel <kernel-qemu-x86_64 artifact dir> --init <init binary> \
-  --join <dir with nl-join, nl-tpm and nl-renew> --out <dir>
+  --join <dir with nl-join, nl-tpm, nl-renew and nl-form> --out <dir>
 ```
 
 `--join` takes the directory `scripts/init-build.sh build --work <dir> --join`
@@ -71,8 +71,8 @@ lock (`debian.lock`, `debian-aarch64.lock`).
 ## Seccomp profiles
 
 [`seccomp/`](seccomp/) holds one profile per program a service runs:
-`felix-controlplane`, `felix-broker`, `felixd`, `join`, `renew` (`nl-renew`)
-and `tpm` (`nl-tpm`) so far. Each lists
+`felix-controlplane`, `felix-broker`, `felixd`, `join`, `renew` (`nl-renew`),
+`tpm` (`nl-tpm`) and `form` (`nl-form`) so far. Each lists
 the calls the program may make by name, a few with conditions on their
 arguments, and says where each call comes from. `scripts/image_seccomp.py`
 compiles every profile a variant's services name into

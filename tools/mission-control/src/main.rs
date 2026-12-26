@@ -13,9 +13,11 @@ mod data;
 mod feed;
 #[cfg(all(feature = "desktop", unix))]
 mod follow;
+mod library;
 #[cfg(all(feature = "desktop", unix))]
 mod live;
 mod names;
+mod nav;
 mod nodeops;
 mod page;
 mod pages;
@@ -24,6 +26,9 @@ mod plugins;
 mod shell;
 #[cfg(all(feature = "desktop", unix))]
 mod spec;
+mod start;
+#[cfg(all(feature = "desktop", unix))]
+mod starting;
 mod teams;
 mod trail;
 mod ui;
@@ -34,9 +39,10 @@ mod wizard;
 
 use dioxus::prelude::*;
 
+use library::find::Find;
 use pages::{
-    Access, Audit, Capacity, Cluster, Create, Machines, Names, Node, Overview, Resource, Resources,
-    Run, Stats, Why, Workloads,
+    Access, Activity, Audit, Capacity, Cluster, Create, Entry, Library, Machines, Names, Node,
+    Overview, Programs, Resource, Resources, Run, Start, Stats, Why,
 };
 use shell::Shell;
 use view::View;
@@ -60,8 +66,17 @@ pub(crate) enum Route {
         Cluster {},
         #[route("/capacity")]
         Capacity {},
-        #[route("/workloads")]
-        Workloads {},
+        // Links that use felixd's word open it too.
+        #[redirect("/workloads", || Route::Programs {})]
+        #[route("/programs")]
+        Programs {},
+        // The search and category, so what was found is a link (I11).
+        #[route("/library?:find")]
+        Library { find: Find },
+        #[route("/library/:publisher/:name")]
+        Entry { publisher: String, name: String },
+        #[route("/library/:publisher/:name/start")]
+        Start { publisher: String, name: String },
         // The record to follow, as `fx why` takes it.
         #[route("/why?:from")]
         Why { from: String },
@@ -70,6 +85,8 @@ pub(crate) enum Route {
         // A plugin's create wizard, on Run (#334).
         #[route("/run/:noun")]
         Create { noun: String },
+        #[route("/activity")]
+        Activity {},
         #[route("/stats")]
         Stats {},
         // The view is the table's filter, sort, columns and grouping, so a
@@ -108,8 +125,8 @@ impl Route {
     }
 }
 
-/// What every page reads: the moment on the timeline, and the workload picked
-/// last, so Cluster, Workloads and Why agree on it.
+/// What every page reads: the moment on the timeline, and the program picked
+/// last, so Cluster, Programs and Why agree on it.
 #[derive(Clone, Copy)]
 pub(crate) struct Moment {
     /// Seconds from 13:40:00; `data::SPAN_S` is live.
@@ -161,6 +178,10 @@ fn App() -> Element {
         last,
         cluster,
     });
+    // Here and not in the console, which goes when the person goes back to the
+    // first screen: a request that was sent still gets its answer.
+    let starter = start::use_starter(cluster);
+    use_context_provider(|| starter);
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );

@@ -15,6 +15,9 @@ path = "src/main.rs"
 # `dx serve --platform web` or `dx serve --platform desktop`.
 [dependencies]
 dioxus = { version = "0.7.10", features = ["router"] }
+# The library's entries, read by the same code that checks them in CI and will
+# check them in a cluster (docs/components/library.md).
+nl-library = { path = "../../library" }
 # The audit export's digest (decision 0015). Already in the tree through Dioxus.
 sha2 = "0.10.9"
 # The browser's own interfaces, for the web build (src/page.rs). All three are
@@ -37,21 +40,27 @@ web-sys = { version = "0.3.107", optional = true, features = [
   "Window",
 ] }
 
-# Reads a cluster as the person using the app: the connection and record
-# formats fx uses, never with the reader's `write` feature. For the desktop
-# build only. The web build sends nothing (I2, decision 0020), so WebAssembly
+# Reads a cluster as the person using the app, and starts an entry of the
+# library as `fx library start` does: ninelives-start can write a request on
+# `sys.intake` and a module, and src/starting.rs asks it for a start alone. For
+# the desktop build only. The web build sends nothing (I2, decision 0020), so WebAssembly
 # cannot link it with any feature; mission-control.yml checks that too. Nor can
 # Windows, where the reader cannot yet check who may read a secret file.
 [target.'cfg(unix)'.dependencies]
 ninelives-reader = { path = "../reader", optional = true }
+ninelives-start = { path = "../start", optional = true }
+# The pauses between looks at the cluster. The reader uses it too.
+tokio = { version = "1.54.2", default-features = false, features = ["time"], optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 ninelives-reader = { path = "../reader", features = ["testing"] }
+# A clock the tests move.
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "test-util", "time"] }
 
 [features]
 default = ["web"]
 web = ["dioxus/web", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
-desktop = ["dioxus/desktop", "dep:ninelives-reader"]
+desktop = ["dioxus/desktop", "dep:ninelives-reader", "dep:ninelives-start", "dep:tokio"]
 mobile = ["dioxus/mobile"]
 
 [lints]

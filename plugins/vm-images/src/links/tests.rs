@@ -117,3 +117,16 @@ fn a_sealed_answer_opens_only_with_its_requests_key_and_id() {
     sealed[last] ^= 1;
     assert_eq!(opener.open(&req.request, &sealed), Err(SealError));
 }
+
+#[test]
+fn a_reply_record_carries_its_request_id_in_the_clear() {
+    let rng = SystemRandom::new();
+    let opener = Opener::new(&rng).unwrap();
+    let req = request(opener.public(), What::Read);
+    let answer = Answer::Refused("state".into());
+    let record = reply(&req.request, &seal(&rng, &req, &answer).unwrap());
+    let (id, sealed) = split_reply(&record).unwrap();
+    assert_eq!(id, &req.request);
+    assert_eq!(opener.open(id, sealed), Ok(answer));
+    assert_eq!(split_reply(&[1; 15]), None);
+}

@@ -1,0 +1,261 @@
+#![allow(clippy::indexing_slicing)]
+
+use std::net::IpAddr;
+
+use super::*;
+use crate::testutil::seed_key;
+
+fn founder(node: &str, member: u64, address: &str) -> Founder {
+    Founder {
+        node: node.into(),
+        member,
+        address: address.parse::<IpAddr>().unwrap(),
+    }
+}
+
+fn founders() -> Vec<Founder> {
+    vec![
+        founder("core-a", 1, "10.0.0.11"),
+        founder("core-b", 2, "fd00::12"),
+    ]
+}
+
+fn inputs<'a>(keys: &'a [SeedKey], founders: &'a [Founder]) -> Inputs<'a> {
+    Inputs {
+        display_name: "lab",
+        issuer: "issuer.lab.example",
+        audience: "cp.lab.example",
+        keys,
+        founders,
+    }
+}
+
+/// The whole seed, byte for byte, in Felix 0.8.1's field names.
+const EXPECTED: &str = concat!(
+    r#"{"display_name":"lab","idp_issuers":[{"issuer":"issuer.lab.example","#,
+    r#""audiences":["cp.lab.example"],"jwks":{"keys":["#,
+    r#"{"kty":"EC","crv":"P-256","x":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","#,
+    r#""y":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","kid":"AQEBAQEBAQEBAQEBAQEBAQ","#,
+    r#""use":"sig","alg":"ES256"},"#,
+    r#"{"kty":"EC","crv":"P-256","x":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI","#,
+    r#""y":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI","kid":"AgICAgICAgICAgICAgICAg","#,
+    r#""use":"sig","alg":"ES256"}]},"single_use_jti":true,"#,
+    r#""max_token_lifetime_seconds":60,"#,
+    r#""claim_mappings":{"subject_claim":"sub","groups_claim":"groups"}}],"#,
+    r#""initial_admin_principals":["group:issuer.lab.example#operators"],"#,
+    r#""policies":["#,
+    r#"{"subject":"role:ninelives.broker","object":"cluster:*","action":"node.view"},"#,
+    r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"tenant.manage"},"#,
+    r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.view"},"#,
+    r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"node.manage"},"#,
+    r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.policy.manage"},"#,
+    r#"{"subject":"role:ninelives.operator","object":"cluster:*","action":"rbac.assignment.manage"},"#,
+    r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
+    r#"{"subject":"role:node-core-b","object":"node:core-b","action":"node.manage"}],"#,
+    r#""groupings":["#,
+    r#"{"user":"group:issuer.lab.example#felixd","role":"role:felixd.default.node"},"#,
+    r#"{"user":"group:issuer.lab.example#broker","role":"role:ninelives.broker"},"#,
+    r#"{"user":"group:issuer.lab.example#operators","role":"role:ninelives.operator"},"#,
+    r#"{"user":"group:issuer.lab.example#node-core-a","role":"role:node-core-a"},"#,
+    r#"{"user":"group:issuer.lab.example#node-core-b","role":"role:node-core-b"}]}"#,
+);
+
+#[test]
+fn the_seed_is_exactly_these_bytes() {
+    let keys = [seed_key(1), seed_key(2)];
+    let founders = founders();
+    let seed = build(&inputs(&keys, &founders)).unwrap();
+    assert_eq!(String::from_utf8(seed).unwrap(), EXPECTED);
+}
+
+#[test]
+fn one_key_is_one_jwk() {
+    let keys = [seed_key(3)];
+    let founders = founders();
+    let seed = String::from_utf8(build(&inputs(&keys, &founders)).unwrap()).unwrap();
+    assert_eq!(seed.matches(r#""kty":"EC""#).count(), 1);
+    assert!(seed.contains(r#""kid":"AwMDAwMDAwMDAwMDAwMDAw""#));
+}
+
+#[test]
+fn a_value_that_would_need_escaping_is_refused() {
+    let keys = [seed_key(1)];
+    let founders = founders();
+    for bad in ["", "a\"b", "a\\b", "a\nb", "é"] {
+        let mut i = inputs(&keys, &founders);
+        i.display_name = bad;
+        assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
+        let mut i = inputs(&keys, &founders);
+        i.issuer = bad;
+        assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
+        let mut i = inputs(&keys, &founders);
+        i.audience = bad;
+        assert_eq!(build(&i), Err(SeedError::Value), "{bad:?}");
+    }
+    let odd = vec![founder("Core\"A", 1, "10.0.0.11")];
+    assert_eq!(build(&inputs(&keys, &odd)), Err(SeedError::Value));
+    let odd = vec![founder("core.a", 1, "10.0.0.11")];
+    assert_eq!(build(&inputs(&keys, &odd)), Err(SeedError::Value));
+}
+
+#[test]
+fn keys_and_founders_must_be_there() {
+    let founders = founders();
+    assert_eq!(build(&inputs(&[], &founders)), Err(SeedError::Keys));
+    let three = [seed_key(1), seed_key(2), seed_key(3)];
+    assert_eq!(build(&inputs(&three, &founders)), Err(SeedError::Keys));
+    // A compressed point is no key this seed writes.
+    let mut k = seed_key(1);
+    k.spki[SPKI_PREFIX.len()] = 2;
+    assert_eq!(build(&inputs(&[k], &founders)), Err(SeedError::Keys));
+    assert_eq!(
+        build(&inputs(&[seed_key(1)], &[])),
+        Err(SeedError::Founders)
+    );
+}
+
+#[test]
+fn a_seed_too_long_for_issued_is_refused() {
+    let keys = [seed_key(1)];
+    let long = format!("{}.example", "a".repeat(240));
+    let mut many = Vec::new();
+    for n in 0..40u8 {
+        many.push(founder(
+            &format!("core-{n}-{}", "x".repeat(50)),
+            u64::from(n) + 1,
+            "10.0.0.1",
+        ));
+    }
+    let mut i = inputs(&keys, &many);
+    i.issuer = &long;
+    assert_eq!(build(&i), Err(SeedError::TooLong));
+    // Five founders with the longest names fit.
+    let five: Vec<Founder> = (0..5u8)
+        .map(|n| {
+            founder(
+                &format!("{n}{}", "x".repeat(62)),
+                u64::from(n) + 1,
+                "10.0.0.1",
+            )
+        })
+        .collect();
+    let two = [seed_key(1), seed_key(2)];
+    let mut i = inputs(&two, &five);
+    i.issuer = &long;
+    i.audience = &long;
+    assert!(build(&i).is_ok());
+}
+
+/// The `"name":"value"` strings of one JSON object the seed writes, in
+/// order: the seed has no escapes and no nesting inside a rule.
+fn fields(object: &str) -> Vec<&str> {
+    object.split('"').skip(1).step_by(2).collect()
+}
+
+/// A rule: (subject, object, action).
+type Rule = (String, String, String);
+/// A grouping: (user, role).
+type Assignment = (String, String);
+
+/// The seed's rules and its groupings.
+fn role_table(seed: &str) -> (Vec<Rule>, Vec<Assignment>) {
+    let (_, policies) = seed.split_once(r#""policies":["#).unwrap();
+    let (policies, groupings) = policies.split_once(r#"],"groupings":["#).unwrap();
+    let rules = policies
+        .split("},{")
+        .map(|p| {
+            let f = fields(p);
+            assert_eq!((f[0], f[2], f[4]), ("subject", "object", "action"));
+            (f[1].to_owned(), f[3].to_owned(), f[5].to_owned())
+        })
+        .collect();
+    let groupings = groupings
+        .trim_end_matches("]}")
+        .split("},{")
+        .map(|g| {
+            let f = fields(g);
+            assert_eq!((f[0], f[2]), ("user", "role"));
+            (f[1].to_owned(), f[3].to_owned())
+        })
+        .collect();
+    (rules, groupings)
+}
+
+/// What a token for `group` holds through the seed: (action, object).
+fn held(rules: &[Rule], groupings: &[Assignment], group: &str) -> Vec<(String, String)> {
+    let roles: Vec<&str> = groupings
+        .iter()
+        .filter(|(user, _)| user == group)
+        .map(|(_, role)| role.as_str())
+        .chain([group])
+        .collect();
+    rules
+        .iter()
+        .filter(|(subject, _, _)| roles.contains(&subject.as_str()))
+        .map(|(_, object, action)| (action.clone(), object.clone()))
+        .collect()
+}
+
+#[test]
+fn only_operators_may_write_rules_or_groupings() {
+    let keys = [seed_key(1)];
+    let founders = founders();
+    let seed = String::from_utf8(build(&inputs(&keys, &founders)).unwrap()).unwrap();
+    let (rules, groupings) = role_table(&seed);
+    let group = |name: &str| format!("group:issuer.lab.example#{name}");
+    let cluster = |action: &str| (action.to_owned(), "cluster:*".to_owned());
+
+    // Operators: the two rights a storage machine's node grant needs after
+    // formation, beside the three they had, all over cluster:*, and nothing
+    // over a tenant or a node from the seed (tenant admin is Felix's own
+    // rule for the initial admins).
+    let mut operators = held(&rules, &groupings, &group("operators"));
+    operators.sort();
+    assert_eq!(
+        operators,
+        vec![
+            cluster("node.manage"),
+            cluster("node.view"),
+            cluster("rbac.assignment.manage"),
+            cluster("rbac.policy.manage"),
+            cluster("tenant.manage"),
+        ]
+    );
+    assert!(seed.contains(r#""initial_admin_principals":["group:issuer.lab.example#operators"]"#));
+
+    // A machine's groups: a broker reads the catalog, a founder's node
+    // manages that node alone, felixd's role has no rule until `felixd init`.
+    // None can write a rule or a grouping, or manage a tenant.
+    for (name, expected) in [
+        ("broker", vec![cluster("node.view")]),
+        ("felixd", vec![]),
+        (
+            "node-core-a",
+            vec![("node.manage".to_owned(), "node:core-a".to_owned())],
+        ),
+        (
+            "node-core-b",
+            vec![("node.manage".to_owned(), "node:core-b".to_owned())],
+        ),
+        ("node-storage-1", vec![]),
+    ] {
+        let got = held(&rules, &groupings, &group(name));
+        assert_eq!(got, expected, "{name}");
+        assert!(
+            got.iter()
+                .all(|(action, _)| !action.starts_with("rbac.") && action != "tenant.manage"),
+            "{name}"
+        );
+    }
+
+    // And no rule in the seed gives an RBAC right to any role but the
+    // operators'.
+    for (subject, object, action) in &rules {
+        if action.starts_with("rbac.") || action == "tenant.manage" {
+            assert_eq!(
+                (subject.as_str(), object.as_str()),
+                (OPERATOR_ROLE, "cluster:*")
+            );
+        }
+    }
+}

@@ -134,7 +134,8 @@ A request goes on `plg.vm.images.links` with Felix's publisher stamp:
   gone.
 
 The answer goes on `plg.vm.images.links.reply`, an in-memory stream kept
-for a minute, sealed to the request's key: X25519 with an ephemeral key of
+for a minute: the request's id in the clear, so that each requester passes
+over the others' answers, then the answer sealed to the request's key: X25519 with an ephemeral key of
 `nl-links`'s own, HKDF-SHA256 to a ChaCha20-Poly1305 key, the request id as
 associated data. Only the requester can open it, and nothing keeps it once
 read. A refusal goes back the same way, with its reason. The answer to
@@ -163,7 +164,7 @@ A disk gains one of two sources beside `volume` (storage-local.md):
 
 ```json
 "disks": [{"serial": "root", "volume": "web-1-root", "boot": true},
-          {"serial": "install", "image": "9f3a…", "read_only": true}]
+          {"serial": "install", "image": "9f3a…", "namespace": "acme", "read_only": true}]
 ```
 
 - **A cloud image** is named when the volume is made: storage-local's
@@ -174,8 +175,11 @@ A disk gains one of two sources beside `volume` (storage-local.md):
 
 A VM may name only an image that is `uploaded` or `ready`, in its own
 tenant's namespace or in `system`: the VM controller's check when the entry
-is written. storage-local checks the namespace again when it opens the
-file.
+is written. The disk carries the namespace the controller found the image
+in, so the VM driver passes it to `open-image` without deciding anything;
+storage-local checks it again when it opens the file. The VM driver opens an
+image disk from the cache only; a start whose image is not cached fails, and
+is tried again once storage-local has fetched it.
 
 ### Fetching onto a machine
 
@@ -189,7 +193,12 @@ for an image it does not hold:
 
 1. storage-local makes a temporary file of the image's length and hands
    its descriptor, with the record, to `nl-backup`'s `image-fetch` step,
-   the machine's one process that reaches the bucket (vm-backup.md).
+   the machine's one process that reaches the bucket (vm-backup.md). For a
+   volume from an image, storage-local's driver does this when the store
+   refuses `create-from-image` because the cache lacks the image for the
+   namespace, then takes the step again (built:
+   `plugins/storage-local-driver/src/fetch.rs`, with the record, the read
+   over Felix and the step's child as its source).
 2. `nl-backup` asks `nl-links` for a read link and the image's key, and
    reads the object 8 blocks at a time. Each block is opened, which checks
    it, and written at its place in the image; a range with a block that
@@ -322,7 +331,8 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 - Whether storage machines are the right home for `nl-links`, or the
   issuer machines, which already hold the cluster's other keys.
 - Where the cluster's secret source keeps the bucket's key and the images
-  key; plugins.md leaves the secret source open for every plugin.
+  key; plugins.md had left the secret source open for every plugin. Decided in
+  [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md).
 - How `nl-links` learns what a requester may do. Felix stamps the
   principal on each request but has no call that lists a principal's
   grants. Proposed: one request stream per purpose, so Felix's publish

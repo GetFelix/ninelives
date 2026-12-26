@@ -62,7 +62,50 @@ pub(crate) fn token_made(token: u32, role: Role, node: &str) -> Entry {
         operator: "ana".into(),
         time: NOW,
         ek: None,
+        address: (role != Role::Worker).then(|| machine_address(node)),
     })
+}
+
+/// The address the test helpers give `node`'s core and storage tokens, the
+/// same for every token of one node: 10.x.y.z from its name's SHA-256.
+pub(crate) fn machine_address(node: &str) -> std::net::IpAddr {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(node.as_bytes());
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, h[0], h[1], h[2].max(1)))
+}
+
+/// A Formed naming `nodes`, members 1 to N in order, at their
+/// [`machine_address`].
+pub(crate) fn formed(nodes: &[&str]) -> Entry {
+    Entry::Formed {
+        members: (1u64..)
+            .zip(nodes)
+            .map(|(member, node)| crate::entry::Founder {
+                node: (*node).to_owned(),
+                member,
+                address: machine_address(node),
+            })
+            .collect(),
+        operator: "ana".into(),
+        time: NOW,
+    }
+}
+
+/// For tests about something else: when `node` is a core node and the
+/// registry is not formed yet, forms it with `node` alone, so its join is
+/// not held for Form. A later core node joins after Form.
+pub(crate) fn form_alone<D: crate::registry::Disk>(
+    registry: &mut crate::registry::Registry<D>,
+    role: Role,
+    node: &str,
+) {
+    let state = registry.state();
+    if role == Role::Core
+        && state.formed().is_none()
+        && !state.nodes().any(|(_, n)| n.role == Role::Core)
+    {
+        registry.commit(&formed(&[node])).expect("formed");
+    }
 }
 
 pub(crate) fn held(token: u32, role: Role, key_base: u32) -> Entry {
@@ -139,4 +182,21 @@ pub(crate) fn alert_subject() -> Hash {
 /// Every kind a role holds, for tests that walk them.
 pub(crate) fn kinds(role: Role) -> Vec<Kind> {
     kinds_for(role).to_vec()
+}
+
+/// The Raft group's name the test policies carry.
+pub(crate) const CLUSTER: &str = "lab";
+
+/// A policy env holding only [`CLUSTER`], for core joins after Form.
+pub(crate) fn cluster_env() -> Vec<(String, String)> {
+    vec![("FELIX_RAFT_CLUSTER_ID".into(), CLUSTER.into())]
+}
+
+/// An assertion key for a seed: id `[n; 16]`, the point `04` then
+/// `[n; 64]`.
+pub(crate) fn seed_key(n: u8) -> crate::seed::SeedKey {
+    let mut spki = [n; SPKI_LEN];
+    spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
+    spki[SPKI_PREFIX.len()] = 4;
+    crate::seed::SeedKey { kid: [n; 16], spki }
 }

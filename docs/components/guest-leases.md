@@ -1,0 +1,179 @@
+# Guest address leases (IPAM)
+
+Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` without a source of leases; this page decides where leases come from. The controller's step is built in [`plugins/ipam/`](../../plugins/ipam/); the workload around it, which reads the streams and writes `ipam.leases`, is not.
+
+## What it does
+
+An address a VM has is a record on the log, so `fx why` can say why the VM
+has it: which request made the VM, which network it asked for, and which
+lease the IPAM controller wrote. The controller is a deterministic
+workload. It reads the requests about networks and the VMs' desired entries, picks each
+NIC's address from its network's pool, and writes the lease. The guest
+DHCP responder on the VM's machine reads the lease and answers the guest
+with it; a guest with no DHCP client gets it by announcement, and a cloud
+image gets it in its cloud-init seed as well.
+
+## What it does not do
+
+- Talk to a guest. The responder does (guest-network.md).
+- Assign MACs. A NIC's MAC is in the VM's entry, from whoever made the VM
+  (an import keeps the one it had, #341); the lease names it.
+- IPv6, which guest-network.md leaves for later.
+- Reach an external IPAM. A plugin can (0015's examples list one); it
+  writes the same lease records.
+
+## Interfaces
+
+### A network
+
+A network is a desired entry, `network/<name>`:
+
+```json
+{"kind": "private", "vlan": 3000, "subnet": "10.20.0.0/24", "gateway": "10.20.0.1",
+ "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.249"],
+ "responder": "10.20.0.250"}
+```
+
+The controller writes it from a `network/create@1` or `network/change@1`
+([volumes-and-networks.md](volumes-and-networks.md)): `vlan` is `0` for the
+LAN, the one named, the one the network had, or the lowest free one of the
+cluster's range (3000 to 3999 unless its settings say otherwise), and the
+responder takes the last address of the pool asked for, so on a LAN it is in
+the range set aside for NineLives too.
+
+`pool` is the range the controller hands out, inside `subnet`, holding
+neither the gateway nor the responder's address nor the subnet's own or
+its broadcast. Addresses outside the pool are the network's own (routers,
+appliances) or fixed ones a NIC asks for. A network's VLAN is unique among
+networks.
+
+An operator asks for a network to be made, changed or deleted, and the
+controller decides, since it holds the leases the answer depends on. It is
+the one writer of these entries. It refuses a second network on a VLAN, and
+while a NIC holds a lease on a network, it refuses to delete it, to change
+its VLAN, subnet or responder, or to leave a lease outside its pool or on its
+gateway. New DNS servers or a new gateway are written to the leases as well,
+which keep their addresses. The request's public shape is not settled here.
+
+### A NIC asks for a network
+
+A NIC in the VM's entry names its network, and may ask for a fixed address
+in its subnet:
+
+```json
+"nics": [{"mac": "52:54:00:12:34:56", "network": "prod", "address": "10.20.0.40"}]
+```
+
+The entry the VM driver reads carries `vlan` (net-bridge.md), which the
+writer of the entry takes from the network; the driver never reads
+networks.
+
+### The controller
+
+`ipam` is a felixd workload with two inputs, the requests about networks
+that admission let through and the stream of VM entries, and one output,
+`ipam.leases`. It doesn't read the network entries: it wrote them, and one
+read back late would undo a later request. For each NIC
+of each VM it sees, in the order it reads them:
+
+1. A NIC whose lease is still right (same VM, NIC index, MAC, network and,
+   if it asked, address) gets nothing new.
+2. A fixed address is leased if it is in the network's subnet, is not the
+   gateway's, the responder's, the subnet's or its broadcast, and no other
+   lease and no quarantine holds it. Otherwise the NIC's lease is a
+   refusal, with its reason.
+3. Otherwise the lowest address of the pool that no lease and no quarantine
+   holds. A full pool is a refusal.
+4. A NIC that is gone, or whose VM was deleted, has its lease released: the
+   address is quarantined until twice the responder's lease time has passed
+   in the log's time, so a pin a guest port may still hold lapses before
+   the address is anyone else's. The quarantine is the VLAN's, so it holds
+   when the network is deleted and another one takes the VLAN.
+
+A refused NIC waits. It is tried again when its network changes or a
+quarantine ends, and its refusal is written again only when the reason
+changes.
+
+Each outcome is a record on `ipam.leases`:
+
+```json
+{"vm": "web-1", "nic": 0, "network": "prod", "mac": "52:54:00:12:34:56",
+ "lease": {"address": "10.20.0.40", "prefix": 24, "gateway": "10.20.0.1",
+           "dns": ["10.20.0.2"]},
+ "cause": {"stream": "vm.desired", "offset": 8812}}
+```
+
+or `"refused": "the address is leased to db-1"` in place of `lease`, or
+`"released": true`. `cause` is the input record the decision came from,
+which is what `fx why` follows. The controller's state, the leases and the
+quarantine, is a cache it rebuilds by replaying its output; nothing else
+writes the stream.
+
+Because the controller reads its inputs in log order and picks by a fixed
+rule, a replay gives the same leases, and `fx what-if` can show what a
+changed pool would have handed out.
+
+### The responder's read
+
+The responder on a machine reads the leases of the VMs on that machine's
+host entry, from the cache the controller keeps (`lease/<vm>/<nic>`,
+through felixd's views, #274), and keeps one set per VLAN
+(`Service::set_leases`). A refusal or a release takes the NIC out of the
+set. The responder's own address on a VLAN is the network's `responder`.
+
+### cloud-init
+
+A VM whose entry has a cloud-init seed gets each NIC's lease as a static
+address in its network config (`Addressing::Static`), written by the same
+writer that fills `vlan`, so a cloud image has its address before its
+first DHCP request. A NIC with no lease yet gets DHCP in the seed.
+
+## Invariants
+
+- **I1.** On one network, an address is leased to one NIC at most, and a
+  released one to nobody on that VLAN until its quarantine has passed.
+- **I2.** A leased address is inside its network's subnet and is none of
+  the gateway's, the responder's, the subnet's and its broadcast; one the
+  NIC did not ask for is inside the pool.
+- **I3.** Replaying the controller's inputs gives the same records.
+- **I4.** Every lease names the record it came from.
+- **I5.** A lease names the MAC of the VM's entry that it was made for; a
+  changed MAC is a new lease.
+
+## Failure modes
+
+| Failure | What happens | Why that is acceptable |
+|---|---|---|
+| The controller is down | New VMs have no lease yet; running guests keep theirs | The responder renews from the cache it has; a lease is only taken away by a record |
+| A pool is full | The NIC's lease is a refusal naming the pool; the VM starts with no address | Mission control and `fx why` show the reason; the operator widens the pool |
+| A VM moves to another machine | Its lease does not change; the new machine's responder announces it | The lease is the VM's, not the machine's (guest-network.md) |
+| A fixed address is already leased | The NIC's lease is a refusal naming the holder | Two guests with one address is the failure this prevents |
+
+## Test plan
+
+| Check | Where |
+|---|---|
+| Allocation, fixed addresses, refusals, release and quarantine, as a function of the inputs | Unit, the controller's step |
+| I3: a replay of a recorded run gives the same output | The controller's replay test |
+| A VM's address traced by `fx why` to the lease and the request that made the VM | Integration, with a broker (#331's done line) |
+| A guest gets its lease by DHCP, and a guest with no client is pinned by the announcement | The test image, with QEMU in the pool |
+
+## Open questions
+
+- **To settle before the workload is built:** when a quarantine starts. The
+  step counts it from the time of the record that caused the release. The
+  responder learns of the release only once the controller has written it, so
+  a controller that was down for longer than the quarantine would release an
+  address and lease it again at once, while the old guest's pin still holds.
+  Counting has to start at the release on `ipam.leases`, such as by reading
+  that stream back.
+- What wakes the controller when a quarantine ends and no other record comes.
+  The step tries a waiting NIC again at the next record. felixd's alarm
+  ([felixd#456](https://github.com/GetFelix/felixd/issues/456)) would do.
+- Whether a network's responder address should be per machine, so two
+  machines answering one VLAN do not share one: the uplink rules keep each
+  machine's responder to its own guests, so one shared address works, and
+  ARP for it is answered on each machine's own bridge only.
+- Whether releases should wait for the VM's guest to be gone on every
+  machine rather than for a fixed time: a time is simpler and bounds the
+  wait, at the cost of holding addresses a little longer.

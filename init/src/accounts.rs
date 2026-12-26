@@ -205,7 +205,8 @@ pub(crate) const POOL_GROUP_SUFFIX: &str = "-pool";
 
 /// The checks: the fixed accounts have the init's numbers; each service
 /// runs as a user named for it (a renewal helper as its service's, a
-/// `state_of` service as its provisioning service's) with the
+/// `state_of` service as its provisioning service's, a role variant as the
+/// service's it varies) with the
 /// config's uid and gid, and its gid is a group named for it or one of the
 /// two fixed groups; a service's pool has a group named `<service>-pool`
 /// and no named user among its uids; and nothing else is in either file.
@@ -235,6 +236,7 @@ pub(crate) fn compare(c: &Config, a: &Accounts) -> Problems {
             .renews
             .as_deref()
             .or(s.state_of.as_deref())
+            .or(s.role_variant_of.as_deref())
             .unwrap_or(&s.name);
         owners.insert(owner);
         gids.insert(s.gid);

@@ -65,7 +65,17 @@ pub async fn follow(conn: &Conn, mut tell: impl FnMut(News)) -> ! {
                 let own = token
                     .and_then(|token| names::principal(&token))
                     .and_then(|principal| names::own_view(&principal));
-                watch(&felix, &memory, own, conn.timeout, &renewed, &mut tell).await;
+                let beside = |namespace: &str| felix.beside(namespace);
+                let watching = watch(
+                    &felix,
+                    &beside,
+                    &memory,
+                    own,
+                    conn.timeout,
+                    &renewed,
+                    &mut tell,
+                );
+                watching.await;
             }
             Err(faults) => {
                 let why: Vec<String> = faults.into_iter().map(|(_, why)| why).collect();
@@ -99,8 +109,11 @@ fn no(error: &ReadError) -> bool {
 /// Looks again and again until the connection fails, or something is refused
 /// and the files the connection reads are `renewed`. The names and the
 /// resources are read apart from the workloads, so neither holds them up.
-async fn watch<L: Log + Caches>(
+/// `beside` makes a reader of another namespace, where a kind's desired
+/// entries are kept ([`Kind::control`]).
+async fn watch<L: Log + Caches, C: Caches>(
     log: &L,
+    beside: &impl Fn(&str) -> C,
     memory: &Memory,
     own: Option<String>,
     answer: Duration,
@@ -111,7 +124,7 @@ async fn watch<L: Log + Caches>(
     let tell = |news| tell.borrow_mut()(news);
     let cluster = pin!(watch_cluster(log, memory, answer, renewed, &tell));
     let names = pin!(watch_names(log, own, renewed, &tell));
-    let kinds = pin!(watch_kinds(log, renewed, &tell));
+    let kinds = pin!(watch_kinds(log, beside, renewed, &tell));
     select(cluster, select(names, kinds)).await;
 }
 
@@ -204,12 +217,20 @@ async fn watch_names<L: Log>(
     }
 }
 
-/// The resources of every kind that has computed paths.
-async fn watch_kinds<L: Caches>(log: &L, renewed: &impl Fn() -> bool, tell: &impl Fn(News)) {
+/// The resources of every kind that has computed paths, each with its
+/// desired entries read in its control namespace and its observed ones in
+/// the namespace connected to, as `fx ls` reads them.
+async fn watch_kinds<L: Caches, C: Caches>(
+    log: &L,
+    beside: &impl Fn(&str) -> C,
+    renewed: &impl Fn() -> bool,
+    tell: &impl Fn(News),
+) {
     loop {
         let mut again = false;
         for kind in &resources::KINDS {
-            let listing = resources::list(log, kind);
+            let control = beside(kind.control);
+            let listing = resources::list(&control, log, kind);
             let listed = patient(listing, || tell(News::Resources(kind, Err(late())))).await;
             again |= listed.as_ref().is_err_and(no);
             tell(News::Resources(kind, listed));
@@ -256,7 +277,8 @@ mod tests {
             let memory = Memory::default();
             let answer = Duration::from_secs(5);
             let renewed = || renewed;
-            let watching = watch(log, &memory, None, answer, &renewed, &mut tell);
+            let beside = |_: &str| log;
+            let watching = watch(log, &beside, &memory, None, answer, &renewed, &mut tell);
             let _ = timeout(within, watching).await;
         });
         news
@@ -339,6 +361,8 @@ mod tests {
         put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
         let out = "wl.names.out".to_owned();
         log.slow.insert(out, Duration::from_secs(12));
+        // Asking for a stream that is not there would hold up each look.
+        log.streams.insert("sys.intake".to_owned(), Vec::new());
         let news = heard(&log, Duration::from_secs(15), true);
         // Only what is new is read the second time.
         assert_eq!(
@@ -364,6 +388,7 @@ mod tests {
     fn a_failed_connection_ends_it_and_a_refusal_does_not() {
         let mut log = MemLog {
             broken: Some(ReadError::Failed("closed".into())),
+            streams: [("sys.intake".to_owned(), Vec::new())].into(),
             ..MemLog::default()
         };
         let news = heard(&log, Duration::from_secs(9), false);

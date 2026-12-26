@@ -282,6 +282,7 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
     let name = r.line("name", 40);
     let summary = r.line("summary", 160);
     let licence = r.line("licence", 60);
+    let category = r.maybe_id("category", 32);
     let audience = audience(&mut r);
     let needs_client = r.whole("needs-client", 1, CLIENT);
     let needs = r.table("needs").unwrap_or_default();
@@ -336,6 +337,7 @@ fn entry(table: Table, problems: &mut Vec<Problem>) -> Option<Entry> {
         name: name?,
         summary: summary?,
         licence: licence?,
+        category,
         audience,
         needs_client: needs_client?,
         level: level?,
@@ -452,6 +454,8 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         }
     }
     let one_of = one_of(&mut r, &ids);
+    let ordered = pairs(&mut r, "ordered", &settings, true);
+    let then_needs = pairs(&mut r, "then-needs", &settings, false);
     r.end();
     if problems.len() > before {
         return None;
@@ -464,6 +468,8 @@ fn program(table: Table, n: usize, problems: &mut Vec<Problem>) -> Option<Progra
         names,
         settings,
         one_of,
+        ordered,
+        then_needs,
     })
 }
 
@@ -529,6 +535,10 @@ fn setting(table: Table, n: usize, program: &str, problems: &mut Vec<Problem>) -
         r.problem("default", "is of no use: the setting is required");
     }
     let kind = kind(&mut r);
+    let (least, choices) = match kind {
+        Some(Kind::Text) => text_is(&mut r),
+        _ => (None, Vec::new()),
+    };
     r.end();
     Some(Setting {
         id: id?,
@@ -537,7 +547,36 @@ fn setting(table: Table, n: usize, program: &str, problems: &mut Vec<Problem>) -
         kind: kind?,
         required,
         default,
+        least,
+        choices,
     })
+}
+
+/// What narrows a text: the fewest characters, or a list of all it can be.
+fn text_is(r: &mut Reader<'_>) -> (Option<u32>, Vec<String>) {
+    let least = match r.left.contains_key("min") {
+        true => r.whole("min", 1, 1024).and_then(|n| u32::try_from(n).ok()),
+        false => None,
+    };
+    let listed = match r.left.remove("choices") {
+        None => return (least, Vec::new()),
+        Some(Value::Array(listed)) => listed,
+        Some(_) => Vec::new(),
+    };
+    let choices: Option<Vec<String>> = listed
+        .iter()
+        .map(|choice| choice.as_str().filter(|c| line_problem(c, 40).is_none()))
+        .map(|choice| choice.map(str::to_owned))
+        .collect();
+    let choices = choices.unwrap_or_default();
+    let all: BTreeSet<&String> = choices.iter().collect();
+    if choices.len() < 2 || choices.len() > 32 || all.len() < choices.len() {
+        r.problem("choices", "is not 2 to 32 different lines of text");
+    }
+    if least.is_some() {
+        r.problem("min", "is of no use beside choices");
+    }
+    (least, choices)
 }
 
 fn kind(r: &mut Reader<'_>) -> Option<Kind> {
@@ -547,6 +586,7 @@ fn kind(r: &mut Reader<'_>) -> Option<Kind> {
         "field" => Some(Kind::Field),
         "fields" => Some(Kind::Fields),
         "pairs" => Some(Kind::Pairs),
+        "output" => Some(Kind::Output),
         "json" => Some(Kind::Json),
         "number" => {
             let (min, max) = (r.maybe_number("min"), r.maybe_number("max"));
@@ -571,7 +611,9 @@ fn kind(r: &mut Reader<'_>) -> Option<Kind> {
         _ => {
             r.problem(
                 "type",
-                format!("{kind:?} is not text, number, duration, field, fields, pairs or json"),
+                format!(
+                    "{kind:?} is not text, number, duration, field, fields, pairs, output or json"
+                ),
             );
             None
         }
@@ -603,6 +645,46 @@ fn one_of(r: &mut Reader<'_>, ids: &BTreeSet<&str>) -> Vec<Vec<String>> {
                 "one-of",
                 format!("{name:?} is not a setting of this program"),
             );
+        }
+        read.push(names);
+    }
+    read
+}
+
+/// Pairs of settings under `key`, each of which may have to hold a number.
+fn pairs(
+    r: &mut Reader<'_>,
+    key: &str,
+    settings: &[Setting],
+    of_numbers: bool,
+) -> Vec<[String; 2]> {
+    let pairs = match r.left.remove(key) {
+        None => return Vec::new(),
+        Some(Value::Array(pairs)) => pairs,
+        Some(_) => {
+            r.problem(key, "is not a list of pairs of settings");
+            return Vec::new();
+        }
+    };
+    let mut read = Vec::new();
+    for pair in pairs {
+        let names = match pair.as_array().map(Vec::as_slice) {
+            Some([Value::String(one), Value::String(other)]) if one != other => {
+                [one.clone(), other.clone()]
+            }
+            _ => {
+                r.problem(key, "holds something that is not two settings");
+                continue;
+            }
+        };
+        for name in &names {
+            let what = match settings.iter().find(|s| s.id == *name).map(|s| &s.kind) {
+                Some(Kind::Number { .. }) => continue,
+                Some(_) if !of_numbers => continue,
+                Some(_) => "is not a number",
+                None => "is not a setting of this program",
+            };
+            r.problem(key, format!("{name:?} {what}"));
         }
         read.push(names);
     }

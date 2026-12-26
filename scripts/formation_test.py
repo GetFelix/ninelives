@@ -1,0 +1,1039 @@
+#!/usr/bin/env python3
+"""Machines form a NineLives cluster and join it by themselves (#6;
+formation.md, slice 5; join.md, "Test plan").
+
+  formation_test.py run --image PRODUCTION.raw --issuer-image ISSUER.raw
+                        --ceremony-bin nl-test-ceremony --out DIR
+                        [--work DIR] [--founders 1|3|5] [--storage N]
+  formation_test.py vms --work DIR --out DIR --qemu Q --ovmf-code F --ovmf-vars F
+                                                  (inside the pinned container; run starts it)
+
+`run`, as root on a Linux host with docker and KVM, boots the issuer image
+and the production image on one bridge, nlbr0 10.77.0.1/24, as an operator
+would bring up a cluster, with nothing planted on any disk but what the
+operator's tools write there:
+
+  1. nl-test-ceremony makes throwaway roots and the issuer's provisioning
+     request, which goes onto the issuer disk's config partition
+     (issuer.md, "Provisioning an issuer"). The issuer boots, makes its keys
+     and shows its block on the console; the ceremony reads the block from
+     the console's records and signs the answer.
+  2. The issuer is powered off, the answer goes onto its config partition,
+     and it boots again: provisioning takes the answer and serving starts on
+     10.77.0.2:7443.
+  3. As the ceremony's operator, over the issuer's port: a core token with
+     its fixed address for each founding core machine, a storage token with
+     its fixed address for each storage machine, then Form with the
+     founders in member order (formation.md, "The founding set").
+  4. Each token's join config goes onto its machine's config partition
+     (join.md, "Who writes it"), and every machine boots. Each core join is
+     held for approval: its console shows the fingerprint, and the operator
+     approves the token with it (join.md, "Core joins wait for an
+     operator").
+  5. The machines do the rest by themselves: the control planes form their
+     Raft group, `form` makes the cluster tenant, the renewal helpers
+     exchange assertions for Felix tokens, and the brokers register at the
+     addresses their tokens gave them.
+
+Each machine's NIC is a tap on the bridge with a MAC whose last byte is its
+address's: the issuer is 10.77.0.2, core machine N 10.77.0.(10+N) and
+storage machine N 10.77.0.(20+N), each leased its address by the DHCP
+server on the bridge (scripts/dhcp_server.py) and applied by the image's
+network service (network.md). The addresses in the tokens are the same, so
+a machine's fixed address is the one its lease gives it.
+
+qemu runs in the pinned container (`vms`, through boot-run.sh formation)
+with the host's network, and boots, powers off or stops each machine when
+the host leaves a file asking for it in the shared directory's ctl/.
+
+It passes when, from each console's init records and from what the
+machines wrote on their data partitions:
+
+  - every join exited 0 (after any number of 75s, never 78), and every
+    config partition reads all zeros afterwards;
+  - every core join waited for approval with a fingerprint on its console,
+    and the operator's Approve with it was done;
+  - every core machine's `form` exited 0 and wrote form/formed: one
+    founder made the cluster tenant (Felix's 200) and every other found it
+    made already (409, already_initialized), so the founders share one Raft
+    store and its leader took the bootstrap;
+  - each machine's join/env gives its broker the address its token named,
+    and each founder's broker logged that it registered with the control
+    plane at that address;
+  - every broker's renewal helper exchanged an assertion for Felix tokens,
+    and felixd's got as far as Felix's "no permissions": its role has none
+    until `felixd init`;
+  - a machine cannot grant: the first storage machine is powered off once
+    the rest are checked. Its broker's own refresh token and client
+    certificate, from its data partition, get a control-plane token as the
+    broker does, and that is refused (403) when it tries to write a rule or
+    a grouping at a founder's control plane
+    (formation.md, "A storage machine joined after formation": only the
+    operator role holds those rights).
+
+Not checked yet, and listed as `waiting` in the result: felixd taking its
+tokens and registering, and a client publishing and reading a record through a storage broker.
+Both need a Felix token for an operator: felixd's namespace and caches come
+from `felixd init` with a tenant admin's token, and a client's grants from
+the same admin. Operators get that token from an assertion the issuer
+signs on an Admin connection (formation.md, "Operators' Felix access"),
+which is slice 6 and not built. A storage broker's registration is
+formation.md's open point: its node grant is in no seed, so the result
+reports what Felix did with it under `open` instead of checking it.
+
+Once the machines are down, each one's service output, which the init keeps
+on its data partition, is copied to DIR/<machine>/, and the bootstrap token
+is taken out of the copy of join/env. The result is one `formation-result:`
+line, and the exit status is 0 only if every check held.
+
+Every key here is made for this run and is worth nothing outside it.
+"""
+
+import argparse
+import contextlib
+import dataclasses
+import http.client
+import json
+import os
+import pathlib
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import boot_image as bi  # noqa: E402
+import check_image as ci  # noqa: E402
+import dhcp_server  # noqa: E402
+import join_test as jt  # noqa: E402
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+NETWORK = "10.77.0"
+BRIDGE = "nlbr0"
+PREFIX = 24
+HOST = f"{NETWORK}.1"
+ISSUER = "issuer"
+ISSUER_BYTE = 2
+ISSUER_NAME = "issuer.formation-test.example"
+ISSUER_PORT = 7443
+# The cluster's name: its Raft group (FELIX_RAFT_CLUSTER_ID) and its tenant
+# (FELIX_AUTH_TENANT).
+CLUSTER = "formation-test"
+# The production image's ports (images/production/init.toml): the storage
+# broker's client port (FELIX_QUIC_BIND), every broker's internal port
+# (FELIX_INTERNAL_BIND), and the control plane's API.
+CLIENT_PORT, INTERNAL_PORT, API_PORT, RAFT_PORT = 5000, 5001, 8443, 9444
+FOUNDERS = (1, 3, 5)
+# The init's services (images/production/init.toml, images/issuer/init.toml).
+JOIN, FORM, PROVISION, SERVE = "join", "form", "nl-issuer", "nl-issuer-serve"
+BROKER = {"core": "broker", "storage": "broker-storage"}
+# The renewal helpers that exchange an assertion for Felix tokens, by role
+# (felix-tokens.md), and the line nl-renew says when one does (join/src/renewd.rs).
+EXCHANGERS = {"core": ("renew-broker", "renew-felixd"), "storage": ("renew-broker", "renew-felixd")}
+EXCHANGED = "exchanged an assertion for new Felix tokens"
+# Felix refuses an exchange that would give a token with no permissions
+# (felix-controlplane-service, auth/exchange.rs, mint_for_assertion), and
+# felixd's node role has none until `felixd init` (formation.md, "The
+# seed"). Felix says so only after it took the assertion, the issuer's keys
+# and the client certificate, so it shows the rest of the exchange works.
+NO_FELIXD_GRANTS = re.compile(r"the control plane answered 403: .*no permissions")
+# What nl-form writes to form/formed (join/src/formation.rs): Felix's 200,
+# and its 409 already_initialized.
+MADE, EXISTS = "made the cluster tenant", "the cluster tenant exists already"
+# What the broker logs once the control plane takes its registration
+# (felix-broker-service, cluster/membership.rs, Felix 0.8.1).
+REGISTERED = "registered with the control plane"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# nl-test-ceremony make-token's line (issuer/src/bin/nl-test-ceremony.rs).
+MADE_TOKEN = re.compile(r"^made (core|storage|worker) token ([0-9a-f]{32}) for node (\S+);")
+WAITING = [
+    "felixd takes its Felix tokens and registers: needs `felixd init`, run with a tenant admin's token, which operators get from an "
+    "issuer assertion on an Admin connection (formation.md, slice 6, not built)",
+    "a client publishes and reads a record through a storage broker: needs the same admin token for its "
+    "stream and grants",
+    "a storage broker registers: its node needs node.manage over node:<id>, which the seed gives founders "
+    "only (formation.md, open point on storage nodes); the run reports what Felix did as `open`",
+]
+# Felix's refusal of a registration without node.manage over the node
+# (felix-controlplane-service, api/nodes.rs, require_node_manage).
+NO_NODE_GRANT = "missing node.manage"
+# A machine's own control-plane credential: its broker's refresh token and
+# the client certificate it is bound to (images/production/init.toml, the
+# broker's FELIX_NODE_REFRESH_TOKEN_FILE and FELIX_CONTROLPLANE_CLIENT_*), and
+# the cluster root its control plane's certificate chains to. The token beside
+# it, node.jwt, is the exchange's: it ends with its assertion, a minute after
+# it was made, and the broker keeps the ones after it in memory.
+MACHINE_REFRESH, MACHINE_CERT, MACHINE_KEY, CLUSTER_CA = (
+    "credentials/broker/node-refresh.jwt", "credentials/broker/cp-client.pem",
+    "credentials/broker/cp-client.key", "trust/cluster.pem")
+# Memory: a core machine runs a control plane and a broker, the issuer one program.
+MEMORY_MIB = {"issuer": 1024, "core": 2048, "storage": 2048}
+# The container's setup, a boot to the block or to serving, all joins, the
+# founders' bootstrap, then the settle: a renewal helper checks its tokens
+# each minute while the cluster has not formed, and an exchange refused
+# after that waits 60 s, then 120 s (join/src/felixtoken.rs, backoff), so
+# the brokers have their tokens and register within it.
+PREPARE_TIMEOUT, ISSUER_TIMEOUT, JOIN_TIMEOUT, FORM_TIMEOUT, SETTLE = 900, 600, 900, 900, 180
+STOP_WAIT = 150
+# How long a machine has to power off after its power button before it is killed.
+POWER_OFF_WAIT = 120
+ADMIN_TRIES, ADMIN_EVERY = 12, 5
+
+
+@dataclasses.dataclass(frozen=True)
+class Machine:
+    name: str
+    role: str
+    byte: int
+
+    @property
+    def address(self) -> str:
+        return addr(self.byte)
+
+    @property
+    def tap(self) -> str:
+        return f"nltap{self.byte}"
+
+    @property
+    def mac(self) -> str:
+        return f"{bi.NIC_MAC_PREFIX}{self.byte:02x}"
+
+    @property
+    def disk(self) -> str:
+        return f"disk-{self.name}.raw"
+
+
+def addr(byte: int) -> str:
+    return f"{NETWORK}.{byte}"
+
+
+def machines(founders: int, storage: int) -> list[Machine]:
+    """The founding core machines in member order, then the storage
+    machines. Formation needs 1, 3 or 5 founders; a cluster that serves
+    clients needs a storage machine (join.md, "Core machines are
+    internal-only")."""
+    if founders not in FOUNDERS:
+        raise ValueError(f"{founders} founders: Form takes 1, 3 or 5")
+    if not 1 <= storage <= 9:
+        raise ValueError(f"{storage} storage machines: 1 to 9")
+    return ([Machine(f"core-{n}", "core", 10 + n) for n in range(1, founders + 1)]
+            + [Machine(f"storage-{n}", "storage", 20 + n) for n in range(1, storage + 1)])
+
+
+def issuer_machine() -> Machine:
+    return Machine(ISSUER, "issuer", ISSUER_BYTE)
+
+
+def leases(ms: list[Machine]) -> dict[bytes, str]:
+    """What the bridge's DHCP server leases: each machine's MAC its address."""
+    return {dhcp_server.mac_bytes(m.mac): m.address for m in [issuer_machine(), *ms]}
+
+
+def cluster_env(ms: list[Machine]) -> dict[str, str]:
+    """The env every machine gets from the issuer's config (formation.md,
+    "What a core machine is given"): the cluster's Raft group and tenant,
+    the first founder's control plane, whose API certificate names its
+    address, and the brokers' name, which felixd checks."""
+    first = next(m for m in ms if m.role == "core")
+    return {
+        "FELIX_AUTH_TENANT": CLUSTER,
+        "FELIX_CONTROLPLANE_URL": f"https://{first.address}:{API_PORT}",
+        "FELIX_RAFT_CLUSTER_ID": CLUSTER,
+        "FELIX_SERVER_NAME": f"broker.{ISSUER_NAME}",
+    }
+
+
+def request_args(ms: list[Machine]) -> list[str]:
+    """nl-test-ceremony request's arguments, after --state."""
+    out = ["--issuer-name", ISSUER_NAME, "--address", f"{addr(ISSUER_BYTE)}:{ISSUER_PORT}",
+           "--broker-port", str(CLIENT_PORT)]
+    for name, value in sorted(cluster_env(ms).items()):
+        out += ["--env", f"{name}={value}"]
+    return out
+
+
+def token_line(said: str) -> tuple[str, str, str]:
+    """(role, token id in hex, node) from make-token's output."""
+    for line in said.splitlines():
+        if m := MADE_TOKEN.match(line.strip()):
+            return m.group(1), m.group(2), m.group(3)
+    raise ValueError(f"no token in make-token's output: {said!r}")
+
+
+# --- what the consoles show ---------------------------------------------------
+
+def records(log: str) -> list[dict]:
+    return bi.init_records(log)
+
+
+def states(recs: list[dict], service: str) -> list[dict]:
+    return bi.service_records(recs, service)
+
+
+def block_text(recs: list[dict]) -> str | None:
+    """The newest whole provisioning block the issuer's console showed, as
+    the ceremony reads it: its lines in order, each ending in a newline.
+    The init shows it after each exit 75 of provisioning, one record a
+    line, from line 1 (init/src/provisioning.rs)."""
+    lines = [(r["line"], r["block"]) for r in recs
+             if r.get("service") == PROVISION and r.get("step") == "provisioning"
+             and isinstance(r.get("line"), int) and isinstance(r.get("block"), str)]
+    blocks, current = [], []
+    for number, text in lines:
+        if number == 1:
+            current = []
+        if number != len(current) + 1:
+            current = []
+            continue
+        current.append(text)
+        if text.startswith("fingerprint "):
+            blocks.append(current)
+            current = []
+    if not blocks or not blocks[-1][0].startswith("nl-issuer provisioning block"):
+        return None
+    return "".join(f"{line}\n" for line in blocks[-1])
+
+
+def fingerprint(recs: list[dict], service: str = JOIN) -> str | None:
+    """The newest fingerprint a held core join put on the console, as the
+    32 hex digits Approve takes (init/src/approval.rs: eight groups of four,
+    one space apart)."""
+    shown = [r["fingerprint"] for r in recs if r.get("service") == service and r.get("step") == "approval"
+             and isinstance(r.get("fingerprint"), str)]
+    if not shown:
+        return None
+    digits = shown[-1].replace(" ", "")
+    return digits if re.fullmatch(r"[0-9a-f]{32}", digits) else None
+
+
+def provisioned(recs: list[dict]) -> bool:
+    """Provisioning exited 0 and serving is running."""
+    prov = [r for r in states(recs, PROVISION) if r["state"] == "exited"]
+    return bool(prov) and prov[-1].get("code") == 0 and any(r["state"] == "running" for r in states(recs, SERVE))
+
+
+def exited_zero(recs: list[dict], service: str) -> bool:
+    exits = [r for r in states(recs, service) if r["state"] == "exited"]
+    return bool(exits) and exits[-1].get("code") == 0
+
+
+def failed(recs: list[dict], service: str) -> bool:
+    """A `once` service that will not be started again: marked failed, or
+    its last exit 78 (permanent)."""
+    st = states(recs, service)
+    exits = [r for r in st if r["state"] == "exited"]
+    return any(r["state"] == "failed" for r in st) or (bool(exits) and exits[-1].get("code") == jt.PERMANENT)
+
+
+# --- the checks -------------------------------------------------------------------
+
+def form_errors(formed: dict[str, str | None]) -> list[str]:
+    """form/formed on each founder: exactly one made the tenant, every other
+    found it made (formation.md, "The cluster tenant")."""
+    errors, made = [], []
+    for node, text in sorted(formed.items()):
+        said = (text or "").strip()
+        if text is None:
+            errors.append(f"{node}: no form/formed")
+        elif said == MADE:
+            made.append(node)
+        elif said != EXISTS:
+            errors.append(f"{node}: form/formed says {said!r}")
+    if len(made) != 1 and not errors:
+        errors.append(f"{len(made)} founders made the cluster tenant ({', '.join(made) or 'none'}), not one")
+    return errors
+
+
+def env_values(text: str) -> dict[str, str]:
+    out = {}
+    for line in text.splitlines():
+        name, sep, value = line.partition("=")
+        if sep:
+            out[name] = value
+    return out
+
+
+def env_errors(m: Machine, ms: list[Machine], text: str | None) -> list[str]:
+    """What the machine's join/env must say for formation (formation.md,
+    "What a core machine is given" and "A broker's own address")."""
+    if text is None:
+        return [f"{m.name}: no join/env"]
+    env = env_values(text)
+    want = {
+        "FELIXD_NODE_ID": m.name,
+        "FELIX_NODE_ID": m.name,
+        "FELIX_NODE_ADVERTISE_ADDR": f"{m.address}:{INTERNAL_PORT}",
+        **cluster_env(ms),
+    }
+    founders = [c for c in ms if c.role == "core"]
+    if m.role == "core":
+        want.update({
+            "FELIX_RAFT_NODE_ID": str(founders.index(m) + 1),
+            "FELIX_RAFT_PEERS": ",".join(f"{n}={c.address}:{RAFT_PORT}" for n, c in enumerate(founders, 1)),
+            "FELIX_RAFT_INITIAL_CLUSTER_STATE": "new",
+        })
+    else:
+        want["FELIX_CLIENT_ADVERTISE_ADDR"] = f"{m.address}:{CLIENT_PORT}"
+    errors = [f"{m.name}: join/env has {name}={env.get(name)!r}, not {value!r}"
+              for name, value in want.items() if env.get(name) != value]
+    # FELIX_BROKERS lists the storage brokers active when the machine was
+    # issued, and only those (join.md, J17): a core machine issued before any
+    # storage machine joined has none, and a storage machine has itself. The
+    # issuer lists each at the fixed address its token gave it
+    # (issuer/src/join.rs, env, #580): nothing resolves a node id before
+    # Felix runs, so one listed by node id is an error.
+    def named(s: Machine) -> set[str]:
+        return {f"{s.address}:{CLIENT_PORT}"}
+
+    storage = set().union(*(named(s) for s in ms if s.role == "storage"))
+    brokers = [b for b in env.get("FELIX_BROKERS", "").split(",") if b]
+    if "FELIX_BROKERS" not in env or not set(brokers) <= storage:
+        errors.append(f"{m.name}: join/env's FELIX_BROKERS={env.get('FELIX_BROKERS')!r} is not storage brokers only")
+    elif m.role == "storage" and not named(m) & set(brokers):
+        errors.append(f"{m.name}: join/env's FELIX_BROKERS does not list its own broker")
+    if m.role == "core" and not re.fullmatch(r"[0-9a-f]{64}", env.get("FELIX_BOOTSTRAP_TOKEN", "")):
+        errors.append(f"{m.name}: join/env has no bootstrap token")
+    if m.role != "core" and "FELIX_BOOTSTRAP_TOKEN" in env:
+        errors.append(f"{m.name}: a {m.role} machine has a bootstrap token")
+    if m.role != "storage" and "FELIX_CLIENT_ADVERTISE_ADDR" in env:
+        errors.append(f"{m.name}: a {m.role} machine's broker advertises a client address")
+    return errors
+
+
+def registered_errors(m: Machine, output: str) -> list[str]:
+    """The broker's own line that the control plane took its registration,
+    at the address its token named."""
+    advertised = f"{m.address}:{INTERNAL_PORT}"
+    for line in ANSI.sub("", output).splitlines():
+        if REGISTERED in line and advertised in line:
+            return []
+    if REGISTERED in output:
+        return [f"{m.name}: {BROKER[m.role]} registered, but not at {advertised}"]
+    return [f"{m.name}: {BROKER[m.role]} never registered with the control plane"]
+
+
+def registration(m: Machine, output: str) -> str:
+    """What became of a broker's registration, for formation.md's open
+    point on storage nodes: registered, refused for want of its node grant,
+    or neither."""
+    if not registered_errors(m, output):
+        return f"registered at {m.address}:{INTERNAL_PORT}"
+    if NO_NODE_GRANT in output:
+        return "refused: missing node.manage over its node"
+    return "not registered"
+
+
+def exchange_errors(m: Machine, outputs: dict[str, str]) -> list[str]:
+    """The helpers that got no tokens, each with the last thing it said.
+    felixd's may also have been refused for want of a grant, which it has
+    only after `felixd init`."""
+    errors = []
+    for helper in EXCHANGERS[m.role]:
+        output = outputs.get(helper, "")
+        if EXCHANGED in output or helper == "renew-felixd" and NO_FELIXD_GRANTS.search(output):
+            continue
+        last = (output.splitlines() or ["nothing"])[-1]
+        errors.append(f"{m.name}: {helper} never exchanged an assertion for Felix tokens; it last said: {last}")
+    return errors
+
+
+# What the log never shows of a service's output, though every key here is
+# the run's own and the job's log is public: a JWT, or 64 hex digits (the
+# bootstrap token's form).
+SECRETS = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*|\b[0-9a-f]{64}\b")
+
+
+def scrubbed(text: str) -> str:
+    return SECRETS.sub("(redacted)", ANSI.sub("", text))
+
+
+def redacted_env(text: str) -> str:
+    """join/env for the logs: the bootstrap token never leaves the machine
+    (formation.md, threat model)."""
+    return "".join(f"{line.partition('=')[0]}=(redacted)\n" if line.startswith("FELIX_BOOTSTRAP_TOKEN=") else f"{line}\n"
+                   for line in text.splitlines())
+
+
+def verdict(ms: list[Machine], consoles: dict[str, list[dict]], approvals: dict[str, str],
+            data: dict[str, dict], zeroed: dict[str, bool]) -> list[str]:
+    """Every check, on what the run gathered: each machine's console
+    records, the Approve each core join got (`done` or why not), and from
+    its data partition `env` (join/env), `formed` (form/formed) and
+    `outputs` (its services' output, by service)."""
+    errors = []
+    for m in ms:
+        recs = consoles.get(m.name, [])
+        errors += [f"{m.name}: {e}" for e in jt.join_errors(recs)]
+        if not zeroed.get(m.name, False):
+            errors.append(f"{m.name}: the config partition is not zeroed after the join")
+        if m.role == "core":
+            if approvals.get(m.name) != "done":
+                errors.append(f"{m.name}: its join was not approved ({approvals.get(m.name, 'no fingerprint shown')})")
+            errors += [f"{m.name}: {e}" for e in jt.join_errors(recs, FORM)]
+        d = data.get(m.name, {})
+        errors += env_errors(m, ms, d.get("env"))
+        outputs = d.get("outputs", {})
+        if m.role == "core":
+            errors += registered_errors(m, outputs.get(BROKER[m.role], ""))
+        errors += exchange_errors(m, outputs)
+    errors += form_errors({m.name: data.get(m.name, {}).get("formed") for m in ms if m.role == "core"})
+    return errors
+
+
+# --- a machine cannot grant -------------------------------------------------------
+
+def grant_attempts(node: str) -> list[tuple[str, str, dict]]:
+    """What a machine tries to write, each with the right Felix wants for
+    it: its own role over the whole cluster, and the operators' role for
+    its own group (formation.md, "A storage machine joined after
+    formation")."""
+    return [
+        ("a rule", "rbac/policies",
+         {"subject": f"role:node-{node}", "object": "cluster:*", "action": "rbac.policy.manage"}),
+        ("a grouping", "rbac/groupings",
+         {"user": f"group:{ISSUER_NAME}#node-{node}", "role": "role:ninelives.operator"}),
+    ]
+
+
+def refusal_errors(m: Machine, got: dict[str, str]) -> list[str]:
+    """Why the machine's attempts do not show it cannot grant: each must
+    have been answered 403. A 401 means the token or certificate was not
+    taken, which shows nothing about the role."""
+    if "read" in got:
+        return [f"{m.name}: its own token was not tried: {got['read']}"]
+    errors = []
+    for what, _, _ in grant_attempts(m.name):
+        answer = got.get(what, "not tried")
+        if answer != "403":
+            errors.append(f"{m.name}: its own token writing {what} at the control plane got {answer}, not 403")
+    return errors
+
+
+def ask(url: str, path: str, body: dict, headers: dict, ctx: ssl.SSLContext) -> tuple[int, bytes]:
+    """One JSON POST to the control plane at `url`: its status and body."""
+    parsed = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, context=ctx, timeout=30)
+    try:
+        conn.request("POST", path, body=json.dumps(body), headers={"Content-Type": "application/json", **headers})
+        answer = conn.getresponse()
+        return answer.status, answer.read()
+    finally:
+        conn.close()
+
+
+def try_grants(m: Machine, tenant: str, url: str, refresh: str, cert: pathlib.Path, key: pathlib.Path,
+               ca: pathlib.Path) -> dict[str, str]:
+    """A token for the machine from its broker's refresh token, as the broker
+    gets one, then each of `grant_attempts` with it at the control plane at
+    `url`, over TLS with the machine's client certificate, the server checked
+    against the cluster root: what each was answered, by status."""
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(ca))
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(str(cert), str(key))
+    try:
+        status, answer = ask(url, f"/v1/tenants/{tenant}/token/refresh",
+                             {"refresh_token": refresh.strip(), "audience": "felix-controlplane"}, {}, ctx)
+        if status != 200:
+            return {"read": f"its refresh token was answered {status}"}
+        token = json.loads(answer)["felix_token"]
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as e:
+        return {"read": f"its refresh token got no token ({type(e).__name__})"}
+    got = {}
+    for what, path, body in grant_attempts(m.name):
+        try:
+            status, _ = ask(url, f"/v1/tenants/{tenant}/{path}", body, {"Authorization": f"Bearer {token}"}, ctx)
+            got[what] = str(status)
+        except (OSError, http.client.HTTPException) as e:
+            got[what] = f"no answer ({type(e).__name__}: {e})"
+    return got
+
+
+# --- vms: the machines, inside the pinned container ------------------------------
+
+def vms(args: argparse.Namespace) -> int:
+    """Boot, power off and stop machines as the host asks in ctl/: a file
+    boot-<name>-<run> (JSON: disk, tap, byte, memory) boots that disk;
+    stop-<name>-<run> presses its power button, and kills it
+    POWER_OFF_WAIT later;
+    quit presses every power button and ends once all are off. When a
+    machine's qemu exits, exited-<name>-<run> holds its status."""
+    out, ctl = args.out, args.work / "ctl"
+    out.mkdir(parents=True, exist_ok=True)
+    ctl.mkdir(parents=True, exist_ok=True)
+    accel = bi.pick_accel("auto", os.access("/dev/kvm", os.R_OK | os.W_OK))
+    running: dict[str, tuple[str, subprocess.Popen, float | None]] = {}
+    seen: set[str] = set()
+    (ctl / "ready").write_text(accel + "\n")
+    quitting = None
+    while True:
+        for f in sorted(ctl.glob("boot-*")) if quitting is None else []:
+            key = f.name[len("boot-"):]
+            if key in seen:
+                continue
+            req = json.loads(f.read_text())
+            if req["name"] in running:
+                continue  # its last run is still going: wait for it to exit
+            seen.add(key)
+            vars_ = args.work / f"vars-{req['name']}.fd"
+            if not vars_.exists():
+                shutil.copyfile(args.ovmf_vars, vars_)
+            (args.work / f"qmp-{req['name']}.sock").unlink(missing_ok=True)
+            cmd = bi.qemu_command(args.qemu, accel, args.work / req["disk"], args.ovmf_code, vars_,
+                                  out / f"serial-{key}.log", snapshot=False, arch=args.arch,
+                                  qmp=args.work / f"qmp-{req['name']}.sock", nic=(req["tap"], req["byte"]),
+                                  memory_mib=req["memory"])
+            print(f"+ {key}:", " ".join(cmd), flush=True)
+            with (out / f"qemu-{key}.stderr").open("wb") as err:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=err, stderr=err)
+            running[req["name"]] = (key, proc, None)
+            (ctl / f"started-{key}").write_text(accel + "\n")
+        for name, (key, p, stopping) in list(running.items()):
+            if p.poll() is not None:
+                print(f"{key} exited {p.returncode}", flush=True)
+                (ctl / f"exited-{key}").write_text(f"{p.returncode}\n")
+                del running[name]
+            elif stopping is None and ((ctl / f"stop-{key}").exists() or quitting is not None):
+                why = bi.qmp_powerdown(args.work / f"qmp-{name}.sock")
+                print(f"{key}: power button {'pressed' if why is None else why}", flush=True)
+                running[name] = (key, p, time.monotonic())
+            elif stopping is not None and time.monotonic() - stopping > POWER_OFF_WAIT:
+                print(f"{key}: no power off in {POWER_OFF_WAIT} s, killed", flush=True)
+                p.kill()
+                p.wait()
+        if quitting is None and (ctl / "quit").exists():
+            quitting = time.monotonic()
+        if quitting is not None and not running:
+            break
+        time.sleep(0.2)
+    os.system(f"chmod -R a+rX {out} {ctl}")
+    return 0
+
+
+# --- run: the host's part -----------------------------------------------------------
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def sh(*cmd: str, check: bool = True, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, check=check, **kw)
+
+
+def within(seconds: float, what, every: float = 2.0):
+    deadline = time.monotonic() + seconds
+    while True:
+        got = what()
+        if got or time.monotonic() >= deadline:
+            return got
+        time.sleep(every)
+
+
+def partition(disk: pathlib.Path, name: str) -> dict:
+    parts = [p for p in ci.read_gpt(disk) if p["name"] == name]
+    if len(parts) != 1:
+        raise ValueError(f"{disk.name}: not one {name} partition")
+    return parts[0]
+
+
+def zeroed(disk: pathlib.Path) -> bool:
+    part = partition(disk, "ninelives-config")
+    with disk.open("rb") as f:
+        f.seek(part["offset"])
+        return not any(f.read(part["size"]))
+
+
+class Run:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.work, self.out = args.work, args.out
+        self.shared = self.work / "shared"
+        self.ctl = self.shared / "ctl"
+        self.vms_out = self.shared / "vms"
+        self.state = self.work / "ceremony"
+        self.configs = self.work / "configs"
+        self.ms = machines(args.founders, args.storage)
+        self.runs: dict[str, int] = {}
+        self.tokens: dict[str, str] = {}
+        self.approvals: dict[str, str] = {}
+        self.container = f"ninelives-formation-{os.getpid()}"
+        self.dhcp: dhcp_server.Server | None = None
+        self.refused: dict[str, dict[str, str]] = {}
+
+    # the ceremony
+
+    def ceremony(self, *argv: str) -> str:
+        p = subprocess.run([str(self.args.ceremony_bin), *argv, "--state", str(self.state)],
+                           capture_output=True, text=True, timeout=60)
+        if p.returncode != 0:
+            raise RuntimeError(f"nl-test-ceremony {argv[0]}: {p.stderr.strip()}")
+        return p.stdout.strip()
+
+    def admin(self, *argv: str) -> str:
+        """An Admin command, tried again while the issuer cannot be reached:
+        serving starts a moment after its record."""
+        last = None
+        for _ in range(ADMIN_TRIES):
+            try:
+                return self.ceremony(*argv)
+            except RuntimeError as e:
+                last = e
+                if "could not reach the issuer" not in str(e):
+                    raise
+                time.sleep(ADMIN_EVERY)
+        raise RuntimeError(f"{last}, {ADMIN_TRIES} times")
+
+    # disks and machines
+
+    def disk(self, m: Machine) -> pathlib.Path:
+        return self.shared / m.disk
+
+    def serial(self, m: Machine) -> pathlib.Path:
+        return self.vms_out / f"serial-{m.name}-{self.runs.get(m.name, 0)}.log"
+
+    def console(self, m: Machine) -> list[dict]:
+        f = self.serial(m)
+        return records(bi.read_log(f)) if f.is_file() else []
+
+    def boot(self, m: Machine) -> None:
+        run = self.runs.get(m.name, 0) + 1
+        self.runs[m.name] = run
+        key = f"{m.name}-{run}"
+        req = {"name": m.name, "disk": m.disk, "tap": m.tap, "byte": m.byte, "memory": MEMORY_MIB[m.role]}
+        tmp = self.ctl / f".boot-{key}"
+        tmp.write_text(json.dumps(req))
+        tmp.rename(self.ctl / f"boot-{key}")
+        if not within(60, lambda: (self.ctl / f"started-{key}").exists(), every=0.5):
+            raise RuntimeError(f"{key} did not start; see vms.log")
+        log(f"{key} booting")
+
+    def exited(self, m: Machine) -> bool:
+        return (self.ctl / f"exited-{m.name}-{self.runs.get(m.name, 0)}").exists()
+
+    def power_off(self, m: Machine) -> None:
+        key = f"{m.name}-{self.runs[m.name]}"
+        (self.ctl / f"stop-{key}").write_text("")
+        if not within(STOP_WAIT, lambda: self.exited(m), every=1):
+            raise RuntimeError(f"{key} did not power off")
+        log(f"{key} powered off")
+
+    # network
+
+    def net_up(self) -> None:
+        sh("ip", "link", "add", BRIDGE, "type", "bridge")
+        sh("ip", "addr", "add", f"{HOST}/{PREFIX}", "dev", BRIDGE)
+        sh("ip", "link", "set", BRIDGE, "up")
+        for m in [issuer_machine(), *self.ms]:
+            sh("ip", "tuntap", "add", "dev", m.tap, "mode", "tap")
+            sh("ip", "link", "set", m.tap, "master", BRIDGE)
+            sh("ip", "link", "set", m.tap, "up")
+        # Docker's FORWARD policy is DROP, and with br_netfilter loaded
+        # bridged frames pass through it: let the machines reach one another.
+        sh("iptables", "-I", "FORWARD", "-i", BRIDGE, "-o", BRIDGE, "-j", "ACCEPT", check=False)
+        dhcp_log = self.out / "dhcp.log"
+
+        def note(line: str) -> None:
+            with dhcp_log.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+
+        self.dhcp = dhcp_server.Server(BRIDGE, HOST, PREFIX, leases(self.ms), log=note).start()
+
+    def net_down(self) -> None:
+        if self.dhcp is not None:
+            self.dhcp.stop()
+            self.dhcp = None
+        sh("iptables", "-D", "FORWARD", "-i", BRIDGE, "-o", BRIDGE, "-j", "ACCEPT", check=False, capture_output=True)
+        for m in [issuer_machine(), *self.ms]:
+            sh("ip", "link", "del", m.tap, check=False, capture_output=True)
+        sh("ip", "link", "del", BRIDGE, check=False, capture_output=True)
+
+    def supervisor(self) -> subprocess.Popen:
+        container = sh("sed", "-n", 's/^image = "\\(.*\\)"/\\1/p', str(REPO / "images" / "tools.toml"),
+                       capture_output=True, text=True).stdout.strip()
+        cmd = ["docker", "run", "--rm", "--name", self.container, "--network", "host",
+               "--device", "/dev/kvm", "--device", "/dev/net/tun", "--cap-add", "NET_ADMIN",
+               "-e", "NL_ARCH=x86_64", "-v", f"{REPO}:/src:ro", "-v", f"{self.shared}:/shared",
+               container, "/src/scripts/boot-run.sh", "formation", "--work", "/tmp/work", "--disks", "/shared",
+               "--out", "/shared/vms"]
+        if not os.path.exists("/dev/kvm"):
+            cmd.remove("--device")
+            cmd.remove("/dev/kvm")
+        log("starting the machines' container: " + " ".join(cmd))
+        with (self.out / "vms.log").open("wb") as out:
+            return subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
+
+    # the steps
+
+    def issuer_provisioned(self) -> None:
+        iss = issuer_machine()
+        log(self.ceremony("request", *request_args(self.ms)))
+        jt.write_config(self.disk(iss), (self.state / "request").read_bytes())
+        self.boot(iss)
+        block = within(ISSUER_TIMEOUT, lambda: block_text(self.console(iss)) or self.exited(iss) and "exited")
+        if not block or block == "exited":
+            raise RuntimeError(f"the issuer showed no provisioning block within {ISSUER_TIMEOUT} s")
+        (self.work / "block").write_text(block)
+        log(self.ceremony("answer", "--block", str(self.work / "block")))
+        self.power_off(iss)
+        jt.write_config(self.disk(iss), (self.state / "answer").read_bytes())
+        self.boot(iss)
+
+        def serving():
+            recs = self.console(iss)
+            return provisioned(recs) or failed(recs, PROVISION) and "failed" or self.exited(iss) and "exited"
+
+        got = within(ISSUER_TIMEOUT, serving)
+        if got is not True:
+            raise RuntimeError(f"the issuer is not serving ({got or 'timed out'})")
+        log("issuer provisioned and serving")
+
+    def tokens_made(self) -> None:
+        self.configs.mkdir(mode=0o700)
+        for m in self.ms:
+            said = self.admin("make-token", "--role", m.role, "--node", m.name, "--address", m.address,
+                              "--out", str(self.configs / m.name))
+            role, token, node = token_line(said)
+            if (role, node) != (m.role, m.name):
+                raise RuntimeError(f"make-token for {m.name} said {said!r}")
+            self.tokens[m.name] = token
+            log(f"{m.role} token for {m.name} at {m.address}")
+        founders = [m.name for m in self.ms if m.role == "core"]
+        log(self.admin("form", *[x for n in founders for x in ("--node", n)]))
+
+    def joined(self) -> str | None:
+        """Boot every machine with its config, approve each core join from
+        its console, and wait for every join to finish."""
+        for m in self.ms:
+            jt.write_config(self.disk(m), (self.configs / m.name).read_bytes())
+        for m in self.ms:
+            self.boot(m)
+
+        def done():
+            for m in self.ms:
+                recs = self.console(m)
+                if m.role == "core" and m.name not in self.approvals and (fp := fingerprint(recs)):
+                    try:
+                        log(self.admin("approve", "--token", self.tokens[m.name], "--fingerprint", fp))
+                        self.approvals[m.name] = "done"
+                    except RuntimeError as e:
+                        self.approvals[m.name] = str(e)
+                        return f"approving {m.name}: {e}"
+                if failed(recs, JOIN):
+                    return f"{m.name}'s join failed"
+                if self.exited(m):
+                    return f"{m.name} powered off"
+            return all(exited_zero(self.console(m), JOIN) for m in self.ms)
+
+        got = within(JOIN_TIMEOUT, done, every=3)
+        if got is not True:
+            return f"the joins did not all finish ({got or f'{JOIN_TIMEOUT} s'})"
+        log("every machine joined")
+        cores = [m for m in self.ms if m.role == "core"]
+
+        def formed():
+            for m in cores:
+                if failed(self.console(m), FORM):
+                    return f"{m.name}'s form failed"
+            return all(exited_zero(self.console(m), FORM) for m in cores)
+
+        got = within(FORM_TIMEOUT, formed, every=3)
+        if got is not True:
+            return f"the founders did not all form ({got or f'{FORM_TIMEOUT} s'})"
+        log(f"every founder's form exited 0; {SETTLE} s for the brokers and the renewal helpers")
+        time.sleep(SETTLE)
+        return None
+
+    def machine_cannot_grant(self) -> None:
+        """The first storage machine powered off, its broker's own refresh
+        token and client certificate read from its data partition, and both
+        used at the first founder's control plane, which is still up."""
+        m = next(x for x in self.ms if x.role == "storage")
+        self.power_off(m)
+        creds = pathlib.Path(tempfile.mkdtemp(prefix="formation-creds-"))
+        try:
+            with self.mounted(m) as data:
+                for rel in (MACHINE_REFRESH, MACHINE_CERT, MACHINE_KEY, CLUSTER_CA):
+                    src = data / rel
+                    if not src.is_file():
+                        self.refused[m.name] = {"read": f"{rel} is missing"}
+                        return
+                    shutil.copyfile(src, creds / pathlib.Path(rel).name)
+                    os.chmod(creds / pathlib.Path(rel).name, 0o600)
+            refresh = (creds / pathlib.Path(MACHINE_REFRESH).name).read_text()
+            env = cluster_env(self.ms)
+            self.refused[m.name] = try_grants(
+                m, env["FELIX_AUTH_TENANT"], env["FELIX_CONTROLPLANE_URL"], refresh,
+                creds / pathlib.Path(MACHINE_CERT).name, creds / pathlib.Path(MACHINE_KEY).name,
+                creds / pathlib.Path(CLUSTER_CA).name)
+            log(f"{m.name}'s own token writing a rule and a grouping: {self.refused[m.name]}")
+        finally:
+            shutil.rmtree(creds, ignore_errors=True)
+
+    # after the run
+
+    def mounted(self, m: Machine):
+        run = self
+
+        class Mount:
+            def __enter__(self):
+                part = partition(run.disk(m), "ninelives-data")
+                self.loop = sh("losetup", "--find", "--show", "--read-only", "--offset", str(part["offset"]),
+                               "--sizelimit", str(part["size"]), str(run.disk(m)),
+                               capture_output=True, text=True).stdout.strip()
+                self.dir = pathlib.Path(tempfile.mkdtemp(prefix=f"formation-{m.name}-"))
+                sh("mount", "-t", "ext4", "-o", "ro,noload", self.loop, str(self.dir))
+                return self.dir
+
+            def __exit__(self, *exc):
+                sh("umount", str(self.dir), check=False)
+                sh("losetup", "-d", self.loop, check=False)
+                self.dir.rmdir()
+
+        return Mount()
+
+    def gathered(self, m: Machine) -> dict:
+        """What the machine wrote: join/env, form/formed and its services'
+        output, copied to the out directory with the bootstrap token taken
+        out."""
+        dest = self.out / m.name
+        dest.mkdir(parents=True, exist_ok=True)
+        got: dict = {"outputs": {}}
+        with self.mounted(m) as data:
+            out = data / "init" / "output"
+            for f in sorted(out.iterdir()) if out.is_dir() else []:
+                if f.is_file() and not f.name.endswith(".1"):
+                    text = f.read_text(errors="replace")
+                    older = out / f"{f.name}.1"
+                    if older.is_file():
+                        text = older.read_text(errors="replace") + text
+                    got["outputs"][f.name] = text
+                    (dest / f.name).write_text(text)
+            for key, rel in (("env", "join/env"), ("formed", "form/formed"), ("role", "join/role")):
+                f = data / rel
+                got[key] = f.read_text(errors="replace") if f.is_file() else None
+            if got["env"] is not None:
+                (dest / "join-env").write_text(redacted_env(got["env"]))
+            if got["formed"] is not None:
+                (dest / "form-formed").write_text(got["formed"])
+        return got
+
+    def report(self, bad: bool) -> None:
+        def tail(path: pathlib.Path, keep: int) -> None:
+            text = scrubbed(path.read_text(errors="replace")).splitlines() if path.is_file() else ["(missing)"]
+            print(f"--- {path.name}, last {keep} lines", flush=True)
+            print("\n".join(text[-keep:]), flush=True)
+
+        tail(self.out / "vms.log", 30)
+        tail(self.out / "dhcp.log", 10)
+        for f in sorted(self.out.glob("serial-*.log")):
+            tail(f, 40 if bad else 10)
+        if bad:
+            # What each service said, which the console doesn't have: only
+            # these say why a check failed.
+            for m in self.ms:
+                for f in sorted((self.out / m.name).glob("*")):
+                    if f.name != "join-env":
+                        print(f"{m.name}, ", end="")
+                        tail(f, 15)
+
+    def main(self) -> int:
+        start = time.monotonic()
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.ctl.mkdir(parents=True, exist_ok=True)
+        self.vms_out.mkdir(parents=True, exist_ok=True)
+        sh("cp", "--sparse=always", str(self.args.issuer_image), str(self.disk(issuer_machine())))
+        for m in self.ms:
+            sh("cp", "--sparse=always", str(self.args.image), str(self.disk(m)))
+        log(f"{len(self.ms) + 1} disks: the issuer, {', '.join(m.name for m in self.ms)}")
+        self.net_up()
+        vms, why = None, None
+        try:
+            vms = self.supervisor()
+            within(PREPARE_TIMEOUT, lambda: (self.ctl / "ready").exists() or vms.poll() is not None)
+            if not (self.ctl / "ready").exists():
+                raise RuntimeError("the machines' container did not start; see vms.log")
+            log(f"machines' container ready: {(self.ctl / 'ready').read_text().strip()}")
+            self.issuer_provisioned()
+            self.tokens_made()
+            why = self.joined()
+            if why is None:
+                self.machine_cannot_grant()
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+            why = f"{type(e).__name__}: {e}"
+        finally:
+            (self.ctl / "quit").write_text("")
+            if vms is not None:
+                try:
+                    vms.wait(STOP_WAIT + 60)
+                except subprocess.TimeoutExpired:
+                    sh("docker", "kill", self.container, check=False, capture_output=True)
+                    vms.wait()
+            self.net_down()
+        for f in self.vms_out.glob("*"):
+            if f.is_file():
+                shutil.copyfile(f, self.out / f.name)
+        consoles, data, zeros = {}, {}, {}
+        for m in self.ms:
+            logs = [self.vms_out / f"serial-{m.name}-{n}.log" for n in range(1, self.runs.get(m.name, 0) + 1)]
+            consoles[m.name] = [r for f in logs if f.is_file() for r in records(bi.read_log(f))]
+            try:
+                zeros[m.name] = zeroed(self.disk(m))
+                data[m.name] = self.gathered(m)
+            except (subprocess.CalledProcessError, OSError, ValueError) as e:
+                print(f"{m.name}: could not read its data partition: {e}", flush=True)
+        if why is not None:
+            errors = [why]
+        else:
+            errors = verdict(self.ms, consoles, self.approvals, data, zeros)
+            storage = next(x for x in self.ms if x.role == "storage")
+            errors += refusal_errors(storage, self.refused.get(storage.name, {}))
+            if not zeroed(self.disk(issuer_machine())):
+                errors.append("the issuer's config partition is not zeroed after provisioning")
+        os.system(f"chmod -R a+rX {self.out}")
+        self.report(bool(errors))
+        open_ = {m.name: registration(m, data.get(m.name, {}).get("outputs", {}).get(BROKER[m.role], ""))
+                 for m in self.ms if m.role == "storage"}
+        result = {"ok": not errors, "seconds": round(time.monotonic() - start),
+                  "founders": self.args.founders, "storage": self.args.storage,
+                  **({"errors": errors} if errors else {}), "open": open_,
+                  "machine_grants": self.refused, "waiting": WAITING}
+        print("formation-result: " + json.dumps(result), flush=True)
+        return 0 if not errors else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    for flag in ("--image", "--issuer-image", "--ceremony-bin", "--out"):
+        r.add_argument(flag, type=pathlib.Path, required=True)
+    r.add_argument("--work", type=pathlib.Path)
+    r.add_argument("--founders", type=int, default=1, choices=FOUNDERS)
+    r.add_argument("--storage", type=int, default=1)
+    v = sub.add_parser("vms")
+    for flag in ("--work", "--out", "--ovmf-code", "--ovmf-vars"):
+        v.add_argument(flag, type=pathlib.Path, required=True)
+    v.add_argument("--qemu", required=True)
+    v.add_argument("--arch", default="x86_64", choices=sorted(bi.MACHINES))
+    args = parser.parse_args()
+    if args.cmd == "vms":
+        return vms(args)
+    if os.geteuid() != 0:
+        raise SystemExit("run needs root: the bridge, the taps, the DHCP server and the data partitions' mounts")
+    for flag in ("image", "issuer_image", "ceremony_bin", "out"):
+        setattr(args, flag, getattr(args, flag).resolve())
+    machines(args.founders, args.storage)
+    if args.work is None:
+        args.work = pathlib.Path(tempfile.mkdtemp(prefix="ninelives-formation-"))
+    args.work.mkdir(parents=True, exist_ok=True)
+    args.work = args.work.resolve()
+    with contextlib.suppress(FileExistsError):
+        args.out.mkdir(parents=True)
+    return Run(args).main()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

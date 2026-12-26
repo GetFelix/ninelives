@@ -1,10 +1,11 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is dedupe.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/remove-duplicates"
 version = "1.0.0"
 name = "Remove duplicates"
 summary = "Passes a record on once and drops the ones like it for a while."
 licence = "MIT"
+category = "routing"
 for = ["home", "company"]
 needs-client = 1
 
@@ -14,7 +15,7 @@ level = 12
 [[program]]
 name = "dedupe"
 kind = "stream"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:cc48fd8d52ee70fabb180a2769523b107236228fb698da2c0761522411fbccef"
 
 [program.names]
 in = { read = "?", label = "Records" }

@@ -28,7 +28,7 @@ fn cluster() -> MemLog {
     log.put("wl.stats.out", 0, claim(1, None, "node-a"));
     log.put("wl.stats.out", 1, output(1, 7, b"warm"));
     held(&mut log, "stats", "node-a", 1);
-    let node = br#"{"version":"0.2.0-preview.3","max_workloads":8,"held":1}"#;
+    let node = br#"{"version":"0.2.0-preview.4","max_workloads":8,"held":1}"#;
     cached(&mut log, "nodes", "node-a", node.to_vec());
     log
 }
@@ -170,19 +170,18 @@ fn one_unreadable_workload_does_not_hide_the_others() {
     assert!(matches!(stats.found, Err(Unread::Records(why)) if why.contains("lease")));
 }
 
+/// A snapshot of the state after input `input`.
+fn snap(input: u64) -> Vec<u8> {
+    let header = SnapshotHeader {
+        input_offset: input,
+        ..Default::default()
+    };
+    snapshot::encode(header, 1, b"state")
+}
+
 #[test]
 fn a_snapshot_is_read_once_until_the_stream_moves() {
     let mut log = cluster();
-    let snap = |input| {
-        snapshot::encode(
-            SnapshotHeader {
-                input_offset: input,
-                ..Default::default()
-            },
-            1,
-            b"state",
-        )
-    };
     log.put("wl.stats.snap", 0, snap(7));
     let memory = Memory::default();
     let behind = |log: &MemLog| {
@@ -197,8 +196,11 @@ fn a_snapshot_is_read_once_until_the_stream_moves() {
     };
     let first = cost(&log);
     assert_eq!(cost(&log), first - 1);
+    // A stamp is no snapshot, and the one before it still counts.
+    log.put("wl.stats.snap", 1, snapshot::encode_stamp(1, 7, 1));
+    assert_eq!(behind(&log), range(0, 1));
     // It took input 8 and wrote nothing, which only the snapshot shows.
-    log.put("wl.stats.snap", 1, snap(8));
+    log.put("wl.stats.snap", 2, snap(8));
     assert_eq!(behind(&log), range(0, 0));
 }
 
@@ -225,4 +227,120 @@ fn a_workload_whose_stream_is_not_served_does_not_hold_up_the_rest() {
     assert_eq!(took, ROW_WITHIN);
     assert!(matches!(row(&log, "idle").found, Err(Unread::Read(_))));
     assert_eq!(standing_of(&log, "stats").state, State::Running);
+}
+
+/// It has a spec, a lease or none, and no stream yet.
+#[test]
+fn a_workload_just_started_is_starting_and_not_unread() {
+    let mut log = cluster();
+    let idle = standing_of(&log, "idle");
+    assert_eq!((idle.state, idle.outputs), (State::Waiting, 0));
+    assert_eq!(idle.behind, range(9, 9));
+    // A machine has it. That it has no output stream may be a broker that just
+    // came up, so what it has left to do is not known.
+    held(&mut log, "idle", "node-a", 0);
+    let idle = standing_of(&log, "idle");
+    assert_eq!((idle.state, idle.behind), (State::Claiming, None));
+    log.streams.insert("wl.idle.out".into(), Vec::new());
+    assert_eq!(standing_of(&log, "idle").behind, range(9, 9));
+    // Its input is new too.
+    log.cache.insert("new".into(), spec("new", &["wl.new.in"]));
+    let new = standing_of(&log, "new");
+    assert_eq!((new.state, new.behind), (State::Waiting, range(0, 0)));
+}
+
+/// A broker that just came up can say there is no such stream.
+#[test]
+fn a_stream_with_records_is_not_taken_for_a_new_one() {
+    let log = cluster();
+    let memory = Memory::default();
+    let found = |id: &str| {
+        let found = run(look(&log, &memory)).unwrap();
+        found.workloads.into_iter().find(|w| w.id == id).unwrap()
+    };
+    assert!(found("stats").found.is_ok());
+    let mut unserved = log.unserved.borrow_mut();
+    unserved.insert("wl.stats.out".to_owned(), 1);
+    drop(unserved);
+    let unread = Err(Unread::Read(ReadError::Unassigned));
+    assert_eq!(found("stats").found, unread);
+    assert!(found("stats").found.is_ok());
+}
+
+/// It has read from a stream that Felix says is not there, as of one that was
+/// deleted. How far behind it is is not known, and the rest of its row is.
+#[test]
+fn an_input_that_is_gone_hides_only_how_far_behind_it_is() {
+    let mut log = cluster();
+    let both = spec("both", &["sensors.temp", "sensors.humidity"]);
+    log.cache.insert("both".into(), both);
+    log.put("sensors.humidity", 4, b"40".to_vec());
+    let mut next = [0, 4];
+    let entry = Entry {
+        input: 0,
+        offset: 7,
+        timestamp_micros: 0,
+    };
+    let merged = merge::encode_entry(1, entry, &mut next);
+    log.put("wl.both.merge", 3, merged);
+    log.put("wl.both.out", 0, output(1, 3, b"x"));
+    assert!(row(&log, "both").found.is_ok());
+    for (id, stream) in [
+        ("stats", "sensors.temp"),
+        ("both", "sensors.temp"),
+        ("both", "sensors.humidity"),
+        ("both", "wl.both.merge"),
+    ] {
+        let whole = standing_of(&log, id);
+        assert!(whole.behind.is_some());
+        // In a process that saw the stream, and in a new one.
+        let memory = Memory::default();
+        run(look(&log, &memory)).unwrap();
+        let hidden = log.streams.remove(stream).unwrap();
+        for memory in [memory, Memory::default()] {
+            let found = run(look(&log, &memory)).unwrap();
+            let row = found.workloads.into_iter().find(|w| w.id == id).unwrap();
+            let but_behind = Standing {
+                behind: None,
+                ..whole.clone()
+            };
+            assert_eq!(row.found, Ok(but_behind), "{id} without {stream}");
+        }
+        log.streams.insert(stream.to_owned(), hidden);
+    }
+    // It still says who is needed.
+    let failed = output::encode_failure(1, 5, ErrorClass::Poison, "bad step");
+    log.put("wl.stats.out", 2, failed);
+    log.versions
+        .insert(("workloads".to_owned(), "stats".to_owned()), 5);
+    // A snapshot alone shows it too.
+    log.streams.remove("sensors.temp");
+    log.put("wl.idle.out", 0, claim(1, None, "node-a"));
+    assert_eq!(standing_of(&log, "idle").behind, range(0, 0));
+    log.put("wl.idle.snap", 0, snap(8));
+    assert_eq!(standing_of(&log, "idle").behind, None);
+    let stats = standing_of(&log, "stats");
+    assert!(matches!(stats.state, State::Failed(_)), "{:?}", stats.state);
+    assert_eq!(stats.behind, None);
+}
+
+/// Whatever a broker says of the caches, a look does not show an empty
+/// cluster for it.
+#[test]
+fn caches_no_broker_was_given_are_no_empty_cluster() {
+    let log = MemLog {
+        broken: Some(ReadError::Unassigned),
+        ..cluster()
+    };
+    let found = run(look(&log, &Memory::default()));
+    assert_eq!(found, Err(ReadError::Unassigned));
+}
+
+#[test]
+fn the_name_service_is_the_systems_own() {
+    let mut log = cluster();
+    let names = spec("names", &["sys.names.in"]);
+    log.cache.insert("names".into(), names);
+    assert!(row(&log, "names").system);
+    assert!(!row(&log, "stats").system);
 }

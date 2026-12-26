@@ -1,10 +1,11 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is mask.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/mask-fields"
 version = "1.0.0"
 name = "Mask fields"
 summary = "Takes personal fields out of records, or puts a digest in their place, before others read them."
 licence = "MIT"
+category = "checks"
 for = ["home", "company"]
 needs-client = 1
 
@@ -14,8 +15,9 @@ level = 12
 [[program]]
 name = "mask"
 kind = "stream"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:4ff4eb346a7d767c22e1f9a52c357a5d0efef54e0b4e6bbee29fe73a0edc5f3f"
 one-of = [["keep", "remove", "hash"]]
+then-needs = [["hash", "salt"]]
 
 [program.names]
 in = { read = "?", label = "Records" }
@@ -47,6 +49,7 @@ type = "text"
 label = "Salt for the digests"
 help = "At least 16 characters nobody could guess. Whoever sees these settings can test guesses with it."
 default = "needed with digests"
+min = 16
 
 [[program.setting]]
 id = "key"

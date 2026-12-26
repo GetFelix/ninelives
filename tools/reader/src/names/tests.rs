@@ -225,11 +225,22 @@ fn a_refusal_is_told_from_a_record_that_does_not_decode() {
         run(read(&log)).unwrap_err(),
         Unread::Read {
             what: OUT.to_owned(),
-            error: ReadError::NoStream,
+            error: ReadError::Unassigned,
         }
     );
     log.put(OUT, 0, b"not a record".to_vec());
     assert!(matches!(run(read(&log)), Err(Unread::Records(_))));
+}
+
+#[test]
+fn a_stamp_after_the_rendering_is_passed_over() {
+    let mut log = running();
+    let at = put_change(&mut log, 0, 0, "root:/svc/a", Some("a"));
+    put_snapshot(&mut log, 0, 0, at, &tree_of(&[("root:/svc/a", "a")]), true);
+    log.put(SNAP, 2, snapshot::encode_stamp(1, 0, 1));
+    let read = read_ok(&log);
+    assert_eq!(streams(&read.tree), pairs(&[("root:/svc/a", "a")]));
+    assert_eq!((read.unrendered, read.folded), (None, 0));
 }
 
 #[test]

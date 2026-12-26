@@ -113,7 +113,7 @@ impl Feed {
             self.requests.read(),
         );
         together(&[
-            ("workloads", &|what| w.notice(what)),
+            ("programs", &|what| w.notice(what)),
             ("machines", &|what| m.notice(what)),
             ("requests", &|what| r.notice(what)),
         ])
@@ -127,7 +127,7 @@ impl Feed {
         let (w, m) = (self.workloads.read(), self.machines.read());
         let (n, v) = (self.names.read(), self.vms.read());
         together(&[
-            ("workloads", &|what| w.unless_current(what)),
+            ("programs", &|what| w.unless_current(what)),
             ("machines", &|what| m.unless_current(what)),
             ("names", &|what| n.unless_current(what)),
             ("virtual machines", &|what| v.unless_current(what)),
@@ -160,6 +160,10 @@ pub(crate) enum State {
 
 impl State {
     pub(crate) fn named(name: &str) -> Option<State> {
+        // How a start stands (src/start.rs), on a cluster that answers.
+        if name.starts_with("start-") {
+            return Some(State::Ready);
+        }
         Some(match name {
             "ready" => State::Ready,
             "empty" => State::Empty,
@@ -271,7 +275,7 @@ impl<T: Hollow> Read<T> {
         self.notice(what).filter(|_| !self.current())
     }
 
-    /// What to tell the person about `what` (such as "workloads"), unless it
+    /// What to tell the person about `what` (such as "programs"), unless it
     /// is current.
     pub(crate) fn notice(&self, what: &str) -> Option<Notice> {
         let (title, detail, bad) = match self {

@@ -16,6 +16,9 @@ pub struct Entry {
     pub name: String,
     pub summary: String,
     pub licence: String,
+    /// What kind of work it does, such as `alerts`, for clients to group by. A
+    /// client that has no words for one shows the id itself.
+    pub category: Option<String>,
     pub audience: Vec<Audience>,
     pub needs_client: i64,
     /// The felixd record level every node has to read.
@@ -108,6 +111,11 @@ pub struct Program {
     pub settings: Vec<Setting>,
     /// Sets of settings of which at least one is given.
     pub one_of: Vec<Vec<String>>,
+    /// Pairs of number settings of which the first is not over the second,
+    /// when both are given.
+    pub ordered: Vec<[String; 2]>,
+    /// Pairs of settings: with the first given, the second is needed.
+    pub then_needs: Vec<[String; 2]>,
 }
 
 /// A name a program sees, and what is behind it. So far each is a stream the
@@ -138,6 +146,10 @@ pub struct Setting {
     pub required: bool,
     /// What the module does when the setting is left out, for the form to show.
     pub default: Option<String>,
+    /// Of a text, the fewest characters.
+    pub least: Option<u32>,
+    /// Of a text, all that it can be, when it isn't any text. Two at least.
+    pub choices: Vec<String>,
 }
 
 /// What a setting holds, and so which control the form shows.
@@ -160,6 +172,8 @@ pub enum Kind {
     Fields,
     /// `value=output` pairs, separated by commas.
     Pairs,
+    /// The name of one output: 1 to 64 of `a-z`, `0-9` and `-`.
+    Output,
     /// A JSON object, such as a schema.
     Json,
 }
@@ -173,6 +187,7 @@ impl Kind {
             Kind::Field => "field",
             Kind::Fields => "fields",
             Kind::Pairs => "pairs",
+            Kind::Output => "output",
             Kind::Json => "json",
         }
     }

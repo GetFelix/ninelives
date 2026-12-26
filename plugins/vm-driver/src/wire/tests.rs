@@ -38,8 +38,8 @@ fn a_vm_entry() {
     assert_eq!(d.spec.disks.len(), 2);
     assert!(d.spec.disks[1].read_only && !d.spec.disks[1].boot);
     assert_eq!(
-        (d.spec.vars.as_str(), d.spec.disks[1].volume.as_str()),
-        ("vm-7f3c-vars", "vm-7f3c-data")
+        (d.spec.firmware.vars(), &d.spec.disks[1].source),
+        (Some("vm-7f3c-vars"), &Source::Volume("vm-7f3c-data".into()))
     );
     assert_eq!(d.spec.nics[1].mac.to_string(), "52:54:00:12:34:57");
     assert_eq!((d.spec.nics[0].vlan, d.spec.nics[1].vlan), (120, 4094));
@@ -60,6 +60,40 @@ fn a_vm_entry() {
     let d = vm_desired(&id(), 1, off.as_bytes()).unwrap();
     assert_eq!(d.power, Power::Off);
     assert!(d.spec.nics.is_empty() && d.spec.cloud_init.is_none());
+}
+
+/// An entry from before there was a choice reads as it did, so no VM restarts
+/// for it, and saying the same in words is the same spec.
+#[test]
+fn firmware_and_buses() {
+    let base: serde_json::Value = serde_json::from_str(VM).unwrap();
+    let read = |v: &serde_json::Value| vm_desired(&id(), 1, v.to_string().as_bytes());
+    let old = read(&base).unwrap().spec;
+    assert!(old.disks.iter().all(|d| d.bus == Bus::Virtio));
+    let mut v = base.clone();
+    v["spec"]["firmware"] = "uefi".into();
+    v["spec"]["disks"][0]["bus"] = "virtio".into();
+    assert_eq!(read(&v).unwrap().spec, old);
+
+    v["spec"]["firmware"] = "bios".into();
+    let e = read(&v).unwrap_err().to_string();
+    assert!(e.contains("no variables to keep"), "{e}");
+    v["spec"].as_object_mut().unwrap().remove("vars");
+    v["spec"]["disks"][0]["bus"] = "sata".into();
+    v["spec"]["disks"][1]["bus"] = "scsi".into();
+    let new = read(&v).unwrap().spec;
+    assert_eq!(new.firmware, Firmware::Bios);
+    assert_eq!((new.disks[0].bus, new.disks[1].bus), (Bus::Sata, Bus::Scsi));
+
+    v["spec"]["firmware"] = "uefi".into();
+    assert!(read(&v).is_err(), "no store");
+    v["spec"]["firmware"] = "coreboot".into();
+    assert!(read(&v).is_err());
+    v["spec"]["firmware"] = "bios".into();
+    v["spec"]["disks"][1]["bus"] = "sata".into();
+    assert!(read(&v).is_err(), "a read-only disk on SATA");
+    v["spec"]["disks"][1]["bus"] = "ide".into();
+    assert!(read(&v).is_err());
 }
 
 #[test]
@@ -167,4 +201,61 @@ fn statuses() {
     // Whether anything of it is here, for the placement controller.
     assert_eq!(status(Qemu::Absent, false)["here"], false);
     assert_eq!(status(Qemu::Running { version: 3 }, true)["here"], true);
+}
+
+const APP_VM: &str = r#"{
+  "format": 1,
+  "power": "on",
+  "spec": {
+    "vcpus": 2,
+    "memory_mib": 2048,
+    "vars": "vm-7f3c-vars",
+    "disks": [
+      {"image": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "namespace": "system", "serial": "runner", "read_only": true, "boot": true},
+      {"image": "abababababababababababababababababababababababababababababababab", "namespace": "acme", "serial": "c0", "read_only": true},
+      {"volume": "vm-7f3c-data", "serial": "v-data"}
+    ],
+    "app": {"volumes": ["data"], "format": 1, "containers": [{"name": "ocr", "disk": "c0"}]}
+  }
+}"#;
+
+#[test]
+fn an_app_vm_entry() {
+    let d = vm_desired(&id(), 2, APP_VM.as_bytes()).unwrap();
+    assert!(
+        matches!(&d.spec.disks[0].source, Source::Image { id, namespace } if id.starts_with("0f0f") && namespace == "system")
+    );
+    assert_eq!(
+        d.spec.disks[2].source,
+        Source::Volume("vm-7f3c-data".into())
+    );
+    // The description as the guest reads it: no spaces, keys in order.
+    assert_eq!(
+        d.spec.app.unwrap().description,
+        br#"{"containers":[{"disk":"c0","name":"ocr"}],"format":1,"volumes":["data"]}"#
+    );
+}
+
+#[test]
+fn an_app_entry_that_does_not_hold() {
+    // A disk names a volume and an image, or neither, or an image without
+    // its namespace, or a namespace for a volume.
+    for disk in [
+        r#"{"volume": "vm-7f3c-data", "image": "abababababababababababababababababababababababababababababababab", "serial": "c0", "read_only": true}"#,
+        r#"{"serial": "c0", "read_only": true}"#,
+        r#"{"image": "abababababababababababababababababababababababababababababababab", "serial": "c0", "read_only": true}"#,
+        r#"{"volume": "vm-7f3c-data", "namespace": "acme", "serial": "c0", "read_only": true}"#,
+    ] {
+        let entry = APP_VM.replace(r#"{"volume": "vm-7f3c-data", "serial": "v-data"}"#, disk);
+        assert!(vm_desired(&id(), 2, entry.as_bytes()).is_err(), "{disk}");
+    }
+    // An image disk that would be written.
+    let writable = APP_VM.replace(r#""serial": "c0", "read_only": true"#, r#""serial": "c0""#);
+    assert!(vm_desired(&id(), 2, writable.as_bytes()).is_err());
+    // An app beside cloud-init.
+    let both = APP_VM.replace(
+        r#""app":"#,
+        r#""cloud_init": {"user": "ops", "host_name": "web-1", "networks": []}, "app":"#,
+    );
+    assert!(vm_desired(&id(), 2, both.as_bytes()).is_err());
 }

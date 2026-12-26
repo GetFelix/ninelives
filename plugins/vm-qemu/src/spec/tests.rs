@@ -1,12 +1,17 @@
 use super::*;
 
+fn vars(id: impl Into<String>) -> Firmware {
+    Firmware::Uefi { vars: id.into() }
+}
+
 fn good() -> VmSpec {
     VmSpec {
         id: VmId::new("vm-1").unwrap(),
         vcpus: 2,
         memory_mib: 2048,
         disks: vec![Disk {
-            volume: "vm-root".into(),
+            bus: crate::Bus::Virtio,
+            source: Source::Volume("vm-root".into()),
             serial: "root".into(),
             read_only: false,
             boot: true,
@@ -15,8 +20,11 @@ fn good() -> VmSpec {
             mac: Mac::new([0x00, 0x50, 0x56, 1, 2, 3]).unwrap(),
             vlan: 120,
         }],
-        vars: "vm-vars".into(),
+        firmware: crate::Firmware::Uefi {
+            vars: "vm-vars".into(),
+        },
         cloud_init: None,
+        app: None,
     }
 }
 
@@ -45,7 +53,8 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
-                    volume: "vm-data".into(),
+                    bus: crate::Bus::Virtio,
+                    source: Source::Volume("vm-data".into()),
                     serial: "data".into(),
                     read_only: false,
                     boot: true,
@@ -59,7 +68,8 @@ fn each_refusal() {
         (
             |s| {
                 s.disks.push(Disk {
-                    volume: "vm-root".into(),
+                    bus: crate::Bus::Virtio,
+                    source: Source::Volume("vm-root".into()),
                     serial: "root".into(),
                     read_only: true,
                     boot: false,
@@ -67,16 +77,23 @@ fn each_refusal() {
             },
             SpecError::Serial,
         ),
-        (|s| s.vars = String::new(), SpecError::Volume),
-        (|s| s.vars = "Vars".into(), SpecError::Volume),
-        (|s| s.disks[0].volume = "x".repeat(65), SpecError::Volume),
-        (|s| s.disks[0].volume = "-root".into(), SpecError::Volume),
+        (|s| s.firmware = vars(String::new()), SpecError::Volume),
+        (|s| s.firmware = vars("Vars"), SpecError::Volume),
+        (
+            |s| s.disks[0].source = Source::Volume("x".repeat(65)),
+            SpecError::Volume,
+        ),
+        (
+            |s| s.disks[0].source = Source::Volume("-root".into()),
+            SpecError::Volume,
+        ),
         // The vars store on a disk's volume, or two disks on one.
-        (|s| s.vars = "vm-root".into(), SpecError::Volume),
+        (|s| s.firmware = vars("vm-root"), SpecError::Volume),
         (
             |s| {
                 s.disks.push(Disk {
-                    volume: "vm-root".into(),
+                    bus: crate::Bus::Virtio,
+                    source: Source::Volume("vm-root".into()),
                     serial: "data".into(),
                     read_only: true,
                     boot: false,
@@ -88,12 +105,145 @@ fn each_refusal() {
         (|s| s.nics[0].vlan = 4095, SpecError::Vlan),
         (|s| s.nics = vec![s.nics[0].clone(); 2], SpecError::Nics),
         (|s| s.nics = vec![s.nics[0].clone(); 5], SpecError::Nics),
+        // An image is read-only and named by its SHA-256.
+        (
+            |s| {
+                s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
+                    source: Source::Image {
+                        id: "ab".repeat(32),
+                        namespace: "system".into(),
+                    },
+                    serial: "c0".into(),
+                    read_only: false,
+                    boot: false,
+                })
+            },
+            SpecError::Image,
+        ),
+        (
+            |s| {
+                s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
+                    source: Source::Image {
+                        id: "AB".repeat(32),
+                        namespace: "system".into(),
+                    },
+                    serial: "c0".into(),
+                    read_only: true,
+                    boot: false,
+                })
+            },
+            SpecError::Image,
+        ),
+        (
+            |s| {
+                s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
+                    source: Source::Image {
+                        id: "ab".repeat(31),
+                        namespace: "system".into(),
+                    },
+                    serial: "c0".into(),
+                    read_only: true,
+                    boot: false,
+                })
+            },
+            SpecError::Image,
+        ),
+        (
+            |s| {
+                s.disks.push(Disk {
+                    bus: crate::Bus::Virtio,
+                    source: Source::Image {
+                        id: "ab".repeat(32),
+                        namespace: "Sys/tem".into(),
+                    },
+                    serial: "c0".into(),
+                    read_only: true,
+                    boot: false,
+                })
+            },
+            SpecError::Image,
+        ),
+        // An app's description, and never beside cloud-init.
+        (
+            |s| {
+                s.app = Some(App {
+                    description: Vec::new(),
+                })
+            },
+            SpecError::App,
+        ),
+        (
+            |s| {
+                s.app = Some(App {
+                    description: vec![b'a'; MAX_DESCRIPTION + 1],
+                })
+            },
+            SpecError::App,
+        ),
+        (
+            |s| {
+                s.app = Some(App {
+                    description: b"{\0}".to_vec(),
+                })
+            },
+            SpecError::App,
+        ),
+        (
+            |s| {
+                s.app = Some(App {
+                    description: b"{}".to_vec(),
+                });
+                s.disks[0].serial = "app".into();
+            },
+            SpecError::Serial,
+        ),
     ];
     for (i, (change, want)) in cases.into_iter().enumerate() {
         let mut s = good();
         change(&mut s);
         assert_eq!(s.check(), Err(want), "case {i}");
     }
+}
+
+#[test]
+fn bios_and_the_buses() {
+    let mut s = good();
+    s.firmware = Firmware::Bios;
+    assert_eq!(s.check(), Ok(()));
+    // It has no store, so no disk can be on the store's volume.
+    s.disks[0].source = Source::Volume("vm-vars".into());
+    assert_eq!(s.check(), Ok(()));
+
+    // The fence is on a volume, and with BIOS only a disk can be one.
+    s.disks[0].source = Source::Image {
+        id: "0f".repeat(32),
+        namespace: "system".into(),
+    };
+    s.disks[0].read_only = true;
+    assert_eq!(s.check(), Err(SpecError::NoVolume));
+    s.firmware = vars("vm-vars");
+    assert_eq!(s.check(), Ok(()));
+
+    let on = |bus, n: usize, read_only| {
+        let mut s = good();
+        s.disks = (0..n)
+            .map(|i| Disk {
+                bus,
+                source: Source::Volume(format!("v{i}")),
+                serial: format!("d{i}"),
+                read_only: read_only && i == 1,
+                boot: i == 0,
+            })
+            .collect();
+        s.check()
+    };
+    assert_eq!(on(Bus::Scsi, MAX_DISKS, true), Ok(()));
+    assert_eq!(on(Bus::Sata, MAX_SATA, false), Ok(()));
+    assert_eq!(on(Bus::Sata, MAX_SATA + 1, false), Err(SpecError::Sata));
+    assert_eq!(on(Bus::Sata, 2, true), Err(SpecError::Sata));
 }
 
 #[test]
@@ -104,4 +254,46 @@ fn ids_and_macs() {
     assert!(Mac::new([0; 6]).is_err());
     assert!(Mac::new([1, 0, 0, 0, 0, 1]).is_err());
     assert!(Mac::new([0xff; 6]).is_err());
+}
+
+#[test]
+fn an_app_s_description_disk_and_shared_images() {
+    let mut s = good();
+    s.app = Some(App {
+        description: vec![b'x'; MAX_DESCRIPTION],
+    });
+    // Two disks may name one image: it is never written.
+    for serial in ["c0", "c1"] {
+        s.disks.push(Disk {
+            bus: crate::Bus::Virtio,
+            source: Source::Image {
+                id: "0f".repeat(32),
+                namespace: "system".into(),
+            },
+            serial: serial.into(),
+            read_only: true,
+            boot: false,
+        });
+    }
+    assert_eq!(s.check(), Ok(()));
+    s.cloud_init = Some(crate::CloudInit {
+        user: "ops".into(),
+        ssh_keys: Vec::new(),
+        host_name: "web-1".into(),
+        networks: vec![crate::Addressing::Dhcp],
+    });
+    assert_eq!(s.check(), Err(SpecError::App));
+
+    let image = App {
+        description: b"{\"format\":1}".to_vec(),
+    }
+    .image();
+    assert_eq!(image.len(), 512);
+    assert_eq!(&image[..12], b"{\"format\":1}");
+    assert!(image[12..].iter().all(|b| *b == 0));
+    let full = App {
+        description: vec![b'x'; MAX_DESCRIPTION],
+    }
+    .image();
+    assert_eq!(full.len(), MAX_DESCRIPTION);
 }

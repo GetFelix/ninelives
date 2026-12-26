@@ -1,36 +1,43 @@
-//! The pages, in the sidebar's order.
+//! The pages. Where each one is, in the sidebar and among the tabs, is in
+//! `nav.rs`.
 
 mod access;
+mod activity;
 mod audit;
 mod capacity;
 mod cluster;
 mod create;
+mod library;
 mod machines;
 mod names;
 mod node;
 mod overview;
+mod programs;
 mod records;
 mod resource;
 mod run;
+mod start;
 mod stats;
 mod usage;
 mod why;
-mod workloads;
 
 pub(crate) use access::Access;
+pub(crate) use activity::Activity;
 pub(crate) use audit::Audit;
 pub(crate) use capacity::Capacity;
 pub(crate) use cluster::Cluster;
 pub(crate) use create::Create;
+pub(crate) use library::{Entry, Library};
 pub(crate) use machines::Machines;
 pub(crate) use names::Names;
 pub(crate) use node::Node;
 pub(crate) use overview::{Overview, needs};
+pub(crate) use programs::Programs;
 pub(crate) use resource::{Resource, Resources};
 pub(crate) use run::Run;
+pub(crate) use start::Start;
 pub(crate) use stats::Stats;
 pub(crate) use why::Why;
-pub(crate) use workloads::Workloads;
 
 use dioxus::prelude::*;
 
@@ -44,9 +51,13 @@ use crate::ui::Panel;
 pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
     Some(match route {
         Route::Overview {}
-        | Route::Workloads {}
+        | Route::Programs {}
         | Route::Why { .. }
+        | Route::Activity {}
         | Route::Run {}
+        | Route::Library { .. }
+        | Route::Entry { .. }
+        | Route::Start { .. }
         | Route::Names { .. } => {
             return None;
         }
@@ -91,7 +102,7 @@ pub(crate) fn NotYet(title: String, why: String) -> Element {
             p { style: "margin-bottom:0",
                 Link { to: Route::Overview {}, "Open Overview" }
                 " or "
-                Link { to: Route::Workloads {}, "Workloads" }
+                Link { to: Route::Programs {}, "Programs" }
                 "."
             }
         }

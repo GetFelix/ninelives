@@ -15,7 +15,10 @@
 use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, Result, bail};
-use nl_vm_qemu::{Addressing, CloudInit, Desired, Disk, Mac, Nic, Power, Qemu, VmId, VmSpec};
+use nl_vm_qemu::{
+    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Qemu, Source, VmId,
+    VmSpec,
+};
 use serde::Deserialize;
 
 /// The format of both entries this build reads.
@@ -80,10 +83,41 @@ enum PowerWire {
     Off,
 }
 
+/// `uefi` where the entry says nothing, as every entry did before there was
+/// a choice.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum FirmwareWire {
+    #[default]
+    Uefi,
+    Bios,
+}
+
+/// `virtio` where the entry says nothing.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum BusWire {
+    #[default]
+    Virtio,
+    Scsi,
+    Sata,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiskWire {
-    volume: String,
+    /// A volume the VM owns, or
+    #[serde(default)]
+    volume: Option<String>,
+    /// an image of kind `disk`, read-only (app-runner.md). Exactly one.
+    #[serde(default)]
+    image: Option<String>,
+    /// The image's namespace, the VM's own or `system`, which the
+    /// controller checked; only with `image`.
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    bus: BusWire,
     serial: String,
     #[serde(default)]
     read_only: bool,
@@ -129,12 +163,20 @@ struct CloudInitWire {
 struct SpecWire {
     vcpus: u16,
     memory_mib: u32,
-    vars: String,
+    #[serde(default)]
+    firmware: FirmwareWire,
+    /// The variable store's volume, with `uefi` only.
+    #[serde(default)]
+    vars: Option<String>,
     disks: Vec<DiskWire>,
     #[serde(default)]
     nics: Vec<NicWire>,
     #[serde(default)]
     cloud_init: Option<CloudInitWire>,
+    /// The app runner's description, as admission checked it
+    /// (app-runner.md, "The description").
+    #[serde(default)]
+    app: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -214,21 +256,50 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .spec
             .disks
             .into_iter()
-            .map(|d| Disk {
-                volume: d.volume,
-                serial: d.serial,
-                read_only: d.read_only,
-                boot: d.boot,
+            .map(|d| {
+                let source = match (d.volume, d.image, d.namespace) {
+                    (Some(v), None, None) => Source::Volume(v),
+                    (None, Some(id), Some(namespace)) => Source::Image { id, namespace },
+                    _ => bail!(
+                        "disk {:?} names neither or both of a volume and an image, \
+                         or an image without its namespace",
+                        d.serial
+                    ),
+                };
+                Ok(Disk {
+                    source,
+                    bus: match d.bus {
+                        BusWire::Virtio => Bus::Virtio,
+                        BusWire::Scsi => Bus::Scsi,
+                        BusWire::Sata => Bus::Sata,
+                    },
+                    serial: d.serial,
+                    read_only: d.read_only,
+                    boot: d.boot,
+                })
             })
-            .collect(),
+            .collect::<Result<_>>()?,
         nics: e
             .spec
             .nics
             .iter()
             .map(|n| mac(&n.mac).map(|mac| Nic { mac, vlan: n.vlan }))
             .collect::<Result<_>>()?,
-        vars: e.spec.vars,
+        firmware: match (e.spec.firmware, e.spec.vars) {
+            (FirmwareWire::Uefi, Some(vars)) => Firmware::Uefi { vars },
+            (FirmwareWire::Bios, None) => Firmware::Bios,
+            (FirmwareWire::Uefi, None) => bail!("a VM with UEFI has a volume for its variables"),
+            (FirmwareWire::Bios, Some(_)) => bail!("a VM with BIOS has no variables to keep"),
+        },
         cloud_init,
+        // Written back as serde_json writes a value: no spaces, keys in
+        // order, so the bytes the guest reads follow from the entry alone.
+        app: e
+            .spec
+            .app
+            .map(|a| serde_json::to_vec(&a).map(|description| App { description }))
+            .transpose()
+            .context("the app description")?,
     };
     spec.check()
         .map_err(|e| anyhow::anyhow!("VM {}: {e}", id.as_str()))?;

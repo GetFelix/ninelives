@@ -269,6 +269,7 @@ fn the_operator_s_files_are_checked_before_anything_is_dialled() {
         root: [0; 32],
         cert_file: cert.clone(),
         key_file: key.clone(),
+        people: vec!["127.0.0.1:7444".to_owned()],
     };
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
     let error = Tls::new(&conn).err().unwrap();
@@ -316,6 +317,7 @@ fn make(out: PathBuf) -> Ask {
         node: "node-7".to_owned(),
         lifetime: Some(30),
         source: Some(Source::V4([10, 0, 4, 0], 24)),
+        address: None,
         out,
     }
 }
@@ -388,6 +390,7 @@ fn approve_is_previewed_in_the_consoles_own_form() {
         root: [0; 32],
         cert_file: PathBuf::from("/home/ana/op.pem"),
         key_file: PathBuf::from("/home/ana/op.key"),
+        people: vec!["10.0.0.9:7444".to_owned()],
     };
     let ask = Ask::Approve {
         token: [0xaa; 16],
@@ -412,6 +415,7 @@ fn a_write_is_previewed_with_where_and_as_whom() {
         root: [0; 32],
         cert_file: PathBuf::from("/home/ana/op.pem"),
         key_file: PathBuf::from("/home/ana/op.key"),
+        people: vec!["10.0.0.9:7444".to_owned()],
     };
     let text = preview(&make(PathBuf::from("/tmp/node-7.cfg")), &conn);
     assert_eq!(
@@ -426,9 +430,84 @@ fn a_write_is_previewed_with_where_and_as_whom() {
         node: "core-1".to_owned(),
         lifetime: None,
         source: None,
+        address: Some("10.0.0.11".parse().unwrap()),
         out: PathBuf::from("c.cfg"),
     };
-    assert!(preview(&core, &conn).contains("good for 60 minutes, and write"));
+    assert!(
+        preview(&core, &conn)
+            .contains("good for 60 minutes, for the machine at 10.0.0.11, and write")
+    );
+    let form = Ask::Form(vec![
+        "core-b".to_owned(),
+        "core-a".to_owned(),
+        "core-c".to_owned(),
+    ]);
+    assert_eq!(
+        preview(&form, &conn),
+        "would ask the issuer issuer.example (10.0.0.9:7443) to form the cluster's Raft group \
+         from 3 core nodes, once and for good: member 1 core-b, member 2 core-a, member 3 \
+         core-c. Their joins then finish once approved, as the operator in /home/ana/op.pem.\n\
+         Nothing was sent. Run it again with --yes to send it.\n"
+    );
+}
+
+#[test]
+fn a_core_token_sends_its_address() {
+    let dir = scratch("core");
+    let out = dir.join("core-1.cfg");
+    let mut s = Script::new(vec![Ok(Answer {
+        outcome: Outcome::Done,
+        config: Some(token_config([0x3d; 16])),
+        page: None,
+        log: None,
+    })]);
+    let address: IpAddr = "fd00::11".parse().unwrap();
+    let ask = Ask::MakeToken {
+        role: Role::Core,
+        node: "core-1".to_owned(),
+        lifetime: None,
+        source: None,
+        address: Some(address),
+        out: out.clone(),
+    };
+    run(&mut s, &ask).unwrap();
+    assert_eq!(
+        s.asked,
+        [Command::MakeToken {
+            role: Role::Core,
+            node: "core-1".to_owned(),
+            lifetime: None,
+            source: None,
+            ek: None,
+            address: Some(address),
+        }]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn form_sends_its_nodes_in_order_once_and_says_what_it_did() {
+    let nodes = vec![
+        "core-2".to_owned(),
+        "core-1".to_owned(),
+        "core-3".to_owned(),
+    ];
+    let ask = Ask::Form(nodes.clone());
+    assert!(ask.writes());
+    let mut s = Script::new(vec![done()]);
+    let got = run(&mut s, &ask).unwrap();
+    assert_eq!(s.asked, [Command::Form { nodes }]);
+    assert_eq!(
+        text(&ask, &got),
+        "formed the cluster: member 1 core-2, member 2 core-1, member 3 core-3\n"
+    );
+    let mut s = Script::new(vec![Ok(Answer::bare(Outcome::Refused))]);
+    assert_eq!(run(&mut s, &ask), Err(Fail::Answered(Outcome::Refused)));
+    assert!(answered(&ask, Outcome::Refused).contains("formed already"));
+    // A failed link is not retried: the issuer may have formed it.
+    let mut s = Script::new(vec![Err("gone".to_owned())]);
+    assert!(matches!(run(&mut s, &ask), Err(Fail::Error(_))));
+    assert_eq!(s.asked.len(), 1);
 }
 
 #[test]
@@ -452,6 +531,7 @@ fn make_token_writes_the_padded_config_to_a_new_private_file() {
             lifetime: Some(30),
             source: Some(Source::V4([10, 0, 4, 0], 24)),
             ek: None,
+            address: None,
         }]
     );
     let bytes = std::fs::read(&out).unwrap();
@@ -554,4 +634,44 @@ fn list_images_shows_each_with_its_kernel_where_it_has_one() {
     // Another table's rows in an images page are refused.
     let mut s = Script::new(vec![page(vec![node("node-1")], None)]);
     assert!(matches!(run(&mut s, &ask), Err(Fail::Error(_))));
+}
+
+#[test]
+fn an_assert_answer_is_the_assertion_or_why_not() {
+    use ninelives_join::wire::Refusal;
+    let jwt = "aa.bb.cc".to_owned();
+    let got = asserted(Message::Assertion {
+        jwt: jwt.clone(),
+        time: std::time::Duration::ZERO,
+    })
+    .unwrap();
+    assert_eq!(got.as_slice(), jwt.as_bytes());
+    let wait = asserted(Message::Refused(Refusal::Retry(
+        std::time::Duration::from_secs(90),
+    )))
+    .unwrap_err();
+    assert!(wait.contains("90 s") && wait.contains("24"), "{wait}");
+    let refused = asserted(Message::Refused(Refusal::TokenRefused)).unwrap_err();
+    assert!(refused.contains("removed"), "{refused}");
+    assert!(asserted(Message::Assert).is_err());
+}
+
+#[test]
+fn removing_an_operator_is_one_admin_command_with_yes() {
+    let ask = Ask::RemoveOperator("bo".to_owned());
+    assert!(ask.writes());
+    let mut link = Script::new(vec![Ok(Answer::bare(Outcome::Done))]);
+    let got = run(&mut link, &ask).unwrap();
+    assert_eq!(
+        link.asked,
+        [Command::RemoveOperator {
+            name: "bo".to_owned()
+        }]
+    );
+    assert_eq!(
+        got.done.as_deref(),
+        Some("removed operator bo from the issuer's list")
+    );
+    assert!(answered(&ask, Outcome::Refused).contains("themselves"));
+    assert!(answered(&ask, Outcome::NotFound).contains("no operator bo"));
 }

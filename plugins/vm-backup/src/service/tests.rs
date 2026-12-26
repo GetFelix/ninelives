@@ -41,6 +41,59 @@ fn a_config() {
     assert_eq!(Config::parse(&without_port).unwrap().endpoint.port, None);
 }
 
+/// A repository on a share: its lines, and the key files the bucket alone
+/// needs.
+#[test]
+fn a_config_with_a_share() {
+    let keys = |text: &str| {
+        text.replace(
+            "access-key-file /var/lib/ninelives/credentials/nl-backup/access-key\n",
+            "",
+        )
+        .replace(
+            "secret-key-file /var/lib/ninelives/credentials/nl-backup/secret-key\n",
+            "",
+        )
+    };
+    let share = format!("{CONFIG}nfs-address 10.0.0.5\nnfs-path /volume1/backups\nnfs-user 1109\n");
+    let c = Config::parse(&keys(&share)).unwrap();
+    let target = c.share.unwrap();
+    assert_eq!(target.address.to_string(), "10.0.0.5");
+    assert_eq!(
+        (target.path.as_str(), target.user, target.group),
+        ("/volume1/backups", 1109, 0)
+    );
+    assert_eq!(c.access_key_file, None);
+    assert_eq!(Config::parse(CONFIG).unwrap().share, None);
+    assert_eq!(
+        Config::parse(&keys(CONFIG)).unwrap_err(),
+        UsageError::Missing("absolute access-key-file path")
+    );
+    for (bad, want) in [
+        ("nfs-address 10.0.0.5\n", "both nfs-address and nfs-path"),
+        (
+            "nfs-path /v\nnfs-group 2\n",
+            "both nfs-address and nfs-path",
+        ),
+        (
+            "nfs-address nas.local\nnfs-path /v\n",
+            "valid nfs-address, an IP address",
+        ),
+        ("nfs-address 10.0.0.5\nnfs-path v\n", "absolute nfs-path"),
+        (
+            "nfs-address 10.0.0.5\nnfs-path /v\nnfs-user root\n",
+            "valid nfs-user, a number",
+        ),
+    ] {
+        let text = format!("{CONFIG}{bad}");
+        assert_eq!(
+            Config::parse(&text).unwrap_err(),
+            UsageError::Missing(want),
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn configs_refused() {
     let cases: &[(&str, &str, UsageError)] = &[

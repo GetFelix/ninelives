@@ -92,7 +92,7 @@ CRATES = {
         r"^(tools/(mission-control|reader|start)/|system/(names|credentials)/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live|policy)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
-    "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),
+    "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images|storage-box|storage-replicated)/"),
     # The job also tests plugins/quota/ by itself.
     "ipam": re.compile(r"^plugins/(ipam|quota)/"),
     "vm_images": re.compile(r"^plugins/vm-images/"),

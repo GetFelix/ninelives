@@ -11,7 +11,9 @@ use rustix::io::{Errno, pread, pwrite, write as write_fd};
 use rustix::mount::{MountFlags, mount};
 use rustix::process::{Gid, Uid};
 
-use super::{BLOCK, Dir, MADE, MOUNT_DIR, Made, PARTITION, Partition, TEMPLATES, VolumesOps};
+use super::{
+    BLOCK, Dir, MADE, MOUNT_DIR, Made, PARTITION, Partition, TEMPLATES, VolumesOps, table,
+};
 use crate::data::beneath::{self, Read};
 use crate::data::linux::{io_errno, partitions, root_disks};
 use crate::data::{matching, one_disk};
@@ -42,6 +44,23 @@ impl Partition for Device {
     fn sync(&mut self) -> Result<(), i32> {
         fsync(&self.0).map_err(Errno::raw_os_error)
     }
+}
+
+/// Fills `to` from the device's first bytes.
+fn read_from_start(from: &Device, to: &mut [u8]) -> Result<(), i32> {
+    let mut filled = 0usize;
+    while let Some(rest) = to.get_mut(filled..)
+        && !rest.is_empty()
+    {
+        let at = u64::try_from(filled).map_err(|_| Errno::INVAL.raw_os_error())?;
+        match pread(&from.0, rest, at) {
+            Ok(0) => return Err(Errno::IO.raw_os_error()),
+            Ok(n) => filled = filled.saturating_add(n),
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e.raw_os_error()),
+        }
+    }
+    Ok(())
 }
 
 /// The ops, over `$DATA` once it is open.
@@ -84,20 +103,45 @@ impl VolumesOps for Linux<'_> {
         Ok(Some((Device(fd), length)))
     }
 
+    fn disk(&mut self) -> Result<(Device, u64), i32> {
+        let disks = root_disks().map_err(Errno::raw_os_error)?;
+        let disk = one_disk(&disks).ok_or(Errno::NODEV.raw_os_error())?;
+        // Not O_EXCL: the root and `$DATA` are mounted from its partitions.
+        let fd = open(
+            format!("/dev/{disk}"),
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(Errno::raw_os_error)?;
+        let st = fstat(&fd).map_err(Errno::raw_os_error)?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::BlockDevice {
+            return Err(Errno::NOTBLK.raw_os_error());
+        }
+        let length = sys::block_size(&fd).map_err(|e| io_errno(&e).raw_os_error())?;
+        Ok((Device(fd), length.checked_div(512).unwrap_or(0)))
+    }
+
+    fn head(&mut self, disk: &mut Device) -> Result<Vec<u8>, i32> {
+        let mut head = vec![0u8; table::HEAD];
+        read_from_start(disk, &mut head)?;
+        Ok(head)
+    }
+
+    fn resized(&mut self, disk: &mut Device, plan: &table::Plan) -> Result<(), i32> {
+        // The one behind goes first, or the larger one would lie over it.
+        // Nothing has it open. The kernel gives a partition added this way
+        // no name, so it stays away until the next boot reads the table.
+        sys::partition_gone(&disk.0, plan.sums.number)
+            .and_then(|()| {
+                let v = plan.volumes;
+                sys::partition_resized(&disk.0, v.number, v.start, v.length)
+            })
+            .map_err(|e| io_errno(&e).raw_os_error())
+    }
+
     fn first_block(&mut self, part: &mut Device) -> Result<[u8; BLOCK], i32> {
         let mut block = [0u8; BLOCK];
-        let mut filled = 0usize;
-        while let Some(rest) = block.get_mut(filled..)
-            && !rest.is_empty()
-        {
-            let at = u64::try_from(filled).map_err(|_| Errno::INVAL.raw_os_error())?;
-            match pread(&part.0, rest, at) {
-                Ok(0) => return Err(Errno::IO.raw_os_error()),
-                Ok(n) => filled = filled.saturating_add(n),
-                Err(Errno::INTR) => {}
-                Err(e) => return Err(e.raw_os_error()),
-            }
-        }
+        read_from_start(part, &mut block)?;
         Ok(block)
     }
 

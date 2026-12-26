@@ -106,6 +106,78 @@ pub(crate) fn block_size(fd: impl AsFd) -> io::Result<u64> {
     Ok(bytes)
 }
 
+/// `struct blkpg_ioctl_arg`: what to do with a partition, and which.
+#[repr(C)]
+struct BlkpgArg {
+    op: libc::c_int,
+    flags: libc::c_int,
+    datalen: libc::c_int,
+    data: *mut BlkpgPartition,
+}
+
+/// `struct blkpg_partition`: bytes, the partition's number, and two names
+/// that the kernel ignores.
+#[repr(C)]
+struct BlkpgPartition {
+    start: i64,
+    length: i64,
+    number: libc::c_int,
+    names: [u8; 128],
+}
+
+/// `BLKPG`, `_IO(0x12, 105)`, and its operations.
+const BLKPG: libc::Ioctl = 0x1269;
+const BLKPG_DEL_PARTITION: libc::c_int = 2;
+const BLKPG_RESIZE_PARTITION: libc::c_int = 3;
+
+// Checked against <linux/blkpg.h> on x86_64 and aarch64.
+const _: () = {
+    assert!(size_of::<BlkpgArg>() == 24);
+    assert!(size_of::<BlkpgPartition>() == 152);
+};
+
+fn blkpg(disk: impl AsFd, op: libc::c_int, number: u32, start: u64, length: u64) -> io::Result<()> {
+    let too_large = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    let mut partition = BlkpgPartition {
+        start: i64::try_from(start).map_err(too_large)?,
+        length: i64::try_from(length).map_err(too_large)?,
+        number: libc::c_int::try_from(number).map_err(too_large)?,
+        names: [0; 128],
+    };
+    let mut arg = BlkpgArg {
+        op,
+        flags: 0,
+        datalen: 152,
+        data: &raw mut partition,
+    };
+    // SAFETY: the request reads one `struct blkpg_ioctl_arg` and the
+    // `struct blkpg_partition` it points to, whose layouts these types have
+    // (their sizes are checked above), and both live until the call returns.
+    // The descriptor is borrowed for the call.
+    let rc = unsafe { libc::ioctl(disk.as_fd().as_raw_fd(), BLKPG, &raw mut arg) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Has the kernel forget partition `number` of `disk`. The disk isn't
+/// written, and a partition that is open or mounted is refused.
+pub(crate) fn partition_gone(disk: impl AsFd, number: u32) -> io::Result<()> {
+    blkpg(disk, BLKPG_DEL_PARTITION, number, 0, 0)
+}
+
+/// Tells the kernel that partition `number` of `disk`, which starts at byte
+/// `start`, is `length` bytes long. The disk isn't written.
+pub(crate) fn partition_resized(
+    disk: impl AsFd,
+    number: u32,
+    start: u64,
+    length: u64,
+) -> io::Result<()> {
+    blkpg(disk, BLKPG_RESIZE_PARTITION, number, start, length)
+}
+
 /// The `struct input_id` of an input device; the bus type is first.
 pub(crate) fn input_id(fd: impl AsFd) -> io::Result<[u8; power::INPUT_ID_LEN]> {
     let mut id = [0u8; power::INPUT_ID_LEN];

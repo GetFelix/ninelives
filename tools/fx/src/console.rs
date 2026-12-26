@@ -178,11 +178,10 @@ pub(crate) async fn open(
         .map_err(|e| {
             Stopped::Refused(format!(
                 "Felix did not take the request to open {vm}'s console: {e}. Opening it takes \
-                 vm.console on {vm}, which is publish on {} and subscribe on {} in {}. {}",
+                 vm.console on {vm}, which is publish on {} and subscribe on {} in {}",
                 nl_vm_console::session::in_stream(vm),
                 nl_vm_console::session::out_stream(vm),
-                nl_vm_console::session::NAMESPACE,
-                off_note()
+                nl_vm_console::session::NAMESPACE
             ))
         })?;
     let answer = async {
@@ -202,20 +201,10 @@ pub(crate) async fn open(
     tokio::time::timeout(within, answer).await.unwrap_or_else(|_| {
         Err(Stopped::Refused(format!(
             "nothing answered in {} s: {vm} may not be running, or its machine's console service \
-             may be down. {}",
-            within.as_secs(),
-            off_note()
+             may be down",
+            within.as_secs()
         )))
     })
-}
-
-/// Said with every refusal that may be consoles being off.
-pub(crate) fn off_note() -> String {
-    format!(
-        "VM consoles are off by default, until their rights can be limited to each machine's own \
-         VMs; a cluster without {} on serves none",
-        nl_vm_console::SWITCH
-    )
 }
 
 /// The bytes before `Ctrl-]` in `bytes`, and whether it was there.

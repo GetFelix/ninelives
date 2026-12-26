@@ -324,11 +324,8 @@ raw while it is open, so Ctrl-C goes to the VM; Ctrl-] leaves. --screen shows
 the VM's screen instead, to one VNC viewer pointed at 127.0.0.1 on this
 computer, at --port or one the system picks, and Ctrl-C ends it. Either takes
 vm.console on the VM, which is publish on plg.vm.console.<name>.in and
-subscribe on plg.vm.console.<name>.out in system. VM consoles are off by
-default, until their rights can be limited to each machine's own VMs: a
-cluster serves them only with its NINELIVES_VM_CONSOLES setting on. The VM's
-machine keeps a record of who opened it and when, never what was typed or
-shown. It exits 1
+subscribe on plg.vm.console.<name>.out in system. The VM's machine keeps a
+record of who opened it and when, never what was typed or shown. It exits 1
 when the cluster refused or closed it, and 0 when you left.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which

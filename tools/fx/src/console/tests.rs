@@ -152,13 +152,6 @@ async fn open_gives_up_when_nothing_answers() {
     };
     assert!(why.contains("nothing answered in 30 s"), "{why}");
     assert!(why.contains("web-1 may not be running"), "{why}");
-    assert!(
-        why.ends_with(
-            "VM consoles are off by default, until their rights can be limited to each machine's \
-             own VMs; a cluster without NINELIVES_VM_CONSOLES on serves none"
-        ),
-        "{why}"
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -178,7 +171,6 @@ async fn felix_refusing_the_open_names_the_grant() {
         why.contains("vm.console on web-1, which is publish on plg.vm.console.web-1.in"),
         "{why}"
     );
-    assert!(why.ends_with(&off_note()), "{why}");
 }
 
 #[test]

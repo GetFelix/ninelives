@@ -3,9 +3,8 @@
 //! QEMU and the people Felix lets publish on each VM's `in` stream. It
 //! listens on nothing.
 //!
-//! The flags and environment are [`nl_vm_console::program`]'s. Consoles are
-//! off unless the cluster's setting turns them on; off, it serves nothing
-//! and never returns. It does not return while it works. Exit 2 is a usage error, 1 a failure the init
+//! The flags and environment are [`nl_vm_console::program`]'s. It does not
+//! return while it works. Exit 2 is a usage error, 1 a failure the init
 //! restarts it after; the next start closes the sessions this one left open.
 
 #![deny(unsafe_code)]
@@ -16,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nl_vm_console::felix::{FelixBus, connect};
-use nl_vm_console::program::{self, Args, SWITCH, Settings, Start, USAGE};
+use nl_vm_console::program::{self, Args, Settings, USAGE};
 use nl_vm_console::service::{Driver, POLL};
 
 /// How long after a failed connection it tries again.
@@ -28,9 +27,8 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(why) => return usage(&why),
     };
-    let settings = match Start::from_env(|k| std::env::var(k).ok()) {
-        Ok(Start::On(s)) => s,
-        Ok(Start::Off) => return off(),
+    let settings = match Settings::from_env(|k| std::env::var(k).ok()) {
+        Ok(s) => s,
         Err(why) => return usage(&why),
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -73,18 +71,6 @@ async fn run(args: Args, settings: Settings) -> ExitCode {
     .await;
     say("the service stopped");
     ExitCode::from(1)
-}
-
-/// Consoles are off in this cluster: say so once and stay up serving
-/// nothing, with no connection to Felix and none to the driver, so the init
-/// does not restart it over and over.
-fn off() -> ExitCode {
-    say(&format!(
-        "VM consoles are off in this cluster ({SWITCH} is not on); serving none"
-    ));
-    loop {
-        std::thread::park();
-    }
 }
 
 /// Milliseconds since the epoch, by this machine's clock.

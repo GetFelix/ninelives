@@ -887,11 +887,7 @@ cannot be started anywhere.
    proxy's `opened` or `closed` for that id, skipping every other session's.
    A publish Felix refuses says which grant it takes; `closed` says why
    (`busy`, `moved`, `failed`); no answer says the VM may not be running or
-   its machine's console service may be down. The refused publish and no
-   answer both add that VM consoles are off by default, until their rights
-   can be limited to each machine's own VMs, and that a cluster without
-   `NINELIVES_VM_CONSOLES` on serves none
-   ([vm-console.md](vm-console.md#off-by-default)). Each exits 1.
+   its machine's console service may be down. Each exits 1.
 3. Serial: the terminal goes raw, so every key, Ctrl-C too, goes to the VM
    as `data` (up to 64 KiB a message), and what the proxy sends for this
    session is written to standard output. `Ctrl-]` sends what came before it

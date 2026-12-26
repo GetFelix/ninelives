@@ -131,40 +131,6 @@ fn the_environment_names_the_machine_and_how_to_reach_felix() {
     assert!(Settings::from_env(env(&e)).is_err());
 }
 
-#[test]
-fn consoles_are_off_unless_the_cluster_turns_them_on() {
-    // Off with nothing set, and Felix's settings are not even read.
-    assert_eq!(Start::from_env(env(&[])).unwrap(), Start::Off);
-    assert_eq!(Start::from_env(env(&ENV)).unwrap(), Start::Off);
-    for off in ["", "off"] {
-        let mut e = ENV.to_vec();
-        e.push((SWITCH, off));
-        assert_eq!(Start::from_env(env(&e)).unwrap(), Start::Off, "{off:?}");
-        assert_eq!(Start::from_env(env(&[(SWITCH, off)])).unwrap(), Start::Off);
-    }
-    // On only as `on`, and then with Felix's settings.
-    let mut on = ENV.to_vec();
-    on.push((SWITCH, "on"));
-    assert_eq!(
-        Start::from_env(env(&on)).unwrap(),
-        Start::On(Settings::from_env(env(&ENV)).unwrap())
-    );
-    assert_eq!(
-        Start::from_env(env(&[(SWITCH, "on")])).unwrap_err(),
-        "FELIXD_NODE_ID is not set"
-    );
-    // Anything else is refused, never read as on.
-    for bad in ["ON", "On", "yes", "true", "1", " on", "on "] {
-        let mut e = ENV.to_vec();
-        e.push((SWITCH, bad));
-        assert_eq!(
-            Start::from_env(env(&e)).unwrap_err(),
-            "NINELIVES_VM_CONSOLES is on or off",
-            "{bad:?}"
-        );
-    }
-}
-
 /// Felix's streams, faked: the test writes a VM's `in` through the sender
 /// the proxy's watch left, and sees every record and `out` message in the
 /// order the proxy wrote them.

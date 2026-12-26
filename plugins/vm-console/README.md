@@ -12,7 +12,7 @@ machines as its own user, with no capabilities.
 | `session` | The messages on a VM's `in` stream (`open`, `data` of up to 64 KiB, `alive`, `close`) and `out` stream (`opened`, `data`, `closed` with why), the session records, and `unclosed`, the sessions a machine's proxy left open |
 | `proxy` | The sessions as a state machine with no I/O: the open record first, the console asked for only once Felix took it, bytes only from the principal that opened the session, one serial session per VM, ends on close, after 90 s idle, when the VM leaves, when the console closes or a step fails, each with its close record before `closed` |
 | `service` | The proxy with its I/O, over a `Bus` (Felix: watch a VM's `in` stream, write a record and wait for its acknowledgement, publish on `out`) and `Consoles` (the driver's socket): reads the `in` streams of the VMs the driver lists every 5 s, runs the open record's wait and the driver's answers beside the loop, holds each console as an async socket whose reads become `data`, and closes what an earlier proxy left open on start |
-| `program` | The `nl-vm-console` program: `Start`, off unless `NINELIVES_VM_CONSOLES` is exactly `on` (consoles are off by default until their rights can be limited to each machine's own VMs; off, it serves nothing and reaches nothing), its flags (`--socket`, the driver's console socket; `--namespace`, `system`), its environment (`FELIXD_NODE_ID` and Felix's settings, as the other compute services take them), and `serve`, which reads the session records until they read, closes this machine's leftovers as `restart`, then runs the service |
+| `program` | The `nl-vm-console` program: its flags (`--socket`, the driver's console socket; `--namespace`, `system`), its environment (`FELIXD_NODE_ID` and Felix's settings, as the other compute services take them), and `serve`, which reads the session records until they read, closes this machine's leftovers as `restart`, then runs the service |
 
 The VM driver serves the socket with `QemuHost::console`: a running VM's
 serial console is a new connection to the socket QEMU listens on, and its
@@ -33,7 +33,7 @@ from its tail, subscribed again if Felix drops it; records on
 with no dependency: `fx vm console` builds the session messages and stream
 names from it on any computer.
 
-**Not yet:** the cluster's console setting at the issuer and the join, the program in the compute image, its identity at the issuer,
+**Not yet:** the program in the compute image, its identity at the issuer,
 the creation of each VM's `in` and `out` and of `sessions`, `fx grant` for
 `vm.console`, and mission control's console tab (vm-console.md, "Where it
 runs, and as whom").

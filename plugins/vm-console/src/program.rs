@@ -23,9 +23,7 @@ use crate::session::{self, MAX_PRINCIPAL};
 pub const USAGE: &str = "usage: nl-vm-console [--socket PATH] [--namespace NS]
 --socket is the VM driver's console socket (/run/ninelives/vm-driver/console);
 --namespace the one the session streams are in (system).
-Consoles are off unless NINELIVES_VM_CONSOLES is on, the cluster's setting the
-join hands each compute machine; off, it serves nothing and reaches nothing.
-On, from the environment: FELIXD_NODE_ID, and FELIX_BROKERS, FELIX_SERVER_NAME,
+From the environment: FELIXD_NODE_ID, and FELIX_BROKERS, FELIX_SERVER_NAME,
 FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE
 (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
@@ -137,30 +135,6 @@ impl Settings {
             ca_file: must("FELIX_CA_FILE")?.into(),
             identity,
         })
-    }
-}
-
-pub use crate::SWITCH;
-
-/// Whether this machine serves consoles, and how it reaches Felix if so.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Start {
-    /// Consoles are off in this cluster: serve nothing, reach nothing.
-    Off,
-    /// Consoles are on: serve them with these settings.
-    On(Settings),
-}
-
-impl Start {
-    /// Off when [`SWITCH`] is missing, empty or `off`; on only when it is
-    /// exactly `on`, and then Felix's settings must read. Any other value
-    /// is refused, so a mistyped setting never turns consoles on.
-    pub fn from_env(env: impl Fn(&str) -> Option<String>) -> Result<Start, String> {
-        match env(SWITCH).as_deref() {
-            None | Some("" | "off") => Ok(Start::Off),
-            Some("on") => Settings::from_env(env).map(Start::On),
-            Some(_) => Err(format!("{SWITCH} is on or off")),
-        }
     }
 }
 

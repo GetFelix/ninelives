@@ -1964,6 +1964,16 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
             check_path(path, &format!("{at}.landlock.{list}"), p);
         }
     }
+    // Without one the launcher's `execve` is refused on the machine, and
+    // the service fails for good at its first start.
+    if let Some(program) = s.exec.first()
+        && !l.execute.iter().any(|dir| under(program, dir))
+    {
+        p.add(
+            at,
+            format!("no Landlock `execute` rule covers its program `{program}`"),
+        );
+    }
     for path in &l.write {
         // A rule covers everything below it, so `/` would grant /proc too.
         if overlaps(path, "/proc") {

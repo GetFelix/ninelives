@@ -178,7 +178,9 @@ pub struct Netlink {
 
 impl Netlink {
     /// A socket in the calling thread's network namespace, with `uplink` the
-    /// NIC the VLANs go out on.
+    /// NIC the VLANs go out on. An empty name is a machine with no uplink:
+    /// every VLAN is refused [`Error::NoUplink`], and the machines' own
+    /// network and the tunnel's still work.
     pub fn open(uplink: &str, max_learned: u32) -> Result<Self, Error> {
         Ok(Self {
             rt: Socket::open(None)?,
@@ -284,6 +286,10 @@ impl Netlink {
     /// Finished like the bridge if an earlier one was left part way.
     pub fn uplink(&mut self, network: Network, bridge: u32) -> Result<u32, Error> {
         let nic = self.uplink.clone().unwrap_or_default();
+        if nic.is_empty() {
+            // The machine names no uplink (`nl-net-bridge` without --uplink).
+            return Err(Error::NoUplink(nic));
+        }
         let link = self
             .index(&nic)?
             .ok_or_else(|| Error::NoUplink(nic.clone()))?;

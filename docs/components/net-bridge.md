@@ -1,6 +1,6 @@
 # Guest bridges and taps (`net-bridge`)
 
-Status: design, in review ([#330](https://github.com/GetFelix/ninelives/issues/330)). It builds the devices that [guest-network.md](guest-network.md) (accepted) describes, and decides how the VM driver and the guest DHCP responder get their taps. The helper's capability is [#349](https://github.com/GetFelix/ninelives/issues/349)'s to decide; this page assumes the narrowest that works, `CAP_NET_ADMIN`. The device steps, the tunnel and the taps socket are built in [`plugins/net-bridge/`](../../plugins/net-bridge/); the service in the image, its configuration file and the VM driver's side are not.
+Status: design, in review ([#330](https://github.com/GetFelix/ninelives/issues/330)). It builds the devices that [guest-network.md](guest-network.md) (accepted) describes, and decides how the VM driver and the guest DHCP responder get their taps. The helper's capability is [#349](https://github.com/GetFelix/ninelives/issues/349)'s to decide; this page assumes the narrowest that works, `CAP_NET_ADMIN`. The device steps, the tunnel and the taps socket are built in [`plugins/net-bridge/`](../../plugins/net-bridge/); its program, `nl-net-bridge`, is too; the service in the image and the VM driver's side are not.
 
 ## What it does
 
@@ -44,9 +44,15 @@ share a MAC on one VLAN on one machine, which the helper refuses.
 ### The helper's configuration
 
 The image's compute profile names the uplink NIC, by its kernel name or its
-MAC, in `/etc/ninelives/net-bridge.toml`, with the limit on learned entries
-per bridge (`fdb_max_learned`, 4096 by default). A machine with no uplink
-configured refuses every tap with `no uplink`.
+MAC, on the service's command line in `init.toml`, as `nl-network` takes its
+NIC: `--uplink name:NAME` or `--uplink mac:MAC`, with the limit on learned
+entries per bridge (`--max-learned`, 4096 by default) and the peers' uids
+from `users.toml`. A MAC names the one NIC with a device that has it
+(VLANs, bridges and taps carry a NIC's address too), looked up when the
+helper starts. A machine with no uplink, or whose uplink's MAC no NIC has,
+refuses every VLAN with `no uplink`; the machines' own network and the
+tunnel's networks still work. There is no configuration file: every value
+is the image's, and the command line is where `init.toml` reviews it.
 
 ### Devices
 

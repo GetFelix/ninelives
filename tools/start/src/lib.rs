@@ -11,8 +11,11 @@
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
 //! - [`typed`]: one typed request about a volume, a network or a VM, what
 //!   admission decided and what the controller answered.
+//! - [`given`] and [`describe`]: such requests made from what a person gives,
+//!   and what is checked of it before anything is sent.
 //! - [`vm`]: attaching and detaching, as a VM's description changed by one
 //!   disk or card.
+//! - [`restart`]: attaching a volume to a VM that runs, and restarting it.
 //! - [`writes`]: the three things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
 //!
@@ -24,8 +27,11 @@
 
 mod ask;
 pub mod contract;
+pub mod describe;
+pub mod given;
 pub mod library;
 mod ready;
+pub mod restart;
 pub mod run;
 mod start;
 pub mod stop;

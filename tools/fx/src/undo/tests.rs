@@ -206,7 +206,7 @@ fn a_vm_is_compared_by_vm_placements_own_undo() {
     );
     // The body is one vm-placement and fx take: the disk by its volume, the
     // card with its fixed address.
-    assert!(crate::vm::check(&body).is_ok(), "{body}");
+    assert!(ninelives_start::describe::check(&body).is_ok(), "{body}");
     assert!(nl_vm_placement::body::vm(&body).is_ok());
     assert_eq!(body["memory_mib"], 2048);
     assert_eq!(body["disks"][0]["volume"], "db-root");

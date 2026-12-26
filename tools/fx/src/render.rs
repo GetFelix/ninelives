@@ -21,22 +21,10 @@ use ninelives_reader::walk::{
     Bytes, Claim, End, Hop, Meta, Said, SpecFrom, Step, StepResult, Via, Walk, What,
 };
 
+pub(crate) use ninelives_start::given::escape;
+
 /// Payload bytes shown in text. JSON shows all the walk kept.
 pub(crate) const TEXT_BYTES: usize = 64;
-
-/// `bytes` as printable ASCII: itself for 0x20 to 0x7e except `\`, `\xNN`
-/// for anything else.
-pub(crate) fn escape(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        if (0x20..=0x7e).contains(&b) && b != b'\\' {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "\\x{b:02x}");
-        }
-    }
-    out
-}
 
 /// A name from the log, such as a stream's, escaped. Names are checked where
 /// most are read, but `fx at` takes some from felixd's own decoders.

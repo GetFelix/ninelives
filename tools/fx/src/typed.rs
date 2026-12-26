@@ -29,11 +29,11 @@ use serde_json::{Map, Value, json};
 use ninelives_reader::conn::Conn;
 use ninelives_reader::felix::Felix;
 use ninelives_reader::networks::{self, Networks};
-use ninelives_reader::path::valid_id;
 use ninelives_reader::settings::Setting as Connection;
-use ninelives_reader::vms::{self, Found};
+use ninelives_reader::vms;
 use ninelives_reader::volumes::Volumes;
 use ninelives_reader::walk::Log;
+use ninelives_start::given::{self, address, cidr, network_name, request, vm_name, volume_name};
 pub(crate) use ninelives_start::typed::CONTROL;
 use ninelives_start::typed::{self as sent, Request, Sent, Settled};
 use ninelives_start::vm;
@@ -44,18 +44,6 @@ pub(crate) use ninelives_start::Stopped;
 
 use crate::config::{Command, WAIT_SECS, conn};
 use crate::render::{escape, escaped};
-
-/// The largest volume, in GiB, as `vm-placement` takes it.
-const MAX_GIB: u32 = 65_536;
-
-/// Longest volume name, as `vm-placement` takes it: a path's segment.
-const MAX_VOLUME_NAME: usize = 64;
-
-/// Longest network name.
-const MAX_NETWORK_NAME: usize = 32;
-
-/// Most DNS servers a network gives its guests.
-const MAX_DNS: usize = 3;
 
 /// What `fx volume` or `fx network` was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,12 +167,6 @@ impl Ask {
     /// The request, for all but a change of a VM or a network, which needs
     /// what is there first.
     pub(crate) fn request(&self) -> Option<Request> {
-        let request = |kind: &str, key: &str, body: Value| Request {
-            kind: format!("ninelives:{kind}@1"),
-            key: key.to_owned(),
-            seen: None,
-            body,
-        };
         Some(match self {
             Ask::VolumeCreate {
                 name,
@@ -192,24 +174,13 @@ impl Ask {
                 image,
                 machine,
                 labels,
-            } => {
-                let mut body = Map::new();
-                body.insert("size_gib".to_owned(), (*size_gib).into());
-                if let Some(image) = image {
-                    body.insert("image".to_owned(), image.as_str().into());
-                }
-                if machine.is_some() || !labels.is_empty() {
-                    let mut on = Map::new();
-                    if let Some(machine) = machine {
-                        on.insert("machine".to_owned(), machine.as_str().into());
-                    }
-                    if !labels.is_empty() {
-                        on.insert("labels".to_owned(), json!(labels));
-                    }
-                    body.insert("on".to_owned(), Value::Object(on));
-                }
-                request("volume/create", name, Value::Object(body))
-            }
+            } => given::volume_create(
+                name,
+                *size_gib,
+                image.as_deref(),
+                machine.as_deref(),
+                labels,
+            ),
             Ask::VolumeGrow { name, size_gib } => {
                 request("volume/grow", name, json!({"size_gib": size_gib}))
             }
@@ -217,8 +188,8 @@ impl Ask {
             Ask::NetworkCreate { name, body } => request("network/create", name, body.clone()),
             Ask::NetworkDelete { name } => request("network/delete", name, json!({})),
             Ask::VmCreate { name, body } => request("vm/create", name, body.clone()),
-            Ask::VmStart { name } => request("vm/start", name, json!({})),
-            Ask::VmStop { name } => request("vm/stop", name, json!({"how": "clean"})),
+            Ask::VmStart { name } => given::vm_start(name),
+            Ask::VmStop { name } => given::vm_stop(name),
             Ask::VmDelete { name, volumes } => {
                 let volumes = match volumes {
                     AfterDelete::Keep => "keep",
@@ -271,7 +242,7 @@ pub(crate) async fn send<L: Log, R: Requests>(
     let unsent = |why| Stopped::Unasked(anyhow!("{why}; nothing was sent"));
     let request = match (ask, ask.request()) {
         (_, Some(request)) => request,
-        (Ask::Vm { vm, change }, None) => changed(control, vm, change).await.map_err(unsent)?,
+        (Ask::Vm { vm, change }, None) => vm::changed(control, vm, change).await.map_err(unsent)?,
         (Ask::VmWhole { vm, body, seen }, None) => {
             whole(control, vm, body, *seen).await.map_err(unsent)?
         }
@@ -289,19 +260,6 @@ pub(crate) async fn send<L: Log, R: Requests>(
     })
 }
 
-/// The `reconfigure` of VM `vm` that makes `change`.
-async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<Request, String> {
-    let described = description(control, vm).await?;
-    let volumes = Volumes::read(control).await.map_err(read)?;
-    let disks = vms::disks(&described, &volumes)?;
-    vm::reconfigure(vm, &described, &disks, change)
-}
-
-/// What a read in [`CONTROL`] that failed says.
-fn read(e: ninelives_reader::walk::ReadError) -> String {
-    format!("read in {CONTROL}: {:#}", ninelives_reader::error::said(e))
-}
-
 /// The `reconfigure` of VM `vm` to `body`, given whole, naming `seen` as
 /// `if`, or the latest granted request about the VM, which is read.
 async fn whole<L: Log>(
@@ -312,7 +270,7 @@ async fn whole<L: Log>(
 ) -> Result<Request, String> {
     let seen = match seen {
         Some(seen) => seen,
-        None => description(control, vm).await?.seen,
+        None => vm::description(control, vm).await?.seen,
     };
     Ok(Request {
         kind: vms::RECONFIGURE.to_owned(),
@@ -325,34 +283,11 @@ async fn whole<L: Log>(
 /// VM `vm`'s description with its disks named by their volumes, as
 /// `fx vm reconfigure -f` takes it, and the `if` to send it back with.
 pub(crate) async fn describe<L: Log>(control: &L, vm: &str) -> Result<(Value, u64, u64), String> {
-    let described = description(control, vm).await?;
-    let volumes = Volumes::read(control).await.map_err(read)?;
+    let described = vm::description(control, vm).await?;
+    let volumes = Volumes::read(control).await.map_err(vm::read)?;
     let disks = vms::disks(&described, &volumes)?;
     let body = vm::by_volume(&described, &disks)?;
     Ok((body, described.decision, described.seen))
-}
-
-/// VM `vm`'s description as admission last granted it, or why there is none.
-async fn description<L: Log>(control: &L, vm: &str) -> Result<vms::Described, String> {
-    Ok(match vms::described(control, vm).await.map_err(read)? {
-        Found::There(described) => described,
-        Found::Deleted { decision } => {
-            return Err(format!(
-                "VM {vm} was deleted by the decision at wl.admission.out:{decision} in {CONTROL}"
-            ));
-        }
-        Found::Never => {
-            return Err(format!(
-                "there is no VM {vm}: admission in {CONTROL} granted none, or vm-placement refused it"
-            ));
-        }
-        Found::Unread { from } => {
-            return Err(format!(
-                "no description of VM {vm} in wl.admission.out in {CONTROL} from offset {from} \
-                 on, and what is before was not read"
-            ));
-        }
-    })
 }
 
 /// The `network/change@1` of network `name` that makes `change`: the
@@ -364,7 +299,7 @@ async fn network_changed<L: Log>(
     name: &str,
     change: &NetworkChange,
 ) -> Result<Request, String> {
-    let all = Networks::read(control).await.map_err(read)?;
+    let all = Networks::read(control).await.map_err(vm::read)?;
     let stream = networks::stream();
     let Some(found) = all.networks.get(name) else {
         return Err(match all.whole {
@@ -431,7 +366,9 @@ async fn network_changed<L: Log>(
     if let Some(vlan) = change.vlan {
         body.insert("vlan".to_owned(), vlan.into());
     }
-    let seen = vms::seen(control, "network", name).await.map_err(read)?;
+    let seen = vms::seen(control, "network", name)
+        .await
+        .map_err(vm::read)?;
     Ok(Request {
         kind: "ninelives:network/change@1".to_owned(),
         key: name.to_owned(),
@@ -747,21 +684,16 @@ fn volume(
         ["create", name] => {
             let size = take("--size").ok_or("give its size with --size <GiB>, such as 100GiB")?;
             let image = take("--image");
-            if image.as_deref().is_some_and(|i| !image_ok(i)) {
-                return Err("--image is <namespace>/<id>, such as lib/debian-13".to_owned());
+            if let Some(image) = &image {
+                given::image("--image", image)?;
             }
             let machine = take("--machine");
             for name in machine.iter().chain(&labels) {
-                if !valid_id(name) {
-                    return Err(format!(
-                        "{} is not a machine's name or a label: 1 to 64 of a-z, 0-9 and '-'",
-                        escape(name.as_bytes())
-                    ));
-                }
+                given::machine_or_label(name)?;
             }
             Ask::VolumeCreate {
                 name: volume_name(name)?,
-                size_gib: gib(&size)?,
+                size_gib: given::gib("--size", &size)?,
                 image,
                 machine,
                 labels,
@@ -769,15 +701,18 @@ fn volume(
         }
         ["grow", name] => Ask::VolumeGrow {
             name: volume_name(name)?,
-            size_gib: gib(&take("--size").ok_or("give the new size with --size <GiB>")?)?,
+            size_gib: given::gib(
+                "--size",
+                &take("--size").ok_or("give the new size with --size <GiB>")?,
+            )?,
         },
         ["delete", name] => Ask::VolumeDelete {
             name: volume_name(name)?,
         },
         ["attach", volume, vm] => {
             let serial = take("--serial");
-            if serial.as_deref().is_some_and(|s| !serial_ok(s)) {
-                return Err("--serial is 1 to 20 of A-Z, a-z, 0-9 and '-'".to_owned());
+            if let Some(serial) = &serial {
+                given::serial("--serial", serial)?;
             }
             Ask::Vm {
                 vm: vm_name(vm)?,
@@ -815,42 +750,31 @@ fn network(
             let name = network_name(name)?;
             let subnet =
                 take("--subnet").ok_or("give its range with --subnet, such as 10.20.0.0/24")?;
-            let subnet = cidr(&subnet)?;
+            let subnet = cidr("--subnet", &subnet)?;
             let pool = take("--pool").ok_or(
                 "give the addresses it hands out with --pool <first>-<last>, such as \
                  10.20.0.100-10.20.0.199",
             )?;
-            let (first, last) = pool_of(&pool)?;
-            let mut body = Map::new();
-            body.insert(
-                "kind".to_owned(),
-                if lan { "lan" } else { "private" }.into(),
-            );
-            body.insert("subnet".to_owned(), subnet.into());
-            body.insert(
-                "pool".to_owned(),
-                json!([first.to_string(), last.to_string()]),
-            );
-            if let Some(gateway) = take("--gateway") {
-                body.insert(
-                    "gateway".to_owned(),
-                    address(&gateway, "--gateway")?.to_string().into(),
-                );
+            let pool = given::pool("--pool", &pool)?;
+            let gateway = take("--gateway")
+                .map(|g| address("--gateway", &g))
+                .transpose()?;
+            let dns = given::dns("--dns", given.dns)?;
+            let vlan = take("--vlan");
+            if lan && vlan.is_some() {
+                return Err("a LAN has no VLAN: it is the machines' own network".to_owned());
             }
-            let dns = dns_of(given.dns)?;
-            if !dns.is_empty() {
-                let dns: Vec<Value> = dns.iter().map(|a| a.to_string().into()).collect();
-                body.insert("dns".to_owned(), Value::Array(dns));
-            }
-            if let Some(vlan) = take("--vlan") {
-                if lan {
-                    return Err("a LAN has no VLAN: it is the machines' own network".to_owned());
-                }
-                body.insert("vlan".to_owned(), vlan_of(&vlan)?.into());
-            }
+            let network = given::Network {
+                lan,
+                subnet,
+                pool,
+                gateway,
+                dns,
+                vlan: vlan.map(|v| given::vlan("--vlan", &v)).transpose()?,
+            };
             Ask::NetworkCreate {
                 name,
-                body: Value::Object(body),
+                body: network.body()?,
             }
         }
         ["change", name] => {
@@ -862,19 +786,23 @@ fn network(
                 return Err("give --dns or --no-dns, not both".to_owned());
             }
             let change = NetworkChange {
-                subnet: take("--subnet").map(|s| cidr(&s)).transpose()?,
-                pool: take("--pool").map(|p| pool_of(&p)).transpose()?,
+                subnet: take("--subnet").map(|s| cidr("--subnet", &s)).transpose()?,
+                pool: take("--pool")
+                    .map(|p| given::pool("--pool", &p))
+                    .transpose()?,
                 gateway: match (gateway, given.no_gateway) {
-                    (Some(gateway), _) => Some(Some(address(&gateway, "--gateway")?)),
+                    (Some(gateway), _) => Some(Some(address("--gateway", &gateway)?)),
                     (None, true) => Some(None),
                     (None, false) => None,
                 },
                 dns: match (given.dns, given.no_dns) {
                     (_, true) => Some(Vec::new()),
                     ([], false) => None,
-                    (dns, false) => Some(dns_of(dns)?),
+                    (dns, false) => Some(given::dns("--dns", dns)?),
                 },
-                vlan: take("--vlan").map(|v| vlan_of(&v)).transpose()?,
+                vlan: take("--vlan")
+                    .map(|v| given::vlan("--vlan", &v))
+                    .transpose()?,
             };
             if change == NetworkChange::default() {
                 return Err(
@@ -896,7 +824,7 @@ fn network(
             change: Change::AttachNetwork {
                 network: network_name(network)?,
                 address: take("--address")
-                    .map(|a| address(&a, "--address"))
+                    .map(|a| address("--address", &a))
                     .transpose()?,
             },
         },
@@ -906,125 +834,6 @@ fn network(
         },
         _ => return Err(usage.to_owned()),
     })
-}
-
-/// `<first>-<last>`.
-fn pool_of(text: &str) -> Result<(Ipv4Addr, Ipv4Addr), String> {
-    text.split_once('-')
-        .and_then(|(a, b)| Some((a.parse::<Ipv4Addr>().ok()?, b.parse::<Ipv4Addr>().ok()?)))
-        .ok_or_else(|| "--pool is two addresses, <first>-<last>".to_owned())
-}
-
-fn address(text: &str, flag: &str) -> Result<Ipv4Addr, String> {
-    text.parse()
-        .map_err(|_| format!("{flag} is an IPv4 address"))
-}
-
-fn dns_of(dns: &[String]) -> Result<Vec<Ipv4Addr>, String> {
-    if dns.len() > MAX_DNS {
-        return Err(format!("--dns is given {MAX_DNS} times at most"));
-    }
-    dns.iter().map(|server| address(server, "--dns")).collect()
-}
-
-fn vlan_of(text: &str) -> Result<u16, String> {
-    text.parse::<u16>()
-        .ok()
-        .filter(|v| (1..=4094).contains(v))
-        .ok_or_else(|| "--vlan is 1 to 4094".to_owned())
-}
-
-/// `100`, `100G` or `100GiB`, 1 to 65536.
-fn gib(text: &str) -> Result<u32, String> {
-    let number = text
-        .strip_suffix("GiB")
-        .or_else(|| text.strip_suffix('G'))
-        .unwrap_or(text);
-    number
-        .parse::<u32>()
-        .ok()
-        .filter(|n| (1..=MAX_GIB).contains(n) && n.to_string() == number)
-        .ok_or_else(|| {
-            format!(
-                "--size {} is not 1 to {MAX_GIB} GiB, such as 100GiB",
-                escape(text.as_bytes())
-            )
-        })
-}
-
-fn volume_name(name: &str) -> Result<String, String> {
-    let ok = !name.is_empty()
-        && name.len() <= MAX_VOLUME_NAME
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    match ok {
-        true => Ok(name.to_owned()),
-        false => Err(format!(
-            "{} is not a volume's name: 1 to {MAX_VOLUME_NAME} of a-z, 0-9 and '-'",
-            escape(name.as_bytes())
-        )),
-    }
-}
-
-fn network_name(name: &str) -> Result<String, String> {
-    let ok = !name.is_empty()
-        && name.len() <= MAX_NETWORK_NAME
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    match ok {
-        true => Ok(name.to_owned()),
-        false => Err(format!(
-            "{} is not a network's name: 1 to {MAX_NETWORK_NAME} of a-z, 0-9 and '-', with no \
-             '-' at either end",
-            escape(name.as_bytes())
-        )),
-    }
-}
-
-fn vm_name(name: &str) -> Result<String, String> {
-    match valid_id(name) {
-        true => Ok(name.to_owned()),
-        false => Err(format!(
-            "{} is not a VM's name: 1 to 64 of a-z, 0-9 and '-'",
-            escape(name.as_bytes())
-        )),
-    }
-}
-
-fn image_ok(image: &str) -> bool {
-    image
-        .split_once('/')
-        .is_some_and(|(namespace, id)| valid_id(namespace) && valid_id(id))
-}
-
-fn serial_ok(serial: &str) -> bool {
-    !serial.is_empty()
-        && serial.len() <= 20
-        && serial
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// `10.20.0.0/24`, spelled one way.
-fn cidr(text: &str) -> Result<String, String> {
-    let parsed = text.split_once('/').and_then(|(at, prefix)| {
-        let prefix = prefix
-            .parse::<u8>()
-            .ok()
-            .filter(|p| p.to_string() == prefix)?;
-        Some((at.parse::<Ipv4Addr>().ok()?, prefix))
-    });
-    match parsed {
-        Some((at, prefix)) if (8..=30).contains(&prefix) => Ok(format!("{at}/{prefix}")),
-        _ => Err(format!(
-            "--subnet {} is not a range of /8 to /30, such as 10.20.0.0/24",
-            escape(text.as_bytes())
-        )),
-    }
 }
 
 #[cfg(test)]

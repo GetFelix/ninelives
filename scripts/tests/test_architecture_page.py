@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "site/scripts"))
 
 import check_architecture as arch  # noqa: E402
+import fetch_issues  # noqa: E402
 import ship  # noqa: E402
 
 DAY = datetime.date(2026, 12, 25)
@@ -75,12 +76,22 @@ class Reminder(unittest.TestCase):
         lines = arch.reminders(DATA, DATA, ["plugins/a/src/main.rs"])
         self.assertEqual(lines[1:], ["a (built): plugins/a"])
 
+    def test_a_line_left_alone_while_another_moved(self):
+        self.assertEqual(arch.reminders(DATA, DATA, ["plugins/a/src/main.rs", arch.DATA])[1:], ["a (built): plugins/a"])
+
+    def test_a_design_that_changed_moves_nothing(self):
+        data = copy.deepcopy(DATA)
+        data["state"]["a"]["see"] = ["docs/d.md"]
+        self.assertEqual(arch.reminders(data, data, ["docs/d.md"]), [])
+
     def test_nothing_to_say(self):
         self.assertEqual(arch.reminders(DATA, DATA, ["plugins/ab/src/main.rs", "README.md"]), [])
-        self.assertEqual(arch.reminders(DATA, DATA, ["plugins/a/src/main.rs", arch.DATA]), [])
+        moved = copy.deepcopy(DATA)
+        moved["state"]["a"].update({"is": "decided", "since": datetime.date(2026, 12, 26)})
+        self.assertEqual(arch.reminders(moved, DATA, ["plugins/a/src/main.rs", arch.DATA]), [])
         running = copy.deepcopy(DATA)
         running["state"]["a"]["is"] = "runs"
-        self.assertEqual(arch.reminders(running, DATA, ["plugins/a/src/main.rs"]), [])
+        self.assertEqual(arch.reminders(running, running, ["plugins/a/src/main.rs"]), [])
 
     def test_a_state_that_kept_its_date(self):
         moved = copy.deepcopy(DATA)
@@ -95,6 +106,32 @@ class Shown(unittest.TestCase):
         self.assertEqual(out["things"]["a"]["see"], [{"name": "plugins/a", "url": f"{arch.REPO}/tree/main/plugins/a"}])
         self.assertEqual([t["news"] for t in out["shipped"]], ["A is here."])
         self.assertEqual(out["decisions"][0]["parts"], ["p"])
+
+
+    def test_what_was_merged(self):
+        self.assertEqual(arch.merged("2026-12-26\tvm-placement: a machine gone (for good) (#333) (#692)\n2026-12-26\tpushed by hand\n"),
+                         [{"date": "2026-12-26", "when": "26 December 2026", "title": "vm-placement: a machine gone (for good)",
+                           "url": f"{arch.REPO}/pull/692"}])
+
+
+class Roadmap(unittest.TestCase):
+    LIST = [{"id": "M0", "number": 1, "status": "active", "issues": [{"n": 1}, {"n": 2}]}]
+
+    def issue(self, n, state="closed", reason="completed", on=1):
+        return {"number": n, "state": state, "state_reason": reason, "milestone": on and {"number": on}}
+
+    def test_in_step(self):
+        found = [self.issue(1), self.issue(2, "open"), self.issue(3, "open", on=None), self.issue(4, "open", on=9), self.issue(5)]
+        self.assertEqual(fetch_issues.behind(self.LIST, found), [])
+
+    def test_an_issue_that_is_not_listed(self):
+        found = [self.issue(2, "open"), self.issue(7, "open")]
+        self.assertEqual(fetch_issues.behind(self.LIST, found), ["#7 is open in M0 on GitHub and not on the roadmap"])
+
+    def test_a_milestone_whose_issues_are_done(self):
+        self.assertEqual(fetch_issues.behind(self.LIST, [self.issue(1), self.issue(2)]),
+                         ["every issue of M0 is done, and its status is active"])
+        self.assertEqual(fetch_issues.behind(self.LIST, [self.issue(1), self.issue(2, reason="not_planned")]), [])
 
 
 class Ship(unittest.TestCase):

@@ -559,7 +559,9 @@ impl Grouping {
 /// A worker's two drivers need the same for what is their machine's alone:
 /// their claim on it, in felixd's caches for that. By that claim felixd takes
 /// a driver's word for a machine, so no machine may hold another's. A driver
-/// writes what it does to a stream of its own, too, which it may not make.
+/// writes what it does to a stream of its own, too, which it may not make. So
+/// does `nl-vm-console` need the streams of its own VMs' consoles: what people
+/// type there is for the machine that runs the VM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NodeGrant {
     /// Over one node or one machine's claim, all for the grouping's role.
@@ -621,6 +623,32 @@ impl NodeGrant {
         })
     }
 
+    /// `nl-vm-console` on `node`, in the issuer's group for the two.
+    fn console(iss: &str, tenant: &str, node: &str) -> NodeGrant {
+        let role = format!("role:{CONSOLE}-node-{node}");
+        let own = format!("stream:{tenant}/{CONSOLES}/plg.vm.console.{node}");
+        let rule = |stream: &str, action: &str| Policy {
+            subject: role.clone(),
+            object: format!("{own}.{stream}"),
+            action: action.to_owned(),
+        };
+        NodeGrant {
+            rules: vec![
+                // A VM's name has no dot, and neither has a machine's.
+                rule("*.in", "stream.subscribe"),
+                rule("*.out", "stream.publish"),
+                rule("sessions", "stream.publish"),
+                rule("sessions", "stream.subscribe"),
+            ],
+            grouping: Grouping {
+                user: format!("group:{iss}#{CONSOLE}-node-{node}"),
+                role,
+            },
+            // It makes its VMs' streams itself, by the seed's rule.
+            log: None,
+        }
+    }
+
     /// What a machine of `role` needs before its token is made. `tenant` is
     /// `None` when no control plane was named, and stands as `<tenant>` in
     /// what is shown then.
@@ -632,10 +660,13 @@ impl NodeGrant {
     ) -> Result<Vec<NodeGrant>, String> {
         match role {
             Role::Core | Role::Storage => Ok(vec![NodeGrant::new(iss, node)]),
-            Role::Worker => DRIVERS
-                .iter()
-                .map(|plugin| NodeGrant::driver(iss, tenant.unwrap_or("<tenant>"), node, plugin))
-                .collect(),
+            Role::Worker => {
+                let tenant = tenant.unwrap_or("<tenant>");
+                let drivers = DRIVERS.iter();
+                let drivers = drivers.map(|plugin| NodeGrant::driver(iss, tenant, node, plugin));
+                let console = Ok(NodeGrant::console(iss, tenant, node));
+                drivers.chain([console]).collect()
+            }
         }
     }
 
@@ -662,6 +693,10 @@ impl NodeGrant {
 /// The plugins with a driver on every worker, each a service of its own
 /// (issuer.md, "Assertions").
 pub(crate) const DRIVERS: [&str; 2] = ["vm-qemu", "storage-local"];
+/// The service that carries the consoles of a worker's VMs, and the namespace
+/// that their streams are in (vm-console.md).
+const CONSOLE: &str = "vm-console";
+const CONSOLES: &str = "system-consoles";
 /// The namespace that a machine's felixd is a node of, which NineLives leaves
 /// at felixd's own (felixd-contract.md).
 const FELIXD_NAMESPACE: &str = "default";
@@ -676,11 +711,27 @@ pub(crate) trait Grants {
     fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String>;
 }
 
+/// What Felix says of a grouping whose role has no rule that this member of the
+/// control plane knows of.
+const NO_RULES: &str = "role has no policies";
+/// How often [`grant`] asks again for a grouping refused so, and how long it
+/// waits before each.
+const GROUPING_TRIES: u32 = 40;
+const GROUPING_WAIT: Duration = Duration::from_millis(250);
+
 /// What adding a rule (`right` `rbac.policy.manage`) or a grouping
 /// (`rbac.assignment.manage`) answered.
 pub(crate) fn added(status: u16, body: &[u8], right: &str) -> Result<(), String> {
     match status {
         204 => Ok(()),
+        403 if body
+            .windows(NO_RULES.len())
+            .any(|w| w == NO_RULES.as_bytes()) =>
+        {
+            Err(format!(
+                "the control plane refused the grant (403): {NO_RULES}"
+            ))
+        }
         401 | 403 => Err(format!(
             "the control plane refused the grant ({status}): it needs {right} over what it grants"
         )),
@@ -956,6 +1007,10 @@ pub(crate) fn with_grant_json(json: &str) -> String {
 /// nothing the first did not, and removing a rule or a grouping removes
 /// every copy of it. A driver's log comes first, since that fails where
 /// felixd isn't set up.
+///
+/// A member of the control plane that isn't its leader answers once the leader
+/// has the rule, and may apply it itself a moment later. Until then it refuses the
+/// grouping, for the role has no rule there, so that is asked again.
 pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), String> {
     if let Some(log) = &grant.log {
         grants.make_log(log)?;
@@ -963,7 +1018,15 @@ pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), St
     for rule in &grant.rules {
         grants.add_rule(rule)?;
     }
-    grants.add_grouping(&grant.grouping).map_err(|e| {
+    let mut said = grants.add_grouping(&grant.grouping);
+    for _ in 0..GROUPING_TRIES {
+        if !said.as_ref().is_err_and(|e| e.contains(NO_RULES)) {
+            break;
+        }
+        std::thread::sleep(GROUPING_WAIT);
+        said = grants.add_grouping(&grant.grouping);
+    }
+    said.map_err(|e| {
         format!(
             "{e}; {} for {} was written and grants nothing without the grouping",
             grant.rights(),

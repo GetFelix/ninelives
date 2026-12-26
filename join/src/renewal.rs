@@ -54,6 +54,12 @@ pub enum Service {
     GuestDhcp,
     /// felixd for the system programs, on core machines (0019).
     FelixdSystem,
+    /// What hands a VM's console over.
+    VmConsole,
+    /// What signs links to the images' bucket.
+    Links,
+    /// What does the steps of an app's update.
+    Apps,
 }
 
 impl Service {
@@ -73,6 +79,9 @@ impl Service {
             "storage-local" => Some(Self::StorageLocal),
             "guest-dhcp" => Some(Self::GuestDhcp),
             "felixd-system" => Some(Self::FelixdSystem),
+            "vm-console" => Some(Self::VmConsole),
+            "links" => Some(Self::Links),
+            "apps" => Some(Self::Apps),
             _ => None,
         }
     }
@@ -92,6 +101,9 @@ impl Service {
             Self::StorageLocal => "storage-local",
             Self::GuestDhcp => "guest-dhcp",
             Self::FelixdSystem => "felixd-system",
+            Self::VmConsole => "vm-console",
+            Self::Links => "links",
+            Self::Apps => "apps",
         }
     }
 
@@ -114,6 +126,9 @@ impl Service {
             Self::StorageLocal => &[Kind::StorageLocalClient],
             Self::GuestDhcp => &[Kind::GuestDhcpClient],
             Self::FelixdSystem => &[Kind::FelixdSystemClient],
+            Self::VmConsole => &[Kind::VmConsoleClient],
+            Self::Links => &[Kind::LinksClient],
+            Self::Apps => &[Kind::AppsClient],
         }
     }
 
@@ -133,6 +148,9 @@ impl Service {
             Self::StorageLocal => Kind::StorageLocalClient,
             Self::GuestDhcp => Kind::GuestDhcpClient,
             Self::FelixdSystem => Kind::FelixdSystemClient,
+            Self::VmConsole => Kind::VmConsoleClient,
+            Self::Links => Kind::LinksClient,
+            Self::Apps => Kind::AppsClient,
         }
     }
 

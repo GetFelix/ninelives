@@ -14,13 +14,16 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use felix_client::Client;
 use nl_driver_host::felix::{Felix, Node};
 use nl_driver_host::{Config, SYSTEM, placement};
 use nl_storage_local::attach::{Service, listen};
 use nl_storage_local::tries::LOOK;
 use nl_storage_local::{DEFAULT_IMAGE_LIMIT, Store};
-use nl_storage_local_driver::plugin::{StoreVolumes, VolumePlugin};
+use nl_storage_local_driver::fetch::Fetcher;
+use nl_storage_local_driver::plugin::{ImageVolumes, StoreVolumes, VolumePlugin, Volumes};
 use nl_storage_local_driver::service::{Args, USAGE, sizes};
+use nl_storage_local_driver::source::{BackupStep, Links, Source};
 
 /// How long after the host loop failed it starts again.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -83,8 +86,24 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail("tokio", &e),
     };
-    let plugin = Arc::new(VolumePlugin::new(StoreVolumes(store), node.host.clone()));
-    runtime.block_on(run(args, node, felix, plugin, attached))
+    runtime.block_on(async {
+        let client = connect(&felix).await;
+        let volumes = StoreVolumes(store.clone());
+        let Some(socket) = args.backup.clone() else {
+            say("no --backup, so no image is fetched here");
+            return run(args, node, felix, client, volumes, attached).await;
+        };
+        let links = Links::new(client.clone(), felix.tenant.clone(), SYSTEM.to_owned());
+        let source = Source {
+            links,
+            step: BackupStep { socket },
+        };
+        let volumes = ImageVolumes {
+            volumes,
+            fetcher: Fetcher::new(store, source),
+        };
+        run(args, node, felix, client, volumes, attached).await
+    })
 }
 
 /// The attach socket: waits without the store, then takes it only to answer
@@ -135,22 +154,27 @@ fn look(store: &Mutex<Store>) {
     }
 }
 
-async fn run(
-    args: Args,
-    node: Node,
-    felix: Felix,
-    plugin: Arc<VolumePlugin<StoreVolumes>>,
-    attached: std::thread::JoinHandle<()>,
-) -> ExitCode {
-    let client = loop {
+async fn connect(felix: &Felix) -> Arc<Client> {
+    loop {
         match felix.connect().await {
-            Ok(c) => break Arc::new(c),
+            Ok(c) => return Arc::new(c),
             Err(e) => {
                 say(&format!("{e:#}; trying again"));
                 tokio::time::sleep(AGAIN).await;
             }
         }
-    };
+    }
+}
+
+async fn run<V: Volumes + 'static>(
+    args: Args,
+    node: Node,
+    felix: Felix,
+    client: Arc<Client>,
+    volumes: V,
+    attached: std::thread::JoinHandle<()>,
+) -> ExitCode {
+    let plugin = Arc::new(VolumePlugin::new(volumes, node.host.clone()));
     let config = Config {
         host: node.host,
         owner: owner(),

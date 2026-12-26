@@ -34,7 +34,10 @@ pub fn starts_from_them(service: Service) -> bool {
         | Service::Tunnel
         | Service::VmQemu
         | Service::StorageLocal
-        | Service::GuestDhcp => true,
+        | Service::GuestDhcp
+        | Service::VmConsole
+        | Service::Links
+        | Service::Apps => true,
         Service::Broker | Service::ControlPlane | Service::StorageReplicated => false,
     }
 }

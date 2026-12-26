@@ -178,6 +178,8 @@ struct FakeGrants {
     refuse_logs: bool,
     refuse_rules: bool,
     refuse_groupings: bool,
+    /// How many groupings come before this member has the rule.
+    behind: u32,
 }
 
 impl Grants for FakeGrants {
@@ -201,6 +203,11 @@ impl Grants for FakeGrants {
     fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String> {
         if self.refuse_groupings {
             return added(403, b"", "rbac.assignment.manage");
+        }
+        if let Some(left) = self.behind.checked_sub(1) {
+            self.behind = left;
+            let body = br#"{"code":"forbidden","message":"role has no policies"}"#;
+            return added(403, body, "rbac.assignment.manage");
         }
         self.sent.push(grouping.json().to_string());
         Ok(())
@@ -228,9 +235,9 @@ fn a_node_grant_is_one_rule_for_its_own_role_and_that_roles_grouping() {
 }
 
 #[test]
-fn a_workers_drivers_may_claim_their_own_machine_and_no_other() {
+fn a_workers_services_get_their_own_machine_and_no_other() {
     let grants = NodeGrant::for_token(Role::Worker, "iss", Some("cluster"), "w1").unwrap();
-    let [vms, disks] = &grants[..] else {
+    let [vms, disks, console] = &grants[..] else {
         panic!("{grants:?}")
     };
     for (g, plugin) in [(vms, "vm-qemu"), (disks, "storage-local")] {
@@ -255,6 +262,22 @@ fn a_workers_drivers_may_claim_their_own_machine_and_no_other() {
         );
         assert!(g.rules.iter().all(|r| r.subject == role));
     }
+    // And the streams of its own VMs' consoles.
+    let of = |stream: &str| format!("stream:cluster/system-consoles/plg.vm.console.w1.{stream}");
+    let said = console
+        .rules
+        .iter()
+        .map(|r| (r.object.clone(), r.action.as_str()));
+    assert!(said.eq([
+        (of("*.in"), "stream.subscribe"),
+        (of("*.out"), "stream.publish"),
+        (of("sessions"), "stream.publish"),
+        (of("sessions"), "stream.subscribe"),
+    ]));
+    let role = "role:vm-console-node-w1";
+    assert_eq!(console.grouping.user, "group:iss#vm-console-node-w1");
+    assert_eq!(console.grouping.role, role);
+    assert!(console.rules.iter().all(|r| r.subject == role));
     assert_eq!(
         grant_text(&grants[..1]),
         "granted cache.read and cache.write over cache:cluster/default/driver-hosts/w1.vm-qemu \
@@ -379,6 +402,18 @@ fn a_refused_rule_writes_no_grouping_and_a_refused_grouping_says_so() {
     );
     assert!(e.contains("node.manage over node:store-3 for role:node-store-3 was written"));
     assert_eq!(g.sent.len(), 1);
+}
+
+/// The rule is written through the leader, and the member that fx asks may apply
+/// it a moment after it answered.
+#[test]
+fn a_grouping_waits_for_the_member_that_has_not_seen_its_rule() {
+    let mut g = FakeGrants {
+        behind: 3,
+        ..FakeGrants::default()
+    };
+    grant(&mut g, &NodeGrant::new("iss", "store-3")).unwrap();
+    assert_eq!((g.behind, g.sent.len()), (0, 2));
 }
 
 #[test]

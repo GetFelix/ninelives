@@ -9,6 +9,7 @@
 
 #![deny(unsafe_code)]
 
+mod app;
 mod at;
 mod bind;
 mod cat;
@@ -35,6 +36,8 @@ mod session;
 #[cfg(target_os = "linux")]
 mod sys;
 mod tokens;
+mod typed;
+mod vm;
 mod web;
 mod whatif;
 
@@ -613,6 +616,9 @@ fn run(command: Command) -> ExitCode {
             }
             library::Ask::Start(ask) => library_start(&ask),
         },
+        Command::Typed(given) => typed_request(&given),
+        Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::App(given) => app_command(&given),
         Command::Run {
             module,
             path,
@@ -745,7 +751,8 @@ fn app_program(
     let found = std::cell::RefCell::new(None);
     let slot = &found;
     let code = connected(conn, |felix| async move {
-        let target = computed::apps::followed(&felix, path).await;
+        let control = felix.beside(ninelives_reader::apps::NAMESPACE);
+        let target = computed::apps::followed(&control, path).await;
         slot.replace(target);
         ExitCode::SUCCESS
     });
@@ -1035,6 +1042,197 @@ fn refused(wrong: &[String], code: ExitCode) -> ExitCode {
 /// with nothing settled, escaped, with exit status 1. `request` is the offset it asked
 /// at, on `sys.intake` or `sys.names.in`, if it got that far, so a script can
 /// look for the decision rather than ask twice.
+/// `fx volume` and `fx network`: one typed request, decided and answered in
+/// `system`.
+fn typed_request(given: &typed::Given) -> ExitCode {
+    let command = given.ask.command();
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::send(&control, &intake, &given.ask, given.wait).await {
+            Ok(done) => {
+                let text = if given.json {
+                    typed::json(&done) + "\n"
+                } else {
+                    typed::text(&done)
+                };
+                out(&text, ExitCode::from(done.code()))
+            }
+            Err(typed::Stopped::Unasked(error)) => fail(&format!("fx {command}: {error:#}")),
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(asked_at), given.json)
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(request), given.json)
+            }
+        }
+    })
+}
+
+/// `fx app`: an app's typed request, sent and decided in `system`, and for
+/// an update how far `apps` carries it out; or, for `describe`, the app read.
+fn app_command(given: &app::Given) -> ExitCode {
+    let command = given.ask.command();
+    // An entry from a file or this fx is refused before connecting.
+    let early = match app::early(&given.ask).transpose() {
+        Ok(early) => early,
+        Err(wrong) => return not_sent(command, &wrong, ExitCode::from(2)),
+    };
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let json = given.json;
+    runtime.block_on(async {
+        if let app::Ask::Describe { app: name } = &given.ask {
+            let felix = match felix::Felix::connect(&given.conn).await {
+                Ok(felix) => felix,
+                Err(error) => return fail(&format!("{error:#}")),
+            };
+            let control = typed::control(&felix);
+            return match app::describe(&control, name).await {
+                Ok(described) if json => {
+                    out(&(app::described_json(&described) + "\n"), ExitCode::SUCCESS)
+                }
+                Ok(described) => out(&app::described_text(&described), ExitCode::SUCCESS),
+                Err(why) => stopped(command, &why, json),
+            };
+        }
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        let mut prepared = match app::prepare(&control, &given.ask, early).await {
+            Ok(prepared) => prepared,
+            Err(app::NotSent::Form(wrong)) => return not_sent(command, &wrong, ExitCode::from(2)),
+            Err(app::NotSent::NotReady(wrong)) => {
+                return not_sent(command, &wrong, ExitCode::from(1));
+            }
+            Err(app::NotSent::Read(why)) => return fail(&format!("fx {command}: {why}")),
+        };
+        match app::ready(&control, &mut prepared).await {
+            Ok(()) => {}
+            Err(app::NotSent::NotReady(wrong)) => {
+                return not_sent(command, &wrong, ExitCode::from(1));
+            }
+            Err(app::NotSent::Form(wrong)) => return not_sent(command, &wrong, ExitCode::from(2)),
+            Err(app::NotSent::Read(why)) => return fail(&format!("fx {command}: {why}")),
+        }
+        let (sent, settled) = match app::send(&control, &intake, &prepared, given.wait).await {
+            Ok(sent) => sent,
+            Err(typed::Stopped::Unasked(error)) => {
+                return fail(&format!("fx {command}: {error:#}"));
+            }
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                return request_stopped(command, &format!("{why:#}"), Some(asked_at), json);
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                return request_stopped(command, &format!("{why:#}"), Some(request), json);
+            }
+        };
+        let follows = matches!(given.ask, app::Ask::Update { .. }) && app::granted(&settled);
+        let mut done = app::Done {
+            prepared,
+            sent,
+            settled,
+            states: Vec::new(),
+            followed: app::Followed::Not,
+        };
+        if !json {
+            let _ = out(&app::head(&done), ExitCode::SUCCESS);
+        }
+        if follows {
+            let mut states = Vec::new();
+            let mut seen = |progress: &ninelives_reader::apps::Progress| {
+                if !json {
+                    let _ = out(&app::line(progress), ExitCode::SUCCESS);
+                }
+                states.push(progress.clone());
+            };
+            let key = done.prepared.request.key.clone();
+            done.followed =
+                app::follow(&control, &key, sent, given.follow, app::POLL, &mut seen).await;
+            done.states = states;
+        }
+        let code = ExitCode::from(done.code());
+        match json {
+            true => out(&(app::json(&done) + "\n"), code),
+            false => out(&app::end(&done), code),
+        }
+    })
+}
+
+/// Prints everything that keeps `fx <command>` from sending, one a line,
+/// escaped.
+fn not_sent(command: &str, wrong: &[String], code: ExitCode) -> ExitCode {
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "fx {command}: nothing was sent:");
+    for why in wrong {
+        let _ = writeln!(stderr, "  {}", render::escape(why.as_bytes()));
+    }
+    code
+}
+
+/// `fx vm describe`: a VM's description as a reconfigure names it, read in
+/// the namespace admission runs in.
+fn vm_describe(ask: &vm::Describe) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match typed::describe(&control, &ask.name).await {
+            Ok((body, decision, seen)) => {
+                if !ask.json {
+                    let mut stderr = std::io::stderr().lock();
+                    let _ = writeln!(
+                        stderr,
+                        "{} as granted at wl.admission.out:{decision} in {}; send it back \
+                         changed with fx vm reconfigure {} -f <file> --if {seen}",
+                        ask.name,
+                        typed::CONTROL,
+                        ask.name
+                    );
+                }
+                let text = vm::described(&ask.name, &body, decision, seen, ask.json);
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
 fn request_stopped(command: &str, why: &str, request: Option<u64>, json: bool) -> ExitCode {
     if json {
         let mut j = render::run_stopped_json(why, request);

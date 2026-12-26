@@ -6,7 +6,14 @@
 //!   for a workload that is no entry.
 //! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
-//! - [`writes`]: the two things this crate can write, and nothing else (I13
+//! - [`typed`]: one typed request about a volume, a network or a VM, what
+//!   admission decided and what the controller answered; or about an app,
+//!   which admission's decision settles.
+//! - [`stored()`]: how long a module in the `modules` cache is, for a start
+//!   of an app's programs.
+//! - [`vm`]: attaching and detaching, as a VM's description changed by one
+//!   disk or card.
+//! - [`writes`]: the three things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
 //!
 //! It reads through [`ninelives_reader`], so everything here also runs on that
@@ -19,12 +26,14 @@ mod ask;
 pub mod library;
 mod ready;
 mod start;
+pub mod typed;
+pub mod vm;
 pub mod writes;
 
 pub use ask::{
     Accepted, Module, Settled, Stopped, Unpublished, ask, decisions_stream, publish_at_tail,
     put_module, wait_for,
 };
-pub use ready::{Ready, Reason, reads, ready};
+pub use ready::{Ready, Reason, Stored, reads, ready, stored};
 pub use start::{NotStarted, Read, Start, Started, start, start_checked};
 pub use writes::connect;

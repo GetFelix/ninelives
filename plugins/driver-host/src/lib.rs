@@ -8,7 +8,8 @@
 //! 2. Opens the action log under that claim, and says what the machine has
 //!    ([`HostPlugin::has`]) on `obs.<plugin>`, the plugin's one stream for
 //!    every machine. The controller places nothing here before that, and takes
-//!    no other event of this driver's. It says so again when it changes.
+//!    no other event of this driver's. It says so again every two minutes, by
+//!    which the controller knows that the machine is on.
 //! 3. Follows `<plugin>.host.<host>` in the controller's view
 //!    ([`placement`]), the resources placed here ([`HostPlugin::list`]), and runs a [`resource_task`] for each one
 //!    listed. One taken off the list is marked not placed, so its task lets
@@ -42,6 +43,8 @@
 //! resource: silence never kills a running VM (driver-workloads.md).
 
 #![deny(unsafe_code)]
+
+pub mod felix;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -108,9 +111,10 @@ pub const WATCH_RETRY: Duration = Duration::from_secs(1);
 /// How often the host loop looks for VMs that run here with no task, once it
 /// has read its list.
 pub const LOOK: Duration = Duration::from_secs(60);
-/// How often the host loop asks the plugin what the machine has, and settles
-/// the steps of resources that are no longer here.
-pub const CHECK: Duration = Duration::from_secs(60);
+/// How often the host loop says what the machine has, and settles the steps of
+/// resources that are no longer here. The controller places nothing on a
+/// machine that has missed two (`nl_vm_placement::pick::QUIET_MS`).
+pub const CHECK: Duration = Duration::from_secs(120);
 /// How often the action log is checkpointed, so a restart reads only from
 /// the oldest open intent.
 pub const CHECKPOINT: Duration = Duration::from_secs(600);
@@ -330,26 +334,20 @@ pub fn machine_event(config: &Config, name: &str, epoch: u64, mut has: Has) -> E
     }
 }
 
-/// Says what the machine `has` for the plugin `name`, unless `said` is that
-/// already.
+/// Says what the machine `has` for the plugin `name`.
 async fn say(
     has: Result<Has>,
     config: &Config,
     name: &str,
     epoch: u64,
     events: &impl Events,
-    said: &mut Option<Has>,
 ) -> Result<()> {
     let has = has.context("what the machine has")?;
-    if said.as_ref() == Some(&has) {
-        return Ok(());
-    }
-    let event = machine_event(config, name, epoch, has.clone());
+    let event = machine_event(config, name, epoch, has);
     events
         .publish(&event.resource, event.encode())
         .await
         .context("saying what the machine has")?;
-    *said = Some(has);
     Ok(())
 }
 
@@ -739,14 +737,12 @@ pub async fn run<P: HostPlugin>(
         let events = FelixEvents::of(&client, &config.tenant, &config.control, &host)?;
         // Before anything else of this driver's on that stream: until then the
         // controller doesn't know who this is.
-        let mut said = None;
         say(
             plugin.has().await,
             &config,
             plugin.name(),
             host.epoch,
             &events,
-            &mut said,
         )
         .await?;
         std::fs::create_dir_all(&config.state)
@@ -760,9 +756,9 @@ pub async fn run<P: HostPlugin>(
             Tracker::from(&list_key, floor)
         };
         let index = Watch::open(desired_source(&client, &config), tracker).await?;
-        anyhow::Ok((log, events, said, index))
+        anyhow::Ok((log, events, index))
     };
-    let (log, events, mut said, mut index) = match set_up.await {
+    let (log, events, mut index) = match set_up.await {
         Ok(parts) => parts,
         Err(error) => {
             let _ = stop_host.send(true);
@@ -902,8 +898,8 @@ pub async fn run<P: HostPlugin>(
             }
             _ = check.tick() => {
                 let has = plugin.has().await;
-                if let Err(error) = say(has, &config, plugin.name(), host.epoch, &events, &mut said).await {
-                    tracing::warn!(error = %format!("{error:#}"), "the controller was not told what the machine has now");
+                if let Err(error) = say(has, &config, plugin.name(), host.epoch, &events).await {
+                    tracing::warn!(error = %format!("{error:#}"), "the controller was not told what the machine has");
                 }
                 // A resource's own task settles its steps. Those of one that
                 // moved away would stay open, and no checkpoint pass them.

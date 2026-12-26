@@ -560,7 +560,8 @@ LAUNCHER_FAULT = [
 ]
 # Each test service's launcher's drop read-back (S24).
 LAUNCHER_DROPS = [
-    rec("booting", service=name, step="launcher drop", result="ok", **bi.launcher_drop_expected(uid, gid, caps))
+    rec("booting", service=name, step="launcher drop", result="ok",
+        **bi.launcher_drop_expected(uid, gid, caps, bi.TEST_GROUPS.get(name, 0)))
     for name, (uid, gid), caps in (("probe-crash", (1901, 1901), 0), ("probe-deaf", (1902, 1902), 0),
                                    ("probe-fs", (1903, 1903), 0), ("probe-creds", (1904, 1904), 0),
                                    ("nl-inspect", (1905, 902), 0), ("probe-orphans", (1906, 1906), 0),
@@ -1003,6 +1004,8 @@ class ServicesVerdicts(unittest.TestCase):
         caps = {s["name"]: s["ambient"] for s in services if s.get("ambient")}
         self.assertEqual(caps, {"probe-sysctl": ["CAP_NET_ADMIN"], "network": ["CAP_NET_ADMIN", "CAP_NET_RAW"]})
         self.assertEqual(bi.TEST_CAPS, {"probe-sysctl": bi.CAP_NET_ADMIN, "network": bi.CAP_NET_ADMIN | bi.CAP_NET_RAW})
+        groups = {s["name"]: len(s["groups"]) for s in services if s.get("groups")}
+        self.assertEqual(groups, bi.TEST_GROUPS)
 
     def test_a_bad_start_the_launcher_took_fails(self):
         allowed = rec("booting", service="probe-crash", step="fault hook: bad start", action="LD_PRELOAD", result="allowed")

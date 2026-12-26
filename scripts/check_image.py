@@ -15,7 +15,9 @@ from the erofs format (erofs_read.py), and veritysetup verify works on files.
 Needs the build tools (veritysetup, fsck.erofs, mcopy), and runs the image's
 own init, which must be for this machine's architecture, for `init check`
 and `init probe`. --variant (production by default) picks the users, the
-os-release line and the probe answer the image is held to.
+os-release line and the probe answer the image is held to. NL_PROFILE (base
+if unset; images/profiles/) picks the partitions, the kernel policy and the
+volumes partition's templates it is held to.
 """
 import argparse
 import json
@@ -36,6 +38,7 @@ import check_kernel_config as kc  # noqa: E402
 import erofs_read as er  # noqa: E402
 import image_assemble as asm  # noqa: E402
 import image_common as ic  # noqa: E402
+import volumes_templates as vt  # noqa: E402
 
 # Shells and interpreters by name, with version suffixes (python3.13, perl5.40.1, bash-static).
 BANNED_NAME = re.compile(r"^(a?sh|bash|dash|zsh|t?csh|ksh\d*|fish|busybox|perl[\d.]*|python[\d.]*|g?awk|mawk|nawk|lua[\d.]*|"
@@ -61,18 +64,21 @@ ROOT_TYPES = {
 }
 
 
-def gpt_partitions(arch: str, variant: str = "production") -> list[tuple[str, str]]:  # name, type GUID
-    """The layout image_assemble.py writes: the issuer variant has
-    nl-people's provisioning partition after the config partition."""
+LINUX_DATA = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+
+
+def gpt_partitions(arch: str, volumes: bool = False) -> list[tuple[str, str]]:  # name, type GUID
     root, verity = ROOT_TYPES[arch]
+    extra = [(asm.VOLUMES_LABEL, LINUX_DATA), (asm.SUMS_LABEL, LINUX_DATA)] if volumes else []
     return [
         ("esp", "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"),
         ("ninelives-root-a", root),
         ("ninelives-verity-a", verity),
         ("ninelives-root-b", root),
         ("ninelives-verity-b", verity),
-        *asm.provisioning_partitions(variant),
-        ("ninelives-data", "0fc63daf-8483-4772-8e79-3d69d8477de4"),
+        ("ninelives-config", asm.CONFIG_TYPE),
+        ("ninelives-data", LINUX_DATA),
+        *extra,
     ]
 
 
@@ -626,12 +632,12 @@ def cut(path: pathlib.Path, part: dict, dest: pathlib.Path, limit: int | None = 
             left -= len(chunk)
 
 
-def check_gpt(parts: list[dict], sizes: dict, config_is_zero: bool, arch: str = "x86_64", variant: str = "production"):
-    """Names, types and the sizes the design fixes: ESP 256 MiB, each
-    provisioning partition 1 MiB, A and B slots alike. config_is_zero: every
-    provisioning partition reads all zeros."""
+def check_gpt(parts: list[dict], sizes: dict, config_is_zero: bool, arch: str = "x86_64", volumes: bool = False):
+    """Names, types and the sizes the design fixes: ESP 256 MiB, config 1 MiB, A and B slots alike;
+    for a profile with volumes, the volumes partition at the target's size and the empty
+    one right after it, at least 1% of it (docs/components/volumes-partition.md)."""
     names = [p["name"] for p in parts]
-    layout = gpt_partitions(arch, variant)
+    layout = gpt_partitions(arch, volumes)
     want = [n for n, _ in layout]
     if names != want:
         return [f"GPT: partitions are {names}, expected {want}"]
@@ -640,8 +646,7 @@ def check_gpt(parts: list[dict], sizes: dict, config_is_zero: bool, arch: str = 
         if p["type"] != t:
             out.append(f"GPT: {n} has type {p['type']}, expected {t}")
     by = {p["name"]: p for p in parts}
-    for name, mib in (("esp", sizes["esp_mib"]),
-                      *((n, sizes["config_mib"]) for n, _ in asm.provisioning_partitions(variant))):
+    for name, mib in (("esp", sizes["esp_mib"]), ("ninelives-config", sizes["config_mib"])):
         if by[name]["size"] != mib * (1 << 20):
             out.append(f"GPT: {name} is {by[name]['size']} bytes, the design fixes {mib} MiB")
     if by["ninelives-root-a"]["size"] != by["ninelives-root-b"]["size"] or by["ninelives-verity-a"]["size"] != by["ninelives-verity-b"]["size"]:
@@ -649,8 +654,130 @@ def check_gpt(parts: list[dict], sizes: dict, config_is_zero: bool, arch: str = 
     if by["ninelives-data"]["size"] < sizes["data_mib"] * (1 << 20):
         out.append("GPT: the data partition is smaller than the image's minimum")
     if not config_is_zero:
-        out.append("GPT: a provisioning partition is not all zeros")
+        out.append("GPT: the config partition is not all zeros")
+    if volumes:
+        vol, sums = by[asm.VOLUMES_LABEL], by[asm.SUMS_LABEL]
+        want_vol, want_sums = ic.volumes_sizes({"sizes": sizes})
+        if vol["size"] != want_vol * (1 << 20):
+            out.append(f"GPT: {asm.VOLUMES_LABEL} is {vol['size']} bytes, the target says {want_vol} MiB")
+        if sums["size"] != want_sums * (1 << 20) or sums["size"] * 100 < vol["size"]:
+            out.append(f"GPT: {asm.SUMS_LABEL} is {sums['size']} bytes, expected {want_sums} MiB, 1% of the volumes partition")
+        if vol["offset"] % asm.BLOCK:
+            out.append(f"GPT: {asm.VOLUMES_LABEL} starts at byte {vol['offset']}, not on a {asm.BLOCK}-byte sector")
+        if sums["offset"] != vol["offset"] + vol["size"]:
+            out.append(f"GPT: {asm.SUMS_LABEL} does not start where {asm.VOLUMES_LABEL} ends")
     return out
+
+
+# ---------------------------------------------------------------------------
+# The volumes partition (docs/components/volumes-partition.md)
+
+# Exactly these features, so a newer xfsprogs or a changed option fails the
+# build instead of reaching the kernel's XFS parser unseen (scripts/volumes_templates.py
+# names every one).
+XFS_VERSIONNUM = 0xBCA5   # v5, with the bits every v5 file system has
+XFS_FEATURES2 = 0x18A     # lazy counters, attr2, project ids of 32 bits, checksums
+XFS_COMPAT = 0x0
+XFS_RO_COMPAT = 0xF       # free inode btree, reverse mapping, reflink, inode btree counters
+XFS_INCOMPAT = 0x2B       # ftype, sparse inodes, bigtime, large extent counters
+XFS_LOG_INCOMPAT = 0x0
+
+
+def check_volumes_disk(head: bytes, rest_is_zero: bool, sums_is_zero: bool) -> list[str]:
+    """The volumes partition holds the marker and zeros, the one after it zeros."""
+    out = []
+    if head != asm.VOLUMES_MARKER:
+        out.append(f"volumes: the first sector of {asm.VOLUMES_LABEL} is not the marker")
+    if not rest_is_zero:
+        out.append(f"volumes: {asm.VOLUMES_LABEL} holds more than the marker")
+    if not sums_is_zero:
+        out.append(f"volumes: {asm.SUMS_LABEL} is not all zeros")
+    return out
+
+
+def check_volumes_template(name: str, data: bytes, fs_uuid: str) -> list[str]:
+    """One template, as init/src/volumes.rs reads it, and its superblock as
+    volumes_templates.py makes it."""
+    import uuid
+    where = f"volumes: {name}"
+    m = re.fullmatch(r"(\d+)\.tpl", name)
+    if not m or not vt.SMALLEST <= int(m.group(1)) <= vt.LARGEST:
+        return [f"{where}: not a template's name"]
+    if len(data) < 24 or data[:8] != vt.MAGIC:
+        return [f"{where}: no template header"]
+    size, nranges, nblocks = struct.unpack_from("<QII", data, 8)
+    head = 24 + 16 * nranges + 8 * nblocks
+    if size != 1 << int(m.group(1)) or len(data) != head + nblocks * vt.BLOCK or nblocks == 0:
+        return [f"{where}: its size or length is not what its name and counts say"]
+    total = size // vt.BLOCK
+    ranges = [struct.unpack_from("<QQ", data, 24 + 16 * i) for i in range(nranges)]
+    blocks = struct.unpack_from(f"<{nblocks}Q", data, 24 + 16 * nranges)
+    out = []
+    if any(n == 0 or first + n > total for first, n in ranges):
+        out.append(f"{where}: a zeroed range is outside the file system")
+    if blocks[0] != 0 or any(b <= a for a, b in zip(blocks, blocks[1:])) or blocks[-1] >= total:
+        out.append(f"{where}: the blocks are not ascending from 0 inside the file system")
+    if any(first <= b < first + n for b in blocks for first, n in ranges):
+        out.append(f"{where}: a block is inside a zeroed range")
+    sb = data[head:head + vt.BLOCK]
+    be16 = lambda o: struct.unpack_from(">H", sb, o)[0]  # noqa: E731
+    be32 = lambda o: struct.unpack_from(">I", sb, o)[0]  # noqa: E731
+    if sb[:4] != b"XFSB":
+        return out + [f"{where}: block 0 is not an XFS superblock"]
+    zeroed = bytearray(sb)
+    zeroed[224:228] = bytes(4)
+    if struct.unpack_from("<I", sb, 224)[0] != vt.crc32c(bytes(zeroed)):
+        out.append(f"{where}: the superblock's checksum is wrong")
+    if be32(4) != vt.BLOCK or be16(102) != vt.BLOCK or struct.unpack_from(">Q", sb, 8)[0] != total:
+        out.append(f"{where}: not {vt.BLOCK}-byte blocks and sectors over {size} bytes")
+    if be32(88) != vt.agcount(size):
+        out.append(f"{where}: {be32(88)} allocation groups, expected {vt.agcount(size)}")
+    if sb[126] != 0:
+        out.append(f"{where}: the superblock says the file system is still being made")
+    if sb[108:120].rstrip(b"\0") != vt.LABEL.encode():
+        out.append(f"{where}: label is {sb[108:120]!r}, expected {vt.LABEL}")
+    if str(uuid.UUID(bytes=sb[32:48])) != fs_uuid:
+        out.append(f"{where}: the file system UUID is not derived from the target's disk seed")
+    for what, off, size_, want in (("versionnum", 100, 2, XFS_VERSIONNUM), ("features2", 200, 4, XFS_FEATURES2),
+                                   ("compat", 208, 4, XFS_COMPAT), ("ro_compat", 212, 4, XFS_RO_COMPAT),
+                                   ("incompat", 216, 4, XFS_INCOMPAT), ("log_incompat", 220, 4, XFS_LOG_INCOMPAT)):
+        got = be16(off) if size_ == 2 else be32(off)
+        if got != want:
+            out.append(f"{where}: {what} is {got:#x}, expected {want:#x}")
+    return out
+
+
+def check_volumes_templates(entries, volumes: bool, fs_uuid: str) -> list[str]:
+    """A profile with volumes has exactly the 14 templates; any other none."""
+    found = {e.path: e for e in entries if posixpath.dirname(e.path) == ic.VOLUMES_DIR}
+    mount = [e for e in entries if e.path == ic.VOLUMES_MOUNT]
+    if not volumes:
+        return ([f"volumes: {p} in an image whose profile has no volumes partition" for p in sorted(found)]
+                + [f"volumes: {e.path} in an image whose profile has no volumes partition" for e in mount])
+    want = {f"{ic.VOLUMES_DIR}/{p}.tpl" for p in range(vt.SMALLEST, vt.LARGEST + 1)}
+    out = [f"volumes: {p} is missing" for p in sorted(want - set(found))]
+    if [e.kind for e in mount] != ["dir"] or any(e.path.startswith(ic.VOLUMES_MOUNT + "/") for e in entries):
+        out.append(f"volumes: {ic.VOLUMES_MOUNT} is not an empty directory for the mount")
+    out += [f"volumes: {p} is not a template's name" for p in sorted(set(found) - want)]
+    for path in sorted(want & set(found)):
+        e = found[path]
+        if e.kind != "file":
+            out.append(f"volumes: {path} is a {e.kind}")
+            continue
+        out += check_volumes_template(posixpath.basename(path), e.content(), fs_uuid)
+    return out
+
+
+def zero_range(path: pathlib.Path, offset: int, size: int) -> bool:
+    with path.open("rb") as f:
+        f.seek(offset)
+        left = size
+        while left:
+            chunk = f.read(min(left, 1 << 24))
+            if not chunk or chunk.count(0) != len(chunk):
+                return False
+            left -= len(chunk)
+    return True
 
 
 def pe_sections(data: bytes) -> dict[str, bytes]:
@@ -736,6 +863,7 @@ def main() -> int:
 
     base = str(args.image)[:-len(".raw")]
     target = ic.load_toml(args.target or ic.target_path())
+    profile = ic.target_profile()
     arch = target["architecture"]
     origins = json.loads((args.meta / "origins.json").read_text())
     stage = json.loads((args.meta / "stage.json").read_text())
@@ -748,8 +876,8 @@ def main() -> int:
     shell_paths, shell_packages = (frozenset(x) for x in ic.variant_shells(args.variant, target))
     links = {l["path"]: l["target"] for l in (ic.load_toml(ic.IMAGES / "symlinks.toml").get("symlink", [])
                                               if (ic.IMAGES / "symlinks.toml").exists() else [])}
-    public_keys = ic.load_for_target(ic.IMAGES / "public-keys.toml", target)["file"]
-    budget = ic.load_toml(ic.IMAGES / "budget.toml")[arch]
+    public_keys = ic.public_keys(target, profile)
+    budget = ic.budget_for(arch, profile)
 
     errors: list[str] = list(range_errors)
     parts = read_gpt(args.image)
@@ -759,9 +887,13 @@ def main() -> int:
         d = pathlib.Path(d)
         erofs, verity, esp = d / "root.erofs", d / "root.verity", d / "esp.img"
         uki_path = pathlib.Path(base + ".efi")
-        zero = all(set(config_bytes(args.image, by_name[n])) <= {0}
-                   for n, _ in asm.provisioning_partitions(args.variant) if n in by_name)
-        errors += check_gpt(parts, sizes_cfg, zero, arch, args.variant)
+        errors += check_gpt(parts, sizes_cfg, set(config_bytes(args.image, by_name["ninelives-config"])) <= {0}, arch,
+                            profile["volumes"])
+        vol_part, sums_part = by_name.get(asm.VOLUMES_LABEL), by_name.get(asm.SUMS_LABEL)
+        if profile["volumes"] and vol_part and sums_part:
+            head = config_bytes(args.image, {"offset": vol_part["offset"], "size": 512})
+            errors += check_volumes_disk(head, zero_range(args.image, vol_part["offset"] + 512, vol_part["size"] - 512),
+                                         zero_range(args.image, sums_part["offset"], sums_part["size"]))
         data_part = by_name.get("ninelives-data")
         if data_part:
             errors += check_data_fs(config_bytes(args.image, {"offset": data_part["offset"] + 1024, "size": 1024}),
@@ -795,7 +927,7 @@ def main() -> int:
         errors += check_esp_sector(esp.read_bytes()[:512])
         errors += check_esp(esp_files, esp_uki.read_bytes() if esp_uki else b"", uki_path.read_bytes(), target["efi_boot"])
 
-        policy = kc.load_policy(kc.KERNEL / "policy.toml", arch)
+        policy = kc.load_policy(kc.KERNEL / "policy.toml", arch, profile["kernel"])
         expected = asm.cmdline(target, policy, dm["sectors"], dm["blocks"], dm["roothash"], dm["salt"])
         errors += check_cmdline(line, expected, policy)
         if dm["salt"] != asm.verity_salt(args.commit):
@@ -808,6 +940,9 @@ def main() -> int:
         os_rel = sections.get(".osrel", b"").decode("utf-8", "replace")
         if f"VARIANT_ID={args.variant}\n" not in os_rel:
             errors.append(f"UKI: os-release does not say VARIANT_ID={args.variant}")
+        said = re.findall(r"^NINELIVES_PROFILE=(.*)$", os_rel, re.M)
+        if said != ([] if profile["profile"] == "base" else [profile["profile"]]):
+            errors.append(f"UKI: os-release names the profile {said}, the build's is {profile['profile']}")
 
         fsck = subprocess.run(["fsck.erofs", str(erofs)], capture_output=True, text=True)
         if fsck.returncode != 0:
@@ -827,6 +962,7 @@ def main() -> int:
         errors += check_packages(stage, keep, removals, lock, shell_packages) + check_origins(entries, origins) + check_faketime(entries)
         errors += check_secrets(entries, public_keys, origins)
         errors += check_modules(entries) + check_chrony(entries)
+        errors += check_volumes_templates(entries, profile["volumes"], asm.derived_uuid(target["disk_seed"], arch, "volumes"))
         initdir = d / "init"
         initdir.mkdir()
         errors += check_init_config(entries, initdir, variant=args.variant)
@@ -834,7 +970,9 @@ def main() -> int:
         files = [{"path": e.path, "type": e.kind, "mode": e.mode, "uid": e.uid, "gid": e.gid, "size": e.size,
                   **({"sha256": e.sha256()} if e.kind == "file" else {}), **({"link": e.link} if e.link else {})}
                  for e in entries]
-        raw_size = args.image.stat().st_size
+        # The volumes partitions are zeros at the target's fixed size (checked
+        # above) and compress to nothing, so the budget counts the rest.
+        raw_size = args.image.stat().st_size - sum(p["size"] for p in (vol_part, sums_part) if p and profile["volumes"])
         errors += check_budget({"root_erofs": sizes, "uki": uki_path.stat().st_size,
                                 "esp_files": sum(p.stat().st_size for p in espdir.rglob("*") if p.is_file()), "raw": raw_size}, budget)
     pathlib.Path(base + ".files.json").write_text(json.dumps(files, indent=1) + "\n", encoding="utf-8")

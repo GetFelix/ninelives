@@ -107,6 +107,13 @@ pub(crate) enum Command {
     },
     /// `fx library ...`: the entries of the workload library, and starting one.
     Library(crate::library::Ask),
+    /// `fx volume ...` and `fx network ...`: one typed request about a
+    /// volume, a network or the VM one is given to.
+    Typed(Box<crate::typed::Given>),
+    /// `fx vm describe <name>`: a VM's description, read.
+    VmDescribe(Box<crate::vm::Describe>),
+    /// `fx app ...`: an app started, updated, stopped or described.
+    App(Box<crate::app::Given>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -132,14 +139,14 @@ pub(crate) const MAX_INPUTS: u64 = 1_000_000;
 
 pub(crate) const USAGE: &str = "\
 usage: fx why <path>@<offset> [--json] [settings]
-       fx why /vm/<name>[/spec]|/vol/<id>[/spec] [--json] [settings]
+       fx why /vm/<name>[/spec]|/vol/<name>[/spec]|/net/<name> [--json] [settings]
        fx ls <path> [--json] [settings]
        fx cat <path> [--last <n>] [--json] [settings]
        fx bind <path> <target> [--root] [--wait-secs <n>] [--json] [settings]
        fx unbind <path> [--root] [--wait-secs <n>] [--json] [settings]
        fx at <offset|time> /proc/<id> inspect [--from-start]
              [--max-inputs <n>] [--json] [settings]
-       fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
+       fx at <offset|time> /vm/<name>[/spec]|/vol/<name>[/spec]|/node/<id>[/log]
              [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
              [--to <offset|time>] [--calls] [--max-inputs <n>] [--json]
@@ -152,6 +159,46 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
+       fx app start <app> <publisher>/<name> [--set [<program>.]<id>=<value>]...
+             [--in [<program>.]<name>=<stream>]... [--entry <file>|--built-in]
+             [--copies <n>] [--wait-secs <n>] [--json] [settings]
+       fx app update <app> <version> [--set [<program>.]<id>=<value>]...
+             [--in [<program>.]<name>=<stream>]... [--entry <file>|--built-in]
+             [--wait-secs <n>] [--follow-secs <n>] [--json] [settings]
+       fx app update <app> -f <body.json> [--wait-secs <n>] [--follow-secs <n>]
+             [--json] [settings]
+       fx app stop <app> [--wait-secs <n>] [--json] [settings]
+       fx app describe <app> [--json] [settings]
+       fx volume create <name> --size <GiB> [--image <namespace>/<id>]
+             [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
+             [settings]
+       fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
+       fx volume delete <name> [--wait-secs <n>] [--json] [settings]
+       fx volume attach <volume> <vm> [--serial <serial>] [--wait-secs <n>]
+             [--json] [settings]
+       fx volume detach <volume> <vm> [--wait-secs <n>] [--json] [settings]
+       fx network create <name> [--private|--lan] --subnet <cidr>
+             --pool <first>-<last> [--gateway <ip>] [--dns <ip>]...
+             [--vlan <n>] [--wait-secs <n>] [--json] [settings]
+       fx network change <name> [--subnet <cidr>] [--pool <first>-<last>]
+             [--gateway <ip>|--no-gateway] [--dns <ip>...|--no-dns] [--vlan <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx network delete <name> [--wait-secs <n>] [--json] [settings]
+       fx network attach|detach <network> <vm> [--wait-secs <n>] [--json]
+             [settings]
+       fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
+             [--image <namespace>/<id>] [--network <network>]... [--label <label>]...
+             [--user <name> [--ssh-key <file>]... [--host-name <name>]]
+             [--wait-secs <n>] [--json] [settings]
+       fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
+       fx vm start|stop <name> [--wait-secs <n>] [--json] [settings]
+       fx vm delete <name> --volumes keep|delete [--wait-secs <n>] [--json]
+             [settings]
+       fx vm reconfigure <name> [--vcpus <n>] [--memory <size>]
+             [--wait-secs <n>] [--json] [settings]
+       fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
+             [--json] [settings]
+       fx vm describe <name> [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -200,15 +247,25 @@ shows its view and who bound it. fx's own paths answer with no read, and
 work with no name service running. It reads only.
 
 /vm, /vol and /node are computed: /vm/<name> is a VM vm-qemu's desired
-state holds, /vol/<id> a volume storage-local's does, /node/<id> a machine
-in felixd's nodes cache. Under each, state is what was last seen, spec what
-is wanted (VMs and volumes only) and log the records about it. ls lists
-them, cat shows one; at <offset|time> shows a spec as of an offset or time
-on vm-placement's output stream, or a machine's last fact on sys.facts; why
-walks back from the output that set a spec. A spec and its history are read
-in the system namespace, where vm-placement runs; the rest in the namespace
-connected to. A deleted VM or volume has no path, and at before its delete
-still shows it.
+state holds, /vol/<name> a volume vm-placement keeps a record of, /node/<id>
+a machine in felixd's nodes cache. Under each, state is what was last seen,
+spec what is wanted (VMs and volumes only) and log the records about it; a
+volume's are its file's, by the id its record names, and cat /vol/<name>
+shows the record itself: its size, owner, VM, machine, the decision that
+made it, its image, and whether it is being deleted. ls lists them, cat
+shows one; at <offset|time> shows a spec or a volume's record as of an
+offset or time on vm-placement's output stream, or a machine's last fact on
+sys.facts; why walks back from the output that set it. Specs, volumes'
+records and their history are read in the system namespace, where
+vm-placement runs; the rest in the namespace connected to. A deleted VM or
+volume has no path, and at before its delete still shows it.
+
+/net/<name> is a network the address controller keeps a record of, in
+system: ls /net lists each with its kind, VLAN, range and pool, cat
+/net/<name> shows the record and why walks back from it to the request that
+made it. ls /net/<name>/leases lists each card on it by its address, or by
+<vm>:<card> with the word and reason it has none, and the record of
+vm-placement's that asked for it. at is not built for /net.
 
 /lib and /app are computed too. /lib/<publisher>/<entry> is the newest
 version of a library entry, from the library program's view in system;
@@ -277,6 +334,67 @@ everything that is missing at once. --entry reads the entry from a file, and
 --module uploads the module from one if its sha256 is the entry's. --copies
 is how many machines keep the app's streams (3).
 
+app starts, updates, stops and describes apps: one library entry's programs
+under one name (docs/components/apps.md). start sends ninelives:app/start@1
+to sys.intake in system with every program of the entry, which admission
+accepts whole or refuses whole; with several programs, --set and --in name
+the program, as <program>.<id>. It checks first that the cluster has each
+program's module and that admission and a machine are new enough. update
+sends ninelives:app/update@1 for another version of the app's entry, with
+the settings, streams and copies the app has now (a setting the version
+doesn't have is left out, and said), or the body whole with -f; once
+granted, it reads how far the program apps is, on its view
+apps/update/<app>, every second for up to 20 minutes (or --follow-secs, 0
+for not at all), and prints each state and every program not healthy yet.
+It exits 0 when the update is done, and 1 when it went back, ended halfway,
+the app was stopped, or nothing ended it in time. An update that changes a
+program that runs is refused as not_supported for now. stop sends
+ninelives:app/stop@1: the programs stop, and streams and volumes stay. There
+is no app delete: each stream or volume is deleted by its own request.
+describe prints the app's entry, version, programs and latest update. All
+of it is read and sent in system, and waits up to 60 seconds (or
+--wait-secs) for admission's decision; a refusal prints its word and exits 1.
+
+volume and network make volumes and networks by name and give them to VMs
+(docs/components/volumes-and-networks.md), and vm makes, starts, stops,
+changes and deletes VMs. Each but vm import and vm describe sends one typed
+request to
+sys.intake in system, where admission and the controllers that carry it out
+run, and waits up to 60 seconds (or --wait-secs) for admission's decision and
+the answer of vm-placement, for volumes and VMs, or of the address
+controller, for networks. A refusal prints the word a program compares and
+the reason, from whichever said no; it exits 1. volume create makes a volume
+on no machine until the first VM that uses it, unless --machine or --label
+says where now; --size is in GiB. A volume only grows. attach and detach read
+the VM's description as admission last granted it and send it whole, with
+one disk or card more or less, as a reconfigure that names the latest
+request about the VM, so a change someone made in between is refused, not
+undone. A VM sees the change from its next start. network create makes a
+--private network (the default) or the one --lan, on the machines' own
+network, whose --pool you set aside in the home's router. network change
+reads the network's record from the address controller and sends it whole
+with what is given in place, naming the latest request about it; its pool's
+last address is the DHCP responder's, as on create, and its VLAN is the
+one it has unless --vlan names another.
+
+vm create makes a VM and starts it once vm-placement has put it on a
+machine and made its new volumes there. --disk is new:<size>, a new volume,
+with ,image=<namespace>/<id>, ,name=<volume> or neither, or the name of a
+volume that is there; either takes ,serial=<serial>, ,boot and ,ro. The disk
+that says boot boots, or else the first, and --image fills it, so it has to
+be new. --memory is in MiB, or with M, MiB, G or GiB, such as 2GiB. --user,
+--ssh-key (a public key file) and --host-name are told to cloud-init. -f
+gives the description whole as JSON, the body of ninelives:vm/create@1, in
+place of the flags. Everything vm-placement would refuse of a description by
+itself is refused before sending. start and stop turn a VM on and off: stop
+powers it down and ends it after the driver's own limit. delete takes it off
+its machine and says what becomes of its volumes, kept for another VM or
+deleted with it. reconfigure changes its --vcpus or --memory, or sends a
+description whole with -f, as describe prints it, every disk named by its
+volume; the VM sees it from its next start. describe prints that
+description, and on standard error the --if to send it back with, so a change
+someone made in between is refused, not undone.
+
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
 printed), and keys the assertion keys, or with --jwks the JWK set for
@@ -316,8 +434,8 @@ setting's value that it has no use for, such as a password, is never shown.
 It exits 1 when something isn't possible.
 
 Paths: /proc/<id> (a workload's outputs), /stream/<name>, /sys/<name>, which
-fx maps itself; /vm, /vol, /node, /lib and /app, computed as above; /net,
-kept for a computed path not built yet; any other path, such as /svc/orders or /u/<you>/today, is a
+fx maps itself; /vm, /vol, /node, /net, /lib and /app, computed as above;
+any other path, such as /svc/orders or /u/<you>/today, is a
 name in the name service's tree, which fx ls and fx cat read and fx bind and
 fx unbind change.
 
@@ -446,9 +564,14 @@ pub(crate) fn parse(
             }
             return crate::login::parse(args.as_slice(), env).map(|l| Command::Login(Box::new(l)));
         }
+        Some("app") => return crate::app::parse(args.as_slice(), env),
+        Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);
+            }
+            if args.as_slice().first().map(String::as_str) != Some("import") {
+                return crate::vm::parse(args.as_slice(), env);
             }
             return crate::import::parse(args.as_slice()).map(|ask| Command::Import(Box::new(ask)));
         }

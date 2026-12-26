@@ -31,8 +31,9 @@ FEATURES = [
     "-n", "size=4096,ftype=1",
     "-s", "size=4096",
     "-b", "size=4096",
-    "-d", "agcount=4",
 ]
+# XFS's largest allocation group is one block under 1 TiB.
+MAX_AG = (1 << 40) - BLOCK
 XFS_DIFLAG2_BIGTIME = 8
 
 
@@ -41,9 +42,14 @@ def log_mib(size: int) -> int:
     return 64 if size < 2 << 30 else 256
 
 
+def agcount(size: int) -> int:
+    """4 allocation groups, and 5 at 4 TiB, where 4 would be a block over XFS's limit."""
+    return max(4, -(-size // MAX_AG))
+
+
 def mkfs_args(path: pathlib.Path, size: int, uuid: str) -> list[str]:
     return ["mkfs.xfs", "-q", "-f", "-K", "-L", LABEL, "-m", f"uuid={uuid}", *FEATURES,
-            "-l", f"size={log_mib(size)}m", "-d", f"file=0,name={path},size={size}"]
+            "-l", f"size={log_mib(size)}m", "-d", f"agcount={agcount(size)},file=0,name={path},size={size}"]
 
 
 def crc32c(data: bytes) -> int:

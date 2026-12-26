@@ -29,7 +29,7 @@ pub async fn list<C: Log + Caches>(control: &C) -> Result<Vec<Listed>, ReadError
     for (publisher, entries) in &catalog.publishers {
         for (name, entry) in entries {
             let id = library::output_key(publisher, name);
-            let read = shown(control, &id, entry).await?;
+            let read = shown(control, &id, &id, entry).await?;
             all.push(Listed { id, read });
         }
     }
@@ -46,14 +46,53 @@ pub async fn find<C: Log>(
         return Ok(None);
     };
     let id = library::output_key(publisher, name);
-    let read = shown(control, &id, &entry).await?;
+    let read = shown(control, &id, &id, &entry).await?;
     Ok(Some(Listed { id, read }))
 }
 
-/// Reads one entry, from the output it was folded from when it is too large
-/// for the cache.
+/// Version `version` of the entry `<publisher>/<name>`, if the cluster's
+/// library has it: the newest under its own name, or an older one under
+/// `<name>@<version>` (library.md, "The view").
+pub async fn find_version<C: Log>(
+    control: &C,
+    publisher: &str,
+    name: &str,
+    version: &str,
+) -> Result<Option<Listed>, ReadError> {
+    let newest = find(control, publisher, name).await?;
+    let is = |listed: &Listed| {
+        listed
+            .read
+            .as_ref()
+            .is_ok_and(|shown| shown.entry.version.to_string() == version)
+    };
+    match newest {
+        None => return Ok(None),
+        Some(listed) if is(&listed) => return Ok(Some(listed)),
+        Some(_) => {}
+    }
+    let versioned = format!("{name}@{version}");
+    let Some(entry) = library::one(control, publisher, &versioned).await? else {
+        return Ok(None);
+    };
+    let id = library::output_key(publisher, name);
+    let key = library::output_key(publisher, &versioned);
+    let read = shown(control, &key, &id, &entry).await?;
+    let read = read.and_then(|shown| match shown.entry.version.to_string() == version {
+        true => Ok(shown),
+        false => Err(format!(
+            "it is version {}, under {version}'s key",
+            shown.entry.version
+        )),
+    });
+    Ok(Some(Listed { id, read }))
+}
+
+/// Reads one entry, kept under the output key `key`, from the output it was
+/// folded from when it is too large for the cache. `id` is the entry's.
 async fn shown<C: Log>(
     control: &C,
+    key: &str,
     id: &str,
     entry: &Entry,
 ) -> Result<Result<Shown, String>, ReadError> {
@@ -68,7 +107,7 @@ async fn shown<C: Log>(
                 .map(|record| output::decode(&record.payload));
             match output {
                 Some(Ok(output::Record::Output(_, addressed)))
-                    if addressed.key == Some(id.as_bytes()) =>
+                    if addressed.key == Some(key.as_bytes()) =>
                 {
                     addressed.payload.to_vec()
                 }

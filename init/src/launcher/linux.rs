@@ -430,7 +430,15 @@ impl Linux<'_> {
                 }
                 Ok(())
             }
-            Step::Groups => set_thread_groups(&[]),
+            Step::Groups => {
+                let groups: Vec<Gid> = ids
+                    .groups
+                    .iter()
+                    .take(ids.ngroups)
+                    .map(|g| Gid::from_raw(*g))
+                    .collect();
+                set_thread_groups(&groups)
+            }
             Step::Gid => {
                 let gid = Gid::from_raw(ids.gid);
                 set_thread_res_gid(gid, gid, gid)

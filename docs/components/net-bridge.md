@@ -1,6 +1,6 @@
 # Guest bridges and taps (`net-bridge`)
 
-Status: design, in review ([#330](https://github.com/GetFelix/ninelives/issues/330)). It builds the devices that [guest-network.md](guest-network.md) (accepted) describes, and decides how the VM driver and the guest DHCP responder get their taps. The helper's capability is [#349](https://github.com/GetFelix/ninelives/issues/349)'s to decide; this page assumes the narrowest that works, `CAP_NET_ADMIN`. The device steps, the tunnel and the taps socket are built in [`plugins/net-bridge/`](../../plugins/net-bridge/); the service in the image, its configuration file and the VM driver's side are not.
+Status: design, in review ([#330](https://github.com/GetFelix/ninelives/issues/330)). It builds the devices that [guest-network.md](guest-network.md) (accepted) describes, and decides how the VM driver and the guest DHCP responder get their taps. The helper's capability is [#349](https://github.com/GetFelix/ninelives/issues/349)'s to decide; this page assumes the narrowest that works, `CAP_NET_ADMIN`. The device steps, the tunnel and the taps socket are built in [`plugins/net-bridge/`](../../plugins/net-bridge/); its program, `nl-net-bridge`, is too; the service in the image and the VM driver's side are not.
 
 ## What it does
 
@@ -31,8 +31,8 @@ DHCP responder asks for its own tap on each VLAN the same way.
 ### A NIC names its network
 
 A NIC in the VM's desired entry gains `vlan`, the network's number: 1 to 4094 is
-a VLAN, and from 4096 up the network goes through the
-[tunnel](#the-tunnel):
+a VLAN, from 4096 up the network goes through the
+[tunnel](#the-tunnel), and `0` is the machines' own network:
 
 ```json
 "nics": [{"mac": "52:54:00:12:34:56", "vlan": 120}]
@@ -44,9 +44,15 @@ share a MAC on one VLAN on one machine, which the helper refuses.
 ### The helper's configuration
 
 The image's compute profile names the uplink NIC, by its kernel name or its
-MAC, in `/etc/ninelives/net-bridge.toml`, with the limit on learned entries
-per bridge (`fdb_max_learned`, 4096 by default). A machine with no uplink
-configured refuses every tap with `no uplink`.
+MAC, on the service's command line in `init.toml`, as `nl-network` takes its
+NIC: `--uplink name:NAME` or `--uplink mac:MAC`, with the limit on learned
+entries per bridge (`--max-learned`, 4096 by default) and the peers' uids
+from `users.toml`. A MAC names the one NIC with a device that has it
+(VLANs, bridges and taps carry a NIC's address too), looked up when the
+helper starts. A machine with no uplink, or whose uplink's MAC no NIC has,
+refuses every VLAN with `no uplink`; the machines' own network and the
+tunnel's networks still work. There is no configuration file: every value
+is the image's, and the command line is where `init.toml` reviews it.
 
 ### Devices
 
@@ -72,6 +78,13 @@ otherwise, and brings nothing up before everything about it is set:
    port; then up. A failure at any step deletes the tap (closing the
    descriptor does it) and refuses the request.
 
+On **the machines' own network**, number 0, the bridge is `nll0`, which the init makes
+with the NIC as a port and the machine's address. The helper only looks it up, and
+changes nothing about it: without one it refuses. There is no uplink to make. A guest
+port is `nla<12 hex>` there and not `nlt`, since it has rules of its own
+([guest-network.md](guest-network.md#on-the-machines-own-network)), and its MAC has to
+begin with `02:4e`, by which every machine knows a guest.
+
 A responder tap is the same with no MAC pin and `locked` off: the
 responder sends from its own MAC on each VLAN, and guest-network.md's rules
 fence what it sends.
@@ -90,7 +103,7 @@ socket:
 | `tap` (1) | driver | VM id (`u8` length and bytes), NIC index (`u8`), the network's number (`u16`), MAC (6 bytes), epoch (`u64`) |
 | `close` (2) | driver | VM id, epoch (`u64`) |
 | `opened` (3) | helper | the port's name (`u8` length and bytes); the tap as `SCM_RIGHTS` |
-| `refused` (4) | helper | reason (`u8`): fenced, the MAC is in use on the VLAN, 0 or 4095 as a number, a MAC that is multicast or zero, no uplink, the request's layout, not this peer's to ask, failed (a netlink or tun error; tried again), a list of machines with one key twice, this machine's key, or an address that no machine has |
+| `refused` (4) | helper | reason (`u8`): fenced, the MAC is in use on the VLAN, 4095 as a number, a MAC that is multicast or zero, or on number 0 one that doesn't begin with `02:4e`, no uplink, the request's layout, not this peer's to ask, failed (a netlink or tun error; tried again), a list of machines with one key twice, this machine's key, or an address that no machine has, or no `nll0` for number 0 |
 | `closed` (5) | helper | (empty) |
 | `responder` (6) | responder | the network's number (`u16`) |
 | `key` (7) | tunnel service | (empty) |

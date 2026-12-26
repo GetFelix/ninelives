@@ -16,7 +16,7 @@ const OUT: &str = "wl.admission.out";
 fn decision(request: u64, kind: &str, key: &str, body: Value) -> Vec<u8> {
     let payload = json!({
         "format": 1, "request": request, "type": kind, "key": key,
-        "requester": "alice", "outcome": "accepted", "body": body,
+        "requester": "alice", "outcome": "granted", "body": body,
     });
     let bytes = serde_json::to_vec(&payload).unwrap();
     let header = OutputHeader {
@@ -138,7 +138,7 @@ fn cat_shows_the_decision_at_why_walks_from_it_and_at_goes_back() {
     let then = run(at(&log, &path("/app/receipts"), Target::Offset(1))).unwrap();
     assert!(matches!(then.found, Found::Record { offset: 0, .. }));
     assert!(
-        at_text(&then).contains("fx why /proc/admission@0 says"),
+        at_text(&then).contains("fx why /proc/admission@0 --namespace system says"),
         "{}",
         at_text(&then)
     );

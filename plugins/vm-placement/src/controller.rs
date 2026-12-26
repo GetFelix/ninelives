@@ -98,6 +98,8 @@ pub struct Read<'a> {
     pub payload: &'a [u8],
     /// The principal that the broker took the record from.
     pub publisher: Option<&'a str>,
+    /// When the broker appended it, in milliseconds.
+    pub at_ms: u64,
 }
 
 /// A plugin's driver on a machine.
@@ -107,6 +109,11 @@ struct Driver {
     principal: String,
     /// The epoch of its claim on the machine.
     epoch: u64,
+    /// When it last said what the machine has, by its stream's clock.
+    heard_ms: u64,
+    /// Until when the machine counts as about to stop, for this driver: one that
+    /// has claimed the machine again since is back. 0 if it wasn't asked to.
+    stops_ms: u64,
     facts: Facts,
 }
 
@@ -169,7 +176,15 @@ impl Controller {
         if decision.outcome != "granted" {
             return Ok(Vec::new());
         }
+        self.placement.decided(read.at_ms);
         let kind = decision.kind.unwrap_or_default();
+        if STOPS.contains(&kind.as_str()) {
+            let deadline = decision.body.get("deadline").and_then(Value::as_u64);
+            let (Some(host), Some(deadline)) = (decision.key, deadline) else {
+                return Err(NotTaken::Unreadable("a stop without a machine or deadline"));
+            };
+            return Ok(self.stops(&host, deadline, read.at_ms));
+        }
         let Some(action) = crate::placement::action(&kind, &decision.body) else {
             return Ok(Vec::new());
         };
@@ -187,6 +202,18 @@ impl Controller {
             name,
             action,
         }))
+    }
+
+    /// `host` is to reboot or power off by `deadline`, in Unix seconds. It isn't
+    /// stopped after that, and one that did stop is quiet soon.
+    fn stops(&mut self, host: &str, deadline: u64, at_ms: u64) -> Vec<Output> {
+        let last = at_ms.saturating_add(MAX_AHEAD_MS);
+        let until = deadline.saturating_mul(1000).min(last);
+        let drivers = self.drivers.get_mut(host);
+        for driver in drivers.into_iter().flat_map(BTreeMap::values_mut) {
+            driver.stops_ms = until.saturating_add(crate::pick::QUIET_MS);
+        }
+        self.tell(host)
     }
 
     /// What ipam writes of a network. Its leases are for others.
@@ -239,7 +266,8 @@ impl Controller {
                 // are what counts from here on.
                 self.placement.forget_epochs(&event.host, plugin);
             }
-            return Ok(self.machine(&event, plugin, publisher, said.facts));
+            let heard_ms = self.placement.spoke(plugin, read.at_ms);
+            return Ok(self.machine(&event, plugin, publisher, said.facts, heard_ms));
         }
         if !known(self) {
             return Err(NotTaken::Unreadable(ANOTHER));
@@ -252,13 +280,15 @@ impl Controller {
         Ok(self.placement.observed(&event))
     }
 
-    /// What a machine has, once one of its drivers says so.
+    /// What a machine has, and that it was heard from, once one of its drivers
+    /// says so.
     fn machine(
         &mut self,
         event: &read::Event,
         plugin: &str,
         publisher: &str,
         facts: Facts,
+        heard_ms: u64,
     ) -> Vec<Output> {
         let drivers = self.drivers.entry(event.host.clone()).or_default();
         if drivers
@@ -267,12 +297,23 @@ impl Controller {
         {
             return Vec::new();
         }
+        let same = |d: &&Driver| d.principal == publisher && d.epoch == event.epoch;
         let driver = Driver {
             principal: publisher.to_owned(),
             epoch: event.epoch,
+            heard_ms,
+            stops_ms: drivers.get(plugin).filter(same).map_or(0, |d| d.stops_ms),
             facts,
         };
         drivers.insert(plugin.to_owned(), driver);
+        self.tell(&event.host)
+    }
+
+    /// Gives the placement what the drivers of `host` said of it.
+    fn tell(&mut self, host: &str) -> Vec<Output> {
+        let Some(drivers) = self.drivers.get(host) else {
+            return Vec::new();
+        };
         let of = |plugin| drivers.get(plugin).map(|d| &d.facts);
         let machine = Machine {
             vcpus: of("vm-qemu").map_or(0, |f| f.vcpus),
@@ -280,9 +321,11 @@ impl Controller {
             pool_bytes: of("storage-local").map_or(0, |f| f.pool_bytes),
             labels: of("vm-qemu").map_or_else(BTreeSet::new, |f| f.labels.clone()),
             plugins: drivers.keys().cloned().collect(),
+            stops_ms: drivers.values().map(|d| d.stops_ms).max().unwrap_or(0),
+            heard: (drivers.iter().map(|(p, d)| (p.clone(), d.heard_ms))).collect(),
         };
         self.placement.step(Input::Machine {
-            host: event.host.clone(),
+            host: host.to_owned(),
             facts: Some(machine),
         })
     }
@@ -294,6 +337,11 @@ impl Controller {
             "vms": vms, "volumes": volumes})
     }
 }
+
+/// The requests that stop a machine (nl-ops.md).
+const STOPS: [&str; 2] = ["ninelives:node/reboot@1", "ninelives:node/poweroff@1"];
+/// The furthest ahead that such a request's deadline may be (nl-ops.md, O3).
+const MAX_AHEAD_MS: u64 = 900 * 1000;
 
 const ANOTHER: &str = "it isn't from that machine's driver";
 
@@ -335,7 +383,11 @@ fn cards(nics: &[NicOut]) -> Vec<u8> {
         .map(|n| {
             let [a, b, c, d, e, f] = n.mac;
             let mac = format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
-            json!({"nic": n.nic, "mac": mac, "network": n.network})
+            let mut card = json!({"nic": n.nic, "mac": mac, "network": n.network});
+            if let Some((address, card)) = n.address.zip(card.as_object_mut()) {
+                card.insert("address".to_owned(), json!(address));
+            }
+            card
         })
         .collect();
     bytes(&json!({"format": 1, "nics": nics}))

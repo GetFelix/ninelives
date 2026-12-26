@@ -16,15 +16,26 @@
 //! `key` and `body` quoted beside them. It is the one function to change
 //! when admission's typed decision lands.
 //!
-//! fx's `/app` reads through here, and mission control can read the same.
+//! How far an update is comes from the program `apps`, which carries it out:
+//! it keeps a view `update` with a key for each app it ever updated
+//! (apps.md, "How far an update is"), in the namespace it runs in, `system`.
+//! [`progress`] reads it. Nothing is decided by it.
+//!
+//! fx's `/app` and `fx app` read through here, and mission control can read
+//! the same.
 
 use std::collections::BTreeMap;
 
+use felixd_core::views::{self, Entry as ViewEntry, Value as ViewValue};
 use felixd_core::{names, output};
 use serde_json::Value;
 
 use crate::path::{StreamRef, valid_id};
 use crate::walk::{self, Log, ReadError, Rec};
+
+/// The namespace NineLives' admission decides apps in, and `apps` runs in
+/// (0019; admission.md, "Requests").
+pub const NAMESPACE: &str = crate::resources::SYSTEM;
 
 /// The request types that make, change and stop an app.
 pub const START: &str = "ninelives:app/start@1";
@@ -42,7 +53,7 @@ pub const SCAN: u64 = 65_536;
 /// Records read at a time.
 const PAGE: u64 = 256;
 
-/// One accepted decision about an app, from admission's output stream.
+/// One granted decision about an app, from admission's output stream.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decided {
     /// The decision's offset on admission's output stream.
@@ -54,7 +65,7 @@ pub struct Decided {
     pub body: Value,
 }
 
-/// The accepted app decision a record of admission's output holds, if it
+/// The granted app decision a record of admission's output holds, if it
 /// holds one. A refused request, or a decision about anything but an app,
 /// is passed over.
 pub fn decided(record: &Rec) -> Option<Decided> {
@@ -62,7 +73,9 @@ pub fn decided(record: &Rec) -> Option<Decided> {
         return None;
     };
     let value: Value = serde_json::from_slice(addressed.payload).ok()?;
-    if value.get("outcome")?.as_str()? != "accepted" {
+    // felixd writes a typed request it let through as `granted`
+    // (felixd's records.md); `accepted` is its word for a workload spec.
+    if value.get("outcome")?.as_str()? != "granted" {
         return None;
     }
     let kind = value.get("type")?.as_str()?;
@@ -240,6 +253,126 @@ pub async fn read<L: Log>(log: &L) -> Result<Apps, ReadError> {
         tail,
         whole,
     })
+}
+
+/// The workload id of the program that carries out updates, and the output
+/// it says how far each is under, which felixd keeps as a view.
+pub const PROGRAM: &str = "apps";
+pub const UPDATE_VIEW: &str = "update";
+
+/// The states an update ends in: all its steps taken, all undone again, some
+/// on each version, or the app stopped meanwhile.
+pub const ENDED: [&str; 4] = ["done", "went-back", "halfway", "stopped"];
+
+/// The `views` key that says how far app `app`'s latest update is.
+pub fn progress_key(app: &str) -> String {
+    views::entry_key(PROGRAM, UPDATE_VIEW, app)
+}
+
+/// The stream `apps` writes, where a value too large for the cache is read.
+pub fn program_stream() -> String {
+    names::output_stream(PROGRAM)
+}
+
+/// How far an app's latest update is, as `apps` told it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// The offset of the output on [`program_stream`] it is from.
+    pub at: u64,
+    /// The request on `sys.intake` of the update it is about: an `update@1`
+    /// decision's `request`.
+    pub update: u64,
+    /// `changing`, `waiting`, `ending` or `going-back` while it goes on; one
+    /// of [`ENDED`] at its end. A state a newer `apps` writes is kept as it
+    /// is.
+    pub state: String,
+    /// Programs that are not healthy yet, and why, while nothing failed.
+    pub ill: BTreeMap<String, String>,
+    /// What made it go back.
+    pub why: Option<String>,
+}
+
+impl Progress {
+    /// Reads a value of the view. `None` for one that isn't of format 1 or
+    /// lacks `update` or `state`.
+    pub fn read(at: u64, value: &Value) -> Option<Progress> {
+        if value.get("format")?.as_u64()? != 1 {
+            return None;
+        }
+        let text = |v: &Value| v.as_str().map(str::to_owned);
+        let ill = value.get("ill").and_then(Value::as_object);
+        let ill = ill.into_iter().flatten();
+        Some(Progress {
+            at,
+            update: value.get("update")?.as_u64()?,
+            state: text(value.get("state")?)?,
+            ill: ill
+                .filter_map(|(program, why)| Some((program.clone(), text(why)?)))
+                .collect(),
+            why: value.get("why").and_then(text),
+        })
+    }
+
+    /// Whether the update is over.
+    pub fn ended(&self) -> bool {
+        ENDED.contains(&self.state.as_str())
+    }
+}
+
+/// How far app `app`'s latest update is, read in `control`, the namespace
+/// `apps` runs in. `None` when it never updated the app. `Err` of a text
+/// when the view holds something this build can't read.
+pub async fn progress<L: Log>(
+    control: &L,
+    app: &str,
+) -> Result<Option<Result<Progress, String>>, ReadError> {
+    let Some(value) = control.cache_get(names::VIEWS, &progress_key(app)).await? else {
+        return Ok(None);
+    };
+    let Ok(entry) = ViewEntry::decode(&value) else {
+        return Ok(Some(Err(format!(
+            "the views key {} is not one of felixd's view entries",
+            progress_key(app)
+        ))));
+    };
+    let payload = match entry.value {
+        ViewValue::Payload(bytes) => bytes,
+        ViewValue::Deleted => return Ok(None),
+        ViewValue::Elsewhere => {
+            let stream = StreamRef::named(&program_stream());
+            let end = entry.at.saturating_add(1);
+            let records = walk::read(control, &stream, entry.at, end).await?;
+            let found =
+                records
+                    .first()
+                    .and_then(|record| match output::decode(&record.payload).ok()? {
+                        output::Record::Output(_, addressed)
+                            if addressed.name == UPDATE_VIEW
+                                && addressed.key == Some(app.as_bytes()) =>
+                        {
+                            Some(addressed.payload.to_vec())
+                        }
+                        _ => None,
+                    });
+            let Some(payload) = found else {
+                return Ok(Some(Err(format!(
+                    "{}@{} is not the output the view names",
+                    stream.name, entry.at
+                ))));
+            };
+            payload
+        }
+    };
+    let read = serde_json::from_slice::<Value>(&payload)
+        .ok()
+        .and_then(|value| Progress::read(entry.at, &value));
+    Ok(Some(read.ok_or_else(|| {
+        format!(
+            "{}@{} is not an update's progress as this build reads it",
+            program_stream(),
+            entry.at
+        )
+    })))
 }
 
 #[cfg(test)]

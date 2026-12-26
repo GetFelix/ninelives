@@ -1,0 +1,398 @@
+//! One typed request on `sys.intake` of the namespace NineLives' controllers
+//! run in, admission's decision, and the controller's answer to it: what
+//! `fx volume` and `fx network` send, and mission control's pages can. A
+//! request about an app is decided and answered by nobody else ([`decide`]):
+//! the program `apps` carries out what admission granted, and says how far it
+//! is on a view of its own.
+//!
+//! The forms are felixd's (records.md, "Requests and decisions"): a request
+//! is `{"format": 2, "type", "key", "if"?, "body"}`, and admission's decision
+//! is an output named `out` on `wl.admission.out`, `granted` with the type,
+//! key and body, or `rejected` with a `reason`, a `detail` for people and,
+//! where a type's rule said no, a `word` for programs. A granted request
+//! about a VM or a volume is `vm-placement`'s to carry out, one about a
+//! network the address controller's; each answers on its own output stream
+//! under the name `answers`, keyed by the decision's offset
+//! (vm-placement.md and guest-leases.md, "Outputs"), with an `outcome` and,
+//! when it refused, a `word` and a `reason`.
+//!
+//! Admission, `vm-placement` and the address controller all run in
+//! [`CONTROL`] (0019), so the request is published there and every record is
+//! read there. felixd-core at the release this crate pins knows no typed
+//! request or `granted` decision, so both are read as JSON here.
+
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use felixd_core::{names, output};
+use ninelives_reader::error::said;
+use ninelives_reader::path::StreamRef;
+use ninelives_reader::walk::{self, Log};
+use serde_json::{Map, Value, json};
+use tokio::time::Instant;
+
+use crate::ask::{Stopped, Unpublished, publish_at_tail, wait_for};
+use crate::writes::Requests;
+
+/// The namespace the controllers, and the admission that decides for them,
+/// run in (0019).
+pub const CONTROL: &str = ninelives_reader::resources::SYSTEM;
+
+/// The format of a typed request.
+const FORMAT: u64 = 2;
+
+/// The name of the output a controller answers under.
+pub const ANSWERS: &str = "answers";
+
+/// The pause between looks for a controller's stream that isn't there yet.
+const POLL: Duration = Duration::from_millis(200);
+
+/// The name of admission's decisions among its outputs.
+const DECISIONS: &str = "out";
+
+/// One typed request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    /// Such as `ninelives:volume/create@1`.
+    pub kind: String,
+    /// What it is about: the volume's, network's or VM's name.
+    pub key: String,
+    /// The `request` of the latest decision about `key` that the request was
+    /// made from. Admission refuses it as `changed_since` when a later one
+    /// was accepted.
+    pub seen: Option<u64>,
+    pub body: Value,
+}
+
+impl Request {
+    /// The request as it is published.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut fields = Map::new();
+        fields.insert("format".to_owned(), FORMAT.into());
+        fields.insert("type".to_owned(), self.kind.as_str().into());
+        fields.insert("key".to_owned(), self.key.as_str().into());
+        if let Some(seen) = self.seen {
+            fields.insert("if".to_owned(), seen.into());
+        }
+        fields.insert("body".to_owned(), self.body.clone());
+        Value::Object(fields).to_string().into_bytes()
+    }
+}
+
+/// The controller that carries out a request of type `kind`, and answers it:
+/// `vm-placement` for VMs and volumes, `ipam` for networks. `None` for any
+/// other type.
+pub fn controller(kind: &str) -> Option<&'static str> {
+    let resource = kind.strip_prefix("ninelives:")?.split_once('/')?.0;
+    match resource {
+        "vm" | "volume" => Some("vm-placement"),
+        "network" => Some("ipam"),
+        _ => None,
+    }
+}
+
+/// What a controller answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    /// Its offset on the controller's output stream.
+    pub at: u64,
+    /// Such as `made`, `changed`, `deleting`, `written` or `refused`.
+    pub outcome: String,
+    /// When it refused: the word a program compares, such as `attached`.
+    pub word: Option<String>,
+    /// When it refused: why, for people.
+    pub reason: Option<String>,
+    /// The answer whole, with what this build does not read.
+    pub json: Value,
+}
+
+/// How a request was settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// Admission refused it, by its decision at `decision` on
+    /// `wl.admission.out`.
+    Refused {
+        decision: u64,
+        /// felixd's reason, such as `no_grant` or `refused`.
+        reason: String,
+        /// The type's rule's word, where it refused.
+        word: Option<String>,
+        detail: String,
+    },
+    /// Admission granted it at `decision`, and the controller answered, or
+    /// did not within the wait.
+    Granted {
+        decision: u64,
+        answer: Option<Answer>,
+    },
+}
+
+/// Who answers, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The request's offset on `sys.intake` in [`CONTROL`].
+    pub request: u64,
+    /// The controller that answers it.
+    pub controller: &'static str,
+    pub settled: Settled,
+}
+
+/// Publishes `request` on `sys.intake` in [`CONTROL`] through `intake`, and
+/// waits up to `wait` for admission's decision on `wl.admission.out`, and,
+/// once granted, for the controller's answer, both read through `control`,
+/// a reader of [`CONTROL`].
+pub async fn send<L: Log, R: Requests>(
+    control: &L,
+    intake: &R,
+    request: &Request,
+    wait: Duration,
+) -> Result<Sent, Stopped> {
+    let Some(controller) = controller(&request.kind) else {
+        return Err(Stopped::Unasked(anyhow::anyhow!(
+            "no controller carries out {}",
+            request.kind
+        )));
+    };
+    let answers = StreamRef::named(&names::output_stream(controller));
+    let asked = asked(control, intake, request, wait, Some(&answers)).await?;
+    let unsettled = |why| Stopped::Unsettled {
+        request: asked.request,
+        why,
+    };
+    let settled = match asked.settled {
+        Settled::Granted { decision, .. } => {
+            let key = decision.to_string();
+            let found = answered(control, &answers, asked.before, asked.deadline, &key)
+                .await
+                .map_err(unsettled)?;
+            Settled::Granted {
+                decision,
+                answer: found.map(|(mut answer, at)| {
+                    answer.at = at;
+                    answer
+                }),
+            }
+        }
+        refused @ Settled::Refused { .. } => refused,
+    };
+    Ok(Sent {
+        request: asked.request,
+        controller,
+        settled,
+    })
+}
+
+/// Publishes `request` as [`send`] does, and waits up to `wait` for
+/// admission's decision alone: for a request that no controller answers on a
+/// stream of its own, such as one about an app, which admission decides and
+/// a program carries out afterwards. A grant is [`Settled::Granted`] with no
+/// answer. Gives the request's offset on `sys.intake` too.
+pub async fn decide<L: Log, R: Requests>(
+    control: &L,
+    intake: &R,
+    request: &Request,
+    wait: Duration,
+) -> Result<(u64, Settled), Stopped> {
+    let asked = asked(control, intake, request, wait, None).await?;
+    Ok((asked.request, asked.settled))
+}
+
+/// A request published and decided.
+struct Asked {
+    /// Its offset on `sys.intake`.
+    request: u64,
+    /// The decision, a grant with no answer yet.
+    settled: Settled,
+    /// Where the stream given to [`asked`] ended before the request was
+    /// published: `None` when there was no such stream, or none was given.
+    before: Option<u64>,
+    deadline: Instant,
+}
+
+/// Publishes `request` and waits until `wait` has passed for admission's
+/// decision about it. `before` is a stream whose end is read first, so that
+/// what is written there about the request is after it.
+async fn asked<L: Log, R: Requests>(
+    control: &L,
+    intake: &R,
+    request: &Request,
+    wait: Duration,
+    before: Option<&StreamRef>,
+) -> Result<Asked, Stopped> {
+    let decisions = StreamRef::named(&names::output_stream(names::ADMISSION));
+    // Read before the request is published, so its decision and answer are
+    // after both. A controller that has written nothing yet has no stream.
+    let from_decisions = tail(control, &decisions)
+        .await
+        .map_err(Stopped::Unasked)?
+        .unwrap_or(0);
+    let before = match before {
+        Some(stream) => tail(control, stream).await.map_err(Stopped::Unasked)?,
+        None => None,
+    };
+    let offset = publish_at_tail(
+        names::INTAKE,
+        &decisions.name,
+        request.encode(),
+        async |payload, expected| intake.publish_typed(payload, expected).await,
+    )
+    .await
+    .map_err(|unpublished| match unpublished {
+        Unpublished::Not(why) => Stopped::Unasked(why),
+        Unpublished::Maybe { asked_at, why } => Stopped::MayHaveAsked { asked_at, why },
+    })?;
+    let unsettled = |why| Stopped::Unsettled {
+        request: offset,
+        why,
+    };
+    let deadline = Instant::now()
+        .checked_add(wait)
+        .context("the clock is at its end")
+        .map_err(unsettled)?;
+    let found = wait_for(control, &decisions, from_decisions, deadline, |payload| {
+        decision(payload, offset)
+    })
+    .await
+    .map_err(unsettled)?;
+    let Some((decided, decision_at)) = found else {
+        return Err(unsettled(anyhow::anyhow!(
+            "admission in {CONTROL} has not decided the request at sys.intake:{offset} within {} \
+             seconds; is it running, and does its felixd take typed requests?",
+            wait.as_secs()
+        )));
+    };
+    let settled = match decided {
+        Decided::Rejected {
+            reason,
+            word,
+            detail,
+        } => Settled::Refused {
+            decision: decision_at,
+            reason,
+            word,
+            detail,
+        },
+        Decided::Granted => Settled::Granted {
+            decision: decision_at,
+            answer: None,
+        },
+    };
+    Ok(Asked {
+        request: offset,
+        settled,
+        before,
+        deadline,
+    })
+}
+
+/// Where `stream` ends, or `None` when Felix knows no such stream, as of a
+/// controller that has written nothing yet.
+async fn tail<L: Log>(log: &L, stream: &StreamRef) -> Result<Option<u64>> {
+    walk::known_tail(log, stream)
+        .await
+        .map_err(said)
+        .with_context(|| format!("read where {} ends", stream.name))
+}
+
+/// The controller's answer keyed `key` on `answers`, from `from`, waiting
+/// until `deadline`. A stream that wasn't there before the request was
+/// published is waited for too, from its first record.
+async fn answered<L: Log>(
+    log: &L,
+    answers: &StreamRef,
+    from: Option<u64>,
+    deadline: Instant,
+    key: &str,
+) -> Result<Option<(Answer, u64)>> {
+    let from = match from {
+        Some(from) => from,
+        None => loop {
+            if tail(log, answers).await?.is_some() {
+                break 0;
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            tokio::time::sleep(POLL).await;
+        },
+    };
+    wait_for(log, answers, from, deadline, |payload| answer(payload, key)).await
+}
+
+/// What admission decided, read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Decided {
+    Granted,
+    Rejected {
+        reason: String,
+        word: Option<String>,
+        detail: String,
+    },
+}
+
+/// The output's name, key and JSON payload, if `record` is an output.
+fn addressed(record: &[u8]) -> Option<(String, Option<Vec<u8>>, Value)> {
+    let Ok(output::Record::Output(_, addressed)) = output::decode(record) else {
+        return None;
+    };
+    let value = serde_json::from_slice(addressed.payload).ok()?;
+    let key = addressed.key.map(<[u8]>::to_vec);
+    Some((addressed.name.to_owned(), key, value))
+}
+
+fn text(value: &Value, field: &str) -> Option<String> {
+    value.get(field)?.as_str().map(str::to_owned)
+}
+
+/// Admission's decision about the request at `request`, if `record` is it.
+/// Only the first decision that names a request is its own: those after it
+/// are for its items.
+fn decision(record: &[u8], request: u64) -> Option<Decided> {
+    let (name, _, value) = addressed(record)?;
+    if name != DECISIONS || value.get("format")?.as_u64()? != 1 {
+        return None;
+    }
+    if value.get("request")?.as_u64()? != request {
+        return None;
+    }
+    match value.get("outcome")?.as_str()? {
+        "granted" => Some(Decided::Granted),
+        "rejected" => Some(Decided::Rejected {
+            reason: text(&value, "reason").unwrap_or_default(),
+            word: text(&value, "word"),
+            detail: text(&value, "detail").unwrap_or_default(),
+        }),
+        // A workload's own decision can't be about a typed request.
+        _ => None,
+    }
+}
+
+/// The controller's answer keyed `key`, if `record` is it.
+fn answer(record: &[u8], key: &str) -> Option<Answer> {
+    let (name, at, value) = addressed(record)?;
+    if name != ANSWERS || at.as_deref() != Some(key.as_bytes()) {
+        return None;
+    }
+    if value.get("format")?.as_u64()? != 1 {
+        return None;
+    }
+    Some(Answer {
+        at: 0,
+        outcome: text(&value, "outcome")?,
+        word: text(&value, "word"),
+        reason: text(&value, "reason"),
+        json: value,
+    })
+}
+
+/// The request as `--json` shows it beside what came of it.
+pub fn json_of(request: &Request) -> Value {
+    let mut value = json!({"type": request.kind, "key": request.key, "body": request.body});
+    if let (Some(seen), Some(fields)) = (request.seen, value.as_object_mut()) {
+        fields.insert("if".to_owned(), seen.into());
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests;

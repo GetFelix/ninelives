@@ -22,6 +22,7 @@ type Out = Vec<(To, String, Value)>;
 struct Run {
     c: Controller,
     offset: u64,
+    at_ms: u64,
 }
 
 impl Run {
@@ -43,6 +44,7 @@ impl Run {
             key: key.as_bytes(),
             payload: payload.as_bytes(),
             publisher,
+            at_ms: self.at_ms,
         };
         let json = |v: Option<Vec<u8>>| match v {
             Some(v) => serde_json::from_slice(&v).unwrap(),
@@ -86,6 +88,7 @@ fn cluster() -> Run {
     let mut run = Run {
         c: Controller::default(),
         offset: 0,
+        at_ms: 1_800_000_000_000,
     };
     for (host, mib) in [("a", 4096), ("b", 8192)] {
         let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": mib, "labels": ["ssd"]});
@@ -328,6 +331,191 @@ fn a_machines_facts_are_the_latest_of_its_newest_claim() {
     );
 }
 
+/// What a driver says of its machine every two minutes, as `cluster` has it.
+fn report(run: &mut Run, host: &str, plugin: &str) {
+    let mib = if host == "a" { 4096 } else { 8192 };
+    let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": mib,
+        "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+    let (stream, resource) = (format!("obs.{plugin}"), format!("{plugin}.host.{host}"));
+    run.said(&stream, host, &resource, has);
+}
+
+const PLUGINS: [&str; 2] = ["vm-qemu", "storage-local"];
+
+fn answer(run: &mut Run, kind: &str, name: &str, body: Value) -> Value {
+    on(&run.asked(kind, name, body), To::Answers)[0].1.clone()
+}
+
+/// A machine that is off says nothing. So nothing new goes there once it has
+/// missed two of its reports, and what is there stays.
+#[test]
+fn nothing_new_goes_to_a_machine_that_is_quiet() {
+    let mut run = cluster();
+    let on_b = json!({"size_gib": 1, "on": {"machine": "b"}});
+    run.asked("volume/create", "data", on_b.clone());
+    assert_eq!(answer(&mut run, "vm/create", "old", web())["host"], "b");
+    // `a` goes on. `b`, the one with more room, has said nothing for exactly as
+    // long as it may.
+    for ms in [120_000, 120_000, 60_000] {
+        run.at_ms += ms;
+        PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    }
+    assert_eq!(answer(&mut run, "vm/create", "one", web())["host"], "b");
+    // Then for a little longer. One of its drivers alone isn't enough.
+    run.at_ms += 1;
+    PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    report(&mut run, "b", "vm-qemu");
+    let two = answer(&mut run, "vm/create", "two", web());
+    assert_eq!(two["host"], "a");
+    assert_eq!(
+        two["passed"],
+        json!([{"host": "b", "reason": "not heard from for 5 minutes"}])
+    );
+    let volume = answer(&mut run, "volume/create", "more", on_b.clone());
+    assert_eq!(volume["word"], "no_room");
+    // A new VM can't go where its volume is, and a VM that is there can still
+    // be changed: its driver does that when it is back.
+    let mut with_data = web();
+    with_data["disks"] = json!([{"size_gib": 1, "boot": true}, {"volume": "data"}]);
+    let tied = answer(&mut run, "vm/create", "tied", with_data);
+    assert_eq!(tied["word"], "machine_down");
+    let stop = answer(&mut run, "vm/stop", "old", json!({"how": "clean"}));
+    assert_eq!(stop["outcome"], "changed");
+    // A record of a broker whose clock is behind doesn't turn the time back.
+    run.at_ms -= 200_000;
+    report(&mut run, "a", "storage-local");
+    run.at_ms += 200_000;
+    report(&mut run, "a", "storage-local");
+    let three = answer(&mut run, "vm/create", "three", web());
+    assert_eq!(three["host"], "a");
+    // Back again.
+    report(&mut run, "b", "storage-local");
+    let volume = answer(&mut run, "volume/create", "more", on_b);
+    assert_eq!(volume["host"], "b");
+}
+
+/// The controller can read requests long before the reports that were written
+/// before them, and there can be no reports for a while. Neither makes a machine
+/// quiet.
+#[test]
+fn only_a_machine_that_others_outlast_is_quiet() {
+    let mut run = cluster();
+    let start = run.at_ms;
+    run.at_ms = start + 600_000;
+    let network = json!({"format": 1, "kind": "private", "vlan": 3001, "subnet": "10.1.0.0/24",
+        "cause": {"stream": DECISIONS, "offset": 1}});
+    run.take(NETWORKS, "network/lab", &network, None).unwrap();
+    let ahead = answer(&mut run, "vm/create", "ahead", web());
+    assert_eq!((&ahead["host"], ahead.get("passed")), (&json!("b"), None));
+    // An hour without any report, right before `b` would have spoken. The first
+    // to speak again is `a`, twice.
+    run.at_ms = start + 119_000;
+    PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    for ms in [3_600_000, 1_000] {
+        run.at_ms += ms;
+        PLUGINS.iter().for_each(|p| report(&mut run, "a", p));
+    }
+    let after = answer(&mut run, "vm/create", "after", web());
+    assert_eq!((&after["host"], after.get("passed")), (&json!("b"), None));
+    // One stream that is behind the other, as by a flood: each has its own time.
+    for _ in 0..3 {
+        run.at_ms += 120_000;
+        report(&mut run, "a", "storage-local");
+        report(&mut run, "b", "storage-local");
+    }
+    let flooded = answer(&mut run, "vm/create", "flooded", web());
+    assert_eq!(
+        (&flooded["host"], flooded.get("passed")),
+        (&json!("b"), None)
+    );
+}
+
+/// Nothing new goes to a machine that is to reboot or power off, from the moment
+/// that it is granted until both its drivers have started again, or until it is
+/// clear that it won't stop.
+#[test]
+fn nothing_new_goes_to_a_machine_that_is_about_to_stop() {
+    let mut run = cluster();
+    let start = run.at_ms;
+    let create = |run: &mut Run, name: &str| {
+        on(&run.asked("vm/create", name, web()), To::Answers)[0]
+            .1
+            .clone()
+    };
+    let says = |run: &mut Run, epoch: u64, plugin: &str| {
+        let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 8192,
+            "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+        let key = format!("{plugin}.host.b");
+        let who = principal(ISSUER, "b", INC, plugin);
+        let said = event("b", &key, epoch, has);
+        let out = run.take(&format!("obs.{plugin}"), &key, &said, who.as_deref());
+        assert_eq!(out, Ok(vec![]));
+    };
+    let stop =
+        |ms: u64| json!({"boot": "2c91a4d8-0e71-4f0a-9b55-3a1d6c0e8f21", "deadline": ms / 1000});
+    assert_eq!(create(&mut run, "one")["host"], "b");
+    assert_eq!(run.asked("node/reboot", "b", stop(start + 300_000)), []);
+    let two = create(&mut run, "two");
+    assert_eq!(two["host"], "a");
+    assert_eq!(
+        two["passed"],
+        json!([{"host": "b", "reason": "about to reboot or power off"}])
+    );
+    // Its drivers go on until it stops. One that starts again alone isn't the
+    // machine being back.
+    says(&mut run, 3, "vm-qemu");
+    says(&mut run, 4, "storage-local");
+    assert_eq!(create(&mut run, "three")["host"], "a");
+    says(&mut run, 4, "vm-qemu");
+    assert_eq!(create(&mut run, "four")["host"], "b");
+
+    // One that never stops, by a request whose deadline is too far ahead: it
+    // counts from the longest that nl-ops would take.
+    assert_eq!(
+        run.asked("node/poweroff", "b", stop(start + 86_400_000)),
+        []
+    );
+    let until = start + 900_000 + crate::pick::QUIET_MS;
+    for (at, host) in [(until - 1, "a"), (until, "b")] {
+        run.at_ms = at;
+        for plugin in ["vm-qemu", "storage-local"] {
+            says(&mut run, 4, plugin);
+            let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 4096,
+                "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+            run.said(
+                &format!("obs.{plugin}"),
+                "a",
+                &format!("{plugin}.host.a"),
+                has,
+            );
+        }
+        assert_eq!(create(&mut run, &format!("at-{host}"))["host"], host);
+    }
+    // Installed anew it is another machine, which nobody asked to stop.
+    assert_eq!(run.asked("node/reboot", "b", stop(until)), []);
+    assert_eq!(create(&mut run, "five")["host"], "a");
+    for plugin in ["vm-qemu", "storage-local"] {
+        let inc = "f".repeat(32);
+        let has = json!({"incarnation": inc, "vcpus": 8, "memory_mib": 8192,
+            "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+        let key = format!("{plugin}.host.b");
+        let who = principal(ISSUER, "b", &inc, plugin);
+        run.take(
+            &format!("obs.{plugin}"),
+            &key,
+            &event("b", &key, 4, has),
+            who.as_deref(),
+        )
+        .unwrap();
+    }
+    assert_eq!(create(&mut run, "six")["host"], "b");
+    // One nobody knows, and one without a deadline.
+    assert_eq!(run.asked("node/reboot", "x", stop(start)), []);
+    let bad = json!({"format": 1, "request": 1, "outcome": "granted", "requester": "p:ann",
+        "type": "ninelives:node/reboot@1", "key": "b", "body": {}});
+    assert!(run.take(DECISIONS, "b", &bad, None).is_err());
+}
+
 #[test]
 fn settings_are_checked() {
     for bad in [
@@ -346,4 +534,18 @@ fn a_principal_is_felixs() {
         principal(ISSUER, "a", INC, "vm-qemu").unwrap(),
         "de938ac60ee9ee703e158d8f3226ce0c781ae4cc2b7bb47c076cb3216a0d398c"
     );
+}
+
+/// The address a card asks for goes to ipam. One that asks for none has no field
+/// for it, as before.
+#[test]
+fn a_card_with_an_address_of_its_own() {
+    let mut run = cluster();
+    let mut vm = web();
+    vm["nics"] = json!([{"network": "prod", "address": "10.0.0.9"}, {"network": "prod"}]);
+    let out = run.asked("vm/create", "web", vm);
+    let cards = json!({"format": 1, "nics": [
+        {"nic": 0, "mac": "02:4e:00:00:00:00", "network": "prod", "address": "10.0.0.9"},
+        {"nic": 1, "mac": "02:4e:00:00:00:01", "network": "prod"}]});
+    assert!(on(&out, To::Out).contains(&("nics/web", &cards)));
 }

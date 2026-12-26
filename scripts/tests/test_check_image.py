@@ -247,10 +247,20 @@ class Checks(unittest.TestCase):
         self.assertTrue(any("package manager" in o for o in ci.check_packages(stage, [{"name": "apt"}], {}, self.lock_for(["apt"]))))
 
     def test_repository_removals_and_packages_are_disjoint_and_cover_the_lock(self):
-        removals = ic.load_removals(ic.ROOT / "rootfs" / "removals.toml")
-        keep = {p["name"] for p in ic.load_toml(ic.IMAGES / "packages.toml")["package"]}
-        lock = {p["name"] for p in ic.load_toml(ic.IMAGES / "debian.lock")["root"]["package"]}
-        self.assertEqual(ic.package_set_errors(lock, keep, removals), [])
+        # Each profile's kept and removed sets are apart, and together the
+        # profiles built for the architecture cover its lock's root.
+        for arch in ("x86_64", "aarch64"):
+            lock = {p["name"] for p in ic.load_toml(ic.lock_path(arch))["root"]["package"]}
+            covered = set()
+            for profile in ic.all_profiles():
+                if arch not in profile["arch"]:
+                    continue
+                removals = ic.variant_removals("production", ic.load_removals(ic.ROOT / "rootfs" / "removals.toml"),
+                                               profile=profile)
+                keep = {p["name"] for p in ic.variant_packages("production", profile=profile)}
+                self.assertFalse(keep & set(removals), (arch, profile["profile"]))
+                covered |= keep | set(removals)
+            self.assertEqual(ic.package_set_errors(lock, covered, {}), [], arch)
 
     def origins(self, entries):
         return {e.path: {"type": e.kind, "package": "p", "sha256": e.sha256() if e.kind == "file" else "", "link": e.link}

@@ -5,6 +5,7 @@ fn service(group: &str, id: u32, caps: u64, oom: i16) -> Service {
         group: group.to_string(),
         uid: id,
         gid: id,
+        groups: [0; crate::privilege::MAX_GROUPS],
         caps,
         oom,
     }
@@ -29,6 +30,7 @@ fn a_cgroup_names_what_its_process_should_be() {
         Some(Expected {
             uid: 900,
             gid: 900,
+            groups: [0; crate::privilege::MAX_GROUPS],
             caps: PID1.2,
             oom: None,
             kind: Kind::Pid1
@@ -39,6 +41,7 @@ fn a_cgroup_names_what_its_process_should_be() {
         Some(Expected {
             uid: 1002,
             gid: 1002,
+            groups: [0; crate::privilege::MAX_GROUPS],
             caps: 1 << 25,
             oom: None,
             kind: Kind::Launcher
@@ -81,6 +84,7 @@ fn time_as(kind: Kind) -> Expected {
     Expected {
         uid: 1002,
         gid: 1002,
+        groups: [0; crate::privilege::MAX_GROUPS],
         caps: 1 << 25,
         oom: (kind == Kind::Service).then_some(-500),
         kind,
@@ -118,6 +122,7 @@ fn each_kind_holds_its_own_capabilities() {
     let pid1 = Expected {
         uid: 900,
         gid: 900,
+        groups: [0; crate::privilege::MAX_GROUPS],
         caps: PID1.2,
         oom: None,
         kind: Kind::Pid1,
@@ -191,6 +196,7 @@ fn a_slot_s_launcher_and_child_are_its_own() {
         group: "ninelives/felixd/children/2".to_string(),
         uid: 200_002,
         gid: 2100,
+        groups: [0; crate::privilege::MAX_GROUPS],
         caps: 0,
         oom: 500,
     });
@@ -213,4 +219,41 @@ fn a_slot_s_launcher_and_child_are_its_own() {
     ] {
         assert_eq!(e(c), None, "{c:?}");
     }
+}
+
+#[test]
+fn a_service_with_groups_must_show_exactly_those() {
+    let e = Expected {
+        groups: [951, 953, 0, 0],
+        ..time_as(Kind::Service)
+    };
+    let status = |groups: &str| {
+        format!(
+            "Uid:\t1002\t1002\t1002\t1002\nGid:\t1002\t1002\t1002\t1002\nGroups:\t{groups}\n\
+             CapInh:\t0\nCapPrm:\t0\nCapEff:\t0\nCapBnd:\t2000000\nCapAmb:\t0\n\
+             NoNewPrivs:\t1\nSeccomp:\t2\n"
+        )
+    };
+    let groups = |p: Vec<String>| p.into_iter().filter(|l| l.starts_with("Groups")).count();
+    assert_eq!(groups(process_problems(&status("951 953 "), e)), 0);
+    assert_eq!(groups(process_problems(&status("953 951"), e)), 0);
+    for wrong in [
+        "",
+        "951",
+        "951 953 954",
+        "951 954",
+        "x",
+        "951 953 954 955 956",
+    ] {
+        assert_eq!(groups(process_problems(&status(wrong), e)), 1, "{wrong:?}");
+    }
+    // A service without groups still has to show none.
+    assert_eq!(
+        groups(process_problems(&status("951"), time_as(Kind::Service))),
+        1
+    );
+    assert_eq!(
+        groups(process_problems(&status(""), time_as(Kind::Service))),
+        0
+    );
 }

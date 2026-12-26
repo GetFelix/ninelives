@@ -107,6 +107,21 @@ value, and filter and route. `start` refuses the other four for now.
 one.
 
 ```sh
+fx app start boiler getfelix/threshold-alert --set above=80 --in in=readings
+fx app update boiler 1.1.0
+fx app stop boiler
+fx app describe boiler
+```
+
+start, update, stop and describe apps ([apps.md](../../docs/components/apps.md)):
+an entry's programs under one name, sent to admission in `system` as one
+`ninelives:app/*@1` request. An entry of several programs takes `--set
+<program>.<id>=<value>`. `update` carries the app's settings and streams over
+to the new version and prints how far the program `apps` is until the update
+is done or went back. `stop` keeps streams and volumes, so there is no `app
+delete`.
+
+```sh
 fx bind /svc/orders stream:orders
 fx bind /svc/eur cache:prices/eur --root
 fx unbind /svc/orders
@@ -135,7 +150,7 @@ fx ls /node
 fx cat /node/node-a/log
 ```
 
-list the VMs in vm-qemu's desired state and the machines in felixd's `nodes`
+list the VMs in vm-placement's view of what is wanted and the machines in felixd's `nodes`
 cache, and show one's `state`, `spec` or `log`; show a VM's spec as it was at
 a time, from `vm-placement`'s outputs, also for a VM deleted since; and walk
 back from the output that set it to the request (fx.md, [Computed

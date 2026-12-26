@@ -27,7 +27,7 @@ def arches(event: str, *files: str) -> list[str]:
 class Outputs(unittest.TestCase):
     def test_anything_but_a_pull_request_runs_everything(self):
         for event in ("push", "schedule", "workflow_dispatch"):
-            self.assertEqual(ran(event), {"run", "full", "compute", "sources", "guest_boot", *CRATES}, event)
+            self.assertEqual(ran(event), {"run", "full", "compute", "sources", "guest_boot", "fx_cluster", *CRATES}, event)
             self.assertEqual(arches(event), ["x86_64", "aarch64"])
 
     def test_docs_and_the_site_run_no_image_and_no_crate_job(self):
@@ -35,9 +35,9 @@ class Outputs(unittest.TestCase):
         self.assertEqual(arches("pull_request", "docs/design.md"), ["x86_64"])
 
     def test_each_crate_runs_its_own_job_and_those_that_build_from_it(self):
-        self.assertEqual(ran("pull_request", "tools/fx/src/run.rs"), {"fx"})
-        self.assertEqual(ran("pull_request", "tools/reader/src/walk.rs"), {"fx", "mission_control"})
-        self.assertEqual(ran("pull_request", "tools/start/src/ready.rs"), {"fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "tools/fx/src/run.rs"), {"fx", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "tools/reader/src/walk.rs"), {"fx", "mission_control", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "tools/start/src/ready.rs"), {"fx", "mission_control", "fx_cluster"})
         self.assertEqual(ran("pull_request", "tools/mission-control/src/main.rs"), {"mission_control"})
         self.assertEqual(ran("pull_request", "plugins/storage-local/src/store.rs"), {"storage_local", "vm_driver", "storage_local_driver"})
         # nl-backup fetches images with its record and checks; storage-local
@@ -48,8 +48,8 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops", "admission"})
         self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
-        self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission"})
-        self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers"})
+        self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission", "fx_cluster"})
+        self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel"})
         self.assertEqual(ran("pull_request", "system/tunnel/service/src/list.rs"), {"tunnel"})
         self.assertEqual(ran("pull_request", "system/machine-felix/src/lib.rs"), {"figures_service", "tunnel"})
@@ -64,15 +64,15 @@ class Outputs(unittest.TestCase):
         # The responder links net-bridge's taps socket messages, and the VM
         # driver asks that socket for its taps.
         self.assertEqual(ran("pull_request", "plugins/net-bridge/src/lib.rs"), {"net_bridge", "guest_dhcp", "vm_driver", "tunnel"})
-        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "controllers", "guest_boot", "admission"})
+        self.assertEqual(ran("pull_request", "plugins/vm-qemu/src/command.rs"), {"vm_qemu", "vm_driver", "vm_placement", "controllers", "guest_boot", "admission", "fx_cluster"})
         # The placement controller checks the spec it writes with vm-qemu's, and
         # the VM driver's test runs it with both drivers.
-        self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement", "vm_driver", "controllers", "admission"})
+        self.assertEqual(ran("pull_request", "plugins/vm-placement/src/pick.rs"), {"vm_placement", "vm_driver", "controllers", "admission", "fx_cluster"})
         # The name service is a workload of its own, in no image yet; fx and
         # mission control read names by the program's own crate.
         self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
         self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials"})
-        self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission"})
+        self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission", "fx_cluster"})
         self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
@@ -249,6 +249,29 @@ class GuestBoot(unittest.TestCase):
         for f in ("init/src/main.rs", "plugins/storage-local/src/lib.rs", "docs/components/init.md",
                   "images/debian-aarch64.lock", "scripts/guest_boot_notes.py"):
             self.assertNotIn("guest_boot", ran("pull_request", f), f)
+
+
+class FxCluster(unittest.TestCase):
+    def test_its_inputs_run_it(self):
+        for f in ("tools/fx/src/typed.rs", "tools/fx/tests/cluster.rs", "tools/reader/src/volumes.rs",
+                  "tools/start/src/ready.rs", "system/controllers/ipam/src/lib.rs", "system/admission/src/vms.rs",
+                  "plugins/ipam/src/alloc.rs", "plugins/vm-placement/src/pick.rs", "plugins/vm-qemu/src/lib.rs",
+                  "scripts/fx_e2e.py", "images/components.toml", "images/tools.toml", ".github/workflows/ci.yml"):
+            self.assertIn("fx_cluster", ran("pull_request", f), f)
+
+    def test_others_do_not(self):
+        for f in ("init/src/main.rs", "plugins/vm-driver/src/lib.rs", "plugins/storage-local/src/lib.rs",
+                  "tools/mission-control/src/main.rs", "docs/components/fx.md", "scripts/tests/test_fx_e2e.py"):
+            self.assertNotIn("fx_cluster", ran("pull_request", f), f)
+
+    def test_the_job_waits_for_it_and_main_requires_it(self):
+        ci = (SCRIPTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        m = re.search(r"^  fx-cluster:\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", ci, re.M | re.S)
+        self.assertIsNotNone(m)
+        self.assertIn("if: needs.kernel-changes.outputs.fx_cluster == 'true'", m.group(1))
+        self.assertIn("fx_cluster: ${{ steps.diff.outputs.fx_cluster }}", ci)
+        self.assertRegex(ci, r"(?s)\n  ci-ok:\n.*?needs: \[[^\]]*\bfx-cluster\b")
+
 
 if __name__ == "__main__":
     unittest.main()

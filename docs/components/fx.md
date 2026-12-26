@@ -22,7 +22,11 @@ releases ship the modules of all nine entries. `fx volume` and `fx network`
 `delete`, `reconfigure` and `describe` ([`fx vm`](#fx-vm)), are built against
 a log in memory: a cluster decides and carries out their requests once it
 runs a felixd with typed requests, NineLives' admission
-([admission.md](admission.md)) and the controllers' workloads.
+([admission.md](admission.md)) and the controllers' workloads. They have
+run on one broker so: `scripts/fx_e2e.py` starts Felix, felixd 0.2.0-preview.6
+or later, admission and both controllers, and `tools/fx/tests/cluster.rs`
+makes, changes and deletes a network, a volume and a VM through fx, with
+drivers that stand in for one machine and no QEMU.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
 own Felix tokens and `felixd init` after formation, are built

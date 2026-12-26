@@ -18,7 +18,10 @@ client, `fx` or Mission Control, holds no right of its own and calls nobody. Wha
 carries a request out, felixd, `vm-placement`, the address controller, `nl-ops` or
 the `library` and `alerts` programs, reads accepted decisions and nothing else. The
 policy shares that stream with every workload, which felixd's own module does not.
-It shows nobody more: who may submit a request may read the decisions.
+It shows nobody more: who may submit a request may read the decisions. It shares
+`wl.ipam.out` and `wl.vm-placement.out` too, which each of the two controllers reads
+of the other: a workload that doesn't exist yet has no owner, so without them neither
+could be started first.
 
 felixd's own module decides requests about workloads. This one is built from the
 same code (`felixd_core::admission`), decides those the same way, and has a table

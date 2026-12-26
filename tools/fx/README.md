@@ -50,6 +50,7 @@ holds.
 ```sh
 fx what-if policy.wasm /proc/scheduler
 fx what-if policy.wasm /proc/scheduler --from 2026-12-01T00:00:00Z --json
+fx what-if desk.wasm /proc/receipts-desk --calls
 ```
 
 runs `policy.wasm`, a component file on this computer (or the sha256 of a
@@ -75,10 +76,14 @@ cache under its sha256, publishes one request on `sys.intake`, and waits up
 to 60 seconds (`--wait-secs`) for admission's decision and the spec record
 for it. Admission decides under the cluster's policy, and the requester is
 you as the broker authenticated you, so only a workload's owner (or an
-operator) can change it. Everything but the module and its inputs is
-felixd's default; other settings stay with `felixd run`. On a workload that
+operator) can change it. `--set above=80` gives the module a setting, and can be
+repeated. fx runs the module on its settings here first, so one that refuses
+them is refused before anything is written. Anyone who may read the cluster's
+specs can read a setting, so never put a secret in one. The rest of the spec is
+felixd's default; changing it stays with `felixd run`. Each `--in` has to
+name a stream that exists, or nothing is written. On a workload that
 exists, it refuses before writing anything if the workload has output and the
-module or inputs differ (admission would accept it and the node would park it
+module, inputs or settings differ (admission would accept it and the node would park it
 as a spec conflict), or if its spec sets anything fx run would send as the
 default.
 
@@ -95,7 +100,8 @@ would read stream `readings`; without it the app gets a new stream, which
 `start` prints, since records go there. An operator has to grant whoever sends
 them publish on it. `start` first checks that the cluster can run the entry,
 says everything that is missing at once, and writes nothing if anything is.
-No entry's module is published yet, so `start` refuses them all for now.
+Four entries have a published module: threshold alert, rolling summary, latest
+value, and filter and route. `start` refuses the other four for now.
 `--entry` reads an entry from a file, and `--module` uploads its module from
 one.
 
@@ -167,13 +173,35 @@ token's config, padded to a config partition, to a new file only you can
 read; the file holds the token's secret, so fx prints only the token's id.
 
 ```sh
+fx cluster token --audience controlplane
+fx cluster init --felixd ./felixd --admission ./admission.wasm \
+  --brokers 10.0.0.21:5000 --server-name broker.issuer.example --yes
+fx issuer remove-operator bo --yes
+```
+
+are an operator's own Felix access (the formation design, "Operators' Felix
+access"). `token` asks the issuer for an assertion for your operator
+certificate, exchanges it at the control plane with your client
+certificate, keeps the refresh token, and prints the access token's file for
+`--token-file`; later runs use or refresh it. `init` gets a control plane and
+a broker token and runs `felixd init` with them once, after formation;
+without `--yes` it prints what it would run and both files' SHA-256.
+`remove-operator` removes an operator at the issuer, then revokes them in
+Felix. They take the issuer settings and the control plane settings, with
+`--cert-file` and `--key-file` required and `--token-dir` in place of
+`--token-file`. The client certificate has to be under the cluster CA, and
+nothing issues an operator one yet.
+
+```sh
 fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmbr0=office
 ```
 
-says what of a Proxmox backup would come over to a cluster, what would differ
-and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
-needs no cluster and no settings, and sends nothing: moving the VM isn't built
-yet.
+says what of a Proxmox backup, or of an `.ova` or `.ovf` from ESXi or
+VirtualBox, would come over to a cluster, what would differ and what stays behind
+([vm-import.md](../../docs/components/vm-import.md)). Without a backup,
+`--conf 104.conf --disk scsi0=/dev/pve/vm-104-disk-0` reads the configuration and
+the disks where they are, with the VM off. It needs no cluster and no settings, and
+sends nothing: moving the VM isn't built yet.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
@@ -199,7 +227,7 @@ and CA file are required.
 - It refuses token and key files others can read, and starts only with a CA
   file (I7).
 - It reads the records of felixd 0.1.0, 0.1.1 and 0.2.0-preview.1 to
-  preview.4 with felixd's own decoders, tested against bytes each release
+  preview.5 with felixd's own decoders, tested against bytes each release
   wrote ([tools/reader](../reader/)), and a
   test fails if `images/components.toml` pins a felixd it does not list (I9).
   `fx version` names them.
@@ -212,8 +240,8 @@ and CA file are required.
   imports, and run no more inputs than `--max-inputs` (I11).
 - `fx what-if` finds the changes `felixd replay --what-if` finds, with
   felixd-core's own comparison, and performs no effect (I12).
-- `fx run` sends the request `felixd run` sends for the same module and
-  inputs, tested against felixd-core's own admission decision.
+- `fx run` sends the request `felixd run` sends for the same module, inputs
+  and settings, tested against felixd-core's own admission decision.
 
 Exit status: 0 when the walk reached a source record, a record felixd wrote
 itself or the answer to an effect request, the state was rebuilt, the

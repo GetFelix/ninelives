@@ -15,6 +15,10 @@ pub fn failed(stream: &StreamRef, error: ReadError) -> anyhow::Error {
         .into(),
         ReadError::NotWritten => anyhow!("{} has no record there yet", stream.name),
         ReadError::NoStream => anyhow!("Felix knows no stream {}", stream.name),
+        ReadError::Unassigned => anyhow!(
+            "Felix knows no stream {}, or it was made a moment ago",
+            stream.name
+        ),
         ReadError::NotReady(why) | ReadError::Refused(why) | ReadError::Failed(why) => {
             anyhow!("reading {}: {why}", stream.name)
         }
@@ -29,6 +33,9 @@ pub fn said(error: ReadError) -> anyhow::Error {
         }
         ReadError::NotWritten => anyhow!("past the stream's end"),
         ReadError::NoStream => anyhow!("Felix knows no such stream"),
+        ReadError::Unassigned => {
+            anyhow!("no broker has it: it does not exist, or was made a moment ago")
+        }
         ReadError::NotReady(why) => anyhow!("no broker serves it right now: {why}"),
         ReadError::Refused(why) | ReadError::Failed(why) => anyhow!("{why}"),
     }

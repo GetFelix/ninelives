@@ -30,8 +30,7 @@ fn good() -> Entry {
 /// Each change is refused, for one reason, at the place it was made.
 #[test]
 fn each_change_is_refused_where_it_is() {
-    let zeros = "0".repeat(64);
-    let module = format!("module = \"sha256:{zeros}\"");
+    let module = format!("module = \"sha256:{}\"", good().programs[0].module);
     let cases: &[(&str, &str, &str)] = &[
         ("format = 1", "format = 2", "format 2 is not 1"),
         ("format = 1\n", "", "format = 1 is missing"),
@@ -102,6 +101,16 @@ fn each_change_is_refused_where_it_is() {
         ),
         ("level = 12", "level = -1", "needs.level: "),
         (
+            "kind = \"stream\"",
+            "kind = \"stream\"\ncontract = \"0.4\"",
+            "program.alert.contract: ",
+        ),
+        (
+            "kind = \"stream\"",
+            "kind = \"stream\"\ncontract = \"0.6\"",
+            "needs.level: is at least 14",
+        ),
+        (
             "level = 12",
             "level = 12\ninterfaces = [\"vm\"]",
             "needs.interfaces: ",
@@ -145,6 +154,36 @@ fn each_change_is_refused_where_it_is() {
             "[[\"above\", \"below\"]]",
             "[\"above\"]",
             "program.alert.one-of: ",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[\"below\", \"above\"]",
+            "program.alert.ordered: holds something that is not two settings",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[[\"above\", \"above\"]]",
+            "program.alert.ordered: holds something that is not two settings",
+        ),
+        (
+            "ordered = [[\"below\", \"above\"]]",
+            "then-needs = [[\"for\", \"over\"]]",
+            "program.alert.then-needs: \"over\" is not a setting",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[[\"below\", \"over\"]]",
+            "program.alert.ordered: \"over\" is not a setting",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[[\"for\", \"above\"]]",
+            "program.alert.ordered: \"for\" is not a number",
+        ),
+        (
+            "[[\"below\", \"above\"]]",
+            "[[\"below\", \"above\"]]\norder = 1",
+            "program.alert.order: is not a field",
         ),
         (
             "read = \"?\"",
@@ -352,11 +391,62 @@ fn clients_read_the_envelope_and_the_state() {
     let program = &shown["programs"][0];
     assert_eq!(program["names"][0]["read"], "?");
     assert_eq!(program["one-of"][0][1], "below");
+    assert_eq!(program["ordered"][0][1], "above");
     assert_eq!(program["settings"][5]["max"], 10_000.0);
     assert_eq!(shown["watch"]["figures"][0]["bad"]["op"], ">");
     assert_eq!(
         shown["watch"]["healthy"]["last-input-seconds"]["limit"],
         300.0
+    );
+}
+
+/// A text can have a least length, or a list of all it can be.
+#[test]
+fn a_text_can_be_narrowed() {
+    let text = |more: &str| {
+        with(
+            "type = \"field\"\nlabel = \"Number",
+            &format!("type = \"text\"\n{more}\nlabel = \"Number"),
+        )
+    };
+    for (more, why) in [
+        ("min = 0", "min: is not a whole number from 1 to 1024"),
+        ("min = \"3\"", "min: is not a whole number from 1 to 1024"),
+        ("choices = \"a\"", "choices: is not 2 to 32"),
+        ("choices = [\"a\"]", "choices: is not 2 to 32"),
+        ("choices = [\"a\", \"a\"]", "choices: is not 2 to 32"),
+        ("choices = [\"a\", 1]", "choices: is not 2 to 32"),
+        ("choices = [\"a\", \" b\"]", "choices: is not 2 to 32"),
+        ("min = 1\nchoices = [\"a\", \"b\"]", "min: is of no use"),
+    ] {
+        let found = problems(&text(more));
+        let ours = found.iter().filter(|p| p.contains("setting.value"));
+        assert!(
+            ours.count() == 1 && found[0].contains(why),
+            "{more}: {found:?}"
+        );
+    }
+    let problem = |more: &str, value: &str| {
+        let entry = nl_library::read(text(more).as_bytes()).unwrap();
+        let setting = entry.programs[0].settings.iter().find(|s| s.id == "value");
+        let mut program = entry.programs[0].clone();
+        program.settings = vec![setting.unwrap().clone()];
+        program.one_of.clear();
+        program.ordered.clear();
+        let given = [("value".to_owned(), value.to_owned())].into();
+        let found = nl_library::settings::problems(&program, &given);
+        found.into_iter().map(|p| p.what).collect::<Vec<_>>()
+    };
+    let choices = "choices = [\"pass\", \"drop\"]";
+    assert_eq!(problem(choices, "Pass"), ["is none of pass, drop"]);
+    assert!(problem(choices, "drop").is_empty() && problem(choices, "").is_empty());
+    assert_eq!(problem("min = 3", "éé"), ["is at least 3 characters"]);
+    assert!(problem("min = 3", "ééé").is_empty());
+    // One that is not a text has neither.
+    let field = with("type = \"field\"", "type = \"field\"\nmin = 3");
+    assert!(
+        problems(&field)[0].contains("min: is not a field"),
+        "{field}"
     );
 }
 

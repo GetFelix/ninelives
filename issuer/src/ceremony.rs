@@ -2,7 +2,7 @@
 //! "Provisioning an issuer", and "A test ceremony"): six roots made on the
 //! spot, the provisioning request that pins them, the answer that signs the
 //! keys an issuer's block shows, a first operator list with one operator,
-//! and that operator's Make token over the issuer's port. For `nl-people`
+//! and that operator's Make token, Form and Approve over the issuer's port. For `nl-people`
 //! (sign-in.md): its request, the answer for its block under the People
 //! root, and the operator's Certify over its port.
 //!
@@ -28,7 +28,7 @@ use ninelives_join::records;
 use ninelives_join::state::Role;
 use ninelives_join::tls;
 use ninelives_join::wire::Message;
-use ninelives_join::wire::admin::{Command, Outcome};
+use ninelives_join::wire::admin::{self, Command, Outcome};
 use ring::rand::SecureRandom;
 use ring::signature::{
     ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
@@ -66,7 +66,9 @@ const LIST_LIFETIME: u64 = 300 * DAY;
 const BACKDATE: u64 = DAY;
 /// The one operator's name on the list.
 pub const OPERATOR: &str = "test";
-/// The broker client port the request sets, Felix's.
+/// The broker client port a request sets unless told another: Felix's.
+/// The production image's storage broker listens on 5000
+/// (images/production/init.toml), so a test that boots it asks for that.
 pub const BROKER_PORT: u16 = 7000;
 /// keyCertSign and cRLSign, for a CA.
 const KEY_USAGE_CA: &[u8] = &[0x01, 0x06];
@@ -279,7 +281,8 @@ impl Keys {
 }
 
 /// The request for an issuer named `issuer`, reached at `addresses`, under
-/// `keys`' roots, with a fresh one-time code.
+/// `keys`' roots, with a fresh one-time code, the brokers' client port
+/// [`BROKER_PORT`] and no env.
 ///
 /// # Errors
 ///
@@ -291,6 +294,33 @@ pub fn request(
     development: bool,
     rng: &dyn SecureRandom,
 ) -> Result<Request, CeremonyError> {
+    request_with(
+        keys,
+        issuer,
+        addresses,
+        development,
+        BROKER_PORT,
+        Vec::new(),
+        rng,
+    )
+}
+
+/// [`request`], with the brokers' client port and the env every machine
+/// gets (`NAME=value` pairs, which the request keeps in name order).
+///
+/// # Errors
+///
+/// [`CeremonyError`]: no randomness, or a field provisioning refuses.
+pub fn request_with(
+    keys: &Keys,
+    issuer: &str,
+    addresses: Vec<SocketAddr>,
+    development: bool,
+    broker_port: u16,
+    mut env: Vec<(String, String)>,
+    rng: &dyn SecureRandom,
+) -> Result<Request, CeremonyError> {
+    env.sort();
     let mut code: Code = [0; 16];
     rng.fill(&mut code).map_err(|_| CeremonyError::Key)?;
     let request = Request {
@@ -299,9 +329,9 @@ pub fn request(
         control_plane: format!("cp.{issuer}"),
         roots: keys.roots(),
         code,
-        broker_port: BROKER_PORT,
+        broker_port,
         development,
-        env: Vec::new(),
+        env,
         addresses,
     };
     // What the issuer will read: checked here so a bad name or address
@@ -470,33 +500,19 @@ pub fn make_token(
     node: &str,
     address: Option<IpAddr>,
 ) -> Result<([u8; 16], Zeroizing<Vec<u8>>), CeremonyError> {
-    let config = tls::client_config_as(
-        &request.issuer,
-        request.roots.issuer,
-        CertificateDer::from(certificate.to_vec()),
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(keys.operator.pkcs8().to_vec())),
-    )
-    .map_err(|_| CeremonyError::Key)?;
-    let mut session = tls::connect(&request.addresses, Arc::new(config), &request.issuer)
-        .map_err(|_| CeremonyError::Connect)?;
-    session
-        .send(&Message::Admin(Command::MakeToken {
+    let answer = command(
+        keys,
+        request,
+        certificate,
+        Command::MakeToken {
             role,
             node: node.to_owned(),
             lifetime: None,
             source: None,
             ek: None,
             address,
-        }))
-        .map_err(|_| CeremonyError::Connect)?;
-    let answer = match session.receive() {
-        Ok(Message::AdminAnswer(answer)) => answer,
-        Ok(Message::Refused(_)) => return Err(CeremonyError::Refused),
-        Ok(_) | Err(_) => return Err(CeremonyError::Protocol),
-    };
-    if answer.outcome != Outcome::Done {
-        return Err(CeremonyError::Answered(answer.outcome));
-    }
+        },
+    )?;
     let config = answer.config.ok_or(CeremonyError::Protocol)?;
     let mut padded = Zeroizing::new(config.expose().to_vec());
     if padded.len() > PARTITION_SIZE {
@@ -508,6 +524,84 @@ pub fn make_token(
         _ => return Err(CeremonyError::Protocol),
     };
     Ok((token, padded))
+}
+
+/// The operator's Form: the founding core nodes, member 1 first
+/// (formation.md, "The founding set").
+///
+/// # Errors
+///
+/// See [`CeremonyError`]; [`CeremonyError::Answered`] with `Refused` when
+/// the issuer will not form, for instance because it has already.
+pub fn form(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    nodes: &[String],
+) -> Result<(), CeremonyError> {
+    command(
+        keys,
+        request,
+        certificate,
+        Command::Form {
+            nodes: nodes.to_vec(),
+        },
+    )
+    .map(|_| ())
+}
+
+/// The operator's Approve: a held core join's token and the fingerprint
+/// its console showed (issuer.md, "Admin commands").
+///
+/// # Errors
+///
+/// See [`CeremonyError`]; [`CeremonyError::Answered`] when no held join
+/// matches.
+pub fn approve(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    token: [u8; 16],
+    fingerprint: [u8; 16],
+) -> Result<(), CeremonyError> {
+    command(
+        keys,
+        request,
+        certificate,
+        Command::Approve { token, fingerprint },
+    )
+    .map(|_| ())
+}
+
+/// Sends one Admin command as the ceremony's operator, over the pinned
+/// connection `fx` uses, and returns the issuer's `done` answer.
+fn command(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    command: Command,
+) -> Result<admin::Answer, CeremonyError> {
+    let config = tls::client_config_as(
+        &request.issuer,
+        request.roots.issuer,
+        CertificateDer::from(certificate.to_vec()),
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(keys.operator.pkcs8().to_vec())),
+    )
+    .map_err(|_| CeremonyError::Key)?;
+    let mut session = tls::connect(&request.addresses, Arc::new(config), &request.issuer)
+        .map_err(|_| CeremonyError::Connect)?;
+    session
+        .send(&Message::Admin(command))
+        .map_err(|_| CeremonyError::Connect)?;
+    let answer = match session.receive() {
+        Ok(Message::AdminAnswer(answer)) => answer,
+        Ok(Message::Refused(_)) => return Err(CeremonyError::Refused),
+        Ok(_) | Err(_) => return Err(CeremonyError::Protocol),
+    };
+    if answer.outcome != Outcome::Done {
+        return Err(CeremonyError::Answered(answer.outcome));
+    }
+    Ok(answer)
 }
 
 /// The request for `nl-people` beside the issuer `request` describes,

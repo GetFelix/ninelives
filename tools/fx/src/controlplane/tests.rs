@@ -101,7 +101,7 @@ fn conn(port: u16, token_file: &Path) -> CpConn {
     CpConn {
         address: format!("localhost:{port}"),
         tenant: "cluster".to_owned(),
-        token_file: token_file.to_owned(),
+        token_file: Some(token_file.to_owned()),
         ca_file: testdata("ca.pem"),
         identity: None,
         timeout: Duration::from_secs(10),
@@ -165,105 +165,220 @@ fn a_control_plane_the_ca_did_not_sign_is_refused() {
     assert!(cp.revoke("abc123").is_err());
 }
 
+/// What a fake control plane was sent, in order, and which call it refuses.
 #[derive(Default)]
 struct FakeGrants {
-    rules: Vec<Policy>,
-    added: usize,
-    unreadable: bool,
+    sent: Vec<String>,
+    refuse_rules: bool,
+    refuse_groupings: bool,
 }
 
 impl Grants for FakeGrants {
-    fn has(&mut self, rule: &Policy) -> Result<bool, String> {
-        if self.unreadable {
-            return Err("the control plane refused fx's token (403)".to_owned());
+    fn add_rule(&mut self, rule: &Policy) -> Result<(), String> {
+        if self.refuse_rules {
+            return added(403, b"", "rbac.policy.manage");
         }
-        Ok(self.rules.contains(rule))
+        self.sent.push(rule.json().to_string());
+        Ok(())
     }
 
-    fn add(&mut self, rule: &Policy) -> Result<(), String> {
-        self.added = self.added.saturating_add(1);
-        self.rules.push(rule.clone());
+    fn add_grouping(&mut self, grouping: &Grouping) -> Result<(), String> {
+        if self.refuse_groupings {
+            return added(403, b"", "rbac.assignment.manage");
+        }
+        self.sent.push(grouping.json().to_string());
         Ok(())
     }
 }
 
 #[test]
-fn a_node_grant_is_its_group_managing_its_node() {
-    let rule = Policy::node("issuer.cluster.example", "store-3");
-    assert_eq!(rule.subject, "group:issuer.cluster.example#node-store-3");
-    assert_eq!(rule.object, "node:store-3");
-    assert_eq!(rule.action, "node.manage");
+fn a_node_grant_is_one_rule_for_its_own_role_and_that_roles_grouping() {
+    let g = NodeGrant::new("issuer.cluster.example", "store-3");
+    assert_eq!(
+        g.rule,
+        Policy {
+            subject: "role:node-store-3".to_owned(),
+            object: "node:store-3".to_owned(),
+            action: "node.manage".to_owned(),
+        }
+    );
+    assert_eq!(
+        g.grouping,
+        Grouping {
+            user: "group:issuer.cluster.example#node-store-3".to_owned(),
+            role: "role:node-store-3".to_owned(),
+        }
+    );
 }
 
 #[test]
-fn a_grant_is_added_once_and_never_without_reading_the_tenant() {
-    let rule = Policy::node("iss", "store-3");
+fn a_grant_writes_exactly_the_rule_then_the_grouping() {
     let mut g = FakeGrants::default();
-    assert_eq!(grant(&mut g, &rule), Ok(Granted::Added));
-    assert_eq!(grant(&mut g, &rule), Ok(Granted::Held));
-    assert_eq!(g.added, 1);
-    // Another node's grant is not this one.
+    assert_eq!(grant(&mut g, &NodeGrant::new("iss", "store-3")), Ok(()));
+    let sent: Vec<serde_json::Value> = g
+        .sent
+        .iter()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
     assert_eq!(
-        grant(&mut g, &Policy::node("iss", "store-4")),
-        Ok(Granted::Added)
+        sent,
+        vec![
+            serde_json::json!({
+                "subject": "role:node-store-3",
+                "object": "node:store-3",
+                "action": "node.manage",
+            }),
+            serde_json::json!({ "user": "group:iss#node-store-3", "role": "role:node-store-3" }),
+        ]
     );
+    // Nothing over the cluster, another node, a tenant or another role.
+    for s in &g.sent {
+        assert!(!s.contains("cluster:") && !s.contains("tenant:") && !s.contains("store-4"));
+    }
+}
+
+#[test]
+fn a_refused_rule_writes_no_grouping_and_a_refused_grouping_says_so() {
     let mut g = FakeGrants {
-        unreadable: true,
+        refuse_rules: true,
         ..FakeGrants::default()
     };
-    assert!(grant(&mut g, &rule).is_err());
-    assert_eq!(g.added, 0);
+    let e = grant(&mut g, &NodeGrant::new("iss", "store-3")).unwrap_err();
+    assert!(e.contains("rbac.policy.manage over the node"), "{e}");
+    assert!(g.sent.is_empty());
+
+    let mut g = FakeGrants {
+        refuse_groupings: true,
+        ..FakeGrants::default()
+    };
+    let e = grant(&mut g, &NodeGrant::new("iss", "store-3")).unwrap_err();
+    assert!(e.contains("rbac.assignment.manage over the node"), "{e}");
+    assert!(e.contains("node.manage over node:store-3 for role:node-store-3 was written"));
+    assert_eq!(g.sent.len(), 1);
 }
 
 #[test]
-fn a_policy_list_and_an_add_mean_what_felix_says() {
-    let rule = Policy::node("iss", "store-3");
-    let list = br#"[{"subject":"role:x","object":"node:*","action":"node.view"},
-        {"action":"node.manage","object":"node:store-3","subject":"group:iss#node-store-3"}]"#;
-    assert_eq!(listed(200, list, &rule), Ok(true));
-    assert_eq!(listed(200, b"[]", &rule), Ok(false));
-    // A page is what a paged list answers; fx asks for the bare array.
-    assert!(listed(200, br#"{"items":[],"next_cursor":null}"#, &rule).is_err());
-    assert!(listed(403, b"", &rule).unwrap_err().contains("rbac.view"));
-    assert_eq!(added(204, b""), Ok(()));
-    assert!(added(403, b"").unwrap_err().contains("rbac.policy.manage"));
-    assert!(added(404, b"").unwrap_err().contains("tenant"));
+fn an_add_means_what_felix_says() {
+    assert_eq!(added(204, b"", "rbac.policy.manage"), Ok(()));
+    assert!(
+        added(403, b"", "rbac.policy.manage")
+            .unwrap_err()
+            .contains("rbac.policy.manage")
+    );
+    assert!(
+        added(401, b"", "rbac.assignment.manage")
+            .unwrap_err()
+            .contains("rbac.assignment.manage")
+    );
+    assert!(
+        added(404, b"", "rbac.policy.manage")
+            .unwrap_err()
+            .contains("tenant")
+    );
+    assert!(
+        added(500, b"no\x1b", "rbac.policy.manage")
+            .unwrap_err()
+            .contains("500")
+    );
 }
 
 #[test]
 fn the_preview_names_the_grant_and_what_a_run_needs() {
-    let rule = Policy::node("iss", "store-3");
-    let none = preview_grant(&rule, None);
+    let g = NodeGrant::new("iss", "store-3");
+    let none = preview_grant(&g, None);
     assert!(none.contains("needs --control-plane") && none.contains("makes no token"));
     let token = token_file("preview");
-    let with = preview_grant(&rule, Some(&conn(7443, &token)));
+    let with = preview_grant(&g, Some(&conn(7443, &token)));
     assert!(with.contains("localhost:7443 in tenant cluster"));
-    assert!(with.contains("grant node.manage over node:store-3 to group:iss#node-store-3"));
-    let j = with_grant_json(r#"{"done":"made token"}"#, Granted::Held);
+    assert!(with.contains(
+        "grant node.manage over node:store-3 to role:node-store-3, and role:node-store-3 to group:iss#node-store-3"
+    ));
+    assert_eq!(
+        grant_text(&g),
+        "granted node.manage over node:store-3 to role:node-store-3, and role:node-store-3 to \
+         group:iss#node-store-3 at the control plane\n"
+    );
+    let j = with_grant_json(r#"{"done":"made token"}"#);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&j).unwrap()["grant"],
-        "held"
+        "written"
     );
 }
 
 #[test]
-fn a_grant_reads_the_policies_then_posts_the_rule() {
-    let rule = Policy::node("iss", "store-3");
+fn a_grant_posts_the_rule_and_the_grouping() {
+    let g = NodeGrant::new("iss", "store-3");
     let token = token_file("grant");
-    let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
-    let mut cp = Https::new(&conn(port, &token)).unwrap();
-    assert_eq!(cp.has(&rule), Ok(false));
-    let request = String::from_utf8(server.join().unwrap()).unwrap();
-    assert!(request.starts_with("GET /v1/tenants/cluster/rbac/policies HTTP/1.1\r\n"));
-
     let (port, server) = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n");
     let mut cp = Https::new(&conn(port, &token)).unwrap();
-    assert_eq!(cp.add(&rule), Ok(()));
+    assert_eq!(cp.add_rule(&g.rule), Ok(()));
     let request = String::from_utf8(server.join().unwrap()).unwrap();
     assert!(request.starts_with("POST /v1/tenants/cluster/rbac/policies HTTP/1.1\r\n"));
     let body = request.rsplit("\r\n\r\n").next().unwrap();
     let sent: serde_json::Value = serde_json::from_str(body).unwrap();
-    assert_eq!(sent["subject"], "group:iss#node-store-3");
+    assert_eq!(sent["subject"], "role:node-store-3");
     assert_eq!(sent["object"], "node:store-3");
     assert_eq!(sent["action"], "node.manage");
+
+    let (port, server) = serve_once(b"HTTP/1.1 204 No Content\r\n\r\n");
+    let mut cp = Https::new(&conn(port, &token)).unwrap();
+    assert_eq!(cp.add_grouping(&g.grouping), Ok(()));
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("POST /v1/tenants/cluster/rbac/groupings HTTP/1.1\r\n"));
+    let body = request.rsplit("\r\n\r\n").next().unwrap();
+    let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(sent["user"], "group:iss#node-store-3");
+    assert_eq!(sent["role"], "role:node-store-3");
+
+    let (port, server) = serve_once(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    let mut cp = Https::new(&conn(port, &token)).unwrap();
+    assert!(
+        cp.add_grouping(&g.grouping)
+            .unwrap_err()
+            .contains("rbac.assignment.manage")
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn an_exchange_carries_the_assertion_and_a_refresh_no_bearer() {
+    use crate::tokens::{Audience, Felix};
+    let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    let mut minting = conn(port, Path::new("/nowhere"));
+    minting.token_file = None;
+    let mut cp = Https::new(&minting).unwrap();
+    let answer = cp.exchange(b"aa.bb.cc", Audience::ControlPlane).unwrap();
+    assert!(answer.starts_with(b"HTTP/1.1 200 OK"));
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("POST /v1/tenants/cluster/token/exchange HTTP/1.1\r\n"));
+    assert!(request.contains("\r\nAuthorization: Bearer aa.bb.cc\r\n"));
+    assert!(request.ends_with("\r\n\r\n{\"audience\":\"felix-controlplane\"}"));
+
+    let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+    let mut minting = conn(port, Path::new("/nowhere"));
+    minting.token_file = None;
+    let mut cp = Https::new(&minting).unwrap();
+    cp.refresh(b"id.secret", Audience::Broker).unwrap();
+    let request = String::from_utf8(server.join().unwrap()).unwrap();
+    assert!(request.starts_with("POST /v1/tenants/cluster/token/refresh HTTP/1.1\r\n"));
+    assert!(!request.contains("Authorization"));
+    assert!(
+        request
+            .ends_with("\r\n\r\n{\"refresh_token\":\"id.secret\",\"audience\":\"felix-broker\"}")
+    );
+    // The calls that need a bearer refuse to go without one.
+    assert!(cp.revoke("abc").unwrap_err().contains("--token-file"));
+}
+
+#[test]
+fn a_control_plane_nobody_answers_on_was_never_sent_to() {
+    use crate::tokens::{Audience, Felix};
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = gone.local_addr().unwrap().port();
+    drop(gone);
+    let mut minting = conn(port, Path::new("/nowhere"));
+    minting.token_file = None;
+    let mut cp = Https::new(&minting).unwrap();
+    let failed = cp.refresh(b"id.secret", Audience::Broker).unwrap_err();
+    assert!(!failed.sent, "{failed:?}");
 }

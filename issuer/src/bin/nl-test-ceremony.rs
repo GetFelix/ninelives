@@ -4,8 +4,11 @@
 //!
 //! ```text
 //! nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development]
+//!                          [--broker-port PORT] [--env NAME=VALUE]...
 //! nl-test-ceremony answer --state DIR --block FILE
 //! nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
+//! nl-test-ceremony form --state DIR --node ID...
+//! nl-test-ceremony approve --state DIR --token HEX --fingerprint HEX
 //! ```
 //!
 //! `request` makes DIR (0700), six root keys and an operator key in it,
@@ -19,7 +22,12 @@
 //! `$DATA/issuer/block`) and writes `DIR/answer`, the 1 MiB provisioning
 //! answer. `make-token` asks the provisioned issuer, as the operator, for a
 //! token and writes its join config, padded to 1 MiB, to a new file only
-//! its owner can read. Exit status 0 on success, 1 otherwise.
+//! its owner can read. `form` sends Form with the founding core nodes in
+//! member order (formation.md), and `approve` approves a held core join by
+//! its token id (32 hex digits, as `make-token` prints it) and the
+//! fingerprint the joining machine's console shows (the 32 hex digits of
+//! its eight groups, spaces allowed). Exit status 0 on success, 1
+//! otherwise.
 #![deny(unsafe_code)]
 
 use std::fs::{self, File, OpenOptions};
@@ -37,9 +45,11 @@ use ninelives_join::state::Role;
 use ring::rand::SystemRandom;
 use zeroize::Zeroizing;
 
-const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development]
+const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development] [--broker-port PORT] [--env NAME=VALUE]...
        nl-test-ceremony answer --state DIR --block FILE
        nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
+       nl-test-ceremony form --state DIR --node ID...
+       nl-test-ceremony approve --state DIR --token HEX --fingerprint HEX
        nl-test-ceremony people-request --state DIR
        nl-test-ceremony people-answer --state DIR --block FILE
        nl-test-ceremony certify --state DIR --address IP:PORT... --out FILE";
@@ -134,7 +144,30 @@ fn run(args: Vec<String>) -> Result<String, String> {
     match command.as_str() {
         "request" => {
             let flags = Flags::parse(rest, &["--development"])?;
-            flags.only(&["--state", "--issuer-name", "--address", "--development"])?;
+            flags.only(&[
+                "--state",
+                "--issuer-name",
+                "--address",
+                "--development",
+                "--broker-port",
+                "--env",
+            ])?;
+            let broker_port = match flags.all("--broker-port").as_slice() {
+                [] => ceremony::BROKER_PORT,
+                [one] => one
+                    .parse::<u16>()
+                    .map_err(|_| format!("bad --broker-port {one}"))?,
+                _ => return Err("--broker-port is given twice".to_owned()),
+            };
+            let env = flags
+                .all("--env")
+                .iter()
+                .map(|e| {
+                    e.split_once('=')
+                        .map(|(n, v)| (n.to_owned(), v.to_owned()))
+                        .ok_or(format!("bad --env {e}: not NAME=VALUE"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let addresses = flags
                 .all("--address")
                 .iter()
@@ -148,6 +181,8 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 flags.one("--issuer-name")?,
                 addresses,
                 flags.has("--development"),
+                broker_port,
+                env,
             )
         }
         "answer" => {
@@ -179,6 +214,24 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 address,
                 &PathBuf::from(flags.one("--out")?),
             )
+        }
+        "form" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--node"])?;
+            let nodes: Vec<String> = flags
+                .all("--node")
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect();
+            form(Path::new(flags.one("--state")?), &nodes)
+        }
+        "approve" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--token", "--fingerprint"])?;
+            let token = hex16(flags.one("--token")?).ok_or("bad --token: not 32 hex digits")?;
+            let fingerprint =
+                hex16(flags.one("--fingerprint")?).ok_or("bad --fingerprint: not 32 hex digits")?;
+            approve(Path::new(flags.one("--state")?), token, fingerprint)
         }
         "people-request" => {
             let flags = Flags::parse(rest, &[])?;
@@ -212,6 +265,31 @@ fn run(args: Vec<String>) -> Result<String, String> {
         }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// 16 bytes from 32 hex digits, with any spaces between them ignored, as
+/// the console groups a fingerprint.
+fn hex16(text: &str) -> Option<[u8; 16]> {
+    let digits: Vec<u8> = text
+        .bytes()
+        .filter(|b| *b != b' ')
+        .map(|b| {
+            char::from(b)
+                .to_digit(16)
+                .and_then(|d| u8::try_from(d).ok())
+        })
+        .collect::<Option<_>>()?;
+    let mut out = [0u8; 16];
+    if digits.len() != out.len().checked_mul(2)? {
+        return None;
+    }
+    let (pairs, []) = digits.as_chunks::<2>() else {
+        return None;
+    };
+    for (byte, [hi, lo]) in out.iter_mut().zip(pairs) {
+        *byte = hi.checked_mul(16)?.checked_add(*lo)?;
+    }
+    Some(out)
 }
 
 fn now() -> Result<u64, String> {
@@ -276,11 +354,21 @@ fn request(
     issuer: &str,
     addresses: Vec<SocketAddr>,
     development: bool,
+    broker_port: u16,
+    env: Vec<(String, String)>,
 ) -> Result<String, String> {
     let rng = SystemRandom::new();
     let keys = Keys::generate(&rng).map_err(|e| e.to_string())?;
-    let request = ceremony::request(&keys, issuer, addresses, development, &rng)
-        .map_err(|e| e.to_string())?;
+    let request = ceremony::request_with(
+        &keys,
+        issuer,
+        addresses,
+        development,
+        broker_port,
+        env,
+        &rng,
+    )
+    .map_err(|e| e.to_string())?;
     let partition = request.write().map_err(|e| e.to_string())?;
     let certificate = keys
         .operator_certificate(now()?, &rng)
@@ -375,6 +463,24 @@ fn make_token(
         role.name(),
         out.display()
     ))
+}
+
+fn form(state: &Path, nodes: &[String]) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
+    ceremony::form(&keys, &request, &certificate, nodes).map_err(|e| e.to_string())?;
+    Ok(format!("formed: {}", nodes.join(", ")))
+}
+
+fn approve(state: &Path, token: [u8; 16], fingerprint: [u8; 16]) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
+    ceremony::approve(&keys, &request, &certificate, token, fingerprint)
+        .map_err(|e| e.to_string())?;
+    let hex: String = token.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("approved the join of token {hex}"))
 }
 
 fn load_people_request(state: &Path) -> Result<PeopleRequest, String> {

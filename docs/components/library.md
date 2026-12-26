@@ -214,10 +214,9 @@ index played back, with the program.
 ## Open questions
 
 - **Who holds the signing key, and where.** Needed before the first index.
-  Until then the eight entries are files in `library/entries/`, with zeros for
-  the module's hash.
-- **Where felixd publishes the eight modules.** Its releases hold only
-  `felixd`. The hashes come from there.
+  Until then the nine entries are files in `library/entries/`. Each has its
+  module's hash from the signed `SHA256SUMS` of a felixd release: four from
+  0.2.0-preview.4, and five from 0.2.0-preview.5.
 - **Keeping an offered module.** `fx library sync` puts each entry's module in
   felixd's `modules` cache, so a start uploads nothing. `felixd gc --modules`
   (GetFelix/felixd#460) deletes a module that no spec and no waiting request

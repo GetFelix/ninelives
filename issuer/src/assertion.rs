@@ -1,6 +1,9 @@
 //! Felix assertions on the issuer's side (issuer.md, "Assertions"). An
 //! Assert, on a connection whose client certificate is a current
-//! `felix:principal:` certificate, gets an ES256 JWT or Refused.
+//! `felix:principal:` certificate, gets an ES256 JWT or Refused. So does
+//! one from a listed operator's certificate, as on an Admin connection: its
+//! assertion names `op/<operator>` in group `operators`, which the cluster
+//! tenant makes tenant admin (formation.md, "Operators' Felix access").
 //!
 //! Assertions are not recorded in the registry. Each is good for 60
 //! seconds, and Felix records its `jti` (0009). What the issuer keeps is a
@@ -23,6 +26,19 @@ use crate::join::Stop;
 use crate::registry::{Disk, Registry};
 use crate::renew::{self, Fail};
 use crate::service::Service;
+use crate::state::key_hash;
+
+/// The group an operator's assertion carries, which the cluster tenant
+/// makes tenant admin (formation.md, "The cluster tenant").
+pub const OPERATORS: &str = "operators";
+
+/// The `sub` of an operator's assertion: `op/<name>` (formation.md,
+/// "Operators' Felix access"). An operator name is lowercase letters,
+/// digits, `.`, `-`, `_` and `@`, so it needs no escaping.
+#[must_use]
+pub fn operator_subject(name: &str) -> String {
+    format!("op/{name}")
+}
 
 /// How long an assertion is good for: `exp` is `iat` plus this, in seconds.
 pub const LIFETIME: u64 = 60;
@@ -34,10 +50,12 @@ pub const ALERT_AT: usize = 6;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What happened, for the issuer's log line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Note {
-    /// An assertion signed and sent.
+    /// An assertion signed and sent for a machine's service.
     Asserted,
+    /// An assertion signed and sent for this operator.
+    Operator(String),
     /// Refused, and why.
     Refused(Why),
 }
@@ -59,6 +77,10 @@ pub enum Why {
     /// A certificate of a kind that is not a Felix principal: the control
     /// plane's, or a broker's server or internal certificate.
     Kind,
+    /// An operator's key that was removed from the list, or a listed one
+    /// while the list has run out: it gets no assertion, as it may send no
+    /// Admin but the next list.
+    Operator,
     /// The principal has had its 24 in 24 hours.
     Limit,
     /// The key could not sign, or the token came out too long: a bug.
@@ -291,7 +313,8 @@ impl Assertions {
         now: u64,
     ) -> Result<(Message, Note), Stop> {
         match self.attempt(registry, cas, rng, client, now) {
-            Ok(message) => Ok((message, Note::Asserted)),
+            Ok((message, None)) => Ok((message, Note::Asserted)),
+            Ok((message, Some(operator))) => Ok((message, Note::Operator(operator))),
             Err(Refuse::Why(why, retry)) => {
                 Ok((Message::Refused(refusal(why, retry)), Note::Refused(why)))
             }
@@ -306,7 +329,55 @@ impl Assertions {
         rng: &dyn SecureRandom,
         client: &[u8],
         now: u64,
-    ) -> Result<Message, Refuse> {
+    ) -> Result<(Message, Option<String>), Refuse> {
+        let (subject, groups, operator) = match operator(registry, client, now) {
+            Some(Ok(name)) => (
+                operator_subject(&name),
+                vec![OPERATORS.to_owned()],
+                Some(name),
+            ),
+            Some(Err(why)) => return Err(why.into()),
+            None => {
+                let (subject, groups) = Self::service(registry, cas, client, now)?;
+                (subject, groups, None)
+            }
+        };
+        let times = self.counts.entry(subject.clone()).or_default();
+        while times
+            .front()
+            .is_some_and(|&t| t.saturating_add(DAY_MS) <= now)
+        {
+            times.pop_front();
+        }
+        if times.len() >= PER_DAY {
+            let oldest = times.front().copied().unwrap_or(now);
+            return Err(Refuse::Why(Why::Limit, wait(oldest, now)));
+        }
+        let jwt = self.token(rng, &subject, &groups, now)?;
+        let times = self.counts.entry(subject.clone()).or_default();
+        times.push_back(now);
+        if times.len() == ALERT_AT {
+            renew::alert(registry, AlertKind::Assertions, subject.into_bytes(), now)?;
+        }
+        self.forget(now);
+        Ok((
+            Message::Assertion {
+                jwt,
+                time: Duration::from_millis(now),
+            },
+            operator,
+        ))
+    }
+
+    /// The subject and groups of a machine service's assertion, from its
+    /// certificate: current, unrefused, unexpired, of a Felix principal's
+    /// kind.
+    fn service<D: Disk>(
+        registry: &mut Registry<D>,
+        cas: &Cas,
+        client: &[u8],
+        now: u64,
+    ) -> Result<(String, Vec<String>), Refuse> {
         let presented = cert::presented(client).ok_or(Why::Certificate)?;
         let who = renew::check_client(
             registry,
@@ -339,28 +410,7 @@ impl Assertions {
             hex(&presented.incarnation),
             Service::of(who.kind).name()
         );
-        let times = self.counts.entry(subject.clone()).or_default();
-        while times
-            .front()
-            .is_some_and(|&t| t.saturating_add(DAY_MS) <= now)
-        {
-            times.pop_front();
-        }
-        if times.len() >= PER_DAY {
-            let oldest = times.front().copied().unwrap_or(now);
-            return Err(Refuse::Why(Why::Limit, wait(oldest, now)));
-        }
-        let jwt = self.token(rng, &subject, &groups, now)?;
-        let times = self.counts.entry(subject.clone()).or_default();
-        times.push_back(now);
-        if times.len() == ALERT_AT {
-            renew::alert(registry, AlertKind::Assertions, subject.into_bytes(), now)?;
-        }
-        self.forget(now);
-        Ok(Message::Assertion {
-            jwt,
-            time: Duration::from_millis(now),
-        })
+        Ok((subject, groups))
     }
 
     /// Drops principals with nothing left in the window, so the counts stay
@@ -416,6 +466,26 @@ impl Assertions {
         }
         Ok(jwt)
     }
+}
+
+/// Whose operator key `client` holds, read from the registry as Admin
+/// reads it: `None` when the key is on no list, so the certificate is a
+/// machine's or no one's; the name when the operator is listed and the
+/// list is current; [`Why::Operator`] when the key was removed or the list
+/// has run out, so a removed operator gets none (formation.md).
+fn operator<D: Disk>(
+    registry: &Registry<D>,
+    client: &[u8],
+    now: u64,
+) -> Option<Result<String, Why>> {
+    let cert = ninelives_join::der::parse(client).ok()?;
+    let operators = registry.state().operators()?;
+    let key = key_hash(cert.spki);
+    operators.list.by_key(&key)?;
+    Some(match operators.name(&key) {
+        Some(name) if !operators.expired(now) => Ok(name.to_owned()),
+        _ => Err(Why::Operator),
+    })
 }
 
 enum Refuse {

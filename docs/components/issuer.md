@@ -92,6 +92,7 @@ what is required:
 |---|---|
 | Join | Must be absent (join check 1) |
 | Renew, Assert, Fetch | A current certificate of an active node, as in [Which certificates are current](#which-certificates-are-current) |
+| Assert | Or an operator certificate, as for Admin ([Assertions](#assertions)) |
 | Admin | An operator certificate, as in [Operators](#operators) |
 
 rustls checks only that a client certificate chains to the cluster, internal,
@@ -251,7 +252,9 @@ Decided, for the issuer's side:
   `default` namespace NineLives uses), and two roles of NineLives' own
   with cluster-scope rules, which only the bootstrap can write:
   `role:ninelives.broker` (`node.view`) and `role:ninelives.operator`
-  (`tenant.manage`, `node.view`, `node.manage`).
+  (`tenant.manage`, `node.view`, `node.manage`, and since 2026-12-25
+  `rbac.policy.manage` and `rbac.assignment.manage`, for node grants after
+  formation: [formation](formation.md#a-storage-machine-joined-after-formation)).
 
 ### Renewal
 
@@ -369,16 +372,22 @@ Assert over a connection with the service's `felix:principal:` client
 certificate: the felixd client for felixd, the broker control-plane client
 for a broker. The control plane asks for none.
 
-The issuer answers only for a current certificate of one of those two kinds.
-It answers with an ES256 JWT, signed by the active assertion key, with:
+An operator asks for one too, over a connection with their operator
+certificate, as for Admin ([formation](formation.md#operators-felix-access)):
+it is how an operator gets a Felix token, since the issuer is the only
+identity provider the cluster tenant trusts.
+
+The issuer answers only for a current certificate of one of those two kinds,
+or for a listed operator. It answers with an ES256 JWT, signed by the active
+assertion key, with:
 
 | Claim | Value |
 |---|---|
 | header `kid` | The active key's id: the first 16 bytes of `SHA-256` of its SubjectPublicKeyInfo, base64url |
 | `iss` | The cluster's issuer name, the one on `server.pem` |
-| `sub` | `nl/<node id>/<incarnation>/<service>`, the incarnation as 32 lowercase hex |
+| `sub` | `nl/<node id>/<incarnation>/<service>`, the incarnation as 32 lowercase hex. `op/<operator name>` for an operator |
 | `aud` | The cluster's control-plane name, from `config` |
-| `groups` | `["felixd"]` for felixd. `["broker", "node-<node id>"]` for a broker |
+| `groups` | `["felixd"]` for felixd. `["broker", "node-<node id>"]` for a broker. `["operators"]` for an operator, which the cluster tenant makes tenant admin ([formation](formation.md#the-cluster-tenant)) |
 | `iat`, `exp` | The issuer's time in seconds, and that plus exactly 60 |
 | `jti` | 16 random bytes, base64url |
 
@@ -413,6 +422,19 @@ Decided, for assertions:
   whitespace. Every value is a DNS name, a node id, hex, digits or
   base64url, so nothing needs escaping; the issuer and audience names are
   checked for that when the issuer starts.
+- An operator's certificate is read as Admin reads it, under the
+  registry's lock: its key's SHA-256 against the current list. A key on
+  no list is read as a machine's certificate, so a stranger's self-signed
+  one is refused as a foreign certificate. A listed key that was removed,
+  or any listed key once the list has run out, is refused with
+  `token_refused` and counts as a failed request against the source, so a
+  removed operator gets none (formation.md). The machine checks never
+  read an operator's certificate.
+- An operator's assertions are counted and alerted on as a machine's are:
+  the principal is `op/<name>`, 24 in any 24 hours, an `assertions` alert
+  on the sixth, whose subject is that `sub`. The issuer's log line names
+  the operator, as for Admin. Nothing is written to the registry, as for a
+  machine: the alert is the record.
 - An operator's Activate key writes KeyActive, so it outlives a restart:
   the issuer signs with the key the registry last made active, and stops
   at start if the config no longer holds that key. With no KeyActive, the
@@ -734,8 +756,9 @@ expired while every issuer was down. Decided, for break-glass:
 and never revoked (join check 5). The default lifetime is 15 minutes, or 60
 for a core role. `core-dev` is refused unless the issuer runs in development
 mode. A core or storage token also needs the Felix grant the operator tool
-then writes: `node.manage` over `node:<id>` for `group:<iss>#node-<id>`
-(0009). The issuer does not write it.
+then writes: `node.manage` over `node:<id>` for `role:node-<id>`, and
+that role's grouping for `group:<iss>#node-<id>` (0009; formation.md, "A
+storage machine joined after formation"). The issuer does not write it.
 
 **Revoke node** is step 1 of the operator tool's revocation
 ([join design](join.md#renewal-and-revocation)). Renewals, assertions and
@@ -842,7 +865,7 @@ The operator tool polls Alerts with a cursor. M1 has no push.
 | `token-blocked` | A second key set reaches a held core token |
 | `serial-superseded` | A superseded serial is presented for renewal, outside re-delivery: two holders of one certificate (0008) |
 | `serial-refused` | A refused serial, or a revoked node's certificate, is presented |
-| `assertions` | The sixth assertion for one principal in 24 hours |
+| `assertions` | The sixth assertion for one principal in 24 hours, a machine's service or an operator (`op/<name>`) |
 | `intermediate-expiry` | Daily, from 90 days before an intermediate expires (0008) |
 | `operators-expiry` | Daily, from 30 days before the operator list expires |
 | `registry-torn` | A torn final entry was truncated at startup |
@@ -992,6 +1015,14 @@ Until `nl-ceremony` exists, tests provision a real `nl-issuer` with
   self-signed certificate, as `fx issuer make-token` sends it, with the
   machine's fixed address for a core token. It writes
   the config padded to 1 MiB to a new file, mode 0600.
+- `form` and `approve` are the same operator's Form, with the founding
+  core nodes in member order, and Approve, with a held join's token id and
+  the fingerprint its console showed, over the same connection.
+- `request` takes the brokers' client port (`--broker-port`, Felix's 7000
+  unless given) and the env every machine gets (`--env NAME=value`,
+  repeated), so a test that boots the production image can ask for the
+  port its storage broker binds, 5000, and the cluster's names
+  (`scripts/formation_test.py`).
 - `people-request`, `people-answer` and `certify` do the same for
   `nl-people` ([below](#nl-people-beside-the-issuer)): its request pinning
   the issuer and People roots, the answer for the block it wrote, and the
@@ -1263,6 +1294,7 @@ admin commands.
 | Renew with a superseded serial (alert), a refused serial (alert), a revoked node, an expired certificate, a missing kind, a kind of another service, a reused key, a wrong current-key signature, a signature from another connection's exporter | unit | Renewal checks, I7 |
 | Lose a Renewed answer, then renew again with the same keys: same certificates, no alert; with different keys: refused and alerted | unit and qemu | Re-delivery |
 | An assertion's claims for felixd and a broker; a control-plane certificate is refused; a 25th assertion is refused and the sixth alerted | unit | I9, limits |
+| A listed operator's assertion names `op/<name>` in group `operators`, is counted and alerted as a machine's; a removed operator's, or any once the list has run out, is refused; a self-signed certificate off the list is refused as foreign | unit | formation.md, operators' Felix access |
 | A Felix control plane, with the issuer's exported keys inline, accepts an assertion's exchange and refuses one 121 seconds old | qemu, with the pinned Felix | 0009 end to end |
 | Admin without an operator certificate, with one off the list, with an old list replayed, with a removal-only list sent by another operator | unit | Operators |
 | Make, approve and redeem a core token; a mismatched fingerprint is refused; a second key set blocks the token | unit and qemu | Join check 9 |

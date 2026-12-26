@@ -106,7 +106,7 @@ fn no_list_can_hold_a_name_that_makes_a_machine_subject() {
     // machine's starts nl/.
     let machine = subject("ana", &[1; 16], crate::service::Service::Felixd);
     assert!(machine.starts_with("nl/"));
-    assert_ne!(crate::people::operator_subject("ana"), machine);
+    assert_ne!(crate::assertion::operator_subject("ana"), machine);
 }
 
 #[test]

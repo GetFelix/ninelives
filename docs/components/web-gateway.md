@@ -6,7 +6,9 @@ Status: design, in review ([#548](https://github.com/GetFelix/ninelives/issues/5
 [0027](../decisions/0027-questions-are-records-first.md) and its exception
 [0030](../decisions/0030-web-software-in-a-vm.md), and on felixd's
 [requests with answers](https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md).
-Nothing in it is built.
+[`web/`](../../web/) reads a site and answers for its files, turns a view into
+events, and gets a certificate from an authority. Nothing listens yet, and no service
+runs it.
 
 ## What it does
 
@@ -141,6 +143,18 @@ felixd already keeps. Nothing is asked of the program, so there is nothing to
 record. The connection is closed after an hour and the browser opens it again,
 so who may read is checked at least that often.
 
+| Event | Data | Means |
+|---|---|---|
+| `start` | `{}` | Forget what you had. Each connection starts from the beginning |
+| `value` | `{"key", "at", "value"}` | The newest value of a key, from the output record at offset `at`. JSON is passed on as it was written. Other text comes as `text`, other bytes as `hex` |
+| `gone` | `{"key", "at"}` | The program took the key away |
+| `ready` | `{}` | That was all there is now |
+
+A page that reads slowly gets the newest value of a key and not the ones between.
+A value too large for the cache comes as `"too_large": true`, since the gateway may
+read no program's stream (W3). A view of more than 10,000 keys or 16 MiB isn't
+followed, and its path answers 503.
+
 This is one way only, for readers who have no rights in Felix. A page that needs
 both ways uses felix-gateway, as 0027 says.
 
@@ -148,14 +162,18 @@ both ways uses felix-gateway, as 0027 says.
 
 `site` is a tar of at most 32 MiB and 2,000 files, kept with the images
 ([vm-images.md](vm-images.md)) and fetched and checked by the gateway. Files are
-sent with their hash as `etag`. `/` is `index.html`. There is no directory
-listing and no file whose name starts with a dot, apart from
-`.well-known/`.
+sent with their hash as `etag`, and kept by the browser alone, which asks again each
+time. `/` is `index.html`, and `/docs` is sent on to `/docs/` where that has one. There
+is no directory listing. A tar that holds a link, a file whose name starts with a dot
+(apart from `.well-known/`), a name twice, or anything after its end is refused whole,
+with the file named, so nobody misses a file or finds one served that they didn't mean
+to put there.
 
 Every answer of every kind carries `strict-transport-security`,
 `x-content-type-options: nosniff`, `referrer-policy: same-origin`,
 `frame-ancestors 'none'`, and for files a `content-security-policy` that allows
-only the address itself. An entry that needs more says so, and the page that asks
+only the address itself, so scripts and styles come from files and not from inside
+the page. An entry that needs more says so, and the page that asks
 for the address shows it.
 
 ### Web software in a VM
@@ -227,8 +245,16 @@ gets certificates by ACME.
 - **Each edge machine makes its own keys**, for its account and for each host
   name, and no key leaves it. So nothing secret is on the log, and a machine that
   is replaced takes nothing with it.
+- **On disk** a certificate, those above it and its key are one file per host name,
+  replaced whole, so `nl-web` never reads one with another's key. A renewal makes a
+  new key. Before a certificate is kept it is checked: for this name alone, this key,
+  a server, valid now, and no gap in its chain.
+- **Terms.** An authority has terms, and a person agrees to them where the gateway is
+  set up. Their address is kept. If the authority names others later, nothing is asked
+  of it until someone has agreed again, and Mission control says so.
 - **Port 80** answers nothing but an authority's question. Everything else there
-  is sent to the same address on HTTPS.
+  is sent to the same address on HTTPS, for a host name that is open. For any other
+  there is nothing.
 - **HTTP-01.** The authority asks for a file on port 80, and may ask any of the
   edge machines. The answer to it isn't secret, so the machine writes it as an
   observed record and all of them serve it.
@@ -237,7 +263,8 @@ gets certificates by ACME.
   provider sets it by a web call. It is what makes a certificate possible for a
   name inside a home.
 - It asks again when a third of the life is left, at a time chosen at random in
-  that day, and orders at most 5 an hour. It uses the authority's test service
+  that day, and orders at most 5 an hour. A name that fails is tried again after 10
+  minutes, then after twice as long each time, up to a day. It uses the authority's test service
   until an address was opened successfully once.
 - Each machine reports, per name, when its certificate ends and who issued it.
   Mission control warns when less than a fifth of its life is left.
@@ -340,6 +367,9 @@ says so before it is sent.
 
 ## Open questions
 
+- **Pages that do their own routing.** A page that shows `/orders/17` by itself needs
+  that path to answer with `index.html`. Pick: the entry says so, for paths that no
+  file has, so a wrong link elsewhere still answers 404.
 - **Telling a program in a VM who signed in**, so that people sign in once. A
   signed header would do for programs that check one, and few do. Many can use the
   cluster's identity provider themselves, which needs nothing from the gateway.

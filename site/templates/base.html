@@ -49,6 +49,7 @@
     </a>
     <nav class="nav" id="nav" aria-label="Main">
       <a href="/roadmap/"{% if cp is starting_with(pat="/roadmap") %} aria-current="page"{% endif %}>Roadmap</a>
+      <a href="/architecture/"{% if cp is starting_with(pat="/architecture") %} aria-current="page"{% endif %}>Architecture</a>
       <a href="/design/"{% if cp is starting_with(pat="/design") %} aria-current="page"{% endif %}>Design</a>
       <a href="/blog/"{% if cp is starting_with(pat="/blog") or cp is starting_with(pat="/tags") %} aria-current="page"{% endif %}>Blog</a>
       <a href="/get-involved/"{% if cp is starting_with(pat="/get-involved") %} aria-current="page"{% endif %}>Get involved</a>
@@ -95,6 +96,7 @@
       <div class="foot-links">
         <div><h2>Project</h2><ul>
           <li><a href="/roadmap/">Roadmap</a></li>
+          <li><a href="/architecture/">Architecture</a></li>
           <li><a href="/design/">Design</a></li>
           <li><a href="/blog/">Blog</a></li>
           <li><a href="/get-involved/">Get involved</a></li>

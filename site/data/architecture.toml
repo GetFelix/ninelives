@@ -1,0 +1,813 @@
+# The one file behind /architecture/: every part, how far it is, and what it links to.
+# templates/architecture.html draws the overview from [overview], and each page under
+# /architecture/ is drawn from its [[parts]] entry by templates/architecture_part.html.
+# scripts/check_architecture.py holds this file to the repository on every build.
+#
+# When a feature ships, change its one line in [state]. Nothing is drawn by hand: boxes lay
+# themselves out in the order they are listed, and the arrows find their ends.
+
+labels = { runs = "Runs today", built = "Built, not in use", decided = "Decided, not built", proposed = "Proposed" }
+
+[[show]]
+id = "design"
+name = "Design"
+note = "This is the whole design. Programs go all the way through it in our tests today. Virtual machines can’t yet: their parts are written, and nothing connects them."
+[[show]]
+id = "runs"
+name = "Runs"
+note = "Runs today: it is released, or our tests run it."
+[[show]]
+id = "built"
+name = "Built"
+note = "Built, not in use: on our main branch and tested on its own. No cluster uses it yet, and some of it still lacks the program that runs it."
+[[show]]
+id = "decided"
+name = "Decided"
+note = "Decided, not built: there is an accepted decision or a design."
+[[show]]
+id = "proposed"
+name = "Proposed"
+note = "Proposed: still open."
+
+# One line for each thing on the pages:
+#   is     how far it is: runs, built, decided or proposed
+#   since  the day it got there
+#   see    what shows it: a path in this repository, a record ("0032"), an issue or pull
+#          request ("#581"), or a link into Felix or felixd. For a proposed thing, what it
+#          waits for.
+#   news   if it is worth a line under "Recently shipped": that line
+# To move one:  python3 site/scripts/ship.py vm-driver runs plugins/vm-driver --news "…"
+[state]
+# People
+mission-control = { is = "runs", since = 2026-12-25, see = ["scripts/mission_control_live.py", "tools/mission-control"], news = "Mission Control’s desktop app follows a live cluster." }
+fx = { is = "runs", since = 2026-12-25, see = ["scripts/mission_control_live.py", "tools/fx"] }
+browser-sample = { is = "runs", since = 2026-12-24, see = ["scripts/mission_control_pages.py", "0020"] }
+iaas-requests = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+felix-checks = { is = "runs", since = 2026-08-07, see = ["https://github.com/GetFelix/felix/blob/main/docs/auth.md"] }
+company-sign-in = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md"] }
+operator-key = { is = "built", since = 2026-12-18, see = ["issuer/src/operators.rs", "docs/components/sign-in.md"] }
+sign-in = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md", "#338"] }
+people-tokens = { is = "decided", since = 2026-12-25, see = ["docs/components/sign-in.md", "docs/components/felix-tokens.md"] }
+teams = { is = "proposed", since = 2026-12-19, see = ["0016"] }
+# The log
+streams = { is = "runs", since = 2026-09-07, see = ["https://github.com/GetFelix/felix/blob/main/docs/projections.md"] }
+caches = { is = "runs", since = 2026-09-15, see = ["https://github.com/GetFelix/felix/blob/main/docs/cache-on-log.md"] }
+queues = { is = "runs", since = 2026-09-15, see = ["https://github.com/GetFelix/felix/blob/main/docs/projections.md"] }
+three-copies = { is = "runs", since = 2026-09-18, see = ["https://github.com/GetFelix/felix/blob/main/docs/semantics.md", "scripts/smoke_cluster.py"] }
+control-plane = { is = "runs", since = 2026-09-18, see = ["https://github.com/GetFelix/felix/blob/main/docs/control-plane.md", "scripts/smoke_cluster.py"] }
+core-brokers = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "scripts/formation_test.py"] }
+storage-brokers = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "docs/components/formation.md"] }
+room-yours = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/design.md"] }
+room-system = { is = "decided", since = 2026-12-23, see = ["0019", "#273"] }
+room-plugin = { is = "decided", since = 2026-12-23, see = ["0019", "0015"] }
+# Names
+name-proc = { is = "runs", since = 2026-12-25, see = ["scripts/mission_control_live.py", "tools/fx/src/cat.rs"] }
+name-stream = { is = "built", since = 2026-12-13, see = ["tools/reader/src/path.rs"] }
+name-sys = { is = "built", since = 2026-12-13, see = ["tools/reader/src/path.rs"] }
+name-node = { is = "runs", since = 2026-12-25, see = ["scripts/mission_control_live.py", "tools/reader/src/cluster.rs"] }
+name-vm = { is = "built", since = 2026-12-25, see = ["tools/reader/src/resources.rs", "tools/fx/src/computed.rs"] }
+name-vol = { is = "built", since = 2026-12-25, see = ["tools/reader/src/resources.rs", "tools/fx/src/computed.rs"] }
+name-app = { is = "built", since = 2026-12-25, see = ["tools/fx/src/computed/apps.rs", "tools/reader/src/apps.rs"] }
+name-lib = { is = "built", since = 2026-12-25, see = ["tools/fx/src/computed/library.rs", "tools/reader/src/library.rs"] }
+name-svc = { is = "runs", since = 2026-12-25, see = ["system/names", "scripts/mission_control_live.py"] }
+name-u = { is = "built", since = 2026-12-25, see = ["system/names", "tools/fx/src/bind.rs"] }
+name-net = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+name-web = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
+# Who decides
+intake = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
+admission = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
+admit-programs = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/admission/README.md", "scripts/mission_control_live.py"] }
+admit-vms = { is = "decided", since = 2026-12-25, see = ["0032", "#504"] }
+admit-machines = { is = "decided", since = 2026-12-25, see = ["0031", "0025"] }
+decisions = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/records.md", "scripts/mission_control_live.py"] }
+scheduler = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md", "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"] }
+placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "docs/components/vm-placement.md"] }
+addresses = { is = "built", since = 2026-12-25, see = ["plugins/ipam", "docs/components/guest-leases.md"] }
+copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "0022"] }
+restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "docs/components/vm-ha.md"] }
+backups = { is = "built", since = 2026-12-25, see = ["plugins/vm-backup/src/controller.rs", "docs/components/vm-backup.md"] }
+apps-library = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "library/src/state.rs"] }
+figures = { is = "built", since = 2026-12-25, see = ["system/figures", "system/figures-service", "system/figures-workloads"] }
+core-only = { is = "decided", since = 2026-12-23, see = ["0019", "0018"] }
+# Programs
+program = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/contract.md", "scripts/smoke_cluster.py"] }
+one-holder = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/failover.rs", "scripts/smoke_cluster.py"] }
+no-late-writes = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/fence.rs"] }
+snapshots = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/snapshots.rs"] }
+replay = { is = "runs", since = 2026-12-19, see = ["https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/replay.rs"] }
+ask-time = { is = "runs", since = 2026-12-19, see = ["https://github.com/GetFelix/felixd/blob/main/docs/contract.md"] }
+ask-timer = { is = "decided", since = 2026-12-25, see = ["https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md"] }
+ask-web = { is = "decided", since = 2026-12-25, see = ["https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"] }
+ask-programs = { is = "decided", since = 2026-12-25, see = ["0027", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md"] }
+rust-kit = { is = "decided", since = 2026-12-25, see = ["https://github.com/GetFelix/felixd/blob/main/docs/proposals/458-sdk.md"] }
+own-names = { is = "built", since = 2026-12-25, see = ["0026", "https://github.com/GetFelix/felixd/blob/main/crates/core/src/guest_names.rs"] }
+effects = { is = "decided", since = 2026-12-25, see = ["0027", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"] }
+# Apps
+library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfelix", "scripts/mission_control_live.py"], news = "Four workloads can be started from the library." }
+part-stream = { is = "runs", since = 2026-12-25, see = ["tools/start", "scripts/mission_control_live.py"] }
+part-container = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
+part-system = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver", "plugins/vm-qemu"] }
+updates = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "docs/components/apps.md"] }
+web-gateway = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
+web-to-program = { is = "decided", since = 2026-12-25, see = ["0027", "docs/components/web-gateway.md"] }
+web-to-vm = { is = "decided", since = 2026-12-25, see = ["0030"] }
+ask-model = { is = "proposed", since = 2026-12-25, see = ["docs/components/models-and-people.md", "#552"] }
+ask-person = { is = "proposed", since = 2026-12-25, see = ["docs/components/models-and-people.md", "#552"] }
+try-update = { is = "proposed", since = 2026-12-25, see = ["docs/components/trying-updates.md", "#553"] }
+# Virtual machines
+vm-driver = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver/src", "#479"] }
+full-vm = { is = "built", since = 2026-12-24, see = ["plugins/vm-qemu/src", "scripts/guest_boot.py"], news = "Debian’s cloud image boots as a VM, with the setup it is given." }
+small-vm = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
+jail = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver/src/pool.rs", "0017"] }
+console = { is = "built", since = 2026-12-25, see = ["plugins/vm-console/src", "#530"] }
+guest-questions = { is = "decided", since = 2026-12-25, see = ["0027", "docs/components/app-runner.md"] }
+from-backup = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/service.rs", "#442"] }
+import = { is = "built", since = 2026-12-25, see = ["plugins/vm-import/src", "tools/fx/src/import.rs"] }
+# Storage
+volume = { is = "decided", since = 2026-12-25, see = ["0032", "docs/components/volumes-and-networks.md"] }
+one-copy = { is = "built", since = 2026-12-23, see = ["plugins/storage-local/src", "0021"] }
+two-copies = { is = "built", since = 2026-12-25, see = ["plugins/storage-replicated/src", "0022"] }
+app-copy = { is = "decided", since = 2026-12-25, see = ["docs/components/copies-and-undo.md", "0035"] }
+password-keeper = { is = "built", since = 2026-12-25, see = ["system/credentials", "docs/components/credentials.md", "0034"] }
+instant-snapshots = { is = "decided", since = 2026-12-25, see = ["0033", "docs/experiments/instant-snapshots"] }
+images = { is = "built", since = 2026-12-25, see = ["plugins/vm-images/src", "#526"] }
+backup-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/repo.rs", "#442"] }
+links = { is = "decided", since = 2026-12-25, see = ["docs/components/vm-images.md", "docs/components/vm-backup.md"] }
+iscsi = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+nfs = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+ceph = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+# Networks
+vm-card = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/taps.rs", "docs/components/guest-network.md"] }
+bridge = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src", "#483"] }
+vlan = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/devices.rs", "#483"] }
+tunnel = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/private-tunnel"] }
+home-lan = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/lan-bridge"] }
+address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "#576"] }
+address-answer = { is = "built", since = 2026-12-24, see = ["plugins/guest-dhcp/src", "#489"] }
+guest-rules = { is = "decided", since = 2026-12-23, see = ["docs/components/guest-network.md", "#346"] }
+router-vm = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+vm-rules = { is = "proposed", since = 2026-12-19, see = ["#340"] }
+# Plugins
+plugin-programs = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
+plugin-sandbox = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
+plugin-host = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
+first-plugins = { is = "built", since = 2026-12-25, see = ["plugins", "plugins/driver-host/src"] }
+desired = { is = "built", since = 2026-12-24, see = ["https://github.com/GetFelix/felixd/blob/main/crates/driver/src/desired.rs"] }
+observed = { is = "built", since = 2026-12-24, see = ["https://github.com/GetFelix/felixd/blob/main/crates/driver/src/observed.rs"] }
+driver = { is = "built", since = 2026-12-24, see = ["https://github.com/GetFelix/felixd/blob/main/crates/driver/src/reconcile.rs", "plugins/driver-host/src"] }
+target = { is = "built", since = 2026-12-24, see = ["plugins/storage-local/src/store.rs", "0013"] }
+image-base = { is = "runs", since = 2026-11-19, see = ["images/production", "scripts/boot_image.py"] }
+image-compute = { is = "decided", since = 2026-12-23, see = ["0015", "docs/plugins.md"] }
+image-edge = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
+# The machine
+felix-felixd = { is = "runs", since = 2026-12-18, see = ["scripts/smoke_cluster.py", "images/components.toml"], news = "Felix and felixd run on three machines, and a program carries on when one is lost." }
+nl-network = { is = "runs", since = 2026-12-25, see = ["network/src", "#556"], news = "A machine gets its address from the network with our own service." }
+time = { is = "runs", since = 2026-12-25, see = ["images/chrony.conf", "#531"] }
+filter = { is = "runs", since = 2026-12-12, see = ["init/src/firewall.rs", "#161"] }
+init = { is = "runs", since = 2026-11-19, see = ["init/src", "0002"] }
+root = { is = "runs", since = 2026-11-19, see = ["rootfs", "0006"] }
+linux = { is = "runs", since = 2026-11-19, see = ["kernel/VERSION", "0007"] }
+disk-boot = { is = "runs", since = 2026-11-19, see = ["scripts/boot_image.py", "docs/components/image.md"] }
+disk-root = { is = "runs", since = 2026-11-19, see = ["scripts/boot_image.py", "docs/components/image.md"] }
+disk-next = { is = "proposed", since = 2026-11-18, see = ["#8", "docs/components/image.md"] }
+disk-data = { is = "runs", since = 2026-12-12, see = ["init/src/data.rs", "docs/components/data.md"] }
+disk-vms = { is = "decided", since = 2026-12-25, see = ["0033"] }
+signed-boot = { is = "decided", since = 2026-11-18, see = ["docs/requirements.md", "#9"] }
+reboot = { is = "built", since = 2026-12-23, see = ["ops/src", "0031"] }
+role-core = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "#579"] }
+role-storage = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "#574"] }
+role-worker = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "#568"] }
+role-issuer = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "images/issuer"] }
+role-edge = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
+# Joining
+join-token = { is = "built", since = 2026-12-23, see = ["tools/fx/src/issuer.rs", "#424"] }
+join-boot = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "join/src/main.rs"] }
+join-sign = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "issuer/src/join.rs"] }
+join-renew = { is = "built", since = 2026-12-24, see = ["join/src/renewd.rs", "#486"] }
+join-form = { is = "runs", since = 2026-12-25, see = ["scripts/formation_test.py", "join/src/formd.rs"], news = "Machines join and form a cluster by themselves, in our tests." }
+join-start = { is = "built", since = 2026-12-25, see = ["images/production/init.toml", "docs/components/formation.md"] }
+security-log = { is = "built", since = 2026-12-23, see = ["issuer/src/mirror.rs", "security-relay/src"] }
+new-roots = { is = "built", since = 2026-12-23, see = ["join/src/trustdir.rs", "#414"] }
+own-linux = { is = "proposed", since = 2026-12-03, see = ["0010"] }
+# Outside
+web-services = { is = "decided", since = 2026-12-25, see = ["0027", "docs/inference-as-effect.md"] }
+s3-store = { is = "built", since = 2026-12-24, see = ["plugins/vm-backup/src/s3.rs", "plugins/vm-images/src"] }
+storage-box = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
+your-networks = { is = "decided", since = 2026-12-25, see = ["0032", "docs/components/volumes-and-networks.md"] }
+
+# ---------------------------------------------------------------- the overview
+# The lists can grow and shrink. The arrows want Mission Control first among people, and the
+# web gateway last.
+[overview]
+people = [
+  { id = "mission-control", name = "Mission Control", part = "people", text = "An app that follows a live cluster and starts programs on it." },
+  { id = "fx", name = "fx", part = "people", text = "The command line: run, list, look back, ask why." },
+  { id = "sign-in", name = "Sign-in", code = "nl-people", part = "people", text = "Your company’s sign-in, turned into a certificate for this device." },
+  { id = "web-gateway", name = "Web gateway", code = "nl-web", part = "apps", text = "A browser opens an app. Each call becomes a record." },
+]
+records = [
+  { name = "Request", code = "sys.intake" },
+  { name = "Decision", code = "wl.admission.out" },
+  { name = "What should be", code = "desired" },
+  { name = "What is", code = "observed" },
+]
+admission = { id = "admission", name = "Admission", part = "deciders", text = "The way in for everything people run. It checks the form, your rights and the limits." }
+placement = { id = "placement", name = "Placement", code = "vm-placement", part = "deciders", text = "Picks the machine for a VM and its volumes, and says why not the others." }
+drivers = { id = "driver", name = "Drivers", part = "plugins", text = "Compare what should be with what is, one step at a time. A machine that lost its turn is refused." }
+deciders = [
+  { id = "scheduler", name = "Scheduler", part = "deciders" },
+  { id = "restart", name = "Restart elsewhere", part = "vms" },
+  { id = "addresses", name = "Addresses", part = "networks" },
+  { id = "backups", name = "Backups", part = "storage" },
+  { id = "copies", name = "Copies of disks", part = "storage" },
+  { id = "apps-library", name = "Apps and library", part = "apps" },
+]
+readings = [
+  { id = "streams", name = "Stream", part = "log", text = "in order" },
+  { id = "caches", name = "Cache", part = "log", text = "latest value" },
+  { id = "queues", name = "Queue", part = "log", text = "shared" },
+]
+names = ["app", "proc", "vm", "vol", "net", "node", "stream", "lib", "svc", "web"]
+programs = { id = "program", name = "Programs", code = "felixd", part = "programs", text = "WebAssembly. One machine holds each one, and another takes over when it dies." }
+asks = [
+  { id = "ask-time", name = "Ask the time", part = "programs" },
+  { id = "effects", name = "Ask the web, a timer or each other", part = "programs" },
+]
+kinds = [
+  { id = "one-copy", name = "Volumes", part = "storage", text = "files on disk" },
+  { id = "bridge", name = "Networks", part = "networks", text = "bridge, address" },
+  { id = "vm-driver", name = "VMs", part = "vms", text = "QEMU, jailed" },
+]
+vms = [
+  { id = "full-vm", name = "A full VM", part = "vms", text = "from a disk image" },
+  { id = "small-vm", name = "A small VM", part = "vms", text = "starts container images" },
+]
+image = [
+  { id = "init", name = "Our init", part = "machine", text = "no root after boot" },
+  { id = "linux", name = "Linux", part = "machine", text = "our build, no modules" },
+  { id = "root", name = "Checked root", part = "machine", text = "Debian 13, read-only" },
+  { id = "disk-data", name = "Data disk", part = "machine", text = "log and keys" },
+  { id = "filter", name = "Packet filter", part = "machine", text = "loaded once, at boot" },
+]
+roles = [
+  { id = "role-issuer", name = "Issuer", part = "join", text = "lets machines in" },
+  { id = "role-core", name = "Core", part = "machine", text = "keep the log, decide" },
+  { id = "role-storage", name = "Storage", part = "machine", text = "serves the log" },
+  { id = "role-worker", name = "Worker", part = "machine", text = "programs and VMs" },
+  { id = "role-edge", name = "Edge", part = "machine", text = "the web gateway" },
+]
+outside = [
+  { id = "web-services", name = "Web services and models", part = "programs", text = "each named in a program’s spec" },
+  { id = "s3-store", name = "S3 store", part = "storage", text = "images and backups" },
+  { id = "storage-box", name = "Storage box or Ceph", part = "storage", text = "iSCSI, NFS, RBD" },
+  { id = "your-networks", name = "Your networks", part = "networks", text = "VLANs, home LAN, a tunnel" },
+]
+
+# One request, step by step. The numbers are the beads on the picture.
+[[steps]]
+name = "You ask"
+text = "Create a VM in Mission Control or with fx. The request goes out with your own rights."
+[[steps]]
+name = "Admission reads it"
+text = "It is the next record on the request stream, with the name you signed in under."
+[[steps]]
+name = "Admission answers"
+text = "Accepted, or refused with a reason. Either way the answer is a record."
+[[steps]]
+name = "Placement reads the answer"
+text = "It knows what it has promised on each machine, and picks one with room."
+[[steps]]
+name = "Placement writes what should be"
+text = "First a volume of this size. Once it is there, a VM that is running, with its network cards."
+[[steps]]
+name = "Drivers on that machine act"
+text = "The disk first, then the VM on it. Each step carries a turn number, so a machine that lost its turn is refused."
+[[steps]]
+name = "Drivers write what is"
+text = "What they see goes back on the log."
+[[steps]]
+name = "You see it, and can ask why"
+text = "Mission Control shows it running. fx why walks back from the VM, record by record, to your request."
+
+# ---------------------------------------------------------------- the parts
+# Each has a page, content/architecture/<id>.md, with its title and first line.
+# at is the box of the overview that "back" returns to.
+# A block is a group of rows. A row is boxes side by side, or arrows: "down" or "up",
+# one in the middle or one per box. tone picks another lane's colour.
+
+[[parts]]
+id = "people"
+at = "mission-control"
+lane = "ask"
+today = "Our tests run fx and Mission Control’s desktop app against a live cluster. Neither is in a release yet. Signing in through a company account is designed and not built."
+records = ["0011", "0012", "0014", "0016", "0020"]
+read = [
+  { name = "fx", file = "docs/components/fx.md" },
+  { name = "Mission Control", file = "docs/components/mission-control.md" },
+  { name = "Sign-in", file = "docs/components/sign-in.md" },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [
+    { id = "mission-control", name = "Mission Control", text = "The desktop app, on a live cluster" },
+    { id = "fx", name = "fx", text = "Run, list, look back, ask why" },
+  ] },
+  { boxes = [
+    { id = "browser-sample", name = "In a browser", text = "Sample data only, on purpose" },
+    { id = "iaas-requests", name = "Requests for VMs and volumes", text = "The forms work on sample data" },
+  ] },
+  { arrows = ["down"], label = "with your own token" },
+  { boxes = [{ id = "felix-checks", tone = "log", name = "Felix checks every read and write" }] },
+]
+[[parts.blocks]]
+title = "How a person gets in"
+rows = [
+  { boxes = [
+    { id = "company-sign-in", tone = "out", name = "Company sign-in", text = "with its second factor" },
+    { id = "operator-key", tone = "out", name = "Key on the operator list", text = "a list signed offline" },
+  ] },
+  { arrows = ["down", "down"] },
+  { boxes = [{ id = "sign-in", name = "A certificate for a person", code = "nl-people", text = "For the key on this device. 12 hours for a person, 1 hour for an operator." }] },
+  { arrows = ["down"] },
+  { boxes = [{ id = "people-tokens", tone = "log", name = "Felix trades it for a token", text = "with exactly the rights your groups have" }] },
+  { boxes = [{ id = "teams", name = "Teams, tenants, audit export", text = "Roles are Felix’s own, with no server beside it" }] },
+]
+
+[[parts]]
+id = "log"
+at = "log"
+lane = "log"
+today = "Felix is released. Our tests run it on three machines and take one away. In another test, new machines form a cluster and their core brokers report in. Storage brokers can’t do that yet."
+records = ["0009", "0019"]
+read = [
+  { name = "Cluster topology", url = "/design/topology/" },
+  { name = "What we rely on in felixd", url = "/design/felixd-contract/" },
+  { name = "Felix tokens", file = "docs/components/felix-tokens.md" },
+]
+[[parts.blocks]]
+tail = true
+rows = [
+  { boxes = [
+    { id = "streams", name = "Stream", text = "read in order" },
+    { id = "caches", name = "Cache", text = "the latest value" },
+    { id = "queues", name = "Queue", text = "shared by readers" },
+  ] },
+  { boxes = [{ id = "three-copies", name = "Three copies", text = "A write can wait until two brokers have it. If the leader dies, one that has the data takes over." }] },
+]
+[[parts.blocks]]
+title = "Who keeps it"
+rows = [
+  { boxes = [{ id = "control-plane", name = "Control plane", code = "felix-controlplane", text = "On the core machines. It knows the members, their rights and where each piece is, and agrees by majority." }] },
+  { boxes = [
+    { id = "core-brokers", name = "Core brokers", text = "for the cluster itself" },
+    { id = "storage-brokers", name = "Storage brokers", text = "for everyone else" },
+  ] },
+]
+[[parts.blocks]]
+title = "Separate rooms on it"
+rows = [
+  { boxes = [
+    { id = "room-yours", name = "Yours", text = "your programs" },
+    { id = "room-system", name = "system", text = "only core machines write" },
+    { id = "room-plugin", name = "plugin.*", text = "one per plugin" },
+  ] },
+]
+
+[[parts]]
+id = "names"
+at = "names"
+lane = "log"
+today = "fx and Mission Control open programs, machines and named things by path in our tests. The paths for VMs, volumes, apps and the library can be read, but nothing writes to them yet."
+records = ["0025", "0026"]
+read = [
+  { name = "Name service", file = "docs/components/names.md" },
+  { name = "Paths in fx", file = "docs/components/fx.md" },
+]
+[[parts.blocks]]
+tree = true
+list = [
+  { id = "name-proc", name = "/proc", text = "programs" },
+  { id = "name-stream", name = "/stream", text = "streams of records" },
+  { id = "name-sys", name = "/sys", text = "the system’s own streams" },
+  { id = "name-node", name = "/node", text = "machines" },
+  { id = "name-vm", name = "/vm", text = "virtual machines" },
+  { id = "name-vol", name = "/vol", text = "volumes and snapshots" },
+  { id = "name-app", name = "/app", text = "apps, as directories" },
+  { id = "name-lib", name = "/lib", text = "what the library offers" },
+  { id = "name-svc", name = "/svc", text = "names an operator gives" },
+  { id = "name-u", name = "/u", text = "each person’s own names" },
+  { id = "name-net", name = "/net", text = "networks and addresses" },
+  { id = "name-web", name = "/web", text = "open web addresses" },
+]
+[[parts.blocks]]
+title = "What one program sees"
+text = "Only the names in its own description. For it, nothing else exists. A program that adds up receipts might have these three:"
+list = [
+  { id = "own-names", name = "in", text = "reads /app/receipts/in" },
+  { id = "ask-programs", name = "reader", text = "asks /app/receipts/reader" },
+  { id = "ask-web", name = "model", text = "asks one web address, with its key" },
+]
+
+[[parts]]
+id = "deciders"
+at = "admission"
+lane = "decide"
+today = "Admission decides for programs today, and a scheduler can place them. For VMs, disks and addresses the rules are written and tested, and the programs that will run them aren’t."
+records = ["0018", "0019", "0031"]
+read = [
+  { name = "VM placement", file = "docs/components/vm-placement.md" },
+  { name = "Figures and alerts", file = "docs/components/figures.md" },
+  { name = "Admission in felixd", url = "https://github.com/GetFelix/felixd/blob/main/docs/design.md" },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [{ id = "intake", tone = "log", name = "Requests", code = "sys.intake", text = "To run or change something, on one stream" }] },
+  { arrows = ["down"] },
+  { boxes = [{ id = "admission", name = "Admission", text = "Checks the form, the rights and the limits, then writes one answer with its reason. An app will get one answer for all of it." }] },
+  { boxes = [
+    { id = "admit-programs", name = "Programs" },
+    { id = "admit-vms", name = "VMs, volumes, networks" },
+    { id = "admit-machines", name = "Machines, apps" },
+  ] },
+  { arrows = ["down"] },
+  { boxes = [{ id = "decisions", tone = "log", name = "Decisions", code = "wl.admission.out" }] },
+  { arrows = ["down"] },
+  { boxes = [
+    { id = "scheduler", name = "Scheduler", text = "which machine runs a program; without it, the first free one takes it" },
+    { id = "placement", name = "Placement", code = "vm-placement", text = "a machine for a VM and its volumes" },
+  ] },
+  { boxes = [
+    { id = "addresses", name = "Addresses", code = "ipam", text = "who has which address" },
+    { id = "copies", name = "Copies", code = "volume-copies", text = "which copy of a disk counts" },
+  ] },
+  { boxes = [
+    { id = "restart", name = "Restart", code = "vm-ha", text = "a VM whose machine is gone" },
+    { id = "backups", name = "Backups", code = "vm-backup", text = "what to back up, keep and drop" },
+  ] },
+  { boxes = [
+    { id = "apps-library", name = "Apps and library", code = "apps, library", text = "what can be started, and updates in steps" },
+    { id = "figures", name = "Figures and alerts", code = "figures, alerts", text = "how busy, and who to tell" },
+  ] },
+]
+[[parts.blocks]]
+title = "Where they run"
+rows = [
+  { boxes = [{ id = "core-only", tone = "out", name = "Only on core machines", text = "A second felixd agent there runs these programs, so a worker that is broken into can’t decide for the others." }] },
+]
+
+[[parts]]
+id = "programs"
+at = "program"
+lane = "do"
+today = "The top half of this runs in felixd today. So far a program can ask only for the time: the other questions are designed, and names of its own are in no release yet."
+records = ["0026", "0027"]
+read = [
+  { name = "Inference as an effect", url = "/design/inference-as-effect/" },
+  { name = "What we rely on in felixd", url = "/design/felixd-contract/" },
+  { name = "felixd’s design", url = "https://github.com/GetFelix/felixd/blob/main/docs/design.md" },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [
+    { id = "streams", tone = "log", name = "Input streams" },
+    { id = "streams", tone = "log", name = "Output stream" },
+  ] },
+  { arrows = ["down", "up"] },
+  { boxes = [{ id = "program", name = "The program", code = "felixd", text = "It has no clock, no files and no network. Its settings come from its description." }] },
+  { boxes = [
+    { id = "one-holder", name = "One holder", text = "One machine at a time, on a 10 second lease. If it dies, another takes over." },
+    { id = "no-late-writes", name = "No late writes", text = "A machine that froze and wakes up is refused." },
+  ] },
+  { boxes = [
+    { id = "snapshots", name = "Snapshots", text = "carry on without reading everything again" },
+    { id = "replay", name = "Replay, what-if", text = "any past moment the log still holds, or a new version on old inputs" },
+  ] },
+]
+[[parts.blocks]]
+title = "Asking the outside"
+text = "The question is a record first, and so is the answer."
+rows = [
+  { boxes = [
+    { id = "ask-time", name = "The time" },
+    { id = "ask-timer", name = "A timer" },
+    { id = "ask-web", name = "Web calls" },
+  ] },
+  { boxes = [
+    { id = "ask-programs", name = "Other programs", text = "questions with answers" },
+    { id = "rust-kit", name = "A Rust kit", text = "to write programs with" },
+  ] },
+  { boxes = [{ id = "own-names", name = "Its own names for things", text = "On felixd’s main branch, in no release yet" }] },
+]
+
+[[parts]]
+id = "apps"
+at = "web-gateway"
+lane = "ask"
+today = "Eight library entries are written and four can be started, each as one program. Apps made of several programs come later, and so does opening one to a browser."
+records = ["0024", "0025", "0027", "0030"]
+read = [
+  { name = "The workload library", file = "docs/workload-library.md" },
+  { name = "Apps", file = "docs/components/apps.md" },
+  { name = "Web gateway", file = "docs/components/web-gateway.md" },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [{ id = "library-entry", tone = "decide", name = "A library entry", text = "Data, with no code in it. It names each program by its hash." }] },
+  { arrows = ["down"] },
+]
+[[parts.blocks]]
+frame = "/app/receipts"
+text = "One request will start all of it"
+rows = [
+  { boxes = [
+    { id = "part-stream", tone = "do", name = "Stream", text = "a program on the log" },
+    { id = "part-container", tone = "do", name = "Container", text = "in a small VM" },
+    { id = "part-system", tone = "do", name = "System", text = "a full VM" },
+  ] },
+  { boxes = [{ id = "updates", tone = "decide", name = "Updates in steps", text = "Back up, change, check, and go back if a step fails" }] },
+]
+[[parts.blocks]]
+title = "Open to a browser"
+rows = [
+  { boxes = [{ id = "web-gateway", name = "Web gateway", code = "nl-web, nl-web-certs", text = "On edge machines, the only ones strangers can reach. It ends HTTPS, checks who it is and keeps the certificates valid." }] },
+  { arrows = ["down", "down"] },
+  { boxes = [
+    { id = "web-to-program", tone = "out", name = "To a program", text = "Each call is a record before anything acts on it" },
+    { id = "web-to-vm", tone = "out", name = "To a VM’s web page", text = "Passed through after sign-in, and not recorded" },
+  ] },
+]
+[[parts.blocks]]
+title = "Still in review"
+rows = [
+  { boxes = [
+    { id = "ask-model", tone = "decide", name = "Ask a model, within a budget" },
+    { id = "ask-person", tone = "decide", name = "Ask a person, and wait" },
+    { id = "try-update", tone = "decide", name = "Try an update on past calls" },
+  ] },
+]
+
+[[parts]]
+id = "vms"
+at = "vm-driver"
+lane = "do"
+today = "The parts for full VMs are written and tested one by one, and Debian’s cloud image boots in our tests. Small VMs are designed. No cluster starts a VM yet."
+records = ["0017", "0028"]
+read = [
+  { name = "Small VMs and what runs in them", file = "docs/components/app-runner.md" },
+  { name = "Consoles", file = "docs/components/vm-console.md" },
+  { name = "Restarting elsewhere", file = "docs/components/vm-ha.md" },
+  { name = "Moving from Proxmox", file = "docs/components/vm-import.md" },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [{ id = "vm-driver", name = "VM driver", code = "nl-vm-driver", text = "Starts and stops the VMs placed on its machine, and reports each one" }] },
+  { arrows = ["down", "down"] },
+  { boxes = [
+    { id = "full-vm", name = "A full VM", text = "From a disk image, such as Debian’s cloud image" },
+    { id = "small-vm", name = "A small VM", text = "Our kernel, a small runner and up to four containers" },
+  ] },
+  { boxes = [{ id = "jail", tone = "out", name = "A jail for each", text = "QEMU gets a user, limits and system calls of its own, and no special rights. Its disks are handed to it open, and it can’t open others." }] },
+]
+[[parts.blocks]]
+title = "Reaching inside"
+rows = [
+  { boxes = [
+    { id = "console", name = "Console", code = "nl-vm-console", text = "Text or screen, carried by Felix, with no open port" },
+    { id = "guest-questions", name = "Questions", code = "nl-guest", text = "Over one serial port. A guest has no way to Felix." },
+  ] },
+]
+[[parts.blocks]]
+title = "When something is lost, or arrives"
+rows = [
+  { boxes = [
+    { id = "restart", name = "Restart elsewhere", text = "with the other copy of its disk" },
+    { id = "from-backup", name = "From a backup", text = "when there was one copy" },
+  ] },
+  { boxes = [{ id = "import", name = "Import from Proxmox", text = "fx reads a backup and says what would come over. The import itself is still in review." }] },
+]
+
+[[parts]]
+id = "storage"
+at = "one-copy"
+lane = "do"
+today = "The store for VM disks, the second copy, and image and backup handling are written. No cluster uses them yet."
+records = ["0021", "0022", "0029", "0032", "0033", "0034", "0035"]
+read = [
+  { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
+  { name = "Disks on two machines", file = "docs/components/storage-replicated.md" },
+  { name = "VM images", file = "docs/components/vm-images.md" },
+  { name = "Backups", file = "docs/components/vm-backup.md" },
+  { name = "Passwords", file = "docs/components/credentials.md" },
+  { name = "Copies and undo", file = "docs/components/copies-and-undo.md" },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [{ id = "volume", name = "A volume", code = "/vol/pgdata", text = "Made alone or with a VM, then attached, detached and used again" }] },
+]
+[[parts.blocks]]
+frame = "On a machine"
+text = "A raw file, made with no special rights"
+rows = [
+  { boxes = [
+    { id = "one-copy", name = "One copy", code = "storage-local", text = "Its VM stays where the disk is." },
+    { id = "two-copies", name = "Two copies", code = "storage-replicated", text = "A write waits for both. Offered once it is measured on real disks." },
+  ] },
+  { boxes = [{ id = "instant-snapshots", name = "Instant snapshots", text = "on a disk area of its own, formatted as XFS" },
+    { id = "app-copy", name = "A copy to try things on", code = "fx app copy", text = "Cut off from everything, and the first to go when the disk fills up" }] },
+]
+[[parts.blocks]]
+title = "In an S3 store, encrypted"
+rows = [
+  { boxes = [
+    { id = "images", name = "Images", code = "nl-vm-images", text = "Checked by hash on arrival" },
+    { id = "backup-store", name = "Backups", code = "nl-backup", text = "Only what changed is sent" },
+  ] },
+  { arrows = ["down"], label = "ask for a link" },
+  { boxes = [{ id = "links", tone = "out", name = "Links that expire", code = "nl-links", text = "One service will have the store’s key and sign a link for each fetch, so machines that run VMs never hold the key." }] },
+]
+[[parts.blocks]]
+title = "Passwords for stores and boxes"
+rows = [
+  { boxes = [{ id = "password-keeper", tone = "out", name = "Kept sealed", code = "nl-credentials", text = "Only core machines can open one. They give it to the one service whose work needs it, and nobody can read it back." }] },
+]
+[[parts.blocks]]
+title = "On a storage box you already have"
+rows = [
+  { boxes = [
+    { id = "iscsi", tone = "out", name = "iSCSI" },
+    { id = "nfs", tone = "out", name = "NFS" },
+    { id = "ceph", tone = "out", name = "Ceph" },
+  ] },
+]
+after = "Through one jailed QEMU storage process per volume. Nothing is mounted."
+
+[[parts]]
+id = "networks"
+at = "bridge"
+lane = "do"
+today = "The code for bridges, VLANs and guest addresses is written, and no cluster uses it yet. The tunnel, the home LAN and the guest rules are designed."
+records = ["0032"]
+read = [
+  { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
+  { name = "What a guest may do", file = "docs/components/guest-network.md" },
+  { name = "Bridges", file = "docs/components/net-bridge.md" },
+  { name = "Addresses", file = "docs/components/guest-leases.md" },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [{ id = "vm-card", name = "A VM’s card", text = "Can use only the hardware address it was given. The same rule for its network address is designed." }] },
+  { arrows = ["down"] },
+  { boxes = [{ id = "bridge", name = "A bridge per network", code = "nl-net-bridge", text = "Made by one small service, the only one that makes them" }] },
+  { arrows = ["down", "down", "down"] },
+  { boxes = [
+    { id = "vlan", name = "VLAN", text = "private but not encrypted, on switches that know it" },
+    { id = "tunnel", name = "Tunnel", text = "private and encrypted, any switch" },
+    { id = "home-lan", name = "Home LAN", text = "open, beside your laptops" },
+  ] },
+]
+[[parts.blocks]]
+title = "Addresses"
+rows = [
+  { boxes = [
+    { id = "address-program", tone = "decide", name = "Address program", code = "ipam", text = "picks one and records it" },
+    { id = "address-answer", name = "Its answer", code = "nl-guest-dhcp", text = "gives the guest that one" },
+  ] },
+]
+[[parts.blocks]]
+title = "What keeps guests apart"
+rows = [
+  { boxes = [{ id = "guest-rules", tone = "out", name = "Fixed rules, loaded at boot", text = "A guest can’t reach a cluster machine directly, or use another guest’s address. Nothing changes the filter later. On a home LAN, the router can still pass its traffic on." }] },
+  { boxes = [
+    { id = "router-vm", name = "Router VM", text = "a way out of a private network" },
+    { id = "vm-rules", name = "Rules per VM", text = "who may connect to it" },
+  ] },
+]
+
+[[parts]]
+id = "plugins"
+at = "driver"
+lane = "do"
+today = "The first drivers are written and tested on their own. The bundle that carries and installs a plugin isn’t built."
+records = ["0013", "0015"]
+read = [
+  { name = "Plugins", file = "docs/plugins.md" },
+]
+[[parts.blocks]]
+frame = "A plugin"
+text = "One signed bundle"
+rows = [
+  { boxes = [
+    { id = "plugin-programs", tone = "decide", name = "Programs", text = "that decide" },
+    { id = "plugin-sandbox", tone = "decide", name = "Sandbox", text = "calls web services" },
+    { id = "plugin-host", tone = "decide", name = "On the host", text = "in the image" },
+  ] },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [{ id = "first-plugins", name = "The first ones", text = "VMs, local and copied disks, networks, backups" }] },
+]
+[[parts.blocks]]
+title = "How a driver works"
+rows = [
+  { boxes = [
+    { id = "desired", tone = "log", name = "What should be" },
+    { id = "observed", tone = "log", name = "What is" },
+  ] },
+  { arrows = ["down", "up"] },
+  { boxes = [{ id = "driver", name = "The driver", code = "felixd-driver", text = "Compares the two and takes one step" }] },
+  { arrows = ["down"], label = "with its turn number" },
+  { boxes = [{ id = "target", tone = "out", name = "The target", text = "A VM, a disk or a network port. It remembers the highest turn number and refuses a lower one, so a machine that froze can’t act twice." }] },
+]
+[[parts.blocks]]
+title = "What an image carries"
+rows = [
+  { boxes = [
+    { id = "image-base", tone = "out", name = "Base", text = "no plugins" },
+    { id = "image-compute", tone = "out", name = "Compute", text = "VMs, disks" },
+    { id = "image-edge", tone = "out", name = "Edge", text = "the web" },
+  ] },
+]
+
+[[parts]]
+id = "machine"
+at = "init"
+lane = "out"
+today = "The image boots in qemu on x86-64 and Arm. In our tests, machines with the production image join and form a cluster, and Felix and felixd run together on three machines. felixd can’t run programs on the production image yet: one setup step isn’t built."
+records = ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0018"]
+read = [
+  { name = "What boots on each machine", url = "/design/os/" },
+  { name = "Roles and cluster sizes", url = "/design/topology/" },
+  { name = "Our init", file = "docs/components/init.md" },
+  { name = "The image", file = "docs/components/image.md" },
+  { name = "The kernel", file = "docs/components/kernel.md" },
+]
+[[parts.blocks]]
+rows = [
+  { boxes = [{ id = "felix-felixd", tone = "do", name = "Felix and felixd", text = "Pinned, signed releases, started once the machine has joined" }] },
+  { boxes = [
+    { id = "nl-network", name = "Network", code = "nl-network", text = "asks for an address" },
+    { id = "time", name = "Time", code = "chrony", text = "from the host, in a VM" },
+    { id = "filter", name = "Filter", text = "loaded once, before any service" },
+  ] },
+  { boxes = [{ id = "init", name = "Our init, in Rust", text = "The first process. It puts each service in a sandbox of its own, and then nothing is root." }] },
+  { boxes = [{ id = "root", name = "Read-only root", text = "Debian 13, cut down. Each block is checked as it is read." }] },
+  { boxes = [{ id = "linux", name = "Linux 6.18", text = "Built from source with our settings, no modules and no patches" }] },
+]
+[[parts.blocks]]
+title = "Its disk"
+rows = [
+  { boxes = [
+    { id = "disk-boot", name = "Boot" },
+    { id = "disk-root", name = "Root" },
+    { id = "disk-next", name = "Next" },
+    { id = "disk-data", name = "Data" },
+    { id = "disk-vms", name = "VMs" },
+  ] },
+  { boxes = [
+    { id = "signed-boot", name = "Signed boot, encrypted data", text = "a later milestone" },
+    { id = "reboot", name = "Reboot by request", code = "nl-ops", text = "nothing sends the request yet" },
+  ] },
+]
+after = "Next is a second root, so an update has a way back."
+[[parts.blocks]]
+title = "Its role"
+list = [
+  { id = "role-core", name = "Core", text = "1, 3 or 5 of them: they keep the cluster’s own records. Three can lose one." },
+  { id = "role-storage", name = "Storage", text = "1 or more: brokers for everyone" },
+  { id = "role-worker", name = "Worker", text = "any number: programs and VMs" },
+  { id = "role-issuer", name = "Issuer", text = "1 or more: lets machines in, and people later" },
+  { id = "role-edge", name = "Edge", text = "if you want one: the web gateway" },
+]
+
+[[parts]]
+id = "join"
+at = "role-issuer"
+lane = "out"
+today = "Our tests start an issuer and one or three core machines, and they join and form a cluster. Making the token with fx, renewal and the last setup step aren’t tested that way yet."
+records = ["0008", "0009", "0010", "0029"]
+read = [
+  { name = "Joining", file = "docs/components/join.md" },
+  { name = "The issuer", file = "docs/components/issuer.md" },
+  { name = "Forming a cluster", file = "docs/components/formation.md" },
+  { name = "Threat model", url = "/design/threat-model/" },
+  { name = "Security requirements", url = "/design/requirements/" },
+]
+[[parts.blocks]]
+steps = [
+  { id = "join-token", tone = "ask", name = "An operator makes a token", code = "fx issuer", text = "For one name and one role, good for 15 minutes, or an hour for a core machine. It goes on a small part of the disk." },
+  { id = "join-boot", name = "First boot", code = "nl-join", text = "The machine makes its own keys, checks that it has the right issuer and shows the token. A core machine waits until an operator approves the code on its screen." },
+  { id = "join-sign", name = "The issuer signs", code = "nl-issuer", text = "Names come from its own list, never from the machine. The token is spent." },
+  { id = "join-renew", name = "Certificates for 24 hours", code = "nl-renew", text = "Renewed every 12. The same helper trades them for Felix tokens." },
+  { id = "join-form", tone = "log", name = "The first core machines form the log", code = "nl-form", text = "Once, by the list the operator gave the issuer." },
+  { id = "join-start", tone = "do", name = "Services start", text = "The role is written last, and then Felix and felixd begin." },
+]
+[[parts.blocks]]
+title = "Kept offline"
+text = "Five root keys: cluster, internal, Raft, issuer and storage. Each does one job, so a worker can’t pass for a core machine. A sixth, for people, comes with sign-in."
+rows = [
+  { boxes = [
+    { id = "security-log", name = "Security log", text = "every join and change, signed by the issuer; not on the log yet" },
+    { id = "new-roots", name = "New roots", code = "nl-trust", text = "for running machines; the service that fetches them is missing" },
+  ] },
+  { boxes = [{ id = "own-linux", name = "Machines with their own Linux", text = "would run felixd alone, as less trusted" }] },
+]

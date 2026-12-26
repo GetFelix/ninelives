@@ -107,6 +107,12 @@ impl fmt::Display for Unread {
             }
             ReadError::NotWritten => write!(f, "{what} has no record there yet"),
             ReadError::NoStream => write!(f, "Felix knows no stream {what}"),
+            ReadError::Unassigned => {
+                write!(
+                    f,
+                    "Felix knows no stream {what}, or it was made a moment ago"
+                )
+            }
             ReadError::NotReady(why) | ReadError::Refused(why) | ReadError::Failed(why) => {
                 write!(f, "reading {what}: {why}")
             }

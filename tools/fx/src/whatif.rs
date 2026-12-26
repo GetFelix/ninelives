@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::check::{self, Produced};
-use felixd_core::guest_settings::GuestSettings;
+use felixd_core::guest_names::Given as Told;
 use felixd_core::module::{self, ModuleInfo};
 use felixd_core::output;
 use felixd_core::replay::{self, Initial, Start};
@@ -24,6 +24,7 @@ use felixd_core::whatif::{Decisions, Tracker, WhatIf};
 use felixd_runtime::{Emit, Runtime, Stepped, Workload};
 
 use crate::at::{self, Fed, Feed, Target};
+use ninelives_reader::by_call::{self, ByCall, Given, Keys};
 use ninelives_reader::error::Trimmed;
 use ninelives_reader::path::StreamRef;
 use ninelives_reader::walk::{Log, Rec};
@@ -44,6 +45,8 @@ pub(crate) struct Options {
     pub(crate) to: Option<Target>,
     /// Inputs a what-if may run, at most (I11).
     pub(crate) max_inputs: u64,
+    /// Put the inputs together into calls too.
+    pub(crate) calls: bool,
 }
 
 /// What a what-if found and how it got there.
@@ -63,6 +66,8 @@ pub(crate) struct Compared {
     /// that far and the comparison stopped at the last one instead.
     pub(crate) asked_end: Option<u64>,
     pub(crate) report: WhatIf,
+    /// The same by call, when that was asked for.
+    pub(crate) calls: Option<ByCall>,
 }
 
 /// Runs `candidate` over workload `id`'s recorded inputs as `options` say
@@ -131,6 +136,11 @@ pub(crate) async fn what_if<L: Log>(
     }
     at::check_cap(end.saturating_sub(first), &start, options.max_inputs)?;
     let mut tracker = Tracker::new(&recorded, from, first);
+    // What was missing before `from` counts for the calls after it.
+    let mut watched = options.calls.then(|| Watched {
+        tracker: Tracker::new(&recorded, first, first),
+        inputs: Vec::new(),
+    });
     let steps = run(
         log,
         &mut feed,
@@ -138,11 +148,17 @@ pub(crate) async fn what_if<L: Log>(
         &judged,
         &limits,
         first..end,
-        &mut tracker,
+        (&mut tracker, watched.as_mut()),
     )
     .await
     .map_err(|e| explained(e, &start))?;
     let report = tracker.finish(end);
+    let calls = watched.map(|watched| {
+        let report = watched.tracker.finish(end);
+        // No module says yet that it keeps keys apart (GetFelix/felixd#458).
+        let keys = Keys::Together;
+        by_call::gather(id, &watched.inputs, &recorded, &report, from, keys)
+    });
     if report.inputs == 0 {
         bail!(
             "{}",
@@ -157,6 +173,7 @@ pub(crate) async fn what_if<L: Log>(
         steps,
         asked_end,
         report,
+        calls,
     })
 }
 
@@ -252,8 +269,8 @@ async fn judged<L: Log>(
 /// the nearest snapshot of an input below `before` restored when the
 /// candidate declares it can read it ([`module::can_restore`]), or the
 /// initial state. As felixd's `start` with another module: the candidate runs
-/// every input, under the settings recorded for it, so of the spec's upgrades
-/// only their settings apply ([`Changes`]).
+/// every input, under the settings and names recorded for it, so of the
+/// spec's upgrades only those apply ([`Changes`]).
 async fn start<L: Log>(
     log: &L,
     runtime: &Runtime,
@@ -263,9 +280,9 @@ async fn start<L: Log>(
     before: u64,
 ) -> Result<(Workload, Start)> {
     let load = |at: u64| -> Result<Workload> {
-        let settings = spec.settings_at(at);
+        let given = spec.given_at(at);
         let Candidate { hash, bytes } = candidate;
-        let mut workload = at::instance(runtime, hash, bytes, spec.limits, settings)?;
+        let mut workload = at::instance(runtime, hash, bytes, spec.limits, &given)?;
         workload.set_effects(spec.effects.clone());
         Ok(workload)
     };
@@ -308,14 +325,14 @@ async fn unreadable<L: Log>(
     Ok(module::can_restore(&recorded, &candidate).err())
 }
 
-/// The changes of settings a what-if has yet to reach. The settings of an input
-/// are not the candidate's doing, so it is compared under those the workload
-/// ran under there, handed its own state at each change.
+/// The changes of settings and names a what-if has yet to reach. Those of an
+/// input are not the candidate's doing, so it is compared under the ones the
+/// workload ran under there, handed its own state at each change.
 struct Changes<'a> {
     runtime: &'a Runtime,
     candidate: &'a Candidate,
-    /// All the settings in force from each input on, the next one last.
-    pending: Vec<(u64, GuestSettings)>,
+    /// All the settings and names in force from each input on, the next last.
+    pending: Vec<(u64, Told)>,
 }
 
 impl<'a> Changes<'a> {
@@ -328,7 +345,8 @@ impl<'a> Changes<'a> {
         let taken = start.snapshot().map(|h| h.input_offset);
         let changed = spec.upgrades_after(taken).iter().rev();
         let pending = changed
-            .filter_map(|u| Some((u.at, u.settings.clone()?)))
+            .filter(|u| u.settings.is_some() || u.names.is_some())
+            .map(|u| (u.at, spec.given_at(u.at)))
             .collect();
         Changes {
             runtime,
@@ -337,19 +355,25 @@ impl<'a> Changes<'a> {
         }
     }
 
-    /// Moves `workload` to the settings of each change at or below input `at`
-    /// it has not reached yet, in order.
+    /// Moves `workload` to the settings and names of each change at or below
+    /// input `at` it has not reached yet, in order.
     fn reach(&mut self, workload: &mut Workload, at: u64) -> Result<()> {
-        while let Some((from, settings)) = self.pending.pop_if(|(from, _)| *from <= at) {
+        while let Some((from, given)) = self.pending.pop_if(|(from, _)| *from <= at) {
             let Candidate { hash, bytes } = self.candidate;
             let limits = workload.limits();
-            let mut next = at::instance(self.runtime, hash, bytes, limits, &settings)?;
+            let mut next = at::instance(self.runtime, hash, bytes, limits, &given)?;
             next.set_effects(workload.effects().clone());
             at::hand_over(workload, &mut next, from)?;
             *workload = next;
         }
         Ok(())
     }
+}
+
+/// What a comparison by call needs beside the report.
+struct Watched<'a> {
+    tracker: Tracker<'a>,
+    inputs: Vec<Given>,
 }
 
 /// Runs the feed's steps at `steps` through `workload`, as felixd's
@@ -364,7 +388,7 @@ async fn run<L: Log>(
     spec: &WorkloadSpec,
     limits: &[(u64, RunsUnder)],
     steps: std::ops::Range<u64>,
-    tracker: &mut Tracker<'_>,
+    (tracker, mut watched): (&mut Tracker<'_>, Option<&mut Watched<'_>>),
 ) -> Result<u64> {
     let mut limits = limits.iter().peekable();
     let mut ran = 0u64;
@@ -390,6 +414,12 @@ async fn run<L: Log>(
             let Some(input) = input else {
                 continue;
             };
+            if let Some(watched) = &mut watched {
+                watched.inputs.push(input.given(at));
+                if let Some(response) = &input.response {
+                    watched.tracker.admit(at, response);
+                }
+            }
             if let Some(response) = &input.response
                 && !tracker.admit(at, response)
             {
@@ -398,7 +428,11 @@ async fn run<L: Log>(
             let stepped = workload
                 .step(input.as_input())
                 .map_err(|e| anyhow!("input {at} fails the module: {e}"))?;
-            tracker.stepped(at, &produced(stepped));
+            let decided = produced(stepped);
+            tracker.stepped(at, &decided);
+            if let Some(watched) = &mut watched {
+                watched.tracker.stepped(at, &decided);
+            }
             ran = ran.saturating_add(1);
         }
         next = page_end;

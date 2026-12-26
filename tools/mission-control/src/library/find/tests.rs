@@ -28,7 +28,12 @@ fn every_entry_is_under_what_it_does() {
             ("summaries", vec!["latest-value", "rolling-summary"]),
             (
                 "routing",
-                vec!["filter-and-route", "only-changes", "remove-duplicates"]
+                vec![
+                    "filter-and-route",
+                    "join-streams",
+                    "only-changes",
+                    "remove-duplicates"
+                ]
             ),
             ("checks", vec!["check-records", "mask-fields"]),
         ]

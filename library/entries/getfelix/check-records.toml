@@ -1,4 +1,4 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is validate.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/check-records"
 version = "1.0.0"
@@ -15,7 +15,7 @@ level = 12
 [[program]]
 name = "validate"
 kind = "stream"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:df6aa4647e67efd662d55d8d415cc959de0f68e708e374934a1ed75797f236bb"
 
 [program.names]
 in = { read = "?", label = "Records" }

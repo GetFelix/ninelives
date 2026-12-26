@@ -11,10 +11,12 @@
 )]
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use nl_storage_local::tries::{MAX_PIECES, Try};
 use nl_storage_local::{ALIGN, Action, Key, Outcome, Record, Step, StepError, Store, VolumeId};
 
 const MIB: u64 = 1 << 20;
@@ -964,4 +966,240 @@ fn attach_refuses_a_volume_not_at_its_length() {
         store.attach(&id("nothing"), &id("web-1"), 5, 3, false, false),
         Err(StepError::Missing)
     ));
+}
+
+#[test]
+fn a_volume_is_handed_to_the_vm_it_is_attached_to() {
+    let dir = TempDir::new();
+    let mut store = made(&dir);
+    let (root, web, db) = (id("web-1-root"), id("web-1"), id("db-1"));
+    let hand = |owner: &str| Action::Hand { owner: id(owner) };
+    let in_use =
+        |r: Result<Outcome, StepError>| assert!(matches!(r, Err(StepError::InUse)), "{r:?}");
+    // web-1's QEMU has the file: not handed, nothing changed.
+    let (fd, _) = store.attach(&root, &web, 9, 3, false, false).unwrap();
+    in_use(store.step(&step("web-1-root", 3, 2, hand("db-1"))));
+    assert_eq!(record(&dir, "web-1-root").owner, Some(web.clone()));
+    // Handing it to its owner is a no-op, even then.
+    assert_eq!(
+        store
+            .step(&step("web-1-root", 3, 3, hand("web-1")))
+            .unwrap(),
+        Outcome::Applied
+    );
+    drop(fd);
+    store.step(&step("web-1-root", 3, 4, hand("db-1"))).unwrap();
+    let r = record(&dir, "web-1-root");
+    assert_eq!(
+        (r.owner, r.attach, r.attached, r.length),
+        (Some(db.clone()), 0, false, 8 * MIB)
+    );
+    // web-1 gets it no more, at any epoch (L2); db-1 does, at its own epochs.
+    assert!(matches!(
+        store.attach(&root, &web, 10, 3, false, false),
+        Err(StepError::Owner)
+    ));
+    let (fd, _) = store.attach(&root, &db, 2, 1, false, false).unwrap();
+    drop(fd);
+    assert_eq!(store.detach(&web, 10).unwrap(), 0);
+    assert_eq!(store.detach(&db, 2).unwrap(), 1);
+    // The key is kept: the same step again is a replay.
+    assert_eq!(
+        store.step(&step("web-1-root", 3, 4, hand("db-1"))).unwrap(),
+        Outcome::Replayed
+    );
+    // Not a volume that is gone or was never made.
+    assert!(matches!(
+        store.step(&step("nope", 3, 5, hand("db-1"))),
+        Err(StepError::Missing)
+    ));
+    store
+        .step(&step("web-1-root", 3, 6, Action::Delete))
+        .unwrap();
+    assert!(matches!(
+        store.step(&step("web-1-root", 3, 7, hand("web-1"))),
+        Err(StepError::Deleted)
+    ));
+}
+
+/// A volume of `mib` MiB, written full, with the mark of a try. Nothing sets the
+/// mark yet, so its line goes into the record as the store would write it.
+fn of_try(dir: &TempDir, store: &mut Store, volume: &str, copy: &str, ends: u64, mib: u64) {
+    make(store, volume, mib);
+    fs::write(file(dir, volume), vec![7u8; (mib * MIB) as usize]).unwrap();
+    let state = dir.0.join("state").join(volume);
+    let text = fs::read_to_string(&state).unwrap();
+    let marked = text.replace(
+        "owner web-1\n",
+        &format!("owner web-1\ntry {copy} {ends} runs\n"),
+    );
+    assert_ne!(text, marked);
+    fs::write(state, marked).unwrap();
+}
+
+fn make(store: &mut Store, volume: &str, mib: u64) {
+    let length = mib * MIB;
+    let owner = id("web-1");
+    store
+        .step(&step(volume, 1, 1, Action::Create { length, owner }))
+        .unwrap();
+}
+
+fn tries(store: &Store) -> Vec<Try> {
+    store.tries(|_, _| Ok(3)).unwrap()
+}
+
+#[test]
+fn a_try_is_promised_no_room() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 10 * MIB).unwrap();
+    of_try(&dir, &mut store, "t0", "shop-try", 90, 4);
+    let facts = store.facts().unwrap();
+    assert_eq!((facts.allocated, facts.volumes), (0, 1));
+    assert!(facts.written >= 4 * MIB);
+    // All of the capacity can still be promised to others.
+    make(&mut store, "d0", 10);
+    assert_eq!(store.facts().unwrap().allocated, 10 * MIB);
+    // It can't come to a promise by the back door.
+    for action in [
+        Action::Grow { length: 5 * MIB },
+        Action::Grow { length: 4 * MIB },
+        Action::Snapshot { name: id("s") },
+    ] {
+        let refused = store.step(&step("t0", 1, 2, action));
+        assert!(matches!(refused, Err(StepError::OfTry)), "{refused:?}");
+    }
+    assert!(record(&dir, "t0").of_try.is_some());
+}
+
+#[test]
+fn only_a_volume_with_the_mark_is_ended() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    make(&mut store, "d0", 4);
+    fs::write(file(&dir, "d0"), vec![7u8; 4 << 20]).unwrap();
+    let before = record(&dir, "d0");
+    assert!(matches!(store.end_try(&id("d0")), Err(StepError::NotOfTry)));
+    assert_eq!(fs::read(file(&dir, "d0")).unwrap(), vec![7u8; 4 << 20]);
+    assert_eq!(record(&dir, "d0"), before);
+    assert!(matches!(
+        store.end_try(&id("none")),
+        Err(StepError::Missing)
+    ));
+    assert!(tries(&store).is_empty());
+}
+
+#[test]
+fn ending_a_try_gives_its_room_back_while_the_file_is_open() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    make(&mut store, "d0", 4);
+    of_try(&dir, &mut store, "t0", "shop-try", 90, 4);
+    let qemu = opened(&mut store, "t0", false).unwrap();
+    let listed = Try {
+        copy: id("shop-try"),
+        ends: 90,
+        volumes: vec![(id("t0"), 3)],
+    };
+    assert_eq!(tries(&store), std::slice::from_ref(&listed));
+
+    store.end_try(&id("t0")).unwrap();
+    assert!(store.facts().unwrap().written < MIB);
+    assert!(tries(&store).is_empty());
+    assert!(record(&dir, "t0").of_try.unwrap().ended);
+
+    // The VM writes on: the try is there again, with its time over.
+    let mut guest = fs::File::from(qemu);
+    guest.write_all(&[9u8; 1 << 20]).unwrap();
+    guest.sync_all().unwrap();
+    assert_eq!(tries(&store), [Try { ends: 0, ..listed }]);
+    store.end_try(&id("t0")).unwrap();
+    assert!(tries(&store).is_empty());
+
+    // The delete waits for the VM as always, and nobody opens what is left,
+    // an empty file of the right length included.
+    let delete = || step("t0", 1, 9, Action::Delete);
+    assert!(matches!(store.step(&delete()), Err(StepError::InUse)));
+    drop(guest);
+    fs::File::options()
+        .write(true)
+        .open(file(&dir, "t0"))
+        .unwrap()
+        .set_len(4 * MIB)
+        .unwrap();
+    assert!(matches!(
+        opened(&mut store, "t0", false),
+        Err(StepError::Ended)
+    ));
+    store.step(&delete()).unwrap();
+    assert!(!file(&dir, "t0").exists());
+    assert!(matches!(store.end_try(&id("t0")), Err(StepError::Deleted)));
+    assert_eq!(store.facts().unwrap().volumes, 1);
+}
+
+/// The disk is full, so there is no room for the record either. On a small
+/// file system of its own, which takes root: without it, it says so and passes.
+#[test]
+fn a_try_is_ended_on_a_full_disk() {
+    let dir = TempDir::new();
+    let mounted = std::process::Command::new("mount")
+        .args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
+        .arg(&dir.0)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !mounted {
+        eprintln!("SKIPPED a_try_is_ended_on_a_full_disk: no tmpfs can be mounted");
+        return;
+    }
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    of_try(&dir, &mut store, "t0", "shop-try", 90, 2);
+    let mut rest = fs::File::create(dir.0.join("rest")).unwrap();
+    while rest.write_all(&[1u8; 4096]).is_ok() {}
+    let ended = store.end_try(&id("t0"));
+    let (of, left) = (
+        record(&dir, "t0").of_try.unwrap().ended,
+        fs::metadata(file(&dir, "t0")).unwrap().len(),
+    );
+    drop((store, rest));
+    let unmounted = std::process::Command::new("umount").arg(&dir.0).status();
+    assert!(unmounted.unwrap().success());
+    ended.unwrap();
+    assert_eq!((of, left), (true, 0));
+}
+
+#[test]
+fn an_end_that_was_interrupted_is_finished() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    of_try(&dir, &mut store, "t0", "shop-try", 90, 1);
+    of_try(&dir, &mut store, "t1", "shop-try", 90, 1);
+    of_try(&dir, &mut store, "u0", "other", 80, 1);
+    store.end_try(&id("t0")).unwrap();
+    // The rest of the copy is over too, and the other copy isn't.
+    let found = tries(&store);
+    assert_eq!(found.len(), 2);
+    assert_eq!((found[0].copy.as_str(), found[0].ends), ("shop-try", 0));
+    assert_eq!(found[0].volumes, [(id("t1"), 3)]);
+    assert_eq!((found[1].copy.as_str(), found[1].ends), ("other", 80));
+    // Written in the record and not yet emptied: found again as well.
+    let state = dir.0.join("state/t1");
+    let text = fs::read_to_string(&state).unwrap();
+    fs::write(&state, text.replace(" runs\n", " ended\n")).unwrap();
+    assert_eq!(tries(&store)[0].volumes, [(id("t1"), 3)]);
+}
+
+#[test]
+fn one_bad_volume_does_not_hide_the_other_tries() {
+    let dir = TempDir::new();
+    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
+    of_try(&dir, &mut store, "a0", "a", 90, 1);
+    of_try(&dir, &mut store, "b0", "b", 90, 1);
+    of_try(&dir, &mut store, "c0", "c", 90, 1);
+    fs::write(dir.0.join("state/a0"), "torn").unwrap();
+    fs::remove_file(file(&dir, "b0")).unwrap();
+    let found = store
+        .tries(|_, _| Err(std::io::Error::other("no")))
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].volumes, [(id("c0"), MAX_PIECES)]);
 }

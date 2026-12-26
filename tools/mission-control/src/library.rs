@@ -16,7 +16,7 @@ pub(crate) mod form;
 
 /// The entries kept in the repository, which come with the app. No cluster
 /// serves any yet.
-const SAMPLE: [&str; 8] = [
+const SAMPLE: [&str; 9] = [
     include_str!("../../../library/entries/getfelix/threshold-alert.toml"),
     include_str!("../../../library/entries/getfelix/rolling-summary.toml"),
     include_str!("../../../library/entries/getfelix/latest-value.toml"),
@@ -25,6 +25,7 @@ const SAMPLE: [&str; 8] = [
     include_str!("../../../library/entries/getfelix/mask-fields.toml"),
     include_str!("../../../library/entries/getfelix/only-changes.toml"),
     include_str!("../../../library/entries/getfelix/remove-duplicates.toml"),
+    include_str!("../../../library/entries/getfelix/join-streams.toml"),
 ];
 
 pub(crate) fn sample() -> Vec<Entry> {
@@ -142,6 +143,7 @@ pub(crate) fn takes(setting: &Setting) -> String {
         Kind::Fields => "Fields of the record, such as /name,/people/*/email".to_string(),
         Kind::Json => "A JSON object".to_string(),
         Kind::Pairs => "Pairs, such as error=errors,warn=warnings".to_string(),
+        Kind::Output => "An output's name, 1 to 64 of a-z, 0-9 and -".to_string(),
     }
 }
 
@@ -262,6 +264,15 @@ mod tests {
         sample().into_iter().find(|e| e.id.name == name).unwrap()
     }
 
+    /// An entry as it is before a release has its module.
+    fn unpublished(name: &str) -> Entry {
+        let mut entry = entry(name);
+        for program in &mut entry.programs {
+            program.module = "0".repeat(64);
+        }
+        entry
+    }
+
     fn setting(name: &str, id: &str) -> (String, String) {
         let entry = entry(name);
         let mut of = entry.programs.iter().flat_map(|p| &p.settings);
@@ -293,12 +304,9 @@ mod tests {
 
     #[test]
     fn a_start_that_is_off_names_what_is_missing() {
-        let mut entry = entry("threshold-alert");
-        assert!(start_off(&entry).is_some_and(|w| w.contains("not published")));
-        for p in &mut entry.programs {
-            p.module = "ab".to_string();
-        }
-        assert_eq!(start_off(&entry), None);
+        let off = start_off(&unpublished("mask-fields"));
+        assert!(off.is_some_and(|w| w.contains("not published")));
+        assert_eq!(start_off(&entry("threshold-alert")), None);
     }
 
     #[test]
@@ -328,7 +336,10 @@ mod tests {
             ["Give at least one of: Alert above, Alert below."]
         );
         assert_eq!(gives(&alert), ["Readings", "Alert above or Alert below"]);
-        assert_eq!(module(program), None, "zeros are no module");
+        assert_eq!(module(program).map(|m| m.len()), Some(64));
+        let off = unpublished("mask-fields");
+        let unpublished = off.programs.first().unwrap();
+        assert_eq!(module(unpublished), None, "zeros are no module");
         assert_eq!(audience(&alert), "homes and companies");
     }
 

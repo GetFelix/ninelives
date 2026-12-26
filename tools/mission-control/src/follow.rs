@@ -68,10 +68,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             // They are read together, and only the first refusal is known.
             again(
                 feed.machines,
-                failed(&format!(
-                    "The workloads could not be read: {}",
-                    said(&error)
-                )),
+                failed(&format!("The programs could not be read: {}", said(&error))),
                 at,
             );
         }
@@ -142,6 +139,9 @@ fn said(error: &ReadError) -> String {
     match error {
         ReadError::Refused(why) | ReadError::NotReady(why) | ReadError::Failed(why) => clean(why),
         ReadError::NoStream => "Felix does not serve it.".to_string(),
+        ReadError::Unassigned => {
+            "No broker has it: it does not exist, or was made a moment ago.".to_string()
+        }
         ReadError::Trimmed { .. } | ReadError::NotWritten => {
             "It moved while it was read.".to_string()
         }

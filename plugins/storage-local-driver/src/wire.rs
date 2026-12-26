@@ -91,9 +91,10 @@ pub struct Wanted {
     /// The VM it belongs to.
     pub owner: VolumeId,
     pub length: u64,
-    /// The image to fill it from (#328), as `namespace/id`. Not read by this
-    /// build, which refuses an entry that names one rather than make an
-    /// empty disk for it.
+    /// The image to fill it from (#328), as `namespace/id`: the namespace
+    /// the VM controller found the image in, and its SHA-256 in hex. One
+    /// that does not read as that is left alone rather than made an empty
+    /// disk ([`image_of`]).
     pub image: Option<String>,
 }
 
@@ -146,3 +147,12 @@ pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// An entry's `image`, read: the namespace and the image's id.
+pub fn image_of(image: &str) -> Option<(VolumeId, nl_vm_images::ImageId)> {
+    let (namespace, id) = image.split_once('/')?;
+    Some((
+        VolumeId::new(namespace).ok()?,
+        nl_vm_images::ImageId::parse(id)?,
+    ))
+}

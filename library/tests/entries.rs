@@ -45,6 +45,7 @@ fn each_entry_is_where_its_id_says() {
         [
             "getfelix/check-records",
             "getfelix/filter-and-route",
+            "getfelix/join-streams",
             "getfelix/latest-value",
             "getfelix/mask-fields",
             "getfelix/only-changes",
@@ -56,7 +57,10 @@ fn each_entry_is_where_its_id_says() {
     for (id, entry) in &entries {
         assert_eq!(*id, entry.id.to_string());
         assert!(entry.category.is_some(), "{id} is in no category");
-        assert_eq!(entry.programs[0].names[0].read, Source::Asked);
+        let names = &entry.programs[0].names;
+        assert!(names.iter().all(|name| name.read == Source::Asked));
+        // Only a module that goes by names can tell two streams apart.
+        assert_eq!(names.len() > 1, entry.programs[0].by_name);
     }
 }
 
@@ -73,6 +77,14 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             given(&[
                 ("field", "/level"),
                 ("routes", "error=errors,warn=warnings"),
+            ]),
+        ),
+        (
+            "getfelix/join-streams",
+            given(&[
+                ("key", "/sku"),
+                ("reference-key", "/id"),
+                ("into", "product"),
             ]),
         ),
         ("getfelix/latest-value", given(&[("key", "/id")])),
@@ -120,11 +132,11 @@ fn what_the_module_would_refuse_is_found_first() {
     let threshold = "getfelix/threshold-alert";
     assert_eq!(
         at(threshold, &given(&[])),
-        ["above: one of above, below is needed"]
+        [r#"above: one of "Alert above" (above), "Alert below" (below) is needed"#]
     );
     assert_eq!(
         at(threshold, &given(&[("above", ""), ("below", "")])),
-        ["above: one of above, below is needed"]
+        [r#"above: one of "Alert above" (above), "Alert below" (below) is needed"#]
     );
     assert_eq!(
         at(
@@ -169,10 +181,21 @@ fn what_the_module_would_refuse_is_found_first() {
             [format!("routes: {why}")]
         );
     }
+    assert_eq!(
+        at(route, &given(&[("field", "/level"), ("other", "Rest")])),
+        ["other: \"Rest\" is not 1 to 64 of a-z, 0-9 and -"]
+    );
+    assert_eq!(
+        at(threshold, &given(&[("above", "9.5"), ("below", "10")])),
+        [r#"above: is less than "Alert below" (below), which is 10"#]
+    );
     let mask = "getfelix/mask-fields";
     assert_eq!(
-        at(mask, &given(&[("salt", "s")])),
-        ["keep: one of keep, remove, hash is needed"]
+        at(mask, &given(&[("salt", "6f1c0a5be2d94c77")])),
+        [concat!(
+            r#"keep: one of "Keep only" (keep), "Leave out" (remove), "#,
+            r#""Put a digest in place of" (hash) is needed"#
+        )]
     );
     assert_eq!(
         at(mask, &given(&[("keep", "/a/*/b, c"), ("remove", " , ")])),
@@ -192,4 +215,210 @@ fn what_the_module_would_refuse_is_found_first() {
         at(route, &given(&[("field", "/a"), ("other", &long)])),
         ["other: is 4097 bytes, over 4096"]
     );
+}
+
+/// What a person set, by the setting's id.
+type Case<'a> = &'a [(&'a str, &'a str)];
+
+/// The settings each module of the release that its entry names refuses, a case for
+/// every way its `configure` says no. A workload started with one is accepted
+/// by admission and then fails on every node.
+#[test]
+fn nothing_a_released_module_refuses_gets_through() {
+    let long = "a".repeat(65);
+    let refused: &[(&str, &[Case])] = &[
+        (
+            "getfelix/threshold-alert",
+            &[
+                &[],
+                &[("above", "warm")],
+                &[("above", "inf")],
+                &[("below", "1e999")],
+                &[("above", "10"), ("below", "20")],
+                &[("above", "-2"), ("below", "-1.5")],
+                &[("above", "1"), ("value", "value")],
+                &[("above", "1"), ("key", "id")],
+                &[("above", "1"), ("for", "3")],
+                &[("above", "1"), ("for", "1.5h")],
+                &[("above", "1"), ("for", "4294967296s")],
+                &[("above", "1"), ("max-keys", "0")],
+                &[("above", "1"), ("max-keys", "10001")],
+                &[("above", "1"), ("max-keys", "1.5")],
+                &[("above", "1"), ("max-keys", "-1")],
+                &[("above", "1"), ("over", "1")],
+            ],
+        ),
+        (
+            "getfelix/rolling-summary",
+            &[
+                &[("value", "value")],
+                &[("key", "id")],
+                &[("every", "0s")],
+                &[("every", "0d")],
+                &[("every", "5")],
+                &[("max-keys", "0")],
+                &[("max-keys", "2501")],
+                &[("max-keys", "many")],
+                &[("evry", "5m")],
+            ],
+        ),
+        (
+            "getfelix/latest-value",
+            &[
+                &[],
+                &[("key", "")],
+                &[("key", "id")],
+                &[("key", "/id"), ("value", "state")],
+                &[("key", "/id"), ("keep", "/state")],
+            ],
+        ),
+        (
+            "getfelix/filter-and-route",
+            &[
+                &[],
+                &[("routes", "a=x")],
+                &[("field", "level"), ("routes", "a=x")],
+                &[("field", "/level")],
+                &[("field", "/level"), ("routes", " , ")],
+                &[("field", "/level"), ("routes", "a")],
+                &[("field", "/level"), ("routes", "a=")],
+                &[("field", "/level"), ("routes", "a=X")],
+                &[("field", "/level"), ("routes", "a=x,a=y")],
+                &[("field", "/level"), ("routes", "a=x, a =y")],
+                &[("field", "/level"), ("other", "Rest")],
+                &[("field", "/level"), ("other", "the rest")],
+                &[("field", "/level"), ("other", " ")],
+                &[("field", "/level"), ("other", &long)],
+                &[("field", "/level"), ("routes", "a=x"), ("key", "id")],
+                &[("field", "/level"), ("routes", "a=x"), ("rest", "y")],
+            ],
+        ),
+        (
+            "getfelix/remove-duplicates",
+            &[
+                &[("same", "id")],
+                &[("key", "id")],
+                &[("within", "0s")],
+                &[("within", "1.5h")],
+                &[("max-keys", "0")],
+                &[("max-keys", "20001")],
+                &[("seen", "1")],
+            ],
+        ),
+        (
+            "getfelix/only-changes",
+            &[
+                &[("key", "id")],
+                &[("value", "state")],
+                &[("by", "0")],
+                &[("by", "-1")],
+                &[("by", "inf")],
+                &[("max-keys", "0")],
+                &[("max-keys", "10001")],
+                &[("max-keys", "1.5")],
+                &[("over", "1")],
+            ],
+        ),
+        (
+            "getfelix/mask-fields",
+            &[
+                &[],
+                &[("salt", "0123456789abcdef")],
+                &[("keep", "a")],
+                &[("remove", "/a,b")],
+                &[("hash", "/a")],
+                &[("hash", "/a"), ("salt", "0123456789abcde")],
+                &[("remove", "/a"), ("key", "id")],
+            ],
+        ),
+        (
+            "getfelix/check-records",
+            &[
+                &[],
+                &[("schema", "{")],
+                &[("schema", "7")],
+                &[("schema", r#"{"type":"object"}"#), ("key", "id")],
+            ],
+        ),
+        (
+            "getfelix/join-streams",
+            &[
+                &[],
+                &[("key", "id")],
+                &[("key", "/id"), ("reference-key", "id")],
+                &[("key", "/id"), ("missing", "Pass")],
+                &[("key", "/id"), ("missing", "keep")],
+                &[("key", "/id"), ("gone", "deleted")],
+                &[("key", "/id"), ("max-keys", "0")],
+                &[("key", "/id"), ("max-keys", "5001")],
+            ],
+        ),
+    ];
+    let entries = entries();
+    for (id, cases) in refused {
+        let program = &entries.iter().find(|(i, _)| i == id).unwrap().1.programs[0];
+        for case in *cases {
+            let problems = settings::problems(program, &given(case));
+            assert!(!problems.is_empty(), "{id} takes {case:?}");
+        }
+    }
+}
+
+/// What a module takes is not refused either, at the edge of each rule.
+#[test]
+fn the_edges_a_released_module_takes_are_taken() {
+    let longest = "a".repeat(64);
+    let taken: &[(&str, Case)] = &[
+        (
+            "getfelix/threshold-alert",
+            &[("above", "20"), ("below", "20")],
+        ),
+        (
+            "getfelix/threshold-alert",
+            &[("above", "20.0"), ("below", "20")],
+        ),
+        ("getfelix/threshold-alert", &[("below", "20")]),
+        (
+            "getfelix/threshold-alert",
+            &[("above", "1"), ("max-keys", "10000")],
+        ),
+        (
+            "getfelix/rolling-summary",
+            &[("max-keys", "2500"), ("every", "1s")],
+        ),
+        (
+            "getfelix/filter-and-route",
+            &[("field", "/l"), ("other", &longest)],
+        ),
+        (
+            "getfelix/filter-and-route",
+            &[("field", "/l"), ("other", " rest-1 ")],
+        ),
+        (
+            "getfelix/filter-and-route",
+            &[("field", "/l"), ("routes", "a=b=x, ,c=x")],
+        ),
+        (
+            "getfelix/remove-duplicates",
+            &[("within", "1s"), ("max-keys", "20000")],
+        ),
+        ("getfelix/only-changes", &[("by", "0.5")]),
+        (
+            "getfelix/mask-fields",
+            &[("hash", "/a"), ("salt", "0123456789abcdef")],
+        ),
+        (
+            "getfelix/join-streams",
+            &[("key", "/id"), ("missing", "reject"), ("max-keys", "5000")],
+        ),
+    ];
+    let entries = entries();
+    for (id, case) in taken {
+        let program = &entries.iter().find(|(i, _)| i == id).unwrap().1.programs[0];
+        assert_eq!(
+            settings::problems(program, &given(case)),
+            [],
+            "{id} {case:?}"
+        );
+    }
 }

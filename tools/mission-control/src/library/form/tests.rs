@@ -38,6 +38,7 @@ fn every_entry_in_the_library_can_be_filled_in() {
             "filter-and-route",
             &[("field", "/level"), ("routes", "a=b")],
         ),
+        ("join-streams", &[("key", "/id")]),
         ("latest-value", &[("key", "/id")]),
         ("mask-fields", &[("remove", "/email")]),
         ("only-changes", &[]),
@@ -48,8 +49,15 @@ fn every_entry_in_the_library_can_be_filled_in() {
     assert_eq!(needed.len(), sample().len());
     for (name, pairs) in needed {
         let entry = entry(name);
-        let problems = filled(&entry, pairs).problems(&entry);
-        assert_eq!(problems, BTreeMap::new(), "{name}");
+        let mut form = filled(&entry, pairs);
+        // One of its streams can be new, and the others are picked.
+        for program in &entry.programs {
+            for asked in program.names.iter().skip(1) {
+                let from = format!("plant.{}", asked.name);
+                form.streams.insert(stream(program, &asked.name), from);
+            }
+        }
+        assert_eq!(form.problems(&entry), BTreeMap::new(), "{name}");
     }
 }
 
@@ -151,8 +159,8 @@ fn a_name_that_makes_too_long_an_id_is_said_at_the_name() {
 fn a_fault_is_a_sentence() {
     assert_eq!(fault("is needed"), "This is needed.");
     assert_eq!(
-        fault("one of above, below is needed"),
-        "One of above, below is needed."
+        fault("one of \"Alert above\" (above), \"Alert below\" (below) is needed"),
+        "One of \"Alert above\" (above), \"Alert below\" (below) is needed."
     );
     assert_eq!(fault("holds no pair"), "This holds no pair.");
 }

@@ -2,11 +2,14 @@
 
 use std::time::Duration;
 
+use felixd_core::names::WORKLOADS;
+
 use crate::conn::Conn;
 use crate::once;
 use crate::path::{At, StreamRef, output_stream};
 use crate::walk::{
-    Bytes, CLAIM, Log, Meta, PAGE, ReadError, Said, Stop, What, advancing, read_stop, written,
+    Bytes, CLAIM, Log, Meta, PAGE, ReadError, Said, Stop, What, advancing, known_tail, read_stop,
+    written,
 };
 
 /// How often a stream may be trimmed past the start of a read before it fails.
@@ -60,7 +63,13 @@ pub struct Recent {
 /// What `workload` wrote at the last `count` offsets of its output stream.
 pub async fn recent<L: Log>(log: &L, workload: &str, count: u64) -> Result<Recent, ReadError> {
     let stream = StreamRef::named(&output_stream(workload));
-    let tail = log.tail(&stream).await?;
+    let tail = match known_tail(log, &stream).await? {
+        Some(tail) => tail,
+        // One that was just started has no stream yet, and has written
+        // nothing.
+        None if log.cache_get(WORKLOADS, workload).await?.is_some() => 0,
+        None => return Err(ReadError::Unassigned),
+    };
     let mut from = tail.saturating_sub(count);
     let mut trims = 0_u32;
     let mut found = Vec::new();
@@ -124,7 +133,7 @@ pub async fn read_recent(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{pipeline, run};
+    use crate::testing::{MemLog, pipeline, run};
     use crate::walk::StepResult;
 
     fn offsets(recent: &Recent) -> Vec<u64> {
@@ -186,7 +195,13 @@ mod tests {
     }
 
     #[test]
-    fn a_workload_with_no_stream_is_an_error() {
-        assert!(run(recent(&pipeline(), "nobody", 10)).is_err());
+    fn a_workload_just_started_has_written_nothing_and_an_unknown_one_is_an_error() {
+        let mut log = pipeline();
+        let nobody = |log: &MemLog| run(recent(log, "nobody", 10));
+        assert_eq!(nobody(&log), Err(ReadError::Unassigned));
+        log.cache.insert("nobody".into(), b"its spec".to_vec());
+        let found = nobody(&log).unwrap();
+        assert!(found.records.is_empty() && !found.trimmed);
+        assert_eq!((found.from, found.end, found.tail), (0, 0, 0));
     }
 }

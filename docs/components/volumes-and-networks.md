@@ -141,8 +141,9 @@ in the list, goes: nothing on main sends the request yet, so the type keeps its
 number.
 
 `serial` is what the guest sees, in Linux as `/dev/disk/by-id/virtio-<serial>`. It
-is 1 to 20 characters. Without one it is the volume's name if that fits, else
-`disk<n>`.
+is 1 to 20 characters. Without one it is the volume's name if that fits, else the
+`disk<n>` its name ends in, else its id. It belongs to the volume and not to the
+place in the list, since a guest mounts by it.
 
 `fx volume attach pgdata db` and the button in Mission Control read the VM's
 description, add the disk, and send the `reconfigure` with `if`.
@@ -176,8 +177,9 @@ The key is the network's name, 1 to 32 of `a-z`, `0-9` and `-`.
 | `ninelives:network/delete@1` | nothing | `network.delete` |
 
 The address controller of #331 is the only writer of networks and leases. It
-refuses a range that overlaps another network's, a delete while a card has a
-lease, and a change of range or VLAN that would strand one.
+refuses a create of a network that is there, since changing one has a grant of its
+own, a range that overlaps another network's, a delete while a card has a lease, and a
+change of range or VLAN that would strand one.
 
 Every guest gets its address by DHCP from NineLives. A card may ask for a fixed
 one, `{"network": "office", "address": "192.168.1.210"}`, from inside the subnet.
@@ -333,7 +335,8 @@ Nothing is mounted and no kernel driver is added. For each open volume one jaile
 storage daemon speaks NFS, iSCSI or Ceph and gives the VM's QEMU a socket, as
 storage-replicated does (0022). It may reach that one box and nothing else.
 The drivers for all three are in the Debian build of the QEMU we pin (10.0.13), in a
-package that no image carries yet.
+package that no image carries yet. How its password reaches that daemon is in
+[credentials.md](credentials.md#the-first-user-a-storage-box).
 
 A box can't tell an old holder from a new one as a file on our own machine can. So a VM
 is started elsewhere only when its old machine is shown to be off, which vm-ha asks for
@@ -429,14 +432,16 @@ and one log with every request, decision and change on it.
 1. **Try it on a copy.** `fx app copy shop shop-test` makes the whole app again: its VMs, a
    clone of each of its volumes from one moment, and its private network with the same
    addresses but no way out and no card on the LAN. Nothing inside has to be changed,
-   and nothing it does reaches the real one. It takes seconds. It needs as much room
-   free as all the app's volumes are large, though it takes little of it (0033 has the
-   open question). Deleting the copy deletes only what was made for it.
+   and nothing it does reaches the real one. It takes seconds. It is promised
+   no room and is the first to go when the machine runs short
+   ([0035](../decisions/0035-a-copy-is-promised-no-room.md)). Deleting the copy deletes
+   only what was made for it.
    It needs clones (0033), all disks at one moment, and a second network number for the
    same range. The controller
    allows a range twice only when one of the two is marked a copy's, without a gateway.
    Programs in the app start their copies from a point in their history, which
-   [trying-updates.md](trying-updates.md) already does for one program.
+   [trying-updates.md](trying-updates.md) already does for one program. The design is
+   [copies-and-undo.md](copies-and-undo.md).
 2. **Put it back.** `fx undo /vm/db --to 14:00` compares what `/vm/db` and its cards were at
    14:00 with what they are now, shows the difference as requests, and sends them once a
    person agrees. It changes descriptions and never what is on a disk. For that it names

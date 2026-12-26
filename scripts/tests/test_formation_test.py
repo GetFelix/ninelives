@@ -1,0 +1,433 @@
+"""The formation test's pieces (scripts/formation_test.py): its machines and
+their addresses, what it reads from consoles, its checks, and the VM
+supervisor's protocol with a stand-in for qemu."""
+import json
+import pathlib
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import unittest
+from unittest import mock
+
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
+REPO = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+import formation_test as ft  # noqa: E402
+
+FP = "0123 4567 89ab cdef 0f1e 2d3c 4b5a 6978"
+
+
+def rec(**fields) -> str:
+    return "ninelives-init " + json.dumps(fields, separators=(",", ":"))
+
+
+def console(*lines: str) -> list[dict]:
+    return ft.records("\n".join(lines) + "\n")
+
+
+BLOCK = ["nl-issuer provisioning block v1", "A" * 64, "B" * 64, "CCCC",
+         "fingerprint 0123-4567-89ab-cdef-0123-4567-89ab-cdef"]
+
+
+def block_records(lines=BLOCK) -> list[str]:
+    return [rec(service="nl-issuer", step="provisioning", line=n, block=text) for n, text in enumerate(lines, 1)]
+
+
+def good_env(m: ft.Machine, ms: list[ft.Machine]) -> str:
+    founders = [c for c in ms if c.role == "core"]
+    env = {
+        "FELIXD_NODE_ID": m.name, "FELIX_NODE_ID": m.name,
+        "FELIX_NODE_ADVERTISE_ADDR": f"{m.address}:5001",
+        "FELIX_BROKERS": ",".join(f"{s.address}:5000" for s in ms if s.role == "storage"),
+        "NINELIVES_ISSUERS": "10.77.0.2:7443", "NINELIVES_ISSUER_NAME": ft.ISSUER_NAME, "NINELIVES_ATTESTED": "0",
+        **ft.cluster_env(ms),
+    }
+    if m.role == "core":
+        env.update({
+            "FELIX_RAFT_NODE_ID": str(founders.index(m) + 1),
+            "FELIX_RAFT_PEERS": ",".join(f"{n}={c.address}:9444" for n, c in enumerate(founders, 1)),
+            "FELIX_RAFT_INITIAL_CLUSTER_STATE": "new",
+            "FELIX_BOOTSTRAP_TOKEN": "ab" * 32,
+        })
+    else:
+        env["FELIX_CLIENT_ADVERTISE_ADDR"] = f"{m.address}:5000"
+    return "".join(f"{k}={v}\n" for k, v in sorted(env.items()))
+
+
+NO_GRANTS = ('the control plane answered 403: {"code":"forbidden","message":"no permissions","request_id":null}')
+
+
+def registered_line(m: ft.Machine) -> str:
+    # tracing's default format with its colours, as a pipe still gets them.
+    return (f"2026-12-25T10:00:00.000Z \x1b[32m INFO\x1b[0m felix_broker_service::cluster::membership: "
+            f"registered with the control plane \x1b[3mnode_id\x1b[0m\x1b[2m=\x1b[0m{m.name} "
+            f"\x1b[3madvertise_addr\x1b[0m\x1b[2m=\x1b[0m{m.address}:5001 incarnation=1\n")
+
+
+def good_run(ms: list[ft.Machine]):
+    consoles, approvals, data, zeroed = {}, {}, {}, {}
+    made = False
+    for m in ms:
+        lines = [rec(service="join", state="exited", code=75), rec(service="join", state="backoff"),
+                 rec(service="join", state="exited", code=0)]
+        if m.role == "core":
+            lines.insert(1, rec(service="join", step="approval", fingerprint=FP))
+            lines += [rec(service="form", state="exited", code=75), rec(service="form", state="exited", code=0)]
+            approvals[m.name] = "done"
+        consoles[m.name] = console(*lines)
+        outputs = {ft.BROKER[m.role]: "starting\n" + registered_line(m),
+                   "renew-broker": f"nl-renew broker: {ft.EXCHANGED}\n",
+                   "renew-felixd": f"nl-renew felixd: {NO_GRANTS}\n"}
+        formed = None
+        if m.role == "core":
+            formed = (ft.EXISTS if made else ft.MADE) + "\n"
+            made = True
+        data[m.name] = {"env": good_env(m, ms), "formed": formed, "outputs": outputs}
+        zeroed[m.name] = True
+    return consoles, approvals, data, zeroed
+
+
+class Machines(unittest.TestCase):
+    def test_the_smallest_cluster_is_one_founder_and_one_storage_machine(self):
+        ms = ft.machines(1, 1)
+        self.assertEqual([(m.name, m.role, m.address) for m in ms],
+                         [("core-1", "core", "10.77.0.11"), ("storage-1", "storage", "10.77.0.21")])
+        self.assertEqual(ms[0].tap, "nltap11")
+        self.assertEqual(ms[1].mac, "52:54:00:4e:4c:15")
+
+    def test_founders_are_one_three_or_five_and_a_storage_machine_is_needed(self):
+        self.assertEqual([m.name for m in ft.machines(3, 2)], ["core-1", "core-2", "core-3", "storage-1", "storage-2"])
+        for founders, storage in ((2, 1), (0, 1), (1, 0), (5, 10)):
+            with self.assertRaises(ValueError):
+                ft.machines(founders, storage)
+
+    def test_each_mac_is_leased_its_own_address_the_issuer_included(self):
+        ms = ft.machines(3, 1)
+        got = ft.leases(ms)
+        self.assertEqual(len(got), 5)
+        self.assertEqual(got[bytes.fromhex("5254004e4c02")], "10.77.0.2")
+        self.assertEqual(got[bytes.fromhex("5254004e4c0d")], "10.77.0.13")
+
+    def test_the_request_names_the_issuers_address_the_client_port_and_the_env_in_order(self):
+        args = ft.request_args(ft.machines(3, 1))
+        self.assertEqual(args[:6], ["--issuer-name", ft.ISSUER_NAME, "--address", "10.77.0.2:7443",
+                                    "--broker-port", "5000"])
+        env = [args[i + 1] for i, a in enumerate(args) if a == "--env"]
+        self.assertEqual(env, sorted(env))
+        self.assertIn("FELIX_CONTROLPLANE_URL=https://10.77.0.11:8443", env)
+        self.assertIn(f"FELIX_SERVER_NAME=broker.{ft.ISSUER_NAME}", env)
+
+    def test_a_tokens_line_gives_its_role_id_and_node(self):
+        said = "made core token 00112233445566778899aabbccddeeff for node core-1; its join config is in /w/core-1"
+        self.assertEqual(ft.token_line(said), ("core", "00112233445566778899aabbccddeeff", "core-1"))
+        with self.assertRaises(ValueError):
+            ft.token_line("nl-test-ceremony: refused")
+
+
+class TheImages(unittest.TestCase):
+    """The test's ports and env are the images' own."""
+
+    def setUp(self):
+        with (REPO / "images" / "production" / "init.toml").open("rb") as f:
+            self.services = {s["name"]: s for s in tomllib.load(f)["service"]}
+
+    def test_the_brokers_bind_the_ports_the_test_gives_the_issuer(self):
+        env = self.services["broker-storage"]["env"]
+        self.assertTrue(env["FELIX_QUIC_BIND"].endswith(f":{ft.CLIENT_PORT}"))
+        self.assertTrue(env["FELIX_INTERNAL_BIND"].endswith(f":{ft.INTERNAL_PORT}"))
+        self.assertIn(f"udp/{ft.CLIENT_PORT}", self.services["broker-storage"]["listen"])
+        self.assertTrue(self.services["control-plane"]["env"]["FELIX_CONTROLPLANE_BIND"].endswith(f":{ft.API_PORT}"))
+
+    def test_the_join_takes_every_env_name_the_issuer_sends(self):
+        join = self.services["join"]["exec"]
+        names = join[join.index("--join-env") + 1].split(",")
+        for name in ft.cluster_env(ft.machines(1, 1)):
+            self.assertIn(name, names)
+
+    def test_the_issuer_serves_on_the_port_in_the_request(self):
+        with (REPO / "images" / "issuer" / "init.toml").open("rb") as f:
+            serve = next(s for s in tomllib.load(f)["service"] if s["name"] == ft.SERVE)
+        self.assertEqual(serve["listen"], [f"tcp/{ft.ISSUER_PORT}"])
+
+    def test_the_services_it_reads_are_the_images(self):
+        for name in (ft.JOIN, ft.FORM, *ft.BROKER.values(), *{h for hs in ft.EXCHANGERS.values() for h in hs}):
+            self.assertIn(name, self.services)
+
+
+class Consoles(unittest.TestCase):
+    def test_the_block_is_read_back_from_its_records(self):
+        recs = console(rec(service="nl-issuer", state="exited", code=75), *block_records())
+        self.assertEqual(ft.block_text(recs), "".join(f"{l}\n" for l in BLOCK))
+
+    def test_the_newest_whole_block_wins_and_a_broken_one_is_skipped(self):
+        newer = BLOCK[:1] + ["D" * 64] + BLOCK[4:]
+        torn = block_records()[:3]
+        recs = console(*block_records(), *torn, *block_records(newer))
+        self.assertEqual(ft.block_text(recs), "".join(f"{l}\n" for l in newer))
+        self.assertIsNone(ft.block_text(console(*torn)))
+        # A line out of order is not a block.
+        gap = block_records()
+        del gap[2]
+        self.assertIsNone(ft.block_text(console(*gap)))
+        # Another service's lines are never read as the block.
+        other = [r.replace('"nl-issuer"', '"join"') for r in block_records()]
+        self.assertIsNone(ft.block_text(console(*other)))
+
+    def test_a_held_joins_fingerprint_becomes_approves_digits(self):
+        recs = console(rec(service="join", step="approval", fingerprint="ffff " * 7 + "ffff"),
+                       rec(service="join", step="approval", fingerprint=FP))
+        self.assertEqual(ft.fingerprint(recs), FP.replace(" ", ""))
+        self.assertIsNone(ft.fingerprint(console(rec(service="join", step="approval", result="fingerprint malformed"))))
+        self.assertIsNone(ft.fingerprint(console(rec(service="join", step="approval", fingerprint="0123 4567"))))
+        self.assertIsNone(ft.fingerprint(console(rec(service="renew-broker", step="approval", fingerprint=FP))))
+
+    def test_serving_needs_provisioning_to_exit_zero_and_serve_to_run(self):
+        waiting = [rec(service="nl-issuer", state="exited", code=75)]
+        self.assertFalse(ft.provisioned(console(*waiting)))
+        done = waiting + [rec(service="nl-issuer", state="exited", code=0), rec(service="nl-issuer-serve", state="running")]
+        self.assertTrue(ft.provisioned(console(*done)))
+        self.assertFalse(ft.provisioned(console(*done[:2])))
+
+    def test_a_once_service_that_exits_78_or_is_marked_failed_has_failed(self):
+        self.assertTrue(ft.failed(console(rec(service="join", state="exited", code=78)), "join"))
+        self.assertTrue(ft.failed(console(rec(service="join", state="failed")), "join"))
+        self.assertFalse(ft.failed(console(rec(service="join", state="exited", code=75)), "join"))
+        self.assertTrue(ft.exited_zero(console(rec(service="form", state="exited", code=75),
+                                               rec(service="form", state="exited", code=0)), "form"))
+
+
+class Checks(unittest.TestCase):
+    def test_a_run_that_did_everything_passes(self):
+        for founders in (1, 3):
+            ms = ft.machines(founders, 1)
+            self.assertEqual(ft.verdict(ms, *good_run(ms)), [])
+
+    def test_one_founder_makes_the_tenant_and_the_others_find_it(self):
+        self.assertEqual(ft.form_errors({"core-1": ft.EXISTS, "core-2": ft.MADE + "\n", "core-3": ft.EXISTS}), [])
+        self.assertTrue(ft.form_errors({"core-1": ft.MADE, "core-2": ft.MADE}))
+        self.assertTrue(ft.form_errors({"core-1": ft.EXISTS}))
+        self.assertTrue(ft.form_errors({"core-1": ft.MADE, "core-2": None}))
+        self.assertTrue(ft.form_errors({"core-1": "the cluster tenant was made on an earlier start"}))
+
+    def test_a_join_that_failed_or_a_partition_left_unzeroed_fails(self):
+        ms = ft.machines(1, 1)
+        consoles, approvals, data, zeroed = good_run(ms)
+        consoles["storage-1"] = console(rec(service="join", state="exited", code=78))
+        zeroed["core-1"] = False
+        errors = ft.verdict(ms, consoles, approvals, data, zeroed)
+        self.assertTrue(any("storage-1: join's last exit was 78" in e for e in errors), errors)
+        self.assertTrue(any("core-1: the config partition is not zeroed" in e for e in errors), errors)
+
+    def test_a_core_join_needs_its_approval_and_its_form(self):
+        ms = ft.machines(1, 1)
+        consoles, approvals, data, zeroed = good_run(ms)
+        approvals["core-1"] = "nl-test-ceremony approve: the issuer answered Refused"
+        consoles["core-1"] = [r for r in consoles["core-1"] if r.get("service") != "form"]
+        errors = ft.verdict(ms, consoles, approvals, data, zeroed)
+        self.assertTrue(any("not approved" in e and "Refused" in e for e in errors), errors)
+        self.assertIn("core-1: form never exited", errors)
+
+    def test_join_env_must_give_each_broker_its_tokens_address(self):
+        ms = ft.machines(3, 1)
+        for m in ms:
+            self.assertEqual(ft.env_errors(m, ms, good_env(m, ms)), [])
+        core, storage = ms[1], ms[3]
+        wrong = good_env(core, ms).replace("10.77.0.12:5001", "10.77.0.99:5001")
+        self.assertEqual(ft.env_errors(core, ms, wrong),
+                         ["core-2: join/env has FELIX_NODE_ADVERTISE_ADDR='10.77.0.99:5001', not '10.77.0.12:5001'"])
+        leaked = good_env(storage, ms) + "FELIX_BOOTSTRAP_TOKEN=" + "cd" * 32 + "\n"
+        self.assertIn("storage-1: a storage machine has a bootstrap token", ft.env_errors(storage, ms, leaked))
+        no_client = good_env(storage, ms).replace("FELIX_CLIENT_ADVERTISE_ADDR=10.77.0.21:5000\n", "")
+        self.assertTrue(ft.env_errors(storage, ms, no_client))
+        self.assertTrue(ft.env_errors(core, ms, good_env(core, ms) + "FELIX_CLIENT_ADVERTISE_ADDR=10.77.0.12:5000\n"))
+        self.assertEqual(ft.env_errors(core, ms, None), ["core-2: no join/env"])
+
+    def test_felix_brokers_lists_storage_brokers_only_and_a_storage_machine_its_own(self):
+        ms = ft.machines(1, 2)
+        core, storage = ms[0], ms[1]
+        # A core machine issued before any storage machine joined has none.
+        early = good_env(core, ms).replace("FELIX_BROKERS=10.77.0.21:5000,10.77.0.22:5000", "FELIX_BROKERS=")
+        self.assertEqual(ft.env_errors(core, ms, early), [])
+        # By node id, which nothing resolves before Felix runs (#580).
+        by_id = good_env(core, ms).replace("10.77.0.21:5000", "storage-1:5000")
+        self.assertTrue(ft.env_errors(core, ms, by_id))
+        for core_broker in ("core-1:5000", "10.77.0.11:5000"):
+            with_core = good_env(core, ms).replace("FELIX_BROKERS=", f"FELIX_BROKERS={core_broker},")
+            self.assertTrue(ft.env_errors(core, ms, with_core), core_broker)
+        not_own = good_env(storage, ms).replace("FELIX_BROKERS=10.77.0.21:5000,10.77.0.22:5000",
+                                                "FELIX_BROKERS=10.77.0.22:5000")
+        self.assertEqual(ft.env_errors(storage, ms, not_own),
+                         ["storage-1: join/env's FELIX_BROKERS does not list its own broker"])
+
+    def test_a_broker_registered_at_its_own_address(self):
+        m = ft.machines(1, 1)[1]
+        self.assertEqual(ft.registered_errors(m, registered_line(m)), [])
+        as_json = json.dumps({"fields": {"message": ft.REGISTERED, "node_id": m.name,
+                                         "advertise_addr": f"{m.address}:5001"}})
+        self.assertEqual(ft.registered_errors(m, as_json + "\n"), [])
+        elsewhere = registered_line(m).replace("10.77.0.21:5001", "10.77.0.22:5001")
+        self.assertEqual(ft.registered_errors(m, elsewhere), ["storage-1: broker-storage registered, but not at 10.77.0.21:5001"])
+        self.assertEqual(ft.registered_errors(m, "starting\n"),
+                         ["storage-1: broker-storage never registered with the control plane"])
+
+    def test_a_storage_brokers_registration_is_reported_not_checked(self):
+        ms = ft.machines(1, 1)
+        consoles, approvals, data, zeroed = good_run(ms)
+        refused = "ERROR registration failed: 403 missing node.manage on node:storage-1 or cluster:*\n"
+        data["storage-1"]["outputs"]["broker-storage"] = refused
+        self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed), [])
+        self.assertEqual(ft.registration(ms[1], refused), "refused: missing node.manage over its node")
+        self.assertEqual(ft.registration(ms[1], registered_line(ms[1])), "registered at 10.77.0.21:5001")
+        self.assertEqual(ft.registration(ms[1], ""), "not registered")
+        # A founder's broker is checked.
+        data["core-1"]["outputs"]["broker"] = "starting\n"
+        self.assertEqual(ft.verdict(ms, consoles, approvals, data, zeroed),
+                         ["core-1: broker never registered with the control plane"])
+
+    def test_both_renewal_helpers_exchanged(self):
+        m = ft.machines(1, 1)[0]
+        self.assertEqual(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": ft.EXCHANGED}), [])
+        self.assertEqual(ft.exchange_errors(m, {"renew-broker": "started\nrefused: retry\n"}),
+                         ["core-1: renew-broker never exchanged an assertion for Felix tokens; it last said: refused: retry",
+                          "core-1: renew-felixd never exchanged an assertion for Felix tokens; it last said: nothing"])
+
+    def test_only_felixd_may_lack_its_grants(self):
+        m = ft.machines(1, 1)[0]
+        self.assertEqual(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": NO_GRANTS}), [])
+        self.assertEqual(len(ft.exchange_errors(m, {"renew-broker": NO_GRANTS, "renew-felixd": NO_GRANTS})), 1)
+        for other in ("the control plane answered 401: invalid token",
+                      'the control plane answered 403: {"code":"forbidden","message":"issuer not allowed"}'):
+            with self.subTest(other):
+                self.assertEqual(len(ft.exchange_errors(m, {"renew-broker": ft.EXCHANGED, "renew-felixd": other})), 1)
+
+    def test_tokens_in_a_services_output_never_reach_the_log(self):
+        jwt = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln"
+        said = f"\x1b[31mgot {jwt} with {'ab' * 32}; fingerprint {'cd' * 16}\x1b[0m\n"
+        self.assertEqual(ft.scrubbed(said), f"got (redacted) with (redacted); fingerprint {'cd' * 16}\n")
+
+    def test_the_bootstrap_token_never_reaches_the_logs(self):
+        text = "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=" + "ab" * 32 + "\n"
+        self.assertEqual(ft.redacted_env(text), "FELIXD_NODE_ID=core-1\nFELIX_BOOTSTRAP_TOKEN=(redacted)\n")
+
+    def test_what_waits_on_slice_6_is_named(self):
+        self.assertTrue(any("felixd takes its Felix tokens and registers" in w for w in ft.WAITING))
+        self.assertTrue(any("publishes and reads" in w for w in ft.WAITING))
+
+
+class AMachineCannotGrant(unittest.TestCase):
+    def test_it_tries_a_cluster_rule_and_the_operators_role(self):
+        attempts = ft.grant_attempts("storage-1")
+        self.assertEqual([a[1] for a in attempts], ["rbac/policies", "rbac/groupings"])
+        self.assertEqual(attempts[0][2], {"subject": "role:node-storage-1", "object": "cluster:*",
+                                          "action": "rbac.policy.manage"})
+        self.assertEqual(attempts[1][2], {"user": f"group:{ft.ISSUER_NAME}#node-storage-1",
+                                          "role": "role:ninelives.operator"})
+
+    def test_only_403_for_both_passes(self):
+        m = ft.machines(1, 1)[1]
+        self.assertEqual(ft.refusal_errors(m, {"a rule": "403", "a grouping": "403"}), [])
+        errors = ft.refusal_errors(m, {"a rule": "204", "a grouping": "401"})
+        self.assertEqual(len(errors), 2)
+        self.assertIn("a rule at the control plane got 204", errors[0])
+        self.assertIn("got 401", errors[1])
+        self.assertIn("not tried", ft.refusal_errors(m, {})[0])
+        self.assertEqual(ft.refusal_errors(m, {"read": "credentials/broker/node-refresh.jwt is missing"}),
+                         ["storage-1: its own token was not tried: credentials/broker/node-refresh.jwt is missing"])
+
+    def attempts(self, answers):
+        """What `try_grants` sent and got from a control plane that gives
+        `answers`, a status and a body for each request."""
+        sent = []
+
+        class Conn:
+            def __init__(self, host, port, context=None, timeout=None):
+                self.to = (host, port)
+
+            def request(self, method, path, body=None, headers=None):
+                sent.append((self.to, method, path, json.loads(body), headers.get("Authorization")))
+
+            def getresponse(self):
+                status, body = answers[len(sent) - 1]
+                return mock.Mock(status=status, read=lambda: body)
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(ft.http.client, "HTTPSConnection", Conn), \
+                mock.patch.object(ft.ssl, "create_default_context") as ctx:
+            got = ft.try_grants(ft.machines(1, 1)[1], "formation-test", "https://10.77.0.11:8443", "chain\n",
+                                pathlib.Path(d, "c"), pathlib.Path(d, "k"), pathlib.Path(d, "ca"))
+        ctx.return_value.load_cert_chain.assert_called_once()
+        return got, sent
+
+    def test_each_attempt_is_a_post_with_the_machines_refreshed_token(self):
+        got, sent = self.attempts([(200, b'{"felix_token": "tok", "refresh_token": "next"}'), (403, b""), (403, b"")])
+        self.assertEqual(got, {"a rule": "403", "a grouping": "403"})
+        to = ("10.77.0.11", 8443)
+        tenant = "/v1/tenants/formation-test/"
+        self.assertEqual(sent[0], (to, "POST", tenant + "token/refresh",
+                                   {"refresh_token": "chain", "audience": "felix-controlplane"}, None))
+        self.assertEqual([(s[0], s[1], s[2], s[4]) for s in sent[1:]],
+                         [(to, "POST", tenant + "rbac/policies", "Bearer tok"),
+                          (to, "POST", tenant + "rbac/groupings", "Bearer tok")])
+
+    def test_a_machine_that_gets_no_token_shows_nothing(self):
+        for answer in [(401, b""), (200, b"{}"), (200, b"x"), (200, b"[]")]:
+            got, sent = self.attempts([answer])
+            self.assertEqual(len(sent), 1)
+            self.assertIn("not tried", ft.refusal_errors(ft.machines(1, 1)[1], got)[0])
+
+    def test_the_credentials_it_reads_are_the_brokers_in_the_image(self):
+        init = (REPO / "images" / "production" / "init.toml").read_text()
+        for rel in (ft.MACHINE_REFRESH, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
+            self.assertIn(f"/var/lib/ninelives/{rel}", init)
+
+
+class Supervisor(unittest.TestCase):
+    """vms() with a stand-in for qemu that runs until it is killed: no QMP
+    socket, so the power button fails and the kill after the wait ends it."""
+
+    def test_boot_stop_and_quit_through_ctl(self):
+        with tempfile.TemporaryDirectory() as d:
+            work, out = pathlib.Path(d, "work"), pathlib.Path(d, "out")
+            work.mkdir()
+            qemu = pathlib.Path(d, "qemu")
+            qemu.write_text("#!/bin/sh\nexec sleep 600\n")
+            qemu.chmod(0o755)
+            for f in ("code.fd", "vars.fd", "disk-core-1.raw"):
+                pathlib.Path(d, f).write_bytes(b"")
+            (work / "disk-core-1.raw").write_bytes(b"")
+            args = mock.Mock(work=work, out=out, qemu=str(qemu), ovmf_code=pathlib.Path(d, "code.fd"),
+                             ovmf_vars=pathlib.Path(d, "vars.fd"), arch="x86_64")
+            ctl = work / "ctl"
+            with mock.patch.object(ft, "POWER_OFF_WAIT", 0.5):
+                t = threading.Thread(target=ft.vms, args=(args,), daemon=True)
+                t.start()
+
+                def wait_for(path: pathlib.Path) -> None:
+                    end = time.monotonic() + 20
+                    while not path.exists():
+                        self.assertLess(time.monotonic(), end, f"{path.name} never came")
+                        time.sleep(0.05)
+
+                wait_for(ctl / "ready")
+                req = {"name": "core-1", "disk": "disk-core-1.raw", "tap": "nltap11", "byte": 11, "memory": 2048}
+                (ctl / "boot-core-1-1").write_text(json.dumps(req))
+                wait_for(ctl / "started-core-1-1")
+                (ctl / "stop-core-1-1").write_text("")
+                wait_for(ctl / "exited-core-1-1")
+                # A second run of the same machine, then quit with it running.
+                (ctl / "boot-core-1-2").write_text(json.dumps(req))
+                wait_for(ctl / "started-core-1-2")
+                (ctl / "quit").write_text("")
+                t.join(20)
+                self.assertFalse(t.is_alive())
+                self.assertTrue((ctl / "exited-core-1-2").exists())
+                self.assertTrue((work / "vars-core-1.fd").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

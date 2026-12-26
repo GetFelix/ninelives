@@ -86,6 +86,13 @@ pub(crate) fn unread(conn: &Conn, error: ReadError) -> (Setting, String) {
             Setting::Namespace,
             format!("Connected, but felixd keeps no {CACHE} in {place}."),
         ),
+        ReadError::Unassigned => (
+            Setting::Namespace,
+            format!(
+                "Connected, but no broker has {CACHE} of {place}: felixd never ran there, or \
+                 started a moment ago."
+            ),
+        ),
         ReadError::NotReady(why) | ReadError::Failed(why) => (
             Setting::Brokers,
             format!("Connected, but reading {CACHE} failed: {why}"),
@@ -224,5 +231,6 @@ mod tests {
         assert_eq!(at, Setting::TokenFile);
         assert!(why.contains("default in tenant acme") && why.contains("forbidden"));
         assert_eq!(unread(&c, ReadError::NoStream).0, Setting::Namespace);
+        assert_eq!(unread(&c, ReadError::Unassigned).0, Setting::Namespace);
     }
 }

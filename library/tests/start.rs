@@ -54,7 +54,7 @@ fn an_entry_starts_as_the_workload_felixd_reads() {
                 "format": 1,
                 "id": "boiler-alert",
                 "spec": {
-                    "module": "0".repeat(64),
+                    "module": entry(ALERT).programs[0].module,
                     "input": "wl.boiler-alert.in",
                     "output": "wl.boiler-alert.out",
                     "settings": {"above": "80", "for": "3m"},
@@ -113,7 +113,7 @@ fn everything_wrong_with_the_form_is_said_by_its_place() {
         [
             "app: is 1 to 48 of a-z, 0-9 and -",
             "program.alert.module: is not in this cluster, so sync the library first",
-            "program.alert.setting.above: one of above, below is needed",
+            r#"program.alert.setting.above: one of "Alert above" (above), "Alert below" (below) is needed"#,
             "program.alert.names.in: is needed",
         ]
     );
@@ -229,7 +229,7 @@ fn several_streams_keep_the_order_of_their_names() {
     let twice = body_of(&one(streams(Stream::New, Stream::New))).unwrap_err();
     assert_eq!(
         twice[0].to_string(),
-        "program.alert.names.north: is wl.boiler-alert.in, which another name reads"
+        "program.alert.names.north: needs a stream there is: only one can be made with the program"
     );
 }
 
@@ -251,4 +251,36 @@ fn names_that_do_not_fit_are_refused() {
     let short = "HASH".to_owned();
     let problems = body(&entry(ALERT), &short, "boiler", &one(boiler()), 0).unwrap_err();
     assert_eq!(problems.len(), 2);
+}
+
+/// A program that goes by names gets them in its spec, and nothing else of it
+/// changes: felixd's `Request` reads this one, and its admission accepts it.
+#[test]
+fn a_program_that_goes_by_names_has_them_in_its_spec() {
+    let join = include_str!("../entries/getfelix/join-streams.toml");
+    let named = |name: &str| Stream::Named(name.to_owned());
+    let given = Given {
+        settings: [("key".to_owned(), "/sku".to_owned())].into(),
+        streams: [
+            ("in".to_owned(), Stream::New),
+            ("reference".to_owned(), named("wl.shop-products.out")),
+        ]
+        .into(),
+        module_bytes: 90_112,
+    };
+    let given = [("join".to_owned(), given)].into();
+    let body = body(&entry(join), HASH, "sales", &given, 3).unwrap();
+    let spec = &body["items"][0]["workload"]["spec"];
+    assert_eq!(
+        spec["names"],
+        json!({
+            "in": {"read": "wl.sales-join.in"},
+            "reference": {"read": "wl.shop-products.out"},
+        })
+    );
+    assert_eq!(
+        spec["inputs"],
+        json!(["wl.sales-join.in", "wl.shop-products.out"])
+    );
+    assert_eq!(spec["reads"], 14);
 }

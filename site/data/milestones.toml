@@ -5,8 +5,8 @@
 
 [project]
 stage = "Early build"
-summary = "An image builds and boots in qemu on x86_64 and aarch64, with our own init as PID 1. The init starts services; the production image lists none yet, and a test image runs Felix and felixd on three VMs in CI and checks a failover."
-updated = "2026-12-23"
+summary = "An image builds and boots in qemu on x86_64 and aarch64, with our own init as PID 1. In CI, machines with the production image join and form a cluster by themselves, and a test image runs Felix and felixd on three VMs and checks a failover."
+updated = "2026-12-25"
 
 [[milestones]]
 id = "M0"

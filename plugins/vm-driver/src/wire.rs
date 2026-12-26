@@ -16,7 +16,8 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, Result, bail};
 use nl_vm_qemu::{
-    Addressing, App, CloudInit, Desired, Disk, Mac, Nic, Power, Qemu, Source, VmId, VmSpec,
+    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Qemu, Source, VmId,
+    VmSpec,
 };
 use serde::Deserialize;
 
@@ -82,6 +83,26 @@ enum PowerWire {
     Off,
 }
 
+/// `uefi` where the entry says nothing, as every entry did before there was
+/// a choice.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum FirmwareWire {
+    #[default]
+    Uefi,
+    Bios,
+}
+
+/// `virtio` where the entry says nothing.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum BusWire {
+    #[default]
+    Virtio,
+    Scsi,
+    Sata,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiskWire {
@@ -95,6 +116,8 @@ struct DiskWire {
     /// controller checked; only with `image`.
     #[serde(default)]
     namespace: Option<String>,
+    #[serde(default)]
+    bus: BusWire,
     serial: String,
     #[serde(default)]
     read_only: bool,
@@ -140,7 +163,11 @@ struct CloudInitWire {
 struct SpecWire {
     vcpus: u16,
     memory_mib: u32,
-    vars: String,
+    #[serde(default)]
+    firmware: FirmwareWire,
+    /// The variable store's volume, with `uefi` only.
+    #[serde(default)]
+    vars: Option<String>,
     disks: Vec<DiskWire>,
     #[serde(default)]
     nics: Vec<NicWire>,
@@ -241,6 +268,11 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
                 };
                 Ok(Disk {
                     source,
+                    bus: match d.bus {
+                        BusWire::Virtio => Bus::Virtio,
+                        BusWire::Scsi => Bus::Scsi,
+                        BusWire::Sata => Bus::Sata,
+                    },
                     serial: d.serial,
                     read_only: d.read_only,
                     boot: d.boot,
@@ -253,7 +285,12 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .iter()
             .map(|n| mac(&n.mac).map(|mac| Nic { mac, vlan: n.vlan }))
             .collect::<Result<_>>()?,
-        vars: e.spec.vars,
+        firmware: match (e.spec.firmware, e.spec.vars) {
+            (FirmwareWire::Uefi, Some(vars)) => Firmware::Uefi { vars },
+            (FirmwareWire::Bios, None) => Firmware::Bios,
+            (FirmwareWire::Uefi, None) => bail!("a VM with UEFI has a volume for its variables"),
+            (FirmwareWire::Bios, Some(_)) => bail!("a VM with BIOS has no variables to keep"),
+        },
         cloud_init,
         // Written back as serde_json writes a value: no spaces, keys in
         // order, so the bytes the guest reads follow from the entry alone.

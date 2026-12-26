@@ -624,6 +624,15 @@ impl Tally {
             .saturating_sub(self.unsure)
     }
 
+    /// The workload furthest behind, in one line.
+    pub(crate) fn furthest(&self) -> String {
+        match &self.most_behind {
+            Some((name, lag)) => format!("{name}, {lag}"),
+            None if self.unmeasured > 0 => "not known".to_string(),
+            None => "none".to_string(),
+        }
+    }
+
     /// The most records any workload is behind, their unit, and which it is.
     pub(crate) fn most(&self) -> (String, &'static str, String) {
         match &self.most_behind {
@@ -636,7 +645,7 @@ impl Tally {
             None => (
                 "0".to_string(),
                 "records",
-                "every workload keeps up".to_string(),
+                "every program keeps up".to_string(),
             ),
         }
     }
@@ -916,6 +925,15 @@ mod tests {
         let t = tally(&row);
         assert_eq!((t.keeping_up(), t.behind, t.unsure), (0, 0, 1));
         assert_eq!(t.most().2, "not known for 1");
+        assert_eq!(t.furthest(), "not known");
+        // Beside one that is known it is left out, and is not a 0.
+        let mut other = w("b", "node-1", 1, "running", "3", "@1");
+        let both = Tally::of(&[row.clone(), other.clone()]);
+        assert_eq!(both.furthest(), "b, 3");
+        assert_eq!((both.keeping_up(), both.unsure), (1, 1));
+        other.behind = Some(Lag::exact(0));
+        let both = Tally::of(&[row.clone(), other]);
+        assert_eq!(both.most().2, "not known for 1");
         row.stand = Stand::Waits;
         assert_eq!(tally(&row).most().2, "not known for 1");
         row.stand = Stand::Runs;

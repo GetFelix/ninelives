@@ -34,7 +34,8 @@ the machines when the person may not list them; a start goes ahead with those.
   chunk and `start` at all of them. A person who may not read that cache is
   told which grant it takes. A caller that has the module puts it again.
 - It cannot run the module on its settings. `Start::spec` gives a caller with a
-  Wasm engine what to run it with, as `fx library start --module` does.
+  Wasm engine what to run it with, and `start_checked` gives it the cluster's
+  copy of the module before anything is asked, as `fx library start` uses both.
 
 Not here: compiling a module. That takes a Wasm engine, which a desktop app
 should not carry, so a caller that uploads one compiles it first. Changing or

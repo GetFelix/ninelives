@@ -9,6 +9,7 @@
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
 use zeroize::Zeroizing;
@@ -20,9 +21,18 @@ const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_XDEV)
     .union(ResolveFlags::NO_MAGICLINKS);
 
-/// `$DATA`, open as a directory.
+/// `$DATA`, held as a path only (`O_PATH`). A service's Landlock rules
+/// (init.toml) let it into its own directories and never into `$DATA`
+/// itself, so opening that one to read is refused, while an `O_PATH`
+/// descriptor is enough to resolve every path beneath it.
 #[derive(Debug)]
-pub struct DataDir(OwnedFd);
+pub struct DataDir {
+    root: OwnedFd,
+    /// The directory opened last, for [`Data::sync`]: `syncfs` takes no
+    /// `O_PATH` descriptor, and this one the caller may open.
+    /// `RESOLVE_NO_XDEV` keeps it on `$DATA`'s own file system.
+    last: Mutex<String>,
+}
 
 impl DataDir {
     /// Opens `$DATA`. The path itself is the image's fixed mount point, so
@@ -32,24 +42,29 @@ impl DataDir {
     ///
     /// It is not a directory, or cannot be opened.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let fd = rustix::fs::open(
+        let root = rustix::fs::open(
             path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        Ok(Self(fd))
+        Ok(Self {
+            root,
+            last: Mutex::new(String::new()),
+        })
     }
 
     /// The directory at `path`, or `$DATA` itself for the empty path.
     fn dir(&self, path: &str) -> io::Result<OwnedFd> {
-        let path = if path.is_empty() { "." } else { path };
-        Ok(rustix::fs::openat2(
-            &self.0,
-            path,
+        let name = if path.is_empty() { "." } else { path };
+        let fd = rustix::fs::openat2(
+            &self.root,
+            name,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
             RESOLVE,
-        )?)
+        )?;
+        path.clone_into(&mut self.last.lock().unwrap_or_else(PoisonError::into_inner));
+        Ok(fd)
     }
 }
 
@@ -104,7 +119,7 @@ impl Data for DataDir {
     fn read(&self, path: &str, limit: usize) -> io::Result<Zeroizing<Vec<u8>>> {
         state::check_path(path).map_err(|_| invalid("not a path the join writes"))?;
         let fd = rustix::fs::openat2(
-            &self.0,
+            &self.root,
             path,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
@@ -271,7 +286,16 @@ impl Data for DataDir {
     }
 
     fn sync(&self) -> io::Result<()> {
-        Ok(rustix::fs::syncfs(&self.0)?)
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let dir = match self.dir(&last) {
+            Err(e) if absent(&e) => self.dir("")?,
+            other => other?,
+        };
+        Ok(rustix::fs::syncfs(&dir)?)
     }
 }
 

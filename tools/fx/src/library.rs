@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use felixd_runtime::Runtime;
 use nl_library::entry::{Entry, Kind, Program, Setting, Source};
 use nl_library::start::{Given, Stream};
@@ -34,9 +34,10 @@ use crate::run::{REPLICATION_FACTOR, read_module};
 
 /// The manifests in the repository's library, which every fx carries. An entry
 /// of anyone else's comes with `--entry`.
-const SHIPPED: [&str; 8] = [
+const SHIPPED: [&str; 9] = [
     include_str!("../../../library/entries/getfelix/check-records.toml"),
     include_str!("../../../library/entries/getfelix/filter-and-route.toml"),
+    include_str!("../../../library/entries/getfelix/join-streams.toml"),
     include_str!("../../../library/entries/getfelix/latest-value.toml"),
     include_str!("../../../library/entries/getfelix/mask-fields.toml"),
     include_str!("../../../library/entries/getfelix/only-changes.toml"),
@@ -371,7 +372,7 @@ fn configured(module: &Module, start: &Start<'_>) -> Result<()> {
     })?;
     let runtime = Runtime::new().map_err(|e| anyhow!("start the Wasm host: {e}"))?;
     let Module { hash, bytes } = module;
-    at::instance(&runtime, hash, bytes, spec.limits, &spec.settings).map(drop)
+    at::instance(&runtime, hash, bytes, spec.limits, &spec.given_at(0)).map(drop)
 }
 
 /// A problem with what was filled in, by the flag that fills it in.
@@ -398,7 +399,11 @@ pub(crate) async fn start<L: Log + Caches, I: Intake>(
 ) -> Result<Started, NotStarted> {
     let start = prepared.start(ask);
     let module = prepared.module.as_ref();
-    ninelives_start::start(log, intake, &start, module, ask.wait).await
+    // A module from a file was run on the settings before connecting.
+    let takes = |held: &Module| {
+        configured(held, &start).context("the cluster's copy of the entry's module")
+    };
+    ninelives_start::start_checked(log, intake, &start, module, ask.wait, takes).await
 }
 
 fn published(entry: &Entry) -> bool {
@@ -416,14 +421,16 @@ pub(crate) fn list_text(all: &[Kept]) -> String {
     for kept in all {
         let _ = writeln!(
             out,
-            "{:ids$}  {:categories$}  {}",
+            "{:ids$}  {:categories$}  {}{}",
             id(kept),
             category(kept),
-            escape(kept.entry.summary.as_bytes())
+            escape(kept.entry.summary.as_bytes()),
+            if published(&kept.entry) {
+                ""
+            } else {
+                " (can't be started yet)"
+            }
         );
-    }
-    if !all.iter().any(|k| published(&k.entry)) {
-        out.push_str("none can be started yet: their modules are not published\n");
     }
     out
 }
@@ -490,6 +497,12 @@ pub(crate) fn show_text(kept: &Kept) -> String {
         for ids in &program.one_of {
             let _ = writeln!(out, "  at least one of {} is needed", ids.join(", "));
         }
+        for [given, needed] in &program.then_needs {
+            let _ = writeln!(out, "  {given} needs {needed} too");
+        }
+        for [low, high] in &program.ordered {
+            let _ = writeln!(out, "  {high} is not less than {low}");
+        }
     }
     out
 }
@@ -497,7 +510,13 @@ pub(crate) fn show_text(kept: &Kept) -> String {
 /// What a setting takes.
 fn takes(setting: &Setting) -> String {
     match &setting.kind {
-        Kind::Text => "text".to_owned(),
+        Kind::Text if !setting.choices.is_empty() => {
+            format!("one of {}", setting.choices.join(", "))
+        }
+        Kind::Text => match setting.least {
+            Some(least) => format!("text, {least} characters or more"),
+            None => "text".to_owned(),
+        },
         Kind::Number { min, max, whole } => {
             let what = if *whole { "a whole number" } else { "a number" };
             match (min, max) {
@@ -514,6 +533,7 @@ fn takes(setting: &Setting) -> String {
         Kind::Field => "a field of the record, such as /value".to_owned(),
         Kind::Fields => "fields of the record, such as /name,/people/*/email".to_owned(),
         Kind::Pairs => "pairs, such as error=errors,warn=warnings".to_owned(),
+        Kind::Output => "an output's name, 1 to 64 of a-z, 0-9 and -".to_owned(),
         Kind::Json => "a JSON object".to_owned(),
     }
 }

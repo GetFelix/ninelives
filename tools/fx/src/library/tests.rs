@@ -7,8 +7,11 @@
 
 use std::path::PathBuf;
 
+use ninelives_reader::testing::{MemLog, run as on_paused_clock};
+use ninelives_start::writes::{Published, WriteError};
+
 use super::*;
-use crate::at::tests::{COUNTER, FAULTY, THRESHOLD};
+use crate::at::tests::{COUNTER, FAULTY, JOIN, THRESHOLD};
 use crate::config::parse;
 
 const ALERT: &str = "getfelix/threshold-alert";
@@ -54,10 +57,26 @@ fn file(name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
+/// [`manifest_of`] without the rule that above is not less than below, which
+/// leaves the module to say so.
+fn unordered(module: &[u8]) -> String {
+    let rule = "ordered = [[\"below\", \"above\"]]\n";
+    let text = manifest_of(module);
+    assert!(text.contains(rule));
+    text.replace(rule, "")
+}
+
 /// The alert's manifest, naming `module`.
 fn manifest_of(module: &[u8]) -> String {
     let text = SHIPPED.iter().find(|t| t.contains(ALERT)).unwrap();
-    text.replace(&"0".repeat(64), &felixd_core::module::hash(module))
+    naming(text, &felixd_core::module::hash(module))
+}
+
+/// `text`, a manifest with one program, naming the module `hash`.
+fn naming(text: &str, hash: &str) -> String {
+    let (before, rest) = text.split_once("\"sha256:").unwrap();
+    let (_, after) = rest.split_once('"').unwrap();
+    format!("{before}\"sha256:{hash}\"{after}")
 }
 
 #[test]
@@ -172,7 +191,11 @@ fn a_wrong_command_says_what_to_write() {
 fn every_problem_is_said_at_once_by_its_flag() {
     let mut ask = starting(&["--set", "for=3", "--set", "abvoe=8", "--in", "in=sys.specs"]);
     ask.app = "Not An App".to_owned();
+    let text = SHIPPED.iter().find(|t| t.contains(ALERT)).unwrap();
+    let entry = file("unpublished.toml", naming(text, &"0".repeat(64)).as_bytes());
+    ask.entry = Some(entry.display().to_string());
     let wrong = prepare(&ask).unwrap_err();
+    std::fs::remove_file(&entry).unwrap();
     assert!(wrong[0].contains("not published"), "{wrong:?}");
     // The name is wrong by itself, and so is the workload's id it makes.
     for (flag, times) in [
@@ -232,7 +255,7 @@ fn an_entry_and_its_module_come_from_files() {
 #[test]
 fn settings_the_module_refuses_are_refused_before_connecting() {
     let asking = |name: &str, module: &[u8], set: &[&str]| {
-        let entry = file(&format!("{name}.toml"), manifest_of(module).as_bytes());
+        let entry = file(&format!("{name}.toml"), unordered(module).as_bytes());
         let wasm = file(&format!("{name}.wasm"), module);
         let mut ask = starting(set);
         ask.entry = Some(entry.display().to_string());
@@ -256,24 +279,126 @@ fn settings_the_module_refuses_are_refused_before_connecting() {
     assert!(wrong[0].contains("takes none"), "{wrong:?}");
 }
 
+/// The entry names the module that the release ships, and it takes what the
+/// form gives it, names included.
+#[test]
+fn the_released_join_takes_its_two_streams_by_name() {
+    let wasm = file("join.wasm", JOIN);
+    let path = wasm.display().to_string();
+    let asking = |more: &[&str]| {
+        let id = "getfelix/join-streams";
+        let list = ["start", id, "--as", "shop", "--set", "key=/sku", "--module"];
+        match parse(&args(&[&list[..], &[path.as_str()], more].concat()), &env) {
+            Ok(Command::Library(Ask::Start(ask))) => prepare(&ask).map(drop),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (sales, products) = ("in=shop.sales", "reference=shop.products");
+    assert_eq!(asking(&["--in", sales, "--in", products]), Ok(()));
+    // One of them can be made with it, and the other is named.
+    assert_eq!(asking(&["--in", products]), Ok(()));
+    let wrong = asking(&[]).unwrap_err();
+    assert!(
+        wrong.len() == 1 && wrong[0].starts_with("--in reference: needs a stream there is"),
+        "{wrong:?}"
+    );
+    std::fs::remove_file(&wasm).unwrap();
+}
+
+/// An intake nothing may reach.
+struct Closed;
+
+impl Intake for Closed {
+    async fn put_module(&self, _: &str, _: Vec<u8>) -> Result<(), WriteError> {
+        panic!("it puts a module")
+    }
+
+    async fn publish_request(&self, _: Vec<u8>, _: u64) -> Result<Published, WriteError> {
+        panic!("it asks")
+    }
+}
+
+/// Without `--module` nobody ran it, and the cluster has a copy to run.
+#[test]
+fn settings_the_clusters_module_refuses_are_refused_before_asking() {
+    let entry = file("cluster.toml", unordered(THRESHOLD).as_bytes());
+    let mut ask = starting(&["--set", "above=10", "--set", "below=90"]);
+    ask.entry = Some(entry.display().to_string());
+    let prepared = prepare(&ask).unwrap();
+    std::fs::remove_file(&entry).unwrap();
+    let mut log = MemLog::default();
+    let admission =
+        br#"{"module":"a","input":"sys.intake","output":"wl.admission.out","state":"running"}"#;
+    log.cache.insert("admission".to_owned(), admission.to_vec());
+    let node = br#"{"version":"0","max_workloads":8,"held":1,"reads":12}"#;
+    let hash = felixd_core::module::hash(THRESHOLD);
+    for (cache, key, value) in [
+        ("nodes", "node-a", node.as_slice()),
+        ("modules", &hash, THRESHOLD),
+    ] {
+        let at = (cache.to_owned(), key.to_owned());
+        log.caches.insert(at, value.to_vec());
+    }
+    let started = on_paused_clock(start(&log, &Closed, &ask, &prepared));
+    let Err(NotStarted::Stopped(Stopped::Unasked(why))) = started else {
+        panic!("{started:?}")
+    };
+    let why = format!("{why:#}");
+    assert!(
+        why.starts_with("the cluster's copy of the entry's module: ")
+            && why.contains("every reading is an alert"),
+        "{why}"
+    );
+}
+
+/// The form says it by itself, so mission control does too.
+#[test]
+fn crossed_limits_are_said_at_the_setting() {
+    let wrong = prepare(&starting(&["--set", "above=10", "--set", "below=90"])).unwrap_err();
+    assert_eq!(
+        wrong,
+        ["--set above: is less than \"Alert below\" (below), which is 90"]
+    );
+}
+
 #[test]
 fn an_entry_fx_does_not_have_is_said() {
     let why = find("getfelix/none\u{1b}").unwrap_err();
     assert!(why.contains("no entry getfelix/none\\x1b"), "{why}");
 }
 
+/// All that fx ships, with `id` as it is before a release has its module.
+fn with_one_unpublished(id: &str) -> Vec<Kept> {
+    let mut all = shipped();
+    let kept = all.iter_mut().find(|k| k.entry.id.to_string() == id);
+    kept.unwrap().entry.programs[0].module = "0".repeat(64);
+    all
+}
+
 #[test]
 fn list_says_what_each_entry_does() {
-    let text = list_text(&shipped());
+    const MASK: &str = "getfelix/mask-fields";
+    let all = with_one_unpublished(MASK);
+    let text = list_text(&all);
     let line = text.lines().find(|l| l.starts_with(ALERT)).unwrap();
     assert!(
         line.contains("alerts") && line.contains("Writes an alert"),
         "{line}"
     );
-    assert!(text.ends_with("their modules are not published\n"));
-    let json: Value = serde_json::from_str(&list_json(&shipped())).unwrap();
+    // One that can't be started says so on its own line, and the others don't.
+    let off = |id: &str| {
+        let line = text.lines().find(|l| l.starts_with(id)).unwrap();
+        line.ends_with("(can't be started yet)")
+    };
+    assert!(!off(ALERT) && off(MASK), "{text}");
+    let json: Value = serde_json::from_str(&list_json(&all)).unwrap();
     assert_eq!(json["entries"].as_array().unwrap().len(), SHIPPED.len());
-    assert_eq!(json["entries"][0]["published"], false);
+    let published = |id: &str| {
+        let all = json["entries"].as_array().unwrap();
+        all.iter().find(|e| e["id"] == id).unwrap()["published"].clone()
+    };
+    assert_eq!(published(ALERT), true);
+    assert_eq!(published(MASK), false);
     assert_eq!(json["complete"], true);
 }
 
@@ -285,14 +410,22 @@ fn show_says_what_an_entry_reads_and_takes() {
         "  for: For at least\n",
         "when left out: 0s",
         "at least one of above, below is needed",
-        "can't be started yet",
+        "above is not less than below",
     ] {
         assert!(text.contains(says), "{says:?} in {text}");
     }
+    assert!(!text.contains("can't be started"), "{text}");
+    let kept = with_one_unpublished("getfelix/mask-fields");
+    let off = kept
+        .iter()
+        .map(show_text)
+        .find(|t| t.contains("mask-fields"));
+    let off = off.unwrap();
+    assert!(off.contains("can't be started yet"), "{off}");
     let json: Value = serde_json::from_str(&show_json(&find(ALERT).unwrap())).unwrap();
     assert_eq!(json["id"], ALERT);
     assert_eq!(json["programs"][0]["one-of"], json!([["above", "below"]]));
-    assert_eq!(json["published"], false);
+    assert_eq!(json["published"], true);
     // What only a cluster's own library says is not made up here.
     assert!(json.get("state").is_none() && json.get("since").is_none());
 }

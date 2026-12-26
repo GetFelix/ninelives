@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use anyhow::{Context, Result, anyhow, bail};
-use felixd_core::guest_settings::GuestSettings;
+use felixd_core::guest_names::Given as Told;
 use felixd_core::module::{self, Head};
 use felixd_core::output::{self, DEFAULT_NAME};
 use felixd_core::replay::{self, Initial, Start};
@@ -22,6 +22,7 @@ use felixd_core::spec::{Limits, SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names, node};
 use felixd_runtime::{Input, Runtime, Workload};
 
+use ninelives_reader::by_call::Given;
 use ninelives_reader::error::{Trimmed, failed, said};
 use ninelives_reader::path::{BadPath, StreamRef, rfc3339_micros, valid_id};
 use ninelives_reader::walk::{self, Log, ReadError, Rec};
@@ -29,7 +30,7 @@ use ninelives_reader::walk::{self, Log, ReadError, Rec};
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
 /// releases fx decodes records of.
-pub(crate) const LINKED: &str = "0.2.0-preview.4";
+pub(crate) const LINKED: &str = "0.2.0-preview.5";
 
 /// Where a replay stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,9 +104,10 @@ pub(crate) struct Replayed {
     pub(crate) steps: u64,
     /// Each module that ran, from the step it took over at.
     pub(crate) modules: Vec<(u64, String)>,
-    /// The settings the inputs ran under, from the first of them on, and from
-    /// each input that changed them. One empty entry for a workload with none.
-    pub(crate) settings: Vec<(u64, GuestSettings)>,
+    /// The settings and names the inputs ran under, from the first of them on,
+    /// and from each input that changed them. One empty entry for a workload
+    /// with neither.
+    pub(crate) given: Vec<(u64, Told)>,
     /// The input of a provisional upgrade the replay went past. No node steps
     /// that input until the upgrade is settled, so none has held this state.
     pub(crate) provisional: Option<u64>,
@@ -143,11 +145,10 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         Target::Time(micros) => Some(micros),
     };
     let taken = start.snapshot().map_or(0, |h| h.input_offset);
-    let settings = spec.settings_at(taken).clone();
     let mut under = vec![Under {
         from: first,
         module,
-        settings,
+        given: spec.given_at(taken),
     }];
     let ran = run_inputs(
         log,
@@ -168,7 +169,7 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
         last_time: ran.last_time,
         start,
         steps: ran.steps,
-        settings: settings_of(&under),
+        given: given_of(&under),
         modules: under.into_iter().map(|u| (u.from, u.module)).collect(),
         provisional: upgrades.provisional,
         other_abis,
@@ -176,21 +177,21 @@ pub(crate) async fn at<L: Log>(log: &L, id: &str, options: Options) -> Result<Re
     })
 }
 
-/// A module and settings that inputs ran under.
+/// A module, and what it was given, that inputs ran under.
 #[derive(Clone, Debug)]
 struct Under {
     /// The step they took over at.
     from: u64,
     module: String,
-    settings: GuestSettings,
+    given: Told,
 }
 
-/// The settings of `ran`, each from the first of the stretches that had them.
-fn settings_of(ran: &[Under]) -> Vec<(u64, GuestSettings)> {
-    let mut found: Vec<(u64, GuestSettings)> = Vec::new();
+/// What `ran` was given, each from the first of the stretches that had it.
+fn given_of(ran: &[Under]) -> Vec<(u64, Told)> {
+    let mut found: Vec<(u64, Told)> = Vec::new();
     for under in ran {
-        if found.last().is_none_or(|(_, last)| *last != under.settings) {
-            found.push((under.from, under.settings.clone()));
+        if found.last().is_none_or(|(_, last)| *last != under.given) {
+            found.push((under.from, under.given.clone()));
         }
     }
     found
@@ -521,10 +522,10 @@ pub(crate) async fn snapshots<L: Log>(
     let snaps_tail = tail(log, &snaps).await?;
     // A workload that never archived has no such stream. One whose spec
     // archives has it, so it is waited for.
-    let archive_tail = match log.tail(&archive).await {
-        Err(ReadError::NoStream) if spec.archive_every.is_none() => 0,
-        Ok(tail) => tail,
-        Err(_) => tail(log, &archive).await?,
+    let archive_tail = match walk::known_tail(log, &archive).await {
+        Ok(Some(tail)) => tail,
+        Ok(None) if spec.archive_every.is_none() => 0,
+        _ => tail(log, &archive).await?,
     };
     let mut found = Vec::new();
     // The archive first: the sort keeps equals in order and the nearest
@@ -614,21 +615,24 @@ async fn cached<L: Log>(log: &L, cache: &str, key: &str) -> Result<Option<Vec<u8
         })
 }
 
-/// A fresh instance of module `hash` under `limits`, given `settings`.
-/// Settings decide what a module makes of an input as its code does, so every
-/// instance here is made with those of the input it runs from.
+/// A fresh instance of module `hash` under `limits`, given its settings and
+/// names. They decide what a module makes of an input as its code does, so
+/// every instance here is made with those of the input it runs from.
 pub(crate) fn instance(
     runtime: &Runtime,
     hash: &str,
     bytes: &[u8],
     limits: Limits,
-    settings: &GuestSettings,
+    given: &Told,
 ) -> Result<Workload> {
     let workload = runtime
-        .load_with(bytes, limits, settings)
+        .load_with(bytes, limits, given)
         .map_err(|e| anyhow!("load module {hash}: {e}"))?;
     if let Some(failure) = workload.failure() {
-        bail!("module {hash} fails on its settings: {}", failure.message);
+        bail!(
+            "module {hash} fails on what it is given: {}",
+            failure.message
+        );
     }
     Ok(workload)
 }
@@ -647,7 +651,7 @@ pub(crate) fn hand_over(from: &mut Workload, next: &mut Workload, at: u64) -> Re
 }
 
 /// Loads the module of input `at` into a fresh instance under `spec`'s limits
-/// and the settings in force there.
+/// and what it is given there.
 async fn load<L: Log>(
     log: &L,
     runtime: &Runtime,
@@ -656,7 +660,7 @@ async fn load<L: Log>(
 ) -> Result<Workload> {
     let hash = spec.module_at(at);
     let bytes = module_bytes(log, hash).await?;
-    let mut workload = instance(runtime, hash, &bytes, spec.limits, spec.settings_at(at))?;
+    let mut workload = instance(runtime, hash, &bytes, spec.limits, &spec.given_at(at))?;
     workload.set_effects(spec.effects.clone());
     Ok(workload)
 }
@@ -723,7 +727,8 @@ async fn start<L: Log>(
     })
 }
 
-/// The upgrades a replay has yet to reach: a new module, new settings or both.
+/// The upgrades a replay has yet to reach: a new module, new
+/// settings, new names or several of them.
 struct Upgrades {
     runtime: Runtime,
     id: String,
@@ -738,8 +743,8 @@ struct Pending {
     at: u64,
     hash: String,
     module: Vec<u8>,
-    /// All the settings in force from `at` on.
-    settings: GuestSettings,
+    /// All the settings and names in force from `at` on.
+    given: Told,
     from_start: bool,
     provisional: bool,
 }
@@ -758,7 +763,7 @@ impl Upgrades {
                 at: upgrade.at,
                 hash: upgrade.module.clone(),
                 module: module_bytes(log, &upgrade.module).await?,
-                settings: spec.settings_at(upgrade.at).clone(),
+                given: spec.given_at(upgrade.at),
                 from_start: upgrade.from_start,
                 provisional: upgrade.provisional,
             });
@@ -781,8 +786,8 @@ impl Upgrades {
             .fold(0, |sum, p| sum.saturating_add(p.at))
     }
 
-    /// Moves `workload` to the module and settings of each upgrade at or below
-    /// input `at` it has not reached yet, in order, as felixd does, also where
+    /// Moves `workload` to the module, settings and names of each upgrade at or
+    /// below input `at` it has not reached yet, in order, as felixd does, also where
     /// the module is the one already running: each restores the
     /// state of the one before it, or, from the start, builds its own.
     async fn reach<L: Log>(
@@ -808,7 +813,7 @@ impl Upgrades {
                 &upgrade.hash,
                 &upgrade.module,
                 limits,
-                &upgrade.settings,
+                &upgrade.given,
             )?;
             next.set_effects(workload.effects().clone());
             if upgrade.from_start {
@@ -834,7 +839,7 @@ impl Upgrades {
             ran.push(Under {
                 from,
                 module: upgrade.hash,
-                settings: upgrade.settings,
+                given: upgrade.given,
             });
         }
         Ok(())
@@ -956,6 +961,19 @@ impl StepInput {
             publisher,
             response: None,
         }))
+    }
+
+    /// Which call it may belong to, as the step at `at`.
+    pub(crate) fn given(&self, at: u64) -> Given {
+        match &self.response {
+            Some(response) => Given::answer(at, response.request.header),
+            None => Given::record(
+                at,
+                self.publisher.as_deref(),
+                self.key.as_deref(),
+                &self.payload,
+            ),
+        }
     }
 
     pub(crate) fn as_input(&self) -> Input<'_> {

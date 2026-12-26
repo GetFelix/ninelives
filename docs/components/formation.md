@@ -1,9 +1,15 @@
 # Cluster formation
 
-Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided). Slices 2 and 3
+Status: **Accepted**, 2026-12-25, with the picks under [Decided](#decided); amended and
+accepted the same day by Gabriel for [a storage machine joined after
+formation](#a-storage-machine-joined-after-formation) (pick 5). Slices 2 and 3
 are built (the issuer, the join's checks, `fx issuer form` and `nl-form`), and slice 4's
 services are in the production image, `nl-form` and a broker for each role among them; only
-a qemu formation (slice 5) shows them working together. Part of
+a qemu formation (slice 5) shows them working together. Slice 6 is built:
+the issuer's assertions for operators, `fx cluster token` and
+`fx cluster init`, with the operator's client certificate from `nl-people`
+([Operators' Felix access](#operators-felix-access)); `nl-people` is not in
+the issuer image yet ([issuer design](issuer.md#nl-people-beside-the-issuer)). Part of
 [#6](https://github.com/GetFelix/ninelives/issues/6) (Felix and felixd in
 the image) and the formation row of the join design's
 [Changes this design needs elsewhere](join.md#changes-this-design-needs-elsewhere).
@@ -195,21 +201,23 @@ on every member and no machine composes it:
 | `idp_issuers` | One entry: `issuer` the cluster's issuer name, `audiences` the control-plane name, `jwks` the active and standby assertion public keys, `single_use_jti: true`, `max_token_lifetime_seconds: 60`, `claim_mappings` `sub` and `groups` |
 | `initial_admin_principals` | `group:<issuer name>#operators` |
 | `groupings` | `group:<issuer name>#felixd` to felixd's node role, `role:felixd.default.node` (NineLives runs felixd in the `default` namespace, [felixd-contract.md](../felixd-contract.md)); `group:<issuer name>#broker` to `role:ninelives.broker`; `group:<issuer name>#operators` to `role:ninelives.operator`; for each founding node, `group:<issuer name>#node-<id>` to `role:node-<id>` |
-| `policies` | `node.view` over `cluster:*` for `role:ninelives.broker`, which a broker's credential needs for Felix's catalog feeds; `tenant.manage`, `node.view` and `node.manage` over `cluster:*` for `role:ninelives.operator`; `node.manage` over `node:<id>` for each founder's `role:node-<id>`. Felix lets only the bootstrap write cluster-scope rules ([Felix control plane](https://github.com/GetFelix/felix/blob/v0.8.1/docs/control-plane.md#metadata-api-authorization), "Day 0"), so they are here or nowhere |
+| `policies` | `node.view` over `cluster:*` for `role:ninelives.broker`, which a broker's credential needs for Felix's catalog feeds; `tenant.manage`, `node.view`, `node.manage`, `rbac.policy.manage` and `rbac.assignment.manage` over `cluster:*` for `role:ninelives.operator` (the last two for node grants after formation: [below](#a-storage-machine-joined-after-formation)); `node.manage` over `node:<id>` for each founder's `role:node-<id>`. Felix lets only the bootstrap write cluster-scope rules ([Felix control plane](https://github.com/GetFelix/felix/blob/v0.8.1/docs/control-plane.md#metadata-api-authorization), "Day 0"), so they are here or nowhere |
 
 felixd's node role gets its policies from `felixd init` (below); a
 grouping may name a role before it has policies.
 
-**Open: storage nodes joined after formation.** The join design has the
-operator's token command grant `node.manage` over `node:<id>` to a new
-storage node's group. Felix writes a policy only for a caller with
-`rbac.policy.manage` over the rule's object, and a node scope is contained
-by no other scope, `cluster:*` included, so after the bootstrap nobody may
-be able to write that rule. Slice 5's qemu test with a storage machine
-settles it against Felix 0.8.1. If it holds, the fix is a Felix change (a
-cluster-scope rule allowing node grants), not a broader broker role: a
-broker that can manage every node is what Felix's node scope exists to
-prevent.
+**Open: how soon felixd starts after `felixd init`.** Felix refuses an
+exchange that would give a token with no permissions (403, "no
+permissions"), so until `felixd init` every machine's `renew-felixd` is
+refused, and each try costs an assertion. It waits longer after each, up to
+an hour, so felixd on a machine may start up to an hour after `felixd init`,
+and after about half an hour the issuer's `assertions` alert goes off. One
+way out is a permission of no use to anyone in the seed for felixd's role,
+so that the first exchange works and a refresh picks up what `felixd init`
+adds.
+
+**Storage machines joined after formation.** Settled on 2026-12-25:
+[A storage machine joined after formation](#a-storage-machine-joined-after-formation).
 
 The bootstrap listener stays on after formation, on loopback, because the
 init cannot change a running service's environment and a restart to drop
@@ -270,6 +278,76 @@ The broker therefore no longer exits at start for want of its address once a
 real Issued answer is in place. An unprovisioned machine still starts
 neither, since both need the role and the join's values.
 
+## A storage machine joined after formation
+
+Accepted on 2026-12-25 by Gabriel (pick 5 under [Decided](#decided)).
+
+A storage machine's broker registers only with `node.manage` over its own
+node. A founder's comes from the seed. A storage machine made after
+formation gets its grant from the operator's token command: `fx issuer
+make-token storage` writes, at the control plane and before it asks for
+the token, `node.manage` over `node:<id>` for `role:node-<id>`, then the
+grouping of `group:<issuer name>#node-<id>` to `role:node-<id>`. That is
+the shape the seed uses for a founder, and fx writes nothing else
+([fx](fx.md#fx-issuer)).
+
+**What Felix needs for that.** Felix 0.8.1 writes a rule only for a caller
+with `rbac.policy.manage` over a scope holding the rule's object, and
+assigns a role only for a caller with `rbac.assignment.manage` over a
+scope holding every object the role's rules name
+(felix-controlplane-service, `auth/admin.rs` and
+`auth/rbac/authorize.rs`). This design first said that a node scope is
+held by no other scope, `cluster:*` included. That was wrong: Felix's
+`object_within_scope` lets `cluster:*` hold every `node:<id>`, which is
+what an operator managing the fleet holds. What was missing was the right
+itself. Felix's bootstrap gives the tenant's initial admins, the
+operators, `rbac.policy.manage` and `rbac.assignment.manage` over
+`tenant:<t>` only, which holds no node, and only the bootstrap writes a
+cluster-scope rule. So after formation nobody could write a node grant.
+
+**The pick.** The seed gives `role:ninelives.operator`
+`rbac.policy.manage` and `rbac.assignment.manage` over `cluster:*`,
+beside the `tenant.manage`, `node.view` and `node.manage` it already
+had there. Nothing else changes: no other right, scope or role, and no
+machine's group holds either right (the seed's tests check its role
+table, and the qemu formation test checks that a storage machine's own
+token is refused when it tries to write a rule or a grouping).
+
+**The cost, as accepted.** The two rights are not limited to node grants.
+A stolen operator token can grant any cluster-wide right, to itself or
+anyone, such as managing tenants or reading the audit log, and can write
+any cluster-scope rule or grouping. What already bounds an operator
+token still does: it is useless without the operator's client
+certificate and its key (S10), its access token lives 15 minutes, and
+removing the operator revokes `op/<name>` in Felix ([Operators' Felix
+access](#operators-felix-access)). A stolen operator token already held
+tenant admin and `tenant.manage`, `node.view` and `node.manage` over the
+cluster before this.
+
+**Until Felix has a narrower right.** The right Felix should have is one
+that lets a caller grant one node's `node.manage` only to that node's own
+group, and nothing over any other object. Once Felix has it, the operator
+role should hold that right in place of these two, and the seed should
+drop them.
+
+**fx does not read first.** An operator's `rbac.view` is over the tenant,
+and Felix lists a rule over a node, and a grouping to a role whose rules
+name one, only to a caller who can view a scope holding the node. So fx
+cannot see whether the grant is there, and a second run writes the rule
+and the grouping again. Felix keeps every copy it is given; a copy grants
+nothing the first did not, and removing a rule or a grouping removes every
+copy. Giving operators `rbac.view` over `cluster:*` to avoid that would be
+a third cluster-scope right for no gain in safety, so it was left out.
+
+Other ways that were weighed:
+
+- A broker role with `node.manage` over `cluster:*`: a broker that can
+  manage every node is what Felix's node scope exists to prevent.
+- Writing grants at the bootstrap for nodes not made yet: the bootstrap
+  runs once per tenant, and the issuer cannot know later node ids.
+- Waiting for the narrow Felix right: until then no storage machine could
+  join after formation, so a cluster could not grow its storage.
+
 ## Operators' Felix access
 
 Formation, `felixd init`, granting a new storage node, revoking a
@@ -288,6 +366,37 @@ end a refresh chain Felix already gave them; the operator tool's removal
 also revokes `op/<name>` in Felix, as revocation already does for
 machines.
 
+Built ([issuer design](issuer.md#assertions), [fx](fx.md#fx-cluster)):
+
+- The issuer reads an Assert's client certificate as Admin does, against
+  the operator list, before the machine checks. A removed operator's key,
+  or any listed key once the list has run out, is refused `token_refused`.
+  The count is per `op/<name>`, 24 a day, with the `assertions` alert on the
+  sixth.
+- `fx cluster token --audience controlplane|broker` keeps the operator's
+  token good and prints its file; `fx cluster init` gets both and runs
+  `felixd init` with them; `fx issuer remove-operator` removes at the
+  issuer, then at `nl-people`, then revokes `op/<name>` in Felix.
+- Both `fx cluster` commands first get the operator's client certificate
+  from `nl-people` (below) and keep it beside the tokens as
+  `operator.pem`, asking for a new one when it has less than 10 minutes
+  left.
+- **Where an operator's refresh token lives.** A machine's helper writes
+  its tokens and leaves refreshing to its service (felix-tokens.md). On a
+  person's computer fx is the only user of its files, so fx refreshes. It
+  keeps one chain per audience in `<token-dir>/<tenant>/`, by default
+  `$XDG_STATE_HOME/ninelives-fx` or `~/.local/state/ninelives-fx`:
+  `controlplane.jwt`, `controlplane.refresh`, `broker.jwt` and
+  `broker.refresh`. The directories are 0700 and the files 0600, the user's
+  own, refused otherwise; each is replaced whole, the refresh token first.
+  A lock file keeps two fx from spending one refresh token. A refresh whose
+  answer was lost is set aside, never sent again, since Felix ends a chain
+  when a spent token comes back. Why keep it at all: an exchange's access
+  token lives no longer than its assertion, 60 seconds, and without a
+  refresh token every command costs an assertion, which the issuer alerts
+  on at six a day. The refresh chain lasts as long as Felix's refresh
+  lifetime (30 days by default), so removal revokes it in Felix.
+
 **An operator's client certificate.** The control plane and the brokers
 take the exchange, and every refresh and call after it, only over a client
 certificate issued to the token's principal (S10): for an operator,
@@ -298,7 +407,8 @@ handshake; `nl-issuer` signs none ([sign-in, Operators'
 certificates](sign-in.md#operators-certificates), amended 2026-12-25). The
 operator tool gets a new one when the one it holds has less than 10
 minutes left, and sends a new operator list and Remove operator to
-`nl-people` as well as the issuer.
+`nl-people` as well as the issuer. `fx cluster` and `fx issuer
+remove-operator` do.
 
 ## `felixd init`
 
@@ -328,6 +438,7 @@ sequenceDiagram
     Note over C: renew-broker: exchange, broker starts
     O->>I: Assert (operators)
     O->>C: fx cluster init (felixd init)
+    O->>C: storage node's grant (fx issuer make-token storage)
     S->>I: join (storage token, with its address)
     Note over S: renew-broker, renew-felixd: exchange; broker, felixd start
 ```
@@ -345,7 +456,8 @@ New assets and where they sit:
 | Founding set, member numbers, addresses | Issuer registry | Operators, through Form and token commands |
 | Seed | `credentials/form/` on founding members | `form`'s group; the join writes it, and `nl-form`'s Landlock rules only read it |
 | Operator assertions | The issuer, per Admin connection | Listed operators |
-| An operator's client certificate, one hour | `nl-people`, per Certify ([sign-in](sign-in.md#operators-certificates)); the operator's own computer | The holder of that operator's listed key |
+| An operator's Felix tokens | fx's token directory on the operator's own computer, 0700, files 0600 | That operator, with their client certificate's key |
+| An operator's client certificate, one hour | `nl-people`, per Certify ([sign-in](sign-in.md#operators-certificates)); `operator.pem` in fx's token directory | The holder of that operator's listed key |
 
 | Threat | What stops it |
 |---|---|
@@ -360,6 +472,8 @@ New assets and where they sit:
 | Bootstrap reached from the network | It listens on 127.0.0.1 only |
 | The issuer is compromised | It already yields every machine identity (0008, 0009). Formation adds the founding set and the seed, which are the same power: it could name its own machines as founders of a new cluster, but not take over a formed one, whose Raft group refuses unknown members |
 | An operator key is stolen | Removing the operator at the issuer and at `nl-people` stops new assertions and certificates; the tool also revokes the Felix principal. After revocation, what is left is the access token's own lifetime, 15 minutes by Felix's default, and a certificate already signed lasts an hour at most |
+| An operator's Felix token is stolen, with the key of their client certificate | It holds tenant admin and, over `cluster:*`, `tenant.manage`, `node.view`, `node.manage`, `rbac.policy.manage` and `rbac.assignment.manage`: so it can grant any cluster-wide right to anyone, such as managing tenants or reading the audit log, and write any cluster-scope rule or grouping (accepted 2026-12-25, [A storage machine joined after formation](#a-storage-machine-joined-after-formation)). Removing the operator revokes `op/<name>` in Felix, and the access token lives 15 minutes; grants it wrote stay until removed. A narrow Felix right for node grants should replace the two RBAC rights |
+| An operator's token files are copied off their computer | Felix binds the exchange and every refresh to the client certificate's principal, so the files alone are useless without that certificate's key, which is the operator's listed key. With the key as well, removing the operator revokes `op/<name>` in Felix, which ends the chain |
 | A founding member never comes up | The group does not form and nothing is written; the operator wipes and rejoins it, or issues new tokens and a new cluster. Form cannot be redone, deliberately |
 
 ## Slices
@@ -374,11 +488,29 @@ New assets and where they sit:
    `images/production/init.toml` with these settings, `nl-form`. *Built,*
    with the init's `connect_local` for `nl-form`, and the broker as a core
    and a storage service at their machines' fixed addresses ([A broker's own
-   address](#a-brokers-own-address)); the storage node grant waits on the
-   open point above.
+   address](#a-brokers-own-address)); the storage node grant is fx's, with
+   the operator role's cluster-scope rights ([A storage machine joined
+   after formation](#a-storage-machine-joined-after-formation)).
 5. A qemu test: one founding core machine and a test issuer, formed,
-   bootstrapped, a token exchanged; then three.
-6. Operator assertions at the issuer and `fx cluster init`.
+   bootstrapped, a token exchanged; then three. *Built:*
+   `scripts/formation_test.py`, CI's `formation` job, with one and
+   three founders and a storage machine. The issuer image is provisioned
+   through its config partition, the operator's steps go over its port,
+   and the machines join, are approved from their consoles, form, make the
+   tenant, exchange assertions, and the founders' brokers register at
+   their tokens' addresses. felixd's exchange gets as far as "no
+   permissions". What Felix does with the storage broker's
+   registration is reported, not checked, until the test makes its storage
+   machine after formation with fx's grant ([A storage machine joined after
+   formation](#a-storage-machine-joined-after-formation)). A storage
+   machine's own token is refused when it tries to write a rule or a
+   grouping, which the test checks. felixd's registration and a client's
+   record through a storage broker wait for `nl-people` in the issuer
+   image, which gives an operator the client certificate that `felixd init`
+   and a client's grants need.
+6. Operator assertions at the issuer and `fx cluster init`. *Built,*
+   with the operator's client certificate from `nl-people`, which waits
+   for the issuer image.
 7. Adding a core member after formation.
 
 ## Decided
@@ -415,3 +547,15 @@ Accepted on 2026-12-25 with the pick in each row; the other options are kept for
    with group `operators`, made tenant admin at formation. Why: the issuer
    is already the only identity provider and already knows the operators;
    anything else adds a second identity provider to trust.
+5. **A storage machine joined after formation.** Pick, accepted on
+   2026-12-25 by Gabriel: the operator role gets `rbac.policy.manage` and
+   `rbac.assignment.manage` over `cluster:*` in the seed, so an operator can
+   write a new storage machine's node grant, and fx writes only that one
+   node's `node.manage` rule and its grouping. Why: without it no storage
+   machine can join after formation, and Felix has no narrower right yet.
+   The cost: a stolen operator token can then grant any
+   cluster-wide right, such as managing tenants or reading the audit log.
+   The other ways are under [A storage machine joined after
+   formation](#a-storage-machine-joined-after-formation). Replace the two
+   rights with a narrow Felix right, granting one node's `node.manage` to
+   that node's own group only, once Felix has one.

@@ -208,16 +208,12 @@ pub fn stream() -> String {
 /// Every app, folded from admission's last [`SCAN`] records.
 pub async fn read<L: Log>(log: &L) -> Result<Apps, ReadError> {
     let stream = StreamRef::named(&stream());
-    let tail = match log.tail(&stream).await {
-        Ok(tail) => tail,
+    let Some(tail) = walk::known_tail(log, &stream).await? else {
         // Admission has answered nothing yet.
-        Err(ReadError::NoStream) => {
-            return Ok(Apps {
-                whole: true,
-                ..Apps::default()
-            });
-        }
-        Err(e) => return Err(e),
+        return Ok(Apps {
+            whole: true,
+            ..Apps::default()
+        });
     };
     let mut from = tail.saturating_sub(SCAN);
     let mut whole = from == 0;

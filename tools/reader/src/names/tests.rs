@@ -225,7 +225,7 @@ fn a_refusal_is_told_from_a_record_that_does_not_decode() {
         run(read(&log)).unwrap_err(),
         Unread::Read {
             what: OUT.to_owned(),
-            error: ReadError::NoStream,
+            error: ReadError::Unassigned,
         }
     );
     log.put(OUT, 0, b"not a record".to_vec());

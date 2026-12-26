@@ -100,6 +100,9 @@ pub struct Program {
     pub name: String,
     /// The module's sha256, 64 hex digits.
     pub module: String,
+    /// Whether the module goes by its own names, as one on workload contract
+    /// 0.6 does. Then the spec holds the names, each with what is behind it.
+    pub by_name: bool,
     /// The outputs felixd keeps for the run's page (a felixd view).
     pub view: Option<String>,
     /// All it can see, in the order of the names.
@@ -108,6 +111,11 @@ pub struct Program {
     pub settings: Vec<Setting>,
     /// Sets of settings of which at least one is given.
     pub one_of: Vec<Vec<String>>,
+    /// Pairs of number settings of which the first is not over the second,
+    /// when both are given.
+    pub ordered: Vec<[String; 2]>,
+    /// Pairs of settings: with the first given, the second is needed.
+    pub then_needs: Vec<[String; 2]>,
 }
 
 /// A name a program sees, and what is behind it. So far each is a stream the
@@ -138,6 +146,10 @@ pub struct Setting {
     pub required: bool,
     /// What the module does when the setting is left out, for the form to show.
     pub default: Option<String>,
+    /// Of a text, the fewest characters.
+    pub least: Option<u32>,
+    /// Of a text, all that it can be, when it isn't any text. Two at least.
+    pub choices: Vec<String>,
 }
 
 /// What a setting holds, and so which control the form shows.
@@ -160,6 +172,8 @@ pub enum Kind {
     Fields,
     /// `value=output` pairs, separated by commas.
     Pairs,
+    /// The name of one output: 1 to 64 of `a-z`, `0-9` and `-`.
+    Output,
     /// A JSON object, such as a schema.
     Json,
 }
@@ -173,6 +187,7 @@ impl Kind {
             Kind::Field => "field",
             Kind::Fields => "fields",
             Kind::Pairs => "pairs",
+            Kind::Output => "output",
             Kind::Json => "json",
         }
     }

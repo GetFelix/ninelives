@@ -625,6 +625,10 @@ struct Vm {
     /// until it starts the VM, so only the first time turns it off here.
     #[serde(default)]
     guest_off: bool,
+    /// How the last stop was asked for, while the VM is wanted off; a start
+    /// clears it.
+    #[serde(default)]
+    stop: Option<StopAsk>,
     /// What its record says is refused: that, or what is of one of its disks.
     says: Option<String>,
 }
@@ -1070,9 +1074,13 @@ impl Placement {
             _ if cloning => Err(Refusal::NotReady(name.clone())),
             Action::Reconfigure(ask) => self.reconfigure(&cause, &name, ask, step),
             Action::Start | Action::Stop(_) => {
-                let on = matches!(action, Action::Start);
+                let stop = match action {
+                    Action::Stop(ask) => Some(ask),
+                    _ => None,
+                };
                 if let Some(vm) = self.vm_mut(step, &name) {
-                    vm.on = on;
+                    vm.on = stop.is_none();
+                    vm.stop = stop;
                 }
                 Ok(Outcome::Changed)
             }
@@ -1375,6 +1383,7 @@ impl Placement {
             copy: None,
             refused: None,
             guest_off: false,
+            stop: None,
             says: None,
             ask,
         };
@@ -2016,7 +2025,9 @@ impl Placement {
         } else {
             // Its new disks are on their way. A start or stop does not wait
             // for them: it is written at once, on the spec the VM has.
-            vm.written.as_deref().and_then(|w| with_power(w, vm.on))
+            vm.written
+                .as_deref()
+                .and_then(|w| with_power(w, vm.on, vm.stop))
         };
         let Some(entry) = entry.filter(|e| vm.written.as_ref() != Some(e)) else {
             return;
@@ -2324,19 +2335,40 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         }
         map.insert("cloud_init".to_owned(), told);
     }
-    Ok(json!({"format": 1, "power": power(vm.on), "spec": spec}).to_string())
+    let mut entry = json!({"format": 1, "power": power(vm.on), "spec": spec});
+    set_stop(&mut entry, vm.on, vm.stop);
+    Ok(entry.to_string())
+}
+
+/// The stop's way and time beside an off power, only when it asked for one
+/// (vm-qemu's reconcile): an ordinary stop's entry stays as every driver
+/// reads it.
+fn set_stop(entry: &mut serde_json::Value, on: bool, stop: Option<StopAsk>) {
+    let Some(map) = entry.as_object_mut() else {
+        return;
+    };
+    match stop.filter(|s| !on && s.told()) {
+        Some(s) => {
+            map.insert("stop".to_owned(), json!(s));
+        }
+        None => {
+            map.remove("stop");
+        }
+    }
 }
 
 fn power(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
-/// `entry`, a VM's entry as [`vm_entry`] wrote it, with its power set.
-fn with_power(entry: &str, on: bool) -> Option<String> {
+/// `entry`, a VM's entry as [`vm_entry`] wrote it, with its power and stop
+/// set.
+fn with_power(entry: &str, on: bool, stop: Option<StopAsk>) -> Option<String> {
     let mut entry: serde_json::Value = serde_json::from_str(entry).ok()?;
     entry
         .as_object_mut()?
         .insert("power".to_owned(), json!(power(on)));
+    set_stop(&mut entry, on, stop);
     Some(entry.to_string())
 }
 

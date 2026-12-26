@@ -216,8 +216,11 @@ the volumes made for it; the rest are detached.
    machine at its length or longer and handed to it, and the machine's list
    with it. Order matters only through what was observed.
 3. **Start and stop.** The VM entry's power. A stop's `how` and `within_s`
-   are kept for the driver that reads them; the first driver powers down
-   and kills after its own limit. Neither waits for the disks of a
+   (an hour at most) go beside it as `stop` when the stop asked for
+   either: vm-qemu then kills at once for `forced`, or powers down and
+   kills after `within_s` in place of its own 120 s. An ordinary stop's
+   entry has no `stop`, so a driver from before reads it as it did, and a
+   start takes it away. Neither waits for the disks of a
    reconfigure under way: the power is written on the spec the VM has. A
    guest that powers itself off is a stop too: vm-qemu reports it
    (`"by": "guest"`), its entry is written off, and a start turns it on

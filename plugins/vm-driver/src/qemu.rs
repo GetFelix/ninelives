@@ -1320,6 +1320,16 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         self.end(id).await
     }
 
+    async fn force_off(&self, id: &VmId, _key: &ActionKey) -> Result<Verdict> {
+        // Stopping from the ask, as a power-down is: its exit was asked
+        // for, so it is no crash and nothing starts it again.
+        let now = self.now();
+        if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str()) {
+            vm.stopping.get_or_insert(now);
+        }
+        self.end(id).await
+    }
+
     async fn drain(&self, id: &VmId, epoch: u64, key: &ActionKey) -> Result<Verdict> {
         let now = self.now();
         if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str()) {

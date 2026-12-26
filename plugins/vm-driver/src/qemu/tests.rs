@@ -1227,3 +1227,20 @@ async fn a_guest_the_driver_holds_is_not_let_go_on_for_a_full_disk() {
     h.stands.lock().unwrap().clear();
     assert!(!h.see(&id).await.unwrap().full);
 }
+
+/// A forced stop kills QEMU at once, and its exit was asked for: no crash,
+/// no power button, and nothing starts it again.
+#[tokio::test]
+async fn a_forced_stop_is_no_crash() {
+    let (h, launcher) = host("force-off");
+    let id = spec().id;
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    assert_eq!(
+        h.force_off(&id, &key("force-off")).await.unwrap(),
+        Verdict::Done
+    );
+    assert_eq!(*launcher.0.powerdowns.lock().unwrap(), 0);
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: true, .. })).await;
+    assert_eq!(seen.crashes, 0);
+}

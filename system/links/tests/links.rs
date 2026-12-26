@@ -11,7 +11,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use nl_links::answer::Links;
 use nl_links::ask::Ask;
@@ -25,6 +25,7 @@ use nl_vm_images::present::Present;
 use nl_vm_images::{Entry, ImageId, Kind};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 const ANN: &str = "p:ann";
 const BEN: &str = "p:ben";
@@ -93,7 +94,7 @@ impl Records for Images {
 
 fn links() -> Links {
     Links {
-        signer: Signer {
+        signer: watch::channel(Some(Arc::new(Signer {
             endpoint: Endpoint {
                 host: "s3.example.net".to_owned(),
                 port: Some(9000),
@@ -103,7 +104,8 @@ fn links() -> Links {
             creds: Credentials::new("AKIDEXAMPLE", "not-a-secret"),
             prefix: "cluster-a".to_owned(),
             images_key: [7; 32],
-        },
+        })))
+        .1,
         random: SystemRandom::new(),
         now: || NOW,
     }

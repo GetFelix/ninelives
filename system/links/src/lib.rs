@@ -9,7 +9,9 @@
 //! - [`records`]: what the workload `images` says of the image.
 //! - [`answer`]: the links, sealed to the key in the request.
 //! - [`felix`]: the streams, the records and the answers' stream.
-//! - [`config`]: the bucket and where the keys are.
+//! - [`keys`]: the bucket and its key, and the images key, from the cluster's
+//!   stored passwords and keys.
+//! - [`config`]: what it is started with.
 //!
 //! It opens no connection to the bucket, keeps nothing, and has no state but
 //! its keys. Each storage machine's answers every request, so one that is away
@@ -21,6 +23,7 @@ pub mod answer;
 pub mod ask;
 pub mod config;
 pub mod felix;
+pub mod keys;
 pub mod records;
 
 /// The namespace's streams that `nl-links` reads and writes, beside admission's.

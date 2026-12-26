@@ -1,9 +1,12 @@
 //! How a machine's own services reach Felix (`nl-credentials`, `nl-figures`,
-//! `nl-tunnel`, `nl-links`): the environment that felixd's service has too, the token file,
-//! and the connection over mutual TLS.
+//! `nl-tunnel`, `nl-links`): the environment that felixd's service has too, the
+//! token file, and the connection over mutual TLS. `credentials` gets a stored
+//! password or key for one of them.
 
 #![deny(unsafe_code)]
 
+#[cfg(feature = "credentials")]
+pub mod credentials;
 pub mod log;
 
 use std::path::{Path, PathBuf};

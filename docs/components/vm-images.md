@@ -140,14 +140,31 @@ bucket"), with the same cipher and a layout a range read can follow:
 
 ### Signed links (`nl-links`)
 
-*Built, [`system/links`](../../system/links/): its keys come from files until it asks
-[`nl-credentials`](credentials.md) for them.*
+*Built, [`system/links`](../../system/links/).*
 
 `nl-links` runs on the storage machines, its own user, no capabilities,
-with the bucket's key and the cluster's images key from the cluster's
-secret source. It is backups' link service too ([vm-backup.md](vm-backup.md),
-"Keys and credentials"). It signs S3 requests with Signature Version 4's
+with the bucket's key and the cluster's images key. It is backups' link service too
+([vm-backup.md](vm-backup.md), "Keys and credentials"). It signs S3 requests with Signature Version 4's
 query form, valid for 15 minutes, and opens no connection to the bucket.
+
+**Its keys** are two of the cluster's stored credentials ([credentials.md](credentials.md)),
+in the namespace `system`. It asks the core machines for them when it starts, and has them
+in memory only:
+
+| Name | Target | Value |
+|---|---|---|
+| `bucket` | `{"bucket": "https://<host>[:<port>]/<bucket>[/<prefix>]"}`, and no other bucket. Without a prefix it is `ninelives` | `<region>:<access key>:<secret key>` |
+| `images-key` | `{"cluster": "images-key"}` | 32 bytes, drawn on a core machine by `credential/make` |
+
+The address is the credential's target, so whoever may change where images go has to give the
+key again, and no key is ever used for another store. `nl-links` follows what the core
+machines say of the two. A new version of `bucket` is signed with within a second. Once every
+version is ended, it signs nothing. If a value can't be read, it says so in the init's log and
+goes on with the one before.
+
+Of `images-key` it takes the **oldest** version that isn't ended. Each image's key is wrapped
+with it, and no record says with which version, so a second version would open none of the
+images there are. `credential/end` refuses the first ([credentials.md](credentials.md)).
 
 A machine asks on `plg.vm.images.links.read`, on which only compute machines' storage-local
 may publish. A person asks through admission ([Requests](#requests)), whose decision says who

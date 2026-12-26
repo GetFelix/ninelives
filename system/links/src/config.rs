@@ -4,16 +4,23 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::PathBuf;
 
-use nl_machine_felix::{ENVIRONMENT, Felix};
+use nl_credentials::target::Service;
+use nl_machine_felix::credentials::Asks;
+use nl_machine_felix::{ENVIRONMENT, Felix, INCARNATION, incarnation};
 use nl_vm_backup::links::Signer;
 use nl_vm_backup::service::{self, MAX_CONFIG_FILE, MAX_SECRET_FILE};
 
 pub fn usage() -> String {
     format!(
         "\
-usage: nl-links --bucket FILE
+usage: nl-links --trust DIR
+       nl-links --bucket FILE
 
-  --bucket FILE  where the images are, a name and a value to a line:
+  --trust DIR    asks the core machines for the bucket's key and the images key,
+                 the credentials `bucket` and `images-key` in the namespace, and
+                 takes the answer that chains to DIR/credentials.pem
+  --bucket FILE  for a cluster that stores no keys: where the images are, a name
+                 and a value to a line:
 
     endpoint s3.example.net
     port 9000
@@ -26,14 +33,23 @@ usage: nl-links --bucket FILE
 
 port is 443 if not given. The images key is 64 hex digits.
 
-From the environment: {ENVIRONMENT}."
+From the environment: {ENVIRONMENT}. With --trust also FELIXD_NODE_ID, the
+machine's name, and {INCARNATION}, which joining of the cluster it is by."
     )
 }
 
 #[derive(Debug)]
 pub struct Config {
-    pub bucket: PathBuf,
+    pub keys: Keys,
     pub felix: Felix,
+}
+
+/// Where the keys come from.
+#[derive(Debug)]
+pub enum Keys {
+    Stored(Asks),
+    /// The bucket's file.
+    Files(PathBuf),
 }
 
 impl Config {
@@ -41,24 +57,42 @@ impl Config {
         args: impl IntoIterator<Item = String>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Config, String> {
-        let mut bucket = None;
+        let (mut trust, mut bucket) = (None, None);
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
+            let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
-                "--bucket" => bucket = Some(args.next().ok_or("--bucket needs a value")?.into()),
+                "--trust" => trust = Some(PathBuf::from(value()?)),
+                "--bucket" => bucket = Some(PathBuf::from(value()?)),
                 _ => return Err(format!("no argument is called {arg}")),
             }
         }
-        Ok(Config {
-            bucket: bucket.ok_or("--bucket is not given")?,
-            felix: Felix::from(env)?,
-        })
+        let keys = match (trust, bucket) {
+            (Some(trust), None) => Keys::Stored(Asks {
+                node: env("FELIXD_NODE_ID")
+                    .filter(|node| !node.is_empty())
+                    .ok_or("FELIXD_NODE_ID is not set")?,
+                incarnation: incarnation(&env)?,
+                service: Service::Links,
+                root: trust.join("credentials.pem"),
+            }),
+            (None, Some(file)) => Keys::Files(file),
+            _ => return Err("it takes either --trust or --bucket".to_owned()),
+        };
+        let felix = Felix::from(env)?;
+        // It signs its asks with the certificate.
+        if matches!(keys, Keys::Stored(_)) && felix.identity.is_none() {
+            return Err("FELIX_CLIENT_CERT_FILE is not set".to_owned());
+        }
+        Ok(Config { keys, felix })
     }
+}
 
-    /// The bucket and the keys, from the files. What is wrong with a key's file
-    /// is said without what is in it.
-    pub fn signer(&self) -> Result<Signer, String> {
-        let text = read(&self.bucket.display().to_string(), MAX_CONFIG_FILE)?;
+impl Keys {
+    /// The bucket and the keys, from the files at `bucket`. What is wrong with
+    /// a key's file is said without what is in it.
+    pub fn from_files(bucket: &std::path::Path) -> Result<Signer, String> {
+        let text = read(&bucket.display().to_string(), MAX_CONFIG_FILE)?;
         let text = String::from_utf8(text).map_err(|_| "the bucket's file is not UTF-8")?;
         let said = |why: service::UsageError| why.to_string();
         let [

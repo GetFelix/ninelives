@@ -3,12 +3,13 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use nl_vm_backup::links::{Facts, Signer, State};
+use nl_vm_backup::links::{Facts, State};
 use nl_vm_images::links::{Answer, What, reply, seal};
 use ring::rand::SystemRandom;
 use tokio::time::{Instant, sleep};
 
 use crate::ask::Ask;
+use crate::keys::Now;
 use crate::records::{Records, find};
 
 /// How long a person's request waits for the records to show what they did just
@@ -18,7 +19,7 @@ const LOOK: Duration = Duration::from_millis(250);
 
 /// What signs and seals.
 pub struct Links {
-    pub signer: Signer,
+    pub signer: Now,
     pub random: SystemRandom,
     /// The time, in Unix seconds.
     pub now: fn() -> i64,
@@ -55,9 +56,10 @@ impl Links {
             state: found.state.as_ref(),
         };
         let now = (self.now)();
-        let answer = self
-            .signer
-            .answer(&ask.request, &ask.who, facts, now, &self.random);
+        // Nobody is told, as they ask again and the next key may be there then.
+        let signer = self.signer.borrow().clone();
+        let signer = signer.ok_or_else(|| anyhow!("the keys were ended"))?;
+        let answer = signer.answer(&ask.request, &ask.who, facts, now, &self.random);
         Ok(answer)
     }
 }

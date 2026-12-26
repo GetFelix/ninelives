@@ -9,11 +9,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result};
 use nl_links::answer::Links;
 use nl_links::ask::Ask;
-use nl_links::config::{Config, usage};
+use nl_links::config::{Config, Keys, usage};
 use nl_links::felix::{Bus, decision_in};
+use nl_links::keys;
 use nl_machine_felix::log::{Log, Trouble};
+use nl_vm_backup::links::Signer;
 use ring::rand::SystemRandom;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 const LOG: Log = Log("nl-links");
 
@@ -24,8 +26,14 @@ const AT_ONCE: usize = 32;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let config = Config::from(std::env::args().skip(1), |key| std::env::var(key).ok());
-    let signer = config.and_then(|config| Ok((config.signer()?, config)));
-    let (signer, config) = match signer {
+    let signer = config.and_then(|config| {
+        let signer = match &config.keys {
+            Keys::Files(bucket) => Some(Arc::new(Keys::from_files(bucket)?)),
+            Keys::Stored(_) => None,
+        };
+        Ok((watch::channel(signer), config))
+    });
+    let ((to, signer), config) = match signer {
         Ok(both) => both,
         Err(why) => {
             LOG.say(&format!("{why}\n\n{}", usage()));
@@ -40,9 +48,25 @@ async fn main() -> ExitCode {
     // Each goes on whatever happens to the other.
     tokio::join!(
         serve(&config, &links, From::People),
-        serve(&config, &links, From::Machines)
+        serve(&config, &links, From::Machines),
+        stored(&config, &to)
     );
     ExitCode::FAILURE
+}
+
+/// Gets the keys and keeps them up to date, if they are stored in the cluster.
+async fn stored(config: &Config, to: &watch::Sender<Option<Arc<Signer>>>) {
+    let Keys::Stored(asks) = &config.keys else {
+        return;
+    };
+    let mut trouble = LOG.trouble("the newest keys to sign links with aren't here");
+    let mut has = None;
+    loop {
+        let ended = keys::follow(&config.felix, asks, &mut has, to, &mut trouble).await;
+        if let Err(why) = ended {
+            tokio::time::sleep(trouble.wait(&why)).await;
+        }
+    }
 }
 
 /// Whose requests.
@@ -79,6 +103,9 @@ async fn follow(
         client: Arc::new(config.felix.connect().await?),
         felix: config.felix.clone(),
     });
+    // What was asked in the last two minutes is answered then.
+    let mut signer = links.signer.clone();
+    signer.wait_for(Option::is_some).await?;
     let mut requests = match from {
         From::People => bus.decisions(*next).await?,
         From::Machines => bus.machines().await?,

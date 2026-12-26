@@ -628,12 +628,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "nl-links"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
  "felixd-core",
+ "nl-credentials",
  "nl-machine-felix",
  "nl-vm-backup",
  "nl-vm-images",
@@ -648,6 +661,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+ "nl-credentials",
+ "rustls-pki-types",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

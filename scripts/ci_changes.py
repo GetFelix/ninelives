@@ -116,7 +116,7 @@ CRATES = {
     "links": re.compile(r"^(system/(credentials|links|machine-felix)|plugins/(vm-images|vm-backup))/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
     "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|vm-images|vm-placement|vm-qemu))/"),
-    "tunnel": re.compile(r"^(system/(tunnel|machine-felix)|plugins/net-bridge)/"),
+    "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),
     "vm_ha": re.compile(r"^plugins/vm-ha/"),

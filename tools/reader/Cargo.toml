@@ -24,6 +24,8 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 # The name service's paths, keys and tree, from the program's own crate, so a
 # client reads names by the rules the program writes them by (names.md).
 nl-names = { path = "../../system/names" }
+# What a quota is, from the crate that the controllers read it with.
+nl-quota = { path = "../../plugins/quota" }
 # A token's claims. Already under nl-names.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "sync", "time"] }

@@ -80,6 +80,12 @@ impl Request {
 /// `vm-placement` for VMs and volumes, `ipam` for networks, `images` for images.
 /// `None` for any other type.
 pub fn controller(kind: &str) -> Option<&'static str> {
+    if kind == "ninelives:volume/use-copy@1" {
+        return Some("volume-copies");
+    }
+    if kind == "ninelives:node/forget@1" {
+        return Some("vm-placement");
+    }
     let resource = kind.strip_prefix("ninelives:")?.split_once('/')?.0;
     match resource {
         "vm" | "volume" | "quota" => Some("vm-placement"),
@@ -250,6 +256,37 @@ pub async fn send_live<L: Log + Live, R: Requests, T>(
         }
     };
     send_with(control, intake, request, wait, found).await
+}
+
+/// Sends `request` and waits up to `wait` for admission's decision alone: for
+/// a request that nothing answers on a stream of its own. Returns the
+/// request's offset with it.
+pub async fn decide<L: Log, R: Requests>(
+    control: &L,
+    intake: &R,
+    request: &Request,
+    wait: Duration,
+) -> Result<(u64, Settled), Stopped> {
+    let nothing = async |_, _| Ok(None::<()>);
+    let found = send_with(control, intake, request, wait, nothing).await?;
+    let settled = match found.settled {
+        For::Refused {
+            decision,
+            reason,
+            word,
+            detail,
+        } => Settled::Refused {
+            decision,
+            reason,
+            word,
+            detail,
+        },
+        For::Granted { decision, .. } => Settled::Granted {
+            decision,
+            answer: None,
+        },
+    };
+    Ok((found.request, settled))
 }
 
 /// Publishes the request and waits for admission's decision, and once granted

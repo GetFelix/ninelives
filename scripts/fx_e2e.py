@@ -20,13 +20,15 @@ says it is older.
     calls to it (`fx grant`), which are made over TLS 1.3 only: a
     certificate made for the run, and a relay to the plain listener;
   - `felixd init` in namespace `system` with NineLives' admission (WASM DIR
-    holds admission.wasm, ipam.wasm, vm-placement.wasm, images.wasm
-    and tunnel.wasm, each a component), and the drivers of vm-qemu and storage-local
-    following vm-placement's view;
+    holds admission.wasm, ipam.wasm, vm-placement.wasm, volume-copies.wasm,
+    vm-ha.wasm, images.wasm and tunnel.wasm, each a component), and the drivers
+    of vm-qemu and storage-local following vm-placement's view. The one of
+    storage-replicated is named too, so that what it would report is a stream
+    there for volume-copies, but no machine here has one;
   - one felixd agent, which holds admission and copies the tenant's rules to
     it;
-  - `ipam`, `vm-placement`, `images` and `tunnel`, submitted through admission with
-    `felixd run`, with the inputs, settings and views that `fx cluster init
+  - `ipam`, `vm-placement`, `volume-copies`, `vm-ha`, `images` and `tunnel`,
+    submitted through admission with `felixd run`, with the inputs, settings and views that `fx cluster init
     --programs` starts them with (tools/fx/src/cluster/programs.rs).
 
 One principal, `p:dev`, is the operator, the agent and the person: the
@@ -201,11 +203,18 @@ def specs(wasm: pathlib.Path) -> list[list[str]]:
     """`felixd run` for each program, in the order and with the inputs,
     settings and views that `fx cluster init --programs` gives them."""
     return [
-        ["--id", "ipam", "--input", "wl.admission.out", "--input", "wl.vm-placement.out",
+        ["--id", "ipam", "--input", "wl.admission.out", "--input", "wl.vm-placement.out", "--input", "wl.vm-ha.out",
          "--set", "lease-seconds=3600", "--view", "out", str(wasm / "ipam.wasm")],
         ["--id", "vm-placement", "--input", "wl.admission.out", "--input", "wl.ipam.out",
          "--input", "wl.images.out", "--input", "obs.vm-qemu", "--input", "obs.storage-local",
+         "--input", "wl.volume-copies.out", "--input", "wl.vm-ha.out",
          "--set", f"issuer={ISSUER}", "--view", "desired", str(wasm / "vm-placement.wasm")],
+        ["--id", "volume-copies", "--input", "wl.admission.out", "--input", "wl.vm-placement.out",
+         "--input", "wl.vm-ha.out", "--input", "obs.storage-replicated",
+         "--set", f"issuer={ISSUER}", "--view", "desired", str(wasm / "volume-copies.wasm")],
+        ["--id", "vm-ha", "--input", "wl.vm-placement.out", "--input", "wl.volume-copies.out",
+         "--input", "wl.ipam.out", "--input", "obs.vm-qemu",
+         "--set", f"issuer={ISSUER}", "--view", "out", str(wasm / "vm-ha.wasm")],
         ["--id", "images", "--input", "wl.admission.out", "--view", "out", str(wasm / "images.wasm")],
         ["--id", "tunnel", "--input", "inputs.tunnel", "--set", f"issuer={ISSUER}", "--view", "out",
          str(wasm / "tunnel.wasm")],
@@ -466,6 +475,7 @@ class Cluster:
         if not within(UP_TIMEOUT_S, lambda: http("GET", f"http://127.0.0.1:{self.broker_metrics}/ready")[0] == 200):
             raise SystemExit("fx-e2e: the broker was not ready")
         drivers = [f"--grant-driver={p}=vm-placement" for p in PLUGINS]
+        drivers.append("--grant-driver=storage-replicated=volume-copies")
         self.felixd("init", "init", "--replication-factor", "1", "--copier", "p:dev", *drivers,
                     str(self.args.wasm / "admission.wasm"))
         drivers_file = []
@@ -502,7 +512,7 @@ class Cluster:
         for spec in specs(self.args.wasm):
             self.felixd(f"run-{spec[1]}", "run", "--replication-factor", "1", "--wait-secs", str(RUN_WAIT_S), *spec)
         log(f"up: broker 127.0.0.1:{self.quic}, control plane 127.0.0.1:{self.api} ({CP_NAME}:{self.api_tls} "
-            "with TLS), admission, ipam, vm-placement, images and tunnel submitted")
+            "with TLS), admission and every program submitted")
 
     def make_stream(self, stream: str, like: str) -> None:
         """Makes `stream` as `like` is, which `felixd init` made: what `fx
@@ -576,7 +586,7 @@ def main() -> int:
     r.add_argument("--felix", type=pathlib.Path, required=True, help="holds felix-broker and felix-controlplane")
     r.add_argument("--felixd", type=pathlib.Path, required=True)
     r.add_argument("--wasm", type=pathlib.Path, required=True,
-                   help="admission.wasm, ipam.wasm, vm-placement.wasm, images.wasm, tunnel.wasm")
+                   help="admission.wasm, and a module for each program")
     r.add_argument("--out", type=pathlib.Path, required=True)
     r.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()

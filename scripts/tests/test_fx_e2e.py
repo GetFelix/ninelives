@@ -127,7 +127,7 @@ class Specs(unittest.TestCase):
 
     def test_the_controllers_specs_are_the_readmes(self):
         readme = (REPO / "system" / "controllers" / "README.md").read_text()
-        # The table's columns: ipam, vm-placement, images, tunnel, apps.
+        # The table's columns: ipam, vm-placement, volume-copies, vm-ha, images, tunnel, apps.
         row = lambda name: re.search(rf"^\| {name} \|(.*)\|$", readme, re.M).group(1).split("|")  # noqa: E731
         inputs = [re.findall(r"`([^`]+)`", c) for c in row("Inputs")]
         views = [re.findall(r"`([^`]+)`", c) for c in row("View")]
@@ -135,7 +135,8 @@ class Specs(unittest.TestCase):
             given = [argv[i + 1] for i, a in enumerate(argv) if a == "--input"]
             self.assertEqual(given, ins, argv[1])
             self.assertEqual([argv[argv.index("--view") + 1]], view, argv[1])
-        self.assertEqual([a[1] for a in e2e.specs(pathlib.Path("/w"))], ["ipam", "vm-placement", "images", "tunnel"])
+        self.assertEqual([a[1] for a in e2e.specs(pathlib.Path("/w"))],
+                         ["ipam", "vm-placement", "volume-copies", "vm-ha", "images", "tunnel"])
 
 
 if __name__ == "__main__":

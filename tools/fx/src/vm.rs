@@ -170,7 +170,7 @@ pub(crate) fn parse(
             word => words.push(word),
         }
     }
-    let usage = "give fx vm create|start|stop|delete|reconfigure|describe <name>, or fx vm import \
+    let usage = "give fx vm create|start|stop|restart|delete|reconfigure|describe <name>, or fx vm import \
                  <file> --dry-run";
     let (word, name) = match words.as_slice() {
         [word, name] => (*word, vm_name(name)?),
@@ -192,7 +192,7 @@ pub(crate) fn parse(
         ],
         "reconfigure" => &["-f", "--vcpus", "--memory", "--if"],
         "delete" => &["--volumes"],
-        "stop" => &["--force", "--within"],
+        "stop" | "restart" => &["--force", "--within"],
         "start" | "describe" => &[],
         _ => return Err(usage.to_owned()),
     };
@@ -224,7 +224,7 @@ pub(crate) fn parse(
         },
         "reconfigure" => reconfigure(name, &flags)?,
         "start" => Ask::VmStart { name },
-        "stop" => stop(name, &flags)?,
+        "stop" | "restart" => stop(word, name, &flags)?,
         _ => Ask::VmDelete {
             volumes: match flags.volumes.as_deref() {
                 Some("keep") => AfterDelete::Keep,
@@ -266,9 +266,9 @@ fn create(name: &str, flags: &Flags) -> Result<Value, String> {
     Ok(body)
 }
 
-/// A stop: clean unless `--force`, within the driver's own time unless
+/// A stop, or a restart's stop: clean unless `--force`, within the driver's own time unless
 /// `--within` gives one, at most an hour as vm-qemu reads it.
-fn stop(name: String, flags: &Flags) -> Result<Ask, String> {
+fn stop(word: &str, name: String, flags: &Flags) -> Result<Ask, String> {
     let within_s = flags
         .within
         .as_deref()
@@ -285,10 +285,19 @@ fn stop(name: String, flags: &Flags) -> Result<Ask, String> {
                 .to_owned(),
         );
     }
-    Ok(Ask::VmStop {
-        name,
-        forced: flags.force,
-        within_s,
+    let forced = flags.force;
+    Ok(if word == "restart" {
+        Ask::VmRestart {
+            name,
+            forced,
+            within_s,
+        }
+    } else {
+        Ask::VmStop {
+            name,
+            forced,
+            within_s,
+        }
     })
 }
 

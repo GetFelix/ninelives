@@ -323,6 +323,7 @@ record names the volume's id, which is never used again, and a volume's
 | `/vol/<name>/state` | `observed`, key `storage-local.volume.<id>`: what storage-local's driver last saw (present, absent or deleted, its length, owner and machine) | No, as a VM's |
 | `/vol/<name>/spec` | `views`, key `vm-placement/desired/storage-local.volume.<id>`, in `system`: the machine, owning VM, length and image `vm-placement` asks for, once the volume is on a machine | Yes: `vm-placement`'s `desired` outputs keyed `storage-local.volume.<id>` |
 | `/vol/<name>/log` | `obs.storage-local`, in `system`, the events about that key | A stream, as a VM's |
+| The three, of a volume of two copies | `state` and `log` as above, by `storage-replicated.volume.<id>.<machine>` on `obs.storage-replicated`, of the machine that uses it; `spec` is `volume-copies`' record of the copies, `volume-copies/desired/storage-replicated.volume.<id>` | Not yet |
 
 vm-placement takes names of 1 to 64 of `a-z`, `0-9` and `-`, which are path
 segments. A record under any other name is left out of `/vol` and counted.

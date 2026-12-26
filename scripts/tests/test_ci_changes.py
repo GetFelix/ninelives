@@ -74,7 +74,7 @@ def arches(event: str, *files: str) -> list[str]:
 class Outputs(unittest.TestCase):
     def test_anything_but_a_pull_request_runs_everything(self):
         for event in ("push", "schedule", "workflow_dispatch"):
-            self.assertEqual(ran(event), {"run", "full", "compute", "sources", "guest_boot", "fx_cluster", *CRATES}, event)
+            self.assertEqual(ran(event), {"run", "full", "compute", "sources", "guest_boot", "fx_cluster", "failover", *CRATES}, event)
             self.assertEqual(arches(event), ["x86_64", "aarch64"])
 
     def test_docs_and_the_site_run_no_image_and_no_crate_job(self):
@@ -121,19 +121,19 @@ class Outputs(unittest.TestCase):
         # The name service is a workload of its own, in no image yet; fx and
         # mission control read names by the program's own crate.
         self.assertEqual(ran("pull_request", "system/names/src/decide.rs"), {"names", "fx", "mission_control"})
-        self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service", "links", "tunnel"})
-        self.assertEqual(ran("pull_request", "system/credentials-service/src/desk.rs"), {"credentials_service"})
+        self.assertEqual(ran("pull_request", "system/credentials/src/book.rs"), {"credentials", "credentials_service", "links", "tunnel", "admission", "fx", "mission_control"})
+        self.assertEqual(ran("pull_request", "system/credentials-service/src/desk.rs"), {"credentials_service", "fx"})
         self.assertEqual(ran("pull_request", "system/figures/src/fold.rs"), {"figures", "figures_service", "figures_workloads", "admission"})
         # fx's test holds the programs it starts to their specs there.
         self.assertIn("fx", ran("pull_request", "system/controllers/README.md"))
         self.assertEqual(ran("pull_request", "system/admission/src/vms.rs"), {"admission", "fx_cluster"})
-        self.assertEqual(ran("pull_request", "system/credentials-service/Cargo.lock"), {"credentials_service", "run"})
+        self.assertEqual(ran("pull_request", "system/credentials-service/Cargo.lock"), {"credentials_service", "fx", "run"})
         self.assertEqual(ran("pull_request", "system/figures-service/src/port.rs"), {"figures_service"})
         self.assertEqual(ran("pull_request", "system/links/src/ask.rs"), {"links", "fx"})
         self.assertEqual(ran("pull_request", "system/views/src/lib.rs"), {"links", "storage_local_driver", "vm_driver", "fx"})
         self.assertEqual(ran("pull_request", "system/figures-workloads/alerts/src/lib.rs"), {"figures_workloads"})
-        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers", "storage_replicated_driver"})
-        self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers"})
+        self.assertEqual(ran("pull_request", "plugins/volume-copies/src/record.rs"), {"volume_copies", "controllers", "fx_cluster", "storage_replicated_driver"})
+        self.assertEqual(ran("pull_request", "plugins/vm-ha/src/step.rs"), {"vm_ha", "controllers", "fx_cluster"})
         self.assertEqual(ran("pull_request", "plugins/storage-replicated/src/gate.rs"), {"storage_replicated", "storage_replicated_driver"})
         self.assertEqual(ran("pull_request", "security-relay/src/relay.rs"), {"security_relay"})
         self.assertEqual(ran("pull_request", "plugins/vm-driver/src/act.rs"), {"vm_driver"})
@@ -284,6 +284,10 @@ class Compute(unittest.TestCase):
                   "scripts/init-build.sh", "scripts/image_inventory.py", "images/seccomp/qemu.toml",
                   "images/seccomp/vm-qemu.toml", "images/profiles/compute/production/init.toml", ".github/workflows/ci.yml"):
             self.assertTrue({"run", "compute"} <= ran("pull_request", f), f)
+
+    def test_the_vm_cluster_test_runs_whole_when_it_changes(self):
+        self.assertTrue({"run", "compute", "failover"} <= ran("pull_request", "scripts/vm_cluster_test.py"))
+        self.assertNotIn("failover", ran("pull_request", "images/profiles/compute.toml"))
 
     def test_others_do_not(self):
         # Anything under kernel/ moves a pin and runs everything (`full`).

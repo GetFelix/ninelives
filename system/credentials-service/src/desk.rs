@@ -586,6 +586,8 @@ impl Desk {
                 "in": books.with(name, version, &taken.hash),
                 "for": taken.targets.to_json(),
                 "set_by": taken.by,
+                // Whoever set one sees by it whether theirs is the one.
+                "sealed": hex(&taken.hash),
             }),
         };
         if let (Value::Object(record), Value::Object(state)) = (&mut record, state) {

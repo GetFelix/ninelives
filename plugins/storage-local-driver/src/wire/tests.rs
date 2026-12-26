@@ -11,6 +11,7 @@ pub(crate) fn record(length: u64, owner: &str) -> Record {
         length,
         deleted: false,
         owner: Some(VolumeId::new(owner).unwrap()),
+        of_try: None,
         attach: 0,
         version: 0,
         attached: false,

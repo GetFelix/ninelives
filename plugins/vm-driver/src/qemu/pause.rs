@@ -141,8 +141,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         std::thread::Builder::new()
             .name("vm-pause".to_owned())
             .spawn(move || {
-                let how = hold(&path, until, stands, &asked);
-                drop(mark);
+                let how = hold(&path, until, stands, &asked, mark);
                 let _ = end.send(how);
             })?;
         stood.await??;
@@ -150,16 +149,20 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     }
 }
 
-/// The pause's thread: stops the guest, waits, and lets it go on.
+/// The pause's thread: stops the guest, waits, and lets it go on. `mark` is
+/// taken off before anybody hears how it ended, so whoever does can pause the
+/// VM again at once.
 fn hold(
     path: &Path,
     until: Instant,
     stands: oneshot::Sender<Result<()>>,
     asked: &Receiver<()>,
+    mark: Mark,
 ) -> Paused {
     let mut session = match open(path, until) {
         Ok(s) => s,
         Err(e) => {
+            drop(mark);
             let _ = stands.send(Err(e));
             return Paused::Broken;
         }
@@ -168,6 +171,7 @@ fn hold(
     let stopped = session.execute(Command::Stop);
     if stopped.is_err() || Instant::now() >= until {
         go_on(path, session);
+        drop(mark);
         let _ = stands.send(Err(match stopped {
             Err(e) => anyhow!("QMP: {e}"),
             Ok(_) => anyhow!("its disks took too long to flush"),

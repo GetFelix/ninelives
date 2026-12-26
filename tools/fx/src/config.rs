@@ -109,6 +109,11 @@ pub(crate) enum Command {
     Image(Box<crate::image::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx credential ...`: a stored password or key set, made, ended,
+    /// deleted or listed.
+    Credential(Box<crate::credential::Given>),
+    /// `fx credential recovery-key`.
+    RecoveryKey(Box<crate::credential::RecoveryKey>),
     /// `fx quota ls`: what each person has and may have. It reads only.
     QuotaList(Box<crate::quota::List>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
@@ -219,6 +224,15 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx image list [--json] [settings]
        fx image delete <name> [--store-ca <file>] [--wait-secs <n>] [--json]
              [settings]
+       fx credential set <name> --for <target>... [--note <text>]
+             [--credentials-root <file>] [--wait-secs <n>] [--json] [settings]
+       fx credential make <name> --for cluster=<key> [--bytes <n>]
+             [--wait-secs <n>] [--json] [settings]
+       fx credential ls [--json] [settings]
+       fx credential end <name> --version <n> [--wait-secs <n>] [--json]
+             [settings]
+       fx credential rm <name> [--wait-secs <n>] [--json] [settings]
+       fx credential recovery-key [--yes] control plane settings
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -384,6 +398,23 @@ also where that is more. set replaces the whole quota, so what it doesn't
 name is not limited. A person's own quota stands in place of everyone's. ls
 says what each person has, and may have.
 
+credential keeps passwords and keys for the cluster
+(docs/components/credentials.md), and shows none again. set asks for the value
+on the terminal, twice, or reads it from standard input, seals it here to the
+core machines' keys and sends that; --for says where it may go:
+iscsi=<ip>:<port>, ceph=<ip>:<port>,..., web=https://.../ or bucket=https://...,
+up to 8 of them. It becomes the next version. --credentials-root, or
+FX_CREDENTIALS_ROOT, is trust/credentials.pem of any machine of the cluster,
+which says whose keys to seal to. make has a core machine draw a key of the
+cluster's own. end stops one version and rm all of them. Each is signed with
+your own key (--cert-file and --key-file), sent in system, and waits up to 60
+seconds (or --wait-secs) for admission's decision and as long again for the core machines;
+more than half of them have to take it. It exits 1 when it was refused or
+somebody else set the version first, and 2 when it is not known yet or a
+machine that is away may still give the value out. recovery-key makes the key
+that opens every value without the cluster, prints it once and, with --yes,
+names it at the control plane, with an operator's token.
+
 vm create makes a VM and starts it once vm-placement has put it on a
 machine and made its new volumes there. --disk is new:<size>, a new volume,
 with ,image=<namespace>/<name>, ,name=<volume> or neither, or the name of a
@@ -429,7 +460,8 @@ vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
 volume.attach, volume.force, volume.snapshot, volume.rollback, network.create,
 network.change, network.delete, network.attach, network.lan, network.vlan,
 image.read, image.upload, image.delete, node.reboot, node.poweroff, node.forget,
-node.view, library.offer, app.start, app.stop, app.update,
+node.view, credential.set, credential.delete, credential.cluster,
+library.offer, app.start, app.stop, app.update,
 alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
 begins web-, and .* every one ('.' is any one character). An image is
@@ -565,6 +597,7 @@ pub(crate) fn parse(
                 .map(|g| Command::Grant(Box::new(g)));
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("credential") => return crate::credential::parse(args.as_slice(), env),
         Some("undo") => return crate::undo::parse(args.as_slice(), env),
         Some("image") => return crate::image::parse(args.as_slice(), env),
         Some("quota") => return crate::quota::parse(args.as_slice(), env),

@@ -30,5 +30,5 @@ from `nl-issuer`, one of the three killed and started again without its disk.
 In the production image it is the service `credentials` of a core machine
 (`images/production/init.toml`).
 
-**Not yet:** its streams on a new cluster, the requests in admission, and which box a volume
+**Not yet:** its streams on a new cluster, and which box a volume
 is on or which credential a workload binds, until which only `nl-links` gets an answer.

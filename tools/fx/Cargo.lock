@@ -1049,6 +1049,8 @@ dependencies = [
  "ninelives-join",
  "ninelives-reader",
  "ninelives-start",
+ "nl-credentials",
+ "nl-credentials-service",
  "nl-ipam",
  "nl-library",
  "nl-links",
@@ -1105,10 +1107,14 @@ name = "ninelives-start"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "felix-client",
  "felixd-core",
  "ninelives-reader",
+ "nl-credentials",
+ "nl-credentials-service",
  "nl-library",
+ "rustix",
  "serde_json",
  "tokio",
  "wasmparser 0.262.0",
@@ -1124,6 +1130,24 @@ dependencies = [
  "rustls-webpki",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "nl-credentials-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "felix-client",
+ "felixd-core",
+ "nl-credentials",
+ "nl-machine-felix",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

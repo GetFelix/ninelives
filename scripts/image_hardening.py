@@ -5,6 +5,8 @@ The kernel job runs the same checker on the config it resolves. This runs it
 again from the image job, on the .config of the kernel artifact the image was
 built from (the one the UKI's kernel came from, see check_image.py), with the
 same policy and exceptions, so a config that changed on the way fails here.
+NL_PROFILE's kernel profile (images/profiles/) changes the policy, as the
+kernel job's --profile does.
 
   image_hardening.py --kernel DIR --store DIR --work DIR [--arch x86_64]
 """
@@ -58,7 +60,8 @@ def main() -> int:
     tarball = args.store / "khc" / f"kernel-hardening-checker-{pin['version']}.tar.gz"
     checker = unpack_checker(tarball, pin, args.work)
 
-    policy = kc.load_policy(args.policy, args.arch)
+    kernel_profile = ic.target_profile()["kernel"]
+    policy = kc.load_policy(args.policy, args.arch, kernel_profile)
     cmdline, sysctl = args.work / "cmdline", args.work / "sysctl"
     cmdline.write_text(" ".join(policy.required) + "\n", encoding="utf-8")
     sysctl.write_text("".join(f"{k} = {v}\n" for k, v in policy.sysctl.items()), encoding="utf-8")
@@ -74,7 +77,7 @@ def main() -> int:
     exceptions = tomllib.loads(args.exceptions.read_text(encoding="utf-8")).get("exception", [])
     errors = list(policy.errors)
     errors += module_errors(config.read_text(encoding="utf-8"))
-    errors += kc.check_hardening(json.loads(run.stdout), exceptions, args.arch)
+    errors += kc.check_hardening(json.loads(run.stdout), exceptions, args.arch, kernel_profile)
     for e in errors:
         print(e, file=sys.stderr)
     if not errors:

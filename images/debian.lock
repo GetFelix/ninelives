@@ -1583,6 +1583,15 @@ architecture = "amd64"
 source = "apt"
 
 [[tools.package]]
+name = "libatomic1"
+version = "14.2.0-19"
+sha256 = "212b399aae2f7299203d261a57e49372e09565a9a5ea971905f94a3960366c05"
+archive = "debian"
+filename = "pool/main/g/gcc-14/libatomic1_14.2.0-19_amd64.deb"
+architecture = "amd64"
+source = "gcc-14"
+
+[[tools.package]]
 name = "libaudit-common"
 version = "1:4.0.2-2+deb13u1"
 sha256 = "b9d32e5ff04fd747aacb7d6b3ebbbbf734ddefb2f1695f0b1b2a4b5e51b1052e"
@@ -1608,6 +1617,15 @@ archive = "debian"
 filename = "pool/main/u/util-linux/libblkid1_2.41.5-0+deb13u1_amd64.deb"
 architecture = "amd64"
 source = "util-linux"
+
+[[tools.package]]
+name = "libbsd0"
+version = "0.12.2-2"
+sha256 = "e5a85986fa6bec3307ab1bc860736b478b331882bc45e17675a7bdf88eecb43a"
+archive = "debian"
+filename = "pool/main/libb/libbsd/libbsd0_0.12.2-2_amd64.deb"
+architecture = "amd64"
+source = "libbsd"
 
 [[tools.package]]
 name = "libbz2-1.0"
@@ -1691,6 +1709,15 @@ architecture = "amd64"
 source = "db5.3"
 
 [[tools.package]]
+name = "libdbus-1-3"
+version = "1.16.6-0+deb13u1"
+sha256 = "d31c57efd9f75dbc86732f016ef7fb244edd9d0908186aaeddc7b6fb9109ff99"
+archive = "debian-security"
+filename = "pool/updates/main/d/dbus/libdbus-1-3_1.16.6-0+deb13u1_amd64.deb"
+architecture = "amd64"
+source = "dbus"
+
+[[tools.package]]
 name = "libdebconfclient0"
 version = "0.280"
 sha256 = "25acadc8b394bc86d05df16e70975e523f8f839a7d8d6d5e22c1cafdcef741aa"
@@ -1716,6 +1743,15 @@ archive = "debian"
 filename = "pool/main/l/lvm2/libdevmapper1.02.1_1.02.205-2_amd64.deb"
 architecture = "amd64"
 source = "lvm2"
+
+[[tools.package]]
+name = "libedit2"
+version = "3.1-20250104-1"
+sha256 = "b002ea172b9c1e34a67bc497c523c67bb74c3f0a4e98113cb083990a1f1d3bfe"
+archive = "debian"
+filename = "pool/main/libe/libedit/libedit2_3.1-20250104-1_amd64.deb"
+architecture = "amd64"
+source = "libedit"
 
 [[tools.package]]
 name = "libexpat1"
@@ -1772,6 +1808,15 @@ architecture = "amd64"
 source = "libgcrypt20"
 
 [[tools.package]]
+name = "libglib2.0-0t64"
+version = "2.84.4-3~deb13u5"
+sha256 = "e2baf92c57d1db1753e5781a61450d9a01e7833c7bd2dfe87776a6811c11ecc2"
+archive = "debian"
+filename = "pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3~deb13u5_amd64.deb"
+architecture = "amd64"
+source = "glib2.0"
+
+[[tools.package]]
 name = "libgmp10"
 version = "2:6.3.0+dfsg-3"
 sha256 = "d0d0265eb01770f17afd0f7c8c0622f80479dcfbbe13653a0debeec61464e622"
@@ -1797,6 +1842,24 @@ archive = "debian"
 filename = "pool/main/n/nettle/libhogweed6t64_3.10.1-1_amd64.deb"
 architecture = "amd64"
 source = "nettle"
+
+[[tools.package]]
+name = "libicu76"
+version = "76.1-4"
+sha256 = "c1bf762996de9ecba9b9d871e4928a8090f023a3e9e7fa3240b3d90f892a01dc"
+archive = "debian"
+filename = "pool/main/i/icu/libicu76_76.1-4_amd64.deb"
+architecture = "amd64"
+source = "icu"
+
+[[tools.package]]
+name = "libinih1"
+version = "59-1"
+sha256 = "22e51939acb45906a57851508290782a2a704fce5208e213e951268b3c799c4a"
+archive = "debian"
+filename = "pool/main/libi/libinih/libinih1_59-1_amd64.deb"
+architecture = "amd64"
+source = "libinih"
 
 [[tools.package]]
 name = "libjson-c5"
@@ -2060,6 +2123,15 @@ architecture = "amd64"
 source = "systemd"
 
 [[tools.package]]
+name = "liburcu8t64"
+version = "0.15.2-2"
+sha256 = "bf6d8fe515004a491947c72af8ce2c015c5f9b4e8d024b81952ee8f372d507e9"
+archive = "debian"
+filename = "pool/main/libu/liburcu/liburcu8t64_0.15.2-2_amd64.deb"
+architecture = "amd64"
+source = "liburcu"
+
+[[tools.package]]
 name = "libuuid1"
 version = "2.41.5-0+deb13u1"
 sha256 = "c1bf4c4c3ff48c57fabf93307dfb56996b60cfa33927afc4158b5db36fb2721e"
@@ -2157,6 +2229,15 @@ archive = "debian"
 filename = "pool/main/p/python-cffi/python3-cffi-backend_1.17.1-3_amd64.deb"
 architecture = "amd64"
 source = "python-cffi"
+
+[[tools.package]]
+name = "python3-dbus"
+version = "1.4.0-1"
+sha256 = "62d05b99e55dfd06f3cf8a8bd4912d572bd1dfa82bdc9dec5d1e23bdad7c8e46"
+archive = "debian"
+filename = "pool/main/d/dbus-python/python3-dbus_1.4.0-1_amd64.deb"
+architecture = "amd64"
+source = "dbus-python"
 
 [[tools.package]]
 name = "python3-minimal"
@@ -2283,6 +2364,15 @@ archive = "debian"
 filename = "pool/main/u/util-linux/util-linux_2.41.5-0+deb13u1_amd64.deb"
 architecture = "amd64"
 source = "util-linux"
+
+[[tools.package]]
+name = "xfsprogs"
+version = "6.13.0-2+deb13u1"
+sha256 = "79e00160bfc45d25a46d2709edd364afb41723d9b96713de8f6c80b6a17f2d74"
+archive = "debian"
+filename = "pool/main/x/xfsprogs/xfsprogs_6.13.0-2+deb13u1_amd64.deb"
+architecture = "amd64"
+source = "xfsprogs"
 
 [[tools.package]]
 name = "xz-utils"

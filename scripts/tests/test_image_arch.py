@@ -119,7 +119,13 @@ class Targets(unittest.TestCase):
     def test_every_architecture_has_a_budget(self):
         budget = ic.load_toml(ic.IMAGES / "budget.toml")
         for arch in ARCHES:
-            self.assertEqual(set(budget[arch]), {"root_erofs", "uki", "esp_files", "raw"}, arch)
+            # A profile's own table (images/profiles/) may change some of them.
+            limits = {k for k, v in budget[arch].items() if not isinstance(v, dict)}
+            self.assertEqual(limits, {"root_erofs", "uki", "esp_files", "raw"}, arch)
+            for name, table in budget[arch].items():
+                if isinstance(table, dict):
+                    ic.load_profile(name)
+                    self.assertLessEqual(set(table), limits, (arch, name))
 
 
 class PerArchitectureChecks(unittest.TestCase):

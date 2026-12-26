@@ -38,8 +38,8 @@ fn a_vm_entry() {
     assert_eq!(d.spec.disks.len(), 2);
     assert!(d.spec.disks[1].read_only && !d.spec.disks[1].boot);
     assert_eq!(
-        (d.spec.vars.as_str(), &d.spec.disks[1].source),
-        ("vm-7f3c-vars", &Source::Volume("vm-7f3c-data".into()))
+        (d.spec.firmware.vars(), &d.spec.disks[1].source),
+        (Some("vm-7f3c-vars"), &Source::Volume("vm-7f3c-data".into()))
     );
     assert_eq!(d.spec.nics[1].mac.to_string(), "52:54:00:12:34:57");
     assert_eq!((d.spec.nics[0].vlan, d.spec.nics[1].vlan), (120, 4094));
@@ -60,6 +60,40 @@ fn a_vm_entry() {
     let d = vm_desired(&id(), 1, off.as_bytes()).unwrap();
     assert_eq!(d.power, Power::Off);
     assert!(d.spec.nics.is_empty() && d.spec.cloud_init.is_none());
+}
+
+/// An entry from before there was a choice reads as it did, so no VM restarts
+/// for it, and saying the same in words is the same spec.
+#[test]
+fn firmware_and_buses() {
+    let base: serde_json::Value = serde_json::from_str(VM).unwrap();
+    let read = |v: &serde_json::Value| vm_desired(&id(), 1, v.to_string().as_bytes());
+    let old = read(&base).unwrap().spec;
+    assert!(old.disks.iter().all(|d| d.bus == Bus::Virtio));
+    let mut v = base.clone();
+    v["spec"]["firmware"] = "uefi".into();
+    v["spec"]["disks"][0]["bus"] = "virtio".into();
+    assert_eq!(read(&v).unwrap().spec, old);
+
+    v["spec"]["firmware"] = "bios".into();
+    let e = read(&v).unwrap_err().to_string();
+    assert!(e.contains("no variables to keep"), "{e}");
+    v["spec"].as_object_mut().unwrap().remove("vars");
+    v["spec"]["disks"][0]["bus"] = "sata".into();
+    v["spec"]["disks"][1]["bus"] = "scsi".into();
+    let new = read(&v).unwrap().spec;
+    assert_eq!(new.firmware, Firmware::Bios);
+    assert_eq!((new.disks[0].bus, new.disks[1].bus), (Bus::Sata, Bus::Scsi));
+
+    v["spec"]["firmware"] = "uefi".into();
+    assert!(read(&v).is_err(), "no store");
+    v["spec"]["firmware"] = "coreboot".into();
+    assert!(read(&v).is_err());
+    v["spec"]["firmware"] = "bios".into();
+    v["spec"]["disks"][1]["bus"] = "sata".into();
+    assert!(read(&v).is_err(), "a read-only disk on SATA");
+    v["spec"]["disks"][1]["bus"] = "ide".into();
+    assert!(read(&v).is_err());
 }
 
 #[test]

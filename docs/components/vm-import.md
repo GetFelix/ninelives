@@ -126,7 +126,9 @@ needs two things of `vm-qemu`, as fields that every VM's spec may have:
 
 - **`firmware`: `uefi` or `bios`.** `bios` is SeaBIOS, which is in QEMU's own package.
   It runs in the guest, so it adds nothing that a guest could attack, and such a VM
-  has no variable store. For `uefi`, the volume of the variable store may be made
+  has no variable store. Its display is a VGA card, not `bochs-display`: a system
+  started by BIOS writes its text to VGA's own memory, and without that its screen
+  stops at the boot loader. For `uefi`, the volume of the variable store may be made
   from an image, as a disk is. Proxmox's 4 MB kind has the size of ours. For the older
   2 MB kind, a system that also lies at the standard path starts, and the report
   says that others need their entry added by hand.
@@ -225,10 +227,10 @@ NineLives can't see the other one.
   the person's own, such as a key, to the cluster as a disk.
 - **A file that unpacks to something huge.** A disk's length is checked against 64 TiB
   and the room there is before a byte is written, and zeros take none.
-- **A hostile guest** is what every guest is taken for (T86, T88). `virtio-scsi` and
-  the disk emulation behind it, and SATA's, are more code in QEMU that a guest can
-  reach. Only a VM whose spec names them has the first. The second is in every `q35`
-  machine already, with nothing attached.
+- **A hostile guest** is what every guest is taken for (T86, T88). `virtio-scsi` with
+  the disk emulation behind it, SATA's, and the VGA card of a VM with BIOS are more code
+  in QEMU that a guest can reach. Only a VM whose spec asks for them has the first and
+  the last. The second is in every `q35` machine already, with nothing attached.
 - **Requirements.** S26 for the VM as for any other. No new port.
 
 ## Test plan
@@ -248,7 +250,8 @@ NineLives can't see the other one.
 1. The `vma` reader and the Proxmox configuration, with `--dry-run`. It needs no
    cluster, and is useful by itself to see what a move would bring. Built, but for
    `--conf` with `--disk`, the fuzz targets and a test against a file that Proxmox made.
-2. `firmware` and `bus` in `vm-qemu`, with the boot tests.
+2. `firmware` and `bus` in `vm-qemu`, with the boot tests. Built, with Debian. Alma is
+   still to do.
 3. The new fields in the request, in admission and in `vm-placement`, and the grant.
    Needs [#504](https://github.com/GetFelix/ninelives/issues/504).
 4. The upload and the request from `fx`. Reserved addresses need the address
@@ -256,8 +259,6 @@ NineLives can't see the other one.
 5. OVA, OVF and `vmdk`. Built, but for the fuzz targets and a test against a file that
    ESXi made.
 6. A page in Mission Control's desktop build, on the same library.
-
-Piece 2 can be built today.
 
 ## Open questions
 
@@ -272,7 +273,3 @@ Piece 2 can be built today.
   their cards from the machine they run on, which could give a card its old name with
   nothing changed in the guest. Pick: try it on the distributions people have before
   promising anything.
-- **The screen under `bios`.** The display device that VMs have was picked with UEFI in
-  mind. Whether the boot loader's text shows on it under SeaBIOS has to be tried in
-  piece 2. If not, such a VM gets a standard VGA device, which is more code for a guest
-  to reach.

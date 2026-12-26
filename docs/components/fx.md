@@ -950,6 +950,15 @@ Decided:
   whose claim it holds, so this is what keeps one machine from speaking for
   another. Every worker's token has it, also where the image runs no VMs: the
   issuer doesn't know the image, and there the grant gives nobody anything.
+  Before the grant fx makes each driver's action log, the stream
+  `drv.<id>.<plugin>.actions` in `default`, where the driver writes what it
+  means to do before it does it. The driver may write it, by its claim's lease,
+  and may not make it. It has the shards, replicas and retention of
+  `obs.<plugin>`, which `felixd init` made, so there is no second place to say
+  how a cluster keeps its data; where that stream is missing, felixd isn't set
+  up there yet, and fx says so and makes no token. A log that is there stays: a
+  machine that joins again under its name goes on from it. This needs
+  `stream.manage` over the namespace, which an operator has as tenant admin.
 - **Approve** takes the fingerprint exactly as the held machine's console
   shows it, eight groups of four hex digits, as eight words or one quoted
   line, either case: the first 16 bytes of the key set's SHA-256, which the

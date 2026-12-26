@@ -2,7 +2,8 @@
 //! workload acts on.
 
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
-use nl_figures::rules::{Kind, Rule, is_name};
+use nl_figures::is_name;
+use nl_figures::rules::{Kind, Rule};
 use serde_json::Value;
 
 use crate::networks::nothing;

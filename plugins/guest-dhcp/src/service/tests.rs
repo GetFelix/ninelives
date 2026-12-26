@@ -189,7 +189,7 @@ fn the_tap_comes_from_net_bridge() {
 #[test]
 fn a_guest_port_coming_up_is_announced_to() {
     use nl_net_bridge::devices::{MAX_LEARNED, Netlink};
-    use nl_net_bridge::names::{Mac, Vlan};
+    use nl_net_bridge::names::{Mac, Network};
 
     std::thread::spawn(|| {
         if nl_net_bridge::enter_new_netns().is_err() {
@@ -199,7 +199,7 @@ fn a_guest_port_coming_up_is_announced_to() {
         let mut nl = Netlink::standalone(MAX_LEARNED).unwrap();
         // The bridge first, then the watch, as the responder starts after
         // net-bridge has made its VLAN.
-        nl.vlan(Vlan::new(120).unwrap()).unwrap();
+        nl.network(Network::new(120).unwrap()).unwrap();
         let (ours, guest) = tap();
         let t0 = Instant::now();
         let mut s = Service::new(1);
@@ -212,7 +212,7 @@ fn a_guest_port_coming_up_is_announced_to() {
         // A guest port gets carrier as its tap is made and held, as QEMU
         // holds it.
         let (_name, _port) = nl
-            .guest_port(Vlan::new(120).unwrap(), Mac::new(WEB).unwrap())
+            .guest_port(Network::new(120).unwrap(), Mac::new(WEB).unwrap())
             .unwrap();
         let later = || t0 + Duration::from_secs(5);
         let mut announced = 0;

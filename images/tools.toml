@@ -53,11 +53,13 @@ release = "trixie"
 #   gpgv                signature checks
 #   xz-utils, tar, util-linux   unpacking, mounts for the checks
 #   e2fsprogs           mke2fs for the data partition's filesystem (docs/components/data.md)
+#   xfsprogs            mkfs.xfs for the volumes partition's templates, run on a file at build
+#                       time only; the root holds no XFS tool (docs/components/volumes-partition.md, V4)
 #   libc-bin            the container has it, and apt moves it with libc6 (one source package)
 packages = [
   "apt", "cryptsetup-bin", "dosfstools", "dpkg", "e2fsprogs", "erofs-utils", "gpgv",
   "libc-bin", "mount", "mtools", "python3", "python3-pefile", "systemd", "systemd-boot-efi",
-  "systemd-repart", "systemd-ukify", "tar", "util-linux", "xz-utils",
+  "systemd-repart", "systemd-ukify", "tar", "util-linux", "xfsprogs", "xz-utils",
 ]
 
 # What the init is built with besides the pinned Rust toolchain (scripts/init-build.sh).
@@ -195,7 +197,7 @@ sha256 = "3e5f3ea80c6e82afd5550211d240daabf0676e900ca651b3a207c6946e04521d"
 # it; a test keeps felixd_tag equal to the component's version. The producer
 # is Felix's CLI image of the Felix release the image ships.
 [smoke]
-felixd_tag = "v0.2.0-preview.4"
-felixd_commit = "a007f03bb68c7c7cdc7609f4df1ce78876b14c3f"
+felixd_tag = "v0.2.0-preview.5"
+felixd_commit = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e"
 wasm_tools = "1.262.0"
 felixctl = "ghcr.io/getfelix/felixctl:0.8.1@sha256:1ba8c6585ebcc6f15bda53101dd5b1e59bdfdbbda36c1cdde338613a64f37d57"

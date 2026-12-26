@@ -1,0 +1,25 @@
+[package]
+name = "nl-figures-replay"
+description = "Runs both workloads in felixd's runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+# felixd's runtime at the commit of its tag v0.2.0-preview.4, as the name
+# service pins it, and what wraps a module into a component there.
+[dev-dependencies]
+felixd-core = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "a007f03bb68c7c7cdc7609f4df1ce78876b14c3f" }
+felixd-runtime = { version = "=0.2.0-preview.4", git = "https://github.com/GetFelix/felixd", rev = "a007f03bb68c7c7cdc7609f4df1ce78876b14c3f" }
+nl-figures = { workspace = true }
+serde_json = { workspace = true }
+wit-component = "=0.262.0"
+
+[lints]
+workspace = true

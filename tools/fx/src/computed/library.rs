@@ -10,7 +10,7 @@
 //! All of it is read in `system`, where the program runs (0019). An entry is
 //! one output of the program, `entry` keyed `<publisher>/<entry>` on
 //! `wl.library.out`, so `fx at` reads its history there and `fx why` walks
-//! back from it to the manifest and index on `sys.library`. An entry never
+//! back from it to the manifest and index on `inputs.library`. An entry never
 //! leaves the view (L5): a withdrawn one says so in its `state`.
 
 use anyhow::{Result, anyhow};

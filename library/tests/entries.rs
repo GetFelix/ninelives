@@ -45,6 +45,7 @@ fn each_entry_is_where_its_id_says() {
         [
             "getfelix/check-records",
             "getfelix/filter-and-route",
+            "getfelix/join-streams",
             "getfelix/latest-value",
             "getfelix/mask-fields",
             "getfelix/only-changes",
@@ -56,8 +57,20 @@ fn each_entry_is_where_its_id_says() {
     for (id, entry) in &entries {
         assert_eq!(*id, entry.id.to_string());
         assert!(entry.category.is_some(), "{id} is in no category");
-        assert_eq!(entry.programs[0].names[0].read, Source::Asked);
+        let names = &entry.programs[0].names;
+        assert!(names.iter().all(|name| name.read == Source::Asked));
+        // Only a module that goes by names can tell two streams apart.
+        assert_eq!(names.len() > 1, entry.programs[0].by_name);
     }
+}
+
+/// What the `library` program offers is what is kept here.
+#[test]
+fn every_entry_is_shipped() {
+    let shipped = nl_library::shipped::SHIPPED;
+    let shipped: Vec<Entry> = shipped.map(|text| read(text.as_bytes()).unwrap()).into();
+    let kept: Vec<Entry> = entries().into_iter().map(|(_, entry)| entry).collect();
+    assert_eq!(shipped, kept);
 }
 
 /// The settings each workload is started with in felixd's own README for it.
@@ -73,6 +86,14 @@ fn the_settings_felixd_shows_for_each_are_accepted() {
             given(&[
                 ("field", "/level"),
                 ("routes", "error=errors,warn=warnings"),
+            ]),
+        ),
+        (
+            "getfelix/join-streams",
+            given(&[
+                ("key", "/sku"),
+                ("reference-key", "/id"),
+                ("into", "product"),
             ]),
         ),
         ("getfelix/latest-value", given(&[("key", "/id")])),
@@ -179,7 +200,7 @@ fn what_the_module_would_refuse_is_found_first() {
     );
     let mask = "getfelix/mask-fields";
     assert_eq!(
-        at(mask, &given(&[("salt", "s")])),
+        at(mask, &given(&[("salt", "6f1c0a5be2d94c77")])),
         [concat!(
             r#"keep: one of "Keep only" (keep), "Leave out" (remove), "#,
             r#""Put a digest in place of" (hash) is needed"#
@@ -208,7 +229,7 @@ fn what_the_module_would_refuse_is_found_first() {
 /// What a person set, by the setting's id.
 type Case<'a> = &'a [(&'a str, &'a str)];
 
-/// The settings each module of felixd 0.2.0-preview.4 refuses, a case for
+/// The settings each module of the release that its entry names refuses, a case for
 /// every way its `configure` says no. A workload started with one is accepted
 /// by admission and then fails on every node.
 #[test]
@@ -281,6 +302,66 @@ fn nothing_a_released_module_refuses_gets_through() {
                 &[("field", "/level"), ("routes", "a=x"), ("rest", "y")],
             ],
         ),
+        (
+            "getfelix/remove-duplicates",
+            &[
+                &[("same", "id")],
+                &[("key", "id")],
+                &[("within", "0s")],
+                &[("within", "1.5h")],
+                &[("max-keys", "0")],
+                &[("max-keys", "20001")],
+                &[("seen", "1")],
+            ],
+        ),
+        (
+            "getfelix/only-changes",
+            &[
+                &[("key", "id")],
+                &[("value", "state")],
+                &[("by", "0")],
+                &[("by", "-1")],
+                &[("by", "inf")],
+                &[("max-keys", "0")],
+                &[("max-keys", "10001")],
+                &[("max-keys", "1.5")],
+                &[("over", "1")],
+            ],
+        ),
+        (
+            "getfelix/mask-fields",
+            &[
+                &[],
+                &[("salt", "0123456789abcdef")],
+                &[("keep", "a")],
+                &[("remove", "/a,b")],
+                &[("hash", "/a")],
+                &[("hash", "/a"), ("salt", "0123456789abcde")],
+                &[("remove", "/a"), ("key", "id")],
+            ],
+        ),
+        (
+            "getfelix/check-records",
+            &[
+                &[],
+                &[("schema", "{")],
+                &[("schema", "7")],
+                &[("schema", r#"{"type":"object"}"#), ("key", "id")],
+            ],
+        ),
+        (
+            "getfelix/join-streams",
+            &[
+                &[],
+                &[("key", "id")],
+                &[("key", "/id"), ("reference-key", "id")],
+                &[("key", "/id"), ("missing", "Pass")],
+                &[("key", "/id"), ("missing", "keep")],
+                &[("key", "/id"), ("gone", "deleted")],
+                &[("key", "/id"), ("max-keys", "0")],
+                &[("key", "/id"), ("max-keys", "5001")],
+            ],
+        ),
     ];
     let entries = entries();
     for (id, cases) in refused {
@@ -325,6 +406,19 @@ fn the_edges_a_released_module_takes_are_taken() {
         (
             "getfelix/filter-and-route",
             &[("field", "/l"), ("routes", "a=b=x, ,c=x")],
+        ),
+        (
+            "getfelix/remove-duplicates",
+            &[("within", "1s"), ("max-keys", "20000")],
+        ),
+        ("getfelix/only-changes", &[("by", "0.5")]),
+        (
+            "getfelix/mask-fields",
+            &[("hash", "/a"), ("salt", "0123456789abcdef")],
+        ),
+        (
+            "getfelix/join-streams",
+            &[("key", "/id"), ("missing", "reject"), ("max-keys", "5000")],
         ),
     ];
     let entries = entries();

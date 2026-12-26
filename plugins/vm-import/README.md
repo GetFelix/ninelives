@@ -16,6 +16,8 @@ of a `vmdk` and `ring` for the sums in a manifest.
 | `ovf` | What an OVF says of the VM, as the same `Conf` that a Proxmox configuration becomes, so `plan` decides on both alike |
 | `xml` | As much of XML as that needs. A document type is refused, so nothing in it can grow or point elsewhere |
 | `vmdk` | A disk in one file: the stream-optimized kind, which every exporter writes, and the sparse kind. One that has its data or its parent in another file is refused, wherever that is |
+| `disk` | One disk in a file of its own, for `--conf` with `--disk`: raw, `qcow2` or `vmdk`, told apart by the file's name and never by its first bytes, which a guest can write. Zeros in a raw one are left out |
+| `qcow2` | QEMU's own format, versions 2 and 3, with compressed clusters. The disk as it is now, not its snapshots. One with a backing file or an outside data file is refused, and so is one that claims more data than its file could hold |
 | `plan` | What the VM becomes, what will differ, what stays behind and what isn't possible, with the option that goes on without it, and the report as text |
 
 ## The `vma` format
@@ -45,14 +47,50 @@ in use, and the header says which:
 A compressed block has a checksum of its own. A sparse disk's hasn't, and an export
 without a manifest says nothing that would show a change there.
 
+## The `qcow2` format
+
+Written from QEMU's `docs/interop/qcow2.rst`. Two things aren't obvious there:
+
+- A file that was in use when it was copied has a mark that says so. Its counts of
+  references may then be wrong, which nothing here uses. Its data is where it says.
+- Several small compressed clusters can share a sector, so what a cluster takes up in
+  the file is known only once it has been inflated.
+
+`extended_l2` and `zstd` clusters aren't read. The error has the command that turns
+such a file into one that is.
+
+## Fuzzing
+
+`fuzz/` holds five [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets, set up
+as the [join's](../../join/README.md#fuzzing) are:
+
+| Target | Input | What must hold, besides no panic |
+|---|---|---|
+| `vma` | A backup, whose sums are made right first | No place of a disk comes twice or lies past its end, and there is no more data than the input could hold. The report has nothing that moves a terminal's cursor or hides text, and a plan that is possible is within what a VM can have |
+| `export` | An `.ova` | The same |
+| `disk` | A byte for the format, then a `vmdk`, `qcow2` or raw disk | The first two |
+| `conf`, `ovf` | The two descriptions | What holds of the report and the plan. No file that an OVF names is a path |
+
+CI runs each for a minute on a pull request that touches this crate, and for ten on the
+daily run. From `fuzz/`:
+
+```sh
+mkdir -p corpus/export
+cargo fuzz run --sanitizer none export corpus/export seeds/export -- -max_total_time=60
+cargo test --locked   # every seed, and small damage to each, without a fuzzer
+```
+
+The `ovf` seeds are the tests' own. The others are made by hand and by `qemu-img`, small
+enough for a fuzzer to go through. `seed` in `src/tests/vma.rs` writes the backup.
+
 ## Build and test
 
 ```sh
 cargo test
 ```
 
-`tests/fixtures/*.vmdk.gz` are one disk that `qemu-img` 8.2 wrote in both kinds. The
-tests also write one with its tables last (`marked` in `src/tests/export.rs`), and
+`tests/fixtures/*.vmdk.gz` and `*.qcow2.gz` are one disk that `qemu-img` 8.2 wrote in two
+kinds each. The tests also write one with its tables last (`marked` in `src/tests/export.rs`), and
 `write_it_for_qemu` puts it in a file, which `qemu-img convert` turns into the same
 bytes. The two `.ovf` are written by hand after what ESXi and VirtualBox write.
 
@@ -60,5 +98,5 @@ The tests write their own `vma` files (`src/tests/build.rs`), so they show that 
 reader and that description agree. **They don't show that a file from a real Proxmox
 reads**, nor an export from a real ESXi. That needs one of each, and is still to do before anything is offered to people.
 
-**Not yet:** a file that Proxmox made and one that ESXi made; fuzz targets; `--conf`
-with `--disk`; sending the VM.
+**Not yet:** a file that Proxmox made and one that ESXi made; sending
+the VM.

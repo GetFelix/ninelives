@@ -2,6 +2,7 @@
 
 mod build;
 mod conf;
+mod disk;
 mod export;
 mod plan;
 mod vma;

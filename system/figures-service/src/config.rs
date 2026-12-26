@@ -11,8 +11,12 @@ use crate::machine::Places;
 use crate::services::Service;
 
 pub const USAGE: &str = "\
-usage: nl-figures [--data DIR] [--slots DIR] [--port SERVICE=ADDR]... [--print]
+usage: nl-figures --incarnation ID [--data DIR] [--slots DIR]
+                  [--port SERVICE=ADDR]...
+       nl-figures --print [--data DIR] [--slots DIR] [--port SERVICE=ADDR]...
 
+  --incarnation ID      which joining of the cluster the machine is by, as its
+                        certificates name it: 32 hex digits
   --data DIR            the data partition, whose size is reported
   --slots DIR           the control group that holds one group for each VM slot
   --port SERVICE=ADDR   a metrics port on loopback, of broker, controlplane,
@@ -22,11 +26,13 @@ usage: nl-figures [--data DIR] [--slots DIR] [--port SERVICE=ADDR]... [--print]
 From the environment: FELIXD_NODE_ID, the machine's name, and FELIX_BROKERS,
 FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE, FELIX_CA_FILE,
 FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE as felixd has them.
-FELIX_NAMESPACE is the namespace that sys.figures is in, `system` if not given.";
+FELIX_NAMESPACE is the namespace that inputs.figures is in, `system` if not given.";
 
 #[derive(Debug)]
 pub struct Config {
     pub machine: String,
+    /// Empty with `--print` if none was given.
+    pub incarnation: String,
     pub places: Places,
     pub ports: BTreeMap<Service, SocketAddr>,
     /// `None` with `--print`.
@@ -54,6 +60,7 @@ impl Config {
         let mut places = Places::default();
         let mut ports = BTreeMap::new();
         let mut print = false;
+        let mut incarnation = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -66,6 +73,7 @@ impl Config {
                         return Err(format!("two ports for {}", service.name()));
                     }
                 }
+                "--incarnation" => incarnation = Some(id(value()?)?),
                 "--print" => print = true,
                 _ => return Err(format!("no argument is called {arg}")),
             }
@@ -97,12 +105,26 @@ impl Config {
                 },
             })
         };
+        // Without it nobody takes its reports (F1).
+        if incarnation.is_none() && !print {
+            return Err("--incarnation is not given".to_owned());
+        }
         Ok(Config {
             machine: must("FELIXD_NODE_ID")?,
+            incarnation: incarnation.unwrap_or_default(),
             places,
             ports,
             felix: if print { None } else { Some(felix()?) },
         })
+    }
+}
+
+/// An incarnation, as a subject has it (0009).
+fn id(arg: String) -> Result<String, String> {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    match arg.len() == 32 && arg.bytes().all(hex) {
+        true => Ok(arg),
+        false => Err("--incarnation is 32 of 0 to 9 and a to f".to_owned()),
     }
 }
 

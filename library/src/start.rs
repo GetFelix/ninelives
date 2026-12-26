@@ -192,7 +192,15 @@ fn inputs(
         };
         // felixd merges a program's inputs, and one it reads twice has no order.
         if !read.insert(stream.clone()) {
-            problem(name, format!("is {stream}, which another name reads"));
+            // Only one can be made with the program, as it is named after it.
+            problem(
+                name,
+                if stream == new_stream(id) {
+                    "needs a stream there is: only one can be made with the program".to_owned()
+                } else {
+                    format!("is {stream}, which another name reads")
+                },
+            );
         }
         inputs.push(stream);
     }
@@ -227,6 +235,12 @@ fn spec(entry: &Entry, program: &Program, given: &Given, id: &str, inputs: &[Str
         [input] => set("input", json!(input)),
         inputs => set("inputs", json!(inputs)),
     };
+    if program.by_name {
+        // `inputs` is in the order of the names, so each has its stream.
+        let read = |(name, input): (&Name, &String)| (name.name.clone(), json!({"read": input}));
+        let names: Map<String, Value> = program.names.iter().zip(inputs).map(read).collect();
+        set("names", Value::Object(names));
+    }
     set("output", json!(output(id)));
     let settings: BTreeMap<&String, &String> = given
         .settings

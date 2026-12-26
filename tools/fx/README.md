@@ -76,11 +76,14 @@ cache under its sha256, publishes one request on `sys.intake`, and waits up
 to 60 seconds (`--wait-secs`) for admission's decision and the spec record
 for it. Admission decides under the cluster's policy, and the requester is
 you as the broker authenticated you, so only a workload's owner (or an
-operator) can change it. Everything but the module and its inputs is
-felixd's default; other settings stay with `felixd run`. Each `--in` has to
+operator) can change it. `--set above=80` gives the module a setting, and can be
+repeated. fx runs the module on its settings here first, so one that refuses
+them is refused before anything is written. Anyone who may read the cluster's
+specs can read a setting, so never put a secret in one. The rest of the spec is
+felixd's default; changing it stays with `felixd run`. Each `--in` has to
 name a stream that exists, or nothing is written. On a workload that
 exists, it refuses before writing anything if the workload has output and the
-module or inputs differ (admission would accept it and the node would park it
+module, inputs or settings differ (admission would accept it and the node would park it
 as a spec conflict), or if its spec sets anything fx run would send as the
 default.
 
@@ -91,8 +94,9 @@ fx library start getfelix/threshold-alert --as boiler --set above=80 --set for=3
 ```
 
 list the [workload library](../../docs/workload-library.md), ready-made
-workloads that need settings and no code; show what one reads and the
-settings it takes; and start one as the new app `boiler`. `--in in=readings`
+workloads that need settings and no code, as the cluster keeps it, or as fx was
+built with it when no cluster is given or it keeps none; show what one reads and
+the settings it takes; and start one as the new app `boiler`. `--in in=readings`
 would read stream `readings`; without it the app gets a new stream, which
 `start` prints, since records go there. An operator has to grant whoever sends
 them publish on it. `start` first checks that the cluster can run the entry,
@@ -194,9 +198,11 @@ fx vm import vzdump-qemu-104-2026_12_24-21_04_00.vma.zst --dry-run --network vmb
 ```
 
 says what of a Proxmox backup, or of an `.ova` or `.ovf` from ESXi or
-VirtualBox, would come over to a cluster, what would differ and what stays behind ([vm-import.md](../../docs/components/vm-import.md)). It
-needs no cluster and no settings, and sends nothing: moving the VM isn't built
-yet.
+VirtualBox, would come over to a cluster, what would differ and what stays behind
+([vm-import.md](../../docs/components/vm-import.md)). Without a backup,
+`--conf 104.conf --disk scsi0=/dev/pve/vm-104-disk-0` reads the configuration and
+the disks where they are, with the VM off. It needs no cluster and no settings, and
+sends nothing: moving the VM isn't built yet.
 
 Paths are `/proc/<id>`, `/stream/<name>` and `/sys/<name>` (see the design).
 Settings are flags or `FX_*` variables; `fx help` lists them. There are no
@@ -235,8 +241,8 @@ and CA file are required.
   imports, and run no more inputs than `--max-inputs` (I11).
 - `fx what-if` finds the changes `felixd replay --what-if` finds, with
   felixd-core's own comparison, and performs no effect (I12).
-- `fx run` sends the request `felixd run` sends for the same module and
-  inputs, tested against felixd-core's own admission decision.
+- `fx run` sends the request `felixd run` sends for the same module, inputs
+  and settings, tested against felixd-core's own admission decision.
 
 Exit status: 0 when the walk reached a source record, a record felixd wrote
 itself or the answer to an effect request, the state was rebuilt, the

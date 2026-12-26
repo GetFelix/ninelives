@@ -387,3 +387,176 @@ fn a_restored_library_goes_on_as_the_one_it_was() {
     chunks[1].truncate(40);
     assert!(State::restored(&chunks).is_err());
 }
+
+/// The entries that come with NineLives are offered at the first record, and
+/// once: what is written again would be read as news.
+#[test]
+fn shipped_entries_are_offered_once_for_each_set() {
+    let mut library = Library::default();
+    let first = [manifest(ALERT, "1.0.0")];
+    let ship = |library: &mut Library, all: &[String], at: u64| {
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let changes = library.state.ship(&all, at);
+        let wrote = changes.len();
+        library.wrote(Ok(changes)).unwrap();
+        wrote
+    };
+    assert_eq!(ship(&mut library, &first, DAY), 2);
+    assert_eq!(library.keys(), [ALERT, "getfelix/threshold-alert@1.0.0"]);
+    let shown = &library.view[ALERT];
+    assert_eq!(shown["state"], "offered");
+    // A client starts it from the manifest, which is the one that was checked.
+    assert_eq!(shown["manifest"]["sha256"], json!(hash(&first[0])));
+    assert_eq!(shown["manifest"]["text"], json!(first[0]));
+    assert_eq!(ship(&mut library, &first, DAY + 1), 0);
+    // Also after a restart from a snapshot.
+    library.state = State::restored(&library.state.chunks()).unwrap();
+    assert_eq!(ship(&mut library, &first, DAY + 2), 0);
+
+    // The next image has a new version, and changed the old one by mistake.
+    let changed = first[0].replace("licence = \"MIT\"", "licence = \"BSD-3-Clause\"");
+    assert_ne!(changed, first[0]);
+    let next = [changed, manifest(ALERT, "1.1.0")];
+    assert_eq!(ship(&mut library, &next, DAY + 3), 3);
+    assert_eq!(library.view[ALERT]["version"], "1.1.0");
+    let old = &library.view["getfelix/threshold-alert@1.0.0"];
+    assert_eq!(old["licence"], "MIT");
+    assert_eq!(old["since"], "2026-12-25T00:00:00Z");
+    // Back on the image before, nothing leaves.
+    assert_eq!(ship(&mut library, &first, DAY + 4), 0);
+    assert_eq!(library.view[ALERT]["version"], "1.1.0");
+}
+
+#[test]
+fn a_signed_index_has_the_last_word_over_what_is_shipped() {
+    let mut library = Library::default();
+    let old = manifest(ALERT, "1.0.0");
+    let changes = library.state.ship(&[&old], DAY);
+    library.wrote(Ok(changes)).unwrap();
+    // It lists what was offered, as after any index of its own.
+    let refused = library.take(&signed(&index(1, &[listing(ALERT, "1.1.0")])), DAY);
+    assert!(refused.unwrap_err().why.contains("leaves out"));
+    let mut blocked = listing(ALERT, "1.0.0");
+    blocked["state"] = json!("blocked");
+    blocked["why"] = json!("It loses alerts.");
+    library.take(&signed(&index(2, &[blocked])), DAY).unwrap();
+    assert_eq!(library.view[ALERT]["state"], "blocked");
+    let new = manifest(ALERT, "1.2.0");
+    assert!(library.state.ship(&[&old, &new], DAY).is_empty());
+}
+
+/// What admission writes for a granted request, of type `library/<ask>@1`.
+fn decision(ask: &str, id: &str, version: &str) -> Value {
+    let manifest = hash(&manifest(id, version));
+    json!({
+        "format": 1, "request": 9, "id": "library/x", "requester": "p:ann", "reads": 14,
+        "outcome": "granted", "type": format!("ninelives:library/{ask}@1"),
+        "key": id.replace('/', "."),
+        "body": {"version": version, "manifest": format!("sha256:{manifest}")},
+    })
+}
+
+#[test]
+fn an_accepted_offer_is_read_from_admissions_output() {
+    let id = "acme/oven-alert";
+    let mut library = Library::default();
+    library.send(&manifest(id, "1.0.0")).unwrap();
+    let decide = |library: &mut Library, decision: &Value| {
+        let decision = decision.to_string();
+        let result = library
+            .state
+            .decided(decision.as_bytes(), DAY, &publishers());
+        library.wrote(result)
+    };
+    // Requests about anything else, and refused ones, are none of its business.
+    let mut refused = decision("offer", id, "1.0.0");
+    refused["outcome"] = json!("rejected");
+    let other = json!({"format": 1, "outcome": "granted", "type": "ninelives:vm/create@1"});
+    for passed in [refused, other, json!({"outcome": "accepted", "spec": {}})] {
+        decide(&mut library, &passed).unwrap();
+        assert!(library.view.is_empty(), "{passed}");
+    }
+    decide(&mut library, &decision("offer", id, "1.0.0")).unwrap();
+    assert_eq!(library.view[id]["state"], "offered");
+    decide(&mut library, &decision("withdraw", id, "1.0.0")).unwrap();
+    assert_eq!(library.view[id]["state"], "withdrawn");
+
+    // What admission should have refused is refused here as well.
+    let code_of = |library: &mut Library, decision: &Value| {
+        let before = library.state.clone();
+        let code = decide(library, decision).unwrap_err().code;
+        assert_eq!(library.state, before);
+        code
+    };
+    let never = decision("withdraw", "acme/other", "1.0.0");
+    assert_eq!(code_of(&mut library, &never), code::OFFER);
+    let theirs = decision("offer", ALERT, "1.0.0");
+    assert_eq!(code_of(&mut library, &theirs), code::OFFER);
+    let mut newer = decision("offer", id, "1.0.0");
+    newer["format"] = json!(2);
+    assert_eq!(code_of(&mut library, &newer), code::DECISION);
+    let read = library.state.decided(b"{", DAY, &publishers());
+    assert_eq!(read.unwrap_err().code, code::DECISION);
+}
+
+#[test]
+fn what_the_view_says_reads_back() {
+    use nl_library::view::{self, State as Is};
+    let mut library = offering(&["1.0.0"]);
+    let value = library.view["getfelix/threshold-alert"].clone();
+    let shown = view::read(value.to_string().as_bytes()).unwrap();
+    let text = manifest("getfelix/threshold-alert", "1.0.0");
+    assert_eq!(shown.manifest, hash(&text));
+    assert_eq!(
+        shown.entry,
+        nl_library::manifest::read(text.as_bytes()).unwrap()
+    );
+    assert_eq!(shown.state, Is::Offered);
+    assert_eq!(shown.since, "2026-12-25T00:00:00Z");
+
+    let mut gone = listing("getfelix/threshold-alert", "1.0.0");
+    gone["state"] = json!("withdrawn");
+    gone["why"] = json!("It loses alerts");
+    gone["replaced-by"] = json!("getfelix/better");
+    library.take(&signed(&index(9, &[gone])), DAY).unwrap();
+    let value = library.view["getfelix/threshold-alert"].clone();
+    let shown = view::read(value.to_string().as_bytes()).unwrap();
+    let state = Is::Withdrawn {
+        why: "It loses alerts".to_owned(),
+        instead: Some("getfelix/better".to_owned()),
+    };
+    assert_eq!(shown.state, state);
+
+    // What was changed on the way, or is of another time, is not started from.
+    let refused = |change: &dyn Fn(&mut Value), why: &str| {
+        let mut value = value.clone();
+        change(&mut value);
+        let said = view::read(value.to_string().as_bytes()).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    };
+    refused(&|v| v["format"] = json!(2), "of a format");
+    refused(&|v| v["state"] = json!("paused"), "a state");
+    refused(
+        &|v| v["id"] = json!("acme/alert"),
+        "getfelix/threshold-alert 1.0.0's",
+    );
+    refused(
+        &|v| v["version"] = json!("1.0.1"),
+        "getfelix/threshold-alert 1.0.0's",
+    );
+    refused(
+        &|v| v["manifest"]["text"] = json!(text.replace("MIT", "MIR")),
+        "the hash",
+    );
+    refused(
+        &|v| {
+            v["manifest"] = json!({"sha256": hash("format = 9"), "text": "format = 9"});
+        },
+        "its manifest: ",
+    );
+    refused(
+        &|v| drop(v.as_object_mut().unwrap().remove("manifest")),
+        "without",
+    );
+    assert!(view::read(b"{").is_err());
+}

@@ -1,4 +1,4 @@
-# Not offered yet: the module's hash is filled in from the felixd release that ships it.
+# The module is changes.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
 format = 1
 id = "getfelix/only-changes"
 version = "1.0.0"
@@ -15,7 +15,7 @@ level = 12
 [[program]]
 name = "changes"
 kind = "stream"
-module = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+module = "sha256:f5576379cfc0f4b81ae4f46bf6bd42d806158e4c6a400e434b874bb402c74d95"
 view = "out"
 
 [program.names]
@@ -41,6 +41,7 @@ type = "number"
 label = "A number moved by at least"
 help = "Smaller moves are dropped until they add up."
 default = "any difference"
+min = 0.000001
 
 [[program.setting]]
 id = "max-keys"

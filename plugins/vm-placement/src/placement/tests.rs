@@ -1482,6 +1482,7 @@ fn firmware_buses_and_a_create_left_off() {
     let body = json!({"vcpus": 2, "memory_mib": 2048,
         "disks": [{"volume": "shop-disk0", "boot": true}, {"volume": "shop-disk1"}],
         "nics": [{"network": "prod"}]});
+    let then = p.clone();
     let out = p.step(decision(
         0x1b,
         "shop",
@@ -1493,6 +1494,21 @@ fn firmware_buses_and_a_create_left_off() {
     assert_eq!(entry["spec"]["vars"], "v1a-vars");
     assert!(entry["spec"].get("firmware").is_none(), "{entry}");
     assert!(entry["spec"]["disks"][0].get("bus").is_none(), "{entry}");
+    // Back to BIOS and SCSI is a reconfigure that says so and starts nothing.
+    let back = crate::undo(&then, &p, "shop");
+    assert!(
+        back.changes
+            .contains(&crate::Change::Firmware(body::FirmwareAsk::Bios))
+    );
+    assert_eq!(back.refused, None);
+    let back = back.request.unwrap();
+    assert_eq!(back.kind, "ninelives:vm/reconfigure@1");
+    let written = back.body.write();
+    assert_eq!(
+        (&written["firmware"], &written["disks"][0]["bus"]),
+        (&json!("bios"), &json!("scsi"))
+    );
+    assert!(body::reconfigure(&written).is_ok(), "{written}");
     // Still off: a reconfigure starts nothing, and has no `start` of its own.
     assert_eq!(entry["power"], "off");
     let mut with_start = body;

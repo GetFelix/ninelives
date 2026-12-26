@@ -152,6 +152,14 @@ async fn open_gives_up_when_nothing_answers() {
     };
     assert!(why.contains("nothing answered in 30 s"), "{why}");
     assert!(why.contains("web-1 may not be running"), "{why}");
+    // Each of the first ones may have been too early for the proxy.
+    let open = In::Open {
+        session: S,
+        which: Which::Screen,
+    };
+    let opens = sent.messages();
+    assert!(opens.len() >= 10, "{}", opens.len());
+    assert!(opens.iter().all(|m| *m == open));
 }
 
 #[tokio::test(start_paused = true)]
@@ -168,7 +176,7 @@ async fn felix_refusing_the_open_names_the_grant() {
     };
     assert!(why.contains("forbidden: stream.publish"), "{why}");
     assert!(
-        why.contains("vm.console on web-1, which is publish on plg.vm.console.web-1.in"),
+        why.contains("vm.console on web-1, which is publish on plg.vm.console.*.web-1.in"),
         "{why}"
     );
 }
@@ -401,9 +409,9 @@ fn i13_the_console_writes_only_on_its_vms_in_stream() {
     assert_eq!(calls, ["subscribe", "publish"]);
     assert_eq!(code.matches("client.").count(), calls.len());
     assert!(code.contains("self.client.subscribe(&self.tenant,NAMESPACE,&stream)"));
-    assert!(code.contains("letstream=out_stream(&self.vm);letsubscribed"));
+    assert!(code.contains("letstream=out_stream(&self.host,&self.vm);letsubscribed"));
     assert!(code.contains(".publish(&self.tenant,NAMESPACE,&stream,message,AckMode::PerMessage"));
-    assert!(code.contains("letstream=in_stream(&self.vm);letpublish"));
+    assert!(code.contains("letstream=in_stream(&self.host,&self.vm);letpublish"));
     for other in ["publish_", "commit", "cache_", "trim", "lease"] {
         assert!(!code.contains(other), "link.rs names {other}");
     }

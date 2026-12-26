@@ -18,6 +18,10 @@ tokio = { version = "1.54.1", default-features = false, features = ["macros", "n
 # own binary and the driver's host, so the crate's tests and the driver's
 # socket code build without it.
 felix-client = { version = "0.8.1", optional = true }
+# The connection, with a certificate that is read again at each handshake, and
+# the same for the control plane.
+nl-driver-host = { path = "../driver-host", optional = true }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
 anyhow = { version = "1.0.104", optional = true }
 
 [features]
@@ -26,7 +30,7 @@ anyhow = { version = "1.0.104", optional = true }
 # plain Rust that builds anywhere, which is all `fx vm console` takes.
 default = ["host"]
 host = ["dep:rustix", "dep:tokio"]
-felix = ["host", "dep:felix-client", "dep:anyhow"]
+felix = ["host", "dep:felix-client", "dep:anyhow", "dep:nl-driver-host", "dep:rustls"]
 
 # The proxy itself, over Felix (src/main.rs).
 [[bin]]

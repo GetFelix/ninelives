@@ -1,5 +1,5 @@
 //! `fx vm console`'s one write and its one read on Felix (I13): a publish of
-//! one message on the VM's `in` stream in `system`, acknowledged, and a
+//! one message on the VM's `in` stream in `system-consoles`, acknowledged, and a
 //! subscription to its `out` stream from the tail (vm-console.md, "The
 //! session streams"). Felix decides both by the person's `vm.console` grant
 //! on the VM, which is exactly publish on the first and subscribe on the
@@ -27,16 +27,19 @@ const FOLLOWING: usize = 64;
 pub(crate) struct Link {
     client: Arc<Client>,
     tenant: String,
+    /// The VM's machine.
+    host: String,
     vm: String,
     timeout: Duration,
 }
 
 impl Link {
     /// Over `client`, a connection [`ninelives_reader::felix::client`] made.
-    pub(crate) fn over(client: Arc<Client>, conn: &Conn, vm: &str) -> Link {
+    pub(crate) fn over(client: Arc<Client>, conn: &Conn, host: &str, vm: &str) -> Link {
         Link {
             client,
             tenant: conn.tenant.clone(),
+            host: host.to_owned(),
             vm: vm.to_owned(),
             timeout: conn.timeout,
         }
@@ -46,7 +49,7 @@ impl Link {
     /// Felix ends the subscription. Subscribed before anything is sent, so
     /// the answer to an `open` is not missed.
     pub(crate) async fn follow(&self) -> Result<mpsc::Receiver<Vec<u8>>, String> {
-        let stream = out_stream(&self.vm);
+        let stream = out_stream(&self.host, &self.vm);
         let subscribed = self.client.subscribe(&self.tenant, NAMESPACE, &stream);
         let mut events = tokio::time::timeout(self.timeout, subscribed)
             .await
@@ -66,7 +69,7 @@ impl Link {
 
 impl ConsoleInput for Link {
     async fn send_console(&self, message: Vec<u8>) -> Result<(), String> {
-        let stream = in_stream(&self.vm);
+        let stream = in_stream(&self.host, &self.vm);
         let publish = self.client.publish(
             &self.tenant,
             NAMESPACE,

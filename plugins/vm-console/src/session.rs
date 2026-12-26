@@ -1,7 +1,7 @@
 //! The session streams' messages (vm-console.md, "The session streams"):
-//! [`In`] on `plg.vm.console.<vm>.in`, [`Out`] on its `out`, and
-//! [`Record`] on `plg.vm.console.sessions`. Each is one Felix event, a type
-//! byte first, then fixed fields; integers little-endian.
+//! [`In`] on `plg.vm.console.<host>.<vm>.in`, [`Out`] on its `out`, and
+//! [`Record`] on `plg.vm.console.<host>.sessions`. Each is one Felix event, a
+//! type byte first, then fixed fields; integers little-endian.
 
 #[cfg(test)]
 mod tests;
@@ -13,22 +13,27 @@ use crate::wire::{Which, vm_ok};
 /// A session's id, which the person's client picks at random.
 pub type SessionId = [u8; 16];
 
-/// The namespace the session streams are in: `system`, where the VM
-/// controllers run and a person's `vm.*` grants are written (0019, 0036).
-pub const NAMESPACE: &str = "system";
+/// The namespace the session streams are in, and nothing else: a proxy may make
+/// any stream there, since Felix has no narrower right to make one than over a
+/// namespace.
+pub const NAMESPACE: &str = "system-consoles";
 
-/// The durable stream of session records.
-pub const SESSIONS: &str = "plg.vm.console.sessions";
-
-/// A VM's `in` stream: a person's [`In`], for the proxy on the VM's machine.
-pub fn in_stream(vm: &str) -> String {
-    format!("plg.vm.console.{vm}.in")
+/// The durable stream of a machine's session records.
+pub fn sessions_stream(host: &str) -> String {
+    format!("plg.vm.console.{host}.sessions")
 }
 
-/// A VM's `out` stream: the proxy's [`Out`], for the people with
+/// The `in` stream of a VM on `host`: a person's [`In`], for the proxy there.
+/// The machine is in the name so that Felix's rules can hold each proxy to its
+/// own machine's VMs. Neither a machine's name nor a VM's has a dot.
+pub fn in_stream(host: &str, vm: &str) -> String {
+    format!("plg.vm.console.{host}.{vm}.in")
+}
+
+/// The `out` stream of a VM on `host`: the proxy's [`Out`], for the people with
 /// `vm.console` on the VM.
-pub fn out_stream(vm: &str) -> String {
-    format!("plg.vm.console.{vm}.out")
+pub fn out_stream(host: &str, vm: &str) -> String {
+    format!("plg.vm.console.{host}.{vm}.out")
 }
 
 /// The most bytes one `data` carries.

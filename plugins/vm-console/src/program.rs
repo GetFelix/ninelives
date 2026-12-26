@@ -22,10 +22,11 @@ use crate::session::{self, MAX_PRINCIPAL};
 
 pub const USAGE: &str = "usage: nl-vm-console [--socket PATH] [--namespace NS]
 --socket is the VM driver's console socket (/run/ninelives/vm-driver/console);
---namespace the one the session streams are in (system).
+--namespace the one the session streams are in (system-consoles).
 From the environment: FELIXD_NODE_ID, and FELIX_BROKERS, FELIX_SERVER_NAME,
-FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE
-(FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
+FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE, FELIX_CA_FILE, FELIX_CONTROLPLANE_URL
+and FELIX_CONTROLPLANE_TOKEN_FILE (FELIX_CLIENT_CERT_FILE and
+FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// How long the start waits before it reads the session records again.
 pub const AGAIN: Duration = Duration::from_secs(5);
@@ -95,6 +96,25 @@ pub struct Settings {
     pub ca_file: PathBuf,
     /// The client certificate and its key.
     pub identity: Option<(PathBuf, PathBuf)>,
+    /// `FELIX_CONTROLPLANE_URL`'s host and port, where the VMs' streams are made.
+    pub control_plane: (String, u16),
+    /// The control plane's token. The brokers' is another one.
+    pub control_token_file: PathBuf,
+}
+
+/// The host and port of `https://<host>:<port>`.
+fn control_plane(url: &str) -> Option<(String, u16)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, port) = rest.strip_suffix('/').unwrap_or(rest).rsplit_once(':')?;
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.strip_suffix(']')?,
+        None => host,
+    };
+    let fits = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':');
+    if host.is_empty() || !host.bytes().all(fits) {
+        return None;
+    }
+    Some((host.to_owned(), port.parse().ok()?))
 }
 
 impl Settings {
@@ -105,7 +125,8 @@ impl Settings {
         let machine = must("FELIXD_NODE_ID")?;
         // A record carries the machine with a one-byte length, and a client
         // reads it as text.
-        if machine.len() > MAX_PRINCIPAL || machine.chars().any(char::is_control) {
+        // It is a part of its streams' names too.
+        if machine.len() > MAX_PRINCIPAL || !name_ok(&machine) || machine.contains('.') {
             return Err("FELIXD_NODE_ID is not a machine's name".to_owned());
         }
         let brokers: Vec<String> = must("FELIX_BROKERS")?
@@ -126,7 +147,11 @@ impl Settings {
                 );
             }
         };
+        let control_plane = control_plane(&must("FELIX_CONTROLPLANE_URL")?)
+            .ok_or("FELIX_CONTROLPLANE_URL is not https://<host>:<port>")?;
         Ok(Settings {
+            control_plane,
+            control_token_file: must("FELIX_CONTROLPLANE_TOKEN_FILE")?.into(),
             machine,
             brokers,
             server_name: must("FELIX_SERVER_NAME")?,
@@ -140,7 +165,8 @@ impl Settings {
 
 /// The session records written so far, read by a starting proxy.
 pub trait History: Send + Sync + 'static {
-    /// Every record on `plg.vm.console.sessions`, oldest first.
+    /// Every record that the machine's `sessions` stream still has, oldest
+    /// first.
     fn sessions(&self) -> impl Future<Output = Result<Vec<Vec<u8>>, String>> + Send;
 }
 
@@ -164,10 +190,8 @@ pub async fn serve<B, C>(
         match bus.sessions().await {
             Ok(records) => break records,
             Err(why) => {
-                say(&format!(
-                    "reading {}: {why}; trying again",
-                    session::SESSIONS
-                ));
+                let stream = session::sessions_stream(machine);
+                say(&format!("reading {stream}: {why}; trying again"));
                 tokio::time::sleep(AGAIN).await;
             }
         }

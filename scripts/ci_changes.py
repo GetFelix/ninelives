@@ -89,7 +89,7 @@ CRATES = {
     "vm_images": re.compile(r"^plugins/vm-images/"),
     "vm_import": re.compile(r"^plugins/vm-import/"),
     "vm_runner": re.compile(r"^plugins/vm-runner/"),
-    "vm_console": re.compile(r"^plugins/vm-console/"),
+    "vm_console": re.compile(r"^plugins/(vm-console|driver-host)/"),
     "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge|driver-host)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
     "network": re.compile(r"^network/"),

@@ -27,7 +27,7 @@ fn the_flags_have_defaults_and_each_is_taken_once() {
         args(&[]).unwrap(),
         Args {
             socket: PathBuf::from("/run/ninelives/vm-driver/console"),
-            namespace: "system".to_owned(),
+            namespace: "system-consoles".to_owned(),
         }
     );
     let a = args(&[
@@ -72,7 +72,7 @@ fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     move |k| map.get(k).cloned()
 }
 
-const ENV: [(&str, &str); 6] = [
+const ENV: [(&str, &str); 8] = [
     ("FELIXD_NODE_ID", "compute-1"),
     ("FELIX_BROKERS", "10.0.0.2:5000, broker.example:5000"),
     ("FELIX_SERVER_NAME", "felix.example"),
@@ -82,6 +82,11 @@ const ENV: [(&str, &str); 6] = [
         "/var/lib/ninelives/credentials/vm-console/token.jwt",
     ),
     ("FELIX_CA_FILE", "/var/lib/ninelives/trust/cluster.pem"),
+    ("FELIX_CONTROLPLANE_URL", "https://cp.example:8443"),
+    (
+        "FELIX_CONTROLPLANE_TOKEN_FILE",
+        "/var/lib/ninelives/credentials/vm-console/control.jwt",
+    ),
 ];
 
 #[test]
@@ -91,6 +96,7 @@ fn the_environment_names_the_machine_and_how_to_reach_felix() {
     assert_eq!(s.brokers, ["10.0.0.2:5000", "broker.example:5000"]);
     assert_eq!(s.tenant, "t1");
     assert!(s.identity.is_none());
+    assert_eq!(s.control_plane, ("cp.example".to_owned(), 8443));
 
     let mut with = ENV.to_vec();
     with.push(("FELIX_CLIENT_CERT_FILE", "/c.pem"));
@@ -121,10 +127,27 @@ fn the_environment_names_the_machine_and_how_to_reach_felix() {
         assert!(Settings::from_env(env(&empty)).is_err());
     }
     let long = "m".repeat(256);
-    for bad in [long.as_str(), "a\nb"] {
+    for bad in [long.as_str(), "a\nb", "a.b", "a/b", "*"] {
         let mut e = ENV.to_vec();
         e[0] = ("FELIXD_NODE_ID", bad);
         assert!(Settings::from_env(env(&e)).is_err());
+    }
+    let url = |url| {
+        let mut e = ENV.to_vec();
+        e[6] = ("FELIX_CONTROLPLANE_URL", url);
+        Settings::from_env(env(&e)).map(|s| s.control_plane)
+    };
+    assert_eq!(url("https://[::1]:443/"), Ok(("::1".to_owned(), 443)));
+    for bad in [
+        "http://cp.example:8443",
+        "https://cp.example",
+        "https://:8443",
+        "https://cp.example:8443/v1",
+        "https://a@cp.example:8443",
+        "https://cp.example\r\nX: y:8443",
+        "https://[::1:443",
+    ] {
+        assert!(url(bad).is_err(), "{bad:?}");
     }
     let mut e = ENV.to_vec();
     e[1] = ("FELIX_BROKERS", "10.0.0.2:5000,");

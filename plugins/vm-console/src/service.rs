@@ -80,7 +80,7 @@ pub trait Bus: Send + Sync + 'static {
     /// Reads `vm`'s `in` stream from its tail on, sending an
     /// [`Event::Input`] for each event, until the task is aborted.
     fn watch(&self, vm: String, events: mpsc::Sender<Event>) -> JoinHandle<()>;
-    /// Writes a record on `plg.vm.console.sessions` and waits for Felix's
+    /// Writes a record on the machine's `sessions` stream and waits for Felix's
     /// acknowledgement.
     fn record(&self, record: Record) -> impl Future<Output = Result<(), String>> + Send;
     /// Publishes on `vm`'s `out` stream.

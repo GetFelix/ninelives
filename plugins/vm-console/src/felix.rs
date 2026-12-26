@@ -1,119 +1,131 @@
 //! [`Bus`] over Felix: the session streams in the plugin's namespace
-//! (vm-console.md, "The session streams"). The connection is the caller's,
-//! made with `publishers: true` so each `in` event carries its principal.
+//! (vm-console.md, "The session streams").
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use std::path::{Path, PathBuf};
-
-use anyhow::{Context as _, Result, bail};
-use felix_client::{
-    AckMode, Client, ClientConfig, ClientIdentity, ReconnectPolicy, Seed, TokenFuture,
-    TokenProvider, quic_client_config, quic_client_config_with_identity, root_store_from_pem_file,
-};
-use tokio::sync::mpsc;
+use anyhow::Result;
+use felix_client::{AckMode, Client, CursorErrorReason, SubscribeCursorError};
+use nl_driver_host::felix::Felix;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::program::{History, Settings};
 use crate::service::{Bus, Event};
-use crate::session::{Out, Record};
-
-pub use crate::session::{SESSIONS, in_stream, out_stream};
+use crate::session::{Out, Record, in_stream, out_stream, sessions_stream};
+use crate::streams::Streams;
 
 /// How long a watch waits before subscribing again after Felix dropped it.
 const RESUBSCRIBE: Duration = Duration::from_secs(1);
 
+/// How long it waits before it asks for a VM's streams again.
+const MAKE_AGAIN: Duration = Duration::from_secs(5);
+
+/// How many VMs' streams are made at once, when a machine starts with many.
+const MAKING: usize = 4;
+
 /// Records read a page.
 const PAGE: u32 = 1000;
 
-/// A token file holds one token, of a few KiB at most.
-const MAX_TOKEN: usize = 64 << 10;
-
 /// One connection to Felix as the proxy's own principal, which keeps itself
 /// up, with `publishers` asked for so each `in` event carries who sent it
-/// (C2). The token file is read again each time Felix asks, so a renewed
-/// token is taken without a restart.
+/// (C2). The token and the certificate are read again when they are used, so
+/// renewed ones are taken without a restart.
 pub async fn connect(settings: &Settings) -> Result<Client> {
-    let brokers = settings
-        .brokers
-        .iter()
-        .map(|b| b.parse::<Seed>())
-        .collect::<Result<Vec<Seed>, _>>()
-        .map_err(|e| anyhow::anyhow!("FELIX_BROKERS: {e}"))?;
-    // The only roots: `None` would mean the platform's.
-    let roots = root_store_from_pem_file(&settings.ca_file)
-        .with_context(|| format!("{}", settings.ca_file.display()))?;
-    let roots = Some(Arc::new(roots));
-    let quic = match &settings.identity {
-        Some((cert, key)) => {
-            // Without the reason, which may quote the file: it may be the key.
-            let identity = ClientIdentity::from_pem_files(cert, key)
-                .map_err(|_| anyhow::anyhow!("{} and its key can't be used", cert.display()))?;
-            quic_client_config_with_identity(roots, identity, true)?
-        }
-        None => quic_client_config(roots, true)?,
+    let brokers = settings.brokers.iter().map(|b| b.parse());
+    let felix = Felix {
+        brokers: brokers
+            .collect::<Result<_, _>>()
+            .map_err(|e| anyhow::anyhow!("FELIX_BROKERS: {e}"))?,
+        server_name: settings.server_name.clone(),
+        tenant: settings.tenant.clone(),
+        token_file: settings.token_file.clone(),
+        ca_file: settings.ca_file.clone(),
+        identity: settings.identity.clone(),
     };
-    let config = ClientConfig {
-        auth_tenant_id: Some(settings.tenant.clone()),
-        token_provider: Some(Arc::new(TokenFile(settings.token_file.clone()))),
-        publishers: true,
-        ..ClientConfig::optimized_defaults(quic)
-    };
-    Client::connect_seeds(
-        &brokers,
-        &settings.server_name,
-        config,
-        ReconnectPolicy::default(),
-    )
-    .await
-    .context("connect to Felix")
+    felix.connect_with(true).await
 }
 
-/// The token file, read again each time Felix asks for a token.
-struct TokenFile(PathBuf);
-
-impl TokenProvider for TokenFile {
-    fn token(&self) -> TokenFuture<'_> {
-        let token = read_token(&self.0);
-        Box::pin(async move { token })
-    }
-}
-
-/// The one token in `path`, trimmed.
-fn read_token(path: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
-    let token = text.trim();
-    if token.is_empty() || token.len() > MAX_TOKEN {
-        bail!("{} holds no token", path.display());
-    }
-    Ok(token.to_owned())
-}
-
-/// The session streams of one tenant's plugin namespace.
+/// The session streams of one machine.
 pub struct FelixBus {
-    pub client: Arc<Client>,
-    pub tenant: String,
-    pub namespace: String,
+    client: Arc<Client>,
+    tenant: String,
+    namespace: String,
+    machine: String,
+    streams: Arc<Streams>,
+    making: Arc<Semaphore>,
+    say: fn(&str),
 }
 
 impl FelixBus {
-    /// Every record on the sessions stream, oldest first: what a starting
-    /// proxy reads for the sessions its machine left open.
-    pub async fn sessions(&self) -> anyhow::Result<Vec<Vec<u8>>> {
+    /// Over `client`, which [`connect`] made with the same settings.
+    pub fn new(client: Client, settings: &Settings, namespace: &str, say: fn(&str)) -> Self {
+        Self {
+            client: Arc::new(client),
+            tenant: settings.tenant.clone(),
+            namespace: namespace.to_owned(),
+            machine: settings.machine.clone(),
+            streams: Arc::new(Streams::new(settings, namespace)),
+            making: Arc::new(Semaphore::new(MAKING)),
+            say,
+        }
+    }
+
+    /// Every record that the sessions stream still has, oldest first: what a
+    /// starting proxy reads for the sessions its machine left open.
+    pub async fn sessions(&self) -> Result<Vec<Vec<u8>>> {
+        let stream = sessions_stream(&self.machine);
         let mut out = Vec::new();
         let mut from = 0u64;
         loop {
             let page = self
                 .client
-                .read(&self.tenant, &self.namespace, SESSIONS, 0, from, None, PAGE)
-                .await?;
+                .read(&self.tenant, &self.namespace, &stream, 0, from, None, PAGE)
+                .await;
+            let page = match page {
+                Ok(page) => page,
+                Err(e) => {
+                    // The oldest are gone after a while, by the stream's
+                    // retention, and also while they are being read.
+                    let gone = e.downcast_ref::<SubscribeCursorError>();
+                    let gone = gone.filter(|c| c.reason == CursorErrorReason::TooOld);
+                    match gone.map(|c| c.available).filter(|oldest| *oldest > from) {
+                        Some(oldest) => from = oldest,
+                        None => return Err(e),
+                    }
+                    continue;
+                }
+            };
             if page.records.is_empty() || page.next_offset <= from {
                 return Ok(out);
             }
             out.extend(page.records.into_iter().map(|r| r.payload.to_vec()));
             from = page.next_offset;
         }
+    }
+}
+
+/// Makes a VM's two streams, `out` first, so that whoever finds `in` gets an
+/// answer. Doesn't come back until they are there.
+async fn made(streams: Arc<Streams>, making: Arc<Semaphore>, names: [String; 2], say: fn(&str)) {
+    let mut said = String::new();
+    loop {
+        let asked = (Arc::clone(&streams), names.clone());
+        let made = {
+            let _one = making.acquire().await;
+            tokio::task::spawn_blocking(move || asked.1.iter().try_for_each(|n| asked.0.make(n)))
+                .await
+        };
+        let why = match made {
+            Ok(Ok(())) => return,
+            Ok(Err(why)) => why,
+            Err(why) => why.to_string(),
+        };
+        if why != said {
+            say(&format!("{why}; trying again"));
+            said = why;
+        }
+        tokio::time::sleep(MAKE_AGAIN).await;
     }
 }
 
@@ -128,8 +140,13 @@ impl Bus for FelixBus {
         let client = Arc::clone(&self.client);
         let tenant = self.tenant.clone();
         let namespace = self.namespace.clone();
-        let stream = in_stream(&vm);
+        let stream = in_stream(&self.machine, &vm);
+        let out = out_stream(&self.machine, &vm);
+        let streams = Arc::clone(&self.streams);
+        let making = Arc::clone(&self.making);
+        let say = self.say;
         tokio::spawn(async move {
+            made(streams, making, [out, stream.clone()], say).await;
             // From the tail each time: `in` is in memory, and a person's
             // client sends `alive` and opens again after a gap.
             loop {
@@ -155,7 +172,7 @@ impl Bus for FelixBus {
             .publish(
                 &self.tenant,
                 &self.namespace,
-                SESSIONS,
+                &sessions_stream(&self.machine),
                 record.encode(),
                 AckMode::PerMessage,
             )
@@ -169,7 +186,7 @@ impl Bus for FelixBus {
             .publish(
                 &self.tenant,
                 &self.namespace,
-                &out_stream(&vm),
+                &out_stream(&self.machine, &vm),
                 message.encode(),
                 AckMode::PerMessage,
             )

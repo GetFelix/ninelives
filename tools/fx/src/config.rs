@@ -323,8 +323,10 @@ service on the VM's machine (docs/components/vm-console.md). The terminal is
 raw while it is open, so Ctrl-C goes to the VM; Ctrl-] leaves. --screen shows
 the VM's screen instead, to one VNC viewer pointed at 127.0.0.1 on this
 computer, at --port or one the system picks, and Ctrl-C ends it. Either takes
-vm.console on the VM, which is publish on plg.vm.console.<name>.in and
-subscribe on plg.vm.console.<name>.out in system. The VM's machine keeps a
+vm.console on the VM, which is publish on plg.vm.console.*.<name>.in and
+subscribe on plg.vm.console.*.<name>.out in system-consoles, with the machine in
+place of *, and read on vm-placement/out/vm/<name> in system's cache views, where
+fx finds that machine. The machine keeps a
 record of who opened it and when, never what was typed or shown. It exits 1
 when the cluster refused or closed it, and 0 when you left.
 

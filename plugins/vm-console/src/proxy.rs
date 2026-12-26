@@ -26,7 +26,7 @@ pub const MAX_SESSIONS: usize = 16;
 /// What the service does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Write to `plg.vm.console.sessions` and wait for Felix's
+    /// Write to the machine's `sessions` stream and wait for Felix's
     /// acknowledgement; then call [`Proxy::recorded`], or
     /// [`Proxy::record_failed`].
     Record(Record),

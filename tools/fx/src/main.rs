@@ -1294,7 +1294,13 @@ fn vm_console(ask: &console::Ask) -> ExitCode {
             Ok(client) => client,
             Err(error) => return fail(&format!("{error:#}")),
         };
-        let link = console::Link::over(client, &ask.conn, &ask.vm);
+        let control =
+            felix::Felix::over(client.clone(), &ask.conn).beside(console::machine::CONTROL);
+        let host = match console::machine::of(&control, &ask.vm).await {
+            Ok(host) => host,
+            Err(stopped) => return console::ended(&ask.vm, Err(stopped)),
+        };
+        let link = console::Link::over(client, &ask.conn, &host, &ask.vm);
         console::run(ask, &link).await
     })
 }

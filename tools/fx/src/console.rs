@@ -15,6 +15,7 @@
 mod tests;
 
 pub(crate) mod link;
+pub(crate) mod machine;
 
 use std::future::Future;
 use std::io::{Read as _, Write as _};
@@ -40,6 +41,12 @@ pub(crate) const ESCAPE: u8 = 0x1d;
 /// stream once its driver lists the VM, every 5 s, and writes the session's
 /// record before it answers.
 pub(crate) const OPEN_WITHIN: Duration = Duration::from_secs(30);
+
+/// How often `open` goes out again until it is answered. The stream is in
+/// memory, so one that is sent before the proxy reads it is lost, as in the
+/// first moments of a VM on a machine. The proxy takes the first one it gets
+/// and does nothing about another of the same session.
+const OPEN_AGAIN: Duration = Duration::from_secs(3);
 
 /// How often an open session says it is still there; the proxy ends one
 /// after 90 s without.
@@ -172,20 +179,37 @@ pub(crate) async fn open(
     which: Which,
     within: Duration,
 ) -> Result<(), Stopped> {
-    input
-        .send_console(In::Open { session, which }.encode())
-        .await
-        .map_err(|e| {
+    let ask = async || {
+        let sent = input
+            .send_console(In::Open { session, which }.encode())
+            .await;
+        sent.map_err(|e| {
             Stopped::Refused(format!(
                 "Felix did not take the request to open {vm}'s console: {e}. Opening it takes \
                  vm.console on {vm}, which is publish on {} and subscribe on {} in {}",
-                nl_vm_console::session::in_stream(vm),
-                nl_vm_console::session::out_stream(vm),
+                nl_vm_console::session::in_stream("*", vm),
+                nl_vm_console::session::out_stream("*", vm),
                 nl_vm_console::session::NAMESPACE
             ))
-        })?;
+        })
+    };
+    ask().await?;
+    let mut again = tokio::time::interval(OPEN_AGAIN);
+    again.reset();
     let answer = async {
-        while let Some(bytes) = outs.recv().await {
+        loop {
+            let bytes = tokio::select! {
+                bytes = outs.recv() => bytes,
+                _ = again.tick() => {
+                    ask().await?;
+                    continue;
+                }
+            };
+            let Some(bytes) = bytes else {
+                return Err(Stopped::Failed(format!(
+                    "Felix ended the subscription to {vm}'s console"
+                )));
+            };
             match Out::decode(&bytes) {
                 Ok(Out::Opened { session: s }) if s == session => return Ok(()),
                 Ok(Out::Closed { session: s, why: w }) if s == session => {
@@ -194,9 +218,6 @@ pub(crate) async fn open(
                 Ok(_) | Err(_) => {}
             }
         }
-        Err(Stopped::Failed(format!(
-            "Felix ended the subscription to {vm}'s console"
-        )))
     };
     tokio::time::timeout(within, answer).await.unwrap_or_else(|_| {
         Err(Stopped::Refused(format!(
@@ -347,7 +368,7 @@ fn say(line: &str) {
 }
 
 /// The exit status and words for how a console ended.
-fn ended(vm: &str, result: Result<Ending, Stopped>) -> ExitCode {
+pub(crate) fn ended(vm: &str, result: Result<Ending, Stopped>) -> ExitCode {
     match result {
         Ok(Ending::Left) => {
             say(&format!("fx: left {vm}'s console\n"));

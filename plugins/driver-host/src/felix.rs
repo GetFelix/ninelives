@@ -70,6 +70,12 @@ impl Felix {
     /// certificate and key at each handshake ([`tls`]), so renewed ones are
     /// taken without a restart.
     pub async fn connect(&self) -> Result<Client> {
+        self.connect_with(false).await
+    }
+
+    /// [`Felix::connect`]; with `publishers`, each event that is read has the
+    /// principal that Felix saw publish it.
+    pub async fn connect_with(&self, publishers: bool) -> Result<Client> {
         // The only roots: `None` would mean the platform's.
         let roots = root_store_from_pem_file(&self.ca_file)
             .with_context(|| format!("{}", self.ca_file.display()))?;
@@ -83,6 +89,7 @@ impl Felix {
         let config = ClientConfig {
             auth_tenant_id: Some(self.tenant.clone()),
             token_provider: Some(Arc::new(TokenFile(self.token_file.clone()))),
+            publishers,
             ..ClientConfig::optimized_defaults(quic)
         };
         Client::connect_seeds(

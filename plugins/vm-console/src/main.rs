@@ -47,18 +47,14 @@ fn main() -> ExitCode {
 async fn run(args: Args, settings: Settings) -> ExitCode {
     let client = loop {
         match connect(&settings).await {
-            Ok(c) => break Arc::new(c),
+            Ok(c) => break c,
             Err(e) => {
                 say(&format!("{e:#}; trying again"));
                 tokio::time::sleep(AGAIN).await;
             }
         }
     };
-    let bus = Arc::new(FelixBus {
-        client,
-        tenant: settings.tenant.clone(),
-        namespace: args.namespace.clone(),
-    });
+    let bus = Arc::new(FelixBus::new(client, &settings, &args.namespace, say));
     let consoles = Arc::new(Driver(args.socket.clone()));
     program::serve(
         bus,

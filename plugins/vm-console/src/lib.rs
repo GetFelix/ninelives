@@ -10,7 +10,8 @@
 //! - [`proxy`]: the sessions as a state machine with no I/O.
 //! - [`service`]: the proxy with its I/O, over a [`service::Bus`] (Felix)
 //!   and [`service::Consoles`] (the driver's socket); with the `felix`
-//!   feature, `felix::FelixBus` is the bus over a Felix connection.
+//!   feature, `felix::FelixBus` is the bus over a Felix connection, which has
+//!   the control plane make each VM's streams.
 //! - [`program`]: the `nl-vm-console` program's flags, environment and
 //!   start, which the binary (`main.rs`, `felix` feature) runs.
 //!
@@ -31,4 +32,6 @@ pub mod proxy;
 #[cfg(feature = "host")]
 pub mod service;
 pub mod session;
+#[cfg(feature = "felix")]
+mod streams;
 pub mod wire;

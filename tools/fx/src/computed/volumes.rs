@@ -118,14 +118,24 @@ fn says(found: &kept::Found) -> String {
         (None, Some(host)) => format!("in no VM, on {}", escape(host.as_bytes())),
         (None, None) => "in no VM, on no machine yet".to_owned(),
     };
-    let image = volume.image.as_ref().map_or_else(String::new, |image| {
-        format!(", from image {}", escape(image.as_bytes()))
+    let image = match (&volume.image, &volume.from) {
+        (Some(image), _) => format!(", from image {}", escape(image.as_bytes())),
+        (None, Some(from)) => format!(", from snapshot {}", escape(from.as_bytes())),
+        (None, None) => String::new(),
+    };
+    let snapshots = match volume.snapshots.len() {
+        0 => String::new(),
+        1 => ", 1 snapshot".to_owned(),
+        n => format!(", {n} snapshots"),
+    };
+    let back = volume.restoring.as_ref().map_or_else(String::new, |to| {
+        format!("; being put back to its snapshot {}", escape(to.as_bytes()))
     });
     let refused = volume.refused.as_ref().map_or_else(String::new, |why| {
         format!("; its machine refuses: {}", escape(why.as_bytes()))
     });
     format!(
-        "{}: {}, of {}, {place}, made by decision {}{image}, id {}{refused}",
+        "{}: {}, of {}, {place}, made by decision {}{image}, id {}{snapshots}{back}{refused}",
         state(volume),
         size(volume.length),
         escape(volume.owner.as_bytes()),
@@ -160,6 +170,10 @@ fn record(found: &kept::Found) -> Value {
             "vm": v.vm,
             "deleting": v.deleting,
             "refused": v.refused,
+            "snapshots": v.snapshots.iter().map(|s| json!({"name": s.name,
+                "length": s.length, "made": s.made, "state": s.state})).collect::<Vec<_>>(),
+            "restoring": v.restoring,
+            "from": v.from,
             "stream": kept::stream(),
             "offset": found.at,
         }),
@@ -175,7 +189,7 @@ fn record(found: &kept::Found) -> Value {
 async fn found<C: Log>(control: &C, name: &str) -> Result<kept::Found, String> {
     let stream = kept::stream();
     match kept::one(control, name).await {
-        Ok(One::There(found)) => Ok(found),
+        Ok(One::There(found)) => Ok(*found),
         Ok(One::Gone { at }) => Err(format!(
             "no volume {name}: vm-placement's last record of it, {stream}@{at} in {NAMESPACE}, \
              says it is gone; fx at <time> /{TOP}/{name} shows it as it was"
@@ -445,9 +459,28 @@ async fn the_record<C: Log>(
     name: &str,
     found: &kept::Found,
 ) -> Result<Catted, String> {
+    let points = format!(
+        "vm-placement's {OUTPUT} output {} in {NAMESPACE}, {}@{}: {}",
+        kept::key(name),
+        escape(kept::stream().as_bytes()),
+        found.at,
+        says(found)
+    );
+    one_record(control, &path.text, found.at, points).await
+}
+
+/// The record at `at` on `vm-placement`'s output stream in `control`, as
+/// `fx cat` shows a workload's outputs, shown for `text` as `points` says:
+/// a volume's record, or a VM's.
+pub(super) async fn one_record<C: Log>(
+    control: &C,
+    text: &str,
+    at: u64,
+    points: String,
+) -> Result<Catted, String> {
     let stream = stream();
-    let end = found.at.saturating_add(1);
-    let records = walk::read(control, &stream, found.at, end)
+    let end = at.saturating_add(1);
+    let records = walk::read(control, &stream, at, end)
         .await
         .map_err(|e| format!("{:#}", ninelives_reader::error::failed(&stream, e)))?;
     let lines = records
@@ -461,20 +494,13 @@ async fn the_record<C: Log>(
             what: cat::decoded(&rec.payload),
         })
         .collect();
-    let points = format!(
-        "vm-placement's {OUTPUT} output {} in {NAMESPACE}, {}@{}: {}",
-        kept::key(name),
-        escape(stream.name.as_bytes()),
-        found.at,
-        says(found)
-    );
     Ok(Catted {
-        path: path.text.clone(),
+        path: text.to_owned(),
         through: Through::Computed { points },
         shown: cat::Shown::Records {
             stream,
             workload: Some(kept::WORKLOAD.to_owned()),
-            from: found.at,
+            from: at,
             tail: end,
             records: lines,
         },

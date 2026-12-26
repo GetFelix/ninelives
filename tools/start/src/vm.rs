@@ -37,6 +37,13 @@ pub enum Change {
         vcpus: Option<u16>,
         memory_mib: Option<u32>,
     },
+    /// The machine it runs on and no other, or the `spread` that keeps it
+    /// apart from its owner's other VMs of that name, or both
+    /// (vm-placement.md, "Where a VM goes"). What is `None` is kept.
+    Place {
+        machine: Option<String>,
+        spread: Option<String>,
+    },
 }
 
 /// `described` as a `reconfigure` names it: every disk by its volume, from
@@ -120,6 +127,14 @@ pub fn reconfigure(
                 return Err(format!("{vm} has that size already"));
             }
         }
+        Change::Place { machine, spread } => {
+            let now = |field: &str| described.body.get(field).and_then(Value::as_str);
+            let same = machine.as_deref().is_none_or(|m| now("machine") == Some(m))
+                && spread.as_deref().is_none_or(|s| now("spread") == Some(s));
+            if same {
+                return Err(format!("{vm} says so already"));
+            }
+        }
     }
     let mut body = by_volume(described, &disks)?;
     let Some(fields) = body.as_object_mut() else {
@@ -131,6 +146,13 @@ pub fn reconfigure(
         }
         if let Some(memory_mib) = memory_mib {
             fields.insert("memory_mib".to_owned(), (*memory_mib).into());
+        }
+    }
+    if let Change::Place { machine, spread } = change {
+        for (field, value) in [("machine", machine), ("spread", spread)] {
+            if let Some(value) = value {
+                fields.insert(field.to_owned(), value.as_str().into());
+            }
         }
     }
     if nics.is_empty() {

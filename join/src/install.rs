@@ -57,6 +57,8 @@ pub fn place(kind: Kind) -> (&'static str, &'static str) {
         Kind::CredentialsClient => ("credentials", "client"),
         Kind::FiguresClient => ("figures", "client"),
         Kind::TunnelClient => ("tunnel", "client"),
+        Kind::VmQemuClient => ("vm-qemu", "client"),
+        Kind::StorageLocalClient => ("storage-local", "client"),
     }
 }
 
@@ -294,7 +296,6 @@ fn parse_issuers(bytes: &[u8]) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
-/// The public key in a key file an earlier run installed.
 /// Whether the image runs the service that `kind` is for. It always runs
 /// felixd, the broker and the control plane on the roles that have them.
 fn kept(data: &impl Data, kind: Kind) -> Result<bool, Stop> {
@@ -309,7 +310,9 @@ fn kept(data: &impl Data, kind: Kind) -> Result<bool, Stop> {
         | Kind::Credentials
         | Kind::CredentialsClient
         | Kind::FiguresClient
-        | Kind::TunnelClient => {
+        | Kind::TunnelClient
+        | Kind::VmQemuClient
+        | Kind::StorageLocalClient => {
             let (service, _) = place(kind);
             data.exists(&format!("{CREDENTIALS}/{service}"))
                 .map_err(|e| classify(&e))
@@ -317,6 +320,7 @@ fn kept(data: &impl Data, kind: Kind) -> Result<bool, Stop> {
     }
 }
 
+/// The public key in a key file an earlier run installed.
 fn installed_spki(data: &impl Data, kind: Kind) -> Result<[u8; SPKI_LEN], Stop> {
     let file = path(kind, "key");
     if !data.exists(&file).map_err(|e| classify(&e))? {

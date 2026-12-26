@@ -71,7 +71,7 @@ type Rule = (&'static str, &'static str, &'static str);
 /// it does: Felix gives no token to a principal with no rights, so these are
 /// here and not left to an operator. `nl-credentials` gets its rules with its
 /// streams.
-const SERVICES: [(Service, &[Rule]); 3] = [
+const SERVICES: [(Service, &[Rule]); 5] = [
     (Service::Credentials, &[]),
     (
         Service::Figures,
@@ -87,7 +87,46 @@ const SERVICES: [(Service, &[Rule]); 3] = [
             ("cache", "views/tunnel/out/machines", "cache.read"),
         ],
     ),
+    // A machine's drivers read what is wanted from vm-placement and say what
+    // is there (vm-placement.md, "A machine's drivers"). Their claims are in
+    // felixd's namespace, by felixd's own role for them ([`driver_role`]).
+    (
+        Service::VmQemu,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/vm-qemu.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("stream", "obs.vm-qemu", "stream.publish"),
+        ],
+    ),
+    (
+        Service::StorageLocal,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/storage-local.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("stream", "obs.storage-local", "stream.publish"),
+        ],
+    ),
 ];
+
+/// The role that `felixd init --grant-driver` gives the rules of a plugin's
+/// drivers, as [`FELIXD_NODE_ROLE`] is felixd's own; `None` for a service
+/// that is no driver.
+fn driver_role(service: Service) -> Option<String> {
+    match service {
+        Service::VmQemu | Service::StorageLocal => {
+            Some(format!("role:felixd.default.driver-{}", service.name()))
+        }
+        _ => None,
+    }
+}
 
 /// One assertion key, as the seed's inline JWKS carries it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +242,7 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
             ));
         }
         groupings.push((group(service.name()), role));
+        groupings.extend(driver_role(service).map(|role| (group(service.name()), role)));
     }
     for f in inputs.founders {
         let node = plain(&f.node)?;

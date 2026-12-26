@@ -309,14 +309,6 @@ pub fn host_name(what: &str, text: &str) -> Result<(), String> {
     }
 }
 
-/// Whether a VM takes this many disks beside its cloud-init seed, if it has one.
-pub(crate) fn disks_fit(disks: usize, cloud_init: bool) -> Result<(), String> {
-    match disks.saturating_add(usize::from(cloud_init)) > MAX_DISKS || disks == 0 {
-        true => Err("not 1 to 8 disks, counting the cloud-init seed as one".to_owned()),
-        false => Ok(()),
-    }
-}
-
 /// Whether `body` is a description `vm-placement` takes (its `body::vm`):
 /// read strictly, a field it doesn't know is refused, and within vm-qemu's
 /// limits. What needs the cluster, such as whether a volume or a network is
@@ -340,7 +332,10 @@ pub fn check(body: &Value) -> Result<(), String> {
         None => None,
         Some(c) => Some(object(c, "cloud_init", &CLOUD_INIT_FIELDS)?),
     };
-    disks_fit(disks.len(), cloud_init.is_some())?;
+    let seed = usize::from(cloud_init.is_some());
+    if disks.is_empty() || disks.len().saturating_add(seed) > MAX_DISKS {
+        return Err("not 1 to 8 disks, counting the cloud-init seed as one".to_owned());
+    }
     let mut boots = 0_usize;
     let mut named = BTreeSet::new();
     for (i, disk) in disks.iter().enumerate() {

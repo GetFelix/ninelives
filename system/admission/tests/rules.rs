@@ -171,10 +171,16 @@ fn every_type_needs_its_own_grant() {
         ("vm/reconfigure", "db", vm()),
         ("vm/start", "db", json!({})),
         ("vm/stop", "db", json!({"how": "clean"})),
+        ("vm/restart", "db", json!({"how": "clean"})),
         ("vm/delete", "db", json!({"volumes": "keep"})),
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
         ("volume/delete", "pgdata", json!({})),
+        (
+            "volume/use-copy",
+            "pgdata",
+            json!({"machine": "core-2", "confirmed_off": true}),
+        ),
         ("image/create", "public_debian-13", image()),
         (
             "image/finish",
@@ -215,6 +221,12 @@ fn every_type_needs_its_own_grant() {
             json!({"update": 0, "do": "change", "program": "shop-search"}),
         ),
         ("app/stop", "shop", json!({})),
+        (
+            "backup/schedule",
+            "db",
+            json!({"every_s": 86400, "keep": {"last": 7}}),
+        ),
+        ("backup/now", "db", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
     ];
@@ -382,14 +394,22 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
         admission.ask(ANA, "volume/create", "v", from),
         "not_supported"
     );
+    // Until a machine has the service that keeps the copies.
     let copies = json!({"size_gib": 20, "copies": 2});
     assert_eq!(
         admission.ask(ANA, "volume/create", "v", copies),
         "not_supported"
     );
+    let three = json!({"size_gib": 20, "copies": 3});
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "w", three),
+        "invalid_body"
+    );
     for rule in TYPES {
-        let its =
-            rule.kind.starts_with("ninelives:vm/") || rule.kind.starts_with("ninelives:volume/");
+        // An order to use a copy is volume-copies' to carry out.
+        let its = (rule.kind.starts_with("ninelives:vm/")
+            || rule.kind.starts_with("ninelives:volume/"))
+            && rule.kind != "ninelives:volume/use-copy@1";
         assert_eq!(its, placement::TYPES.contains(&rule.kind), "{}", rule.kind);
     }
 }
@@ -1140,4 +1160,96 @@ fn an_entry_that_ships_is_started() {
     assert_eq!(ids(&started)[1], ("boiler-alert", "running".to_owned()));
     let spec = started[1].accepted().unwrap();
     assert_eq!(spec.owner.as_deref(), Some(ANA));
+}
+
+#[test]
+fn a_backup_needs_its_vms_grant_and_a_schedule_that_can_run() {
+    let mut admission = Admission::new(&[(ANA, &["vm.backup=web-.*"])]);
+    let daily = json!({"every_s": 86400, "keep": {"last": 7, "monthly": 6}});
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "web-1", daily.clone()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "db", daily.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "backup/now", "web-1", json!({})),
+        "no_grant"
+    );
+    assert_eq!(admission.ask(ANA, "backup/now", "web-1", json!({})), "ok");
+    assert_eq!(
+        admission.ask(ANA, "backup/schedule", "web-1", json!({"off": true})),
+        "ok"
+    );
+    for body in [
+        json!({"every_s": 600, "keep": {"last": 7}}),
+        json!({"every_s": 86400, "keep": {}}),
+        json!({"every_s": 86400}),
+        json!({"off": true, "every_s": 86400}),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "backup/schedule", "web-1", body.clone()),
+            "invalid_body",
+            "{body}"
+        );
+    }
+    // felixd takes the key; a VM's name is shorter than that.
+    let long = format!("web-{}", "a".repeat(61));
+    let mut admission = Admission::new(&[(ANA, &["vm.backup=.*"])]);
+    assert_eq!(
+        admission.ask(ANA, "backup/now", &long, json!({})),
+        "invalid_key"
+    );
+}
+
+/// Only an operator with `volume.force` may tell volume-copies to use a copy
+/// that may lack writes, and only saying the holder's machine is off.
+#[test]
+fn using_a_copy_needs_the_force_grant_and_the_operators_word() {
+    let mut admission = Admission::new(&[(ANA, &["volume.force=pg.*"])]);
+    let off = json!({"machine": "core-2", "confirmed_off": true});
+    assert_eq!(
+        admission.ask(ANA, "volume/use-copy", "pgdata", off.clone()),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "volume/use-copy", "web", off.clone()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(BEN, "volume/use-copy", "pgdata", off.clone()),
+        "no_grant"
+    );
+    for body in [
+        json!({"machine": "core-2", "confirmed_off": false}),
+        json!({"machine": "core-2"}),
+        json!({"machine": "Core 2", "confirmed_off": true}),
+        json!({"machine": "core-2", "confirmed_off": true, "why": "x"}),
+    ] {
+        assert_eq!(
+            admission.ask(ANA, "volume/use-copy", "pgdata", body.clone()),
+            "invalid_body",
+            "{body}"
+        );
+    }
+}
+
+/// A restart is a stop and then a start: it takes both rights on the VM, and
+/// a stop's body.
+#[test]
+fn a_restart_takes_the_right_to_stop_and_to_start() {
+    let clean = || json!({"how": "clean"});
+    let mut stops = Admission::new(&[(ANA, &["vm.stop=web-.*"])]);
+    assert_eq!(stops.ask(ANA, "vm/restart", "web-1", clean()), "no_grant");
+    let mut starts = Admission::new(&[(ANA, &["vm.start=web-.*"])]);
+    assert_eq!(starts.ask(ANA, "vm/restart", "web-1", clean()), "no_grant");
+    let mut both = Admission::new(&[(ANA, &["vm.stop=web-.*", "vm.start=web-1"])]);
+    assert_eq!(both.ask(ANA, "vm/restart", "web-1", clean()), "ok");
+    assert_eq!(both.ask(ANA, "vm/restart", "web-2", clean()), "no_grant");
+    let forced = json!({"how": "forced", "within_s": 30});
+    assert_eq!(both.ask(ANA, "vm/restart", "web-1", forced), "ok");
+    let long = json!({"how": "clean", "within_s": 3601});
+    assert_eq!(both.ask(ANA, "vm/restart", "web-1", long), "invalid_body");
 }

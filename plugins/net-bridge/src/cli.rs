@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! nl-net-bridge --taps PATH --epochs DIR --driver UID --responder UID
-//!               [--tunnel UID] [--uplink name:NAME|mac:MAC] [--max-learned N]
+//!               [--tunnel UID] [--uplink only|name:NAME|mac:MAC] [--max-learned N]
 //! ```
 //!
 //! The image's `init.toml` gives them, with the uids from its `users.toml`.
@@ -16,11 +16,14 @@ use std::path::{Path, PathBuf};
 /// Learned entries per bridge without `--max-learned`: `devices::MAX_LEARNED`.
 pub const MAX_LEARNED_DEFAULT: u32 = 4096;
 
-pub const USAGE: &str = "usage: nl-net-bridge --taps PATH --epochs DIR --driver UID --responder UID [--tunnel UID] [--uplink name:NAME|mac:MAC] [--max-learned N]";
+pub const USAGE: &str = "usage: nl-net-bridge --taps PATH --epochs DIR --driver UID --responder UID [--tunnel UID] [--uplink only|name:NAME|mac:MAC] [--max-learned N]";
 
 /// The NIC the VLANs go out on, as `--uplink` names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Uplink {
+    /// The machine's one network card. An image that many machines run
+    /// can't name theirs; one with more cards needs its own named.
+    Only,
     Name(String),
     Mac([u8; 6]),
 }
@@ -125,8 +128,11 @@ impl Args {
     }
 }
 
-/// `name:NAME` or `mac:MAC`.
+/// `only`, `name:NAME` or `mac:MAC`.
 fn parse_uplink(v: &str) -> Result<Uplink, Refused> {
+    if v == "only" {
+        return Ok(Uplink::Only);
+    }
     if let Some(name) = v.strip_prefix("name:") {
         let ok = !name.is_empty()
             && name.len() <= crate::names::IFNAMSIZ
@@ -144,7 +150,7 @@ fn parse_uplink(v: &str) -> Result<Uplink, Refused> {
             .map(Uplink::Mac)
             .ok_or_else(|| refused(format!("--uplink {v}: not a MAC")));
     }
-    Err(refused(format!("--uplink {v}: name:NAME or mac:MAC")))
+    Err(refused(format!("--uplink {v}: only, name:NAME or mac:MAC")))
 }
 
 /// Six bytes in hex, colons between them; either case.
@@ -166,8 +172,27 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
 /// links with a `device` count: a VLAN, a bridge or a tap carries a NIC's
 /// address too and has none. None if no NIC has it; refused if two do,
 /// since the VLANs would go out on a guess.
-pub fn uplink_name(uplink: &Uplink, sys_class_net: &Path) -> Result<Option<String>, Refused> {
+///
+/// `cards` are the machine's network cards, for `only`: refused with more than
+/// one, for the same reason.
+pub fn uplink_name(
+    uplink: &Uplink,
+    sys_class_net: &Path,
+    cards: &[String],
+) -> Result<Option<String>, Refused> {
     let mac = match uplink {
+        Uplink::Only => {
+            return match cards {
+                [] => Ok(None),
+                [one] => Ok(Some(one.clone())),
+                many => Err(refused(format!(
+                    "--uplink only: the machine has {} network cards ({}), so the image has \
+                     to name one",
+                    many.len(),
+                    many.join(", ")
+                ))),
+            };
+        }
         Uplink::Name(n) => return Ok(Some(n.clone())),
         Uplink::Mac(mac) => *mac,
     };

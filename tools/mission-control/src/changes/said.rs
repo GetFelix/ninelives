@@ -30,47 +30,50 @@ pub(crate) fn going(last: &Last) -> Option<String> {
     if last.over {
         return None;
     }
-    let Ask::Attach {
-        volume,
-        vm,
-        restart: true,
-        ..
-    } = &last.ask
-    else {
-        return Some("Waiting for the answer…".to_string());
-    };
-    Some(match last.steps.last().map(|(step, _)| step) {
-        None | Some(Step::Only) => format!("Looking at {vm} and {volume}. Nothing is sent yet."),
-        Some(Step::Look) => format!("Step 1 of 3: asking {vm} to stop."),
-        Some(Step::Stop) => format!(
-            "Step 1 of 3: waiting until {vm} is off. Its machine ends it after two minutes if it does not power down."
-        ),
-        Some(Step::Off) => format!("Step 2 of 3: {vm} is off. Attaching {volume}."),
-        Some(Step::Attach) => {
-            format!("Step 2 of 3: waiting until {vm}'s machine has {volume} ready for it.")
-        }
-        Some(Step::Disk | Step::Start) => format!("Step 3 of 3: starting {vm}."),
+    Some(match &last.ask {
+        Ask::Attach {
+            volume,
+            vm,
+            restart: true,
+            ..
+        } => match last.steps.is_empty() {
+            true => format!("Step 1 of 2: attaching {volume} to {vm}."),
+            false => format!("Step 2 of 2: {volume} is attached. Asking {vm} to restart."),
+        },
+        _ => "Waiting for the answer…".to_string(),
     })
 }
 
 /// How it ended, once it did.
 pub(crate) fn said(last: &Last) -> Option<Said> {
     let (step, sent) = last.steps.last().filter(|_| last.over)?;
-    let mut said = match &last.ask {
-        Ask::Attach {
+    let mut said = match (&last.ask, step) {
+        (Ask::Attach { volume, vm, .. }, Step::Restart) => restarted(sent, volume, vm),
+        (ask, _) => only(ask, sent),
+    };
+    if *step == Step::First
+        && let Ask::Attach {
             volume,
             vm,
             restart: true,
             ..
-        } => halted(*step, sent, volume, vm),
-        ask => only(ask, sent),
-    };
+        } = &last.ask
+    {
+        // The other half of what was asked for is not done.
+        said.fine = false;
+        said.detail
+            .push_str(&format!(" {vm} was not asked to restart."));
+        if open(sent) {
+            said.detail.push_str(&format!(
+                " If {volume} is under Disks there, press Restart to give it to {vm} now."
+            ));
+        }
+    }
     for (step, sent) in &last.steps {
         let of = match step {
-            Step::Stop => " to the stop",
-            Step::Attach => " to the attach",
-            Step::Start => " to the start",
-            Step::Only | Step::Look | Step::Off | Step::Disk => "",
+            Step::Restart => " to the restart",
+            Step::First if last.ask.restarts_after() => " to the attach",
+            Step::First => "",
         };
         let mut answer = |by: &str, at: &str| {
             let whose = format!("{}'s answer{of}", begins(by));
@@ -129,6 +132,7 @@ fn words(ask: &Ask) -> String {
         Ask::Make(form) => format!("make the {} {}", form.noun.words(), form.name()),
         Ask::Start { vm } => format!("start {vm}"),
         Ask::Stop { vm } => format!("stop {vm}"),
+        Ask::Restart { vm } => format!("restart {vm}"),
         Ask::Attach { volume, vm, .. } => format!("attach {volume} to {vm}"),
         Ask::Detach { volume, vm } => format!("detach {volume} from {vm}"),
     }
@@ -145,13 +149,23 @@ fn look(ask: &Ask) -> String {
             };
             format!("Look for {} among the {list}", form.name())
         }
-        Ask::Start { vm } | Ask::Stop { vm } | Ask::Attach { vm, .. } | Ask::Detach { vm, .. } => {
-            format!("Look at {vm}'s page")
-        }
+        Ask::Start { vm }
+        | Ask::Stop { vm }
+        | Ask::Restart { vm }
+        | Ask::Attach { vm, .. }
+        | Ask::Detach { vm, .. } => format!("Look at {vm}'s page"),
     }
 }
 
-/// How the one request there was ended.
+/// It is not known whether the request counts.
+fn open(sent: &Sent) -> bool {
+    matches!(
+        sent,
+        Sent::Unanswered { .. } | Sent::Maybe(_) | Sent::Unsettled(_)
+    )
+}
+
+/// How the first request ended, or the only one.
 fn only(ask: &Ask, sent: &Sent) -> Said {
     let to = words(ask);
     let of_it = format!("The request to {to}");
@@ -192,10 +206,7 @@ fn only(ask: &Ask, sent: &Sent) -> Said {
                 "{why} It may still be done. {look} before you ask again. It is not sent again by itself."
             ),
         ),
-        Sent::Kept(why) | Sent::Waited(why) => {
-            bad(format!("{of_it} was not sent."), why.to_string())
-        }
-        Sent::Seen | Sent::Taken => bad(format!("{of_it} was not sent."), String::new()),
+        Sent::Kept(why) => bad(format!("{of_it} was not sent."), why.to_string()),
     }
 }
 
@@ -223,10 +234,17 @@ fn did(ask: &Ask, by: &str, outcome: &str, host: Option<&str>) -> Said {
             format!("{vm} is asked to stop."),
             "Its machine powers it down, and ends it after two minutes if it does not go.".to_string(),
         ),
+        (Ask::Restart { vm }, "changed", _) => (
+            format!("{vm} is asked to restart."),
+            format!(
+                "Its machine powers it down, ends it after two minutes if it does not go, and starts it again. If a disk of it is not handed over yet, it runs on until that is. Look at {vm}'s page for its state, also when the machine cannot."
+            ),
+        ),
         (Ask::Attach { volume, vm, .. }, "changed", _) => (
             format!("{volume} is attached to {vm}."),
             format!(
-                "{vm} sees it from its next start. If {vm} is off, {}.",
+                "{} If {vm} is off, {}.",
+                next_start(volume, vm),
                 once_handed(volume, vm)
             ),
         ),
@@ -274,149 +292,70 @@ fn once_handed(volume: &str, vm: &str) -> String {
     )
 }
 
-/// How an attach with a restart ended: at which step, how the VM was seen last,
-/// and what to press next. Nobody looked at the VM after a request that was
-/// refused or not answered, so that it is off is not said of it then.
-fn halted(step: Step, sent: &Sent, volume: &str, vm: &str) -> Said {
-    // What went wrong with the request of `what`, and what is `not` so for it.
-    let wrong = |what: &str, request: &str, not: &str| match sent {
+/// When a VM that runs has `volume`, a disk of its, if nobody restarts it.
+/// Some machines give a disk to a VM as it runs.
+fn next_start(volume: &str, vm: &str) -> String {
+    format!(
+        "{vm} has {volume} from its next start, or sooner if its machine can give it to a virtual machine that runs."
+    )
+}
+
+/// How the restart after an attach ended. The attach was done. Nobody looked at
+/// the VM since, so how it runs is not said.
+fn restarted(sent: &Sent, volume: &str, vm: &str) -> Said {
+    let left = next_start(volume, vm);
+    let twice = format!(
+        "The restart may still come. Look at {vm}'s state on its page first: Restart there would restart it once more."
+    );
+    let (and, detail) = match sent {
+        Sent::Did { outcome, .. } if outcome == "changed" => {
+            return Said {
+                fine: true,
+                title: format!("{volume} is attached to {vm}, and {vm} is asked to restart."),
+                detail: format!(
+                    "Once its machine has {volume} ready, it powers {vm} down, ends it after two minutes if it does not go, and starts it again with {volume}. Until then {vm} runs on. If the machine cannot get {volume} ready, its reason shows at the top of {vm}'s page, and the restart waits until it can or until you detach {volume}."
+                ),
+                ..Said::default()
+            };
+        }
+        Sent::Did { by, outcome, .. } => (
+            format!("{by} answered the restart: {outcome}"),
+            format!("Look at {vm}'s page to see what came of it."),
+        ),
         Sent::Refused { reason, .. } if raced(sent) => (
-            format!("Somebody else asked for something about {vm} meanwhile, so {not}."),
-            reason.clone(),
+            format!(
+                "the restart was refused: somebody else asked for something about {vm} meanwhile"
+            ),
+            format!(
+                "{reason} The restart changed nothing. Look at {vm}'s page for what is wanted of it now."
+            ),
         ),
         Sent::Refused {
             by, word, reason, ..
         } => (
-            format!("{} refused to {what}: {word}.", begins(by)),
-            reason.clone(),
+            format!("{by} refused to restart it: {word}"),
+            format!("{reason} The restart changed nothing. {left}"),
         ),
         Sent::Unanswered { by, .. } => (
-            format!("The request to {what} was accepted and not answered."),
-            format!("{} said nothing in time. It may still be done.", begins(by)),
+            "the restart was accepted and not answered yet".to_string(),
+            format!("{} said nothing in time. {twice}", begins(by)),
         ),
         Sent::Maybe(why) => (
-            format!("The request to {what} may have been sent."),
-            why.clone(),
+            "the restart may have been sent".to_string(),
+            format!("{why} {twice}"),
         ),
         Sent::Unsettled(why) => (
-            format!("The request to {what} was sent and not answered."),
-            format!("{why} It may still be done."),
+            "the restart was sent and not answered yet".to_string(),
+            format!("{why} {twice}"),
         ),
-        Sent::Kept(why) | Sent::Waited(why) => (format!("{request} was not sent."), why.clone()),
-        Sent::Did { .. } | Sent::Seen | Sent::Taken => {
-            (format!("{request} was not sent."), String::new())
-        }
-    };
-    // It is not known whether the request counts.
-    let open = matches!(
-        sent,
-        Sent::Unanswered { .. } | Sent::Maybe(_) | Sent::Unsettled(_)
-    );
-    let handed = once_handed(volume, vm);
-    let look = format!("Look at {vm}'s state on its page.");
-    let (title, why, left) = match step {
-        Step::Only | Step::Look => {
-            let (_, why) = wrong("", "", "");
-            (
-                format!("{vm} was not restarted."),
-                why,
-                format!("Nothing was sent. {vm} is as it was, and {volume} is not attached."),
-            )
-        }
-        Step::Stop => {
-            let (title, why) = wrong(&format!("stop {vm}"), "The stop", "it was not stopped");
-            let left = if open {
-                format!(
-                    "This was step 1 of 3, and nothing more was sent: {volume} is not attached. {look} If it goes off, attach {volume}, and {handed}."
-                )
-            } else {
-                format!(
-                    "This was step 1 of 3. It changed nothing: {volume} is not attached. {look} If it runs, you can still attach {volume} for the next start."
-                )
-            };
-            (title, why, left)
-        }
-        Step::Off => match sent {
-            Sent::Taken => (
-                format!("Somebody else started {vm}."),
-                String::new(),
-                format!(
-                    "This was after step 1 of 3, the stop. {vm} runs or is starting, and {volume} is not attached. Nothing more was sent."
-                ),
-            ),
-            _ => (
-                format!("{vm} was asked to stop, and was not seen to be off."),
-                wrong("", "", "").1,
-                format!(
-                    "This was after step 1 of 3, and nothing more was sent: {volume} is not attached. {look} Once it is off, attach {volume}, and {handed}."
-                ),
-            ),
-        },
-        Step::Attach => {
-            let (title, why) = wrong(
-                &format!("attach {volume} to {vm}"),
-                "The attach",
-                &format!("{volume} was not attached"),
-            );
-            let left = if open {
-                format!(
-                    "This was step 2 of 3. {vm} was off before it. {look} If {volume} is under Disks there, {handed}. If it does not come, attach it again."
-                )
-            } else {
-                format!(
-                    "This was step 2 of 3. {vm} was off before it, and {volume} is not attached. {look} If it is still off, press Start to run it without {volume}. Or attach {volume} again, and {handed}."
-                )
-            };
-            (title, why, left)
-        }
-        Step::Disk => match sent {
-            Sent::Taken => (
-                format!("Somebody else started {vm} before it had {volume}."),
-                String::new(),
-                format!(
-                    "This was after step 2 of 3. {volume} is attached, and {vm} sees it from its next start. Nothing more was sent."
-                ),
-            ),
-            _ => (
-                format!("{volume} is attached, and {vm} does not have it ready."),
-                wrong("", "", "").1,
-                format!(
-                    "This was after step 2 of 3, and {vm} was last seen off. To run it with {volume}, {handed}."
-                ),
-            ),
-        },
-        Step::Start => match sent {
-            Sent::Did { .. } => {
-                return Said {
-                    fine: true,
-                    title: format!("{vm} is asked to start, with {volume}."),
-                    detail:
-                        "Its machine starts it. Its page shows its state, also when the machine cannot."
-                            .to_string(),
-                    ..Said::default()
-                };
-            }
-            _ => {
-                let (title, why) = wrong(&format!("start {vm}"), "The start", "it was not started");
-                let left = if open {
-                    format!(
-                        "This was step 3 of 3. {volume} is attached. {look} If it stays off, press Start."
-                    )
-                } else {
-                    format!(
-                        "This was step 3 of 3. {vm} was off before it, with {volume} attached. {look} If it is off and is to run, press Start."
-                    )
-                };
-                (title, why, left)
-            }
-        },
+        Sent::Kept(why) => (
+            "the restart was not sent".to_string(),
+            format!("{why} {left} To restart it now, press Restart on its page."),
+        ),
     };
     Said {
-        title,
-        detail: match why.is_empty() {
-            true => left,
-            false => format!("{why} {left}"),
-        },
+        title: format!("{volume} is attached to {vm}, and {and}."),
+        detail,
         ..Said::default()
     }
 }

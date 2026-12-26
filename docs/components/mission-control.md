@@ -164,7 +164,7 @@ is cut keeps what needs attention.
   Requests, Why, Audit (one of its sources), the resource tree and the request
   strip, starts entries from the Library, runs a module of the person's own from
   Run, stops a program from Programs, makes a volume, a network or a virtual
-  machine, starts and stops a virtual machine, and attaches and detaches a
+  machine, starts, stops and restarts a virtual machine, and attaches and detaches a
   volume; every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
@@ -178,7 +178,8 @@ is cut keeps what needs attention.
 - It keeps nothing of its own. Every figure comes from records or the
   metrics a reader is allowed to see, and nothing it shows is cached past the
   page.
-- It does not write anything fx cannot: `fx run`'s spec through intake, a
+- It does not write anything fx cannot, but for a VM's restart, which has no `fx` command yet:
+  `fx run`'s spec through intake, a
   stop request for one workload, the requests of `fx volume`, `fx network` and
   `fx vm`, and the machine operations in 0014. In this build the start of a
   library entry, the run of a module of one's own, the stop of one program and
@@ -461,8 +462,8 @@ grant for the other.
 
 A VM's page has its machine, vCPUs, memory, owner and the decision that made it, its
 disks, each linking to its volume, and its network cards with their addresses, or
-why a card has none. When a VM was changed after it started, the page says that it takes the change at its
-next start. A disk that `vm-placement` gave it and that is not in its entry yet reads
+why a card has none. When what is wanted of a VM changed after it started, the page says that
+it takes that at its next start, if not sooner. A disk that `vm-placement` gave it and that is not in its entry yet reads
 "not handed over yet".
 
 *Networks.* The list has each network's kind, range, how much of it is in use and its
@@ -476,13 +477,14 @@ out and say so once.
 
 **Making and changing them.** On a cluster, each list and the Run page lead to a form that
 makes a virtual machine, a volume or a network (`/run/vm`, `/run/volume`, `/run/network`).
-A VM's page has Start or Stop, Attach a volume and Detach a volume, and a volume's
+A VM's page has Start, or Stop and Restart, and Attach a volume and Detach a volume. A volume's
 page has Attach or Detach. On the sample the same forms open, and nothing is sent.
 
 Each form checks what `fx` checks before it connects, in the same words, and puts
 each fault at its field. It guesses nothing that `fx` does not: vCPUs, memory and
 the disk have to be given. The form shows the `fx` command for the same, and the request
-exactly as it will be sent under "The exact request", which is closed until you open it. What only the cluster knows, such as whether a machine
+exactly as it will be sent under "The exact request", which is closed until you open it.
+`fx` has no command for a restart, so that form says so and has the request open. What only the cluster knows, such as whether a machine
 has room, is the cluster's to say.
 
 Pressing the button sends one request to `sys.intake` in `system`, as you. That takes
@@ -504,36 +506,33 @@ A disk shows as "not handed over yet" under Disks on the VM's page until its mac
 ready for the VM. A VM that is started before that runs without the disk, so the form that
 starts it names the disks that would be left out, and the answer to an attach says to wait.
 
-A VM takes a changed disk at its next start. So when you attach a volume to one that runs,
-you choose:
+**Restart** sends one `ninelives:vm/restart@1`, which takes the grants to stop and to start the
+VM. Its machine powers the VM down, ends it after two minutes if it does not go, and starts it
+again with the changes that were made to it. A VM that is off is started. While a disk of the
+VM is not handed over, the VM runs on, and it restarts once the disk is there
+([vm-placement.md](vm-placement.md)).
 
-- **At its next start.** One request, and the VM runs on as it is.
-- **Attach and restart.** Three requests, each sent once and only after the step before it was
-  seen:
+A VM has a new disk from its next start, or sooner if its machine can give it to a VM that
+runs. So when you attach a volume to one that runs, you choose:
 
-  1. The app looks first at what would refuse the attach, since a refusal after the stop
-     leaves the VM off: a volume that is somebody else's, on another machine or being
-     deleted, one that its last VM still has open, more disks than a VM takes, a serial that
-     is used already, and a disk of the VM that its machine refuses something of. The last can
-     hold back a restart that would have worked, and the page gives the machine's reason. Then it
-     sends the stop, and waits up to three minutes until the VM's machine says that it is
-     off, or that it crashed.
-  2. It sends the attach, only if nobody else asked for something about the VM meanwhile. Then
-     it waits up to three minutes until the VM's entry has the new disk. A start before
-     that would boot the VM without it.
-  3. It sends the start.
+- **At its next start.** One request, and the VM runs on.
+- **Attach and restart.** Two requests, each sent once: the attach, and then the restart, only
+  if `vm-placement` answered that it changed the VM. Nothing stops the VM before that, so
+  after an attach that is refused it runs on as it was.
 
-  Each request carries `if`, the request that it follows. If somebody else asks for something
-  about the VM meanwhile, such as a stop, admission refuses the next step as `changed_since`,
-  so the app does not start a VM that a colleague stopped. Start and Stop by themselves carry
-  no `if`, as with `fx`.
+  The restart carries `if`, the attach's request. If somebody else asks for something about the
+  VM in between, such as a stop, admission refuses the restart as `changed_since`, so the app
+  does not start a VM that a colleague stopped. Start, Stop and Restart by themselves carry no
+  `if`, as with `fx`.
 
-  Whether the machine has room for a volume that is on no machine yet is known only when
-  `vm-placement` answers, so that refusal still comes after the stop.
+  The app waits for no disk: `vm-placement` holds the restart back until the machine has it
+  ready. If the machine cannot get it ready, the VM runs on without it, and the machine's
+  reason shows at the top of the VM's page and on the volume's. The restart stays asked for.
+  It comes once the disk is there, or once you detach the volume.
 
-  If a step is refused, not answered or not seen in time, it ends there. The page says which
-  step it was, how the VM was last seen and what to press next. Nothing is undone or sent again,
-  so the VM can stay off. The same happens if the app is closed before the start.
+  If the restart is refused, the volume is attached all the same, and the page says so. If the
+  answer to either request does not come, the page says what is not known and where to look
+  before asking again.
 
 Detaching leaves what is on the volume. A VM that runs keeps the volume open until it
 stops, and no other VM can have it before that. The volume that a VM boots from cannot be
@@ -736,8 +735,8 @@ until the reader can check who may read a file there.
   changes a virtual machine, a volume or a network, and, for a module of the
   person's own (Run), the module to the `modules` cache and one request. The
   requests about VMs, volumes and networks go to `sys.intake` in `system`. Attach and
-  restart is the one button that sends more than one request: three at most, each
-  only after the one before it was carried out. No request is ever repeated by itself.
+  restart is the one button that sends more than one request: two at most, the
+  restart only after `vm-placement` answered that the attach is done. No request is ever repeated by itself.
   Submit on the sample's Run is disabled, and nothing is sent while the sample
   is open.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
@@ -837,13 +836,16 @@ until the reader can check who may read a file there.
   not answered yet, and where to look before asking again. It is never sent again by itself.
 - **`vm-placement` or the address controller does not run.** Admission accepts the request
   and nobody carries it out. The page says who did not answer, and to see whether it runs.
-- **A restart to attach a volume stops part way.** The page names the step and says how the
-  VM was last seen. Nobody looks at it after a refusal, so the page then says to look, and does not
-  claim that it is off. If somebody else starts, stops or changes the VM meanwhile, nothing
-  more is done.
-- **The app is closed during a restart.** Nothing more is sent, so the VM can stay off. The
-  form says so before it is sent. The VM's page shows its state when the app is open
-  again, and Start starts it.
+- **An attach with a restart ends after the attach.** The restart was refused, or its answer is
+  lost. The volume is attached, and the VM has it from its next start at the latest. The page
+  says so, and says to look at the VM's state before asking for a restart again if the first
+  may still come. When somebody else asked for something about the VM meanwhile, the page
+  claims nothing about its state and says to look.
+- **The machine never gets the disk ready.** The VM runs on, with the machine's reason at the
+  top of its page. The restart waits.
+- **The app is closed during an attach with a restart.** Before the second request is sent,
+  the VM runs on and has the volume from its next start at the latest. After it, closing the
+  app changes nothing.
 - **It panics, or is closed, while a start waits.** The request is one record,
   so it is there or it is not, and nothing is left half done. Requests shows it, and
   admission's answer, when the app is open again. The lints that deny `unwrap`, `expect`,
@@ -982,10 +984,10 @@ T120). In short:
 - Making and changing them: tests in `src/changing/tests.rs` hold each form's request to the
   one `fx` makes of the same input, each fault to its field, and each answer to what is
   told of it, a lost one among them. Those in `src/changes/tests.rs` hold one request at a time,
-  and what the page says at each step a restart can end at. Those in `tools/start` run the
-  restart against a cluster in memory: each step refused, lost or not seen, and somebody else's request in between, with
-  nothing sent twice. The page script opens each form and each kind of answer by address
-  (`/r/vm/db?state=ask-restart`). Sending from the app to a real cluster with these
+  and what the page says of an attach with a restart at each way it can end. Those in
+  `tools/start` run its two requests against a cluster in memory: each refused, not answered or
+  lost, and somebody else's request in between, with nothing sent twice. The page script opens each form and each kind of answer by address
+  (`/r/vm/db?state=ask-attach-restart`). Sending from the app to a real cluster with these
   controllers is not tested.
 - Machines on a cluster: tests in `src/follow/tests.rs` turn a look into the
   pages' machines (draining, an entry that cannot be read, a lost machine and

@@ -66,13 +66,16 @@ pub(crate) enum Ask {
     Stop {
         vm: String,
     },
+    Restart {
+        vm: String,
+    },
     Attach {
         volume: String,
         vm: String,
         /// What the guest sees the disk by. The cluster names it if empty.
         serial: String,
-        /// Stop the VM, attach, and start it again, in place of waiting for
-        /// its next start.
+        /// Restart the VM once it is attached, in place of waiting for its
+        /// next start.
         restart: bool,
     },
     Detach {
@@ -86,7 +89,7 @@ impl Ask {
     pub(crate) fn is_of(&self, noun: Noun, name: &str) -> bool {
         match (self, noun) {
             (Ask::Make(form), _) => form.noun == noun && form.name() == name,
-            (Ask::Start { vm } | Ask::Stop { vm }, Noun::Vm) => vm == name,
+            (Ask::Start { vm } | Ask::Stop { vm } | Ask::Restart { vm }, Noun::Vm) => vm == name,
             (Ask::Attach { vm, .. } | Ask::Detach { vm, .. }, Noun::Vm) => vm == name,
             (Ask::Attach { volume, .. } | Ask::Detach { volume, .. }, Noun::Volume) => {
                 volume == name
@@ -105,40 +108,35 @@ impl Ask {
     pub(crate) fn reads(&self) -> Option<&str> {
         match self {
             Ask::Attach { vm, .. } | Ask::Detach { vm, .. } => Some(vm),
-            Ask::Make(_) | Ask::Start { .. } | Ask::Stop { .. } => None,
+            Ask::Make(_) | Ask::Start { .. } | Ask::Stop { .. } | Ask::Restart { .. } => None,
         }
     }
 
-    /// The `fx` commands that send the same, in order.
-    pub(crate) fn commands(&self) -> Vec<String> {
+    /// It attaches a volume and then restarts the VM, with a request for each.
+    pub(crate) fn restarts_after(&self) -> bool {
+        matches!(self, Ask::Attach { restart: true, .. })
+    }
+
+    /// The `fx` command that sends the same, or the first of it. `fx` has none
+    /// for a restart.
+    pub(crate) fn command(&self) -> Option<String> {
         let q = crate::library::form::quoted;
-        match self {
-            Ask::Make(form) => vec![form.command()],
-            Ask::Start { vm } => vec![format!("fx vm start {}", q(vm))],
-            Ask::Stop { vm } => vec![format!("fx vm stop {}", q(vm))],
+        Some(match self {
+            Ask::Make(form) => form.command(),
+            Ask::Start { vm } => format!("fx vm start {}", q(vm)),
+            Ask::Stop { vm } => format!("fx vm stop {}", q(vm)),
+            Ask::Restart { .. } => return None,
             Ask::Attach {
-                volume,
-                vm,
-                serial,
-                restart,
+                volume, vm, serial, ..
             } => {
                 let mut attach = format!("fx volume attach {} {}", q(volume), q(vm));
                 if !serial.is_empty() {
                     attach.push_str(&format!(" --serial {}", q(serial)));
                 }
-                if !restart {
-                    return vec![attach];
-                }
-                vec![
-                    format!("fx vm stop {}", q(vm)),
-                    attach,
-                    format!("fx vm start {}", q(vm)),
-                ]
+                attach
             }
-            Ask::Detach { volume, vm } => {
-                vec![format!("fx volume detach {} {}", q(volume), q(vm))]
-            }
-        }
+            Ask::Detach { volume, vm } => format!("fx volume detach {} {}", q(volume), q(vm)),
+        })
     }
 }
 
@@ -152,24 +150,17 @@ pub(crate) struct Plan {
     pub(crate) ask: Ask,
     /// Each request as it is published, in order.
     pub(crate) requests: Vec<String>,
-    /// The same, for what sends them. The sample has nothing to send.
+    /// The first of them, for what sends it. The sample has nothing to send.
     pub(crate) ready: Option<Ready>,
 }
 
-/// One step of what was asked for. Only an attach with a restart has several.
+/// Which request of what was asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Step {
-    /// The one request, where there is only one.
-    Only,
-    /// What is there is looked at before anything is sent.
-    Look,
-    Stop,
-    /// The VM is seen to be off.
-    Off,
-    Attach,
-    /// The VM's machine has the volume ready for it.
-    Disk,
-    Start,
+    /// The only one, but for an attach with a restart.
+    First,
+    /// The restart after an attach.
+    Restart,
 }
 
 /// What became of a step.
@@ -199,12 +190,6 @@ pub(crate) enum Sent {
     },
     /// Admission accepted it, and the controller has not answered.
     Unanswered { by: String, decision: String },
-    /// What was waited for came true.
-    Seen,
-    /// It did not, and why. Nothing was sent for this step.
-    Waited(String),
-    /// Somebody else started the VM meanwhile.
-    Taken,
     /// Nothing was sent, and why.
     Kept(String),
     /// It is not known whether the request arrived.
@@ -412,7 +397,7 @@ fn planned(_: &Known, _: &Ask) -> Result<Plan, String> {
 #[cfg(not(all(feature = "desktop", unix)))]
 async fn send(_: connect::Form, _: Plan, mut tell: impl FnMut(Step, Sent)) {
     tell(
-        Step::Only,
+        Step::First,
         Sent::Kept("This build sends nothing.".to_string()),
     );
 }

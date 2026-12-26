@@ -11,11 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 /// The plugin a machine must carry to keep a copy.
 pub const PLUGIN: &str = "storage-replicated";
 
 /// A machine's facts, as its service reports them.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Machine {
     /// Bytes of the plugin's quota on the data partition.
     pub room_bytes: u64,
@@ -33,7 +35,8 @@ impl Machine {
 }
 
 /// Why a machine was passed over.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Reason {
     NoPlugin,
     Label(String),

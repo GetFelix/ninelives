@@ -21,12 +21,11 @@ both ask for the same thing and give the same reasons.
 | `typed::send(control, intake, request, wait)` | One typed request on `sys.intake` in `system`, admission's decision, and the answer of the controller that carries it out (`vm-placement` or `ipam`), keyed by the decision's offset; a refusal's word and reason |
 | `Request::shown()` | The request as it is published, laid out for a person to read |
 | `Answer::host()`, `Answer::passed()` | The machine the controller chose, and those it passed over with why |
-| `given` | What a person gives, checked before anything is sent: names, sizes, addresses. And the requests made of it: `volume_create`, `Network::body`, `vm_start`, `vm_stop`. A message names what was given, `fx`'s flag or a form's field |
+| `given` | What a person gives, checked before anything is sent: names, sizes, addresses. And the requests made of it: `volume_create`, `Network::body`, `vm_start`, `vm_stop`, `vm_restart`. A message names what was given, `fx`'s flag or a form's field |
 | `describe::described(name, flags, keys)`, `describe::check(body)` | A VM's description from flags as `fx vm create` takes them, and whether `vm-placement` takes one |
 | `vm::changed(control, vm, change)` | Reads the VM's description and makes the request below of it |
 | `vm::Known::read(control, vm, volumes)`, `Known::changed(vm, change)` | The same in two parts, for a form that makes the request anew as it is filled in: the first reads, the second does not |
-| `restart::attach(control, drivers, intake, asked, waits, tell)` | A volume attached to a VM that runs: a stop, the attach once the VM is seen off, and a start once its entry has the disk. Each names the one before it as its `if`. It ends at the first step that is refused, not answered or not seen, and says which |
-| `restart::shown(vm, volume, serial, known)` | That attach, or what `vm-placement` or the machine would refuse of it, from what was read. Reads nothing |
+| `restart::attach(control, intake, attach, wait, tell)` | A volume attached to a VM that runs, and the VM restarted to take it: the attach, and only if `vm-placement` answered that it changed the VM, one `ninelives:vm/restart@1` with the attach as its `if`. `tell` hears what came of each. Neither is sent twice |
 | `vm::reconfigure(vm, described, disks, change)` | The `ninelives:vm/reconfigure@1` that attaches or detaches one volume or network, or sets another number of vCPUs or MiB: the VM's description whole, each disk by its volume, with `if` |
 | `vm::by_volume(described, disks)` | The description as a reconfigure names it, every disk by its volume, for `fx vm describe` |
 

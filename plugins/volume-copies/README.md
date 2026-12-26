@@ -8,7 +8,9 @@ storage-replicated's controller ([storage-replicated.md](../../docs/components/s
 | `place` | The two machines for a new volume, and one for a copy made again: the plugin, the labels asked for, and room for the full length beside what is promised; most room left first, the second copy on another site, else another rack |
 | `controller` | The step: machines' facts and leases, a copy made again on a third machine once its machine has been away for 15 minutes (the old copy leaves the record when the new one is added), `make`, new starts, requests, the operator's `use-copy` (refused while the holder's machine has its lease, without the operator's word that it is off, or for a copy that already counts; it raises the epoch and leaves no holder, so the old holder can't add its drifted copy back), and `delete` |
 
-**Not yet:** the workload around the step (its streams and the `desired` entries for each machine's service), draining, and the service that moves the data.
+| `workload` | What the felixd workload `volume-copies` (system/controllers/volume-copies) reads and writes: vm-placement's `copies/<volume>` and `start/<volume>`, vm-ha's `start/<volume>`, admission's `volume/use-copy@1`, and each machine's service on `obs.storage-replicated`, whose events count only from that machine's principal. A machine has its lease while its service is heard from, and loses it after six minutes of the plugin's time without a report. It writes each volume's record (`desired` and `out`), each machine's list, and the answers |
+
+**Not yet:** vm-placement writing `copies/` and `start/` for a volume of two copies, admission's `volume/use-copy@1`, draining, and the service that moves the data.
 
 ```
 cargo test

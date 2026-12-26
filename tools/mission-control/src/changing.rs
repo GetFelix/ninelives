@@ -10,7 +10,8 @@ use std::time::Duration;
 use ninelives_reader::felix::Felix;
 use ninelives_start::describe::{self, Flags};
 use ninelives_start::given;
-use ninelives_start::restart::{self, Halted, Restart, Waits};
+use ninelives_start::restart;
+pub(crate) use ninelives_start::typed::Request as Ready;
 use ninelives_start::typed::{self, CONTROL, Request, Settled};
 pub(crate) use ninelives_start::vm::Known;
 use ninelives_start::vm::{self, Change};
@@ -24,25 +25,12 @@ use crate::starting::sentence;
 
 /// How long to wait for the answers to one request.
 const WAIT: Duration = Duration::from_secs(30);
-const WAITS: Waits = Waits {
-    answer: WAIT,
-    // Its machine ends it after two minutes if it does not power down.
-    off: Duration::from_secs(180),
-    disk: Duration::from_secs(180),
-};
 /// The pause in typing after which the cluster is asked.
 const PAUSE: Duration = Duration::from_millis(400);
 /// The most characters shown of a word or a name from the cluster.
 const MOST: usize = 80;
 /// The same of what is wrong.
 const LONG: usize = 400;
-
-/// What is sent for a plan.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) enum Ready {
-    One(Request),
-    Restart(Restart),
-}
 
 /// Text that is put in a sentence of the page's, without its flag's name.
 type Checked<T = ()> = Result<T, String>;
@@ -59,7 +47,9 @@ pub(crate) fn faults(ask: &Ask) -> Faults {
     let vm = |name: &str| needed(name, "", |n| given::vm_name(n).map(drop));
     let volume = |name: &str| needed(name, "", |n| given::volume_name(n).map(drop));
     match ask {
-        Ask::Start { vm: name } | Ask::Stop { vm: name } => hold(form::VM, vm(name)),
+        Ask::Start { vm: name } | Ask::Stop { vm: name } | Ask::Restart { vm: name } => {
+            hold(form::VM, vm(name));
+        }
         Ask::Attach {
             volume: v,
             vm: name,
@@ -296,6 +286,7 @@ pub(crate) fn made(ask: &Ask) -> Option<Plan> {
         Ask::Make(form) => make(form).ok()?,
         Ask::Start { vm } => given::vm_start(vm),
         Ask::Stop { vm } => given::vm_stop(vm),
+        Ask::Restart { vm } => given::vm_restart(vm),
         Ask::Attach { .. } | Ask::Detach { .. } => return None,
     };
     Some(one(ask, request))
@@ -322,7 +313,7 @@ fn one(ask: &Ask, request: Request) -> Plan {
     Plan {
         ask: ask.clone(),
         requests: vec![laid(&request)],
-        ready: Some(Ready::One(request)),
+        ready: Some(request),
     }
 }
 
@@ -368,106 +359,53 @@ pub(crate) fn planned(known: &Known, ask: &Ask) -> Result<Plan, String> {
     let Some((vm, change)) = change(ask) else {
         return Err("There is nothing to look at for this.".to_string());
     };
-    let Ask::Attach {
-        volume,
-        serial,
-        restart: true,
-        ..
-    } = ask
-    else {
-        let request = known.changed(vm, &change);
-        return request
-            .map(|request| one(ask, request))
-            .map_err(|why| sentence(&why));
-    };
-    let serial = Some(serial.clone()).filter(|s| !s.is_empty());
-    let request =
-        restart::shown(vm, volume, serial.as_deref(), known).map_err(|why| sentence(&why))?;
-    let on = |request: Request, seen| Request { seen, ..request };
-    Ok(Plan {
-        ask: ask.clone(),
-        requests: vec![
-            laid(&on(given::vm_stop(vm), request.seen)),
-            // The `if` of these is the place of the one before, which is known
-            // once that is sent.
-            laid(&on(request.clone(), None)),
-            laid(&given::vm_start(vm)),
-        ],
-        ready: Some(Ready::Restart(Restart {
-            vm: vm.to_string(),
-            volume: volume.clone(),
-            serial,
-            shown: request,
-        })),
-    })
+    let request = known.changed(vm, &change).map_err(|why| sentence(&why))?;
+    let mut plan = one(ask, request);
+    if ask.restarts_after() {
+        // Its `if` is the place of the attach, which is known once that is sent.
+        plan.requests.push(laid(&given::vm_restart(vm)));
+    }
+    Ok(plan)
 }
 
 /// Sends what `plan` holds, each request once, and tells what came of each.
 pub(crate) async fn send(on: connect::Form, plan: Plan, mut tell: impl FnMut(Step, Sent)) {
-    let first = match plan.ready {
-        Some(Ready::Restart(_)) => Step::Look,
-        _ => Step::Only,
-    };
-    let Some(ready) = plan.ready else {
-        return tell(first, Sent::Kept("There is nothing to send.".to_string()));
+    let Plan { ask, ready, .. } = plan;
+    let mut not = |why: String| tell(Step::First, Sent::Kept(why));
+    let Some(request) = ready else {
+        return not("There is nothing to send.".to_string());
     };
     let Ok(conn) = crate::live::conn(&on) else {
-        let why = "The connection's settings are not complete.";
-        return tell(first, Sent::Kept(why.to_string()));
+        return not("The connection's settings are not complete.".to_string());
     };
     let (reader, intake) = match as_writer(&conn).await {
         Ok(both) => both,
-        Err(why) => return tell(first, Sent::Kept(sentence(&format!("{why:#}")))),
+        Err(why) => return not(sentence(&format!("{why:#}"))),
     };
     let control = reader.beside(CONTROL);
-    match ready {
-        Ready::One(request) => {
-            // The form can have been open for long. A restart looks by itself.
-            if let Some((vm, change)) = change(&plan.ask)
-                && let Err(why) = vm::still(&control, vm, &change, &request).await
-            {
-                let why = format!("{} Open the form again.", sentence(&why));
-                return tell(Step::Only, Sent::Kept(why));
-            }
-            let sent = typed::send(&control, &intake, &request, WAIT).await;
-            tell(
-                Step::Only,
-                sent.map_or_else(stopped, |sent| answered(&sent)),
-            );
-        }
-        Ready::Restart(asked) => {
-            let done = |at, sent: Option<&typed::Sent>| {
-                tell(step(at), sent.map_or(Sent::Seen, answered));
-            };
-            let ended = restart::attach(&control, &reader, &intake, &asked, WAITS, done).await;
-            if let Err((at, why)) = ended.map_err(halted)
-                && let Some(why) = why
-            {
-                tell(at, why);
-            }
-        }
+    // The form can have been open for long.
+    if let Some((vm, change)) = change(&ask)
+        && let Err(why) = vm::still(&control, vm, &change, &request).await
+    {
+        return not(format!("{} Open the form again.", sentence(&why)));
     }
+    if ask.restarts_after() {
+        let tell = |step, sent| tell(at(step), came(sent));
+        return restart::attach(&control, &intake, &request, WAIT, tell).await;
+    }
+    let sent = typed::send(&control, &intake, &request, WAIT).await;
+    tell(Step::First, came(sent));
 }
 
-fn step(step: restart::Step) -> Step {
+fn at(step: restart::Step) -> Step {
     match step {
-        restart::Step::Look => Step::Look,
-        restart::Step::Stop => Step::Stop,
-        restart::Step::Off => Step::Off,
-        restart::Step::Attach => Step::Attach,
-        restart::Step::Disk => Step::Disk,
-        restart::Step::Start => Step::Start,
+        restart::Step::Attach => Step::First,
+        restart::Step::Restart => Step::Restart,
     }
 }
 
-/// The step it ended at, and why, unless that was told of it already.
-fn halted(why: Halted) -> (Step, Option<Sent>) {
-    match why {
-        Halted::Settled(at) => (step(at), None),
-        Halted::Stopped(at, why) => (step(at), Some(stopped(why))),
-        Halted::Seen(at, why) => (step(at), Some(Sent::Waited(sentence(&why)))),
-        Halted::Started(at) => (step(at), Some(Sent::Taken)),
-    }
+fn came(sent: Result<typed::Sent, Stopped>) -> Sent {
+    sent.map_or_else(stopped, |sent| answered(&sent))
 }
 
 fn stopped(why: Stopped) -> Sent {

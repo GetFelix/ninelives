@@ -47,7 +47,7 @@ const PAGE: u64 = 256;
 /// "Outputs"). [`Volumes`] folds these with the volumes' records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
-    /// The machine it is on. It is placed when it is made, and stays there.
+    /// The machine it is on.
     pub host: String,
     /// Who asked for it.
     pub owner: String,
@@ -364,6 +364,9 @@ pub async fn seen<C: Log>(
 pub struct Disk {
     pub volume: String,
     pub serial: Option<String>,
+    /// As it was asked for: a guest without virtio's driver boots from no
+    /// other than its own.
+    pub bus: Option<String>,
     pub boot: bool,
     pub read_only: bool,
 }
@@ -375,6 +378,9 @@ impl Disk {
         fields.insert("volume".to_owned(), self.volume.as_str().into());
         if let Some(serial) = &self.serial {
             fields.insert("serial".to_owned(), serial.as_str().into());
+        }
+        if let Some(bus) = &self.bus {
+            fields.insert("bus".to_owned(), bus.as_str().into());
         }
         if self.boot {
             fields.insert("boot".to_owned(), true.into());
@@ -421,12 +427,11 @@ pub fn disks(described: &Described, volumes: &Volumes) -> Result<Vec<Disk>, Stri
                 }
             }
         };
+        let text = |field: &str| disk.get(field).and_then(Value::as_str).map(str::to_owned);
         disks.push(Disk {
             volume,
-            serial: disk
-                .get("serial")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            serial: text("serial"),
+            bus: text("bus"),
             boot: flag(disk, "boot"),
             read_only: flag(disk, "read_only"),
         });

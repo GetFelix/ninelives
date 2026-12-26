@@ -82,7 +82,7 @@ admit-machines = { is = "decided", since = 2026-12-25, see = ["0031", "0025"] }
 decisions = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/records.md", "scripts/mission_control_live.py"] }
 scheduler = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md", "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"] }
 placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "docs/components/vm-placement.md"] }
-addresses = { is = "built", since = 2026-12-25, see = ["plugins/ipam", "docs/components/guest-leases.md"] }
+addresses = { is = "built", since = 2026-12-25, see = ["plugins/ipam", "system/controllers/ipam", "docs/components/guest-leases.md"] }
 copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "0022"] }
 restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "docs/components/vm-ha.md"] }
 backups = { is = "built", since = 2026-12-25, see = ["plugins/vm-backup/src/controller.rs", "docs/components/vm-backup.md"] }
@@ -142,7 +142,7 @@ bridge = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src", "#
 vlan = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/devices.rs", "#483"] }
 tunnel = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/private-tunnel"] }
 home-lan = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/lan-bridge"] }
-address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "#576"] }
+address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "system/controllers/ipam", "#576"] }
 address-answer = { is = "built", since = 2026-12-24, see = ["plugins/guest-dhcp/src", "#489"] }
 guest-rules = { is = "built", since = 2026-12-26, see = ["init/src/firewall/guests.rs", "#346"] }
 router-vm = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }

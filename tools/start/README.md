@@ -2,7 +2,7 @@
 
 Starts a workload on a NineLives cluster and says what became of it, and
 sends the typed requests that make volumes, networks and VMs, attach them
-and change them. It holds what a start may write to Felix, what is checked before, and the wait
+and change them, and back VMs up. It holds what a start may write to Felix, what is checked before, and the wait
 for admission's answer and the controller's. It is a library on the user's own computer:
 [`fx`](../fx/) uses it for `fx run` and `fx library start`, and mission
 control's desktop app uses it for the same two things, running a module of your
@@ -20,7 +20,7 @@ thing and give the same reasons.
 | `run::look(log, ask, module, caller)`, `run::run(log, intake, ask, module, caller, upload)` | A module of one's own, as `fx run`: every reason it would be refused, writing nothing; then the checks again, the upload and one request. The caller checks the module first |
 | `contract::read(bytes)`, `contract::check_settings(contract, settings)` | A module's workload contract, read without compiling it, or why felixd would not load it |
 | `ask(log, intake, module, request, wait, as_asked)` | One request on `sys.intake` and its answer, for a caller that makes its own request |
-| `typed::send(control, intake, request, wait)` | One typed request on `sys.intake` in `system`, admission's decision, and the answer of the controller that carries it out (`vm-placement` or `ipam`), keyed by the decision's offset; a refusal's word and reason |
+| `typed::send(control, intake, request, wait)` | One typed request on `sys.intake` in `system`, admission's decision, and the answer of the controller that carries it out (`vm-placement`, `ipam` or `vm-backup`), keyed by the decision's offset; a refusal's word and reason, the backup controller's `no_vm`, `too_many` and `invalid` among them |
 | `vm::reconfigure(vm, described, disks, change)` | The `ninelives:vm/reconfigure@1` that attaches or detaches one volume or network, or sets another number of vCPUs or MiB: the VM's description whole, each disk by its volume, with `if` |
 | `vm::by_volume(described, disks)` | The description as a reconfigure names it, every disk by its volume, for `fx vm describe` |
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::body::{self, BodyError, Need, StopAsk, VmAsk, VolumeAsk, Volumes};
-use crate::pick::{self, Machine, Promised, Reason};
+use crate::pick::{self, Clocks, Machine, Promised, Reason};
 
 pub mod undo;
 
@@ -514,9 +514,7 @@ struct Lists {
 /// what felixd plans for.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Placement {
-    /// The time of the newest record read, in milliseconds, as the broker
-    /// gave it.
-    now_ms: u64,
+    clocks: Clocks,
     machines: BTreeMap<String, Machine>,
     networks: BTreeMap<String, u16>,
     #[serde(deserialize_with = "crate::sorted::deserialize")]
@@ -661,10 +659,15 @@ impl Placement {
         }
     }
 
-    /// Takes note of the time of a record, before what it says is stepped.
-    /// Records of different brokers can be a little out of order.
-    pub fn at(&mut self, ms: u64) {
-        self.now_ms = self.now_ms.max(ms);
+    /// The next decision was made at `at_ms`, by the broker.
+    pub fn decided(&mut self, at_ms: u64) {
+        self.clocks.decided(at_ms);
+    }
+
+    /// A driver of `plugin` spoke at `at_ms`, by the broker. Gives the time on
+    /// that plugin's clock.
+    pub fn spoke(&mut self, plugin: &str, at_ms: u64) -> u64 {
+        self.clocks.spoke(plugin, at_ms)
     }
 
     /// Steps one input.
@@ -940,7 +943,7 @@ impl Placement {
     fn is_closed(&self, host: &str) -> bool {
         self.machines
             .get(host)
-            .is_some_and(|m| m.closed(self.now_ms).is_some())
+            .is_some_and(|m| m.closed(&self.clocks).is_some())
     }
 
     fn choose(
@@ -949,7 +952,7 @@ impl Placement {
         need: Need,
         labels: &BTreeSet<String>,
     ) -> (Option<String>, Vec<(String, pick::Reason)>) {
-        pick::choose(machines, &self.promised, need, labels, self.now_ms)
+        pick::choose(machines, &self.promised, need, labels, &self.clocks)
     }
 
     /// Whether the machine `host`, which a VM's volumes tie it to, can take

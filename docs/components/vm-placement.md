@@ -148,9 +148,13 @@ that is quiet, that is the reason.
 
 **A machine that is off is quiet.** After five minutes without a word from either
 driver nothing new goes there, no VM and no volume. What is there stays: it can be
-changed, stopped and deleted, and the drivers do that when they are back. The five
-minutes are counted between the times that the broker put on the records, so a
-replay decides the same. A machine that goes off is still given VMs until then, and
+changed, stopped and deleted, and the drivers do that when they are back. The time
+is each driver stream's own: it moves on by the broker's times on the reports in
+that stream, two and a half minutes at most for one, and by nothing else. So a
+replay decides the same, a request that is read before older reports refuses
+nothing, and after an outage no machine is quiet for it. It also means that a
+machine is quiet only once another has gone on without it: if all are off, a new VM
+is placed and waits. A machine that goes off is still given VMs until then, and
 those wait for it.
 
 **A machine that is asked to stop** by a granted `ninelives:node/reboot@1` or

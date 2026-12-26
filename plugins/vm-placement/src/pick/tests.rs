@@ -9,7 +9,7 @@ fn machine(vcpus: u32, memory_mib: u64, labels: &[&str]) -> Machine {
         pool_bytes: 1 << 40,
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
         plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
-        heard_ms: 0,
+        heard: BTreeMap::new(),
         stops_ms: 0,
     }
 }
@@ -47,7 +47,13 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
     bare.plugins.remove("storage-local");
     machines.insert("pve-4".to_owned(), bare);
     let labels: BTreeSet<String> = ["ssd".to_owned()].into();
-    let (best, passed) = choose(&machines, &BTreeMap::new(), need(2, 4096), &labels, 0);
+    let (best, passed) = choose(
+        &machines,
+        &BTreeMap::new(),
+        need(2, 4096),
+        &labels,
+        &Clocks::default(),
+    );
     assert_eq!(best.as_deref(), Some("pve-2"));
     assert_eq!(
         passed,
@@ -65,7 +71,13 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
             vms: 3,
         },
     );
-    let (best, passed) = choose(&machines, &promised, need(2, 8192), &labels, 0);
+    let (best, passed) = choose(
+        &machines,
+        &promised,
+        need(2, 8192),
+        &labels,
+        &Clocks::default(),
+    );
     assert_eq!(best.as_deref(), Some("pve-1"));
     assert_eq!(
         passed.first(),
@@ -78,7 +90,13 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
         ))
     );
     // None fits: every machine's reason.
-    let (best, passed) = choose(&machines, &promised, need(16, 1024), &BTreeSet::new(), 0);
+    let (best, passed) = choose(
+        &machines,
+        &promised,
+        need(16, 1024),
+        &BTreeSet::new(),
+        &Clocks::default(),
+    );
     assert_eq!(best, None);
     assert_eq!(passed.len(), 4);
     assert!(matches!(
@@ -97,7 +115,7 @@ fn ties_go_to_fewer_vms_then_the_first_name() {
         &BTreeMap::new(),
         need(1, 1024),
         &BTreeSet::new(),
-        0,
+        &Clocks::default(),
     );
     assert_eq!(best.as_deref(), Some("a"));
     let mut promised = BTreeMap::new();
@@ -108,6 +126,25 @@ fn ties_go_to_fewer_vms_then_the_first_name() {
             vms: 1,
         },
     );
-    let (best, _) = choose(&machines, &promised, need(1, 1024), &BTreeSet::new(), 0);
+    let (best, _) = choose(
+        &machines,
+        &promised,
+        need(1, 1024),
+        &BTreeSet::new(),
+        &Clocks::default(),
+    );
     assert_eq!(best.as_deref(), Some("b"));
+}
+
+/// Two brokers whose clocks differ don't make the time pass twice.
+#[test]
+fn a_clock_moves_on_by_what_is_new() {
+    let mut clocks = Clocks::default();
+    let start = clocks.spoke("vm-qemu", 1_000_000);
+    for at in [1_060_000, 1_000_000, 1_060_000, 1_070_000] {
+        clocks.spoke("vm-qemu", at);
+    }
+    assert_eq!(clocks.now("vm-qemu"), start + 70_000);
+    assert_eq!(clocks.spoke("vm-qemu", 9_000_000), start + 70_000 + MOST_MS);
+    assert_eq!(clocks.now("storage-local"), 0);
 }

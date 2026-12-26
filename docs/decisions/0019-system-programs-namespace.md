@@ -167,13 +167,21 @@ later with no change to the namespaces.
   operator list) now guards the system programs too.
 - A compromised worker still steers placement by lying about its own
   machine, as Inputs says; it cannot write a decision.
-- A compromised worker can flood the streams it may write to. A program reads
-  them in order, so the others' reports and people's requests wait behind the
-  flood, and nothing new is placed meanwhile. VMs that run go on: their drivers
-  act on what was decided and hold their claims elsewhere. It also uses up the
-  tenant's publish quota in Felix, which has none per publisher. Every record
-  names its publisher, so it is known which machine it is, and taking away its
-  grant ends the flood. A limit per publisher is not decided here.
+- A compromised worker can flood the streams it may write to. It can't stop a
+  program by that: a record is 64 KiB at most, and one that isn't the machine's
+  own is refused before anything of it is kept. But the program falls behind.
+  The others' reports are in the same stream after the flood, and people's
+  requests can wait as well, so nothing new is placed meanwhile. VMs that run go
+  on: their drivers act on what was decided and hold their claims elsewhere.
+  - *What ends it:* every record names its publisher, so it is known which
+    machine it is, and it stops when its grant is taken away.
+  - *What would prevent it:* a rate for each publisher at the broker. Felix has
+    one for a whole tenant, which would hold back all machines together. Fifty
+    records a second, with a burst of 10,000, is enough for a driver with 4,096
+    volumes.
+  - *Until then* `obs.*` streams have no size limit, since a program whose
+    records were trimmed before it read them stops until an operator acts, and
+    operators need an alert when a program is behind.
 - Core machines run a second felixd agent. With few system programs it is
   small; its fuel and memory limits come from the same config.
 - The issuer gains a role group, `felixd-core`, in its assertions, and the

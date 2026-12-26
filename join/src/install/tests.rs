@@ -220,6 +220,7 @@ fn every_kind_goes_to_its_service_s_directory() {
     let saved = w.saved(&disk);
     assert_eq!(install(&disk, &saved), Ok(Role::Core));
     let mut want = vec![
+        "credentials/apps/client",
         "credentials/broker/cp-client",
         "credentials/broker/internal",
         "credentials/broker/tls",
@@ -355,6 +356,7 @@ fn a_service_that_the_image_is_without_gets_no_files() {
             "vm-qemu",
             "storage-local",
             "guest-dhcp",
+            "vm-console",
         ],
         ..Disk::default()
     };
@@ -379,7 +381,7 @@ fn a_service_that_the_image_is_without_gets_no_files() {
 }
 
 #[test]
-fn a_storage_join_writes_felixd_s_the_broker_s_and_figures_only() {
+fn a_storage_join_writes_the_files_of_its_own_services_only() {
     let w = World::new(Role::Storage);
     let disk = Disk::default();
     let saved = w.saved(&disk);
@@ -390,10 +392,10 @@ fn a_storage_join_writes_felixd_s_the_broker_s_and_figures_only() {
         .filter_map(|p| p.strip_prefix("credentials/").map(str::to_owned))
         .filter_map(|p| p.split('/').next().map(str::to_owned))
         .collect();
-    let known = ["felixd", "broker", "figures"];
+    let known = ["felixd", "broker", "figures", "links"];
     assert!(services.iter().all(|s| known.contains(&s.as_str())));
-    // A key and a chain for each of five kinds, and the lease keys.
-    assert_eq!(services.len(), 11);
+    // A key and a chain for each of six kinds, and the lease keys.
+    assert_eq!(services.len(), 13);
 }
 
 #[test]

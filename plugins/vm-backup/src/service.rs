@@ -94,74 +94,87 @@ fn prefix_ok(p: &str) -> bool {
         })
 }
 
+/// The values of a config's lines, a name and a value each, in the order of
+/// `names`. `#` starts a comment.
+pub fn lines<const N: usize>(
+    text: &str,
+    names: [&str; N],
+) -> Result<[Option<String>; N], UsageError> {
+    let mut fields = [const { None }; N];
+    for (n, line) in text.lines().enumerate() {
+        let number = n.saturating_add(1);
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (name, value) = line
+            .split_once(char::is_whitespace)
+            .map(|(n, v)| (n, v.trim()))
+            .ok_or(UsageError::Config(number, "no value"))?;
+        if value.is_empty() || value.contains(char::is_whitespace) {
+            return Err(UsageError::Config(number, "one value, no spaces"));
+        }
+        let slot = names
+            .iter()
+            .position(|known| *known == name)
+            .and_then(|i| fields.get_mut(i))
+            .ok_or(UsageError::Config(number, "unknown name"))?;
+        if slot.is_some() {
+            return Err(UsageError::Config(number, "name given twice"));
+        }
+        *slot = Some(value.to_owned());
+    }
+    Ok(fields)
+}
+
+/// Where the bucket is and the prefix in it, from the lines `endpoint`,
+/// `port`, `region`, `bucket` and `prefix`.
+pub fn bucket(fields: [Option<String>; 5]) -> Result<(Endpoint, String), UsageError> {
+    let [endpoint, port, region, bucket, prefix] = fields;
+    let port = port
+        .map(|p| p.parse::<u16>())
+        .transpose()
+        .map_err(|_| UsageError::Missing("valid port"))?;
+    let endpoint = Endpoint {
+        host: endpoint.ok_or(UsageError::Missing("endpoint"))?,
+        port,
+        region: region.ok_or(UsageError::Missing("region"))?,
+        bucket: bucket.ok_or(UsageError::Missing("bucket"))?,
+    };
+    endpoint
+        .check()
+        .map_err(|_| UsageError::Missing("valid endpoint, port, region and bucket"))?;
+    let prefix = prefix.ok_or(UsageError::Missing("prefix"))?;
+    if !prefix_ok(&prefix) {
+        return Err(UsageError::Missing("valid prefix"));
+    }
+    Ok((endpoint, prefix))
+}
+
+/// The absolute path that a config's line `name` gives.
+pub fn file(value: Option<String>, name: &'static str) -> Result<String, UsageError> {
+    value
+        .filter(|p| path_ok(p))
+        .ok_or(UsageError::Missing(name))
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Self, UsageError> {
-        let mut fields: [Option<String>; 9] = Default::default();
-        const NAMES: [&str; 9] = [
-            "endpoint",
-            "port",
-            "region",
-            "bucket",
-            "prefix",
-            "ca",
-            "access-key-file",
-            "secret-key-file",
-            "repository-key-file",
-        ];
-        for (n, line) in text.lines().enumerate() {
-            let number = n.saturating_add(1);
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let (name, value) = line
-                .split_once(char::is_whitespace)
-                .map(|(n, v)| (n, v.trim()))
-                .ok_or(UsageError::Config(number, "no value"))?;
-            if value.is_empty() || value.contains(char::is_whitespace) {
-                return Err(UsageError::Config(number, "one value, no spaces"));
-            }
-            let slot = NAMES
-                .iter()
-                .position(|known| *known == name)
-                .and_then(|i| fields.get_mut(i))
-                .ok_or(UsageError::Config(number, "unknown name"))?;
-            if slot.is_some() {
-                return Err(UsageError::Config(number, "name given twice"));
-            }
-            *slot = Some(value.to_owned());
-        }
-        let [
-            endpoint,
-            port,
-            region,
-            bucket,
-            prefix,
-            ca,
-            access,
-            secret,
-            repo,
-        ] = fields;
-        let port = port
-            .map(|p| p.parse::<u16>())
-            .transpose()
-            .map_err(|_| UsageError::Missing("valid port"))?;
-        let endpoint = Endpoint {
-            host: endpoint.ok_or(UsageError::Missing("endpoint"))?,
-            port,
-            region: region.ok_or(UsageError::Missing("region"))?,
-            bucket: bucket.ok_or(UsageError::Missing("bucket"))?,
-        };
-        endpoint
-            .check()
-            .map_err(|_| UsageError::Missing("valid endpoint, port, region and bucket"))?;
-        let prefix = prefix.ok_or(UsageError::Missing("prefix"))?;
-        if !prefix_ok(&prefix) {
-            return Err(UsageError::Missing("valid prefix"));
-        }
-        let file = |v: Option<String>, name: &'static str| {
-            v.filter(|p| path_ok(p)).ok_or(UsageError::Missing(name))
-        };
+        let [endpoint, port, region, at, prefix, ca, access, secret, repo] = lines(
+            text,
+            [
+                "endpoint",
+                "port",
+                "region",
+                "bucket",
+                "prefix",
+                "ca",
+                "access-key-file",
+                "secret-key-file",
+                "repository-key-file",
+            ],
+        )?;
+        let (endpoint, prefix) = bucket([endpoint, port, region, at, prefix])?;
         Ok(Self {
             endpoint,
             prefix,
@@ -189,27 +202,26 @@ fn secret_text(bytes: &[u8]) -> Option<&str> {
         .flatten()
 }
 
-/// The repository key from its file: 64 hex digits, one trailing newline
-/// at most.
+/// The repository key from its file.
 pub fn repository_key(bytes: &[u8]) -> Result<RepoKey, UsageError> {
     let bad = UsageError::Secret("repository-key-file");
-    let text = secret_text(bytes).ok_or_else(|| bad.clone())?;
-    if text.len() != 64 {
-        return Err(bad);
+    let key = key_of(bytes).ok_or_else(|| bad.clone())?;
+    RepoKey::new(&key).map_err(|_| bad)
+}
+
+/// A key from its file: 64 hex digits, one trailing newline at most.
+pub fn key_of(bytes: &[u8]) -> Option<[u8; 32]> {
+    let text = secret_text(bytes)?;
+    // from_str_radix takes a sign too.
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
     let mut key = [0u8; 32];
     for (i, byte) in key.iter_mut().enumerate() {
         let at = i.saturating_mul(2);
-        let pair = text
-            .get(at..at.saturating_add(2))
-            .ok_or_else(|| bad.clone())?;
-        // from_str_radix takes a sign too.
-        if !pair.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(bad);
-        }
-        *byte = u8::from_str_radix(pair, 16).map_err(|_| bad.clone())?;
+        *byte = u8::from_str_radix(text.get(at..at.saturating_add(2))?, 16).ok()?;
     }
-    RepoKey::new(&key).map_err(|_| bad)
+    Some(key)
 }
 
 /// One step, as the command line names it. Descriptors are numbers here;
@@ -262,6 +274,7 @@ pub struct Command {
 }
 
 pub const USAGE: &str = "usage: nl-backup --config PATH [--timeout SECS] STEP
+       nl-backup serve --config PATH --socket PATH --peer UID
 steps:
   check
   back-up --vm VM --backup ID --time SECS --spec-fd FD --disk SERIAL=FD...

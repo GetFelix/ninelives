@@ -185,6 +185,13 @@ chunk's id against its bytes after decrypting and before writing; a missing
 or altered chunk stops the restore and names the chunk, and the new volumes
 are deleted.
 
+By request, a restore is one `volume/create@1` for each disk, with
+`"backup": {"vm", "id", "disk"}` as its source (vm-placement.md, "A volume's
+life"), and a VM that names those volumes. It needs `volume.create` on each
+new volume and `vm.backup` on the backed-up VM. A disk is never written over
+in place: "the same VM" is a stop, a delete with `volumes: keep`, and a create
+with the new volumes.
+
 ## Invariants
 
 - **B1.** Nothing reaches the bucket unencrypted except `config`.

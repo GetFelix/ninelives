@@ -80,6 +80,9 @@ pub(super) struct Past {
     pub(super) back: Option<Back>,
     /// The snapshot that it was made from.
     pub(super) from: Option<From>,
+    /// The backup's disk that it was made from: its machine writes the disk
+    /// into its file before it is the volume.
+    pub(super) backup: Option<crate::body::BackupAsk>,
 }
 
 /// A snapshot. It takes its whole length of its machine's room until it is gone.
@@ -187,6 +190,9 @@ impl Vol {
         if let Some(from) = &self.past.from {
             let of = json!({"volume": from.volume, "snapshot": from.snapshot});
             entry.insert("from".to_owned(), of);
+        }
+        if let Some(b) = &self.past.backup {
+            entry.insert("backup".to_owned(), json!(b));
         }
         if let Some(ids) = &told.past.snapshots {
             entry.insert("snapshots".to_owned(), json!(ids));

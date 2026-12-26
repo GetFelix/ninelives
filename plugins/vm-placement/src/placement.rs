@@ -543,6 +543,8 @@ pub struct VolumeOut {
     pub restoring: Option<String>,
     /// The snapshot it was made from, as `volume/snapshot`.
     pub from: Option<String>,
+    /// The backup's disk it was made from.
+    pub backup: Option<body::BackupAsk>,
     /// What its machine refuses to do for it now, and why. It is tried again.
     pub refused: Option<String>,
 }
@@ -564,6 +566,9 @@ impl VolumeOut {
                 if let Some(value) = value {
                     map.insert(name.to_owned(), json!(value));
                 }
+            }
+            if let Some(b) = &self.backup {
+                map.insert("backup".to_owned(), json!(b));
             }
             if self.deleting {
                 map.insert("deleting".to_owned(), json!(true));
@@ -682,7 +687,7 @@ impl Vol {
     /// Whether its file is made, or is to be: once a VM has had it, since a file
     /// always has a VM, or at once from a snapshot, which may be deleted later.
     fn filed(&self) -> bool {
-        self.owner.is_some() || self.past.from.is_some()
+        self.owner.is_some() || self.past.from.is_some() || self.past.backup.is_some()
     }
 
     /// What storage-local is told of it, if anything is.
@@ -718,6 +723,7 @@ impl Vol {
             snapshots: self.past.snaps.iter().map(Snap::out).collect(),
             restoring: self.restoring(),
             from: self.past.from.as_ref().map(|from| from.name.clone()),
+            backup: self.past.backup.clone(),
         }
     }
 }
@@ -1906,9 +1912,17 @@ impl Placement {
             Ok(image) => image,
             Err(why) => return refused(cause, Of::Volume, name, why, Vec::new()),
         };
+        // A restore is placed now, where the person says or where there is
+        // room, and its file is made at once: the disk is written into it
+        // before any VM has it (vm-backup.md, "Restore").
+        let on_now = ask
+            .backup
+            .as_ref()
+            .map(|_| ask.on.clone().unwrap_or_default());
+        let on = ask.on.as_ref().or(on_now.as_ref());
         // Placed now only when the person says where. Its file is made with
         // the first VM that uses it, since a file always has a VM.
-        let (host, passed) = match &ask.on {
+        let (host, passed) = match on {
             None if self.unplaced >= MAX_UNPLACED => {
                 return refused(cause, Of::Volume, name, Refusal::Unplaced, Vec::new());
             }
@@ -1944,7 +1958,10 @@ impl Placement {
                 owner: None,
                 deleting: None,
                 written: None,
-                past: Past::default(),
+                past: Past {
+                    backup: ask.backup.clone(),
+                    ..Past::default()
+                },
                 file: File::default(),
                 of_try: None,
             },

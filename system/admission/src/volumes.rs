@@ -9,7 +9,12 @@ use crate::{IMAGE_READ, invalid, known, not_supported, reads};
 /// one.
 pub(crate) const SNAPSHOT: &str = "volume.snapshot";
 
-pub(crate) const ALSO: &[&str] = &[IMAGE_READ, SNAPSHOT];
+/// A grant on a VM to back it up, and to make a volume from one of its
+/// backups' disks (vm-backup.md, "Restore"), whether or not the VM is still
+/// there.
+pub(crate) const BACKUP: &str = "vm.backup";
+
+pub(crate) const ALSO: &[&str] = &[IMAGE_READ, SNAPSHOT, BACKUP];
 
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
@@ -22,6 +27,9 @@ pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     }
     if let Some((volume, _)) = ask.from.as_deref().and_then(body::snapshot_of) {
         asked.holds(SNAPSHOT, volume)?;
+    }
+    if let Some(backup) = &ask.backup {
+        asked.holds(BACKUP, &backup.vm)?;
     }
     known()
 }

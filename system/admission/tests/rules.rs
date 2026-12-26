@@ -336,6 +336,34 @@ fn a_volume_from_a_snapshot_needs_a_grant_on_the_volume_it_is_of() {
     assert_eq!(asked, "no_grant");
 }
 
+/// A backup's disks are as much a person's as the VM: a volume made from one
+/// needs a grant to back that VM up.
+#[test]
+fn a_volume_from_a_backup_needs_a_grant_on_the_vm_it_is_of() {
+    let grants: &[&str] = &["volume.create=.*", "vm.backup=db"];
+    let mut admission = Admission::new(&[(ANA, grants)]);
+    let from = |vm: &str| json!({"size_gib": 20, "backup": {"vm": vm, "id": "b1", "disk": 0}});
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "back", from("db")),
+        "ok"
+    );
+    let asked = admission.all(ANA, "volume/create", "back", from("mail"));
+    assert_eq!(word(&asked[0]), "no_grant");
+    assert!(detail(&asked[0]).contains("vm.backup on mail"));
+    let mut both = from("db");
+    both["image"] = json!("library/debian");
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "back", both),
+        "invalid_body"
+    );
+    let mut two = from("db");
+    two["copies"] = json!(2);
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "back", two),
+        "not_supported"
+    );
+}
+
 /// Who may upload to one namespace may not to another, and what `images` or
 /// `nl-links` would not read is refused here.
 #[test]

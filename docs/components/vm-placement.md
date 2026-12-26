@@ -123,7 +123,7 @@ Other workloads can read `out` and nothing else of it.
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
 | `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made", "refused"?}`: the machine a VM is on, who asked for it (the decision's `requester`), the offset of the decision that made it, and [what its machine refuses](#what-a-machine-refuses). Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
-| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"? or "from"?, "host"?, "vm"?, "deleting"?, "snapshots"?, "restoring"?, "refused"?}`: a volume, whose it is, the machine it is on once it is on one, the VM that has it, and its snapshots, the oldest first, each `{"name", "length", "made", "state"?}` with the state `taking` or `deleting` until that is done. Empty when it is gone |
+| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "from"? or "backup"?, "host"?, "vm"?, "deleting"?, "snapshots"?, "restoring"?, "refused"?}`: a volume, whose it is, the machine it is on once it is on one, the VM that has it, and its snapshots, the oldest first, each `{"name", "length", "made", "state"?}` with the state `taking` or `deleting` until that is done. Empty when it is gone |
 | `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused`. A snapshot is `taking`, then `taken`, and a roll back `restoring`, then `restored` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
@@ -218,6 +218,14 @@ lost this way is restored as a new VM.
    `copies: 2` is refused as `not_supported`. No more than 4,096
    volumes are on no machine, since no machine's room holds those back; one more
    is refused as `too_many_volumes`.
+   **From one disk of a backup** (`"backup": {"vm", "id", "disk"}`, in place of
+   `image` or `from`): placed at once, where the person said or where there is
+   room, and its entry is written at once with that `backup`, without an owner.
+   storage-local makes the file out of the volume store's sight, has `nl-backup`
+   write the disk into it, and only then takes it as the volume (vm-backup.md,
+   "Restore"). Whether the backup is there is the machine's to find; a refusal
+   is the volume's `refused` until it is tried again. Admission wants
+   `vm.backup` on the backup's VM, which need not exist any more.
 2. **Attached.** A VM's create or reconfigure names it. It goes to that VM's
    machine, and its entry names the VM as its `owner`. A volume of another
    person's is refused as `not_theirs`, by who the VM belongs to and not by who

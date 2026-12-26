@@ -497,7 +497,7 @@ pub(crate) fn vms() -> Vec<crate::names::Thing> {
                 "stopped" => "dim",
                 _ => "bad",
             },
-            host: o.host.map(str::to_string),
+            host: o.host,
         })
         .collect();
     all.sort_by(|a, b| a.id.cmp(&b.id));

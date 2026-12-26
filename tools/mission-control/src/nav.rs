@@ -392,7 +392,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(waiting, ["Machines", "Cluster", "Capacity", "Audit"]);
+        assert_eq!(waiting, ["Cluster", "Capacity"]);
+        assert_eq!(crate::pages::waits(&node()), None);
     }
 
     #[test]

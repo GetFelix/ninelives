@@ -255,3 +255,49 @@ fn a_large_cluster_stays_far_below_the_limits() {
     let limit = Limits::default().fuel_per_call;
     assert!(most.0 < limit / 3, "{most:?} of {limit}");
 }
+
+/// A network with no address left and many cards that wait for one: whatever
+/// has them tried again, a step stays far below the limit.
+#[test]
+fn a_full_network_stays_far_below_the_limits() {
+    let mut workload = load_with(SET).unwrap();
+    let mut offset = 0;
+    let mut most = (0, String::new());
+    let mut step = |workload: &mut Workload, record: Record| {
+        offset += 1;
+        let out = run(workload, offset, &record).unwrap();
+        if workload.step_fuel() > most.0 {
+            most = (
+                workload.step_fuel(),
+                format!("record {offset}, {}", record.key),
+            );
+        }
+        out
+    };
+    let full = |dns: &str| json!({"subnet": "10.9.0.0/16", "dns": [dns], "pool": ["10.9.0.10", "10.9.15.250"]});
+    let mut body = full("10.9.0.1");
+    body["kind"] = json!("private");
+    step(&mut workload, asked(1, "create", "full", body));
+    let leases = 15 * 256 + 240;
+    for vm in 0..leases + 1_000 {
+        let cards = json!([card(0, vm, "full")]);
+        step(
+            &mut workload,
+            placed(vm, &format!("vm{vm:04}"), Some(cards)),
+        );
+    }
+    let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
+    assert_eq!(
+        (&seen["leases"], &seen["waiting"]),
+        (&json!(leases), &json!(1_000))
+    );
+    step(
+        &mut workload,
+        asked(10_000, "change", "full", full("10.9.0.2")),
+    );
+    step(&mut workload, placed(10_001, "vm0000", None));
+    let out = step(&mut workload, placed(2_000_000, "other", None));
+    assert_eq!(out.len(), 1, "{out:?}");
+    let limit = Limits::default().fuel_per_call;
+    assert!(most.0 < limit / 3, "{most:?} of {limit}");
+}

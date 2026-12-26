@@ -246,7 +246,8 @@ struct On {
     addresses: BTreeMap<Ipv4Addr, NicKey>,
     macs: BTreeMap<[u8; 6], NicKey>,
     /// Every address of the pool below this one is leased or in quarantine, so
-    /// nobody has to look there. Not known if there is none.
+    /// nobody has to look there: past the pool's end once it is full, or each
+    /// NIC that waits would walk all of it. Not known if there is none.
     full_below: Option<Ipv4Addr>,
 }
 
@@ -348,7 +349,10 @@ impl Ipam {
                     });
                     match network {
                         Some(n) => self.networks.insert(name.clone(), n),
-                        None => self.networks.remove(name),
+                        None => {
+                            self.on.remove(name);
+                            self.networks.remove(name)
+                        }
                     };
                     // Its pool may begin lower now.
                     if let Some(on) = self.on.get_mut(name) {
@@ -661,6 +665,12 @@ impl Ipam {
                 self.leases.insert(key.clone(), held);
             }
             Err(reason) => {
+                if reason == Refusal::PoolFull
+                    && let Some(n) = self.networks.get(&ask.network)
+                {
+                    let past = Ipv4Addr::from(u32::from(n.pool.1).saturating_add(1));
+                    self.on.entry(ask.network.clone()).or_default().full_below = Some(past);
+                }
                 if was != Some(&reason) {
                     out.push(Outcome::Refused {
                         vm: key.0.clone(),
@@ -720,6 +730,9 @@ impl Ipam {
         // each is walked once.
         let (first, hi) = n.pool;
         let lo = on.full_below.unwrap_or(first).max(first);
+        if lo > hi {
+            return Err(Refusal::PoolFull);
+        }
         let mut leased = on.addresses.range(lo..=hi).map(|(a, _)| *a).peekable();
         let quarantined = self.quarantined.range((n.vlan, lo)..=(n.vlan, hi));
         let mut quarantined = quarantined.map(|((_, a), _)| *a).peekable();

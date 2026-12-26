@@ -46,6 +46,8 @@ if [[ $cmd == console ]]; then
   [[ -t 0 && -t 1 ]] || { echo "--console needs a terminal" >&2; exit 2; }
   opts+=(-it)
 fi
-exec "$engine" run --rm "${opts[@]}" -e NL_ARCH="${NL_ARCH:-x86_64}" -e NL_CUT_AFTER="$cut_after" \
+# NL_PROFILE names the image's profile (images/profiles/), whose kernel
+# options may add words to the command line the boot checks; base if unset.
+exec "$engine" run --rm "${opts[@]}" -e NL_ARCH="${NL_ARCH:-x86_64}" -e NL_PROFILE="${NL_PROFILE:-base}" -e NL_CUT_AFTER="$cut_after" \
   -v "$repo":/src:ro -v "$image":/in/image.raw:ro -v "$out":/out \
   "$container" /src/scripts/boot-run.sh "$cmd" --work /tmp/work --image /in/image.raw --out /out

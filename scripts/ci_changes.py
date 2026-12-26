@@ -22,6 +22,10 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.
+- `compute`: the compute profile's kernel and image (images/profiles/compute.toml),
+  x86_64 only: on top of `run`, with `full` or when the change touches the
+  profile, its kernel options, the volumes partition or the scripts that
+  build and check a profile's image.
 - `guest_boot`: the guest boot test (#329): a Debian cloud image booted
   with the seed vm-qemu builds. vm-qemu, its guest image pin, the test's
   scripts, and boot-run.sh and the boot set it prepares qemu from.
@@ -45,7 +49,16 @@ IMAGE = re.compile(
     r"scripts/(arch\.sh|base_image\.py|bootstrap\.sh|check_kernel_config\.py|fetch_kernel\.py|kernel_build\.sh|"
     r"image[-_a-z]*\.(py|sh)|init[-_a-z]*\.(py|sh)|pin_toolchain\.py|boot[-_a-z]*\.(py|sh)|fault_image\.py|"
     r"fetch_image\.py|sigstore_verify\.py|check_image\.py|faketime(_lib\.py|\.sh)|"
-    r"formation_test\.py|join_test\.py|dhcp_server\.py)$|\.github/workflows/ci\.yml$)")
+    r"formation_test\.py|join_test\.py|dhcp_server\.py|volumes_templates\.py)$|\.github/workflows/ci\.yml$)")
+
+# The compute profile's own inputs, beyond what every image build reads: the
+# profile, the kernel options it adds, the volumes partition (its templates
+# and PID 1's side), and the scripts that make a profile's image differ.
+COMPUTE = re.compile(
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$)|"
+    r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
+    r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening)\.py$|"
+    r"scripts/(image-build|kernel_build)\.sh$|tools/image\.sh$|\.github/workflows/ci\.yml$)")
 
 # A pin, anything aarch64, or the workflows: the change can break what only
 # the aarch64 jobs or the second build see.
@@ -134,6 +147,7 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     common = touched(CRATES_COMMON)
     for name, pattern in CRATES.items():
         out[name] = common or touched(pattern)
+    out["compute"] = run and (full or touched(COMPUTE))
     out["sources"] = common or touched(SOURCES)
     out["guest_boot"] = common or touched(GUEST_BOOT)
     return {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in out.items()}

@@ -1,0 +1,279 @@
+"""Deployment profiles in the image build, and the compute profile's volumes partition
+(images/profiles/, docs/components/volumes-partition.md)."""
+import os
+import pathlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import check_image as ci  # noqa: E402
+import image_assemble as asm  # noqa: E402
+import image_common as ic  # noqa: E402
+import image_stage as st  # noqa: E402
+import volumes_templates as vt  # noqa: E402
+
+FS_UUID = "3f2d6a1e-8c4b-5e7f-9a0d-1b2c3d4e5f60"
+MIB = 1 << 20
+
+
+def superblock(size: int, **change) -> bytes:
+    """A superblock as volumes_templates.py's mkfs.xfs writes it, enough for the check."""
+    sb = bytearray(vt.BLOCK)
+    sb[0:4] = b"XFSB"
+    struct.pack_into(">I", sb, 4, vt.BLOCK)
+    struct.pack_into(">Q", sb, 8, size // vt.BLOCK)
+    sb[32:48] = uuid.UUID(FS_UUID).bytes
+    struct.pack_into(">I", sb, 88, vt.agcount(size))
+    struct.pack_into(">H", sb, 100, ci.XFS_VERSIONNUM)
+    struct.pack_into(">H", sb, 102, vt.BLOCK)
+    sb[108:118] = vt.LABEL.encode()
+    for off, value in ((200, ci.XFS_FEATURES2), (208, ci.XFS_COMPAT), (212, ci.XFS_RO_COMPAT),
+                       (216, ci.XFS_INCOMPAT), (220, ci.XFS_LOG_INCOMPAT)):
+        struct.pack_into(">I", sb, off, value)
+    for off, value in change.items():
+        sb[int(off.lstrip("o"))] = value
+    struct.pack_into("<I", sb, 224, vt.crc32c(bytes(sb[:224]) + bytes(4) + bytes(sb[228:])))
+    return bytes(sb)
+
+
+def template(power: int, sb: bytes | None = None, zero=((1, 3),), blocks=(0, 9)) -> bytes:
+    size = 1 << power
+    data = (sb or superblock(size)) + b"\1" * vt.BLOCK * (len(blocks) - 1)
+    return vt.encode(size, list(zero), list(blocks), data)
+
+
+def first_block(data: bytes, number: int) -> bytes:
+    """A template whose first block number is changed, which encode() refuses to write."""
+    nranges = struct.unpack_from("<I", data, 16)[0]
+    at = 24 + 16 * nranges
+    return data[:at] + struct.pack("<Q", number) + data[at + 8:]
+
+
+class Profiles(unittest.TestCase):
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def test_base_has_no_file_and_changes_nothing(self):
+        self.assertEqual(ic.load_profile("base"), ic.BASE_PROFILE)
+        (self.dir / "base.toml").write_text('profile = "base"\n')
+        with self.assertRaises(ValueError):
+            ic.load_profile("base", self.dir)
+
+    def test_the_compute_profile(self):
+        p = ic.load_profile("compute")
+        self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True})
+        self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
+        self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
+
+    def test_a_profile_file_is_held_to_its_keys(self):
+        for text in ('profile = "other"\n', 'profile = "p"\nplugins = []\n', 'profile = "p"\nkernel = "nosuch"\n',
+                     'profile = "p"\nvolumes = "yes"\n'):
+            (self.dir / "p.toml").write_text(text)
+            with self.assertRaises(ValueError, msg=text):
+                ic.load_profile("p", self.dir)
+        for name in ("Compute", "../compute", "", "nosuch"):
+            with self.assertRaises(ValueError, msg=name):
+                ic.load_profile(name, self.dir)
+
+    def test_nl_profile_picks_it(self):
+        old = os.environ.get("NL_PROFILE")
+        try:
+            os.environ.pop("NL_PROFILE", None)
+            self.assertEqual(ic.target_profile()["profile"], "base")
+            os.environ["NL_PROFILE"] = "compute"
+            self.assertEqual(ic.target_profile()["profile"], "compute")
+            os.environ["NL_PROFILE"] = "nosuch"
+            with self.assertRaises(SystemExit):
+                ic.target_profile()
+        finally:
+            os.environ.pop("NL_PROFILE", None)
+            if old is not None:
+                os.environ["NL_PROFILE"] = old
+
+    def test_the_sums_partition_is_one_percent_rounded_up(self):
+        self.assertEqual(ic.volumes_sizes({"sizes": {"volumes_mib": 512}}), (512, 6))
+        self.assertEqual(ic.volumes_sizes({"sizes": {"volumes_mib": 1000}}), (1000, 10))
+        self.assertEqual(ic.volumes_sizes({"sizes": {"volumes_mib": 1001}}), (1001, 11))
+        for bad in (511, None, "512"):
+            with self.assertRaises(ValueError):
+                ic.volumes_sizes({"sizes": {"volumes_mib": bad}})
+        for arch in ("x86_64", "aarch64"):
+            ic.volumes_sizes(ic.load_toml(ic.target_path(arch)))
+
+    def test_os_release_names_a_profile_but_base_stays_as_it_was(self):
+        base = asm.os_release("production", "a" * 40, ic.BASE_PROFILE)
+        self.assertNotIn("NINELIVES_PROFILE", base)
+        self.assertTrue(asm.os_release("production", "a" * 40, ic.load_profile("compute")).endswith("NINELIVES_PROFILE=compute\n"))
+        self.assertEqual(st.os_release("test", "b" * 40), st.os_release("test", "b" * 40, ic.BASE_PROFILE))
+        self.assertIn("NINELIVES_PROFILE=compute\n", st.os_release("test", "b" * 40, ic.load_profile("compute")))
+
+    def test_the_test_image_holds_the_profiles_kernel_config(self):
+        files = ic.variant_files("test", "x86_64", profile=ic.load_profile("compute"))
+        self.assertEqual(files[ic.TEST_KERNEL_CONFIG], (ic.RESOLVED / "qemu-compute-x86_64.config").read_bytes())
+        self.assertEqual(ic.variant_files("test", "x86_64")[ic.TEST_KERNEL_CONFIG],
+                         (ic.RESOLVED / "qemu-x86_64.config").read_bytes())
+
+
+class Partitions(unittest.TestCase):
+    TARGET = {"architecture": "x86_64", "root_type": "root-x86-64",
+              "sizes": {"esp_mib": 256, "config_mib": 1, "data_mib": 128, "volumes_mib": 512}}
+
+    def definitions(self, marker):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        f = d / "f"
+        f.write_bytes(b"")
+        asm.repart_definitions(d, self.TARGET, MIB, MIB, d, f, f, f, marker)
+        return {p.name: p.read_text() for p in sorted(d.glob("*.conf"))}
+
+    def test_base_has_seven_partitions(self):
+        self.assertEqual(len(self.definitions(None)), 7)
+
+    def test_volumes_come_last_with_the_marker_and_sums_after(self):
+        marker = pathlib.Path("/m")
+        defs = self.definitions(marker)
+        self.assertEqual(list(defs)[-2:], ["70-volumes.conf", "80-volumes-sums.conf"])
+        self.assertIn("Label=ninelives-volumes\n", defs["70-volumes.conf"])
+        self.assertIn("CopyBlocks=/m\n", defs["70-volumes.conf"])
+        self.assertIn(f"SizeMaxBytes={512 * MIB}\n", defs["70-volumes.conf"])
+        self.assertIn(f"SizeMinBytes={6 * MIB}\n", defs["80-volumes-sums.conf"])
+        self.assertNotIn("CopyBlocks", defs["80-volumes-sums.conf"])
+
+    def test_the_marker_is_inits(self):
+        source = (SCRIPTS.parent / "init" / "src" / "volumes.rs").read_text()
+        self.assertIn('MARKER_TEXT: &[u8] = b"' + asm.VOLUMES_MARKER_TEXT.decode().replace("\n", "\\n") + '"', source)
+        self.assertEqual(len(asm.VOLUMES_MARKER), 512)
+
+    def parts(self):
+        sizes = [("esp", 256), ("ninelives-root-a", 64), ("ninelives-verity-a", 1), ("ninelives-root-b", 64),
+                 ("ninelives-verity-b", 1), ("ninelives-config", 1), ("ninelives-data", 128),
+                 ("ninelives-volumes", 512), ("ninelives-volumes-sums", 6)]
+        types = dict(ci.gpt_partitions("x86_64", True))
+        out, at = [], MIB
+        for name, mib in sizes:
+            out.append({"name": name, "type": types[name], "offset": at, "size": mib * MIB})
+            at += mib * MIB
+        return out
+
+    def test_the_table_with_volumes(self):
+        self.assertEqual(ci.check_gpt(self.parts(), self.TARGET["sizes"], True, "x86_64", True), [])
+        # A base image's check refuses the two extra partitions, and the other way round.
+        self.assertTrue(ci.check_gpt(self.parts(), self.TARGET["sizes"], True, "x86_64", False))
+        self.assertTrue(ci.check_gpt(self.parts()[:-2], self.TARGET["sizes"], True, "x86_64", True))
+
+    def test_the_sums_partition_is_after_volumes_and_one_percent(self):
+        for change in ({"size": 5 * MIB}, {"offset": self.parts()[-1]["offset"] + MIB}):
+            parts = self.parts()
+            parts[-1] = {**parts[-1], **change}
+            self.assertTrue(any("ninelives-volumes-sums" in o
+                                for o in ci.check_gpt(parts, self.TARGET["sizes"], True, "x86_64", True)), change)
+        parts = self.parts()
+        parts[-2] = {**parts[-2], "offset": parts[-2]["offset"] + 512}
+        self.assertTrue(ci.check_gpt(parts, self.TARGET["sizes"], True, "x86_64", True))
+
+    def test_the_disk_holds_the_marker_and_zeros(self):
+        self.assertEqual(ci.check_volumes_disk(asm.VOLUMES_MARKER, True, True), [])
+        self.assertTrue(ci.check_volumes_disk(bytes(512), True, True))
+        self.assertTrue(ci.check_volumes_disk(asm.VOLUMES_MARKER, False, True))
+        self.assertTrue(ci.check_volumes_disk(asm.VOLUMES_MARKER, True, False))
+
+    def test_zero_range(self):
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(b"\0" * 1000 + b"x" + b"\0" * 1000)
+            f.flush()
+            p = pathlib.Path(f.name)
+            self.assertTrue(ci.zero_range(p, 0, 1000))
+            self.assertFalse(ci.zero_range(p, 0, 1001))
+            self.assertTrue(ci.zero_range(p, 1001, 1000))
+            self.assertFalse(ci.zero_range(p, 1001, 2000))
+
+
+class Templates(unittest.TestCase):
+    def test_a_good_template_passes(self):
+        for power in (29, 42):
+            self.assertEqual(ci.check_volumes_template(f"{power}.tpl", template(power), FS_UUID), [], power)
+
+    def test_each_fault_is_found(self):
+        cases = {
+            "name": ("28.tpl", template(29)),
+            "size against name": ("30.tpl", template(29)),
+            "magic": ("29.tpl", b"NLXFS2\0\0" + template(29)[8:]),
+            "truncated": ("29.tpl", template(29)[:-1]),
+            "not from 0": ("29.tpl", first_block(template(29), 1)),
+            "not ascending": ("29.tpl", template(29, blocks=(0, 9, 9), zero=((2, 3),))),
+            "block in a zeroed range": ("29.tpl", template(29, zero=((5, 5),))),
+            "outside": ("29.tpl", template(29, blocks=(0, 1 << 17))),
+            "range outside": ("29.tpl", template(29, zero=(((1 << 17) - 1, 2),))),
+            "checksum": ("29.tpl", template(29, sb=superblock(1 << 29)[:300] + b"\1" + superblock(1 << 29)[301:])),
+            "in progress": ("29.tpl", template(29, sb=superblock(1 << 29, o126=1))),
+            "sector size": ("29.tpl", template(29, sb=superblock(1 << 29, o102=0x02))),
+            "a feature": ("29.tpl", template(29, sb=superblock(1 << 29, o215=0x1F))),
+            "label": ("29.tpl", template(29, sb=superblock(1 << 29, o108=ord("x")))),
+            "uuid": ("29.tpl", template(29, sb=superblock(1 << 29, o40=0))),
+            "groups": ("42.tpl", template(42, sb=superblock(1 << 42, o91=4))),
+        }
+        for what, (name, data) in cases.items():
+            self.assertTrue(ci.check_volumes_template(name, data, FS_UUID), what)
+
+    def entries(self, names, data=None):
+        return [ci.Entry(f"{ic.VOLUMES_DIR}/{n}", "file", 0o444, content=data or template(int(n.split(".")[0])))
+                for n in names]
+
+    def test_exactly_the_fourteen(self):
+        all_ = [f"{p}.tpl" for p in range(29, 43)]
+        self.assertEqual(ci.check_volumes_templates(self.entries(all_), True, FS_UUID), [])
+        self.assertTrue(ci.check_volumes_templates(self.entries(all_[1:]), True, FS_UUID))
+        self.assertTrue(ci.check_volumes_templates(self.entries(all_ + ["43.tpl"]), True, FS_UUID))
+        self.assertTrue(ci.check_volumes_templates(self.entries(all_[:1]), False, FS_UUID))
+        self.assertEqual(ci.check_volumes_templates([], False, FS_UUID), [])
+
+    def test_staging_takes_exactly_the_fourteen(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for p in range(29, 43):
+            (d / f"{p}.tpl").write_bytes(template(p))
+        files = st.volumes_templates(d)
+        self.assertEqual(sorted(files), sorted(f"{ic.VOLUMES_DIR}/{p}.tpl" for p in range(29, 43)))
+        (d / "43.tpl").write_bytes(b"")
+        with self.assertRaises(SystemExit):
+            st.volumes_templates(d)
+        (d / "43.tpl").unlink()
+        (d / "29.tpl").write_bytes(b"junk")
+        with self.assertRaises(SystemExit):
+            st.volumes_templates(d)
+
+
+def tmpfs() -> str | None:
+    d = "/dev/shm"
+    return d if os.path.isdir(d) and os.access(d, os.W_OK) else None
+
+
+@unittest.skipUnless(shutil.which("mkfs.xfs") and tmpfs(), "needs mkfs.xfs and a tmpfs")
+class RealTemplates(unittest.TestCase):
+    def test_what_mkfs_xfs_writes_passes_the_check(self):
+        work = pathlib.Path(tempfile.mkdtemp(dir=tmpfs()))
+        try:
+            for power in (vt.SMALLEST, vt.SMALLEST + 3):
+                size = 1 << power
+                f = work / "volumes.xfs"
+                with f.open("wb") as h:
+                    h.truncate(size)
+                subprocess.run(vt.mkfs_args(f, size, FS_UUID), check=True)
+                fd = os.open(f, os.O_RDONLY)
+                zero, blocks, data = vt.scan(fd, 1_766_620_800)
+                os.close(fd)
+                f.unlink()
+                self.assertEqual(ci.check_volumes_template(f"{power}.tpl", vt.encode(size, zero, blocks, data), FS_UUID), [])
+        finally:
+            shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    unittest.main()

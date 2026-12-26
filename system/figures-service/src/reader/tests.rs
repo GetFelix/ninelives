@@ -15,7 +15,8 @@ fn figures(of: &[(Figure, u64)]) -> Figures {
 
 fn reader(machine: &Machine, ports: &[(Service, SocketAddr)]) -> Reader {
     let ports = ports.iter().copied().collect();
-    Reader::new("core-2".to_owned(), machine.places(), ports).unwrap()
+    let incarnation = "0f1e2d3c4b5a69788796a5b4c3d2e1f0".to_owned();
+    Reader::new("core-2".to_owned(), incarnation, machine.places(), ports).unwrap()
 }
 
 fn driver(vms: &[(&str, u64, u64)]) -> String {

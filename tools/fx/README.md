@@ -224,7 +224,7 @@ and CA file are required.
 - It refuses token and key files others can read, and starts only with a CA
   file (I7).
 - It reads the records of felixd 0.1.0, 0.1.1 and 0.2.0-preview.1 to
-  preview.4 with felixd's own decoders, tested against bytes each release
+  preview.5 with felixd's own decoders, tested against bytes each release
   wrote ([tools/reader](../reader/)), and a
   test fails if `images/components.toml` pins a felixd it does not list (I9).
   `fx version` names them.

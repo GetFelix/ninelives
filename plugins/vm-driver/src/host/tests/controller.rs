@@ -74,6 +74,7 @@ impl Hypervisor for Vms {
             disks_open: self.open.lock().unwrap().get(vm.as_str()).copied(),
             spec: runs.map(|(spec, _)| spec),
             stands: false,
+            by_guest: false,
             full: false,
             now: 0,
         })

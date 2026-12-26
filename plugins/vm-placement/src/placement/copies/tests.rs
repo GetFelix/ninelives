@@ -480,6 +480,7 @@ fn a_copy_ends_as_one() {
                 name: name.to_owned(),
                 here: false,
                 why: None,
+                guest_off: false,
             });
         }
         run.deleted();
@@ -549,6 +550,7 @@ fn a_copy_that_is_kept_is_promised_its_room() {
         name: "shop-try-db".to_owned(),
         here: false,
         why: None,
+        guest_off: false,
     });
     let deletes = run.desired();
     assert_eq!(deletes.len(), 1, "its variable store alone: {deletes:?}");
@@ -605,6 +607,7 @@ fn what_is_a_copys_stays_in_it() {
         name: "shop-try-web".to_owned(),
         here: false,
         why: None,
+        guest_off: false,
     });
     assert_eq!(run.desired().len(), 2);
     assert_eq!(run.p.copies["shop-try"].vms.len(), 2);

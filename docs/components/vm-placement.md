@@ -218,7 +218,10 @@ the volumes made for it; the rest are detached.
 3. **Start and stop.** The VM entry's power. A stop's `how` and `within_s`
    are kept for the driver that reads them; the first driver powers down
    and kills after its own limit. Neither waits for the disks of a
-   reconfigure under way: the power is written on the spec the VM has.
+   reconfigure under way: the power is written on the spec the VM has. A
+   guest that powers itself off is a stop too: vm-qemu reports it
+   (`"by": "guest"`), its entry is written off, and a start turns it on
+   again. Until then the driver doesn't start it, as it would a crash.
 4. **Reconfigure.** The whole body again, every disk it keeps named by its
    volume. A disk left out is detached, never deleted; a new one is made for
    it; an existing one is attached. A disk grows by its volume's own

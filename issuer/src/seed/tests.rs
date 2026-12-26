@@ -63,7 +63,7 @@ const EXPECTED: &str = concat!(
     r#"{"subject":"role:ninelives.storage-local","object":"stream:cluster/system/obs.storage-local","action":"stream.publish"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/vm-placement/desired/vm-qemu.*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.vm-placement.out","action":"stream.subscribe"},"#,
-    r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/ipam/out/.*","action":"cache.read"},"#,
+    r#"{"subject":"role:ninelives.guest-dhcp","object":"cache:cluster/system/views/ipam/out/*","action":"cache.read"},"#,
     r#"{"subject":"role:ninelives.guest-dhcp","object":"stream:cluster/system/wl.ipam.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:ninelives.felixd-system","object":"stream:cluster/system/wl.admission.out","action":"stream.subscribe"},"#,
     r#"{"subject":"role:node-core-a","object":"node:core-a","action":"node.manage"},"#,
@@ -290,5 +290,60 @@ fn only_operators_may_write_rules_or_groupings() {
                 (OPERATOR_ROLE, "cluster:*")
             );
         }
+    }
+}
+
+/// Felix's `wildcard_match`, which a broker holds a token's rules to: `*` is
+/// any run of bytes, and every other byte is itself.
+fn broker_matches(pattern: &str, value: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == value,
+        Some((start, rest)) => value.strip_prefix(start).is_some_and(|left| {
+            (0..=left.len()).any(|n| left.get(n..).is_some_and(|v| broker_matches(rest, v)))
+        }),
+    }
+}
+
+/// The keys each of a machine's services reads from the views in `system`, as
+/// the program itself writes them: nl-guest-dhcp's `source`, and nl-driver-host's
+/// `placement` for the drivers.
+#[test]
+fn a_service_may_read_the_view_keys_it_asks_for() {
+    let keys = [seed_key(1)];
+    let founders = founders();
+    let seed = build(&inputs(&keys, &founders)).unwrap();
+    let (rules, _) = role_table(std::str::from_utf8(&seed).unwrap());
+    let may = |service: &str, key: &str| {
+        let object = format!("cache:cluster/system/views/{key}");
+        rules.iter().any(|(subject, pattern, action)| {
+            *subject == format!("role:ninelives.{service}")
+                && action == "cache.read"
+                && broker_matches(pattern, &object)
+        })
+    };
+    for (service, key) in [
+        ("guest-dhcp", "vm-placement/desired/vm-qemu.host.w1"),
+        ("guest-dhcp", "vm-placement/desired/vm-qemu.vm.web"),
+        ("guest-dhcp", "ipam/out/lease/web/0"),
+        ("guest-dhcp", "ipam/out/network/office"),
+        ("vm-qemu", "vm-placement/desired/vm-qemu.host.w1"),
+        ("vm-qemu", "vm-placement/desired/vm-qemu.vm.web"),
+        (
+            "storage-local",
+            "vm-placement/desired/storage-local.host.w1",
+        ),
+        (
+            "storage-local",
+            "vm-placement/desired/storage-local.volume.v8",
+        ),
+    ] {
+        assert!(may(service, key), "{service} may not read {key}");
+    }
+    for (service, key) in [
+        ("guest-dhcp", "vm-placement/desired/storage-local.host.w1"),
+        ("storage-local", "ipam/out/lease/web/0"),
+        ("vm-qemu", "vm-placement/desired/storage-local.volume.v8"),
+    ] {
+        assert!(!may(service, key), "{service} may read {key}");
     }
 }

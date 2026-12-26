@@ -45,6 +45,7 @@ fn seen(qemu: Qemu) -> Seen {
         disks_open: Some(3),
         spec: None,
         stands: false,
+        by_guest: false,
         full: false,
         now: 1_000,
     }
@@ -138,8 +139,12 @@ fn decisions() {
     );
 }
 
+/// F5: a newer entry never restarts a running VM, whether it changes the
+/// machine (more vCPUs here), only its seed, or the host can't say what its
+/// QEMU runs (#476). The entry's version counts as acted on, and its spec is
+/// what the VM's next start takes.
 #[test]
-fn a_newer_entry_restarts_only_for_another_machine() {
+fn a_newer_entry_waits_for_the_next_start() {
     let entry = |version, vcpus| desired::Desired::Set {
         version,
         value: spec_json("on", vcpus),
@@ -158,23 +163,11 @@ fn a_newer_entry_restarts_only_for_another_machine() {
     let d = |entry: &desired::Desired, seen: &Seen| {
         decide(VM, Some(entry), seen, &State::Held, 3, true).1
     };
-    // Written again with the same spec: it runs on, and version 4 counts as
-    // acted on.
     assert_eq!(d(&entry(4, 1), &running(1)), Next::Settled);
-    assert_eq!(
-        d(&entry(4, 2), &running(1)),
-        Next::Step("power-down".to_owned())
-    );
-    // A host that can't say what it runs (#476): a newer entry restarts
-    // it, since it may run another spec, and the entry it was started for
-    // does not.
+    assert_eq!(d(&entry(4, 2), &running(1)), Next::Settled);
     let unknown = seen(Qemu::Running { version: 3 });
-    assert_eq!(
-        d(&entry(4, 1), &unknown),
-        Next::Step("power-down".to_owned())
-    );
+    assert_eq!(d(&entry(4, 1), &unknown), Next::Settled);
     assert_eq!(d(&entry(3, 1), &unknown), Next::Settled);
-    // Other cloud-init fields alone restart nothing.
     let mut seeded = running(1);
     seeded.spec.as_mut().unwrap().cloud_init = Some(nl_vm_qemu::CloudInit {
         user: "ops".to_owned(),
@@ -508,4 +501,33 @@ async fn a_deleted_entry_stops_the_vm_only_once_read_again() {
     vm.desired = Some(desired::Desired::Deleted { version: None });
     assert!(matches!(vm.round().await.unwrap(), Round::Waited(_)));
     assert!(plugin.host.calls.lock().unwrap().is_empty());
+}
+
+/// F6: a VM whose guest powered itself off is not started again for the
+/// entry it was acted on at, wanted on or not; an entry newer than that
+/// (a start, once placement has turned it off) starts it.
+#[test]
+fn a_guest_off_by_itself_waits_for_a_newer_entry() {
+    let off = Seen {
+        by_guest: true,
+        ..seen(Qemu::Exited {
+            at: 900,
+            asked: true,
+        })
+    };
+    let d = |entry: Option<desired::Desired>, acted| {
+        decide(VM, entry.as_ref(), &off, &State::Held, acted, true).1
+    };
+    assert_eq!(d(set(3, "on"), 3), Next::Settled);
+    assert_eq!(d(set(4, "off"), 3), Next::Settled);
+    assert_eq!(d(set(5, "on"), 4), Next::Step("open-disks".to_owned()));
+    // A crash, by contrast, is started again after its wait.
+    let crashed = seen(Qemu::Exited {
+        at: 900,
+        asked: false,
+    });
+    assert_ne!(
+        decide(VM, set(3, "on").as_ref(), &crashed, &State::Held, 3, true).1,
+        Next::Settled
+    );
 }

@@ -7,13 +7,15 @@
 //! `FELIX_AUTH_TENANT`, `FELIX_AUTH_TOKEN_FILE` and `FELIX_CA_FILE` are
 //! needed; `FELIX_CLIENT_CERT_FILE` and `FELIX_CLIENT_KEY_FILE` go together.
 
+pub mod tls;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use felix_client::{
-    Client, ClientConfig, ClientIdentity, ReconnectPolicy, Seed, TokenFuture, TokenProvider,
-    quic_client_config, quic_client_config_with_identity, root_store_from_pem_file,
+    Client, ClientConfig, ReconnectPolicy, Seed, TokenFuture, TokenProvider, quic_client_config,
+    root_store_from_pem_file,
 };
 
 /// A token file holds one token, of a few KiB at most.
@@ -64,21 +66,19 @@ impl Felix {
     }
 
     /// One connection, which keeps itself up ([`ReconnectPolicy`]). The token
-    /// file is read again each time Felix asks for a token, so a renewed one
-    /// is taken without a restart.
+    /// file is read again each time Felix asks for a token, and the
+    /// certificate and key at each handshake ([`tls`]), so renewed ones are
+    /// taken without a restart.
     pub async fn connect(&self) -> Result<Client> {
         // The only roots: `None` would mean the platform's.
         let roots = root_store_from_pem_file(&self.ca_file)
             .with_context(|| format!("{}", self.ca_file.display()))?;
-        let roots = Some(Arc::new(roots));
         let quic = match &self.identity {
             Some((cert, key)) => {
-                // Without the reason, which may quote the file: it may be the key.
-                let identity = ClientIdentity::from_pem_files(cert, key)
-                    .map_err(|_| anyhow::anyhow!("{} and its key can't be used", cert.display()))?;
-                quic_client_config_with_identity(roots, identity, true)?
+                let cert = tls::ClientCert::from_files(cert, key)?;
+                tls::broker_quic_config(roots, &cert)?
             }
-            None => quic_client_config(roots, true)?,
+            None => quic_client_config(Some(Arc::new(roots)), true)?,
         };
         let config = ClientConfig {
             auth_tenant_id: Some(self.tenant.clone()),

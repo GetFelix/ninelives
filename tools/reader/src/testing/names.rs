@@ -94,6 +94,7 @@ pub fn put_snapshot(
         input_offset: input,
         output_tail,
         outstanding: 0,
+        alarm: None,
     };
     let bytes = tree.encode().unwrap();
     log.put(SNAP, offset, snapshot::encode(header, 1, &bytes));

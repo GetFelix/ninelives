@@ -18,6 +18,7 @@
 //! | `done` (11) | storage-local | (empty) |
 //! | `low` (12) | driver | (empty); answered with the VMs that have to stand still, for want of room |
 //! | `stand` (13) | storage-local | count (`u8`, at most [`MAX_STAND`]), then per VM its id |
+//! | `snapshot` (14) | driver | [`Snaps`]: VM id, epoch (`u64`), count (`u8`, at most [`MAX_CLONES`]), then per volume its id and its snapshot's; sent with the VM standing still, answered `done` once every snapshot is there, or `refused` |
 //!
 //! Little-endian; one message per `SOCK_SEQPACKET` datagram of at most
 //! [`MAX_MESSAGE`] bytes. A field outside its range, a short message or a
@@ -27,7 +28,7 @@ use std::fmt;
 
 use nl_vm_images::ImageId;
 
-use crate::{MAX_CLONES, Part, VolumeId};
+use crate::{MAX_CLONES, Part, Snaps, VolumeId};
 
 /// The largest datagram either side sends or accepts. An `attached` reply
 /// at its fullest is 1 + 1 + 16 × (2 × 65 + 16) + 1 bytes.
@@ -51,6 +52,7 @@ const CLONE: u8 = 10;
 const DONE: u8 = 11;
 const LOW: u8 = 12;
 const STAND: u8 = 13;
+const SNAPSHOT: u8 = 14;
 
 /// What the driver asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +77,8 @@ pub enum Request {
     Clone(Part),
     /// Which copies' VMs have to stand still, for want of room (0035).
     Low,
+    /// Snapshots of a running VM's volumes, with the VM standing still.
+    Snapshot(Snaps),
 }
 
 /// The body of an `open`.
@@ -263,6 +267,16 @@ impl Request {
             Request::Ready(part) => put_part(&mut out, READY, part),
             Request::Clone(part) => put_part(&mut out, CLONE, part),
             Request::Low => out.push(LOW),
+            Request::Snapshot(snaps) => {
+                out.push(SNAPSHOT);
+                put_id(&mut out, &snaps.vm);
+                out.extend_from_slice(&snaps.epoch.to_le_bytes());
+                out.push(u8::try_from(snaps.volumes.len()).unwrap_or(u8::MAX));
+                for (volume, name) in snaps.volumes.iter().take(MAX_CLONES) {
+                    put_id(&mut out, volume);
+                    put_id(&mut out, name);
+                }
+            }
         }
         out
     }
@@ -293,6 +307,7 @@ impl Request {
             READY => Request::Ready(r.part()?),
             CLONE => Request::Clone(r.part()?),
             LOW => Request::Low,
+            SNAPSHOT => Request::Snapshot(r.snaps()?),
             _ => return Err(LayoutError("unknown request type")),
         };
         r.end()?;
@@ -471,6 +486,19 @@ impl Reader<'_> {
             ends,
             volumes,
         })
+    }
+
+    fn snaps(&mut self) -> Result<Snaps, LayoutError> {
+        let (vm, epoch) = (self.id()?, self.u64()?);
+        let count = usize::from(self.u8()?);
+        if count == 0 || count > MAX_CLONES {
+            return Err(LayoutError("no volume or too many"));
+        }
+        let mut volumes = Vec::with_capacity(count);
+        for _ in 0..count {
+            volumes.push((self.id()?, self.id()?));
+        }
+        Ok(Snaps { vm, epoch, volumes })
     }
 
     fn end(&self) -> Result<(), LayoutError> {

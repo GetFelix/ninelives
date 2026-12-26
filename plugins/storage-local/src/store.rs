@@ -23,6 +23,8 @@ use crate::tries::{MAX_PIECES, No, Try};
 
 mod copies;
 pub use copies::{MAX_CLONES, Part, RATE};
+mod live;
+pub use live::{MAX_LIVE_PIECES, Snaps};
 
 /// A volume's length must be a whole number of these, so QEMU can read and
 /// write it with `O_DIRECT` on any disk the data partition sits on.
@@ -181,6 +183,9 @@ pub enum StepError {
     Unwatched,
     /// The file system can't clone a file.
     NoClones,
+    /// A volume in more pieces than a snapshot while its VM runs may be
+    /// ([`MAX_LIVE_PIECES`]): its VM would stand still too long.
+    Pieces { volume: VolumeId, pieces: u64 },
     /// The try the volume was of has ended: only a delete is left.
     Ended,
     /// A roll back to this snapshot did not finish, so the volume's file may
@@ -221,6 +226,11 @@ impl fmt::Display for StepError {
             Self::Try(no) => no.fmt(f),
             Self::Unwatched => f.write_str("nobody looks at the room that copies take"),
             Self::NoClones => f.write_str("the file system can't clone a file"),
+            Self::Pieces { volume, pieces } => write!(
+                f,
+                "{volume} is in {pieces} pieces, and a snapshot while its VM runs can have \
+                 {MAX_LIVE_PIECES}: stop the VM for it"
+            ),
             Self::Ended => f.write_str("the try has ended"),
             Self::RollingBack(name) => write!(f, "a roll back to {name} did not finish"),
             Self::Mismatch(what) => write!(f, "volume file: {what}"),

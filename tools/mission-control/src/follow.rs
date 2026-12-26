@@ -86,14 +86,16 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
                 .map_err(unnamed),
             at,
         ),
-        // The one kind there is a path for.
+        // The one kind there is: VMs.
         News::Resources(_, listed) => again(
             feed.vms,
             listed
                 .map(|listed| read::vms(&listed))
-                .map_err(|e| problem(e, "cache.read on desired and observed")),
+                .map_err(|e| problem(e, "cache.read on views and observed")),
             at,
         ),
+        // Volumes are not in the tree yet.
+        News::Volumes(_) => {}
         News::Slow => all("The cluster is slow to answer."),
         News::Lost(why) => all(&clean(&why)),
     }

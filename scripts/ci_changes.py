@@ -110,6 +110,9 @@ CRATES = {
     "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|quota|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|driver-host|vm-console)|system/views)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
     "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
+    # A volume on a box goes to QEMU through storage-replicated's NBD server.
+    "storage_box": re.compile(r"^plugins/(storage-box|storage-replicated)/"),
+    "storage_box_driver": re.compile(r"^plugins/(storage-box|storage-box-driver|storage-replicated|driver-host)/"),
     "storage_replicated_driver": re.compile(
         r"^(plugins/(storage-replicated|storage-replicated-driver|volume-copies|driver-host)/|scripts/replicated_kill_test\.py$)"
     ),

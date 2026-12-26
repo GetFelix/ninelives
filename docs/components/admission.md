@@ -70,11 +70,12 @@ the other side takes.
 
 | Type (`ninelives:…@1`) | Grant on the key | Also a grant on what it names | Body read by |
 |---|---|---|---|
-| `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
+| `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image, `storage.use` on each storage box | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
 | `vm/restart` | `vm.stop` | `vm.start` on the same VM | `nl-vm-placement` |
-| `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from, `volume.snapshot` on the volume whose snapshot it is made from | `nl-vm-placement` |
+| `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from, `storage.use` on the storage box it is on, `volume.snapshot` on the volume whose snapshot it is made from | `nl-vm-placement` |
 | `volume/snapshot`, `volume/delete-snapshot`, `volume/rollback` | `volume.snapshot`, the same, `volume.rollback` | | `nl-vm-placement` |
+| `storage/add`, `storage/remove` | `storage.add`, `storage.remove` | `credential.use` on the credential with the box's password | `nl-vm-placement` |
 | `image/create`, `image/finish`, `image/upload-links` | `image.upload` | | `nl-vm-images` |
 | `image/delete`, `image/delete-link` | `image.delete` | | `nl-vm-images` |
 | `volume/use-copy` | `volume.force`, on the volume's name | | Here: `{"machine", "confirmed_off"}`, and `confirmed_off` must be true. `volume-copies` carries it out ([storage-replicated.md](storage-replicated.md), `use-copy`) |

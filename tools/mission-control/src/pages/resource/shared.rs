@@ -89,23 +89,31 @@ pub(super) fn WhyByFx(from: String) -> Element {
     }
 }
 
-/// A link to the machine something is on, or a word that it is kept on two.
+/// A link to the machine something is on, or a word that it is kept on two or
+/// on a storage box.
 #[component]
 pub(super) fn OnMachine(
     #[props(!optional)] host: Option<String>,
     #[props(default)] twice: bool,
+    storage: Option<String>,
     unlisted: bool,
 ) -> Element {
     if twice {
         return rsx! { "two machines" };
     }
     let Some(host) = host else {
+        if let Some(storage) = storage {
+            return rsx! { "none, it is on {storage}" };
+        }
         return rsx! {
             span { class: "muted", "none yet" }
         };
     };
     rsx! {
         Link { class: "mono", to: Route::Node { id: host.clone() }, "{host}" }
+        if let Some(storage) = storage {
+            ", on {storage}"
+        }
         if unlisted {
             span { class: "muted", " (not listed)" }
         }

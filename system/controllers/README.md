@@ -47,7 +47,9 @@ driver's report only from the machine's own backup driver, so the brokers have t
 publishers for it too.
 
 A workload waits for each of its inputs, so `ipam` and `vm-placement` run only where
-`volume-copies` and `vm-ha` do too, and `fx cluster init` starts them all.
+`volume-copies` and `vm-ha` do too, and `fx cluster init` starts them all. It leaves out
+`obs.storage-box`, which `vm-placement` reads once machines run `nl-storage-box`: before
+that no machine takes a volume on a storage box.
 
 `tunnel`'s input is written by the machines and not by admission, so felixd's own admission
 takes it. `fx cluster init` makes that stream before it starts the program.

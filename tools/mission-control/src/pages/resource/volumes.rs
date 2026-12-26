@@ -27,7 +27,9 @@ fn state(e: &Entry, machines: &Machines) -> (u8, &'static str, &'static str) {
         return (0, "bad", word);
     }
     match state {
-        crate::volumes::State::MachineDown(_) => (1, dot(word), word),
+        crate::volumes::State::MachineDown(_) | crate::volumes::State::HolderDown(_) => {
+            (1, dot(word), word)
+        }
         // Whether its machine is up is not known, so nor is whether it is well.
         _ if record.twice || !machines.lists(record.host.as_deref()) => (3, "dim", word),
         _ => (3, dot(word), word),
@@ -176,7 +178,7 @@ pub(super) fn Volumes() -> Element {
                                     }
                                     if let Ok(r) = &e.record {
                                         td { class: "mono", "{size(r.length)}" }
-                                        td { OnMachine { host: r.host.clone(), twice: r.twice, unlisted: machines.unlisted(r.host.as_deref()) } }
+                                        td { OnMachine { host: r.host.clone(), twice: r.twice, storage: r.storage.clone(), unlisted: machines.unlisted(r.host.as_deref()) } }
                                         td {
                                             if let Some(name) = &r.vm {
                                                 Link { class: "mono", to: link("vm", name), "{name}" }
@@ -267,7 +269,7 @@ pub(super) fn Volume(name: String) -> Element {
                         dt { "Size" }
                         dd { class: "mono", "{size(r.length)}" }
                         dt { "Machine" }
-                        dd { OnMachine { host: r.host.clone(), twice: r.twice, unlisted: machines.unlisted(r.host.as_deref()) } }
+                        dd { OnMachine { host: r.host.clone(), twice: r.twice, storage: r.storage.clone(), unlisted: machines.unlisted(r.host.as_deref()) } }
                         dt { "Attached to" }
                         dd {
                             if let Some(name) = &r.vm {
@@ -336,12 +338,13 @@ mod tests {
                 "cold-store",
                 "ledger",
                 "reports",
+                "scans",
                 "vault"
             ]
         );
         assert_eq!(
             summary(&all, &read()),
-            "8 volumes, 1 with a problem, 1 on a machine that is down, 1 not readable."
+            "9 volumes, 1 with a problem, 1 on a machine that is down, 1 not readable."
         );
         assert_eq!(summary(&[named("ledger")], &read()), "1 volume.");
     }

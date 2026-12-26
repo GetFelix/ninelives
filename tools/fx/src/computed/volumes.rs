@@ -123,6 +123,10 @@ fn says(found: &kept::Found, copies: &Kept) -> String {
         (None, Some(host)) => format!("in no VM, on {}", escape(host.as_bytes())),
         (None, None) => "in no VM, on no machine yet".to_owned(),
     };
+    let place = match &volume.storage {
+        Some(storage) => format!("{place}, on the storage box {}", escape(storage.as_bytes())),
+        None => place,
+    };
     let image = match (&volume.image, &volume.from) {
         (Some(image), _) => format!(", from image {}", escape(image.as_bytes())),
         (None, Some(from)) => format!(", from snapshot {}", escape(from.as_bytes())),
@@ -239,6 +243,7 @@ fn record(found: &kept::Found, copies: &Kept) -> Value {
                 "length": s.length, "made": s.made, "state": s.state})).collect::<Vec<_>>(),
             "restoring": v.restoring,
             "from": v.from,
+            "storage": v.storage,
             "stream": kept::stream(),
             "offset": found.at,
         }),
@@ -306,8 +311,8 @@ async fn files<L: Log, C: Log>(
     let holder = copies.as_ref().and_then(|copies| copies.holder.as_deref());
     let (plugin, by, spec, key) = match volume.copies {
         0 | 1 => {
-            let key = kept::file_key(&volume.id);
-            (kept::PLUGIN, kept::WORKLOAD, key.clone(), key)
+            let key = volume.file_key();
+            (volume.plugin(), kept::WORKLOAD, key.clone(), key)
         }
         _ => {
             let spec = kept::copies_key(&volume.id);
@@ -641,13 +646,13 @@ pub(crate) async fn at<C: Log>(control: &C, path: &Path, target: Target) -> Resu
             found: then,
         });
     }
-    let id = match &then {
+    let file = match &then {
         Found::Record {
             payload,
             deleted: false,
             ..
         } => kept::decode(&payload.kept)
-            .map(|v| v.id)
+            .map(|v| v.file_key())
             .map_err(|why| anyhow!("volume {name}'s record below {end} does not read: {why}"))?,
         _ => {
             return Err(anyhow!(
@@ -657,7 +662,6 @@ pub(crate) async fn at<C: Log>(control: &C, path: &Path, target: Target) -> Resu
             ));
         }
     };
-    let file = kept::file_key(&id);
     let pick = |rec: &Rec| keyed_output(&rec.payload, DESIRED_OUTPUT, &file);
     let found = last_picked(control, &stream, end, &pick).await?;
     Ok(Then {
@@ -694,17 +698,18 @@ pub(crate) async fn why_from<C: Log>(control: &C, path: &Path) -> Result<(String
         return Ok((lead, at));
     }
     let volume = readable(name, &found)?;
-    let file = kept::file_key(&volume.id);
-    let wanted = kept::wanted(control, &volume.id)
+    let file = volume.file_key();
+    let wanted = kept::wanted(control, &file)
         .await
         .map_err(|e| read_error(names::VIEWS, e))?;
     let Some(wanted) = wanted else {
         return Err(format!(
             "{}'s view {DESIRED_OUTPUT} holds nothing for {file}: volume {name} is on no machine \
-             yet, so {} has asked storage-local for nothing; fx why /{TOP}/{name} walks back from \
+             yet, so {} has asked {} for nothing; fx why /{TOP}/{name} walks back from \
              its record",
             kept::WORKLOAD,
-            kept::WORKLOAD
+            kept::WORKLOAD,
+            volume.plugin()
         ));
     };
     let at = At {

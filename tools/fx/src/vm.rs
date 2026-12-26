@@ -20,6 +20,7 @@ use std::io::Read as _;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use nl_vm_placement::body::OnStorage;
 use serde_json::{Map, Value, json};
 
 use ninelives_reader::path::valid_id;
@@ -60,11 +61,12 @@ const FIELDS: [&str; 8] = [
 ];
 /// Longest `spread`, as `vm-placement` takes it.
 const MAX_SPREAD: usize = 32;
-const DISK_FIELDS: [&str; 7] = [
+const DISK_FIELDS: [&str; 8] = [
     "size_gib",
     "volume",
     "name",
     "image",
+    "storage",
     "serial",
     "boot",
     "read_only",
@@ -578,7 +580,8 @@ fn nic(text: &str) -> Result<Value, String> {
 }
 
 /// One `--disk`: `new:<size>` or a volume's name, then `,`-separated
-/// `image=`, `name=` (new ones only), `serial=`, `boot` and `ro`.
+/// `image=`, `name=`, `storage=`, `lun=` (new ones only), `serial=`, `boot` and
+/// `ro`.
 fn disk(text: &str) -> Result<Value, String> {
     let mut parts = text.split(',');
     let first = parts.next().unwrap_or("");
@@ -593,12 +596,21 @@ fn disk(text: &str) -> Result<Value, String> {
             false
         }
     };
+    let (mut storage, mut lun) = (None, None);
     for part in parts {
         let (key, value) = match part.split_once('=') {
             Some((key, value)) => (key, Some(value)),
             None => (part, None),
         };
+        let twice = || format!("--disk {}: {key} given twice", escape(text.as_bytes()));
         let field = match (key, value) {
+            ("storage" | "lun", Some(value)) if new => {
+                let of = if key == "lun" { &mut lun } else { &mut storage };
+                if of.replace(value).is_some() {
+                    return Err(twice());
+                }
+                continue;
+            }
             ("image", Some(_)) if new => "image",
             ("name", Some(_)) if new => "name",
             ("serial", Some(_)) => "serial",
@@ -606,8 +618,8 @@ fn disk(text: &str) -> Result<Value, String> {
             ("ro", None) => "read_only",
             _ => {
                 return Err(format!(
-                    "--disk {}: {} is not one of image=, name= (for a new disk), serial=, boot \
-                     or ro",
+                    "--disk {}: {} is not one of image=, name=, storage=, lun= (for a new disk), \
+                     serial=, boot or ro",
                     escape(text.as_bytes()),
                     escape(part.as_bytes())
                 ));
@@ -618,11 +630,27 @@ fn disk(text: &str) -> Result<Value, String> {
             None => Value::Bool(true),
         };
         if disk.insert(field.to_owned(), value).is_some() {
+            return Err(twice());
+        }
+    }
+    match (storage, lun) {
+        (Some(name), lun) => {
+            let mut on = Map::from_iter([("name".to_owned(), Value::from(name))]);
+            if let Some(lun) = lun {
+                let lun = lun
+                    .parse::<u16>()
+                    .map_err(|_| format!("--disk {}: lun= is a number", escape(text.as_bytes())))?;
+                on.insert("lun".to_owned(), lun.into());
+            }
+            disk.insert("storage".to_owned(), on.into());
+        }
+        (None, Some(_)) => {
             return Err(format!(
-                "--disk {}: {key} given twice",
+                "--disk {}: lun= is a disk of the box that storage= names",
                 escape(text.as_bytes())
             ));
         }
+        (None, None) => {}
     }
     Ok(Value::Object(disk))
 }
@@ -803,9 +831,9 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
                 }
             }
             (None, Some(_)) => {
-                if image.is_some() || name.is_some() {
+                if image.is_some() || name.is_some() || d.contains_key("storage") {
                     return Err(format!(
-                        "disk {i} names a volume, so it has no image or name of its own"
+                        "disk {i} names a volume, so it has no image, name or storage of its own"
                     ));
                 }
             }
@@ -824,6 +852,16 @@ pub(crate) fn check(body: &Value) -> Result<(), String> {
         }
         if image.is_some_and(|i| !image_ok(i)) {
             return Err(format!("disk {i}'s image is not <namespace>/<id>"));
+        }
+        if let Some(storage) = d.get("storage") {
+            let on: OnStorage = serde_json::from_value(storage.clone())
+                .map_err(|e| format!("disk {i}'s storage does not read: {e}"))?;
+            on.check().map_err(|e| format!("disk {i}: {e}"))?;
+            if image.is_some() {
+                return Err(format!(
+                    "disk {i} is on a storage box, which has no image filled in yet"
+                ));
+            }
         }
         if text("serial")?.is_some_and(|s| !serial_ok(s)) {
             return Err(format!(

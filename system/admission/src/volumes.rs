@@ -5,7 +5,7 @@
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
 use nl_vm_placement::body;
 
-use crate::{IMAGE_READ, invalid, known, reads};
+use crate::{IMAGE_READ, invalid, known, reads, storage};
 
 /// A grant to take and delete a volume's snapshots, and to make a volume from
 /// one.
@@ -16,7 +16,7 @@ pub(crate) const SNAPSHOT: &str = "volume.snapshot";
 /// there.
 pub(crate) const BACKUP: &str = "vm.backup";
 
-pub(crate) const ALSO: &[&str] = &[IMAGE_READ, SNAPSHOT, BACKUP];
+pub(crate) const ALSO: &[&str] = &[IMAGE_READ, SNAPSHOT, BACKUP, storage::USE];
 
 pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     named(asked)?;
@@ -30,6 +30,7 @@ pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
     if let Some(backup) = &ask.backup {
         asked.holds(BACKUP, &backup.vm)?;
     }
+    storage::uses(asked, ask.storage.as_ref())?;
     known()
 }
 

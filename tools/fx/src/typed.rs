@@ -85,6 +85,9 @@ pub(crate) enum Ask {
         machine: Option<String>,
         /// Labels that machine carries.
         labels: Vec<String>,
+        /// The storage box it is on, in place of a machine, and the number of
+        /// the target's disk that it is.
+        storage: Option<(String, Option<u16>)>,
     },
     VolumeGrow {
         name: String,
@@ -117,6 +120,14 @@ pub(crate) enum Ask {
     /// `ninelives:volume/delete-snapshot@1`.
     VolumeDeleteSnapshot {
         volume: String,
+        name: String,
+    },
+    /// `ninelives:storage/add@1` of the storage box `name`.
+    StorageAdd {
+        name: String,
+        body: Value,
+    },
+    StorageRemove {
         name: String,
     },
     NetworkCreate {
@@ -250,6 +261,8 @@ impl Ask {
             Ask::VolumeSnapshot { .. } => "volume snapshot",
             Ask::VolumeRollback { .. } => "volume rollback",
             Ask::VolumeDeleteSnapshot { .. } => "volume delete-snapshot",
+            Ask::StorageAdd { .. } => "storage add",
+            Ask::StorageRemove { .. } => "storage remove",
             Ask::NetworkCreate { .. } => "network create",
             Ask::NetworkDelete { .. } => "network delete",
             Ask::NetworkChange { .. } => "network change",
@@ -292,6 +305,7 @@ impl Ask {
                 backup,
                 machine,
                 labels,
+                storage,
             } => {
                 let mut body = Map::new();
                 body.insert("size_gib".to_owned(), (*size_gib).into());
@@ -320,6 +334,13 @@ impl Ask {
                     }
                     body.insert("on".to_owned(), Value::Object(on));
                 }
+                if let Some((name, lun)) = storage {
+                    let mut storage = json!({"name": name});
+                    if let (Some(lun), Some(map)) = (lun, storage.as_object_mut()) {
+                        map.insert("lun".to_owned(), (*lun).into());
+                    }
+                    body.insert("storage".to_owned(), storage);
+                }
                 request("volume/create", name, Value::Object(body))
             }
             Ask::VolumeGrow { name, size_gib } => {
@@ -341,6 +362,8 @@ impl Ask {
             Ask::VolumeDeleteSnapshot { volume, name } => {
                 request("volume/delete-snapshot", volume, json!({"name": name}))
             }
+            Ask::StorageAdd { name, body } => request("storage/add", name, body.clone()),
+            Ask::StorageRemove { name } => request("storage/remove", name, json!({})),
             Ask::NetworkCreate { name, body } => request("network/create", name, body.clone()),
             Ask::NetworkDelete { name } => request("network/delete", name, json!({})),
             Ask::VmCreate { name, body } => request("vm/create", name, body.clone()),
@@ -802,6 +825,20 @@ fn meaning(done: &Done, answer: &Value) -> String {
             escape(host.as_bytes())
         ),
         (Some("made"), Some(host)) => format!(", on {}", escape(host.as_bytes())),
+        (Some("made"), None) if kind == "ninelives:storage/add@1" => {
+            let open = match done.request.body.get("kind").and_then(Value::as_str) {
+                Some("nfs") => {
+                    ". NFS has no sign-in: whoever reaches the share can read and change what is \
+                     on it, so let only the machines reach it"
+                }
+                _ => "",
+            };
+            format!(", for volumes made with --storage {key}{open}")
+        }
+        (Some("made"), None) if done.request.body.get("storage").is_some() => {
+            ", on the storage box: the first VM that uses it decides which machine sees to it"
+                .to_owned()
+        }
         (Some("made"), None) => ", on no machine yet: the first VM that uses it decides".to_owned(),
         (Some("changed"), _) if kind == vms::RECONFIGURE => {
             format!(", from {key}'s next start")
@@ -971,7 +1008,7 @@ pub(crate) fn parse(
             "--dns" if of == "network" => dns.push(value("an address")?),
             "--machine-off" if of == "volume" || of == "node" => machine_off = true,
             flag @ ("--size" | "--copies" | "--image" | "--from" | "--from-backup"
-            | "--machine" | "--serial" | "--wait-secs")
+            | "--machine" | "--serial" | "--storage" | "--lun" | "--wait-secs")
                 if of == "volume" || flag == "--wait-secs" =>
             {
                 let value = value("a value")?;
@@ -1136,6 +1173,14 @@ fn volume(
                     ));
                 }
             }
+            let storage = on_storage(take("--storage"), take("--lun"))?;
+            if storage.is_some() && (machine.is_some() || !labels.is_empty() || image.is_some()) {
+                return Err(
+                    "a volume with --storage is on that box, so it takes no --machine, --label \
+                     or --image"
+                        .to_owned(),
+                );
+            }
             Ask::VolumeCreate {
                 name: volume_name(name)?,
                 size_gib: gib(&size)?,
@@ -1145,6 +1190,7 @@ fn volume(
                 backup,
                 machine,
                 labels,
+                storage,
             }
         }
         ["snapshot", volume, name] => Ask::VolumeSnapshot {
@@ -1205,6 +1251,26 @@ fn volume(
         },
         _ => return Err(usage.to_owned()),
     })
+}
+
+/// The storage box that a volume is on, and its disk's number there.
+fn on_storage(
+    name: Option<String>,
+    lun: Option<String>,
+) -> Result<Option<(String, Option<u16>)>, String> {
+    let lun = lun.map(|l| {
+        l.parse::<u16>()
+            .map_err(|_| "--lun is a number, 0 to 16383")
+    });
+    match (name, lun.transpose()?) {
+        (Some(name), lun) if valid_id(&name) => Ok(Some((name, lun))),
+        (Some(name), _) => Err(format!(
+            "{} is not a storage box's name: fx storage list has them",
+            escape(name.as_bytes())
+        )),
+        (None, Some(_)) => Err("--lun is a disk of the box that --storage names".to_owned()),
+        (None, None) => Ok(None),
+    }
 }
 
 /// The DNS servers and what is taken away, as given to `fx network`.

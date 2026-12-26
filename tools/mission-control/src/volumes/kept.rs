@@ -46,6 +46,8 @@ pub(crate) struct Record {
     pub(crate) host: Option<String>,
     /// It is kept on two machines, and then `host` is none.
     pub(crate) twice: bool,
+    /// The storage box it is on. `host` is then the machine that sees to it.
+    pub(crate) storage: Option<String>,
     /// The VM that has it.
     pub(crate) vm: Option<String>,
     pub(crate) deleting: bool,
@@ -95,6 +97,13 @@ impl Record {
     /// VM still has it open.
     pub(crate) fn state(&self, down: &[String]) -> State {
         let (host, vm) = (self.host.as_deref(), self.vm.as_deref());
+        if let (Some(storage), false) = (&self.storage, self.deleting) {
+            return match (host.filter(|h| down.iter().any(|id| id == h)), vm) {
+                (Some(host), _) => State::HolderDown(host.to_string()),
+                (None, Some(vm)) => State::Attached(vm.to_string()),
+                (None, None) => State::FreeOnBox(storage.clone()),
+            };
+        }
         match (self.twice && !self.deleting, vm) {
             (true, Some(vm)) => State::Attached(vm.to_string()),
             (true, None) => State::FreeOnTwo,
@@ -114,6 +123,7 @@ pub(crate) fn sample() -> Kept {
         image: None,
         host: host.map(str::to_string),
         twice: false,
+        storage: None,
         vm: vm.map(str::to_string),
         deleting: false,
         refused: None,
@@ -151,6 +161,13 @@ pub(crate) fn sample() -> Kept {
             },
         ),
         entry("reports", record(189, 50, Some("worker-3"), None)),
+        entry(
+            "scans",
+            Record {
+                storage: Some("nas".to_string()),
+                ..record(312, 500, None, None)
+            },
+        ),
         entry(
             "vault",
             Record {
@@ -204,6 +221,23 @@ mod tests {
         assert_eq!(vault.state(&down()), State::Attached("db".to_string()));
         vault.deleting = true;
         assert_eq!(vault.state(&down()), State::Deleting);
+    }
+
+    #[test]
+    fn a_volume_on_a_storage_box_is_not_lost_with_a_machine() {
+        let all = sample().volumes;
+        let scans = all.iter().find(|e| e.name == "scans").unwrap();
+        let mut scans = scans.record.clone().unwrap();
+        assert_eq!(scans.state(&down()), State::FreeOnBox("nas".to_string()));
+        (scans.host, scans.vm) = (Some("worker-2".to_string()), Some("db".to_string()));
+        assert_eq!(scans.state(&[]), State::Attached("db".to_string()));
+        let held = scans.state(&down());
+        assert_eq!(
+            (held.word(), held.means().contains("only copy")),
+            ("machine down", false)
+        );
+        scans.deleting = true;
+        assert_eq!(scans.state(&down()), State::Deleting);
     }
 
     #[test]

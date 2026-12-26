@@ -7,18 +7,13 @@ use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use nl_net_bridge::names::is_guest_port;
+use nl_net_bridge::names::{Network, is_guest_port};
 use nl_net_bridge::rtnl::{self, IFF_LOWER_UP, RTMGRP_LINK, Reply};
 use rustix::io::Errno;
 use rustix::net::netlink::SocketAddrNetlink;
 use rustix::net::{
     AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send, socket_with,
 };
-
-/// The VLAN a bridge's name says it serves, `nlb<vlan>`.
-fn bridge_vlan(name: &str) -> Option<u16> {
-    name.strip_prefix("nlb")?.parse().ok()
-}
 
 /// Link changes in this network namespace, as the VLANs whose guest ports
 /// got carrier.
@@ -84,8 +79,8 @@ impl LinkWatch {
         else {
             return None;
         };
-        if let Some(vlan) = bridge_vlan(name) {
-            self.bridges.insert(*index, vlan);
+        if let Some(network) = Network::of_bridge(name) {
+            self.bridges.insert(*index, network.number());
             return None;
         }
         if !is_guest_port(name) {

@@ -6,14 +6,18 @@
 //! - [`names`]: the devices' names, VLANs and MACs.
 //! - [`rtnl`]: the rtnetlink messages, built and read as bytes, so tests
 //!   hold every request to its layout.
+//! - [`wg`]: WireGuard's messages, likewise.
 //! - [`devices`]: the steps, on a netlink socket in the caller's network
 //!   namespace.
+//!
+//! - [`cli`]: `nl-net-bridge`'s flags and the uplink NIC they name.
 //!
 //! - [`taps`]: the taps socket that hands the descriptors to the VM driver
 //!   and the guest DHCP responder, and the per-VM epoch fence.
 
 #![deny(unsafe_code)]
 
+pub mod cli;
 #[cfg(target_os = "linux")]
 pub mod devices;
 pub mod names;
@@ -23,6 +27,7 @@ pub mod rtnl;
 mod sys;
 #[cfg(target_os = "linux")]
 pub mod taps;
+pub mod wg;
 
 /// Moves the calling thread into a network namespace of its own, for other
 /// crates' tests that run the taps socket.

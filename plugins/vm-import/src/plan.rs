@@ -51,6 +51,9 @@ pub struct Found {
     pub taken: Option<i64>,
     /// The bytes of each device that aren't zeros, once the file has been read.
     pub data: Option<BTreeMap<String, u64>>,
+    /// It is an export with no manifest, so nothing shows that its files are
+    /// the ones that were written.
+    pub unchecked: bool,
 }
 
 /// The controller a disk is on here.
@@ -107,6 +110,8 @@ pub struct Plan {
     /// Its old name, as it was.
     pub was: Option<String>,
     pub taken: Option<i64>,
+    /// [`Found::unchecked`].
+    pub unchecked: bool,
     pub name: String,
     pub vcpus: u32,
     pub memory_mib: u32,
@@ -133,6 +138,7 @@ impl Plan {
             id: options.id.clone(),
             was: conf.name.clone(),
             taken: found.taken,
+            unchecked: found.unchecked,
             name: name.unwrap_or_default().to_ascii_lowercase(),
             vcpus: conf.vcpus,
             memory_mib: conf.memory_mib,
@@ -239,7 +245,7 @@ impl Plan {
                 continue;
             }
             let Some(size) = found.devices.get(&device).copied() else {
-                let why = if drive.left_out {
+                let why = if drive.left_out && self.source == Source::Proxmox {
                     "it was set to be left out of backups"
                 } else {
                     self.source.lacks()
@@ -323,6 +329,7 @@ impl Plan {
                     let what = match (vars.four_mb, self.source) {
                         (false, _) => "are in an older form that can't be used here",
                         (true, Source::Proxmox) => "aren't in the backup",
+                        (true, Source::Files) => "aren't among the disks given",
                         (true, Source::Ovf) => "aren't in the export",
                     };
                     self.differs.push(format!(
@@ -605,7 +612,7 @@ impl Plan {
     pub fn text(&self, width: usize) -> String {
         let mut out = printable(&self.name, 64);
         out.push_str(match self.source {
-            Source::Proxmox => ", from Proxmox VM",
+            Source::Proxmox | Source::Files => ", from Proxmox VM",
             Source::Ovf => ", from an OVF export of",
         });
         if let Some(id) = &self.id {
@@ -615,6 +622,9 @@ impl Plan {
             let _ = write!(out, " \"{}\"", printable(was, 64));
         } else if self.source == Source::Ovf {
             out.push_str(" a VM with no name");
+        }
+        if self.unchecked {
+            out.push_str(", with no manifest to check it against");
         }
         if let Some(taken) = self.taken.and_then(minute) {
             let _ = write!(out, ", backed up {taken}");
@@ -660,6 +670,7 @@ impl Source {
         match self {
             Source::Proxmox => "it isn't in the backup",
             Source::Ovf => "it isn't in the export",
+            Source::Files => "no --disk was given for it",
         }
     }
 }

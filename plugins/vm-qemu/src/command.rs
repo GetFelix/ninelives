@@ -65,7 +65,12 @@ pub fn fd_order(spec: &VmSpec) -> Vec<Fd> {
     if spec.app.is_some() {
         out.push(Fd::Description);
     }
-    out.extend((0..spec.nics.len()).map(Fd::Nic));
+    let wired = spec
+        .nics
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.vlan.is_some());
+    out.extend(wired.map(|(i, _)| Fd::Nic(i)));
     out
 }
 
@@ -238,11 +243,22 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
         push(&["-device", "virtio-blk-pci,drive=seed,serial=cidata"]);
     }
     for (i, nic) in spec.nics.iter().enumerate() {
-        push(&["-netdev", &format!("tap,id=nic{i},fd={}", n(Fd::Nic(i)))]);
+        // With its cable out it has no peer, so what the guest sends goes nowhere.
+        let peer = if nic.vlan.is_some() {
+            push(&["-netdev", &format!("tap,id=nic{i},fd={}", n(Fd::Nic(i)))]);
+            format!("netdev=nic{i},")
+        } else {
+            String::new()
+        };
+        let mtu = nic.mtu().map(|m| format!("host_mtu={m},"));
         push(&[
             "-device",
             // No option ROM: the firmware has its own virtio-net driver.
-            &format!("virtio-net-pci,netdev=nic{i},mac={},romfile=", nic.mac),
+            &format!(
+                "virtio-net-pci,{peer}mac={},{}romfile=",
+                nic.mac,
+                mtu.unwrap_or_default()
+            ),
         ]);
     }
     if spec.app.is_some() {

@@ -22,10 +22,11 @@ use crate::ready::ready;
 use crate::writes::{Published, WriteError};
 
 const ALERT: &str = include_str!("../../../../library/entries/getfelix/threshold-alert.toml");
+const JOIN: &str = include_str!("../../../../library/entries/getfelix/join-streams.toml");
 const MANIFEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const OUT: &str = "wl.admission.out";
 const ID: &str = "boiler-alert";
-const ME: &str = "alice";
+pub(crate) const ME: &str = "alice";
 /// What a felixd with settings reads, and the one before it.
 pub(crate) const NEW: u32 = 12;
 pub(crate) const OLD: u32 = 10;
@@ -89,7 +90,7 @@ pub(crate) enum Admission {
 /// admission deciding what lands there as `ME`.
 pub(crate) struct Cluster {
     pub(crate) log: RefCell<MemLog>,
-    intake: RefCell<Vec<Vec<u8>>>,
+    pub(crate) intake: RefCell<Vec<Vec<u8>>>,
     /// Every put on `modules`, in order.
     puts: RefCell<Vec<String>>,
     /// Every conditional publish, by the offset it expected.
@@ -99,7 +100,7 @@ pub(crate) struct Cluster {
     /// Records someone else publishes just before each of the next writes.
     others: Cell<u32>,
     /// The next publish at the tail lands, and its answer is lost.
-    lose: Cell<bool>,
+    pub(crate) lose: Cell<bool>,
     /// After the request lands, how many reads of admission's output Felix
     /// refuses, as while its leader moves.
     moving: Cell<u32>,
@@ -150,7 +151,7 @@ impl Cluster {
     }
 
     /// Appends `payload` to intake as `who`, and has admission act on it.
-    fn land(&self, payload: &[u8], who: &str, admission: Admission) -> u64 {
+    pub(crate) fn land(&self, payload: &[u8], who: &str, admission: Admission) -> u64 {
         let offset = self.intake.borrow().len() as u64;
         self.intake.borrow_mut().push(payload.to_vec());
         if admission == Admission::Idle {
@@ -158,7 +159,8 @@ impl Cluster {
         }
         let policy = Policy::default();
         let owners = &mut self.owners.borrow_mut();
-        let decision = admission::decide(&policy, owners, offset, Some(who), payload);
+        let decided = admission::decide(&policy, owners, offset, 0, Some(who), payload);
+        let decision = decided.into_iter().next().unwrap();
         let accepted = matches!(decision.outcome, Outcome::Accepted { .. });
         let mut decided = serde_json::to_value(&decision).unwrap();
         if admission == Admission::OldModule {
@@ -190,7 +192,7 @@ impl Cluster {
         offset
     }
 
-    fn nothing_written(&self) -> bool {
+    pub(crate) fn nothing_written(&self) -> bool {
         self.puts.borrow().is_empty() && self.publishes.borrow().is_empty()
     }
 }
@@ -251,7 +253,7 @@ impl Intake for Untouched {
 }
 
 /// Someone else's request.
-fn other(id: &str) -> Vec<u8> {
+pub(crate) fn other(id: &str) -> Vec<u8> {
     let spec = json!({
         "module": "b".repeat(64),
         "input": "in",
@@ -650,6 +652,52 @@ fn i13_a_level_an_older_admission_would_lower_is_not_asked_of_it() {
 
 /// A module past one cache value, and the start of it on a cluster that has it
 /// as felixd stores one with the namespace's secret.
+/// An entry whose program goes by names: each has its stream in the spec, and
+/// a machine from before names would lose them, so none is asked.
+#[test]
+fn a_program_that_goes_by_names_gets_each_with_its_stream() {
+    let join = entry(&naming(JOIN, &wasm().hash));
+    let named = |name: &str| Stream::Named(name.to_owned());
+    let given = Given {
+        settings: [("key".to_owned(), "/sku".to_owned())].into(),
+        streams: [
+            ("in".to_owned(), named("shop.sales")),
+            ("reference".to_owned(), named("shop.products")),
+        ]
+        .into(),
+        module_bytes: 0,
+    };
+    let cluster = |reads: u32| {
+        let cluster = Cluster::new(Admission::Decides);
+        let mut log = cluster.log.borrow_mut();
+        for stream in ["shop.sales", "shop.products"] {
+            log.put(stream, 0, vec![1]);
+        }
+        put(&mut log, "nodes", "node-a", node(reads));
+        put(&mut log, "nodes", "node-b", node(reads));
+        drop(log);
+        cluster
+    };
+    let before = cluster(13);
+    let Err(NotStarted::NotReady(reasons)) = try_start(&before, &join, &given, None) else {
+        panic!("a machine without names was asked");
+    };
+    let words: Vec<&str> = reasons.iter().map(Reason::word).collect();
+    assert!(words.contains(&"machines_too_old"), "{words:?}");
+    assert!(before.nothing_written());
+
+    let cluster = cluster(14);
+    let started = try_start(&cluster, &join, &given, None).unwrap();
+    assert!(matches!(started.settled, Settled::Accepted { .. }));
+    let reads: Vec<&str> = started.reads.iter().map(|r| r.stream.as_str()).collect();
+    assert_eq!(reads, ["shop.sales", "shop.products"]);
+    let spec = asked(&join, &given).spec().unwrap();
+    let names = spec.names_at(0);
+    assert_eq!(names.reading("shop.sales"), Some("in"));
+    assert_eq!(names.reading("shop.products"), Some("reference"));
+    assert_eq!((spec.reads, spec.bindings_problem()), (14, None));
+}
+
 fn keyed() -> (Module, Entry, Cluster) {
     let module = Module::new(vec![7; felixd_core::module::MAX_WHOLE_BYTES + 1]);
     let entry = entry(&naming(ALERT, &module.hash));

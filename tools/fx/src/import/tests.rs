@@ -159,8 +159,8 @@ fn what_is_asked() {
     assert!(got.options.notes && !got.json);
     assert_eq!(ask("vm import - --dry-run").unwrap().options.id, None);
     for (line, says) in [
-        ("vm", "give fx vm import"),
-        ("vm list", "give fx vm import"),
+        ("vm", "or fx vm import <file> --dry-run"),
+        ("vm list", "or fx vm import <file> --dry-run"),
         ("vm import --dry-run", "give the backup"),
         ("vm import a b --dry-run", "give one backup"),
         ("vm import a", "isn't built yet"),
@@ -235,7 +235,7 @@ Not possible   nothing
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         v["from"],
-        json!({"kind": "ovf", "id": null, "name": "shop", "taken": null})
+        json!({"kind": "ovf", "id": null, "name": "shop", "taken": null, "manifest": true})
     );
     assert_eq!(v["vm"]["nics"][0]["mac"], "08:00:27:4e:a1:0b");
 }
@@ -282,4 +282,80 @@ fn an_ovf_is_read_with_the_files_beside_it() {
     let error = report(&line("not.ova")).unwrap_err();
     assert!(error.contains("not.ova: "), "{error}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_configuration_and_its_disks() {
+    let dir = std::env::temp_dir().join(format!("fx-conf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = |name: &str| dir.join(name).display().to_string();
+    let conf = "bios: ovmf\nboot: order=scsi0\ncores: 2\nefidisk0: a:1,efitype=4m\nmemory: 2048\nname: shop\nnet0: virtio=BC:24:11:0A:33:01,bridge=vmbr0\nscsi0: a:0\nscsi1: a:2\nscsihw: virtio-scsi-single\n";
+    std::fs::write(at("104.conf"), conf).unwrap();
+    let mut disk = vec![0; 3 << 20];
+    disk[1 << 20] = 1;
+    std::fs::write(at("vm-104-disk-0"), &disk).unwrap();
+    std::fs::write(at("vars.raw"), vec![7; 528 << 10]).unwrap();
+    let line = format!(
+        "vm import --conf {} --dry-run --network vmbr0=office",
+        at("104.conf")
+    );
+    let both = format!(
+        "{line} --disk scsi0={} --disk efidisk0={}",
+        at("vm-104-disk-0"),
+        at("vars.raw")
+    );
+    let (plan, text) = report(&both).unwrap();
+    assert!(plan.possible());
+    assert!(
+        text.starts_with("shop, from Proxmox VM 104 \"shop\"\n"),
+        "{text}"
+    );
+    for line in [
+        "1 disk: 3 MiB (64 KiB of data)",
+        "UEFI firmware with its boot entries",
+        "The disk scsi1: no --disk was given for it",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    let (plan, text) = report(&line).unwrap();
+    assert!(!plan.possible());
+    assert!(text.contains("scsi0, can't come: no --disk was"), "{text}");
+    let (_, json) = report(&format!("{both} --json")).unwrap();
+    assert!(json.contains(r#""kind":"proxmox""#) && !json.contains("manifest"));
+
+    for (more, says) in [
+        (
+            "--disk scsi2=/not/there",
+            "--disk scsi2: it has no such disk",
+        ),
+        ("--disk scsi0=/not/there", "the disk scsi0, /not/there: "),
+        ("--disk scsi0=/dev/null", "/dev/null: it is empty"),
+    ] {
+        let error = report(&format!("{line} {more}")).unwrap_err();
+        assert!(error.contains(says), "{error}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    for (line, says) in [
+        ("vm import a --conf b --dry-run", "not both"),
+        (
+            "vm import a --disk scsi0=b --dry-run",
+            "--disk goes with --conf",
+        ),
+        (
+            "vm import --conf a --conf b --dry-run",
+            "--conf given twice",
+        ),
+        (
+            "vm import --conf a --disk scsi0 --dry-run",
+            "--disk is <drive>=<file>",
+        ),
+        (
+            "vm import --conf a --disk scsi0=a --disk scsi0=b --dry-run",
+            "--disk scsi0 given twice",
+        ),
+    ] {
+        let error = ask(line).unwrap_err();
+        assert!(error.contains(says), "{line}: {error}");
+    }
 }

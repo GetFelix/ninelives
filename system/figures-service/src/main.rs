@@ -12,6 +12,7 @@ use nl_figures_service::config::{Config, USAGE};
 use nl_figures_service::felix::Sender;
 use nl_figures_service::reader::Reader;
 use nl_figures_service::waiting::Waiting;
+use nl_machine_felix::log_line;
 use tokio::sync::Notify;
 use tokio::time::MissedTickBehavior;
 
@@ -28,7 +29,8 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let Some(reader) = Reader::new(config.machine, config.places, config.ports) else {
+    let (machine, incarnation) = (config.machine, config.incarnation);
+    let Some(reader) = Reader::new(machine, incarnation, config.places, config.ports) else {
         say("can't read the kernel's boot id");
         return ExitCode::FAILURE;
     };
@@ -103,16 +105,7 @@ async fn send(mut sender: Option<Sender>, queue: &Queue) {
     }
 }
 
-/// A line for the init's log. Text from Felix may be in it, so what isn't
-/// printable is escaped.
+/// A line for the init's log.
 fn say(line: &str) {
-    let mut out = String::from("nl-figures: ");
-    for c in line.chars() {
-        match c {
-            '\n' | ' '..='~' => out.push(c),
-            c => out.extend(c.escape_default()),
-        }
-    }
-    out.push('\n');
-    let _ = std::io::stderr().write_all(out.as_bytes());
+    let _ = std::io::stderr().write_all(log_line("nl-figures", line).as_bytes());
 }

@@ -3,20 +3,33 @@
 //!
 //! | Type | From | Body |
 //! |---|---|---|
-//! | `tap` (1) | driver | VM id (`u8` length and bytes), NIC index (`u8`), VLAN (`u16`), MAC (6 bytes), epoch (`u64`) |
+//! | `tap` (1) | driver | VM id (`u8` length and bytes), NIC index (`u8`), the network's number (`u16`), MAC (6 bytes), epoch (`u64`) |
 //! | `close` (2) | driver | VM id, epoch (`u64`) |
 //! | `opened` (3) | helper | the port's name (`u8` length and bytes); the tap as `SCM_RIGHTS` |
 //! | `refused` (4) | helper | reason (`u8`, [`Reason`]) |
 //! | `closed` (5) | helper | (empty) |
-//! | `responder` (6) | responder | VLAN (`u16`) |
+//! | `responder` (6) | responder | the network's number (`u16`) |
+//! | `key` (7) | tunnel service | (empty) |
+//! | `public` (8) | helper | this machine's public key (32 bytes) |
+//! | `machines` (9) | tunnel service | each other machine's public key (32 bytes) and IPv4 address (4 bytes) |
+//! | `reached` (10) | helper | (empty) |
 //!
 //! Little-endian, one message per `SOCK_SEQPACKET` datagram of at most
-//! [`MAX_MESSAGE`] bytes; anything else is a layout error.
+//! [`MAX_MESSAGE`] bytes, or [`MAX_MACHINES_MESSAGE`] from the tunnel service;
+//! anything else is a layout error.
 
 use std::fmt;
+use std::net::Ipv4Addr;
+
+use crate::wg::{Key, Machine};
 
 /// The largest datagram either side sends or accepts.
 pub const MAX_MESSAGE: usize = 256;
+
+/// The most machines a list names.
+pub const MAX_MACHINES: usize = 1024;
+/// The largest list of machines.
+pub const MAX_MACHINES_MESSAGE: usize = 1 + MAX_MACHINES * 36;
 
 const TAP: u8 = 1;
 const CLOSE: u8 = 2;
@@ -24,6 +37,10 @@ const OPENED: u8 = 3;
 const REFUSED: u8 = 4;
 const CLOSED: u8 = 5;
 const RESPONDER: u8 = 6;
+const KEY: u8 = 7;
+const PUBLIC: u8 = 8;
+const MACHINES: u8 = 9;
+const REACHED: u8 = 10;
 
 /// A VM's id, as the VM driver's: 1 to 64 of `a-z`, `0-9` and `-`, not
 /// starting with `-`.
@@ -44,7 +61,7 @@ impl VmId {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    /// A guest port for one NIC of the VM. VLAN and MAC are as sent; the
+    /// A guest port for one NIC of the VM. Number and MAC are as sent; the
     /// helper checks them.
     Tap {
         vm: VmId,
@@ -55,15 +72,26 @@ pub enum Request {
     },
     /// No more taps for the VM below `epoch`.
     Close { vm: VmId, epoch: u64 },
-    /// The responder's tap on a VLAN.
+    /// The responder's tap on a network.
     Responder { vlan: u16 },
+    /// This machine's key for the tunnel, to publish.
+    Key,
+    /// The other machines that guest networks go to, all of them: one that
+    /// isn't here is cut off.
+    Machines(Vec<Machine>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    Opened { name: String },
+    Opened {
+        name: String,
+    },
     Refused(Reason),
     Closed,
+    /// This machine's public key.
+    Public(Key),
+    /// The tunnel goes to the machines of the list and no others.
+    Reached,
 }
 
 /// Why a request was refused: the order is the code.
@@ -73,9 +101,10 @@ pub enum Reason {
     Fenced,
     /// A guest port of the VLAN's bridge has the MAC pinned (N3).
     MacInUse,
-    /// Not a VLAN id from 1 to 4094.
+    /// 4095, which is no network's number.
     Vlan,
-    /// A multicast or all-zero MAC.
+    /// A multicast or all-zero MAC, or one on the machines' own network that
+    /// isn't a guest's.
     Mac,
     /// The machine has no uplink NIC for guest VLANs.
     NoUplink,
@@ -87,10 +116,15 @@ pub enum Reason {
     /// The kernel refused a step, or the helper's state could not be read
     /// or written; tried again.
     Failed,
+    /// A list of machines with one key twice, this machine's, or an address
+    /// that no machine has.
+    Machines,
+    /// This machine has no guests on its own network.
+    NoLan,
 }
 
 impl Reason {
-    const ALL: [Reason; 8] = [
+    const ALL: [Reason; 10] = [
         Reason::Fenced,
         Reason::MacInUse,
         Reason::Vlan,
@@ -99,6 +133,8 @@ impl Reason {
         Reason::Layout,
         Reason::NotYours,
         Reason::Failed,
+        Reason::Machines,
+        Reason::NoLan,
     ];
 
     fn code(self) -> u8 {
@@ -114,13 +150,17 @@ impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Reason::Fenced => "fenced by a newer holder",
-            Reason::MacInUse => "the MAC is in use on the VLAN",
-            Reason::Vlan => "not a VLAN from 1 to 4094",
-            Reason::Mac => "a multicast or all-zero MAC",
+            Reason::MacInUse => "the MAC is in use on the network",
+            Reason::Vlan => "not a network's number",
+            Reason::Mac => "not a MAC for a guest here",
             Reason::NoUplink => "no uplink for guest VLANs",
             Reason::Layout => "the request's layout",
             Reason::NotYours => "not this peer's to ask",
             Reason::Failed => "net-bridge could not make the port",
+            Reason::Machines => {
+                "a machine twice in the list, this one, or an address no machine has"
+            }
+            Reason::NoLan => "no guests on this machine's own network",
         })
     }
 }
@@ -163,6 +203,14 @@ impl Request {
                 out.push(RESPONDER);
                 out.extend_from_slice(&vlan.to_le_bytes());
             }
+            Request::Key => out.push(KEY),
+            Request::Machines(others) => {
+                out.push(MACHINES);
+                for machine in others {
+                    out.extend_from_slice(&machine.key.0);
+                    out.extend_from_slice(&machine.address.octets());
+                }
+            }
         }
         out
     }
@@ -182,6 +230,20 @@ impl Request {
                 epoch: r.u64()?,
             },
             RESPONDER => Request::Responder { vlan: r.u16()? },
+            KEY => Request::Key,
+            MACHINES => {
+                let mut others = Vec::new();
+                while !r.0.is_empty() {
+                    others.push(Machine {
+                        key: r.key()?,
+                        address: r.address()?,
+                    });
+                }
+                if others.len() > MAX_MACHINES {
+                    return Err(LayoutError("too many machines"));
+                }
+                Request::Machines(others)
+            }
             _ => return Err(LayoutError("unknown request type")),
         };
         r.end()?;
@@ -199,6 +261,11 @@ impl Reply {
             }
             Reply::Refused(reason) => out.extend_from_slice(&[REFUSED, reason.code()]),
             Reply::Closed => out.push(CLOSED),
+            Reply::Public(key) => {
+                out.push(PUBLIC);
+                out.extend_from_slice(&key.0);
+            }
+            Reply::Reached => out.push(REACHED),
         }
         out
     }
@@ -223,6 +290,8 @@ impl Reply {
                     .ok_or(LayoutError("unknown refusal"))?,
             ),
             CLOSED => Reply::Closed,
+            PUBLIC => Reply::Public(r.key()?),
+            REACHED => Reply::Reached,
             _ => return Err(LayoutError("unknown reply type")),
         };
         r.end()?;
@@ -264,6 +333,18 @@ impl Reader<'_> {
         Ok(u64::from_le_bytes(
             self.take(8)?.try_into().map_err(|_| LayoutError("short"))?,
         ))
+    }
+
+    fn address(&mut self) -> Result<Ipv4Addr, LayoutError> {
+        let bytes: [u8; 4] = self.take(4)?.try_into().map_err(|_| LayoutError("short"))?;
+        Ok(bytes.into())
+    }
+
+    fn key(&mut self) -> Result<Key, LayoutError> {
+        self.take(32)?
+            .try_into()
+            .map(Key)
+            .map_err(|_| LayoutError("short"))
     }
 
     fn vm(&mut self) -> Result<VmId, LayoutError> {

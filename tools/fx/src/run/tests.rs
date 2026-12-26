@@ -8,13 +8,15 @@
 )]
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
 use felixd_core::admission::{self, Outcome, Owners, Policy};
+use felixd_core::lease::Lease;
 use felixd_core::output::{self, Addressed, OutputHeader};
 use felixd_core::spec::SpecRecord;
 
 use super::*;
-use crate::at::tests::{COUNTER, FAULTY, THRESHOLD, set};
+use crate::at::tests::{COUNTER, FAULTY, JOIN, THRESHOLD, set};
 use ninelives_reader::testing::{MemLog, run as on_paused_clock};
 use ninelives_reader::walk::{Page, ReadError};
 use ninelives_start::writes::{Published, WriteError};
@@ -35,6 +37,9 @@ enum Admission {
     Older,
     /// Accepts it naming another module.
     OtherModule,
+    /// Decides it, and the node it runs on writes it down without its
+    /// settings, as one older than they are would.
+    OlderNode,
     /// Never decides it.
     Idle,
 }
@@ -66,7 +71,7 @@ impl Cluster {
         // Admission runs, and has decided requests before.
         log.cache.insert(
             names::ADMISSION.to_owned(),
-            spec_of(names::ADMISSION, "a", vec![]).encode(),
+            spec_of(names::ADMISSION, "a", vec![names::INTAKE.to_owned()]).encode(),
         );
         let decisions = names::output_stream(names::ADMISSION);
         log.streams.insert(decisions.clone(), Vec::new());
@@ -74,6 +79,10 @@ impl Cluster {
         for input in ["orders", "prices", "sys.names.in", "wl.prices.out"] {
             log.streams.insert(input.to_owned(), Vec::new());
         }
+        // One node, which runs admission and reads what this felixd writes.
+        put(&mut log, names::NODES, "node-a", node(spec::SETTINGS_READS));
+        let lease = Lease::held("node-a", 1).encode();
+        put(&mut log, names::LEASES, names::ADMISSION, lease);
         let cluster = Cluster {
             log: RefCell::new(log),
             intake: RefCell::new(Vec::new()),
@@ -103,13 +112,9 @@ impl Cluster {
         if admission == Admission::Idle {
             return offset;
         }
-        let mut decision = admission::decide(
-            &self.policy,
-            &mut self.owners.borrow_mut(),
-            offset,
-            Some(who),
-            &payload,
-        );
+        let owners = &mut self.owners.borrow_mut();
+        let decided = admission::decide(&self.policy, owners, offset, 0, Some(who), &payload);
+        let mut decision = decided.into_iter().next().unwrap();
         if let Outcome::Accepted { spec, .. } = &mut decision.outcome {
             match admission {
                 Admission::Older => spec.snapshot_every = spec.snapshot_every.saturating_add(1),
@@ -128,6 +133,10 @@ impl Cluster {
             output::encode_addressed(header, 1, Addressed::unnamed(&decision.encode())).unwrap();
         log.put(&decisions, decision_at, record);
         if let Outcome::Accepted { spec, .. } = decision.outcome {
+            let mut spec = spec;
+            if admission == Admission::OlderNode {
+                spec.settings = GuestSettings::default();
+            }
             let mut record = SpecRecord::new(&decision.id, spec);
             record.admitted = Some(decision_at);
             record.skipped = admission == Admission::Skips;
@@ -168,6 +177,26 @@ impl Log for Cluster {
     ) -> Result<Option<u64>, ReadError> {
         self.log.borrow().offset_for_time(stream, micros).await
     }
+}
+
+impl Caches for Cluster {
+    async fn entries(&self, cache: &str) -> Result<BTreeMap<String, Vec<u8>>, ReadError> {
+        self.log.borrow().entries(cache).await
+    }
+
+    async fn version(&self, _: &str, _: &str) -> Result<Option<u64>, ReadError> {
+        panic!("fx run asks for no version")
+    }
+}
+
+/// A node that reads record level `reads`, with room for more.
+fn node(reads: u32) -> Vec<u8> {
+    format!(r#"{{"version":"0","max_workloads":8,"held":1,"reads":{reads}}}"#).into_bytes()
+}
+
+fn put(log: &mut MemLog, cache: &str, key: &str, value: Vec<u8>) {
+    let at = (cache.to_owned(), key.to_owned());
+    log.caches.insert(at, value);
 }
 
 impl Intake for Cluster {
@@ -221,8 +250,35 @@ fn ask(inputs: &[&str]) -> Ask {
     Ask {
         id: ID.to_owned(),
         inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
+        settings: GuestSettings::default(),
+        reads: 0,
         wait: Duration::from_secs(60),
     }
+}
+
+/// `threshold` over `orders`, on `settings`.
+fn ask_set(settings: &[(&str, &str)]) -> Ask {
+    Ask {
+        settings: set(settings),
+        reads: contract_reads(check(THRESHOLD).unwrap()).unwrap(),
+        ..ask(&["orders"])
+    }
+}
+
+fn threshold() -> Module {
+    Module::new(THRESHOLD.to_vec())
+}
+
+/// Why `ask` was refused, with nothing written.
+fn unasked(cluster: &Cluster, ask: &Ask, module: &Module) -> String {
+    let before = cluster.intake.borrow().len();
+    let refused = submit(cluster, ask, module);
+    let Err(Stopped::Unasked(why)) = refused else {
+        panic!("{refused:?}")
+    };
+    assert!(cluster.puts.borrow().is_empty() && cluster.publishes.borrow().is_empty());
+    assert_eq!(cluster.intake.borrow().len(), before);
+    format!("{why:#}")
 }
 
 fn counter() -> Module {
@@ -255,6 +311,7 @@ fn runs_a_module_through_admission_as_the_user() {
                 decision: 2,
                 record: 2
             },
+            unchecked: vec![],
         }
     );
     // One request, as felixd-core's Request, for felixd's default spec.
@@ -387,7 +444,7 @@ fn a_module_felixd_would_refuse_is_refused_before_connecting() {
 }
 
 #[test]
-fn a_module_that_takes_settings_is_not_run_without_them() {
+fn a_module_is_run_on_its_settings_before_connecting() {
     let dir = std::env::temp_dir().join(format!("fx-run-set-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = |name: &str, bytes: &[u8]| {
@@ -396,14 +453,85 @@ fn a_module_that_takes_settings_is_not_run_without_them() {
         path.to_str().unwrap().to_owned()
     };
     let (threshold, counter) = (file("t.wasm", THRESHOLD), file("c.wasm", COUNTER));
-    let error = read_plain_module(&threshold).unwrap_err().to_string();
+    let (module, reads) = read_configured(&threshold, &set(&[("above", "80")])).unwrap();
+    assert_eq!(module.hash, module::hash(THRESHOLD));
+    // An older node does not know the module's contract.
+    assert_eq!(reads, spec::SETTINGS_READS);
+    // Each alone would do, and the module refuses them together.
+    let crossed = read_configured(&threshold, &set(&[("above", "10"), ("below", "90")]));
+    let why = crossed.unwrap_err().to_string();
     assert!(
-        error.contains("contract 0.5.0, which takes settings"),
-        "{error}"
+        why.starts_with(&threshold) && why.contains("every reading is an alert"),
+        "{why}"
     );
-    assert!(read_plain_module(&counter).is_ok());
-    // A library entry gives them, so its module is taken.
-    assert!(read_module(&threshold).is_ok());
+    assert!(read_configured(&threshold, &set(&[("abvoe", "80")])).is_err());
+
+    let none = GuestSettings::default();
+    assert_eq!(read_configured(&counter, &none).unwrap().1, 0);
+    // One that goes by names does not run without them.
+    let join = file("j.wasm", JOIN);
+    let why = format!("{:#}", read_configured(&join, &none).unwrap_err());
+    assert!(
+        why.starts_with(&join) && why.contains("goes by names, and fx run gives none"),
+        "{why}"
+    );
+    // One on a contract from before settings takes none.
+    assert!(read_configured(&counter, &set(&[("above", "80")])).is_err());
+}
+
+#[test]
+fn the_settings_are_in_the_spec_asked_for() {
+    let cluster = Cluster::new(Admission::Decides);
+    let submitted = submit(&cluster, &ask_set(&[("above", "80")]), &threshold()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+    assert_eq!(submitted.unchecked, [""; 0]);
+    let requests = cluster.requests();
+    let spec = &requests.last().unwrap().spec;
+    assert_eq!(spec.settings, set(&[("above", "80")]));
+    assert_eq!(spec.reads, spec::SETTINGS_READS);
+}
+
+/// It would drop them, or not know the module's contract, and nobody would be
+/// told.
+#[test]
+fn a_cluster_older_than_settings_is_not_asked() {
+    let cluster = Cluster::new(Admission::Decides);
+    let old = node(spec::SETTINGS_READS - 1);
+    put(&mut cluster.log.borrow_mut(), names::NODES, "node-a", old);
+    // The contract alone needs it.
+    for settings in [&[("above", "80")][..], &[]] {
+        let why = unasked(&cluster, &ask_set(settings), &threshold());
+        assert!(
+            why.contains("record level 12") && why.contains("nothing was written"),
+            "{why}"
+        );
+    }
+    // A module that needs neither still runs there.
+    submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+}
+
+#[test]
+fn what_could_not_be_checked_is_said() {
+    let cluster = Cluster::new(Admission::Decides);
+    let lease = (names::LEASES.to_owned(), names::ADMISSION.to_owned());
+    cluster.log.borrow_mut().caches.remove(&lease);
+    let submitted = submit(&cluster, &ask_set(&[("above", "80")]), &threshold()).unwrap();
+    assert!(
+        matches!(submitted.unchecked.as_slice(), [one] if one.contains("no machine seems to run admission")),
+        "{:?}",
+        submitted.unchecked
+    );
+}
+
+#[test]
+fn a_spec_recorded_without_its_settings_is_not_taken_as_asked() {
+    let cluster = Cluster::new(Admission::OlderNode);
+    let refused = submit(&cluster, &ask_set(&[("above", "80")]), &threshold());
+    let Err(Stopped::Unsettled { request, why }) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(request, 2);
+    assert!(format!("{why:#}").contains("without its settings"));
 }
 
 #[test]
@@ -579,6 +707,19 @@ fn the_same_module_and_inputs_again_go_through() {
 }
 
 #[test]
+fn a_stopped_workload_is_run_again_as_it_was() {
+    let cluster = Cluster::new(Admission::Decides);
+    let mut stopped = spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]);
+    stopped.state = WorkloadState::Stopped;
+    existing(&cluster, &stopped, true);
+    let submitted = submit(&cluster, &ask(&["orders"]), &counter()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+    let requests = cluster.requests();
+    let asked = requests.iter().find(|r| r.id == ID).unwrap();
+    assert_eq!(asked.spec.state, WorkloadState::Running);
+}
+
+#[test]
 fn a_workload_that_never_ran_takes_another_module() {
     let cluster = Cluster::new(Admission::Decides);
     existing(
@@ -609,20 +750,50 @@ fn settings_fx_run_cannot_send_are_not_reset_without_a_word() {
 }
 
 #[test]
-fn settings_are_kept_whether_or_not_the_workload_ran() {
-    for (ran, said) in [
-        (true, "it began with other settings"),
-        (false, "sets reads, settings"),
-    ] {
-        let cluster = Cluster::new(Admission::Decides);
-        let mut spec = spec_of(ID, &module::hash(COUNTER), vec!["orders".into()]);
-        spec.settings = set(&[("above", "80")]);
-        existing(&cluster, &spec, ran);
-        let Err(Stopped::Unasked(why)) = submit(&cluster, &ask(&["orders"]), &counter()) else {
-            panic!()
-        };
-        let why = format!("{why:#}");
-        assert!(why.contains(said), "{why}");
-        assert!(cluster.publishes.borrow().is_empty());
-    }
+fn a_workload_is_run_again_only_on_the_settings_it_has() {
+    let cluster = Cluster::new(Admission::Decides);
+    let has = asked_spec(
+        &ask_set(&[("above", "80"), ("for", "3m")]),
+        &threshold().hash,
+    );
+    existing(&cluster, &has, true);
+    let asked = ask_set(&[("above", "90"), ("below", "5")]);
+    let why = unasked(&cluster, &asked, &threshold());
+    assert!(
+        why.contains(
+            "has other settings: above is \"80\", not \"90\"; for is \"3m\" and was not given; \
+             below is not set. It already has output"
+        ),
+        "{why}"
+    );
+    let why = unasked(&cluster, &ask_set(&[]), &threshold());
+    assert!(why.contains("above is \"80\" and was not given"), "{why}");
+    let same = ask_set(&[("for", "3m"), ("above", "80")]);
+    let submitted = submit(&cluster, &same, &threshold()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+}
+
+/// Nothing is written with them yet, so another value is only a change. One
+/// the command leaves out is more likely forgotten.
+#[test]
+fn a_workload_that_never_ran_takes_other_settings_and_loses_none() {
+    let cluster = Cluster::new(Admission::Decides);
+    let has = asked_spec(&ask_set(&[("above", "80")]), &threshold().hash);
+    existing(&cluster, &has, false);
+    let why = unasked(&cluster, &ask_set(&[("below", "5")]), &threshold());
+    assert!(
+        why.contains("above is \"80\" and was not given. Give each with --set"),
+        "{why}"
+    );
+    let more = ask_set(&[("above", "90"), ("below", "5")]);
+    let submitted = submit(&cluster, &more, &threshold()).unwrap();
+    assert!(matches!(submitted.settled, Settled::Accepted { .. }));
+}
+
+#[test]
+fn a_long_or_odd_value_is_cut_and_escaped() {
+    let long = format!("\u{1b}{}", "x".repeat(4000));
+    let differ = settings_differ(&set(&[("a", &long)]), &GuestSettings::default(), true);
+    let shown = format!("a is \"\\x1b{}...\" and was not given", "x".repeat(39));
+    assert_eq!(differ, [shown]);
 }

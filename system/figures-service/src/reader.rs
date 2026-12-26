@@ -45,6 +45,7 @@ pub struct Slot {
 
 pub struct Reader {
     machine: String,
+    incarnation: String,
     boot: String,
     places: Places,
     ports: BTreeMap<Service, SocketAddr>,
@@ -56,11 +57,13 @@ impl Reader {
     /// no report.
     pub fn new(
         machine: String,
+        incarnation: String,
         places: Places,
         ports: BTreeMap<Service, SocketAddr>,
     ) -> Option<Reader> {
         Some(Reader {
             machine,
+            incarnation,
             boot: places.boot()?,
             places,
             ports,
@@ -115,6 +118,7 @@ impl Reader {
             .map(|(name, now)| (name.clone(), vm(name, now)));
         Report {
             machine: self.machine.clone(),
+            incarnation: self.incarnation.clone(),
             boot: self.boot.clone(),
             up_ms: now.up_ms,
             span_ms,

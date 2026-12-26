@@ -24,6 +24,7 @@ const EXPORTER: [u8; 32] = [5; 32];
 const PORT: u16 = 7000;
 const JOIN_ENV: &[&str] = &[
     "FELIXD_NODE_ID",
+    "FELIX_AUTH_TENANT",
     "FELIX_BROKERS",
     "FELIX_CLIENT_ADVERTISE_ADDR",
     "FELIX_NODE_ADVERTISE_ADDR",
@@ -85,18 +86,23 @@ fn token_id(n: u8) -> Id {
 
 impl Lab {
     fn new(approval: bool) -> Self {
-        let w = World::new();
+        Self::of(World::new(), approval)
+    }
+
+    fn of(w: World, approval: bool) -> Self {
         let disk = MemDisk::default();
         let reg = Registry::create(disk.clone(), w.start.clone()).unwrap();
         let policy = Policy::new(
             approval,
             PORT,
             vec![
+                ("FELIX_AUTH_TENANT".into(), "cluster".into()),
                 ("FELIX_RAFT_CLUSTER_ID".into(), CLUSTER.into()),
                 ("FELIX_SERVER_NAME".into(), "broker.lab.example".into()),
             ],
         )
-        .unwrap();
+        .unwrap()
+        .with_lease_keys(crate::testutil::lease_keys());
         Self {
             w,
             disk,
@@ -219,6 +225,8 @@ impl Lab {
             internal: self.w.start.roots.internal,
             raft: self.w.start.roots.raft,
             storage: self.w.start.roots.storage,
+            credentials: self.w.start.roots.credentials,
+            people: self.w.start.people_root,
         };
         let expected = Expected {
             roots: &roots,
@@ -347,6 +355,57 @@ fn every_role_s_answer_passes_the_join_s_checks() {
         let i = issued(lab.redeem(n, &k));
         lab.check(&i, &k);
     }
+}
+
+#[test]
+fn issued_carries_the_lease_keys_to_a_machine_with_a_broker_only() {
+    for (n, role) in [(1, Role::Storage), (9, Role::Worker)] {
+        let mut lab = Lab::new(false);
+        if role == Role::Worker {
+            with_storage(&mut lab);
+        }
+        lab.token(n, role, "node-9");
+        let i = issued(lab.redeem(n, &keys(role)));
+        let want = (role != Role::Worker).then(crate::testutil::lease_keys);
+        assert_eq!(i.lease_keys, want, "{role:?}");
+    }
+    // An issuer that was given none admits no broker.
+    let mut lab = Lab::new(false);
+    lab.policy = Policy::new(false, PORT, Vec::new()).unwrap();
+    lab.token(1, Role::Storage, "node-9");
+    assert_eq!(
+        refusal(lab.redeem(1, &keys(Role::Storage))),
+        (Refusal::Retry(RETRY), Why::NoLeaseKeys)
+    );
+}
+
+#[test]
+fn issued_carries_the_people_root_and_an_older_issuer_s_carries_none() {
+    let mut lab = Lab::new(false);
+    with_storage(&mut lab);
+    lab.token(3, Role::Worker, "node-3");
+    let k = keys(Role::Worker);
+    let i = issued(lab.redeem(3, &k));
+    assert_eq!(i.people_root.as_ref(), Some(&lab.w.people.root));
+    lab.check(&i, &k);
+
+    // Provisioned before the People root: Start pins none and the CAs
+    // carry none, so Issued has none and its config no pin.
+    let mut w = World::new();
+    w.start.people_root = None;
+    w.cas = Cas::new(
+        w.cluster.ca_key(),
+        w.internal.ca_key(),
+        w.raft.ca_key(),
+        w.storage.ca_key(),
+        w.credentials.ca_key(),
+    );
+    let mut lab = Lab::of(w, false);
+    with_storage(&mut lab);
+    lab.token(3, Role::Worker, "node-3");
+    let i = issued(lab.redeem(3, &k));
+    assert_eq!(i.people_root, None);
+    lab.check(&i, &k);
 }
 
 #[test]
@@ -614,20 +673,12 @@ fn proofs_that_do_not_hold_are_refused_and_write_nothing() {
     let seen = &storage.keys()[0];
     assert_eq!(seen.kind(), Kind::FelixdClient);
     let ch = lab.challenge(2, NOW);
-    let peer = &k.keys()[1];
-    assert_eq!(peer.kind(), Kind::StoragePeer);
-    let reused = [
-        ProofEntry {
-            kind: Kind::FelixdClient,
-            spki: seen.spki(),
-            signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
-        },
-        ProofEntry {
-            kind: Kind::StoragePeer,
-            spki: peer.spki(),
-            signature: k.sign(peer, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
-        },
-    ];
+    let mut reused = proofs(&ch, &k, &EXPORTER);
+    reused[0] = ProofEntry {
+        kind: Kind::FelixdClient,
+        spki: seen.spki(),
+        signature: storage.sign(seen, &EXPORTER, &ch.nonce, &ch.token).unwrap(),
+    };
     assert_eq!(refusal(lab.submit(&ch, &reused, NOW)).1, Why::KeySeen);
 
     assert_eq!(lab.reg.last(), last);
@@ -761,6 +812,7 @@ fn founders_get_the_same_peer_list_new_and_the_seed() {
     let peers = [peer(1, "core-a"), peer(2, "core-b"), peer(3, "core-c")].join(",");
     let expected_seed = crate::seed::build(&crate::seed::Inputs {
         display_name: CLUSTER,
+        tenant: "cluster",
         issuer: "issuer.lab.example",
         audience: "cp.lab.example",
         keys: &lab.keys,
@@ -951,7 +1003,9 @@ fn a_broker_is_advertised_at_its_machine_s_fixed_address() {
 fn a_core_join_needs_the_cluster_id_and_an_address() {
     // No cluster id in the config: retry until an operator adds it.
     let mut lab = Lab::new(false);
-    lab.policy = Policy::new(false, PORT, Vec::new()).unwrap();
+    lab.policy = Policy::new(false, PORT, Vec::new())
+        .unwrap()
+        .with_lease_keys(crate::testutil::lease_keys());
     three_founders(&mut lab);
     assert_eq!(
         refusal(lab.redeem(11, &keys(Role::Core))),

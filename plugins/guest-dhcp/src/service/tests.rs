@@ -78,14 +78,14 @@ fn leases_are_announced_at_once_then_on_schedule() {
     assert_eq!(s.turn(Some(Duration::ZERO), at(1201)).unwrap().announced, 1);
     assert_eq!(frames(&guest), [(DB, 5)]);
     // A guest port came up: everyone on the VLAN, at once.
-    s.carrier(120);
+    s.carrier(120, at(1202)());
     assert_eq!(s.turn(Some(Duration::ZERO), at(1202)).unwrap().announced, 2);
     let mut got = frames(&guest);
     got.sort();
     assert_eq!(got, [(WEB, 5), (DB, 5)]);
     // A lease taken away is not announced again.
     s.set_leases(120, vec![lease(DB, 6)]).unwrap();
-    s.carrier(120);
+    s.carrier(120, at(1203)());
     assert_eq!(s.turn(Some(Duration::ZERO), at(1203)).unwrap().announced, 1);
     assert_eq!(frames(&guest), [(DB, 5)]);
 }
@@ -189,7 +189,7 @@ fn the_tap_comes_from_net_bridge() {
 #[test]
 fn a_guest_port_coming_up_is_announced_to() {
     use nl_net_bridge::devices::{MAX_LEARNED, Netlink};
-    use nl_net_bridge::names::{Mac, Vlan};
+    use nl_net_bridge::names::{Mac, Network};
 
     std::thread::spawn(|| {
         if nl_net_bridge::enter_new_netns().is_err() {
@@ -199,7 +199,7 @@ fn a_guest_port_coming_up_is_announced_to() {
         let mut nl = Netlink::standalone(MAX_LEARNED).unwrap();
         // The bridge first, then the watch, as the responder starts after
         // net-bridge has made its VLAN.
-        nl.vlan(Vlan::new(120).unwrap()).unwrap();
+        nl.network(Network::new(120).unwrap()).unwrap();
         let (ours, guest) = tap();
         let t0 = Instant::now();
         let mut s = Service::new(1);
@@ -212,7 +212,7 @@ fn a_guest_port_coming_up_is_announced_to() {
         // A guest port gets carrier as its tap is made and held, as QEMU
         // holds it.
         let (_name, _port) = nl
-            .guest_port(Vlan::new(120).unwrap(), Mac::new(WEB).unwrap())
+            .guest_port(Network::new(120).unwrap(), Mac::new(WEB).unwrap())
             .unwrap();
         let later = || t0 + Duration::from_secs(5);
         let mut announced = 0;
@@ -230,4 +230,113 @@ fn a_guest_port_coming_up_is_announced_to() {
     })
     .join()
     .unwrap();
+}
+
+/// The address each frame on the guest's side offers (`yiaddr`).
+fn offered(guest: &OwnedFd) -> Vec<Ipv4Addr> {
+    fcntl_setfl(guest, fcntl_getfl(guest).unwrap() | OFlags::NONBLOCK).unwrap();
+    let mut out = Vec::new();
+    let mut buf = [0u8; MAX_FRAME];
+    // Ethernet, IPv4 and UDP headers, then BOOTP's yiaddr at 16.
+    let at = 14 + 20 + 8 + 16;
+    while let Ok(n) = read(guest, &mut buf) {
+        if n == 0 {
+            break;
+        }
+        out.push(Ipv4Addr::new(
+            buf[at],
+            buf[at + 1],
+            buf[at + 2],
+            buf[at + 3],
+        ));
+    }
+    out
+}
+
+/// N1: a MAC whose address changed is announced with its new one at the
+/// next turn, as a new MAC is; the same lease written again is not.
+#[test]
+fn a_changed_address_is_announced() {
+    let (ours, guest) = tap();
+    let t0 = Instant::now();
+    let mut s = Service::new(1);
+    s.add_vlan(120, ours, Ipv4Addr::new(10, 0, 0, 3), 3600, t0)
+        .unwrap();
+    s.set_leases(120, vec![lease(WEB, 5), lease(DB, 6)])
+        .unwrap();
+    let at = |secs: u64| move || t0 + Duration::from_secs(secs);
+    assert_eq!(s.turn(Some(Duration::ZERO), at(0)).unwrap().announced, 2);
+    offered(&guest);
+    s.set_leases(120, vec![lease(WEB, 5), lease(DB, 6)])
+        .unwrap();
+    assert_eq!(s.turn(Some(Duration::ZERO), at(1)).unwrap().announced, 0);
+    s.set_leases(120, vec![lease(WEB, 9), lease(DB, 6)])
+        .unwrap();
+    assert_eq!(s.turn(Some(Duration::ZERO), at(2)).unwrap().announced, 1);
+    assert_eq!(offered(&guest), [Ipv4Addr::new(10, 0, 0, 9)]);
+}
+
+/// N1: a guest port that comes up is announced to at once and again a
+/// second later, since the bridge may not forward yet when rtnetlink says
+/// the port is up.
+#[test]
+fn carrier_is_announced_to_twice() {
+    let (ours, guest) = tap();
+    let t0 = Instant::now();
+    let mut s = Service::new(1);
+    s.add_vlan(120, ours, Ipv4Addr::new(10, 0, 0, 3), 3600, t0)
+        .unwrap();
+    s.set_leases(120, vec![lease(WEB, 5)]).unwrap();
+    let at = |ms: u64| move || t0 + Duration::from_millis(ms);
+    s.turn(Some(Duration::ZERO), at(0)).unwrap();
+    frames(&guest);
+    s.carrier(120, at(10_000)());
+    assert_eq!(
+        s.turn(Some(Duration::ZERO), at(10_000)).unwrap().announced,
+        1
+    );
+    assert_eq!(
+        s.turn(Some(Duration::ZERO), at(10_500)).unwrap().announced,
+        0
+    );
+    assert_eq!(s.next_due(), Some(t0 + Duration::from_millis(11_000)));
+    assert_eq!(
+        s.turn(Some(Duration::ZERO), at(11_000)).unwrap().announced,
+        1
+    );
+    assert_eq!(
+        s.turn(Some(Duration::ZERO), at(12_000)).unwrap().announced,
+        0
+    );
+    assert_eq!(frames(&guest), [(WEB, 5), (WEB, 5)]);
+}
+
+/// N1: a flood on one VLAN takes at most FRAMES_PER_TURN frames of a turn,
+/// and another VLAN's guest is answered in that same turn; the rest of the
+/// flood is read at the next.
+#[test]
+fn one_vlans_flood_doesnt_starve_another() {
+    let (ours, guest) = tap();
+    let (ours2, guest2) = tap();
+    let t0 = Instant::now();
+    let mut s = Service::new(1);
+    s.add_vlan(120, ours, Ipv4Addr::new(10, 0, 0, 3), 3600, t0)
+        .unwrap();
+    s.add_vlan(121, ours2, Ipv4Addr::new(10, 0, 1, 3), 3600, t0)
+        .unwrap();
+    s.set_leases(121, vec![lease(DB, 6)]).unwrap();
+    s.turn(Some(Duration::ZERO), || t0).unwrap();
+    frames(&guest2);
+    for _ in 0..100 {
+        write(&guest, &[0u8; 20]).unwrap();
+    }
+    let discover = request(DB, DB, Kind::Discover, 7, Ipv4Addr::UNSPECIFIED, &[]);
+    write(&guest2, &discover).unwrap();
+    let later = || t0 + Duration::from_secs(10);
+    let turn = s.turn(Some(Duration::from_secs(1)), later).unwrap();
+    assert_eq!((turn.read, turn.answered), (FRAMES_PER_TURN + 1, 1));
+    assert_eq!(frames(&guest2), [(DB, 2)]);
+    let turn = s.turn(Some(Duration::from_secs(1)), later).unwrap();
+    assert_eq!(turn.read, 100 - FRAMES_PER_TURN);
+    let _ = guest;
 }

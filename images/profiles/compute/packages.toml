@@ -1,0 +1,158 @@
+# What the compute profile's root keeps beyond images/packages.toml: QEMU,
+# the firmware a VM boots with, and the libraries qemu-system-x86_64 links
+# (docs/plugins.md, "The host part"; plugins/vm-qemu/src/command.rs). Every
+# entry says why it is there, as in images/packages.toml, and the image
+# check holds the root to exactly this. QEMU runs in the VM driver's child
+# pool, one uid per VM, in a jail of its own (0017, #345).
+
+[[package]]
+name = "qemu-system-x86"
+reason = "qemu-system-x86_64, the one program a VM runs in"
+
+[[package]]
+name = "qemu-system-common"
+reason = "qemu-system-x86 depends on it: QEMU's shared data, its trace events"
+
+[[package]]
+name = "qemu-system-data"
+reason = "the ROMs, keymaps and vgabios QEMU loads for a q35 machine"
+
+[[package]]
+name = "seabios"
+reason = "bios-256k.bin, a legacy BIOS VM's firmware (vm-qemu FIRMWARE_BIOS)"
+
+[[package]]
+name = "ovmf"
+reason = "OVMF_CODE_4M.fd and OVMF_VARS_4M.fd, the UEFI firmware a VM boots with (vm-qemu FIRMWARE_CODE)"
+
+[[package]]
+name = "libaio1t64"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libatomic1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libblkid1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libbpf1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libcapstone5"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libdaxctl1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libelf1t64"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libfdt1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libfuse3-4"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libglib2.0-0t64"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libibverbs1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libjpeg62-turbo"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libkmod2"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libmount1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libndctl6"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libnl-3-200"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libnl-route-3-200"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libnuma1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libpcre2-8-0"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libpixman-1-0"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libpmem1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libpng16-16t64"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "librdmacm1t64"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libsasl2-2"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libselinux1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libslirp0"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libssl3t64"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libudev1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "liburing2"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libuuid1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libvdeplug2t64"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "libzstd1"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"
+
+[[package]]
+name = "zlib1g"
+reason = "qemu-system-x86_64 links it (DT_NEEDED)"

@@ -13,11 +13,13 @@
 use std::fmt;
 use std::fmt::Write as _;
 
+use ninelives_join::felixtoken::check_tenant;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
 use ninelives_join::wire;
 
 use crate::assertion::base64url;
 use crate::entry::Founder;
+use crate::service::{FELIXD_CORE_GROUP, Service};
 
 /// How long an assertion may live by the tenant's rule, in seconds: the
 /// issuer's own 60 (issuer.md, "Assertions").
@@ -35,6 +37,16 @@ pub const BROKER_GROUP: &str = "broker";
 /// names it `role:felixd.<namespace>.node`, and NineLives leaves
 /// `FELIX_NAMESPACE` at felixd's `default` (felixd-contract.md).
 pub const FELIXD_NODE_ROLE: &str = "role:felixd.default.node";
+/// felixd's node role in `system`, for the core machines' felixd that runs
+/// the system programs (0019).
+pub const SYSTEM_NODE_ROLE: &str = "role:felixd.system.node";
+/// felixd's admission role in `system`, for the same felixd: any of them may
+/// hold admission's lease, and the one that does writes what admission
+/// accepted. The two roles are felixd's to keep on two principals where
+/// another machine's node might not be trusted with admission's rights; here
+/// every node of `system` is a core machine that runs admission when its turn
+/// comes, so one process would hold both credentials anyway.
+pub const SYSTEM_ADMISSION_ROLE: &str = "role:felixd.system.admission";
 /// The role the brokers' group is granted: `node.view` over `cluster:*`,
 /// which a broker's credential needs for the catalog feeds (Felix's
 /// control-plane.md, "Metadata API authorization"). Only the bootstrap can
@@ -60,6 +72,98 @@ const CLUSTER_POLICIES: [(&str, &str); 6] = [
     (OPERATOR_ROLE, "rbac.assignment.manage"),
 ];
 
+/// The namespace the system programs run in (0019).
+const SYSTEM: &str = "system";
+/// A thing's kind, its name in [`SYSTEM`], and what may be done with it.
+type Rule = (&'static str, &'static str, &'static str);
+/// The machine's own services, each a group of its own (issuer.md,
+/// "Assertions"), granted `role:ninelives.<service>`. What each may do is all
+/// it does: Felix gives no token to a principal with no rights, so these are
+/// here and not left to an operator. `nl-credentials` gets its rules with its
+/// streams.
+const SERVICES: [(Service, &[Rule]); 7] = [
+    (Service::Credentials, &[]),
+    (
+        Service::Figures,
+        &[("stream", "inputs.figures", "stream.publish")],
+    ),
+    (
+        Service::Tunnel,
+        &[
+            ("stream", "inputs.tunnel", "stream.publish"),
+            ("stream", "wl.tunnel.out", "stream.subscribe"),
+            // The one entry of the view it takes its place in the output
+            // from (tunnel.md, K7).
+            ("cache", "views/tunnel/out/machines", "cache.read"),
+        ],
+    ),
+    // A machine's drivers read what is wanted from vm-placement and say what
+    // is there (vm-placement.md, "A machine's drivers"). Their claims are in
+    // felixd's namespace, by felixd's own role for them ([`driver_role`]).
+    (
+        Service::VmQemu,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/vm-qemu.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("stream", "obs.vm-qemu", "stream.publish"),
+        ],
+    ),
+    (
+        Service::StorageLocal,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/storage-local.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            ("stream", "obs.storage-local", "stream.publish"),
+        ],
+    ),
+    // Which address each VM has, from what placed it and what gave it one.
+    (
+        Service::GuestDhcp,
+        &[
+            (
+                "cache",
+                "views/vm-placement/desired/vm-qemu.*",
+                "cache.read",
+            ),
+            ("stream", "wl.vm-placement.out", "stream.subscribe"),
+            // `*` is any run of bytes to a broker, and a dot is a dot: these
+            // keys go on with `lease/` and `network/`.
+            ("cache", "views/ipam/out/*", "cache.read"),
+            ("stream", "wl.ipam.out", "stream.subscribe"),
+        ],
+    ),
+    // Everything it does comes from felixd's own roles ([`SYSTEM_NODE_ROLE`],
+    // [`SYSTEM_ADMISSION_ROLE`]), whose rules `felixd init` writes later. Until
+    // then Felix would give it no token, each try would cost an assertion, and
+    // the waits between them grow to an hour. This one read, which the node
+    // role has too, gives it a token from the start, and a refresh brings the
+    // rest within minutes of `felixd init`.
+    (
+        Service::FelixdSystem,
+        &[("stream", "wl.admission.out", "stream.subscribe")],
+    ),
+];
+
+/// The role that `felixd init --grant-driver` gives the rules of a plugin's
+/// drivers, as [`FELIXD_NODE_ROLE`] is felixd's own; `None` for a service
+/// that is no driver.
+fn driver_role(service: Service) -> Option<String> {
+    match service {
+        Service::VmQemu | Service::StorageLocal => {
+            Some(format!("role:felixd.default.driver-{}", service.name()))
+        }
+        _ => None,
+    }
+}
+
 /// One assertion key, as the seed's inline JWKS carries it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeedKey {
@@ -75,6 +179,8 @@ pub struct SeedKey {
 pub struct Inputs<'a> {
     /// The tenant's display name: the cluster id (`FELIX_RAFT_CLUSTER_ID`).
     pub display_name: &'a str,
+    /// The tenant itself (`FELIX_AUTH_TENANT`), which its rules' objects name.
+    pub tenant: &'a str,
     /// The cluster's issuer name, the assertions' `iss`.
     pub issuer: &'a str,
     /// The control plane's name, the assertions' `aud`.
@@ -140,6 +246,8 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         return Err(SeedError::Founders);
     }
     let issuer = plain(inputs.issuer)?;
+    let tenant = inputs.tenant;
+    check_tenant(tenant).map_err(|_| SeedError::Value)?;
     let mut keys = Vec::with_capacity(inputs.keys.len());
     for k in inputs.keys {
         let (x, y) = point(&k.spki).ok_or(SeedError::Keys)?;
@@ -161,7 +269,22 @@ pub fn build(inputs: &Inputs<'_>) -> Result<Vec<u8>, SeedError> {
         (group(FELIXD_GROUP), FELIXD_NODE_ROLE.to_owned()),
         (group(BROKER_GROUP), BROKER_ROLE.to_owned()),
         (group(OPERATORS_GROUP), OPERATOR_ROLE.to_owned()),
+        (group(FELIXD_CORE_GROUP), SYSTEM_NODE_ROLE.to_owned()),
+        (
+            group(Service::FelixdSystem.name()),
+            SYSTEM_ADMISSION_ROLE.to_owned(),
+        ),
     ];
+    for (service, rules) in SERVICES {
+        let role = format!("role:ninelives.{}", service.name());
+        for (thing, name, action) in rules {
+            policies.push(format!(
+                r#"{{"subject":"{role}","object":"{thing}:{tenant}/{SYSTEM}/{name}","action":"{action}"}}"#
+            ));
+        }
+        groupings.push((group(service.name()), role));
+        groupings.extend(driver_role(service).map(|role| (group(service.name()), role)));
+    }
     for f in inputs.founders {
         let node = plain(&f.node)?;
         if !wire::valid_node_id(node) {

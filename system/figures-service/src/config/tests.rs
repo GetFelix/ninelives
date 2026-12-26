@@ -2,6 +2,7 @@ use super::*;
 
 const ENV: &[(&str, &str)] = &[
     ("FELIXD_NODE_ID", "core-2"),
+    ("NINELIVES_INCARNATION", ID),
     ("FELIX_BROKERS", "10.0.0.1:5000, core-3.internal:5000"),
     ("FELIX_SERVER_NAME", "broker.internal"),
     ("FELIX_AUTH_TENANT", "cluster"),
@@ -11,6 +12,8 @@ const ENV: &[(&str, &str)] = &[
     ("FELIX_CLIENT_KEY_FILE", "/c/client.key"),
     ("FELIX_NAMESPACE", ""),
 ];
+
+const ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 
 fn from(args: &[&str], without: &[&str]) -> Result<Config, String> {
     let env = |key: &str| {
@@ -33,7 +36,7 @@ fn as_the_image_starts_it() {
         "felixd=[::1]:9102",
     ];
     let config = from(&args, &[]).unwrap();
-    assert_eq!(config.machine, "core-2");
+    assert_eq!((&*config.machine, &*config.incarnation), ("core-2", ID));
     assert_eq!(config.places.data, Some("/var/lib/ninelives".into()));
     assert_eq!(
         config.ports.into_iter().collect::<Vec<_>>(),
@@ -77,11 +80,17 @@ fn what_it_does_not_start_with() {
         let got = from(&[], &[missing]).unwrap_err();
         assert_eq!(got, format!("{missing} is not set"));
     }
+    let got = from(&[], &["NINELIVES_INCARNATION"]).unwrap_err();
+    assert!(got.starts_with("NINELIVES_INCARNATION is not 32"), "{got}");
 }
 
 /// To look at a machine's figures there is no need for a cluster.
 #[test]
 fn printing_needs_no_felix() {
-    let config = from(&["--print"], &["FELIX_BROKERS", "FELIX_CA_FILE"]).unwrap();
+    let config = from(
+        &["--print"],
+        &["FELIX_BROKERS", "FELIX_CA_FILE", "NINELIVES_INCARNATION"],
+    )
+    .unwrap();
     assert!(config.felix.is_none());
 }

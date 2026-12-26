@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "nl-figures, the service on every machine that reports how busy it and its VMs are to sys.figures (figures.md, #339)"
+description = "nl-figures, the service on every machine that reports how busy it and its VMs are to inputs.figures (figures.md, #339)"
 publish = false
 
 [[bin]]
@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 felix-client = "0.8.1"
+# The connection to Felix, as the machine's other services have it.
+nl-machine-felix = { path = "../machine-felix" }
 # The report, and what the kernel's files and the ports' text say.
 nl-figures = { path = "../figures" }
 # statvfs, for the size of the data partition.

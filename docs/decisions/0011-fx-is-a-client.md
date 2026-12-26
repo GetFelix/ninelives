@@ -28,7 +28,7 @@ hard to change once people use the tool:
   streams, merge logs and spec records, whose formats belong to felixd and
   change with its releases.
 
-The pinned felixd (0.2.0-preview.4, [felixd-contract.md](../felixd-contract.md))
+The pinned felixd (0.2.0-preview.6, [felixd-contract.md](../felixd-contract.md))
 already rebuilds a workload's state at an offset or time
 (`felixd replay --to`) and submits work through admission (`felixd run`).
 What it lacks is names and the `why` walk.

@@ -3,12 +3,17 @@
 //!
 //! - [`read`]: a machine's own counters, from the text the kernel and the
 //!   services give, and the difference of two readings.
-//! - [`report`]: what `nl-figures` writes to `sys.figures` every 10 seconds,
+//! - [`report`]: what `nl-figures` writes to `inputs.figures` every 10 seconds,
 //!   written and read back.
 //! - [`fold`]: the history that graphs are drawn from, in minutes, hours and
-//!   days, folded from reports. The `figures` workload runs it.
-//! - [`rules`]: when an alert starts and ends. The `alerts` workload runs it
-//!   over reports, and the page for a new rule over minutes.
+//!   days, folded from reports.
+//! - [`history`]: the `figures` workload, around those folds, with
+//!   [`kept`] for when a view is deleted.
+//! - [`rules`]: when an alert starts and ends. The page for a new rule runs it
+//!   over minutes.
+//! - [`watch`]: the `alerts` workload, which runs the rules over reports.
+//! - [`place`] and [`state`]: what both workloads read of `vm-placement`, and
+//!   how they write a snapshot.
 //!
 //! All of it is in whole numbers and takes the time from its caller, so that
 //! a replay of the log finds the same averages and the same alerts (F5). What
@@ -16,14 +21,21 @@
 
 #![deny(unsafe_code)]
 
+use serde::{Deserialize, Serialize};
+
 pub mod fold;
+pub mod history;
+pub mod kept;
+pub mod place;
 pub mod read;
 pub mod report;
 pub mod rules;
+pub mod state;
+pub mod watch;
 
 /// The figures that a machine or a VM can have. The list is fixed: a new one is
 /// a change of this code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Figure {
     /// Processor time in thousandths, of the whole machine or of a VM's vCPUs.
     Cpu,
@@ -117,6 +129,15 @@ pub fn share(part: u64, whole: u64) -> Option<u64> {
         .saturating_mul(1000)
         .checked_div(u128::from(whole))?;
     Some(u64::try_from(share).unwrap_or(u64::MAX).min(1000))
+}
+
+/// A name of a machine, a VM, a rule or a target.
+pub fn is_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 #[cfg(test)]

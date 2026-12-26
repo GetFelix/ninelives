@@ -1,0 +1,56 @@
+# The felixd workloads around the cluster's controllers: which records each
+# reads and writes, and its snapshots. What a controller decides is in its own
+# crate under plugins/.
+[workspace]
+members = ["apps", "images", "ipam", "replay", "shell", "tunnel", "vm-placement"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+nl-controller-shell = { path = "shell" }
+nl-ipam = { path = "../../plugins/ipam" }
+nl-library = { path = "../../library" }
+nl-tunnel-list = { path = "../tunnel/list" }
+nl-vm-images = { path = "../../plugins/vm-images", default-features = false, features = ["library"] }
+nl-vm-placement = { path = "../../plugins/vm-placement" }
+serde = { version = "1.0.230", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# The bindings for felixd's workload contract 0.5, at the version felixd's own
+# workloads build with.
+wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+
+# As the other workloads'. A trap here stops every VM's requests, so no
+# indexing, unwrapping or unchecked arithmetic.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+exit = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+mod_module_files = "deny"
+
+# As felixd's workloads: small, and a panic is a trap.
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+overflow-checks = true

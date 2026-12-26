@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod tests;
+mod tunnel;
 
 use std::fmt;
 use std::io;
@@ -13,13 +14,18 @@ use std::os::fd::OwnedFd;
 use rustix::io::Errno;
 use rustix::net::netlink::SocketAddrNetlink;
 use rustix::net::{
-    AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send, socket_with,
+    AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType, bind, recv, send,
+    socket_with,
 };
 use rustix::time::{ClockId, clock_gettime};
 
-use crate::names::{Mac, Vlan, guest_port};
-use crate::rtnl::{self, NTF_STICKY, NUD_NOARP, PortFlags, Reply};
+use crate::names::{Mac, Network, guest_port};
+use crate::rtnl::{
+    self, NLMSG_DONE, NLMSG_ERROR, NTF_STICKY, NUD_NOARP, ParseError, PortFlags, Raw, Reply,
+};
 use crate::sys;
+use tunnel::Tunnel;
+pub use tunnel::WIREGUARD;
 
 /// How many learned entries a bridge keeps, by default (net-bridge.md, "The
 /// helper's configuration"): the uplink still learns, and a network that
@@ -31,7 +37,15 @@ pub const MAX_LEARNED: u32 = 4096;
 pub enum Error {
     /// The uplink NIC is not on this machine.
     NoUplink(String),
-    /// A guest port of the VLAN's bridge already has the MAC pinned (N3).
+    /// Guests can't be on this machine's own network: its image's profile
+    /// doesn't say so, and the init made no bridge for it.
+    NoLan,
+    /// A MAC on the machines' own network that they wouldn't know for a
+    /// guest's.
+    NotGuests(Mac),
+    /// A list of machines that can't be one.
+    Machines(&'static str),
+    /// A guest port of the network's bridge already has the MAC pinned (N3).
     MacInUse,
     /// The kernel refused a request.
     Kernel {
@@ -47,9 +61,12 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoUplink(nic) => write!(f, "no uplink NIC {nic}"),
+            Self::NoLan => f.write_str("no bridge for guests on the machine's own network"),
+            Self::NotGuests(mac) => write!(f, "{mac} is no guest's MAC"),
+            Self::Machines(why) => write!(f, "the list of machines: {why}"),
             Self::MacInUse => f.write_str("the MAC is pinned on another port of the bridge"),
             Self::Kernel { what, errno } => write!(f, "{what}: {errno}"),
-            Self::Reply(what) => write!(f, "rtnetlink: {what}"),
+            Self::Reply(what) => write!(f, "netlink: {what}"),
             Self::Io(e) => e.fmt(f),
         }
     }
@@ -87,32 +104,89 @@ pub const RESPONDER: PortFlags = PortFlags {
     mcast_flood: false,
 };
 
-/// An rtnetlink socket and the helper's steps on it.
+/// A netlink socket. One request at a time, each answered before the next.
 #[derive(Debug)]
-pub struct Netlink {
+struct Socket {
     fd: OwnedFd,
     seq: u32,
-    /// None only in tests whose kernel has no 802.1Q: bridges stand alone.
-    uplink: Option<String>,
-    max_learned: u32,
 }
 
-impl Netlink {
-    /// A socket in the calling thread's network namespace, with `uplink` the
-    /// NIC the VLANs go out on.
-    pub fn open(uplink: &str, max_learned: u32) -> Result<Self, Error> {
+/// One message of an answer that isn't its end: its kind and what follows the
+/// header.
+type Answer = (u16, Vec<u8>);
+
+impl Socket {
+    fn open(protocol: Option<Protocol>) -> Result<Self, Error> {
         let fd = socket_with(
             AddressFamily::NETLINK,
             SocketType::RAW,
             SocketFlags::CLOEXEC,
-            None,
+            protocol,
         )?;
         bind(&fd, &SocketAddrNetlink::new(0, 0))?;
+        Ok(Self { fd, seq: 0 })
+    }
+
+    /// Sends what `build` makes and reads until its ack or error; what came
+    /// before the ack, for a request that asked for a reply, is returned.
+    fn request(
+        &mut self,
+        what: &'static str,
+        build: impl FnOnce(u32) -> Vec<u8>,
+    ) -> Result<Vec<Answer>, Error> {
+        self.seq = self.seq.wrapping_add(1);
+        let seq = self.seq;
+        send(&self.fd, &build(seq), SendFlags::empty())?;
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let (n, _) = recv(&self.fd, &mut buf[..], RecvFlags::empty())?;
+            let messages = rtnl::split(buf.get(..n).unwrap_or_default()).map_err(unreadable)?;
+            for m in messages.iter().filter(|m| m.seq == seq) {
+                match m.kind {
+                    NLMSG_DONE => return Ok(got),
+                    NLMSG_ERROR => match m.reply().map_err(unreadable)? {
+                        Reply::Status(errno) if errno != 0 => {
+                            return Err(Error::Kernel {
+                                what,
+                                errno: Errno::from_raw_os_error(errno),
+                            });
+                        }
+                        _ => return Ok(got),
+                    },
+                    kind => got.push((kind, m.body.to_vec())),
+                }
+            }
+        }
+    }
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "map_err passes it so")]
+fn unreadable(e: ParseError) -> Error {
+    Error::Reply(e.to_string())
+}
+
+/// An rtnetlink socket and the helper's steps on it.
+#[derive(Debug)]
+pub struct Netlink {
+    rt: Socket,
+    /// None only in tests whose kernel has no 802.1Q: bridges stand alone.
+    uplink: Option<String>,
+    max_learned: u32,
+    tunnel: Option<Tunnel>,
+}
+
+impl Netlink {
+    /// A socket in the calling thread's network namespace, with `uplink` the
+    /// NIC the VLANs go out on. An empty name is a machine with no uplink:
+    /// every VLAN is refused [`Error::NoUplink`], and the machines' own
+    /// network and the tunnel's still work.
+    pub fn open(uplink: &str, max_learned: u32) -> Result<Self, Error> {
         Ok(Self {
-            fd,
-            seq: 0,
+            rt: Socket::open(None)?,
             uplink: Some(uplink.to_owned()),
             max_learned,
+            tunnel: None,
         })
     }
 
@@ -125,47 +199,21 @@ impl Netlink {
         Ok(nl)
     }
 
-    /// The VLAN's bridge and its uplink, made the first time a VLAN is asked
-    /// for. The bridge's index.
-    pub fn vlan(&mut self, vlan: Vlan) -> Result<u32, Error> {
-        let bridge = self.bridge(vlan)?;
-        if self.uplink.is_some() {
-            self.uplink(vlan, bridge)?;
+    /// The network's bridge and its way to the other machines, made the first
+    /// time the network is asked for. The bridge's index. That of the machine's
+    /// own network has the machine's address and card, so it is the init's to
+    /// make and nothing here changes it.
+    pub fn network(&mut self, network: Network) -> Result<u32, Error> {
+        if network.is_lan() {
+            return self.index(&network.bridge())?.ok_or(Error::NoLan);
+        }
+        let bridge = self.bridge(network)?;
+        if network.is_tunnel() {
+            self.vxlan(network, bridge)?;
+        } else if self.uplink.is_some() {
+            self.uplink(network, bridge)?;
         }
         Ok(bridge)
-    }
-
-    fn next(&mut self) -> u32 {
-        self.seq = self.seq.wrapping_add(1);
-        self.seq
-    }
-
-    /// Sends `msg` and reads until its ack or error; what came before the
-    /// ack, for a request that asked for a reply, is returned.
-    fn exchange(&mut self, seq: u32, msg: &[u8], what: &'static str) -> Result<Vec<Reply>, Error> {
-        send(&self.fd, msg, SendFlags::empty())?;
-        let mut got = Vec::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let (n, _) = recv(&self.fd, &mut buf[..], RecvFlags::empty())?;
-            let replies = rtnl::parse(buf.get(..n).unwrap_or_default())
-                .map_err(|e| Error::Reply(e.to_string()))?;
-            for (s, reply) in replies {
-                if s != seq {
-                    continue;
-                }
-                match reply {
-                    Reply::Status(0) | Reply::Done => return Ok(got),
-                    Reply::Status(errno) => {
-                        return Err(Error::Kernel {
-                            what,
-                            errno: Errno::from_raw_os_error(errno),
-                        });
-                    }
-                    other => got.push(other),
-                }
-            }
-        }
     }
 
     fn request(
@@ -173,9 +221,19 @@ impl Netlink {
         what: &'static str,
         build: impl FnOnce(u32) -> Vec<u8>,
     ) -> Result<Vec<Reply>, Error> {
-        let seq = self.next();
-        let msg = build(seq);
-        self.exchange(seq, &msg, what)
+        self.rt
+            .request(what, build)?
+            .iter()
+            .map(|(kind, body)| {
+                Raw {
+                    seq: 0,
+                    kind: *kind,
+                    body,
+                }
+                .reply()
+                .map_err(unreadable)
+            })
+            .collect()
     }
 
     /// The index of the link named `name`, if there is one.
@@ -197,13 +255,13 @@ impl Netlink {
         }
     }
 
-    /// The VLAN's bridge, made the first time it is asked for: a limit on
+    /// The network's bridge, made the first time it is asked for: a limit on
     /// learned entries, no addresses, then up. VLAN filtering stays off.
     /// The steps after making it are repeated on one that is there, and do
     /// nothing on one that is whole: a helper that stopped, or a request
     /// that failed, part way would otherwise leave it down for the boot.
-    pub fn bridge(&mut self, vlan: Vlan) -> Result<u32, Error> {
-        let name = vlan.bridge();
+    pub fn bridge(&mut self, network: Network) -> Result<u32, Error> {
+        let name = network.bridge();
         let index = match self.index(&name)? {
             Some(index) => index,
             None => {
@@ -224,20 +282,24 @@ impl Netlink {
         Ok(index)
     }
 
-    /// The VLAN's uplink on the uplink NIC, a port of the VLAN's bridge.
+    /// A VLAN's uplink on the uplink NIC, a port of its bridge.
     /// Finished like the bridge if an earlier one was left part way.
-    pub fn uplink(&mut self, vlan: Vlan, bridge: u32) -> Result<u32, Error> {
+    pub fn uplink(&mut self, network: Network, bridge: u32) -> Result<u32, Error> {
         let nic = self.uplink.clone().unwrap_or_default();
+        if nic.is_empty() {
+            // The machine names no uplink (`nl-net-bridge` without --uplink).
+            return Err(Error::NoUplink(nic));
+        }
         let link = self
             .index(&nic)?
             .ok_or_else(|| Error::NoUplink(nic.clone()))?;
-        let name = vlan.uplink();
+        let name = network.uplink();
         let index = match self.index(&name)? {
             Some(index) => index,
             None => {
                 self.request("bring the uplink NIC up", |s| rtnl::up(s, link))?;
                 self.request("make an uplink", |s| {
-                    rtnl::new_vlan(s, &name, link, vlan.id())
+                    rtnl::new_vlan(s, &name, link, network.number())
                 })?;
                 self.made(&name)?
             }
@@ -283,17 +345,20 @@ impl Netlink {
         }))
     }
 
-    /// A guest port on `vlan` for `mac`: a tap named by the time since boot,
-    /// made a port of the VLAN's bridge with no addresses, locked, learning
+    /// A guest port on `network` for `mac`: a tap named by the time since boot,
+    /// made a port of the network's bridge with no addresses, locked, learning
     /// and flooding off, the MAC pinned on it, and only then up (N2). The
     /// MAC must not be pinned on another port of the bridge (N3). The tap
     /// goes when its descriptor is closed, also when a step here fails.
-    pub fn guest_port(&mut self, vlan: Vlan, mac: Mac) -> Result<(String, OwnedFd), Error> {
-        let bridge = self.vlan(vlan)?;
+    pub fn guest_port(&mut self, network: Network, mac: Mac) -> Result<(String, OwnedFd), Error> {
+        if network.is_lan() && !mac.is_guests() {
+            return Err(Error::NotGuests(mac));
+        }
+        let bridge = self.network(network)?;
         if self.pinned(bridge, mac)? {
             return Err(Error::MacInUse);
         }
-        let (name, tap) = self.new_tap()?;
+        let (name, tap) = self.new_tap(network)?;
         let index = self.made(&name)?;
         self.port(index, bridge, GUEST)?;
         self.request("pin the MAC", |s| rtnl::pin(s, index, mac.bytes()))?;
@@ -301,11 +366,11 @@ impl Netlink {
         Ok((name, tap))
     }
 
-    /// The responder's tap on `vlan`, `nld<vlan>`. One that is there from
+    /// The responder's tap on `network`, `nld<number>`. One that is there from
     /// an earlier responder is deleted first, since only one runs.
-    pub fn responder_port(&mut self, vlan: Vlan) -> Result<OwnedFd, Error> {
-        let bridge = self.vlan(vlan)?;
-        let name = vlan.responder();
+    pub fn responder_port(&mut self, network: Network) -> Result<OwnedFd, Error> {
+        let bridge = self.network(network)?;
+        let name = network.responder();
         if let Some(old) = self.index(&name)? {
             self.request("remove the old responder port", |s| rtnl::del_link(s, old))?;
         }
@@ -318,10 +383,10 @@ impl Netlink {
 
     /// A tap with a guest port's name. A name the kernel already has, as
     /// when the clock reads the same microsecond twice, takes the next.
-    fn new_tap(&mut self) -> Result<(String, OwnedFd), Error> {
+    fn new_tap(&mut self, network: Network) -> Result<(String, OwnedFd), Error> {
         let mut micros = boot_micros();
         for _ in 0..4 {
-            let name = guest_port(micros);
+            let name = guest_port(network, micros);
             match sys::tap(&name, sys::IFF_TAP | sys::IFF_NO_PI | sys::IFF_VNET_HDR) {
                 Ok(fd) => return Ok((name, fd)),
                 Err(e) if e.raw_os_error() == Some(Errno::BUSY.raw_os_error()) => {

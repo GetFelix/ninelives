@@ -16,7 +16,7 @@ fn id() -> VolumeId {
 }
 
 fn seen(record: Option<nl_storage_local::Record>) -> Observed {
-    let file_length = record.as_ref().map(|r| r.length);
+    let file_length = record.as_ref().filter(|r| !r.deleted).map(|r| r.length);
     Observed {
         volume: id(),
         record,
@@ -76,16 +76,41 @@ fn decisions() {
     assert_eq!(d(Some(&want), &seen(Some(gone.clone()))), Next::Wait);
     // A deleted entry deletes it once.
     assert_eq!(
-        d(Some(&Desired::Deleted), &seen(Some(record(8192, "web-1")))),
+        d(
+            Some(&Desired::Deleted { version: None }),
+            &seen(Some(record(8192, "web-1")))
+        ),
         step("delete")
     );
-    assert_eq!(d(Some(&Desired::Deleted), &seen(Some(gone))), Next::Wait);
-    assert_eq!(d(Some(&Desired::Deleted), &seen(None)), Next::Wait);
+    assert_eq!(
+        d(
+            Some(&Desired::Deleted { version: None }),
+            &seen(Some(gone.clone()))
+        ),
+        Next::Wait
+    );
+    // Unless a crash kept its file.
+    let mut kept = seen(Some(gone));
+    kept.file_length = Some(8192);
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: None }), &kept),
+        step("delete")
+    );
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: None }), &seen(None)),
+        Next::Wait
+    );
+    // The controller's word uses up the id of one that was never made: a clone
+    // of it may be on its way.
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: Some(4) }), &seen(None)),
+        step("delete")
+    );
     // Off the list: let go, never deleted.
     assert_eq!(
         decide(
             RES,
-            Some(&Desired::Deleted),
+            Some(&Desired::Deleted { version: None }),
             &seen(Some(record(8192, "web-1"))),
             &State::Held,
             "pve-2",
@@ -126,6 +151,88 @@ fn decisions() {
     assert_eq!(d(Some(&named), &seen(None)), step("create"));
 }
 
+/// A machine that was installed anew has none of its volumes, and what it did
+/// for them is still on the log. None of them is made again.
+#[test]
+fn a_volume_that_was_made_before_is_never_made_again_empty() {
+    let want = set(9, "pve-2", "web-1", 8192);
+    let plugin = VolumePlugin::new(NoStore, "pve-2".to_owned());
+    let next = |desired: &Desired, seen: &Observed, acted_on: u64| {
+        plugin.next(RES, Some(desired), seen, &State::Held, acted_on, true)
+    };
+    let state = |seen: &Observed| plugin.status(seen)["state"].clone();
+    // Never made: made.
+    assert_eq!(next(&want, &seen(None), 0), step("create"));
+    assert_eq!(state(&seen(None)), "absent");
+    // Made before, by this entry or an older one: said to be lost, at once.
+    for acted_on in [9, 3] {
+        assert!(matches!(
+            next(&want, &seen(None), acted_on),
+            Next::WaitFor(_)
+        ));
+        assert_eq!(state(&seen(None)), "lost");
+        assert_eq!(next(&want, &seen(None), acted_on), Next::Wait);
+        // Deleted by a person, that is written down, and then it is gone.
+        let deleted = Desired::Deleted { version: Some(10) };
+        assert_eq!(next(&deleted, &seen(None), acted_on), step("delete"));
+        assert_eq!(state(&seen(None)), "absent");
+    }
+    // Its file without its record, and its record without its file.
+    let mut file = seen(None);
+    file.file_length = Some(8192);
+    let mut only_record = seen(Some(record(8192, "web-1")));
+    only_record.file_length = None;
+    for half in [file, only_record] {
+        assert_eq!(next(&want, &half, 9), Next::Wait);
+        assert_eq!(next(&want, &half, 0), Next::Wait);
+        assert_eq!(state(&half), "lost");
+        let deleted = Desired::Deleted { version: None };
+        assert_eq!(next(&deleted, &half, 9), step("delete"));
+    }
+}
+
+/// For tests that ask a plugin nothing of its store.
+struct NoStore;
+
+impl Volumes for NoStore {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
+    async fn see(&self, volume: &VolumeId) -> Result<Observed> {
+        bail!("{volume}: no store")
+    }
+
+    async fn step(&self, step: Step) -> Result<Result<(), StepError>> {
+        bail!("{}: no store", step.volume)
+    }
+}
+
+/// A try's volume is cloned while its copy is made, and nothing else makes it.
+#[test]
+fn a_volume_of_a_try_is_never_made_empty_and_stays_when_it_is_kept() {
+    let with = |of: &str| Desired::Set {
+        version: 3,
+        value: format!(r#"{{"format":1,"host":"pve-2","owner":"web-1","length":8192{of}}}"#)
+            .into_bytes(),
+    };
+    let of_try = with(r#","try":"shop-try""#);
+    assert_eq!(d(Some(&of_try), &seen(None)), Next::Settled);
+    let mut clone = record(8192, "web-1");
+    clone.of_try = Some(nl_storage_local::OfTry {
+        copy: VolumeId::new("shop-try").unwrap(),
+        ends: 9,
+        ended: false,
+    });
+    let made = seen(Some(clone));
+    assert_eq!(d(Some(&of_try), &made), Next::Settled);
+    let gone = Desired::Deleted { version: None };
+    assert_eq!(d(Some(&gone), &made), step("delete"));
+    // The entry of an ordinary volume.
+    assert_eq!(d(Some(&with("")), &made), step("keep"));
+    assert_eq!(d(Some(&with(r#","try":"No Name""#)), &made), Next::Wait);
+}
+
 #[test]
 fn a_store_key_is_from_the_log_alone() {
     let key = |step: &str, v, i| ActionKey {
@@ -162,10 +269,10 @@ fn key(step: &str, version: u64, intent: u64) -> ActionKey {
 async fn steps_on_a_real_store() {
     let dir = temp("store");
     let store = Store::open(&dir, 1 << 30).unwrap();
-    let plugin = VolumePlugin {
-        volumes: StoreVolumes(Arc::new(Mutex::new(store))),
-        host: "pve-2".to_owned(),
-    };
+    let plugin = VolumePlugin::new(
+        StoreVolumes(Arc::new(Mutex::new(store))),
+        "pve-2".to_owned(),
+    );
     let want = set(3, "pve-2", "web-1", 8192);
     let k = key("create", 3, 10);
     assert_eq!(
@@ -226,7 +333,7 @@ async fn steps_on_a_real_store() {
             .act(
                 RES,
                 "delete",
-                Some(&Desired::Deleted),
+                Some(&Desired::Deleted { version: None }),
                 5,
                 4,
                 &key("delete", 6, 16)
@@ -240,7 +347,7 @@ async fn steps_on_a_real_store() {
             .act(
                 RES,
                 "delete",
-                Some(&Desired::Deleted),
+                Some(&Desired::Deleted { version: None }),
                 5,
                 6,
                 &key("delete", 5, 14)
@@ -267,6 +374,10 @@ async fn steps_on_a_real_store() {
 struct Broken(StdMutex<u32>);
 
 impl Volumes for Broken {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         Ok(Observed {
             volume: volume.clone(),
@@ -282,10 +393,7 @@ impl Volumes for Broken {
 
 #[tokio::test]
 async fn a_step_that_may_have_acted_is_an_error_for_the_loop_to_probe() {
-    let plugin = VolumePlugin {
-        volumes: Broken(StdMutex::new(0)),
-        host: "pve-2".to_owned(),
-    };
+    let plugin = VolumePlugin::new(Broken(StdMutex::new(0)), "pve-2".to_owned());
     let want = set(3, "pve-2", "web-1", 8192);
     assert!(
         plugin
@@ -304,6 +412,10 @@ struct Fetching {
 }
 
 impl Volumes for Fetching {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         Ok(Observed {
             volume: volume.clone(),
@@ -342,14 +454,14 @@ async fn a_volume_from_an_image_the_cache_lacks_fetches_it_first() {
         .into_bytes(),
     };
     for ok in [true, false] {
-        let plugin = VolumePlugin {
-            volumes: Fetching {
+        let plugin = VolumePlugin::new(
+            Fetching {
                 fetched: StdMutex::new(Vec::new()),
                 steps: StdMutex::new(Vec::new()),
                 fetch_ok: ok,
             },
-            host: "pve-2".to_owned(),
-        };
+            "pve-2".to_owned(),
+        );
         let verdict = plugin
             .act(RES, "create", Some(&want), 3, 5, &key("create", 3, 1))
             .await

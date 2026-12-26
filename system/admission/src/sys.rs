@@ -14,9 +14,7 @@ use std::cell::{Cell, RefCell};
 use exports::felixd::workload::settings::{self, Setting};
 use exports::felixd::workload::state;
 use exports::felixd::workload::step::{self, Addressed, Input, InputBody, Output, StepError};
-use felixd_core::admission::{Owners, step as decide};
-
-use crate::policy;
+use felixd_core::admission::Owners;
 
 // The layout of its snapshots, which is that of felixd's admission.
 // SAFETY: the static only places these bytes in a custom section of the
@@ -60,8 +58,7 @@ impl step::Guest for Component {
         // payload says who asked.
         let decisions = COPIERS.with_borrow(|copiers| {
             OWNERS.with_borrow_mut(|owners| {
-                decide(
-                    &policy(),
+                crate::step(
                     owners,
                     input.offset,
                     input.timestamp_micros,

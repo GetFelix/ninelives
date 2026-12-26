@@ -9,6 +9,9 @@ use tokio::sync::watch;
 use nl_driver_host::Roster;
 
 use super::*;
+use crate::plugin::tests::machine;
+
+mod controller;
 
 #[test]
 fn keys_from_a_host_entry() {
@@ -16,11 +19,19 @@ fn keys_from_a_host_entry() {
         version: 4,
         value: br#"{"format":1,"vms":["vm-b","vm-a"]}"#.to_vec(),
     };
-    let plugin = VmPlugin::new(Arc::new(MoveHost::running()));
+    let plugin = VmPlugin::new(Arc::new(MoveHost::running()), machine());
     let keys: Vec<String> = placed_keys(&plugin, &set).unwrap().into_iter().collect();
     assert_eq!(keys, ["vm-qemu.vm.vm-a", "vm-qemu.vm.vm-b"]);
+    let copy = |name: &str| {
+        let value = format!(r#"{{"format":1,"vms":["vm-a"],"copies":["{name}"]}}"#);
+        let value = value.into_bytes();
+        placed_keys(&plugin, &desired::Desired::Set { version: 4, value })
+    };
+    let keys: Vec<String> = copy("try.node-3").unwrap().into_iter().collect();
+    assert_eq!(keys, ["vm-qemu.copy.try.node-3", "vm-qemu.vm.vm-a"]);
+    assert!(copy("try/node-3").is_err());
     assert!(
-        placed_keys(&plugin, &desired::Desired::Deleted)
+        placed_keys(&plugin, &desired::Desired::Deleted { version: None })
             .unwrap()
             .is_empty()
     );
@@ -75,6 +86,9 @@ impl Hypervisor for MoveHost {
             crashes: 0,
             disks_open: *self.disks_open.lock().unwrap(),
             spec: None,
+            stands: false,
+            by_guest: false,
+            full: false,
             now: 0,
         })
     }
@@ -204,7 +218,7 @@ impl Resources for FakeVms {
 fn fake(lease: Option<Lease>, failures: u32) -> (Arc<FakeVms>, Arc<MoveHost>) {
     let host = Arc::new(MoveHost::running());
     let vms = Arc::new(FakeVms {
-        host: Arc::new(VmPlugin::new(host.clone())),
+        host: Arc::new(VmPlugin::new(host.clone(), machine())),
         lease: StdMutex::new(lease),
         failures: StdMutex::new(failures),
         runs: StdMutex::new(0),
@@ -340,6 +354,9 @@ fn what_runs_here() {
         crashes: 0,
         disks_open,
         spec: None,
+        stands: false,
+        by_guest: false,
+        full: false,
         now: 0,
     };
     assert!(!runs_here(&seen(Qemu::Absent, None)));

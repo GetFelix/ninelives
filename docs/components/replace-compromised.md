@@ -150,6 +150,10 @@ Between steps 4 and 8:
   has no certificate revocation, so a certificate the thief copied works on
   mutual TLS for up to 24 hours. Step 1 is what stops the machine itself;
   a copy elsewhere is stopped only by expiry (T31).
+- **It does not take back the brokers' lease keys.** A core or storage
+  machine had them, and their replacement isn't built
+  ([join](join.md#the-lease-keys)). Alone they open no connection: a copy
+  also needs a client certificate, which ends as above.
 - **It does not close a broker that cannot reach the control plane.**
   Felix's revocation fails open there until the feed returns.
 - **It does not repair.** A half-finished replacement is finished by

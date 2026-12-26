@@ -45,17 +45,20 @@ fn rec(offset: u64, payload: Vec<u8>) -> Rec {
 }
 
 #[test]
-fn an_accepted_app_decision_is_read_and_anything_else_passed_over() {
+fn a_granted_app_decision_is_read_and_anything_else_passed_over() {
     let start = rec(
         4,
-        decision(9, START, "receipts", "accepted", receipts("1.0.0", false)),
+        decision(9, START, "receipts", "granted", receipts("1.0.0", false)),
     );
     let found = decided(&start).unwrap();
     assert_eq!((found.offset, found.kind.as_str()), (4, START));
     assert_eq!(found.key, "receipts");
     let refused = decision(9, START, "receipts", "rejected", json!({}));
     assert_eq!(decided(&rec(5, refused)), None);
-    let vm = decision(9, VM_CREATE, "db", "accepted", json!({}));
+    // `accepted` is felixd's word for a workload spec, never a typed request.
+    let spec_word = decision(9, START, "receipts", "accepted", receipts("1.0.0", false));
+    assert_eq!(decided(&rec(5, spec_word)), None);
+    let vm = decision(9, VM_CREATE, "db", "granted", json!({}));
     assert_eq!(decided(&rec(6, vm)), None);
     // felixd's own decision about a workload spec has no type.
     let spec = br#"{"format":1,"request":3,"id":"a","outcome":"accepted"}"#;
@@ -120,14 +123,14 @@ fn a_read_folds_the_stream_and_says_whether_it_read_all_of_it() {
     log.put(
         OUT,
         0,
-        decision(1, START, "receipts", "accepted", receipts("1.0.0", false)),
+        decision(1, START, "receipts", "granted", receipts("1.0.0", false)),
     );
     log.put(
         OUT,
         1,
-        decision(2, START, "web", "accepted", json!({"items": []})),
+        decision(2, START, "web", "granted", json!({"items": []})),
     );
-    log.put(OUT, 2, decision(3, STOP, "web", "accepted", json!({})));
+    log.put(OUT, 2, decision(3, STOP, "web", "granted", json!({})));
     let apps = run(read(&log)).unwrap();
     assert_eq!(apps.apps.keys().collect::<Vec<_>>(), ["receipts", "web"]);
     assert_eq!(apps.apps["web"].stopped_at, Some(2));

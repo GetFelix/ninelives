@@ -21,13 +21,13 @@ fn an_id_is_64_lower_case_hex_and_prints_back() {
 }
 
 /// Every block present.
-fn present(length: u64) -> blocks::Present {
-    let n = length.div_ceil(blocks::BLOCK);
+fn present(length: u64) -> present::Present {
+    let n = length.div_ceil(present::BLOCK);
     let mut bits = vec![0xffu8; n.div_ceil(8) as usize];
     if !n.is_multiple_of(8) {
         *bits.last_mut().unwrap() = (1u8 << (n % 8)) - 1;
     }
-    blocks::Present::from_bits(bits, length).unwrap()
+    present::Present::from_bits(bits, length).unwrap()
 }
 
 fn entry(name: &str, kind: Kind, length: u64) -> Entry {
@@ -38,7 +38,7 @@ fn entry(name: &str, kind: Kind, length: u64) -> Entry {
         length,
         present: present(length),
         key: vec![0; 60],
-        parts: vec![[0; 32]; parts::count(blocks::object_len(length, &present(length))) as usize],
+        parts: vec![[0; 32]; parts::count(present::object_len(length, &present(length))) as usize],
         source: None,
     }
 }
@@ -48,7 +48,7 @@ fn an_entry_checks_its_name_and_length() {
     assert_eq!(entry("debian-13.1", Kind::Disk, 512).check(), Ok(()));
     assert_eq!(entry("installer", Kind::Iso, 2048 * 3).check(), Ok(()));
     assert_eq!(entry("x", Kind::Disk, MAX_LENGTH).check(), Ok(()));
-    for name in ["", "Debian", "a b", "a_b", &"a".repeat(65)] {
+    for name in ["", "Debian", "a b", "a_b", &"a".repeat(65), HELLO] {
         assert_eq!(
             entry(name, Kind::Disk, 512).check(),
             Err(EntryError::Name),

@@ -14,6 +14,7 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use nl_net_bridge::names::Network;
 use nl_net_bridge::taps::wire::{Reply, Request};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -30,6 +31,15 @@ use crate::responder::{Lease, LeaseError, Responder};
 pub const TAPS_SOCKET: &str = "/run/ninelives/net-bridge/taps";
 /// The largest frame a tap gives: the MTU and its Ethernet header.
 const MAX_FRAME: usize = 1514;
+/// Frames read from one VLAN's tap in a turn at most. The poll is level
+/// triggered, so what is left is read at the next turn, after every other
+/// VLAN has had its own: one guest's flood can't starve the others, whose
+/// pins would lapse without their answers.
+pub const FRAMES_PER_TURN: usize = 64;
+/// How long after a guest port comes up its VLAN is announced to again.
+/// rtnetlink says a port is up before the bridge has made it forwarding, so
+/// the first announcement may be dropped.
+pub const AGAIN_AFTER_CARRIER: Duration = Duration::from_secs(1);
 
 /// The responder's MAC on `vlan`: locally administered, unicast, one per
 /// VLAN, so the bridge learns it on that VLAN's responder port alone.
@@ -91,6 +101,8 @@ struct Port {
     /// MACs to announce at the next turn: new leases, or all of them after
     /// a guest port came up.
     pending: BTreeSet<[u8; 6]>,
+    /// The second announcement after a guest port came up, and when.
+    again: Option<Instant>,
 }
 
 /// What one turn did, for tests and logs.
@@ -136,7 +148,8 @@ impl Service {
         now: Instant,
     ) -> io::Result<()> {
         fcntl_setfl(&tap, fcntl_getfl(&tap)? | OFlags::NONBLOCK)?;
-        let mut responder = Responder::new(ip, responder_mac(vlan), lease_secs);
+        let mut responder = Responder::new(ip, responder_mac(vlan), lease_secs)
+            .with_mtu(Network::new(vlan).and_then(Network::mtu));
         let mut pending = BTreeSet::new();
         if let Some(old) = self.ports.remove(&vlan) {
             let leases = old.responder.leases().cloned().collect::<Vec<_>>();
@@ -150,37 +163,44 @@ impl Service {
                 responder,
                 next: now,
                 pending,
+                again: None,
             },
         );
         Ok(())
     }
 
-    /// The VLAN's leases on this machine. Leases new to it are announced at
-    /// the next turn, so a guest with no DHCP client is pinned at once.
+    /// The VLAN's leases on this machine. A lease new to it, or one whose
+    /// MAC has another address now, is announced at the next turn, so a
+    /// guest with no DHCP client is pinned at once to the address it has.
     pub fn set_leases(&mut self, vlan: u16, leases: Vec<Lease>) -> Result<(), (usize, LeaseError)> {
         let Some(port) = self.ports.get_mut(&vlan) else {
             return Ok(());
         };
-        let before: BTreeSet<[u8; 6]> = port.responder.macs().copied().collect();
+        let before: BTreeMap<[u8; 6], Lease> = port
+            .responder
+            .leases()
+            .map(|l| (l.mac, l.clone()))
+            .collect();
         port.responder.set_leases(leases)?;
         port.pending.extend(
             port.responder
-                .macs()
-                .filter(|m| !before.contains(*m))
-                .copied(),
+                .leases()
+                .filter(|l| before.get(&l.mac) != Some(*l))
+                .map(|l| l.mac),
         );
         port.pending
             .retain(|m| port.responder.macs().any(|n| n == m));
         Ok(())
     }
 
-    /// A guest port on `vlan` came up: its guest is announced to at the
-    /// next turn. Which port is whose is the bridge's, so every lease on
-    /// the VLAN is.
-    pub fn carrier(&mut self, vlan: u16) {
+    /// A guest port on `vlan` came up at `now`: its guest is announced to
+    /// at the next turn, and again [`AGAIN_AFTER_CARRIER`] later. Which port
+    /// is whose is the bridge's, so every lease on the VLAN is.
+    pub fn carrier(&mut self, vlan: u16, now: Instant) {
         if let Some(port) = self.ports.get_mut(&vlan) {
             let all: Vec<[u8; 6]> = port.responder.macs().copied().collect();
             port.pending.extend(all);
+            port.again = now.checked_add(AGAIN_AFTER_CARRIER);
         }
     }
 
@@ -191,7 +211,7 @@ impl Service {
             .filter(|p| p.responder.macs().next().is_some())
             .map(|p| {
                 if p.pending.is_empty() {
-                    p.next
+                    p.again.map_or(p.next, |again| again.min(p.next))
                 } else {
                     Instant::now()
                 }
@@ -234,8 +254,9 @@ impl Service {
             (links_ready, ready)
         };
         if links_ready && let Some(links) = &mut self.links {
+            let at = now();
             for vlan in links.read()? {
-                self.carrier(vlan);
+                self.carrier(vlan, at);
             }
         }
         let mut turn = Turn::default();
@@ -246,6 +267,11 @@ impl Service {
         }
         let at = now();
         for port in self.ports.values_mut() {
+            if port.again.is_some_and(|again| at >= again) {
+                port.again = None;
+                let all: Vec<[u8; 6]> = port.responder.macs().copied().collect();
+                port.pending.extend(all);
+            }
             let due: Vec<[u8; 6]> = if at >= port.next {
                 let every = Duration::from_secs(u64::from(port.responder.announce_every_secs()));
                 port.next = at.checked_add(every).unwrap_or(at);
@@ -266,11 +292,15 @@ impl Service {
     }
 }
 
-/// Reads every frame waiting on the port's tap and answers each that gets
-/// an answer. A frame that does not parse is dropped.
+/// Reads up to [`FRAMES_PER_TURN`] frames waiting on the port's tap and
+/// answers each that gets an answer. A frame that does not parse is dropped.
 fn answer_all(port: &Port, turn: &mut Turn) -> io::Result<()> {
     let mut buf = [0u8; MAX_FRAME];
+    let mut read_here = 0usize;
     loop {
+        if read_here >= FRAMES_PER_TURN {
+            return Ok(());
+        }
         let n = match read(&port.tap, &mut buf) {
             Ok(0) => return Ok(()),
             Ok(n) => n,
@@ -279,6 +309,7 @@ fn answer_all(port: &Port, turn: &mut Turn) -> io::Result<()> {
             Err(e) => return Err(e.into()),
         };
         turn.read = turn.read.saturating_add(1);
+        read_here = read_here.saturating_add(1);
         if let Ok(Some(reply)) = port.responder.answer(buf.get(..n).unwrap_or_default()) {
             send(&port.tap, &reply)?;
             turn.answered = turn.answered.saturating_add(1);

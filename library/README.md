@@ -8,6 +8,7 @@ NineLives' workload library ([library.md](../docs/components/library.md), decisi
 | `settings::problems(program, given)` | What a person gave a program, checked against its entry before anything is sent. The module has the last word |
 | `rule::{limit, Healthy, When}` | The only comparisons an entry may write, read and evaluated |
 | `app::Apps` | What each app is, folded from the requests that were accepted, and what a request does to it. `keep` and `for_request` are how [admission](../system/admission/) holds them between requests |
+| `drive::Drive`, `carry::Carry` | The program `apps`: an update's next step from what was decided and how the programs do, and the same over the records it reads and writes. [`system/controllers/apps`](../system/controllers/) runs it |
 | `view::json(entry, state, since)` | The entry as clients read it |
 
 ```
@@ -18,4 +19,4 @@ cargo run -- show entries/getfelix/threshold-alert.toml
 
 ## Entries
 
-`entries/<publisher>/<name>.toml`, eight so far. Threshold alert, rolling summary, latest value, and filter and route run programs from [felixd](https://github.com/GetFelix/felixd/tree/main/workloads), and have the module's hash from the signed `SHA256SUMS` of the felixd release that ships it. The other four have zeros there until one does. They move to a repository of their own later.
+`entries/<publisher>/<name>.toml`, nine so far. Each runs a program from [felixd](https://github.com/GetFelix/felixd/tree/main/workloads), and has the module's hash from the signed `SHA256SUMS` of the felixd release that ships it. They move to a repository of their own later.

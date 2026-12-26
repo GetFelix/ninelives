@@ -3,8 +3,10 @@
 Status: design, in review ([#339](https://github.com/GetFelix/ninelives/issues/339)).
 Mission control's graphs and alert rules are built on sample data
 ([mission-control.md](mission-control.md)). The report, the folds and the rules are
-built as a library in [`system/figures/`](../../system/figures/), and the service in
-[`system/figures-service/`](../../system/figures-service/). No image has it yet.
+built as a library in [`system/figures/`](../../system/figures/), the service in
+[`system/figures-service/`](../../system/figures-service/) and the two workloads in
+[`system/figures-workloads/`](../../system/figures-workloads/). No image and no cluster has
+them yet.
 
 ## What it does
 
@@ -35,10 +37,10 @@ keeps the history that graphs are drawn from, and `alerts` watches the rules.
 ### The report
 
 `nl-figures` runs on every machine. Every 10 seconds it writes one record to the
-stream `sys.figures`, at most 64 KiB:
+stream `inputs.figures` in the namespace `system`, at most 64 KiB:
 
 ```json
-{"format": 1, "machine": "core-2", "boot": "2c91a4d8-…", "up_ms": 86410250, "span_ms": 10003, "ago_ms": 0,
+{"format": 1, "machine": "core-2", "incarnation": "0f1e2d3c…", "boot": "2c91a4d8-…", "up_ms": 86410250, "span_ms": 10003, "ago_ms": 0,
  "node": {"cpu": 312, "mem": 640, "mem_kib": 65536000, "data": 410,
           "rd": 1200000, "wr": 5200000, "rx": 900000, "tx": 450000},
  "vms": {"shop": {"cpu": 87, "mem_kib": 8388608, "rd": 0, "wr": 40960,
@@ -52,6 +54,8 @@ was given. `rd`, `wr`, `rx` and `tx` are bytes per second over the span. What co
 be read is left out, never written as 0. `ago_ms` is how long ago the span ended, by the
 machine's steady clock, for a report that had to wait: 60,000 at most. `up_ms` is how long
 the machine had been up at that moment, so that a report that was sent twice counts once.
+`incarnation` is which joining of the cluster the machine is by, 16 bytes in hex, as its
+certificates name it.
 
 | Figure | Read from |
 |---|---|
@@ -66,14 +70,20 @@ those ports, and its only connection off the machine is to Felix, over mutual TL
 ### `figures`
 
 A system workload ([0019](../decisions/0019-system-programs-namespace.md)). It reads
-`sys.figures`, and the lists of which VMs are on which machine that `vm-placement`
-writes. It takes a report only if the publisher that the broker recorded is that
-machine, and a VM's figures in it only if the VM is placed there. It writes one output
-for a view, with these keys:
+`inputs.figures`, and where each VM is, which `vm-placement` writes. It takes a report only if
+the publisher that the broker recorded is that machine, and a VM's figures in it only if
+the VM is placed there. It writes its default output, `out`, which is its view as well, with
+the keys below.
+
+A publisher is Felix's principal, a hash of the issuer's name and of
+`nl/<machine>/<incarnation>/figures`
+([0009](../decisions/0009-node-tokens-from-felix-exchange.md)). The workload makes the same
+hash from the report's own words and compares, so it needs no list of machines. Its one
+setting is `issuer`, the issuer's name.
 
 | Key | Holds | Kept |
 |---|---|---|
-| `node/<machine>/now`, `vm/<owner>/<name>/now` | The last report's figures and its time | While it exists |
+| `node/<machine>/now`, `vm/<owner>/<name>/<made>/now` | The last report's figures and its time | Until a day without a report, or the VM is deleted |
 | `…/m/2026-12-24T21` | The 60 minutes of an hour: the average and the highest of each | 24 hours |
 | `…/h/2026-12-24` | The 24 hours of a day: the same | 35 days |
 | `…/d/2026-12` | The days of a month: the same | 2 years |
@@ -81,30 +91,36 @@ for a view, with these keys:
 Hours, days and months are in UTC. Each value is written again when a step of it is
 over: an hour's each minute, a day's each hour, a month's each day. So the graph of the
 last hour is a minute behind at most. The last time is two minutes after its end, when
-no report that waited can still be about it. An average counts each report for the time
-it spans, and a day's comes from the reports and not from its hours' averages. Views leave the cache by a
-time to live, as answers to calls do
-([felixd](https://github.com/GetFelix/felixd/blob/main/docs/proposals/457-requests-with-answers.md)).
+no report that waited can still be about it. One step writes 64 of them at most, so in a
+large cluster some come a few reports later. An average counts each report for the time
+it spans, and a day's comes from the reports and not from its hours' averages. The workload deletes a
+view when its time is over, since felixd has no time to live for a view's keys. It looks
+once an hour.
 A gap in the reports is a gap in the graph.
 
-A VM that moves keeps its key, so its graph goes on. A name that is given to a new
-VM starts a new one: the key ends in the offset of the VM's create decision, left out
-of the table above.
+A VM that moves keeps its key, so its graph goes on. `<made>` is the offset of the decision
+that made the VM, so a name that is given to a new VM starts a new graph. `<owner>` is the
+principal that asked for it, with every byte but `a-z`, `0-9`, `-` and `.` as `_` and two hex
+digits, as the name service writes one.
 
 **Room.** A cluster with 1,000 VMs holds about 200 MB of these in the cache, one with
 30 VMs about 6 MB. Reports of 32 machines come to about 3 KB a second.
 The minutes cost more, since an hour's value is written whole each time: up to 60 KB a
 second with 1,000 VMs, before the log is compacted.
 
+The state is about 13 KB for each VM in a snapshot, and three times that in memory, so a
+cluster with 1,000 VMs needs a limit of 256 MiB instead of felixd's 64. A step with 50 VMs in
+its report takes 17 million of the default 50 million fuel.
+
 ### Who may read
 
 | Who | What | Grant |
 |---|---|---|
-| Somebody of a tenant | The figures of its VMs | `cache.read` on the keys under `vm/<owner>/` |
-| An operator | Everything | `cache.read` on the cache |
+| Somebody of a tenant | The figures of its VMs | `cache.read` on the keys under `figures/out/vm/<owner>/` |
+| An operator | Everything | `cache.read` on the keys under `figures/out/` |
 
 A tenant can't read a machine's figures, since they show what the other tenants do.
-`sys.figures` is read by the two workloads and nobody else.
+`inputs.figures` is read by the two workloads and nobody else.
 
 `fx top` shows what is busiest now, and `fx cat /node/core-2/figures` and
 `/vm/shop/figures` the last hour. In Mission Control the graphs on Stats, on a machine's
@@ -121,9 +137,10 @@ Another system workload. A rule is a request like any other, for the types
           "tell": "oncall", "again_s": 14400}}
 ```
 
-- **`of`** is a machine, a VM, or all machines or all of the owner's VMs. A rule about
-  VMs is held against those of whoever set it and needs only the grant `alert.set`;
-  one about machines also needs `node.view` on them ([admission](admission.md)).
+- **`of`** is a machine, a VM, or all machines or all VMs: `node/core-2`, `vm/shop`,
+  `node/*`, `vm/*`. A rule about VMs needs the grant `alert.set`, one about machines
+  `node.view`. Whatever a rule about VMs names, it is only ever held against the VMs of who
+  set it.
 - **`figure`** is one of the report's, or `quiet`: seconds since the last report. A
   machine that is off sends nothing, so `alerts` sets its alarm to the moment at which
   the next machine would count as quiet.
@@ -140,10 +157,22 @@ Another system workload. A rule is a request like any other, for the types
 - **Many at once.** What starts within 30 seconds goes out as one message for each
   target. A switch that fails would otherwise send one for every machine behind it.
 
-Its output `alert` has each start, end and message, so `fx why` can say why somebody
-was woken, and which reports it rested on for as long as those are kept. Its view
-`firing` is the list that Mission Control shows on Overview. The rules, who set them and
+Its output `out` has each start, repeat and end, keyed `<owner>/<rule>/<of>`, with the
+figure's value and the time, so `fx why` can say why somebody was woken, and which report
+it rested on for as long as that is kept. Its view `firing` has the same keys and is the
+list that Mission Control shows on Overview. The output `message` is what a target is to
+be told, 100 alerts at most and how many more there were. Nothing sends it yet. The rules, who set them and
 who changed them are admission's decisions.
+
+An alert about a figure stays on the list while nothing new is known of it, since missing is
+never 0 (F3). It is over with the next report that says so, with the VM, or with the rule. A
+machine that says nothing for 30 days is no longer counted, and what was told of it is over.
+
+After an outage of `alerts` itself the alarm goes off at once, before the reports of that
+time are read, and every machine would seem quiet. So when the newest report it knows is
+more than a minute old, it waits for 30 seconds, and again for as long as there are more to
+read. Nothing that it reads meanwhile sets the alarm to an earlier time. If there are none, they are quiet. Where all machines are off at the same moment, the
+alert comes those 30 seconds later.
 
 Before a rule is sent, the page shows when it would have gone off in the last 24 hours,
 from the minutes in the view. It is the same function that `alerts` runs, over
@@ -216,12 +245,18 @@ minutes in place of reports, so a peak shorter than one may be missed.
 3. The service in the image, with its port rules. Needs Felix in the image (step 1 of the
    plan) and a way to publish as the machine: a certificate, a token and a renewal helper
    of its own. The service itself is built.
-4. The two workloads. Needs felixd's SDK and the alarm. Without the time to live, views
-   are deleted by the workload.
+4. The two workloads, on felixd's workload contract 0.5. Built and run in felixd's runtime.
+   `alerts` starts only on a felixd that has the alarm
+   ([proposal](https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md)):
+   without it nobody would hear of a machine that is off, so it stops. Left: their
+   place in a cluster.
 5. Graphs and `fx top` on real figures.
-6. Messages. Needs web calls.
+6. Messages: a request for each record of `message`. Needs web calls.
 7. `nl-vm-driver`'s metrics port: each VM's slot, vCPUs, disks and network, by the names in
-   the service's `reader::driver`.
+   the service's `reader::driver`. Built (`--metrics 127.0.0.1:PORT`): disks from QMP's
+   `query-blockstats` without the firmware's flash, network from each tap's counters in
+   `/sys/class/net`. Left: its place in the compute image (the port, the driver's filter
+   and Landlock, and `nl-figures`' `--port vm-driver=`), with `nl-figures` there.
 
 ## Open questions
 

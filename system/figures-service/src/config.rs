@@ -3,15 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 
-use felix_client::Seed;
+use nl_machine_felix::{Felix, incarnation};
 
 use crate::machine::Places;
 use crate::services::Service;
 
 pub const USAGE: &str = "\
-usage: nl-figures [--data DIR] [--slots DIR] [--port SERVICE=ADDR]... [--print]
+usage: nl-figures [--print] [--data DIR] [--slots DIR]
+                  [--port SERVICE=ADDR]...
 
   --data DIR            the data partition, whose size is reported
   --slots DIR           the control group that holds one group for each VM slot
@@ -19,31 +19,21 @@ usage: nl-figures [--data DIR] [--slots DIR] [--port SERVICE=ADDR]... [--print]
                         felixd or vm-driver
   --print               write each report to standard output, and none to Felix
 
-From the environment: FELIXD_NODE_ID, the machine's name, and FELIX_BROKERS,
+From the environment: FELIXD_NODE_ID, the machine's name,
+NINELIVES_INCARNATION, which joining of the cluster it is by, and FELIX_BROKERS,
 FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE, FELIX_CA_FILE,
 FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE as felixd has them.
-FELIX_NAMESPACE is the namespace that sys.figures is in, `system` if not given.";
+FELIX_NAMESPACE is the namespace that inputs.figures is in, `system` if not given.";
 
 #[derive(Debug)]
 pub struct Config {
     pub machine: String,
+    /// Empty with `--print` if none was given.
+    pub incarnation: String,
     pub places: Places,
     pub ports: BTreeMap<Service, SocketAddr>,
     /// `None` with `--print`.
     pub felix: Option<Felix>,
-}
-
-/// How to reach Felix.
-#[derive(Debug, Clone)]
-pub struct Felix {
-    pub brokers: Vec<Seed>,
-    pub server_name: String,
-    pub tenant: String,
-    pub namespace: String,
-    pub token_file: PathBuf,
-    pub ca_file: PathBuf,
-    /// The certificate and its key.
-    pub identity: Option<(PathBuf, PathBuf)>,
 }
 
 impl Config {
@@ -70,38 +60,18 @@ impl Config {
                 _ => return Err(format!("no argument is called {arg}")),
             }
         }
-        let env = |key: &str| env(key).filter(|value| !value.is_empty());
-        let must = |key: &str| env(key).ok_or(format!("{key} is not set"));
-        let felix = || {
-            let brokers = must("FELIX_BROKERS")?;
-            let brokers = brokers.split(',').map(|b| b.trim().parse());
-            let cert = env("FELIX_CLIENT_CERT_FILE").map(PathBuf::from);
-            let key = env("FELIX_CLIENT_KEY_FILE").map(PathBuf::from);
-            Ok::<_, String>(Felix {
-                brokers: brokers
-                    .collect::<Result<_, _>>()
-                    .map_err(|e| format!("FELIX_BROKERS: {e}"))?,
-                server_name: must("FELIX_SERVER_NAME")?,
-                tenant: must("FELIX_AUTH_TENANT")?,
-                namespace: env("FELIX_NAMESPACE").unwrap_or_else(|| "system".to_owned()),
-                token_file: must("FELIX_AUTH_TOKEN_FILE")?.into(),
-                ca_file: must("FELIX_CA_FILE")?.into(),
-                identity: match (cert, key) {
-                    (Some(cert), Some(key)) => Some((cert, key)),
-                    (None, None) => None,
-                    _ => {
-                        return Err("FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE \
-                                    need each other"
-                            .to_owned());
-                    }
-                },
-            })
-        };
         Ok(Config {
-            machine: must("FELIXD_NODE_ID")?,
+            machine: env("FELIXD_NODE_ID")
+                .filter(|name| !name.is_empty())
+                .ok_or("FELIXD_NODE_ID is not set")?,
+            // Without it nobody takes its reports (F1).
+            incarnation: match incarnation(&env) {
+                Err(_) if print => String::new(),
+                id => id?,
+            },
             places,
             ports,
-            felix: if print { None } else { Some(felix()?) },
+            felix: if print { None } else { Some(Felix::from(env)?) },
         })
     }
 }

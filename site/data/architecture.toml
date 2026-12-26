@@ -81,13 +81,13 @@ admit-vms = { is = "built", since = 2026-12-26, see = ["system/admission", "docs
 admit-machines = { is = "built", since = 2026-12-26, see = ["system/admission", "docs/components/admission.md", "0031"] }
 decisions = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/records.md", "scripts/mission_control_live.py"] }
 scheduler = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/workloads/scheduler/README.md", "https://github.com/GetFelix/felixd/blob/main/crates/felixd/tests/scheduler.rs"] }
-placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "docs/components/vm-placement.md"] }
-addresses = { is = "built", since = 2026-12-25, see = ["plugins/ipam", "docs/components/guest-leases.md"] }
+placement = { is = "built", since = 2026-12-25, see = ["plugins/vm-placement", "system/controllers/vm-placement", "docs/components/vm-placement.md"] }
+addresses = { is = "built", since = 2026-12-25, see = ["plugins/ipam", "system/controllers/ipam", "docs/components/guest-leases.md"] }
 copies = { is = "built", since = 2026-12-25, see = ["plugins/volume-copies", "0022"] }
 restart = { is = "built", since = 2026-12-25, see = ["plugins/vm-ha", "docs/components/vm-ha.md"] }
 backups = { is = "built", since = 2026-12-25, see = ["plugins/vm-backup/src/controller.rs", "docs/components/vm-backup.md"] }
-apps-library = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "library/src/state.rs"] }
-figures = { is = "built", since = 2026-12-25, see = ["system/figures", "system/figures-service"] }
+apps-library = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "library/src/state.rs", "system/library"] }
+figures = { is = "built", since = 2026-12-25, see = ["system/figures", "system/figures-service", "system/figures-workloads"] }
 core-only = { is = "decided", since = 2026-12-23, see = ["0019", "0018"] }
 # Programs
 program = { is = "runs", since = 2026-11-14, see = ["https://github.com/GetFelix/felixd/blob/main/docs/contract.md", "scripts/smoke_cluster.py"] }
@@ -103,11 +103,11 @@ rust-kit = { is = "decided", since = 2026-12-25, see = ["https://github.com/GetF
 own-names = { is = "built", since = 2026-12-25, see = ["0026", "https://github.com/GetFelix/felixd/blob/main/crates/core/src/guest_names.rs"] }
 effects = { is = "decided", since = 2026-12-25, see = ["0027", "https://github.com/GetFelix/felixd/blob/main/docs/proposals/455-web-calls.md"] }
 # Apps
-library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfelix", "scripts/mission_control_live.py"], news = "Four workloads can be started from the library." }
+library-entry = { is = "runs", since = 2026-12-25, see = ["library/entries/getfelix", "scripts/mission_control_live.py"], news = "All nine workloads in the library can be started." }
 part-stream = { is = "runs", since = 2026-12-25, see = ["tools/start", "scripts/mission_control_live.py"] }
 part-container = { is = "decided", since = 2026-12-25, see = ["0028", "docs/components/app-runner.md"] }
 part-system = { is = "built", since = 2026-12-24, see = ["plugins/vm-driver", "plugins/vm-qemu"] }
-updates = { is = "built", since = 2026-12-25, see = ["library/src/drive.rs", "docs/components/apps.md"] }
+updates = { is = "built", since = 2026-12-26, see = ["library/src/drive.rs", "system/controllers/apps", "docs/components/apps.md"] }
 web-gateway = { is = "decided", since = 2026-12-25, see = ["docs/components/web-gateway.md", "#548"] }
 web-to-program = { is = "decided", since = 2026-12-25, see = ["0027", "docs/components/web-gateway.md"] }
 web-to-vm = { is = "decided", since = 2026-12-25, see = ["0030"] }
@@ -140,11 +140,11 @@ ceph = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and
 vm-card = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/taps.rs", "docs/components/guest-network.md"] }
 bridge = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src", "#483"] }
 vlan = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/devices.rs", "#483"] }
-tunnel = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/private-tunnel"] }
+tunnel = { is = "built", since = 2026-12-26, see = ["plugins/net-bridge/src/devices/tunnel.rs", "system/tunnel", "docs/components/tunnel.md", "0032"] }
 home-lan = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/lan-bridge"] }
-address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "#576"] }
+address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "system/controllers/ipam", "#576"] }
 address-answer = { is = "built", since = 2026-12-24, see = ["plugins/guest-dhcp/src", "#489"] }
-guest-rules = { is = "decided", since = 2026-12-23, see = ["docs/components/guest-network.md", "#346"] }
+guest-rules = { is = "built", since = 2026-12-26, see = ["init/src/firewall/guests.rs", "#346"] }
 router-vm = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and-networks.md", "0032"] }
 vm-rules = { is = "proposed", since = 2026-12-19, see = ["#340"] }
 # Plugins
@@ -413,7 +413,7 @@ id = "deciders"
 at = "admission"
 lane = "decide"
 today = "Admission decides for programs today, and a scheduler can place them. For VMs, disks and addresses the rules are written and tested, and the programs that will run them aren’t."
-records = ["0018", "0019", "0031"]
+records = ["0018", "0019", "0031", "0036"]
 read = [
   { name = "VM placement", file = "docs/components/vm-placement.md" },
   { name = "Figures and alerts", file = "docs/components/figures.md" },
@@ -503,7 +503,7 @@ rows = [
 id = "apps"
 at = "web-gateway"
 lane = "ask"
-today = "Eight library entries are written and four can be started, each as one program. Apps made of several programs come later, and so does opening one to a browser."
+today = "All nine library entries can be started, each as one program. Apps made of several programs come later, and so does opening one to a browser."
 records = ["0024", "0025", "0027", "0030"]
 read = [
   { name = "The workload library", file = "docs/workload-library.md" },
@@ -645,8 +645,8 @@ after = "Through one jailed QEMU storage process per volume. Nothing is mounted.
 id = "networks"
 at = "bridge"
 lane = "do"
-today = "The code for bridges, VLANs and guest addresses is written, and no cluster uses it yet. The tunnel, the home LAN and the guest rules are designed."
-records = ["0032"]
+today = "The code for bridges, VLANs, the tunnel, guest addresses and the guest rules is written, and no cluster uses it yet. The home LAN is designed."
+records = ["0023", "0032"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },
   { name = "What a guest may do", file = "docs/components/guest-network.md" },
@@ -655,7 +655,7 @@ read = [
 ]
 [[parts.blocks]]
 rows = [
-  { boxes = [{ id = "vm-card", name = "A VM’s card", text = "Can use only the hardware address it was given. The same rule for its network address is designed." }] },
+  { boxes = [{ id = "vm-card", name = "A VM’s card", text = "Can use only the hardware address and the network address it was given." }] },
   { arrows = ["down"] },
   { boxes = [{ id = "bridge", name = "A bridge per network", code = "nl-net-bridge", text = "Made by one small service, the only one that makes them" }] },
   { arrows = ["down", "down", "down"] },
@@ -803,7 +803,7 @@ steps = [
 ]
 [[parts.blocks]]
 title = "Kept offline"
-text = "Five root keys: cluster, internal, Raft, issuer and storage. Each does one job, so a worker can’t pass for a core machine. A sixth, for people, comes with sign-in."
+text = "Six root keys: cluster, internal, Raft, issuer, storage and credentials. Each does one job, so a worker can’t pass for a core machine. A seventh, for people, comes with sign-in."
 rows = [
   { boxes = [
     { id = "security-log", name = "Security log", text = "every join and change, signed by the issuer; not on the log yet" },

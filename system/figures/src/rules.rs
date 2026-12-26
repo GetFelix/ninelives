@@ -7,9 +7,10 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Figure;
+use crate::{Figure, is_name};
 
 /// With nothing known for longer than this, what was about to start or to end
 /// starts over: nobody can say that it went on.
@@ -21,7 +22,7 @@ const MAX_FOR_S: u64 = 86_400;
 const AGAIN_S: std::ops::RangeInclusive<u64> = 600..=604_800;
 
 /// What a rule watches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Watch {
     Figure(Figure),
     /// Seconds since the last report.
@@ -29,13 +30,13 @@ pub enum Watch {
 }
 
 /// Machines or VMs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Node,
     Vm,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     pub kind: Kind,
     /// The one it is about, or none for all there are.
@@ -139,16 +140,8 @@ impl Rule {
     }
 }
 
-pub fn is_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && !name.starts_with('-')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
 /// What there is to tell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     /// It has been over the limit for long enough, since then.
     Start { since_ms: u64 },
@@ -158,7 +151,7 @@ pub enum Event {
     End { since_ms: u64, until_ms: u64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 enum At {
     #[default]
     Under,
@@ -171,7 +164,7 @@ enum At {
 }
 
 /// One rule about one machine or VM.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct State {
     at: At,
     /// The end of the last span that said something.
@@ -318,7 +311,7 @@ impl State {
 /// Events that wait to go out, so that what starts together is one message for
 /// each target. A switch that fails would otherwise send one for every machine
 /// behind it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Together<T> {
     waiting: BTreeMap<String, (u64, Vec<T>)>,
 }

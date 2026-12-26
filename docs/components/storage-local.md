@@ -169,6 +169,17 @@ it no longer, the step `keep` takes the mark off, if there is room for the whole
 The observed entry says whose it is too, and its state can be `ended`, emptied for the
 room or because its time was over, or `unmade`.
 
+**A volume that is lost.** A machine that is installed again under its old name, or whose
+volumes partition is new, has no file and no record of the volumes it had. To the store
+that looks like a volume never made. The driver knows better: the observed entry holds the
+desired version it last acted on, on the log, and a volume's first step is its create. So
+with nothing on the disk and a step done before, the state is `lost` and no step is taken.
+Its VM doesn't start. An empty disk would let the guest start on nothing, and the next
+backup would replace the good ones. The same goes for a record without its file. A file
+without its record is the other way round: it may be all that is left of somebody's disk,
+so the store refuses a create with `Unrecorded`, and no sweep takes the file. The ways on
+are a person's: delete the volume, or make another from a backup.
+
 ## Invariants
 
 - **L1.** No descriptor leaves `nl-storage-local` but over the attach
@@ -182,6 +193,8 @@ room or because its time was over, or `unmade`.
 - **L6.** While a descriptor that can write a volume is open anywhere on the
   machine, no other is handed for it, and the volume is neither rolled back
   nor deleted.
+- **L7.** A volume that was made is never made again. Where its record, its file or
+  both are gone, nothing takes their place, and it is reported `lost`.
 
 ## Failure modes
 
@@ -191,6 +204,9 @@ room or because its time was over, or `unmade`.
 | The VM driver restarts while QEMU runs | QEMU keeps its descriptors; the new driver adopts QEMU (NineLives PR 464) and opens nothing | Attachment is QEMU's descriptors, not a session |
 | The VM driver loses track of a QEMU that still runs | A second start's `open` is refused `in use`, and its start fails until that QEMU ends | L6 |
 | An old driver claim tries to open after a new one did | Refused `fenced`; the driver drains | L3 |
+| The machine's volumes partition is new, or a record or a file is gone | The volume is `lost`; its VM doesn't start | L7. Data that is gone is said to be gone |
+| One volume's record can't be read | That volume is refused and its room stays taken; every other goes on | One bad file is one VM's trouble |
+| Power fails in a create | The file is filled under a name of its own, and gets the volume's name after the record is written. What had no record goes at the next start | Nothing half made is ever a disk |
 | `nl-storage-local` restarts mid-request | The driver's request fails and is tried again; an `open` recorded but not sent is harmless, since the next one is at the same epoch | Opens are idempotent per epoch |
 
 ## Security

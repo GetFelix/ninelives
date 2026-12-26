@@ -223,10 +223,10 @@ async fn a_vm_by_request_runs_and_goes() {
     let dir = std::env::temp_dir().join(format!("nl-vm-controller-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let volumes = VolumePlugin {
-        volumes: StoreVolumes(Arc::new(Mutex::new(Store::open(&dir, 8 << 30).unwrap()))),
-        host: "a".to_owned(),
-    };
+    let volumes = VolumePlugin::new(
+        StoreVolumes(Arc::new(Mutex::new(Store::open(&dir, 8 << 30).unwrap()))),
+        "a".to_owned(),
+    );
     let vms = VmPlugin::new(OneVm::default(), machine());
     let mut c = Cluster::default();
 

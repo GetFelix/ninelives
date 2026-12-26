@@ -121,6 +121,10 @@ fn vm() -> Value {
     })
 }
 
+fn nas() -> Value {
+    json!({"kind": "nfs", "address": "10.0.0.5", "path": "/volume1/vms"})
+}
+
 fn network() -> Value {
     json!({"kind": "private", "subnet": "10.20.0.0/24", "pool": ["10.20.0.10", "10.20.0.250"]})
 }
@@ -174,6 +178,8 @@ fn every_type_needs_its_own_grant() {
         ("vm/restart", "db", json!({"how": "clean"})),
         ("vm/delete", "db", json!({"volumes": "keep"})),
         ("volume/create", "pgdata", json!({"size_gib": 20})),
+        ("storage/add", "nas", nas()),
+        ("storage/remove", "nas", json!({})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
         ("volume/snapshot", "pgdata", json!({"name": "monday"})),
         ("volume/rollback", "pgdata", json!({"name": "monday"})),
@@ -462,6 +468,7 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
     for rule in TYPES {
         // An order to use a copy is volume-copies' to carry out.
         let its = (rule.kind.starts_with("ninelives:vm/")
+            || rule.kind.starts_with("ninelives:storage/")
             || rule.kind.starts_with("ninelives:volume/"))
             && rule.kind != "ninelives:volume/use-copy@1";
         assert_eq!(its, placement::TYPES.contains(&rule.kind), "{}", rule.kind);
@@ -1429,6 +1436,56 @@ fn a_backup_needs_its_vms_grant_and_a_schedule_that_can_run() {
 
 /// Only an operator with `volume.force` may tell volume-copies to use a copy
 /// that may lack writes, and only saying the holder's machine is off.
+/// Who adds a box says where its password goes, so that takes a grant on the
+/// password; and each volume on a box one on the box.
+#[test]
+fn a_storage_box_needs_a_grant_for_its_password_and_for_each_volume() {
+    let san = json!({"kind": "iscsi", "address": "10.0.0.6", "target": "iqn.x:vms",
+        "user": "nl", "credential": "san-login"});
+    let mut admission = Admission::new(&[
+        (
+            ANA,
+            &[
+                "storage.add=.*",
+                "credential.use=san-.*",
+                "storage.use=nas",
+                "vm.create=.*",
+                "volume.create=.*",
+            ],
+        ),
+        (BEN, &["storage.add=.*", "vm.create=.*", "volume.create=.*"]),
+    ]);
+    assert_eq!(admission.ask(BEN, "storage/add", "nas", nas()), "ok");
+    let bens = admission.all(BEN, "storage/add", "san", san.clone());
+    assert_eq!(word(&bens[0]), "no_grant");
+    assert!(detail(&bens[0]).contains("credential.use on san-login"));
+    assert_eq!(admission.ask(ANA, "storage/add", "san", san), "ok");
+    let on = |name: &str| json!({"size_gib": 10, "storage": {"name": name}});
+    let boot = |name: &str| {
+        json!({"vcpus": 1, "memory_mib": 512, "disks": [{"size_gib": 10, "boot": true,
+            "storage": {"name": name}}]})
+    };
+    for (who, name, word) in [
+        (ANA, "nas", "ok"),
+        (ANA, "san", "no_grant"),
+        (BEN, "nas", "no_grant"),
+    ] {
+        let key = format!("{name}-{}", &who[2..]);
+        assert_eq!(admission.ask(who, "volume/create", &key, on(name)), word);
+        assert_eq!(admission.ask(who, "vm/create", &key, boot(name)), word);
+    }
+    let both = json!({"size_gib": 10, "storage": {"name": "nas"}, "on": {"machine": "a"}});
+    assert_eq!(
+        admission.ask(ANA, "volume/create", "x", both),
+        "invalid_body"
+    );
+    let by_name = json!({"kind": "nfs", "address": "nas.lan", "path": "/vms"});
+    assert_eq!(
+        admission.ask(ANA, "storage/add", "x", by_name),
+        "invalid_body"
+    );
+}
+
 #[test]
 fn using_a_copy_needs_the_force_grant_and_the_operators_word() {
     let mut admission = Admission::new(&[(ANA, &["volume.force=pg.*"])]);

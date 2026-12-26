@@ -31,6 +31,7 @@ fn record(volume: &Volume) -> Record {
         image: cleaned(&volume.image),
         host: cleaned(&volume.host),
         twice: volume.copies > 1,
+        storage: cleaned(&volume.storage),
         vm: cleaned(&volume.vm),
         deleting: volume.deleting,
         refused: cleaned(&volume.refused),
@@ -91,7 +92,18 @@ mod tests {
             r#"{"format":1,"copies":2,"id":"v9","length":1,"made":9,"owner":"ann"}"#,
         )]));
         let vault = kept.volumes[0].record.clone().unwrap();
+        assert_eq!(vault.storage, None);
         assert_eq!((vault.twice, vault.host), (true, None));
+    }
+
+    #[test]
+    fn a_volume_on_a_storage_box_names_it() {
+        let kept = super::kept(&found(&[(
+            "scans",
+            r#"{"format":1,"id":"v9","length":1,"made":9,"owner":"ann","storage":"nas"}"#,
+        )]));
+        let scans = kept.volumes[0].record.clone().unwrap();
+        assert_eq!(scans.storage.as_deref(), Some("nas"));
     }
 
     #[test]

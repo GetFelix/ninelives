@@ -65,6 +65,8 @@ fn network(name: &str, vlan: u16) -> Record {
 fn said(host: &str, resource: &str, status: &Value) -> Record {
     let (stream, plugin) = if resource.starts_with("vm-qemu.") {
         ("obs.vm-qemu", "vm-qemu")
+    } else if resource.starts_with("storage-box.") {
+        ("obs.storage-box", "storage-box")
     } else {
         ("obs.storage-local", "storage-local")
     };
@@ -111,6 +113,12 @@ fn lease(vm: &str, mac: &str) -> Record {
     }
 }
 
+/// `host` runs the service for storage boxes.
+fn reaches_boxes(host: &str) -> Record {
+    let boxes = json!({"incarnation": INC, "kinds": ["nfs", "iscsi"]});
+    said(host, &format!("storage-box.host.{host}"), &boxes)
+}
+
 impl Drivers {
     /// ipam's leases, for a run without it: one for each new first card.
     fn lease(&mut self, out: &[(String, String, String)]) {
@@ -155,6 +163,13 @@ impl Drivers {
                 },
                 (None, _) if key.starts_with(COPY) => json!({"state": "new", "here": false}),
                 (v, true) => json!({"state": "running", "here": v.is_some()}),
+                (v, false) if key.starts_with("storage-box.") => {
+                    // Its entry stays until it is gone.
+                    let Some(v) = v else { continue };
+                    let state = ["present", "deleted"][usize::from(v.get("deleting").is_some())];
+                    json!({"state": state, "length": v["length"], "start": v["start"],
+                        "open": false})
+                }
                 (Some(v), false) => {
                     json!({"state": "present", "length": v["length"], "owner": v["owner"],
                         "snapshots": v["snapshots"], "rolled": v["roll_back"]["number"]})
@@ -191,6 +206,10 @@ fn native(controller: &mut Controller, settings: &Settings, offset: u64, r: &Rec
         Err(NotTaken::Unreadable(why)) => Err(why.to_owned()),
         Err(NotTaken::Input(stream)) => panic!("{stream}"),
     }
+}
+
+fn nas() -> Value {
+    json!({"kind": "nfs", "address": "10.0.0.5", "path": "/vms", "user": 1000})
 }
 
 /// A request of ann's or ben's about one of a few VMs and volumes.
@@ -236,6 +255,10 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
                 body["disks"][0]["bus"] = json!("scsi");
                 body["disks"][1]["bus"] = json!("sata");
             }
+            // And a second disk on a storage box.
+            if at.is_multiple_of(6) {
+                body["disks"][1]["storage"] = json!({"name": "nas"});
+            }
             asked(at, by, "vm/create", &vm, body)
         }
         3 | 4 => {
@@ -258,6 +281,17 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
             // A stop, or a restart with the same ways.
             let kind = ["vm/stop", "vm/restart"][(at / 3) as usize % 2];
             asked(at, by, kind, &vm, how[at as usize % how.len()].clone())
+        }
+        8 if at.is_multiple_of(7) => {
+            let (kind, body) = match roll(3) {
+                0 => ("storage/remove", json!({})),
+                _ => ("storage/add", nas()),
+            };
+            asked(at, by, kind, "nas", body)
+        }
+        8 | 9 if roll(2) == 0 => {
+            let body = json!({"size_gib": 3, "storage": {"name": "nas"}});
+            asked(at, by, "volume/create", &volume, body)
         }
         8 | 9 => asked(at, by, "volume/create", &volume, json!({"size_gib": 3})),
         10 => asked(
@@ -303,7 +337,18 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
     let mut first: VecDeque<Record> = [network("prod", 3000), network("lab", 3001)].into();
     for host in ["a", "b", "c"] {
         first.extend(machine(host, 16, 16_384));
+        first.push_back(reaches_boxes(host));
     }
+    first.push_back(asked(9, "p:ann", "storage/add", "nas", nas()));
+    first.push_back(asked(
+        9,
+        "p:ann",
+        "storage/add",
+        "san",
+        json!({"kind": "iscsi",
+        "address": "fd00::6", "target": "iqn.x:y", "user": "nl", "credential": "san"}),
+    ));
+    let mut boxed = 0;
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
     let (mut quiet, mut stops, mut copied, mut taken) = (0, 0, 0, 0);
     let (mut over, mut fixed, mut gone) = (0, 0, 0);
@@ -314,6 +359,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
             None if roll(12) == 0 => {
                 let host = ["a", "b", "c"][usize::try_from(roll(3)).unwrap()];
                 first.extend(machine(host, 16, 16_384));
+                first.push_back(reaches_boxes(host));
                 first.pop_front().unwrap()
             }
             None if roll(3) > 0 && !drivers.say.is_empty() => drivers.say.pop_front().unwrap(),
@@ -343,6 +389,10 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                     .iter()
                     .filter(|(.., v)| v.contains("\"forgotten\""))
                     .count();
+                boxed += out
+                    .iter()
+                    .filter(|(.., v)| v.contains(r#""provider":"storage-box""#))
+                    .count();
                 fixed += out.iter().filter(|(.., v)| v.contains("/24\"")).count();
                 drivers.told(&out);
                 drivers.lease(&out);
@@ -361,7 +411,10 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
             && over > 9,
         "{answers} {running} {rejected} {quiet} {stops} {copied} {taken} {over}"
     );
-    assert!(fixed > 10 && gone > 0, "{fixed} {gone}");
+    assert!(
+        fixed > 10 && gone > 0 && boxed > 5,
+        "{fixed} {gone} {boxed}"
+    );
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
     assert_eq!(seen, controller.inspect());

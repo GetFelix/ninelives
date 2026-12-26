@@ -26,6 +26,7 @@ mod library;
 mod machines;
 mod networks;
 mod quotas;
+mod storage;
 mod vms;
 mod volumes;
 
@@ -100,6 +101,18 @@ pub const TYPES: &[TypeRule] = &[
         "volume.delete",
         &[],
         volumes::delete,
+    ),
+    rule(
+        "ninelives:storage/add@1",
+        "storage.add",
+        storage::ALSO,
+        storage::add,
+    ),
+    rule(
+        "ninelives:storage/remove@1",
+        "storage.remove",
+        &[],
+        storage::remove,
     ),
     rule(
         "ninelives:image/create@1",
@@ -278,6 +291,7 @@ pub const PROGRAMS: &[Program] = &[
             "wl.images.out",
             "obs.vm-qemu",
             "obs.storage-local",
+            "obs.storage-box",
             // A volume of two copies, and a VM that `vm-ha` started again
             // elsewhere (vm-placement.md, "A volume of two copies").
             "wl.volume-copies.out",
@@ -340,6 +354,7 @@ const READ_BY_PROGRAMS: &[&str] = &[
     "wl.vm-ha.out",
     "obs.vm-qemu",
     "obs.storage-local",
+    "obs.storage-box",
     "obs.storage-replicated",
     "obs.vm-backup",
     "inputs.library",

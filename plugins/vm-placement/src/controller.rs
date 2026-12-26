@@ -18,8 +18,8 @@ use sha2::{Digest as _, Sha256};
 use crate::body::vm_name_ok;
 use crate::pick::Machine;
 use crate::placement::{
-    Answer, COUNTED, Cause, Copied, FORGET, Image, Input, NetAddr, NicOut, Of, Outcome, Output,
-    Placement, where_key,
+    Action, Answer, COUNTED, Cause, Copied, FORGET, Image, Input, NetAddr, NicOut, Of, Outcome,
+    Output, Placement, record, where_key,
 };
 use crate::read::{self, Facts};
 
@@ -29,9 +29,10 @@ pub const DECISIONS: &str = "wl.admission.out";
 pub const NETWORKS: &str = "wl.ipam.out";
 /// The drivers' events, and whose they are. The stream is every machine's,
 /// since a controller's inputs can't grow when a machine joins.
-pub const OBSERVED: [(&str, &str); 2] = [
+pub const OBSERVED: [(&str, &str); 3] = [
     ("obs.vm-qemu", "vm-qemu"),
     ("obs.storage-local", "storage-local"),
+    ("obs.storage-box", "storage-box"),
 ];
 
 /// What the image library writes for other workloads.
@@ -227,7 +228,7 @@ impl Controller {
             return Err(NotTaken::Unreadable("it is over 64 KiB"));
         }
         let done = match read.stream {
-            DECISIONS => self.decided(read)?,
+            DECISIONS => self.decided(settings, read)?,
             NETWORKS => self.network(read)?,
             IMAGES => self.image(read)?,
             COPIES => self.copies(read)?,
@@ -242,7 +243,7 @@ impl Controller {
 
     /// A decision of admission's. Only an accepted request about a VM or a
     /// volume is for this controller.
-    fn decided(&mut self, read: Read) -> Result<Vec<Output>, NotTaken> {
+    fn decided(&mut self, settings: &Settings, read: Read) -> Result<Vec<Output>, NotTaken> {
         let decision: Decision = serde_json::from_slice(read.payload)
             .ok()
             .filter(|d: &Decision| d.format == 1)
@@ -271,9 +272,12 @@ impl Controller {
         {
             return Ok(out);
         }
-        let Some(action) = crate::placement::action(&kind, &decision.body) else {
+        let Some(mut action) = crate::placement::action(&kind, &decision.body) else {
             return Ok(Vec::new());
         };
+        if let Ok(Action::StorageAdd(_, files)) = &mut action {
+            *files = short(&settings.issuer);
+        }
         let (Some(name), Some(by)) = (decision.key, decision.requester) else {
             return Err(NotTaken::Unreadable("a request without a key or who asked"));
         };
@@ -578,6 +582,17 @@ pub fn principal(issuer: &str, host: &str, incarnation: &str, plugin: &str) -> O
     Some(out)
 }
 
+/// What the cluster's files on a storage box start with: another cluster may
+/// use the same share, and has another issuer.
+fn short(issuer: &str) -> String {
+    let mut out = String::with_capacity(8);
+    for b in Sha256::digest(issuer.as_bytes()).iter().take(4) {
+        // Writing to a String can't fail.
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 fn written(output: Output) -> Written {
     let (to, key, value) = match output {
         Output::Desired { key, value } => (To::Desired, key, value),
@@ -612,6 +627,7 @@ fn written(output: Output) -> Written {
             let value = json!({"format": 1, "number": number, "machine": machine});
             (To::Out, format!("start/{id}"), Some(bytes(&value)))
         }
+        Output::Storage { name, shown } => (To::Out, format!("storage/{name}"), record(shown)),
         Output::Ha { vm, ha } => (To::Out, format!("ha/{vm}"), ha.map(|h| h.write())),
     };
     Written { to, key, value }
@@ -648,6 +664,7 @@ fn answer(a: &Answer) -> Vec<u8> {
         Of::Copy => "copy",
         Of::Quota => "quota",
         Of::Machine => "machine",
+        Of::Storage => "storage",
     };
     said.insert(of.to_owned(), a.name.as_str().into());
     let mut on = |host: &str| said.insert("host".to_owned(), host.into());

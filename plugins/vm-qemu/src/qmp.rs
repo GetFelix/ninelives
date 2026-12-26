@@ -52,7 +52,27 @@ pub enum Command {
     /// Makes [`SCREEN_FD`] a client of the VNC server, with no password:
     /// the descriptor is the only way in (vm-console.md).
     AddScreenClient,
+    /// Each block device's counters, for the VM's figures (figures.md).
+    QueryBlockstats,
 }
+
+/// A disk added to a running guest, at its place in the VM's spec: its node
+/// names are the start's own (`disk<index>`), its fd set is
+/// [`HOT_FDSETS`] plus that place, and its port is `hp<index>`
+/// ([`crate::HOT_PORTS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotDisk {
+    pub index: usize,
+    /// Its volume, kept in QEMU as the fd set's note: an attach that got part
+    /// of the way may have left another volume's disk at this place.
+    pub volume: String,
+    pub serial: String,
+    pub read_only: bool,
+}
+
+/// Where the fd sets of disks added while the guest runs start: above every
+/// fd the start passes, whose numbers are its sets'.
+pub const HOT_FDSETS: usize = 100;
 
 /// The name the screen's descriptor goes by between `getfd` and
 /// `add_client`, which takes it.
@@ -69,6 +89,7 @@ impl Command {
             Self::Quit => "quit",
             Self::GetScreenFd => "getfd",
             Self::AddScreenClient => "add_client",
+            Self::QueryBlockstats => "query-blockstats",
         }
     }
 
@@ -89,6 +110,7 @@ impl Command {
             }
             Self::Capabilities
             | Self::QueryStatus
+            | Self::QueryBlockstats
             | Self::SystemPowerdown
             | Self::Stop
             | Self::Cont
@@ -223,6 +245,11 @@ pub enum RunState {
     Running,
     Paused,
     Shutdown,
+    /// A disk's write failed with no room on the host (`werror=enospc`,
+    /// virtio-blk's default): QEMU stopped the guest and keeps the request.
+    /// `cont` tries it again, and stops the guest again if there is still
+    /// no room.
+    IoError,
     /// The guest crashed (with a pvpanic device) or QEMU hit an internal
     /// error.
     Failed,
@@ -240,7 +267,8 @@ impl RunState {
             "running" => Self::Running,
             "paused" | "suspended" => Self::Paused,
             "shutdown" => Self::Shutdown,
-            "guest-panicked" | "internal-error" | "io-error" => Self::Failed,
+            "io-error" => Self::IoError,
+            "guest-panicked" | "internal-error" => Self::Failed,
             other => Self::Other(short(other)),
         })
     }
@@ -356,6 +384,130 @@ impl<S: Read + Write> Session<S> {
         }
     }
 
+    /// Adds a volume's disk to the running guest (volumes-and-networks.md,
+    /// "Attaching while a VM runs"): `add-fd` with `file` as `SCM_RIGHTS`,
+    /// `blockdev-add` over that fd set as the start's command line opens a
+    /// disk, then `device_add` of a virtio disk on its own hot-plug port.
+    /// QEMU keeps its own copy of `file`; the caller's can be closed.
+    pub fn attach_disk(&mut self, file: BorrowedFd<'_>, disk: &HotDisk) -> Result<(), QmpError>
+    where
+        S: AsFd,
+    {
+        let i = disk.index;
+        let set = HOT_FDSETS.saturating_add(i);
+        let ro = disk.read_only;
+        // A step tried again after it got part of the way: what QEMU has
+        // already is not added twice, which it would refuse.
+        // By its place alone another volume's would pass for this one: a disk
+        // of an entry that was given in part, whose successor names others.
+        let sets = self.send_with_fd("query-fdsets", serde_json::json!({}), None)?;
+        let there = sets.as_array().into_iter().flatten();
+        let theirs = there
+            .filter(|s| s.get("fdset-id").and_then(Value::as_u64) == u64::try_from(set).ok())
+            .filter_map(|s| s.get("fds").and_then(Value::as_array))
+            .flatten()
+            .any(|fd| fd.get("opaque").and_then(Value::as_str) != Some(disk.volume.as_str()));
+        if theirs {
+            return Err(QmpError::Message("another disk is at that place"));
+        }
+        let peripherals = self.send_with_fd(
+            "qom-list",
+            serde_json::json!({"path": "/machine/peripheral"}),
+            None,
+        )?;
+        let device = format!("disk{i}-dev");
+        let named = |v: &Value, key: &str, name: &str| {
+            v.as_array().is_some_and(|all| {
+                all.iter()
+                    .any(|e| e.get(key).and_then(Value::as_str) == Some(name))
+            })
+        };
+        if named(&peripherals, "name", &device) {
+            return Ok(());
+        }
+        let nodes = self.send_with_fd(
+            "query-named-block-nodes",
+            serde_json::json!({"flat": true}),
+            None,
+        )?;
+        if named(&nodes, "node-name", &format!("disk{i}")) {
+            return self.add_device(disk);
+        }
+        self.send_with_fd(
+            "add-fd",
+            serde_json::json!({"fdset-id": set, "opaque": disk.volume}),
+            Some(file),
+        )?;
+        self.send_with_fd(
+            "blockdev-add",
+            serde_json::json!({
+                "driver": "raw", "node-name": format!("disk{i}"), "read-only": ro,
+                "discard": "unmap",
+                "file": {"driver": "file", "node-name": format!("disk{i}-file"),
+                    "filename": format!("/dev/fdset/{set}"), "cache": {"direct": true},
+                    "aio": "native", "read-only": ro, "discard": "unmap"}
+            }),
+            None,
+        )?;
+        self.add_device(disk)
+    }
+
+    /// The virtio disk on its port, over the node `disk<index>`.
+    fn add_device(&mut self, disk: &HotDisk) -> Result<(), QmpError>
+    where
+        S: AsFd,
+    {
+        let i = disk.index;
+        self.send_with_fd(
+            "device_add",
+            serde_json::json!({
+                "driver": "virtio-blk-pci", "id": format!("disk{i}-dev"),
+                "drive": format!("disk{i}"), "serial": disk.serial, "bus": format!("hp{i}")
+            }),
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// One command with its arguments, and a descriptor with its first byte
+    /// when there is one.
+    fn send_with_fd(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        fd: Option<BorrowedFd<'_>>,
+    ) -> Result<Value, QmpError>
+    where
+        S: AsFd,
+    {
+        let id = self.take_id();
+        let mut line =
+            serde_json::json!({"execute": name, "arguments": arguments, "id": id}).to_string();
+        line.push('\n');
+        let mut sent = 0;
+        if let Some(fd) = fd {
+            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+            let mut control = SendAncillaryBuffer::new(&mut space);
+            let fds = [fd];
+            if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+                return Err(QmpError::Message("no room for the descriptor"));
+            }
+            sent = sendmsg(
+                self.stream.as_fd(),
+                &[IoSlice::new(line.as_bytes())],
+                &mut control,
+                SendFlags::NOSIGNAL,
+            )
+            .map_err(|e| QmpError::Io(e.into()))?;
+        }
+        let rest = line.as_bytes().get(sent..).unwrap_or_default();
+        self.stream
+            .write_all(rest)
+            .and_then(|()| self.stream.flush())
+            .map_err(QmpError::Io)?;
+        self.reply(id)
+    }
+
     /// Opens a client of the VM's screen: `getfd` with `client` as
     /// `SCM_RIGHTS`, then `add_client`. QEMU keeps its own copy; the
     /// caller's can be closed.
@@ -410,6 +562,26 @@ impl<S: Read + Write> Session<S> {
             _ => Err(QmpError::Message("a reply with no command")),
         }
     }
+}
+
+/// The bytes the guest read from and wrote to its disks, from
+/// `query-blockstats`' reply: the sum over every device but the firmware's
+/// flash, whose reads at boot are QEMU's, not the guest's. None for a reply
+/// that isn't a list of counters.
+#[must_use]
+pub fn disk_bytes(reply: &Value) -> Option<(u64, u64)> {
+    let mut read = 0u64;
+    let mut written = 0u64;
+    for device in reply.as_array()? {
+        let qdev = device.get("qdev").and_then(Value::as_str).unwrap_or("");
+        if qdev.starts_with("/machine/system.flash") {
+            continue;
+        }
+        let stats = device.get("stats")?;
+        read = read.checked_add(stats.get("rd_bytes")?.as_u64()?)?;
+        written = written.checked_add(stats.get("wr_bytes")?.as_u64()?)?;
+    }
+    Some((read, written))
 }
 
 #[cfg(test)]

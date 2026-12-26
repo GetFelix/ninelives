@@ -60,7 +60,7 @@ exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-en
 uid = 1003
 gid = 1003
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
-landlock = {}
+landlock = { execute = ["/usr"] }
 stop_timeout_s = 5
 run_timeout_s = 300
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
@@ -131,7 +131,9 @@ fn a_production_init_refuses_the_test_images_config() {
     let problems: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
     assert!(problems.iter().all(|l| l.contains("probe-sysctl")), "{err}");
     assert!(
-        err.contains("only the firewall, time and network services may hold capabilities"),
+        err.contains(
+            "only the firewall, time, network and net-bridge services may hold capabilities"
+        ),
         "{err}"
     );
 }
@@ -214,9 +216,10 @@ fn variant_config(variant: Option<&str>) -> String {
     format!("{}\n\n{extra}", base.trim_end_matches('\n'))
 }
 
-/// The issuer image's config passes in the production init, provisions
-/// with the config partition, serves its state as the same user, and
-/// opens only the issuer's port.
+/// The issuer image's config passes in the production init: nl-issuer
+/// provisions with the config partition and nl-people with its own, each
+/// serves its state as its own provisioning service's user, and only the
+/// issuer's port and nl-people's are open.
 #[test]
 fn the_issuer_images_config_passes_and_opens_only_the_issuer_port() {
     let dir = tempdir("the_issuer_images_config_passes_and_opens_only_the_issuer_port");
@@ -228,7 +231,7 @@ fn the_issuer_images_config_passes_and_opens_only_the_issuer_port() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 5 services"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok, 7 services"));
     let out = Command::new(INIT)
         .args([
             "firewall".as_ref(),
@@ -240,8 +243,49 @@ fn the_issuer_images_config_passes_and_opens_only_the_issuer_port() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(text.matches("dport").count(), 1, "{text}");
+    assert_eq!(text.matches("dport").count(), 2, "{text}");
     assert!(text.contains("tcp dport 7443 accept"), "{text}");
+    assert!(text.contains("tcp dport 7444 accept"), "{text}");
+}
+
+/// The issuer image's config with nl-people's provisioning moved onto
+/// the config partition, or onto a partition no image lays out for
+/// provisioning, or a second holder of either label, is refused: one
+/// partition, one holder.
+#[test]
+fn the_issuer_images_partitions_each_have_one_holder() {
+    let dir = tempdir("the_issuer_images_partitions_each_have_one_holder");
+    let image = variant_config(Some("issuer"));
+    let people = "partition_label = \"ninelives-people\"\n";
+    assert_eq!(image.matches(people).count(), 1);
+    let cases = [
+        (
+            image.replace(people, "partition_label = \"ninelives-config\"\n"),
+            "two `config_partition` services would hold one partition label",
+        ),
+        (
+            image.replace(people, ""),
+            "two `config_partition` services would hold one partition label",
+        ),
+        (
+            image.replace(people, "partition_label = \"ninelives-data\"\n"),
+            "`partition_label` `ninelives-data` is not a provisioning partition",
+        ),
+        (
+            image.replace(
+                "partition_label = \"ninelives-config\"\n",
+                "partition_label = \"ninelives-people\"\n",
+            ),
+            "two `config_partition` services would hold one partition label",
+        ),
+    ];
+    for (i, (text, want)) in cases.iter().enumerate() {
+        let path = write(&dir, &format!("case{i}.toml"), text);
+        let out = Command::new(INIT).arg("check").arg(&path).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "case {i}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(want), "case {i}: {err}");
+    }
 }
 
 /// Every image's users and groups match its config, so a service added
@@ -412,6 +456,7 @@ gid = 1010
 state_dir = "issuer"
 quota = "64M"
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/issuer"]
 stop_timeout_s = 5
 run_timeout_s = 300
@@ -428,6 +473,7 @@ gid = 1010
 state_of = "issuer-provision"
 listen = ["tcp/7443"]
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/issuer"]
 stop_timeout_s = 10
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }

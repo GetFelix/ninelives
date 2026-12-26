@@ -24,8 +24,11 @@ use crate::formats::workloads_value;
 use crate::path::{StreamRef, valid_id};
 use crate::walk::{Log, ReadError, Rec, known_tail, read};
 
-/// Workloads read at the same time.
-const AT_ONCE: usize = 8;
+/// Workloads read at the same time. A look at 5,000 of them asks some 15,000
+/// questions, and has to end well before the next is due on a slow link too.
+const AT_ONCE: usize = 64;
+/// The largest record kept from one look to the next.
+const KEPT_BYTES: usize = 4096;
 /// How long one workload's streams may take, so that one whose brokers are
 /// away does not hold up the others.
 const ROW_WITHIN: Duration = Duration::from_secs(5);
@@ -129,13 +132,25 @@ pub struct Behind {
     pub at_most: u64,
 }
 
-/// What one look leaves for the next. A snapshot can hold a workload's whole
-/// state, so it is read again only when its stream has moved.
+/// What one look leaves for the next. Records are never rewritten, so the last
+/// output is read again only when its stream has moved. So is a snapshot, which
+/// can hold a workload's whole state.
 #[derive(Debug, Default)]
 pub struct Memory {
+    /// By output stream, the offset it ended at then.
+    ends: RefCell<HashMap<String, (u64, End)>>,
     snapshots: RefCell<HashMap<String, (u64, Option<SnapshotHeader>)>>,
     /// The streams a look found records on.
     written: RefCell<HashSet<String>>,
+}
+
+/// What the end of an output stream says.
+#[derive(Clone, Debug, Default)]
+struct End {
+    /// The last record, and when it was written.
+    last: Option<(Vec<u8>, u64)>,
+    /// The last output, rejection or request.
+    written: Option<(u64, OutputHeader)>,
 }
 
 /// Reads the cluster once. Pass the same `memory` each time.
@@ -198,12 +213,16 @@ async fn nodes<L: Caches>(
 ) -> Result<BTreeMap<String, Node>, ReadError> {
     let entries = log.entries(names::NODES).await?;
     let drains = log.entries(names::DRAINS).await?;
+    let mut held: HashMap<&str, usize> = HashMap::new();
+    for lease in leases.values().flatten() {
+        let count = held.entry(lease.owner.as_str()).or_default();
+        *count = count.saturating_add(1);
+    }
     let node = |(id, value): (String, Vec<u8>)| {
-        let owned = |l: &&Result<Lease, String>| l.as_ref().is_ok_and(|l| l.owner == id);
         let node = Node {
             info: NodeInfo::decode(&value).map_err(|e| e.to_string()),
             draining: drains.contains_key(&id),
-            leases: leases.values().filter(owned).count(),
+            leases: held.get(id.as_str()).copied().unwrap_or(0),
         };
         (id, node)
     };
@@ -223,19 +242,15 @@ async fn standing<L: Log + Caches>(
     let spec = workloads_value(spec).map_err(|e| Unread::Records(format!("its spec: {e}")))?;
     let made = seen(log, memory, &spec.output).await?;
     let outputs = made.unwrap_or(0);
-    let recent = held(log, &spec.output, outputs.saturating_sub(1), outputs).await?;
-    let last = recent.last();
-    let spec_version = match last {
+    let End { last, written } = end(log, memory, &spec.output, outputs).await?;
+    let (last, last_micros) = last.unzip();
+    let spec_version = match &last {
         // Only a failure record names a version.
-        Some(r) if status::failure_version(&r.payload).is_some() => {
+        Some(record) if status::failure_version(record).is_some() => {
             log.version(names::WORKLOADS, id).await?
         }
         _ => None,
     };
-    let written = last_of(log, &spec.output, outputs, |r| {
-        written(&r.payload).map(|header| (r.offset, header))
-    })
-    .await?;
     let (last_written, written) = written.unzip();
     let behind = match behind(log, memory, id, &spec, lease, made, written).await {
         // A stream it was seen to use, and Felix says there is none. An input
@@ -247,12 +262,12 @@ async fn standing<L: Log + Caches>(
         state: status::state(Found {
             spec: &spec,
             lease,
-            last_record: last.map(|r| r.payload.as_slice()),
+            last_record: last.as_deref(),
             spec_version,
         }),
         outputs,
         last_written,
-        last_micros: last.map(|r| r.timestamp_micros),
+        last_micros,
         behind,
         spec,
     })
@@ -327,6 +342,38 @@ fn used(tail: Option<u64>, next: u64) -> Result<u64, ReadError> {
         None if next > 0 => Err(ReadError::Unassigned),
         None => Ok(0),
     }
+}
+
+/// The end of output stream `name`, whose next offset is `tail`.
+async fn end<L: Log>(log: &L, memory: &Memory, name: &str, tail: u64) -> Result<End, ReadError> {
+    let known = memory.ends.borrow().get(name).cloned();
+    if let Some((_, end)) = known.filter(|(at, _)| *at == tail) {
+        return Ok(end);
+    }
+    let recent = held(log, name, tail.saturating_sub(1), tail).await?;
+    let written = |r: &Rec| written(&r.payload).map(|header| (r.offset, header));
+    // The last record is nearly always it.
+    let found = match recent.last().and_then(written) {
+        Some(found) => Some(found),
+        None => {
+            let from = tail.saturating_sub(LOOK_BACK);
+            let before = held(log, name, from, tail.saturating_sub(1)).await?;
+            before.iter().rev().find_map(written)
+        }
+    };
+    let end = End {
+        last: recent
+            .last()
+            .map(|r| (r.payload.clone(), r.timestamp_micros)),
+        written: found,
+    };
+    // A record that was counted and not served may still come.
+    let small = |(payload, _): &(Vec<u8>, u64)| payload.len() <= KEPT_BYTES;
+    if end.last.as_ref().is_some_and(small) {
+        let mut ends = memory.ends.borrow_mut();
+        ends.insert(name.to_owned(), (tail, end.clone()));
+    }
+    Ok(end)
 }
 
 /// The snapshot stream's next offset and its latest snapshot.
@@ -408,25 +455,46 @@ pub(crate) async fn end_of<L: Log>(
     name: &str,
     back: u64,
 ) -> Result<(u64, Vec<Rec>), ReadError> {
+    let (tail, _, records) = end_from(log, name, back).await?;
+    Ok((tail, records))
+}
+
+/// As [`end_of`], with the offset the read began at between the two: later
+/// than asked for when Felix no longer holds that far back.
+pub(crate) async fn end_from<L: Log>(
+    log: &L,
+    name: &str,
+    back: u64,
+) -> Result<(u64, u64, Vec<Rec>), ReadError> {
     let stream = StreamRef::named(name);
     let tail = known_tail(log, &stream).await?.unwrap_or(0);
-    let records = held(log, name, tail.saturating_sub(back), tail).await?;
-    Ok((tail, records))
+    let (from, records) = held_from(log, name, tail.saturating_sub(back), tail).await?;
+    Ok((tail, from, records))
 }
 
 /// The records at `from..end` that Felix still holds.
 async fn held<L: Log>(log: &L, name: &str, from: u64, end: u64) -> Result<Vec<Rec>, ReadError> {
+    Ok(held_from(log, name, from, end).await?.1)
+}
+
+/// [`held`], and the first offset it read, which is `end` when a trim took all.
+async fn held_from<L: Log>(
+    log: &L,
+    name: &str,
+    from: u64,
+    end: u64,
+) -> Result<(u64, Vec<Rec>), ReadError> {
     if from >= end {
-        return Ok(Vec::new());
+        return Ok((from, Vec::new()));
     }
     let stream = StreamRef::named(name);
     match read(log, &stream, from, end).await {
         // A trim took part of it. What is left is what there is.
-        Err(ReadError::Trimmed { oldest }) if oldest >= end => Ok(Vec::new()),
+        Err(ReadError::Trimmed { oldest }) if oldest >= end => Ok((end, Vec::new())),
         Err(ReadError::Trimmed { oldest }) if oldest > from => {
-            read(log, &stream, oldest, end).await
+            Ok((oldest, read(log, &stream, oldest, end).await?))
         }
-        found => found,
+        found => Ok((from, found?)),
     }
 }
 

@@ -133,6 +133,8 @@ fn join_config(lab: &Lab, n: u8, s: [u8; 32], pin: [u8; 32]) -> Box<JoinConfig> 
             internal: lab.roots.internal,
             raft: lab.roots.raft,
             storage: lab.roots.storage,
+            credentials: lab.roots.credentials,
+            people: lab.people_root,
         },
     )
     .unwrap()
@@ -395,6 +397,20 @@ fn verify(root: &[u8], intermediate: &[u8], leaf: &[u8]) -> bool {
     verifier
         .verify_client_cert(&leaf.to_vec().into(), &[intermediate.to_vec().into()], now)
         .is_ok()
+}
+
+#[test]
+fn a_people_ca_certificate_fails_the_issuer_s_handshake() {
+    // A person's or an operator's chain under the People root passes only
+    // where that root is trusted. The issuer trusts the four CAs' roots
+    // alone (install.rs, `client_roots`), so it fails here: Renew and every
+    // other command on this port refuse it in the handshake (sign-in.md,
+    // I7).
+    let day = DAY as i64;
+    let (people_root, intermediate, leaf) = chain(365 * day, day);
+    assert!(verify(&people_root, &intermediate, &leaf));
+    let (cluster_root, _, _) = chain(365 * day, day);
+    assert!(!verify(&cluster_root, &intermediate, &leaf));
 }
 
 #[test]

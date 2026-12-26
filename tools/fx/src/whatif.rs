@@ -21,9 +21,10 @@ use felixd_core::output;
 use felixd_core::replay::{self, Initial, Start};
 use felixd_core::spec::{RunsUnder, WorkloadSpec};
 use felixd_core::whatif::{Decisions, Tracker, WhatIf};
-use felixd_runtime::{Emit, Runtime, Stepped, Workload};
+use felixd_runtime::{Emit, Runtime, Stepped};
 
 use crate::at::{self, Fed, Feed, Target};
+use crate::instance::Instance;
 use ninelives_reader::by_call::{self, ByCall, Given, Keys};
 use ninelives_reader::error::Trimmed;
 use ninelives_reader::path::StreamRef;
@@ -278,11 +279,11 @@ async fn start<L: Log>(
     spec: &WorkloadSpec,
     candidate: &Candidate,
     before: u64,
-) -> Result<(Workload, Start)> {
-    let load = |at: u64| -> Result<Workload> {
+) -> Result<(Instance, Start)> {
+    let load = |at: u64| -> Result<Instance> {
         let given = spec.given_at(at);
         let Candidate { hash, bytes } = candidate;
-        let mut workload = at::instance(runtime, hash, bytes, spec.limits, &given)?;
+        let mut workload = Instance::new(runtime, hash, bytes, spec.limits, &given)?;
         workload.set_effects(spec.effects.clone());
         Ok(workload)
     };
@@ -304,10 +305,11 @@ async fn start<L: Log>(
     let mut workload = load(taken)?;
     let state = at::chunks(log, stream, chosen).await?;
     let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
-    workload.restore(&state).map_err(|e| {
-        anyhow!("snapshot not readable by the new module: restoring the snapshot of input {taken} failed: {e}")
-    })?;
-    workload.set_outstanding(header.outstanding);
+    workload
+        .restore(&state, header.outstanding, header.alarm)
+        .map_err(|e| {
+            anyhow!("snapshot not readable by the new module: restoring the snapshot of input {taken} failed: {e}")
+        })?;
     Ok((workload, Start::Snapshot(header)))
 }
 
@@ -357,13 +359,13 @@ impl<'a> Changes<'a> {
 
     /// Moves `workload` to the settings and names of each change at or below
     /// input `at` it has not reached yet, in order.
-    fn reach(&mut self, workload: &mut Workload, at: u64) -> Result<()> {
+    fn reach(&mut self, workload: &mut Instance, at: u64) -> Result<()> {
         while let Some((from, given)) = self.pending.pop_if(|(from, _)| *from <= at) {
             let Candidate { hash, bytes } = self.candidate;
             let limits = workload.limits();
-            let mut next = at::instance(self.runtime, hash, bytes, limits, &given)?;
+            let mut next = Instance::new(self.runtime, hash, bytes, limits, &given)?;
             next.set_effects(workload.effects().clone());
-            at::hand_over(workload, &mut next, from)?;
+            workload.hand_over(&mut next, from)?;
             *workload = next;
         }
         Ok(())
@@ -384,7 +386,7 @@ struct Watched<'a> {
 async fn run<L: Log>(
     log: &L,
     feed: &mut Feed,
-    (workload, changes): (&mut Workload, &mut Changes<'_>),
+    (workload, changes): (&mut Instance, &mut Changes<'_>),
     spec: &WorkloadSpec,
     limits: &[(u64, RunsUnder)],
     steps: std::ops::Range<u64>,
@@ -426,7 +428,7 @@ async fn run<L: Log>(
                 continue;
             }
             let stepped = workload
-                .step(input.as_input())
+                .step(at, &input)
                 .map_err(|e| anyhow!("input {at} fails the module: {e}"))?;
             let decided = produced(stepped);
             tracker.stepped(at, &decided);

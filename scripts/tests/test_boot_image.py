@@ -203,11 +203,17 @@ class KernelOffset(unittest.TestCase):
         errors = bi.verdict(log, "verity", "x86_64")
         self.assertTrue(any("never printed the kernel offset" in e for e in errors), errors)
 
-    def test_disabled_or_zero_fails(self):
+    def test_disabled_fails(self):
         last = VERITY_PANIC.split("\n")[-1]
-        for line in ("[    0.72] Kernel Offset: disabled", "[    0.72] Kernel Offset: 0x0 from 0xffffffff81000000"):
-            errors = bi.verdict(VERITY_PANIC.replace(last, line), "verity", "x86_64")
-            self.assertTrue(any("KASLR is off" in e for e in errors), (line, errors))
+        errors = bi.verdict(VERITY_PANIC.replace(last, "[    0.72] Kernel Offset: disabled"), "verity", "x86_64")
+        self.assertTrue(any("KASLR is off" in e for e in errors), errors)
+
+    def test_zero_is_a_slot_of_its_own_but_not_twice(self):
+        zero = VERITY_PANIC.replace("0x2a600000", "0x0")
+        self.assertEqual(bi.verdict(zero, "verity", "x86_64"), [])
+        self.assertEqual(bi.verdict(zero, "verity", "x86_64", VERITY_PANIC), [])
+        errors = bi.verdict(zero, "verity", "x86_64", zero)
+        self.assertTrue(any("same kernel offset 0x0" in e for e in errors), errors)
 
     def test_two_offsets_in_one_boot_fail(self):
         errors = bi.verdict(VERITY_PANIC + "\n" + VERITY_PANIC.split("\n")[-1], "verity", "x86_64")
@@ -1163,7 +1169,9 @@ class Unprovisioned(unittest.TestCase):
 
     def test_a_service_that_needs_the_join_starting_still_fails(self):
         self.assertEqual(bi.AFTER_JOIN, {"nl-tpm", "renew-controlplane", "renew-broker", "renew-felixd",
-                                         "control-plane", "form", "broker", "broker-storage", "felixd"})
+                                         "renew-felixd-system", "control-plane", "form", "broker",
+                                         "broker-storage", "felixd", "felixd-system", "renew-credentials",
+                                         "credentials", "renew-links", "links"})
         for name in sorted(bi.AFTER_JOIN):
             log = "\n".join([HEALTHY, DROP, READY, JOIN_REFUSED, rec("degraded", service=name, state="starting")])
             self.assertFalse(bi.unprovisioned(log), name)
@@ -1745,57 +1753,139 @@ if __name__ == "__main__":
     unittest.main()
 
 
-# The issuer image's boot: the config partition opened for provisioning,
-# nl-issuer exiting 75 (no synchronized clock yet) and started again after
-# its backoff, then the power button.
-ISSUER_OPENED = rec("booting", step="config partition", result="opened")
-ISSUER_BEFORE = [
-    svc("nl-issuer", "starting", 3000), svc("nl-issuer", "running", 3010),
-    svc("nl-issuer", "exited", 3050, code=75), svc("nl-issuer", "backoff", 3050, delay_ms=1000),
-    svc("nl-issuer", "starting", 4050), svc("nl-issuer", "running", 4060),
-    svc("nl-issuer", "exited", 4100, code=75), svc("nl-issuer", "backoff", 4100, delay_ms=2000),
-]
+# The issuer image's boot: each provisioning partition opened for its own
+# service, each service exiting 75 (waiting for the ceremony's answer) and
+# started again after its backoff, each block on the console, then the
+# power button.
+ISSUER_OPENED = rec("booting", service="nl-issuer", step="config partition", result="opened")
+PEOPLE_OPENED = rec("booting", service="nl-people", step="config partition", result="opened")
+PTP_GIVEN = rec("booting", step="ptp device", result="given")
+FP = "fingerprint 0a1b-2c3d-4e5f-6789-abcd-ef01-2345-6789"
+
+
+def block_recs(service: str, header: str, mono_ms: int) -> list[str]:
+    return [rec("up", service=service, step="provisioning", line=n, block=text, mono_ms=mono_ms)
+            for n, text in enumerate([header, "A" * 64, "AAAA", FP], start=1)]
+
+
+ISSUER_BLOCK = block_recs("nl-issuer", "nl-issuer provisioning block v1", 3051)
+PEOPLE_BLOCK = block_recs("nl-people", "nl-people provisioning block v1", 3052)
+
+
+def waits(name: str) -> list[str]:
+    return [svc(name, "starting", 3000), svc(name, "running", 3010),
+            svc(name, "exited", 3050, code=75), svc(name, "backoff", 3050, delay_ms=1000),
+            svc(name, "starting", 4050), svc(name, "running", 4060),
+            svc(name, "exited", 4100, code=75), svc(name, "backoff", 4100, delay_ms=2000)]
+
+
+ISSUER_BEFORE = waits("nl-issuer")
+PEOPLE_BEFORE = waits("nl-people")
 # At the stop the init records each service it stops, serving, which never
 # started, as `stopped`.
 ISSUER_STOPPED = [svc("nl-issuer", "stopped", 9000, machine="stopping"),
-                  svc("nl-issuer-serve", "stopped", 9000, machine="stopping")]
-ISSUER_LOG = "\n".join([HEALTHY, BUTTON_FOUND, ISSUER_OPENED, DROP, READY, *ISSUER_BEFORE, PRESSED, *ISSUER_STOPPED,
-                        SYNCED, POWERED_OFF, "[   12.0] reboot: Power down"])
+                  svc("nl-issuer-serve", "stopped", 9000, machine="stopping"),
+                  svc("nl-people", "stopped", 9000, machine="stopping"),
+                  svc("nl-people-serve", "stopped", 9000, machine="stopping")]
+ISSUER_LOG = "\n".join([HEALTHY, BUTTON_FOUND, PTP_GIVEN, ISSUER_OPENED, PEOPLE_OPENED, DROP, READY,
+                        *ISSUER_BEFORE[:3], *ISSUER_BLOCK, *ISSUER_BEFORE[3:],
+                        *PEOPLE_BEFORE[:3], *PEOPLE_BLOCK, *PEOPLE_BEFORE[3:],
+                        PRESSED, *ISSUER_STOPPED, SYNCED, POWERED_OFF, "[   12.0] reboot: Power down"])
 
 
 class IssuerVerdicts(unittest.TestCase):
     def test_provisioning_waits_and_retries_and_the_machine_powers_off(self):
         self.assertEqual(bi.verdict(ISSUER_LOG, "issuer"), [])
 
-    def test_settled_after_two_exits(self):
-        self.assertFalse(bi.issuer_settled("\n".join([READY, *ISSUER_BEFORE[:4]])))
-        self.assertTrue(bi.issuer_settled("\n".join([READY, *ISSUER_BEFORE])))
+    def test_settled_after_two_exits_of_each_with_both_blocks(self):
+        self.assertFalse(bi.issuer_settled("\n".join([PTP_GIVEN, READY, *ISSUER_BEFORE[:4]])))
+        self.assertFalse(bi.issuer_settled("\n".join([PTP_GIVEN, READY, *ISSUER_BEFORE, *ISSUER_BLOCK])))
+        both = [*ISSUER_BEFORE, *ISSUER_BLOCK, *PEOPLE_BEFORE]
+        self.assertFalse(bi.issuer_settled("\n".join([PTP_GIVEN, READY, *both])))
+        self.assertTrue(bi.issuer_settled("\n".join([PTP_GIVEN, READY, *both, *PEOPLE_BLOCK])))
+        # Without the hypervisor's clock no block can show: the exits are enough.
+        self.assertTrue(bi.issuer_settled("\n".join([READY, *ISSUER_BEFORE, *PEOPLE_BEFORE])))
 
-    def test_the_config_partition_must_be_opened(self):
+    def test_each_partition_must_be_opened_for_its_own_service(self):
         errors = bi.verdict(ISSUER_LOG.replace(ISSUER_OPENED + "\n", ""), "issuer")
-        self.assertTrue(any("no config partition record" in e for e in errors), errors)
-        errors = bi.verdict(ISSUER_LOG.replace(ISSUER_OPENED, rec("booting", step="config partition", error=22)), "issuer")
-        self.assertTrue(any("was not opened" in e for e in errors), errors)
+        self.assertTrue(any("no config partition record for nl-issuer" in e for e in errors), errors)
+        errors = bi.verdict(ISSUER_LOG.replace(PEOPLE_OPENED + "\n", ""), "issuer")
+        self.assertTrue(any("no config partition record for nl-people" in e for e in errors), errors)
+        missing = rec("booting", service="nl-people", step="config partition: not found", error=2)
+        errors = bi.verdict(ISSUER_LOG.replace(PEOPLE_OPENED, missing), "issuer")
+        self.assertTrue(any("ninelives-people was not opened for nl-people" in e for e in errors), errors)
+        errors = bi.verdict(ISSUER_LOG.replace(ISSUER_OPENED, rec("booting", service="nl-issuer",
+                                                                  step="config partition", error=22)), "issuer")
+        self.assertTrue(any("ninelives-config was not opened for nl-issuer" in e for e in errors), errors)
 
     def test_provisioning_must_exit_75_and_be_retried(self):
         log = ISSUER_LOG.replace('"code":75', '"code":78', 1)
         errors = bi.verdict(log, "issuer")
-        self.assertTrue(any("exited with 78, not 75" in e for e in errors), errors)
+        self.assertTrue(any("nl-issuer exited with 78, not 75" in e for e in errors), errors)
         log = ISSUER_LOG
-        for line in ISSUER_BEFORE[3:]:
+        for line in PEOPLE_BEFORE[3:]:
             log = log.replace(line + "\n", "")
         errors = bi.verdict(log, "issuer")
-        self.assertTrue(any("exited 1 times before the stop" in e for e in errors), errors)
+        self.assertTrue(any("nl-people exited 1 times before the stop" in e for e in errors), errors)
 
     def test_a_signal_at_the_stop_is_not_an_exit_code(self):
-        log = ISSUER_LOG.replace(PRESSED, PRESSED + "\n" + svc("nl-issuer", "exited", 9000, machine="stopping", signal=15))
+        log = ISSUER_LOG.replace(PRESSED, PRESSED + "\n" + svc("nl-people", "exited", 9000, machine="stopping", signal=15))
         self.assertEqual(bi.verdict(log, "issuer"), [])
 
     def test_serving_must_not_start_before_provisioning_exits_0(self):
-        log = ISSUER_LOG.replace(PRESSED, svc("nl-issuer-serve", "starting", 5000) + "\n" + PRESSED)
-        errors = bi.verdict(log, "issuer")
-        self.assertTrue(any("nl-issuer-serve started before provisioning exited 0" in e for e in errors), errors)
+        for serve in ("nl-issuer-serve", "nl-people-serve"):
+            log = ISSUER_LOG.replace(PRESSED, svc(serve, "starting", 5000) + "\n" + PRESSED)
+            errors = bi.verdict(log, "issuer")
+            self.assertTrue(any(f"{serve} started before provisioning exited 0" in e for e in errors), errors)
 
+    def test_each_block_must_be_on_the_console_whole_under_its_own_header(self):
+        for drop in (ISSUER_BLOCK, PEOPLE_BLOCK):
+            log = ISSUER_LOG
+            for line in drop:
+                log = log.replace(line + "\n", "")
+            errors = bi.verdict(log, "issuer")
+            self.assertTrue(any("no provisioning block on the console" in e for e in errors), errors)
+        # A line lost, the fingerprint missing, or the other's header.
+        log = ISSUER_LOG.replace(PEOPLE_BLOCK[1] + "\n", "")
+        self.assertTrue(any("not on the console whole" in e for e in bi.verdict(log, "issuer")))
+        log = ISSUER_LOG.replace(PEOPLE_BLOCK[3] + "\n", "")
+        self.assertTrue(any("not on the console whole" in e for e in bi.verdict(log, "issuer")))
+        swapped = block_recs("nl-people", "nl-issuer provisioning block v1", 3052)
+        log = ISSUER_LOG
+        for old, new in zip(PEOPLE_BLOCK, swapped):
+            log = log.replace(old, new)
+        self.assertTrue(any("nl-people: its provisioning block is not on the console whole" in e
+                            for e in bi.verdict(log, "issuer")))
+
+    def test_without_the_hypervisor_s_clock_no_block_is_asked_for(self):
+        log = ISSUER_LOG.replace(PTP_GIVEN + "\n", "")
+        for line in (*ISSUER_BLOCK, *PEOPLE_BLOCK):
+            log = log.replace(line + "\n", "")
+        self.assertEqual(bi.verdict(log, "issuer"), [])
+
+    def test_the_copy_holds_each_request_on_its_own_partition(self):
+        import tempfile
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        image, dest = tmp / "issuer.raw", tmp / "copy.raw"
+        mib = 1 << 20
+        image.write_bytes(bytes(8 * mib))
+        parts = [{"name": "esp", "offset": mib, "size": mib},
+                 {"name": "ninelives-config", "offset": 3 * mib, "size": mib},
+                 {"name": "ninelives-people", "offset": 5 * mib, "size": mib}]
+        with mock.patch.object(bi.check_image, "read_gpt", return_value=parts):
+            bi.provisioned_copy(image, dest)
+            data = dest.read_bytes()
+            self.assertEqual(data[3 * mib:3 * mib + 8], b"NLISSU01")
+            self.assertEqual(data[5 * mib:5 * mib + 8], b"NLPEOU01")
+            self.assertEqual(data[:3 * mib], bytes(3 * mib))
+            self.assertEqual(image.read_bytes(), bytes(8 * mib), "the image itself is left alone")
+        for broken in ([p for p in parts if p["name"] != "ninelives-people"],
+                       parts + [{"name": "ninelives-people", "offset": 6 * mib, "size": mib}],
+                       [{**p, "size": mib - 512} if p["name"] == "ninelives-config" else p for p in parts]):
+            with mock.patch.object(bi.check_image, "read_gpt", return_value=broken):
+                with self.assertRaises(SystemExit):
+                    bi.provisioned_copy(image, tmp / "broken.raw")
     def test_a_refused_block_fails(self):
         bad = rec("up", service="nl-issuer", step="provisioning", result="block malformed")
         errors = bi.verdict(ISSUER_LOG.replace(PRESSED, bad + "\n" + PRESSED), "issuer")

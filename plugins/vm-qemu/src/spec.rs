@@ -50,8 +50,8 @@ pub enum SpecError {
     /// An app description that is empty, over 64 KiB, or holds a NUL; or a
     /// spec with both an app and cloud-init.
     App,
-    /// An image disk that is not read-only, or an image id that is not 64
-    /// lower-case hex digits.
+    /// An image disk that is not read-only, an image id that is not 64
+    /// lower-case hex digits, or a CD drive with a volume in it.
     Image,
 }
 
@@ -63,7 +63,7 @@ impl fmt::Display for SpecError {
             Self::Memory => "memory is not 128 MiB to 1 TiB in whole MiB, a multiple of 2",
             Self::Disks => "not 1 to 8 disks",
             Self::Boot => "not exactly one boot disk",
-            Self::Sata => "more than 6 SATA disks, or a read-only one",
+            Self::Sata => "more than 6 SATA disks and CD drives, or a read-only SATA disk",
             Self::Serial => {
                 "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same, or one is the seed's"
             }
@@ -78,7 +78,7 @@ impl fmt::Display for SpecError {
             Self::App => {
                 "the app description is not 1 byte to 64 KiB without a NUL, or the spec has both app and cloud_init"
             }
-            Self::Image => "an image disk is not read-only, its id is not 64 lower-case hex digits, or its namespace is not an id",
+            Self::Image => "an image disk is not read-only, its id is not 64 lower-case hex digits, or its namespace is not an id; or a CD drive holds a volume",
         })
     }
 }
@@ -144,6 +144,11 @@ pub enum Source {
     /// own or `system`, which the controller checked when it wrote the
     /// entry; storage-local opens it only if it was fetched for that one.
     Image { id: String, namespace: String },
+    /// A volume of two copies (storage-replicated.md), opened for this
+    /// start of the VM by the machine's `nl-storage-replicated`, which
+    /// writes each write to both copies before it answers. QEMU reads and
+    /// writes it over NBD, on a connection the driver hands it.
+    Replicated { volume: String, start: u64 },
 }
 
 /// The controller a disk is on. A new VM's disks are virtio-blk. The others
@@ -157,6 +162,9 @@ pub enum Bus {
     Scsi,
     /// The SATA controller that every `q35` machine has.
     Sata,
+    /// A CD drive on that controller, which takes one of its ports: an ISO
+    /// image, read-only, that an installer boots from (vm-images.md).
+    Cd,
 }
 
 /// One disk: a volume or an image the provider opens and the driver passes
@@ -172,14 +180,17 @@ pub struct Disk {
     pub boot: bool,
 }
 
-/// One NIC: a tap the net-bridge helper made, passed as an fd.
+/// One NIC, and the tap that the net-bridge helper made for it, passed as an fd.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nic {
     pub mac: Mac,
     /// The number of the guest network the NIC is on: 0 for the machines' own,
-    /// its VLAN, 1 to 4094, or a tunnel's, from 4096 up. net-bridge's helper makes its tap a port of
-    /// that network's bridge (net-bridge.md).
-    pub vlan: u16,
+    /// its VLAN, 1 to 4094, or a tunnel's, from 4096 up. net-bridge's helper
+    /// makes its tap a port of that network's bridge (net-bridge.md). None is a
+    /// card with its cable out: the guest has it and nothing is behind it, not
+    /// even a tap. An app's copy has such a card where the app has one on a
+    /// network of others (copies-and-undo.md, "Cut off").
+    pub vlan: Option<u16>,
 }
 
 /// The largest IPv4 packet that fits a tunnel, which the guest hears from its
@@ -189,7 +200,7 @@ const TUNNEL_MTU: u16 = 1370;
 impl Nic {
     /// What the card tells the guest, where it isn't Ethernet's 1500.
     pub fn mtu(&self) -> Option<u16> {
-        (self.vlan >= 4096).then_some(TUNNEL_MTU)
+        self.vlan.filter(|n| *n >= 4096).map(|_| TUNNEL_MTU)
     }
 }
 
@@ -298,8 +309,19 @@ impl VmSpec {
             return Err(SpecError::Boot);
         }
         let sata = || self.disks.iter().filter(|d| d.bus == Bus::Sata);
-        if sata().count() > MAX_SATA || sata().any(|d| d.read_only) {
+        let ports = self
+            .disks
+            .iter()
+            .filter(|d| matches!(d.bus, Bus::Sata | Bus::Cd))
+            .count();
+        if ports > MAX_SATA || sata().any(|d| d.read_only) {
             return Err(SpecError::Sata);
+        }
+        // A CD is an image's, and never written.
+        if self.disks.iter().any(|d| {
+            d.bus == Bus::Cd && (!d.read_only || !matches!(d.source, Source::Image { .. }))
+        }) {
+            return Err(SpecError::Image);
         }
         let serial_ok = |s: &str| {
             !s.is_empty()
@@ -333,7 +355,7 @@ impl VmSpec {
         let vars = self.firmware.vars().into_iter();
         let volumes: Vec<&str> = vars
             .chain(self.disks.iter().filter_map(|d| match &d.source {
-                Source::Volume(v) => Some(v.as_str()),
+                Source::Volume(v) | Source::Replicated { volume: v, .. } => Some(v.as_str()),
                 Source::Image { .. } => None,
             }))
             .collect();
@@ -348,7 +370,7 @@ impl VmSpec {
         if self.nics.len() > MAX_NICS {
             return Err(SpecError::Nics);
         }
-        if self.nics.iter().any(|n| n.vlan == 4095) {
+        if self.nics.iter().any(|n| n.vlan == Some(4095)) {
             return Err(SpecError::Vlan);
         }
         for (i, n) in self.nics.iter().enumerate() {
@@ -366,6 +388,28 @@ impl VmSpec {
         }
         Ok(())
     }
+}
+
+/// The disks a running VM started from `running` can be given to have
+/// `wanted`, by their places in `wanted`: volumes on virtio added after its
+/// disks, none of them the boot disk, with everything else the same. `None`
+/// when that isn't how they differ, or when nothing was added: the rest waits
+/// for its next start (volumes-and-networks.md, "Attaching while a VM runs").
+#[must_use]
+pub fn added_disks(running: &VmSpec, wanted: &VmSpec) -> Option<Vec<usize>> {
+    let kept = running.disks.len();
+    let same = VmSpec {
+        disks: wanted.disks.get(..kept)?.to_vec(),
+        ..wanted.clone()
+    };
+    if &same != running || wanted.disks.len() == kept {
+        return None;
+    }
+    let added = wanted.disks.get(kept..)?;
+    let fits = added
+        .iter()
+        .all(|d| d.bus == Bus::Virtio && !d.boot && matches!(d.source, Source::Volume(_)));
+    fits.then(|| (kept..wanted.disks.len()).collect())
 }
 
 #[cfg(test)]

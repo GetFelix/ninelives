@@ -39,6 +39,9 @@ pub const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 const TRIES: u32 = 100;
 const APART: Duration = Duration::from_millis(100);
 
+/// How often [`QemuHost::tend`] is asked.
+pub const TEND: Duration = Duration::from_secs(1);
+
 /// Why a VM isn't paused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -149,6 +152,61 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
     }
 }
 
+impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
+    /// One look at the VMs of copies that have to stand still for want of room
+    /// (0035): stops those that run, and lets those go on that no longer have
+    /// to. Asked every [`TEND`]; storage-local ends a copy whether or not it
+    /// stands still, so a VM that can't be stopped does no harm to others.
+    ///
+    /// # Errors
+    ///
+    /// storage-local didn't answer, and all is left as it is.
+    pub async fn tend(&self) -> Result<()> {
+        let want: BTreeSet<String> = {
+            if Self::lock(&self.vms).is_empty() {
+                return Ok(());
+            }
+            let vms = self.volumes.standing().await?;
+            vms.iter().map(|vm| vm.as_str().to_owned()).collect()
+        };
+        // Before one is stopped, so that no look lets it go on, and after one
+        // goes on.
+        let was = {
+            let mut stands = self.stands.lock().unwrap_or_else(PoisonError::into_inner);
+            let was = stands.clone();
+            stands.extend(want.iter().cloned());
+            was
+        };
+        for name in was.union(&want) {
+            let Ok(id) = VmId::new(name) else { continue };
+            let stand = want.contains(name);
+            if self.settle(&id).await
+                && let Err(error) = self.stand(&id, stand).await
+            {
+                tracing::warn!(vm = %name, stand, error = %format!("{error:#}"), "a copy's VM doesn't do as the room asks");
+                continue;
+            }
+            if !stand {
+                let mut stands = self.stands.lock().unwrap_or_else(PoisonError::into_inner);
+                stands.remove(name);
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes a guest stand still or go on, if it doesn't.
+    async fn stand(&self, id: &VmId, stand: bool) -> Result<()> {
+        super::qmp_session(self.dir(id).join("qmp.sock"), move |s| {
+            match (s.status()?, stand) {
+                (RunState::Running, true) => s.execute(Command::Stop).map(|_| ()),
+                (RunState::Paused, false) => s.execute(Command::Cont).map(|_| ()),
+                _ => Ok(()),
+            }
+        })
+        .await
+    }
+}
+
 /// The pause's thread: stops the guest, waits, and lets it go on. `mark` is
 /// taken off before anybody hears how it ended, so whoever does can pause the
 /// VM again at once.
@@ -254,23 +312,33 @@ fn gone(e: &anyhow::Error) -> bool {
     )
 }
 
-/// The driver's look at a VM's run state. A guest that stands still with no
-/// pause of this driver on it was left so by one that died: it goes on.
+/// The driver's look at a VM's run state. A guest that stands still and is in
+/// none of `ours` was left so by a driver that died: it goes on. One that
+/// QEMU holds still since a write found no room goes on when `full_again`:
+/// QEMU tries the write again, and holds it again if there is still none. Not
+/// while it is in `ours`: a stop leaves its state as it is, so it reads the
+/// same when the driver holds it too.
+/// Says too whether it was let go on so.
 pub(super) fn look(
     session: &mut Session<UnixStream>,
-    pauses: &Mutex<BTreeSet<String>>,
+    ours: &[&Mutex<BTreeSet<String>>],
     vm: &str,
-) -> std::result::Result<RunState, QmpError> {
+    full_again: bool,
+) -> std::result::Result<(RunState, bool), QmpError> {
     let state = session.status()?;
-    let ours = pauses
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(vm);
+    let ours = ours.iter().any(|set| {
+        let set = set.lock().unwrap_or_else(PoisonError::into_inner);
+        set.contains(vm)
+    });
+    if state == RunState::IoError && full_again && !ours {
+        session.execute(Command::Cont)?;
+        return Ok((session.status()?, true));
+    }
     if state == RunState::Paused && !ours {
         session.execute(Command::Cont)?;
-        return session.status();
+        return Ok((session.status()?, false));
     }
-    Ok(state)
+    Ok((state, false))
 }
 
 #[cfg(test)]

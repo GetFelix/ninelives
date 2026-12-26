@@ -9,6 +9,8 @@
 
 use dioxus::prelude::*;
 
+mod big;
+
 use crate::audit::{Entry, Source};
 use crate::data::{self, Workload};
 use crate::names::{self, Bound, Thing};
@@ -54,6 +56,8 @@ pub(crate) struct Feed {
     /// Every part of every page has something to show. A cluster fills only
     /// what is below; [`crate::pages::waits`] says what the rest waits for.
     pub(crate) whole: bool,
+    /// The newest felixd whose records this app reads. The sample has none.
+    pub(crate) reads_up_to: Option<&'static str>,
     pub(crate) machines: Signal<Read<Vec<Host>>>,
     pub(crate) workloads: Signal<Read<Vec<Workload>>>,
     /// Requests and what admission answered, newest first.
@@ -72,13 +76,18 @@ impl Feed {
         requests.retain(|e| matches!(e.source, Source::Intake | Source::NodeOps));
         requests.reverse();
         let s = state.unwrap_or(State::Ready);
+        let (hosts, workloads) = match s {
+            State::Big => (big::hosts(), big::workloads()),
+            _ => (data::hosts(), data::workloads()),
+        };
         Feed {
             whole: state.is_none(),
-            machines: Signal::new(s.of(data::hosts(), "cache.read on nodes")),
-            workloads: Signal::new(s.of(data::workloads(), "cache.read on workloads")),
-            requests: Signal::new(s.of(requests, "stream.read on sys.intake")),
-            names: Signal::new(s.of(names::sample(), "stream.read on wl.names.out")),
-            vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on desired")),
+            reads_up_to: None,
+            machines: Signal::new(s.of(hosts, "cache.read on nodes")),
+            workloads: Signal::new(s.of(workloads, "cache.read on workloads")),
+            requests: Signal::new(s.of(requests, "stream.subscribe on sys.intake")),
+            names: Signal::new(s.of(names::sample(), "stream.subscribe on wl.names.out")),
+            vms: Signal::new(s.of(crate::plugins::vms(), "cache.read on views")),
         }
     }
 }
@@ -88,6 +97,7 @@ impl Feed {
     pub(crate) fn unread() -> Feed {
         Feed {
             whole: false,
+            reads_up_to: None,
             machines: Signal::new(Read::Loading),
             workloads: Signal::new(Read::Loading),
             requests: Signal::new(Read::Loading),
@@ -112,11 +122,14 @@ impl Feed {
             self.machines.read(),
             self.requests.read(),
         );
-        together(&[
+        let mut all = together(&[
             ("programs", &|what| w.notice(what)),
             ("machines", &|what| m.notice(what)),
             ("requests", &|what| r.notice(what)),
-        ])
+        ]);
+        let hosts = m.value().map_or(&[][..], Vec::as_slice);
+        all.extend(self.reads_up_to.and_then(|known| ahead(hosts, known)));
+        all
     }
 }
 
@@ -145,6 +158,52 @@ pub(crate) struct Host {
     pub(crate) lost: bool,
     /// A word on how it is, such as how busy.
     pub(crate) word: String,
+    /// It is marked in `drains`.
+    pub(crate) draining: bool,
+    /// The leases that name it.
+    pub(crate) holds: usize,
+    pub(crate) report: Report,
+}
+
+/// What there is of a machine's entry in `nodes`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Report {
+    Read(Box<Says>),
+    /// It is there and this build cannot read it.
+    Unreadable(String),
+    /// It is gone. `seen` is when this app last read it, if it ever did: the
+    /// entry carries no time of its own.
+    Gone {
+        seen: Option<Millis>,
+    },
+}
+
+/// What a machine says of itself, ready to show.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Says {
+    pub(crate) version: String,
+    /// The most programs it takes.
+    pub(crate) max: usize,
+    /// How many it counts that it holds.
+    pub(crate) held: usize,
+    /// It cannot read its drain mark, so it claims nothing.
+    pub(crate) blocked: bool,
+    /// It has read a drain mark and has no claim under way.
+    pub(crate) acked_drain: bool,
+    /// Which programs it claims.
+    pub(crate) claims: &'static str,
+    /// Each as `key=value`.
+    pub(crate) labels: Vec<String>,
+    /// The effect kinds it performs.
+    pub(crate) serves: Vec<String>,
+    /// The determinism ABI of its build.
+    pub(crate) abi: Option<String>,
+    /// The record level its build reads.
+    pub(crate) reads: u32,
+    pub(crate) cores: Option<u32>,
+    pub(crate) memory_bytes: Option<u64>,
+    /// A hash of its kernel's boot id.
+    pub(crate) boot: Option<String>,
 }
 
 /// The state to show the sample in.
@@ -156,6 +215,8 @@ pub(crate) enum State {
     Stale,
     Refused,
     Failed,
+    /// Ready, with the machines and programs of a large cluster.
+    Big,
 }
 
 impl State {
@@ -171,6 +232,7 @@ impl State {
             "stale" => State::Stale,
             "refused" => State::Refused,
             "failed" => State::Failed,
+            "big" => State::Big,
             _ => return None,
         })
     }
@@ -178,7 +240,7 @@ impl State {
     fn of<T: Default>(self, value: T, grant: &str) -> Read<T> {
         let why = "The connection to the cluster closed.".to_string();
         match self {
-            State::Ready => Read::Ready { value, at: NOW_MS },
+            State::Ready | State::Big => Read::Ready { value, at: NOW_MS },
             State::Empty => Read::Ready {
                 value: T::default(),
                 at: NOW_MS,
@@ -311,6 +373,36 @@ pub(crate) struct Notice {
     pub(crate) detail: String,
     /// Something is wrong, rather than not there yet.
     pub(crate) bad: bool,
+}
+
+/// What to say when a machine runs a felixd newer than `known`. Records it
+/// writes in a new form are said to be unreadable where they are shown; this
+/// says why, and what to do.
+fn ahead(hosts: &[Host], known: &str) -> Option<Notice> {
+    let versions = hosts.iter().filter_map(|h| match &h.report {
+        Report::Read(says) => Some((release(&says.version)?, &says.version)),
+        _ => None,
+    });
+    let (newest, name) = versions.max()?;
+    (newest > release(known)?).then(|| Notice {
+        title: format!("This cluster runs felixd {name}, which is newer than this app."),
+        detail: format!(
+            "The app reads what felixd {known} and earlier write. Something may be missing or shown as not readable. A newer version of the app reads it."
+        ),
+        bad: false,
+    })
+}
+
+/// `1.2.3` or `1.2.3-preview.4` in the order of releases: a preview comes
+/// before the release it leads to.
+fn release(version: &str) -> Option<([u32; 3], u32)> {
+    let (numbers, preview) = match version.split_once("-preview.") {
+        Some((numbers, n)) => (numbers, n.parse().ok()?),
+        None => (version, u32::MAX),
+    };
+    let mut parts = numbers.split('.').map(|n| n.parse::<u32>().ok());
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some((numbers, preview))
 }
 
 /// A thing that is read, and its notice under a given name.
@@ -478,6 +570,7 @@ mod tests {
     fn a_state_shows_the_sample_only_where_there_is_a_value() {
         for (name, shows) in [
             ("ready", true),
+            ("big", true),
             ("empty", true),
             ("stale", true),
             ("loading", false),
@@ -488,6 +581,42 @@ mod tests {
             assert_eq!(read.map(|r| r.value().is_some()), Some(shows), "{name}");
         }
         assert_eq!(State::named("live"), None);
+    }
+
+    #[test]
+    fn a_cluster_newer_than_the_app_is_said() {
+        let mut hosts = crate::data::hosts();
+        // The sample's machines run 0.2.0, and one of them is lost.
+        assert!(ahead(&hosts, "0.2.0").is_none());
+        assert!(ahead(&hosts, "0.2.1-preview.1").is_none());
+        let said = ahead(&hosts, "0.2.0-preview.5").unwrap();
+        assert!(said.title.contains("felixd 0.2.0,"), "{}", said.title);
+        assert!(!said.bad);
+        // One machine is enough, as in the middle of an upgrade.
+        let says = hosts.iter_mut().find_map(|h| match &mut h.report {
+            Report::Read(says) => Some(says),
+            _ => None,
+        });
+        says.unwrap().version = "0.10.0".to_string();
+        let said = ahead(&hosts, "0.9.0").unwrap();
+        assert!(said.title.contains("0.10.0"), "{}", said.title);
+        assert!(ahead(&[], "0.9.0").is_none());
+    }
+
+    #[test]
+    fn releases_are_in_order_and_other_words_are_none() {
+        let order = [
+            "0.1.1",
+            "0.2.0-preview.5",
+            "0.2.0-preview.10",
+            "0.2.0",
+            "0.10.0",
+        ];
+        let all: Vec<_> = order.map(|v| release(v).unwrap()).into();
+        assert!(all.is_sorted());
+        for odd in ["", "0.2", "0.2.0.1", "0.2.x", "0.2.0-rc.1", "a build"] {
+            assert!(release(odd).is_none(), "{odd}");
+        }
     }
 
     #[test]

@@ -54,7 +54,8 @@ controller decides, since it holds the leases the answer depends on. It is
 the one writer of these entries. It refuses a second network on a VLAN, and
 while a NIC holds a lease on a network, it refuses to delete it, to change
 its VLAN, subnet or responder, or to leave a lease outside its pool or on its
-gateway. New DNS servers or a new gateway are in the network's record alone, and
+gateway. While a NIC waits there for an address, it doesn't delete the network or change its
+VLAN either, since that NIC's VM has the number. New DNS servers or a new gateway are in the network's record alone, and
 the leases on it stand as they are. The request's form is in
 [volumes-and-networks.md](volumes-and-networks.md#networks).
 
@@ -65,7 +66,11 @@ makes a network from one that is there: the same range, pool, responder and DNS 
 and `"copy": "<the copy's name>"`. It has no gateway. Its number is the lowest from 4096
 up that no network has and on which no address is in quarantine, so a second try right
 after the first can have the same addresses. Its range may be another network's, but
-not one's of the same copy. It can be deleted and not changed. The LAN can't be copied,
+not one's of the same copy. The controller keeps which address each card had on the
+original at that moment: the copy's cards have the same MAC addresses, so each gets the
+one that its original had, and nobody else is given it. The request is an item of an
+app's copy, `ninelives:network/copy@1` with `{"of": "prod", "copy": "shop-try"}`; no
+person asks for one by itself. It can be deleted and not changed. The LAN can't be copied,
 and neither can a copy's network.
 
 ### A NIC asks for a network
@@ -83,9 +88,13 @@ networks.
 
 ### The controller
 
-`ipam` is a felixd workload in the `system` namespace with two inputs:
+`ipam` is a felixd workload in the `system` namespace with three inputs:
 admission's decisions (`wl.admission.out`), of which it takes the accepted requests about
-networks, and what vm-placement writes for others (`wl.vm-placement.out`), of
+networks; vm-ha's (`wl.vm-ha.out`), of which it takes `port/<vm>`, a VM's
+port to move to the machine vm-ha restarts it on (vm-ha.md), and answers
+`port/<vm>` `{"format": 1, "machine"}` before vm-ha writes the new start,
+its leases unchanged, since they are the VM's and the responder of the
+machine it is then listed on serves them; and what vm-placement writes for others (`wl.vm-placement.out`), of
 which it takes `nics/<vm>`:
 
 ```json
@@ -98,17 +107,19 @@ deleted. The controller doesn't read the network entries: it wrote them, and one
 read back late would undo a later request. For each NIC
 of each VM it sees, in the order it reads them, unless I6 refuses it:
 
-1. A NIC whose lease is still right (same VM, NIC index, MAC, network and,
-   if it asked, address) gets nothing new.
+1. A NIC whose lease is still right (same VM, MAC, network and, if it asked, address)
+   keeps it. If it has another index, because one before it was taken away, the lease goes
+   to the new key with it, and nothing is released.
 2. A fixed address is leased if it is in the network's subnet, is not the
    gateway's, the responder's, the subnet's or its broadcast, and no other
    lease and no quarantine holds it. On the LAN it has to be in the pool too, or the
    refusal is `not_in_pool`: a machine there knows a guest by the range it is from
    ([guest-network.md](guest-network.md#on-the-machines-own-network)). Otherwise the
    NIC's lease is a refusal, with its reason.
-3. Otherwise the lowest address of the pool that no lease and no quarantine
+3. On a copy's network, the address that the original of the card had.
+4. Otherwise the lowest address of the pool that no lease and no quarantine
    holds. A full pool is a refusal.
-4. A NIC that is gone, or whose VM was deleted, has its lease released: the
+5. A NIC that is gone, or whose VM was deleted and runs no more, has its lease released: the
    address is quarantined until twice the responder's lease time has passed
    in the log's time, so a pin a guest port may still hold lapses before
    the address is anyone else's. The quarantine is the VLAN's, so it holds
@@ -121,7 +132,9 @@ the next records. A step has a limit on what it may compute, and one that ran
 into it would stop the controller for everybody.
 
 Networks and leases are records of the output `out`, on `wl.ipam.out`. felixd keeps
-the latest of each key as a view. A NIC's is `lease/<vm>/<nic>`:
+the latest of each key as a view. How many networks a person has is
+`used/<person>`, `{"format": 1, "networks": 2}`, for their
+[quota](volumes-and-networks.md#quotas). A NIC's is `lease/<vm>/<nic>`:
 
 ```json
 {"format": 1, "network": "prod", "mac": "02:4e:00:00:00:01", "address": "10.20.0.40",
@@ -140,7 +153,7 @@ offset of admission's decision:
 
 ```json
 {"format": 1, "request": 41, "network": "prod", "outcome": "refused",
- "word": "in_use", "reason": "card 0 of db has an address on it"}
+ "word": "in_use", "reason": "card 0 of db is on it"}
 ```
 
 `outcome` is `written`, `deleted` or `refused`. `request` is the request's own offset on

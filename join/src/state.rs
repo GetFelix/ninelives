@@ -45,6 +45,11 @@ pub const FINGERPRINT: &str = "join/fingerprint";
 pub const CREDENTIALS: &str = "credentials";
 /// `trust/`: the four roots.
 pub const TRUST: &str = "trust";
+/// `trust/client-ca.pem`: the client CA bundle of the two listeners that
+/// take people's and operators' certificates, brokers' client listeners and
+/// the control-plane API: the cluster root, then the People root when the
+/// issuer sent one (sign-in.md, I7). No other setting reads it.
+pub const CLIENT_CA: &str = "trust/client-ca.pem";
 
 /// Mode of the key and certificate files in `credentials/<service>/`
 /// (group service, from the setgid directory).

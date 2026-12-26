@@ -34,6 +34,19 @@ enum Strip {
 #[derive(Clone, Copy)]
 struct TreeOpen(Signal<bool>);
 
+/// The title of the page on screen. A link changes the page and leaves the
+/// focus where it was, so a screen reader is told the title.
+#[derive(Clone, Copy)]
+pub(crate) struct Opened(pub(crate) Signal<String>);
+
+#[component]
+fn Said() -> Element {
+    let Opened(title) = use_context();
+    rsx! {
+        p { class: "sr", role: "status", "{title}" }
+    }
+}
+
 fn icon(which: Item) -> Element {
     let attrs = |inner: Element| {
         rsx! {
@@ -103,6 +116,7 @@ pub(crate) fn things_of_machines(hosts: &[Host], stale: bool) -> Vec<Thing> {
             id: h.id.clone(),
             says: h.word.clone(),
             dot: if stale { "dim" } else { "ok" },
+            host: None,
         })
         .collect()
 }
@@ -123,6 +137,7 @@ pub(crate) fn things_of_workloads(all: &[data::Workload], stale: bool) -> Vec<Th
                 id: w.name.clone(),
                 says: says.to_string(),
                 dot,
+                host: None,
             }
         })
         .collect();
@@ -147,13 +162,33 @@ fn held(id: &str, at: u32, seen: &[data::Workload]) -> Vec<String> {
         .collect()
 }
 
-/// What machine `id` holds now.
-fn holds(id: &str, workloads: &[data::Workload]) -> Vec<String> {
-    workloads
-        .iter()
-        .filter(|w| w.holder == id)
-        .map(|w| w.name.clone())
-        .collect()
+/// What each machine holds now, from one pass over the list.
+fn holdings(workloads: &[data::Workload]) -> BTreeMap<&str, Vec<&data::Workload>> {
+    let mut by: BTreeMap<&str, Vec<&data::Workload>> = BTreeMap::new();
+    for w in workloads {
+        by.entry(w.holder.as_str()).or_default().push(w);
+    }
+    by
+}
+
+/// At most `most` of the rows under a heading, and how many are left out. When
+/// some are, those that need attention are kept first.
+fn drawn_under<T>(
+    rows: impl IntoIterator<Item = T>,
+    most: usize,
+    needs: impl Fn(&T) -> bool,
+) -> (Vec<T>, usize) {
+    let mut rows: Vec<T> = rows.into_iter().collect();
+    let left = rows.len().saturating_sub(most);
+    if left > 0 {
+        rows.sort_by_key(|row| !needs(row));
+        rows.truncate(most);
+    }
+    (rows, left)
+}
+
+fn attention(w: &data::Workload) -> bool {
+    matches!(workload_state(w).0, "bad" | "warn")
 }
 
 /// The headings `hosts` are listed under, in the order they first appear.
@@ -182,13 +217,14 @@ fn position(whole: bool, current: bool, at: u32) -> Position {
         (false, false) => (
             "NOT LIVE",
             String::new(),
-            "Something here is old, missing or still being read; Overview says what".to_string(),
+            "Something here is old, missing or still being read. Press for Overview, which says what"
+                .to_string(),
             false,
         ),
         (false, true) => (
             "LIVE",
             String::new(),
-            "Following the cluster as it changes".to_string(),
+            "Following the cluster as it changes. Press for Overview".to_string(),
             true,
         ),
         (true, _) if at >= data::SPAN_S => (
@@ -247,6 +283,25 @@ pub(crate) fn Shell() -> Element {
     let mut strip = use_signal(|| Strip::Auto);
     let mut search_open = use_signal(|| false);
     use_context_provider(|| TreeOpen(tree_open));
+    let opened = use_signal(String::new);
+    use_context_provider(|| Opened(opened));
+    let mut page = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut console = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    // Another page opens at its top, not as far down as the last one was. Wide
+    // windows scroll the page, and a phone scrolls the whole console.
+    use_effect(use_reactive((&nav::path(&route),), move |_| {
+        spawn(async move {
+            let (page, console) = (page.peek().clone(), console.peek().clone());
+            // Failing to scroll leaves the page where it was.
+            if let Some(page) = page {
+                let top = dioxus::html::geometry::PixelsVector2D::zero();
+                let _ = page.scroll(top, ScrollBehavior::Instant).await;
+            }
+            if let Some(console) = console {
+                let _ = console.scroll_to(ScrollBehavior::Instant).await;
+            }
+        });
+    }));
 
     // Keys: [ and ] step the timeline, L goes back to live, Ctrl K jumps to
     // the search box. They work wherever focus is, except while typing.
@@ -406,12 +461,19 @@ pub(crate) fn Shell() -> Element {
         (n, false) => format!("{n}?"),
     };
     let seen_as = |w: &data::Workload| seen_as(w, workloads_stale);
-    let held_by = |id: &str| {
+    let by_holder = if !feed.whole && tree_by() == TreeBy::Machine {
+        holdings(&workloads)
+    } else {
+        BTreeMap::new()
+    };
+    let held_by = |id: &str| -> (Vec<String>, usize) {
         if feed.whole {
-            held(id, at, &workloads)
-        } else {
-            holds(id, &workloads)
+            // The sample's machines hold a few each.
+            return (held(id, at, &workloads), 0);
         }
+        let all = by_holder.get(id).into_iter().flatten().copied();
+        let (shown, left) = drawn_under(all, names::MOST, |w| attention(w));
+        (shown.into_iter().map(|w| w.name.clone()).collect(), left)
     };
 
     // A token is for one tenant, so a cluster has none to group by.
@@ -467,6 +529,7 @@ pub(crate) fn Shell() -> Element {
     rsx! {
         div {
             class: "console",
+            onmounted: move |e| console.set(Some(e.data())),
             "data-tree": if tree_open() { "open" } else { "closed" },
             "data-strip": match strip() {
                 Strip::Auto => "auto",
@@ -475,6 +538,20 @@ pub(crate) fn Shell() -> Element {
             },
             "data-search": if search_open() { "open" } else { "closed" },
             header { class: "top",
+                // The first stop of the Tab key, seen only then: past the top
+                // bar, the entries and the tree.
+                button {
+                    class: "btn skip",
+                    onclick: move |_| async move {
+                        let main = page.peek().clone();
+                        if let Some(main) = main {
+                            // Failing to focus leaves the focus where it was.
+                            let _ = main.set_focus(true).await;
+                        }
+                    },
+                    "Skip to the page"
+                }
+                Said {}
                 Link { class: "brand", to: Route::Overview {},
                     img {
                         class: "logo logo-dark",
@@ -600,7 +677,14 @@ pub(crate) fn Shell() -> Element {
                     button {
                         class: "{pos_class}",
                         title: pos_title,
-                        onclick: move |_| moment.at.set(data::SPAN_S),
+                        // A cluster has no other moment to come back from.
+                        onclick: move |_| {
+                            if feed.whole {
+                                moment.at.set(data::SPAN_S);
+                            } else {
+                                go.push(Route::Overview {});
+                            }
+                        },
                         span { class: if live_dot { "live-dot" } else { "replay-dot" } }
                         span { class: "pos-mode", {pos_mode} }
                         if !pos_hm.is_empty() {
@@ -835,32 +919,52 @@ pub(crate) fn Shell() -> Element {
                                     }
                                 }
                                 for group in groups(&machines) {
-                                    li { key: "{group}", class: "t-h", "{group}" }
-                                    for m in machines.iter().filter(|m| m.group == group) {
-                                        li { key: "{m.id}", class: "t1",
-                                            Link {
-                                                class: "t-row",
-                                                to: machine_link(&m.id),
-                                                onclick: move |_| tree_open.set(false),
-                                                span { class: if m.lost { "t-dot bad" } else { "t-dot {healthy}" } }
-                                                span { class: "t-name", "{m.id}" }
-                                                span { class: if m.lost { "t-word bad" } else { "t-word" }, "{m.word}" }
+                                    {
+                                        let (shown, left) = drawn_under(
+                                            machines.iter().filter(|m| m.group == group),
+                                            names::MOST,
+                                            |m| m.lost || m.draining,
+                                        );
+                                        rsx! {
+                                            li { key: "{group}", class: "t-h", "{group}" }
+                                            for m in shown {
+                                                {
+                                                    let (held, more) = held_by(&m.id);
+                                                    rsx! {
+                                                        li { key: "{m.id}", class: "t1",
+                                                            Link {
+                                                                class: "t-row",
+                                                                to: machine_link(&m.id),
+                                                                onclick: move |_| tree_open.set(false),
+                                                                span { class: if m.lost { "t-dot bad" } else { "t-dot {healthy}" } }
+                                                                span { class: "t-name", "{m.id}" }
+                                                                span { class: if m.lost { "t-word bad" } else { "t-word" }, "{m.word}" }
+                                                            }
+                                                        }
+                                                        for w in held {
+                                                            WorkloadRow {
+                                                                key: "{m.id}-{w}",
+                                                                name: w.clone(),
+                                                                state: ("dim", ""),
+                                                                depth: 2,
+                                                            }
+                                                        }
+                                                        MoreRow { left: more, depth: 2, to: machine_link(&m.id) }
+                                                        for o in crate::plugins::on_machine(&plugins, &resources, &m.id) {
+                                                            ResourceRow {
+                                                                key: "{m.id}-{o.name}",
+                                                                noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
+                                                                name: o.name.to_string(),
+                                                                state: o.state.to_string(),
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
-                                        }
-                                        for w in held_by(&m.id) {
-                                            WorkloadRow {
-                                                key: "{m.id}-{w}",
-                                                name: w.clone(),
-                                                state: ("dim", ""),
-                                                depth: 2,
-                                            }
-                                        }
-                                        for o in crate::plugins::on_machine(&plugins, &resources, &m.id) {
-                                            ResourceRow {
-                                                key: "{m.id}-{o.name}",
-                                                noun: crate::plugins::by_kind(&plugins, o.kind).map(|(_, k)| k.noun).unwrap_or_default().to_string(),
-                                                name: o.name.to_string(),
-                                                state: o.state.to_string(),
+                                            MoreRow {
+                                                left,
+                                                depth: 1,
+                                                to: Route::Machines { view: View::default() },
                                             }
                                         }
                                     }
@@ -877,42 +981,67 @@ pub(crate) fn Shell() -> Element {
                                     }
                                 }
                             },
-                            TreeBy::Machine => rsx! {
-                                li { class: "t-note",
-                                    "Machines are cluster scope. Your role in {s.tenant} shows its programs only."
-                                }
-                                for w in workloads.iter().filter(|w| !w.system) {
-                                    WorkloadRow {
-                                        key: "{w.name}",
-                                        name: w.name.to_string(),
-                                        state: seen_as(w),
-                                        depth: 1,
+                            TreeBy::Machine => {
+                                let (shown, left) = drawn_under(
+                                    workloads.iter().filter(|w| !w.system),
+                                    names::MOST,
+                                    |w| attention(w),
+                                );
+                                rsx! {
+                                    li { class: "t-note",
+                                        "Machines are cluster scope. Your role in {s.tenant} shows its programs only."
                                     }
-                                }
-                            },
-                            TreeBy::State => rsx! {
-                                for (cls , head) in tree_states {
-                                    li { key: "{head}", class: "t-h", "{head}" }
-                                    if cls == "bad" && datacenter {
-                                        for m in machines.iter().filter(|m| m.lost) {
-                                            li { key: "{m.id}", class: "t1",
-                                                Link {
-                                                class: "t-row",
-                                                to: machine_link(&m.id),
-                                                onclick: move |_| tree_open.set(false),
-                                                    span { class: "t-dot bad" }
-                                                    span { class: "t-name", "{m.id}" }
-                                                    span { class: "t-word bad", "lost" }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    for w in workloads.iter().filter(|w| workload_state(w).0 == cls) {
+                                    for w in shown {
                                         WorkloadRow {
                                             key: "{w.name}",
                                             name: w.name.to_string(),
                                             state: seen_as(w),
                                             depth: 1,
+                                        }
+                                    }
+                                    MoreRow { left, depth: 1, to: Route::Programs {} }
+                                }
+                            }
+                            TreeBy::State => rsx! {
+                                for (cls , head) in tree_states {
+                                    {
+                                        let (gone, gone_left) = drawn_under(
+                                            machines.iter().filter(|m| cls == "bad" && datacenter && m.lost),
+                                            names::MOST,
+                                            |_| true,
+                                        );
+                                        let (shown, left) = drawn_under(
+                                            workloads.iter().filter(|w| workload_state(w).0 == cls),
+                                            names::MOST.saturating_sub(gone.len()),
+                                            |_| true,
+                                        );
+                                        rsx! {
+                                            li { key: "{head}", class: "t-h", "{head}" }
+                                            for m in gone {
+                                                li { key: "{m.id}", class: "t1",
+                                                    Link {
+                                                        class: "t-row",
+                                                        to: machine_link(&m.id),
+                                                        onclick: move |_| tree_open.set(false),
+                                                        span { class: "t-dot bad" }
+                                                        span { class: "t-name", "{m.id}" }
+                                                        span { class: "t-word bad", "lost" }
+                                                    }
+                                                }
+                                            }
+                                            for w in shown {
+                                                WorkloadRow {
+                                                    key: "{w.name}",
+                                                    name: w.name.to_string(),
+                                                    state: seen_as(w),
+                                                    depth: 1,
+                                                }
+                                            }
+                                            MoreRow {
+                                                left: gone_left.saturating_add(left),
+                                                depth: 1,
+                                                to: Route::Programs {},
+                                            }
                                         }
                                     }
                                 }
@@ -936,12 +1065,18 @@ pub(crate) fn Shell() -> Element {
                                         }
                                     }
                                     if t.id == s.tenant {
-                                        for w in workloads.iter() {
-                                            WorkloadRow {
-                                                key: "{t.id}-{w.name}",
-                                                name: w.name.to_string(),
-                                                state: seen_as(w),
-                                                depth: 1,
+                                        {
+                                            let (shown, left) = drawn_under(&workloads, names::MOST, |w| attention(w));
+                                            rsx! {
+                                                for w in shown {
+                                                    WorkloadRow {
+                                                        key: "{t.id}-{w.name}",
+                                                        name: w.name.to_string(),
+                                                        state: seen_as(w),
+                                                        depth: 1,
+                                                    }
+                                                }
+                                                MoreRow { left, depth: 1, to: Route::Programs {} }
                                             }
                                         }
                                     } else {
@@ -960,7 +1095,12 @@ pub(crate) fn Shell() -> Element {
                     }
                 }
             }
-            main { class: "page",
+            main {
+                class: "page",
+                // Not a stop of the Tab key: only the button in the top bar
+                // brings the focus here.
+                tabindex: "-1",
+                onmounted: move |e| page.set(Some(e.data())),
                 if let Some(row) = tabs {
                     nav { class: "page-tabs", "aria-label": row.label,
                         div { class: "tabbar",
@@ -1148,6 +1288,22 @@ fn NameRow(row: Row, whole: bool, turned: Signal<BTreeMap<String, bool>>) -> Ele
     }
 }
 
+/// The line for what a heading leaves out. It opens the page that has it all.
+#[component]
+fn MoreRow(left: usize, depth: u8, to: Route) -> Element {
+    let TreeOpen(mut tree_open) = use_context::<TreeOpen>();
+    let Some(more) = names::left_out(left) else {
+        return rsx! {};
+    };
+    rsx! {
+        li { class: "t{depth}",
+            Link { class: "t-row", to, onclick: move |_| tree_open.set(false),
+                span { class: "t-name", "{more}" }
+            }
+        }
+    }
+}
+
 /// A workload in the tree, with its state as a dot and a word.
 #[component]
 fn WorkloadRow(name: String, state: (&'static str, &'static str), depth: u8) -> Element {
@@ -1232,13 +1388,30 @@ mod tests {
     #[test]
     fn a_machine_holds_what_the_list_says_and_every_machine_is_listed_once() {
         let all = data::workloads();
-        assert_eq!(holds("worker-3", &all), ["temp-stats", "temp-alerts"]);
-        assert!(holds("worker-2", &all).is_empty());
+        let held = holdings(&all);
+        let names: Vec<&str> = held["worker-3"].iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["temp-stats", "temp-alerts"]);
+        assert!(!held.contains_key("worker-2"));
         let hosts = data::hosts();
         let listed = groups(&hosts)
             .iter()
             .map(|g| hosts.iter().filter(|h| h.group == *g).count())
             .sum::<usize>();
         assert_eq!(listed, hosts.len());
+    }
+
+    #[test]
+    fn a_long_heading_is_cut_and_keeps_what_needs_attention() {
+        let odd = |n: &u32| n % 40 == 39;
+        let (shown, left) = drawn_under(0..120, names::MOST, odd);
+        assert_eq!((shown.len(), left), (50, 70));
+        assert_eq!(shown[..4], [39, 79, 119, 0]);
+        // A short one keeps its order.
+        assert_eq!(
+            drawn_under(37..41, names::MOST, odd),
+            (vec![37, 38, 39, 40], 0)
+        );
+        assert_eq!(names::left_out(70).as_deref(), Some("70 more"));
+        assert_eq!(names::left_out(0), None);
     }
 }

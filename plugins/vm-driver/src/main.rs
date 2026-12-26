@@ -7,6 +7,11 @@
 //! return while it works. Exit 2 is a usage error, 1 a failure the init
 //! restarts it after: VMs already running stay in their slots, and the next
 //! run adopts them.
+//!
+//! `SIGTERM` comes from the init only when the machine shuts down: the
+//! driver stops its host loop, gives every guest the power button and
+//! exits 0 once no QEMU runs. One that is still running at the service's
+//! `stop_timeout_s` goes with the init's kill of the slots (0017).
 
 #![deny(unsafe_code)]
 
@@ -23,7 +28,7 @@ use nl_vm_console::driver::{APP_SOCKET, SOCKET as CONSOLE_SOCKET, listen, serve_
 use nl_vm_driver::machine::Machine;
 use nl_vm_driver::plugin::VmPlugin;
 use nl_vm_driver::pool::Pool;
-use nl_vm_driver::qemu::{AppHost, PoolLauncher, QemuHost};
+use nl_vm_driver::qemu::{AppHost, PoolLauncher, QemuHost, TEND};
 use nl_vm_driver::service::{self, Args, USAGE};
 use nl_vm_driver::taps::NetBridge;
 use nl_vm_driver::volumes::StorageLocal;
@@ -104,12 +109,82 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
     if let Some(uid) = args.app_peer {
         serve(&plugin, &args.run.join(socket_name(APP_SOCKET)), uid, true);
     }
+    tend(&plugin);
+    if let Some(addr) = args.metrics {
+        let figures = plugin.clone();
+        tokio::spawn(async move {
+            let net = nl_vm_driver::metrics::sys_net();
+            let read = move || {
+                let (figures, net) = (figures.clone(), net.clone());
+                async move { figures.host.figures(&net).await }
+            };
+            if let Err(e) = nl_vm_driver::metrics::serve(addr, read).await {
+                // VMs go on without their figures; the port's absence is
+                // what nl-figures reports.
+                say(&format!("metrics port {addr}: {e}"));
+            }
+        });
+    }
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(t) => t,
+        Err(e) => return fail("SIGTERM", &e),
+    };
+    // On this thread, as the host loop's future holds what may not move
+    // to another.
+    let host_loop = host_loop(args, machine, felix, plugin.clone(), stopped);
+    tokio::pin!(host_loop);
+    tokio::select! {
+        code = &mut host_loop => return code,
+        _ = term.recv() => {}
+    }
+    // First the switch that keeps anything from starting, then the loop,
+    // which lets each VM's loop go and acts on none.
+    let asked = plugin.host.shut_down().await;
+    let _ = stop.send(true);
+    say(&format!(
+        "shutting down: the power button for {} VMs",
+        asked.len()
+    ));
+    let mut loop_ended = false;
+    loop {
+        if plugin.host.left().await.is_empty() {
+            if !loop_ended {
+                let _ = tokio::time::timeout(LOOP_WAIT, &mut host_loop).await;
+            }
+            say("every VM is off");
+            return ExitCode::SUCCESS;
+        }
+        tokio::select! {
+            _ = &mut host_loop, if !loop_ended => loop_ended = true,
+            () = tokio::time::sleep(LOOK) => {}
+        }
+    }
+}
+
+/// How long a shutdown waits for the host loop to let its claims go, once
+/// every VM is off.
+const LOOP_WAIT: Duration = Duration::from_secs(5);
+
+/// How often a shutdown looks whether the guests are off.
+const LOOK: Duration = Duration::from_millis(500);
+
+/// Connects to Felix and runs the host loop until `stopped`.
+async fn host_loop(
+    args: Args,
+    machine: Node,
+    felix: Felix,
+    plugin: Arc<VmPlugin<Host>>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) -> ExitCode {
     let client = loop {
         match felix.connect().await {
             Ok(c) => break Arc::new(c),
             Err(e) => {
                 say(&format!("{e:#}; trying again"));
-                tokio::time::sleep(AGAIN).await;
+                if again_unless_stopped(&mut stopped).await {
+                    return ExitCode::SUCCESS;
+                }
             }
         }
     };
@@ -124,9 +199,6 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
         timing: felixd_core::lease::LeaseTiming::default(),
         state: args.state.clone(),
     };
-    // Never set: the init stops the driver with a signal, and the VMs it
-    // runs stay in their slots for the next run to adopt.
-    let (_stop, stopped) = tokio::sync::watch::channel(false);
     loop {
         match nl_driver_host::run(
             client.clone(),
@@ -139,7 +211,20 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => say(&format!("the host loop: {e:#}; starting it again")),
         }
-        tokio::time::sleep(AGAIN).await;
+        if again_unless_stopped(&mut stopped).await {
+            return ExitCode::SUCCESS;
+        }
+    }
+}
+
+/// Waits [`AGAIN`], and says whether `stopped` was set meanwhile.
+async fn again_unless_stopped(stopped: &mut tokio::sync::watch::Receiver<bool>) -> bool {
+    if *stopped.borrow_and_update() {
+        return true;
+    }
+    tokio::select! {
+        () = tokio::time::sleep(AGAIN) => *stopped.borrow(),
+        _ = stopped.changed() => true,
     }
 }
 
@@ -176,6 +261,23 @@ fn serve(plugin: &Arc<VmPlugin<Host>>, path: &Path, uid: u32, app: bool) {
                 say(&format!("{name}: {e}"));
                 std::thread::sleep(Duration::from_millis(100));
             }
+        }
+    });
+}
+
+/// Looks every second whether a copy's VMs have to stand still for want of room.
+fn tend(plugin: &Arc<VmPlugin<Host>>) {
+    let plugin = plugin.clone();
+    tokio::spawn(async move {
+        let mut failed = false;
+        loop {
+            let looked = plugin.host.tend().await;
+            // Once for each time that storage-local goes silent.
+            if let (Err(e), false) = (&looked, failed) {
+                say(&format!("whether copies have room: {e:#}"));
+            }
+            failed = looked.is_err();
+            tokio::time::sleep(TEND).await;
         }
     });
 }

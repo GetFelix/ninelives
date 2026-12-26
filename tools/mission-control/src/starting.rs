@@ -1,7 +1,8 @@
-//! Starts an entry on a cluster, as the person using the app. In the desktop
-//! build only, and the only file that names `ninelives-start`'s writes (I2).
+//! Starts an entry and stops a program on a cluster, as the person using the
+//! app. In the desktop build only. With src/running.rs, the only file that
+//! names `ninelives-start` (I2).
 //!
-//! It never uploads a module: a cluster without it says so, and
+//! It never uploads an entry's module: a cluster without it says so, and
 //! `fx library start --module` puts it there.
 
 use std::cell::RefCell;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use dioxus::prelude::*;
 use ninelives_reader::conn::Conn;
 use ninelives_reader::felix::Felix;
+use ninelives_start::stop::Answer;
 use ninelives_start::{NotStarted, Reason, Settled, Start, Started, Stopped};
 use nl_library::Entry;
 use nl_library::start::Given;
@@ -21,7 +23,7 @@ use crate::connect;
 use crate::follow::cut;
 use crate::library;
 use crate::library::form::Form;
-use crate::start::{Ask, Look, Reads, Sent};
+use crate::start::{Ask, Halted, Look, Reads, Sent};
 
 /// How long to wait for admission's answer.
 const WAIT: Duration = Duration::from_secs(30);
@@ -77,13 +79,24 @@ impl Checked {
     }
 }
 
+/// An answer that has a way to say it is not there yet.
+pub(crate) trait Waiting {
+    fn looking() -> Self;
+}
+
+impl Waiting for Look {
+    fn looking() -> Look {
+        Look::Looking
+    }
+}
+
 /// Tells `say` what `ask` answers: once `now` has stood still for a pause,
 /// and again every few seconds. An answer about what `now` no longer is
 /// is given up at once, however slow the cluster is.
-async fn keep<K: PartialEq, F: Future<Output = Look>>(
+pub(crate) async fn keep<K: PartialEq, T: Waiting, F: Future<Output = T>>(
     now: impl Fn() -> K,
     ask: impl Fn() -> F,
-    mut say: impl FnMut(Look),
+    mut say: impl FnMut(T),
 ) {
     let mut asked = None;
     let mut left = 0u32;
@@ -92,7 +105,7 @@ async fn keep<K: PartialEq, F: Future<Output = Look>>(
         if !same(&asked) {
             asked = Some(now());
             left = 0;
-            say(Look::Looking);
+            say(T::looking());
         } else if left == 0 {
             let mut answer = pin!(ask());
             let found = loop {
@@ -194,6 +207,42 @@ fn answer(answer: Result<Started, NotStarted>) -> Sent {
     }
 }
 
+/// Asks for program `id` to stop, over a connection of its own.
+pub(crate) async fn halt(on: connect::Form, id: String) -> Halted {
+    let Ok(conn) = crate::live::conn(&on) else {
+        return Halted::Kept("The connection's settings are not complete.".to_string());
+    };
+    let (reader, intake) = match ninelives_start::connect(&conn).await {
+        Ok(both) => both,
+        Err(why) => return Halted::Kept(sentence(&format!("{why:#}"))),
+    };
+    halted(ninelives_start::stop::stop(&reader, &intake, &id, WAIT).await)
+}
+
+fn halted(answer: Result<Answer, Stopped>) -> Halted {
+    let at = |decision: u64| format!("/proc/admission@{decision}");
+    match answer {
+        Ok(Answer::Already) => Halted::Already,
+        Ok(Answer::Asked { settled, .. }) => match settled {
+            Settled::Accepted { decision, .. } => Halted::Accepted {
+                decision: at(decision),
+            },
+            Settled::Rejected {
+                decision,
+                reason,
+                detail,
+            } => Halted::Refused {
+                reason: cut(&reason, MOST),
+                detail: sentence(&detail),
+                decision: at(decision),
+            },
+        },
+        Err(Stopped::Unasked(why)) => Halted::Kept(sentence(&format!("{why:#}"))),
+        Err(Stopped::MayHaveAsked { why, .. }) => Halted::Maybe(sentence(&format!("{why:#}"))),
+        Err(Stopped::Unsettled { why, .. }) => Halted::Unsettled(sentence(&format!("{why:#}"))),
+    }
+}
+
 fn start<'a>(entry: &'a Entry, form: &'a Form, given: &'a Given, manifest: &'a str) -> Start<'a> {
     Start {
         entry,
@@ -222,7 +271,7 @@ fn said(reasons: &[Reason]) -> Vec<String> {
 }
 
 /// `text`, some of it from the cluster, safe to show and as a sentence.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     let text = cut(text.trim(), MOST);
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
@@ -280,6 +329,54 @@ mod tests {
             answer(Err(NotStarted::Stopped(Stopped::Unasked(lost())))),
             Sent::Kept(_)
         ));
+    }
+
+    #[test]
+    fn every_answer_to_a_stop_is_kept_as_what_it_was() {
+        let lost = || std::io::Error::other("no answer within 5 seconds").into();
+        let why = "No answer within 5 seconds.".to_string();
+        let asked = |settled| {
+            halted(Ok(Answer::Asked {
+                request: 7,
+                settled,
+            }))
+        };
+        assert_eq!(halted(Ok(Answer::Already)), Halted::Already);
+        assert_eq!(
+            asked(Settled::Accepted {
+                decision: 8,
+                record: 3,
+            }),
+            Halted::Accepted {
+                decision: "/proc/admission@8".to_string(),
+            }
+        );
+        assert_eq!(
+            asked(Settled::Rejected {
+                decision: 9,
+                reason: "not_owner".to_string(),
+                detail: "it is a\u{202e}b's".to_string(),
+            }),
+            Halted::Refused {
+                reason: "not_owner".to_string(),
+                detail: "It is a\u{fffd}b's.".to_string(),
+                decision: "/proc/admission@9".to_string(),
+            }
+        );
+        assert_eq!(
+            halted(Err(Stopped::Unasked(lost()))),
+            Halted::Kept(why.clone())
+        );
+        let maybe = Stopped::MayHaveAsked {
+            asked_at: 7,
+            why: lost(),
+        };
+        assert_eq!(halted(Err(maybe)), Halted::Maybe(why.clone()));
+        let unsettled = Stopped::Unsettled {
+            request: 7,
+            why: lost(),
+        };
+        assert_eq!(halted(Err(unsettled)), Halted::Unsettled(why));
     }
 
     /// Runs `keep` for `ticks` pauses, on a clock that only it moves. The form
@@ -341,8 +438,9 @@ mod tests {
         "Felix::over",
     ];
 
-    /// The rest of the app reads. This file is the one that asks, and it asks
-    /// for a start and nothing else.
+    /// The rest of the app reads. This file asks for a start or a stop, and
+    /// running.rs for a run of the person's own module, which `ninelives-start`
+    /// uploads. Neither names a write.
     #[test]
     fn i2_nothing_else_in_the_app_can_write() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -355,7 +453,10 @@ mod tests {
                     dirs.push(path);
                     continue;
                 }
-                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("src/starting.rs") {
+                let asks = ["src/starting.rs", "src/running.rs"];
+                if path.extension().is_none_or(|e| e != "rs")
+                    || asks.iter().any(|f| path.ends_with(f))
+                {
                     continue;
                 }
                 seen += 1;
@@ -366,13 +467,17 @@ mod tests {
             }
         }
         assert!(seen > 40, "read {seen} files");
-        let own = include_str!("starting.rs").split("#[cfg(test)]").next();
-        let own = own.unwrap_or_default();
-        for name in ["put_module", "publish", "cache_put", "Submitter"] {
-            assert!(!own.contains(name), "starting.rs names {name}");
-        }
-        for name in REACHES.iter().filter(|n| **n != "ninelives_start") {
-            assert!(!own.contains(name), "starting.rs names {name}");
+        for (file, source) in [
+            ("starting.rs", include_str!("starting.rs")),
+            ("running.rs", include_str!("running.rs")),
+        ] {
+            let own = source.split("#[cfg(test)]").next().unwrap_or_default();
+            for name in ["put_module", "publish", "cache_put", "Submitter"] {
+                assert!(!own.contains(name), "{file} names {name}");
+            }
+            for name in REACHES.iter().filter(|n| **n != "ninelives_start") {
+                assert!(!own.contains(name), "{file} names {name}");
+            }
         }
     }
 }

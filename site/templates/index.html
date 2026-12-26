@@ -8,6 +8,7 @@
 {%- endif %}{% endblock head %}
 {% block main %}
 {% set d = load_data(path="data/milestones.toml") %}
+{% set gh = load_data(path="data/done_issues.json") %}
 <section class="hero">
   <div class="wrap">
     <div class="hero-mark rise" style="--d:2">
@@ -16,10 +17,10 @@
     </div>
     <div class="hero-tag rise" style="--d:0">
       <p class="eyebrow">In development, in the open</p>
-      <p class="stage"><span class="dot" aria-hidden="true"></span>{{ d.project.stage }}{% for ms in d.milestones %}{% if ms.status == "next" %}, {{ ms.id }} next{% endif %}{% endfor %}</p>
+      <p class="stage"><span class="dot" aria-hidden="true"></span>{{ d.project.stage }}{% for ms in d.milestones %}{% if gh.status[ms.id] == "next" %}, {{ ms.id }} next{% endif %}{% endfor %}</p>
     </div>
     <h1 class="rise" style="--d:1">An operating system with <em>the Felix log</em> at its core.</h1>
-    <p class="lede rise" style="--d:2">A cluster that can show you <strong>why it did something</strong>, and replay it. Every request, decision and output is a record in one log, so when something breaks at 3 AM the answer is in the log, not in someone's memory. Today an image boots in qemu, and in our tests machines join and form a cluster by themselves.</p>
+    <p class="lede rise" style="--d:2">A cluster that can show you <strong>why it did something</strong>, and replay it. Every request, decision and output is a record in one log, so when something breaks at 3 AM the answer is in the log, not in someone's memory. Today it runs in qemu: in our tests, machines form a cluster and a VM runs on it. There is no release yet.</p>
     <div class="actions rise" style="--d:3">
       <a class="btn primary" href="/roadmap/">See the roadmap <span class="arrow" aria-hidden="true">&rarr;</span></a>
       <a class="btn" href="#open-questions">Decisions</a>
@@ -43,7 +44,7 @@
     <h2 id="why-title">Something broke at 3 AM. Which decision caused it?</h2>
     <p>On most clusters the answer is spread across a scheduler's memory, a dead machine's disk and whatever log lines someone chose to write, from code that has been redeployed since. On NineLives it is in the log. <code>fx why</code> walks back from the bad record through the step that wrote it, the module it ran and each input upstream. Replay rebuilds the program as it was and lands on the same decision every time. What-if runs the fix over the real history and lists every decision it would change, before it ships.</p>
     <p class="why-line">One ordered record,<br> <span>so every decision can be explained and replayed.</span></p>
-    <p>Most of this is the design, not something you can run on NineLives yet. The pieces that run today are in <a href="https://github.com/GetFelix/felixd">felixd</a>: leases, fenced output, failover, replay and what-if, with the first slice of <code>fx why</code> in this repository.</p>
+    <p>Leases, fenced output, failover, replay and what-if run today in <a href="https://github.com/GetFelix/felixd">felixd</a>, and <code>fx why</code>, <code>fx at</code> and <code>fx what-if</code> in this repository. What runs, and what is still a design, is on the <a href="/architecture/">architecture page</a>.</p>
   </div></div>
 </section>
 
@@ -140,11 +141,11 @@
     </div>
     <ol class="track reveal">
       {%- for ms in d.milestones %}
-      <li class="{{ ms.status }}">
+      <li class="{{ gh.status[ms.id] }}">
         <span class="bar" aria-hidden="true"></span>
         <span class="mid">{{ ms.id }}</span>
         <h3>{{ ms.title }}</h3>
-        <span class="pill">{% if ms.status == "done" %}Done{% elif ms.status == "active" %}In progress{% elif ms.status == "next" %}Next{% else %}Planned{% endif %}</span>
+        <span class="pill">{% if gh.status[ms.id] == "done" %}Done{% elif gh.status[ms.id] == "active" %}In progress{% elif gh.status[ms.id] == "next" %}Next{% else %}Planned{% endif %}</span>
       </li>
       {%- endfor %}
     </ol>
@@ -173,7 +174,7 @@
       <div class="body"><p>The work happens in the open. Read it, argue with it, or pick up an issue.</p></div>
     </div>
     <ul class="links">
-      <li class="reveal" style="--d:0"><a href="{{ config.extra.repo }}"><b>Repository</b><span>Docs, the plan and this site. The image comes with the first milestone.</span></a></li>
+      <li class="reveal" style="--d:0"><a href="{{ config.extra.repo }}"><b>Repository</b><span>The system, its docs, the plan and this site.</span></a></li>
       <li class="reveal" style="--d:1"><a href="{{ config.extra.repo }}/issues"><b>Issues</b><span>Every milestone broken into tasks.</span></a></li>
       <li class="reveal" style="--d:2"><a href="{{ config.extra.repo }}/discussions"><b>Discussions</b><span>Design questions and the reasoning behind each decision.</span></a></li>
       <li class="reveal" style="--d:3"><a href="/blog/"><b>Blog</b><span>Short notes as things get decided.</span></a></li>

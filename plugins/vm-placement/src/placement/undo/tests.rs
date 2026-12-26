@@ -50,6 +50,8 @@ impl Cluster {
         self.p.step(Input::Network {
             name: name.to_owned(),
             vlan,
+            copy: None,
+            addr: None,
         });
     }
 
@@ -95,6 +97,8 @@ impl Cluster {
                             id: id.to_owned(),
                             length: v.as_ref().map(|v| v["length"].as_u64().unwrap()),
                             owner: v.as_ref().map(|v| v["owner"].as_str().unwrap().to_owned()),
+                            has: crate::placement::Has::default(),
+                            why: None,
                         }));
                     }
                 } else if let (Some(name), None) = (key.strip_prefix("vm-qemu.vm."), &value) {
@@ -103,6 +107,8 @@ impl Cluster {
                             host,
                             name: name.to_owned(),
                             here: false,
+                            why: None,
+                            guest_off: false,
                         }));
                     }
                 }
@@ -630,7 +636,12 @@ fn what_differs_is_what_was_listed() {
                         network: network.clone()
                     })
                 );
-                assert!(*vlan == old.1.1 || u.left.contains(&Left::NetworkChanged(network)));
+                // A card whose network was gone for a while is on it again.
+                assert!(
+                    *vlan == old.1.1
+                        || old.1.1.is_none()
+                        || u.left.contains(&Left::NetworkChanged(network))
+                );
             }
             let ids = |p: &Placement| -> BTreeSet<String> {
                 p.vols.values().map(|v| v.id.clone()).collect()

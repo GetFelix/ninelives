@@ -3,9 +3,10 @@
 Status: **Accepted**, 2026-12-25, with the picks under [Choices](#choices)
 (choice 5: by person); amended 2026-12-25: operators' certificates.
 Partly built: `nl-people`'s provisioning, roster, Certify, certificate
-profile, port and program, and Person's checks as a pure function
-([issuer design](issuer.md#nl-people-beside-the-issuer)); not yet in the
-issuer image, which waits on how its provisioning reaches it. Answers
+profile, port and program, and Person's checks as a pure function, and the
+issuer image's `nl-people` on its own provisioning partition,
+`ninelives-people`, with 7444 open on the issuer
+([issuer design](issuer.md#nl-people-beside-the-issuer)). Answers
 [#338](https://github.com/GetFelix/ninelives/issues/338) and the "Sign-in" and
 "Access" paragraphs of [mission control](mission-control.md#interfaces), under
 [0016](../decisions/0016-mission-control-for-teams.md) and
@@ -90,7 +91,9 @@ issuer's assertions to Felix ([below](#operators-certificates)).
 ### `nl-people`
 
 A service on the issuer machine at its own uid, port **TCP 7444**, holding
-only the People intermediate's key. It cannot read `$DATA/issuer/keys/`, and
+only the People intermediate's key, made there when the ceremony provisions
+it through its own partition, `ninelives-people`
+([issuer design](issuer.md#nl-people-beside-the-issuer)). It cannot read `$DATA/issuer/keys/`, and
 `nl-issuer` cannot read its key. Its server certificate is under the Issuer
 CA, so clients verify it with the root they already pin. It names
 `people.<issuer name>`, never the issuer's own name, and is a server
@@ -105,7 +108,13 @@ API trust it, as a second certificate in their client CA bundles (Felix loads
 all of them, [`client_ca.rs`](https://github.com/GetFelix/felix/blob/v0.8.1/crates/server/felix-common/src/tls/client_ca.rs)),
 so every other listener refuses a person in the handshake. Decided over an
 intermediate under the cluster root, which every listener would have to
-refuse by name.
+refuse by name. Machines learn it through the join (2026-12-25): the issuer's
+provisioning answer carries it, Issued carries it to each joining machine,
+and the join writes it after the cluster root into `trust/client-ca.pem`,
+the one file those two settings read and no other does
+([join design](join.md#the-people-root)). A machine joined before then, or
+under an issuer provisioned before then, trusts the cluster root alone for
+clients until it joins again.
 
 **Person** is answered only if all hold, else `refused` with the reason:
 the tenant and `iss` are in its registry; the signature verifies with an
@@ -241,8 +250,7 @@ Felix records the groups at exchange and re-runs RBAC on them at each refresh
 ([`refresh.rs`](https://github.com/GetFelix/felix/blob/v0.8.1/services/felix-controlplane-service/src/auth/refresh.rs)),
 so a grouping removed in Felix ends at the next refresh (15 minutes at most),
 but removal from a group at the IdP shows only at the next sign-in, 12 hours
-at most. That corrects 0016's "a removed group stops working at the next
-refresh". To cut someone off now: remove them at the IdP, then **End
+at most. To cut someone off now: remove them at the IdP, then **End
 sessions** on the Access page (`POST /v1/tenants/T/refresh-tokens/revoke`,
 `tenant.manage:tenant:T`): brokers end their streams within one sync and
 control-plane tokens lapse within 15 minutes. End sessions alone is not a ban:

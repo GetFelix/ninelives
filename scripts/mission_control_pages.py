@@ -11,7 +11,12 @@ logs what the policy refuses as an error, so that fails the page. Each page in P
 Then the parts that reach outside Dioxus are used as a person would: the keys,
 a press on Cluster's timeline, the tabs above a page with the way back, a
 redirect, and an export saved from Audit. On a phone, the button that opens the
-drawer.
+drawer. Last, the sample at a large cluster's size (`?state=big`) is timed.
+
+Then the Tab key goes through every page at the widest size, as somebody
+without a mouse does. A page fails when a control is never reached, when the
+focus lands on something that cannot be seen or shows no mark of it, or when
+something answers only to the mouse.
 
 Written to --out: a screenshot of what a person sees first, a second one of
 the whole page when it scrolls, report.json, and report.md, which also goes to
@@ -28,7 +33,9 @@ A page fails when it:
 - is the whole sample, wider than a phone, and has an entry of the sidebar
   outside the window;
 - is shown in one state of its reads (`?state=`) and still has text only the
-  whole sample may show, or says it is live when that state is not.
+  whole sample may show, or says it is live when that state is not;
+- at a large cluster's size, holds too many elements or is slow to show or to
+  answer a press (MAX_ELEMENTS, MAX_READY_MS, MAX_PRESS_MS).
 
 axe-core's WCAG 2.2 A and AA rules run on every page too. A rule that breaks
 fails the run unless KNOWN_RULES lists it. Both lists name the issue that will
@@ -86,6 +93,16 @@ PAGES = [
     ("/why?:from", "/why", "why"),
     ("/why?:from", "/why?from=/proc/temp-stats@20511", "why-record"),
     ("/run", "/run", "run"),
+    # The form that runs one's own module, and what becomes of it (src/run.rs).
+    ("/run", "/run?state=run-looking", "run-looking-own"),
+    ("/run", "/run?state=run-ready", "run-checked-own"),
+    ("/run", "/run?state=run-missing", "run-missing-own"),
+    ("/run", "/run?state=run-failed", "run-failed-own"),
+    ("/run", "/run?state=run-asking", "run-asking-own"),
+    ("/run", "/run?state=run-refused", "run-refused-own"),
+    ("/run", "/run?state=run-maybe", "run-maybe-own"),
+    ("/run", "/run?state=run-denied", "run-denied-own"),
+    ("/run", "/run?state=run-accepted", "run-accepted-own"),
     ("/run/:noun", "/run/vm", "run-vm"),
     ("/activity", "/activity", "activity"),
     ("/stats", "/stats", "stats"),
@@ -116,8 +133,21 @@ PAGES = [
     ("/programs", "/programs?state=empty", "programs-empty"),
     ("/programs", "/programs?state=stale", "programs-stale"),
     ("/programs", "/programs?state=failed", "programs-failed"),
+    ("/machines?:view", "/machines?state=ready", "machines-ready"),
+    ("/machines?:view", "/machines?state=empty", "machines-empty"),
+    ("/machines?:view", "/machines?state=loading", "machines-loading"),
+    ("/machines?:view", "/machines?state=stale", "machines-stale"),
+    ("/machines?:view", "/machines?state=refused", "machines-refused"),
+    ("/machines?:view", "/machines?state=failed", "machines-failed"),
+    ("/machines/:id", "/machines/worker-3?state=ready", "machine-ready"),
+    ("/machines/:id", "/machines/worker-2?state=ready", "machine-ready-lost"),
+    ("/machines/:id", "/machines/no-such-machine?state=ready", "machine-ready-unknown"),
+    ("/machines/:id", "/machines/worker-3?state=empty", "machine-empty"),
+    ("/machines/:id", "/machines/worker-3?state=loading", "machine-loading"),
+    ("/machines/:id", "/machines/worker-3?state=stale", "machine-stale"),
+    ("/machines/:id", "/machines/worker-3?state=refused", "machine-refused"),
+    ("/machines/:id", "/machines/worker-3?state=failed", "machine-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
-    ("/audit", "/audit?state=ready", "audit-not-yet"),
     ("/library?:find", "/library?state=ready", "library-ready"),
     ("/run", "/run?state=ready", "run-ready"),
     ("/activity", "/activity?state=ready", "activity-ready"),
@@ -178,6 +208,14 @@ AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 
 # Tallest screenshot Chrome will reliably make.
 MAX_HEIGHT = 12000
+
+# At 500 machines and 5,000 programs.
+# Lists are cut, so the document stays this small; a list drawn whole does not.
+MAX_ELEMENTS = 4000
+# A runner downloads nothing over a network, so more than this is the app's own work.
+MAX_READY_MS = 5000
+# Longer than this and a press feels stuck.
+MAX_PRESS_MS = 500
 
 # What a page has to show before it counts as drawn.
 READY = """
@@ -355,6 +393,12 @@ class Browser:
         self.cdp("Input.dispatchKeyEvent", type="keyDown", key=key, code=code, modifiers=2 if ctrl else 0, **text)
         self.cdp("Input.dispatchKeyEvent", type="keyUp", key=key, code=code, modifiers=2 if ctrl else 0)
 
+    def tab(self):
+        """Moves the focus on, as the Tab key does."""
+        key = {"key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9}
+        self.cdp("Input.dispatchKeyEvent", type="rawKeyDown", **key)
+        self.cdp("Input.dispatchKeyEvent", type="keyUp", **key)
+
     def click(self, x: float, y: float):
         for kind in ("mousePressed", "mouseReleased"):
             self.cdp("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
@@ -462,6 +506,9 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     # The first screen is not a view of a cluster.
     if not asked or state == "connect":
         return []
+    # The Run form's states are drawn over the whole sample (src/run.rs).
+    if state.startswith("run-"):
+        return []
     # How a start stands, on a cluster that answers (src/start.rs).
     if state.startswith("start-"):
         state = "ready"
@@ -550,6 +597,20 @@ return [r.left + r.width / 2, r.top + r.height / 2];
 """
 
 
+# Scrolls down, and says whether anything did.
+DOWN = """
+document.querySelector('main').scrollTop = 300;
+window.scrollTo(0, 300);
+return document.querySelector('main').scrollTop > 0 || window.scrollY > 0;
+"""
+AT_TOP = "document.querySelector('main').scrollTop === 0 && window.scrollY === 0;"
+ENTRY = """
+const entry = [...document.querySelectorAll('.nav a')].find((a) => a.textContent.trim() === arguments[0]);
+if (entry) entry.click();
+return !!entry;
+"""
+
+
 def drawer(browser: Browser, base: str, out: pathlib.Path) -> dict:
     """Opens the drawer on a phone, where every entry has to be in view."""
     width, height = SIZES[-1]
@@ -605,6 +666,18 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     expect("the search box is empty after it goes to a page, and keeps the focus", browser.until(
         "return document.title.startsWith('Programs ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
 
+    # A new page, so the Tab key starts at its first stop.
+    browser.call("POST", "/url", {"url": base + "/programs"})
+    expect("Programs opens", browser.until(READY))
+    browser.tab()
+    expect("the first stop of the Tab key is Skip to the page", browser.until(
+        "return document.activeElement.textContent === 'Skip to the page';", seconds=5))
+    browser.press("Enter", "Enter")
+    expect("Skip to the page takes the focus there", browser.until(
+        "return document.activeElement === document.querySelector('main');", seconds=5))
+    expect("a screen reader is told which page is open", browser.until(
+        "return document.querySelector('.top [role=status]').textContent === 'Programs';", seconds=5))
+
     for first, *others in ([("Machines", "/machines"), ("Cluster", "/cluster"), ("Capacity", "/capacity")],
                            [("Requests", "/activity"), ("Why", "/why"), ("Audit", "/audit")]):
         browser.call("POST", "/url", {"url": base + first[1]})
@@ -622,6 +695,15 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
            browser.until(READY) and browser.until(OPEN, "Programs", "/programs", "")
            and not browser.run("return document.querySelector('.console').textContent.includes('14:05:00');"))
 
+    # A wide window scrolls the page, and a phone the whole console.
+    for size in (SIZES[0], SIZES[-1]):
+        browser.size(*size)
+        browser.call("POST", "/url", {"url": base + "/programs"})
+        expect(f"Programs opens and scrolls at {size[0]}", browser.until(READY) and browser.until(DOWN, seconds=5))
+        expect(f"another page opens at its top at {size[0]}", browser.run(ENTRY, "Library")
+               and browser.until("return location.pathname === '/library' && " + AT_TOP, seconds=5))
+    browser.size(width, height)
+
     saved = out / "saved"
     shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's
     saved.mkdir(parents=True, exist_ok=True)
@@ -637,6 +719,215 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     bad += [f"console: {e[:400]}" for e in browser.errors()]
     return {"page": "keys, timeline, tabs and export", "address": "/cluster", "width": width, "heading": "",
             "problems": bad, "wide": "", "axe": []}
+
+
+# When the page is drawn, in milliseconds since it was asked for, or null after
+# arguments[0] of them.
+READY_MS = """
+const done = arguments[arguments.length - 1];
+const limit = arguments[0];
+const poll = () => {
+  const h = document.querySelector('h1');
+  if (h && h.textContent.trim() && document.fonts.status === 'loaded' && [...document.images].every((i) => i.complete)) {
+    done(performance.now());
+  } else if (performance.now() > limit) {
+    done(null);
+  } else {
+    requestAnimationFrame(poll);
+  }
+};
+poll();
+"""
+# Presses a sidebar entry or a grouping of the tree, or types into a filter, and
+# gives the milliseconds until the page shows it, or null after 10 s. The
+# arguments are the kind, the entry's, button's or filter's name, and for a
+# filter what to type and its table's name.
+TIMED = """
+const done = arguments[arguments.length - 1];
+const [kind, name, text, list] = arguments;
+const named = (found) => [...document.querySelectorAll(found)].find((e) => e.textContent.trim() === name);
+const target = kind === 'entry' ? named('.tree .nav a')
+  : kind === 'grouping' ? named('.tree-by button')
+  : document.querySelector(`input[aria-label="${name}"]`);
+const shown = () => {
+  if (kind === 'entry') return document.querySelector('h1')?.textContent.trim() === name;
+  if (kind === 'grouping') return document.querySelector('.tree-by button.on')?.textContent.trim() === name;
+  const rows = [...document.querySelectorAll(`.scroll[aria-label="${list}"] tbody tr`)];
+  return rows.length > 0 && rows.every((r) => r.textContent.includes(text));
+};
+if (!target) {
+  done(null);
+} else {
+  const start = performance.now();
+  if (kind === 'filter') {
+    target.value = text;
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+  } else {
+    target.click();
+  }
+  const check = () => {
+    if (shown()) {
+      requestAnimationFrame(() => requestAnimationFrame(() => done(performance.now() - start)));
+    } else if (performance.now() - start > 10000) {
+      done(null);
+    } else {
+      requestAnimationFrame(check);
+    }
+  };
+  requestAnimationFrame(check);
+}
+"""
+ELEMENTS = "return document.getElementsByTagName('*').length;"
+
+# Each page at a large cluster's size: its address, its screenshot, and what is
+# pressed on it, as TIMED takes it.
+AT_SIZE = [
+    ("/?state=big", "big-overview", [("grouping", "Machine"), ("grouping", "State"), ("entry", "Programs")]),
+    ("/programs?state=big", "big-programs",
+     [("filter", "Filter programs", "vision", "All programs"), ("entry", "Machines")]),
+    ("/machines?state=big", "big-machines",
+     [("filter", "Filter machines", "birch", "Machines"), ("entry", "Programs")]),
+]
+
+
+def size_problems(measured: list[dict]) -> list[str]:
+    """What is too large or too slow in what was measured at size."""
+    out = []
+    for m in measured:
+        limit = MAX_READY_MS if m["kind"] == "ready" else MAX_PRESS_MS
+        if m["ms"] is None:
+            out.append(f"{m['what']}: never shown")
+        elif m["ms"] > limit:
+            out.append(f"{m['what']}: {m['ms']:.0f} ms, over {limit}")
+        if m["elements"] > MAX_ELEMENTS:
+            out.append(f"{m['what']}: {m['elements']} elements, over {MAX_ELEMENTS}")
+    return out
+
+
+def at_size(browser: Browser, base: str, out: pathlib.Path) -> dict:
+    """Times the pages with 500 machines and 5,000 programs."""
+    width, height = SIZES[0]
+    folder = out / str(width)
+    folder.mkdir(parents=True, exist_ok=True)
+    browser.size(width, height)
+    browser.errors()
+    measured = []
+
+    def note(what: str, kind: str, ms: float | None):
+        measured.append({"what": what, "kind": kind, "ms": ms, "elements": browser.run(ELEMENTS)})
+
+    for address, name, presses in AT_SIZE:
+        browser.call("POST", "/url", {"url": base + address})
+        note(address, "ready", browser.run(READY_MS, 20000, wait=True))
+        time.sleep(0.3)  # for transitions to end
+        browser.shot(folder / f"{name}.png")
+        for press in presses:
+            ms = browser.run(TIMED, *press, wait=True)
+            note(f"{address}: {press[0]} {press[1]}", "press", ms)
+    bad = size_problems(measured) + [f"console: {e[:400]}" for e in browser.errors()]
+    return {"page": "at size", "address": "?state=big", "width": width, "heading": "", "problems": bad,
+            "wide": "", "axe": [], "measured": measured}
+
+
+# Numbers what the Tab key should stop at, and names what only the mouse can use:
+# it has the hand for a cursor, and no control in or around it.
+CONTROLS = """
+const shown = (e) => {
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && e.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    && !e.closest('[inert]');
+};
+const words = (e) => (e.getAttribute('aria-label') || e.innerText || e.id || e.className || '').toString()
+  .trim().replace(/\\s+/g, ' ').slice(0, 50);
+const all = 'a[href], button, input, select, textarea, summary, [tabindex]';
+window.stops = new Map();
+window.nameOf = (e) => `${e.tagName.toLowerCase()} "${words(e)}"`;
+const due = [...document.querySelectorAll(all)].filter((e) => {
+  if (e.tabIndex < 0 || e.disabled || !shown(e)) return false;
+  if (e.type !== 'radio' || !e.name) return true;
+  // The arrow keys go between the radio buttons of a group.
+  const group = [...document.querySelectorAll(`input[type="radio"][name="${CSS.escape(e.name)}"]`)];
+  return e === (group.find((r) => r.checked) || group[0]);
+});
+due.forEach((e, i) => window.stops.set(e, i));
+const hand = (e) => e && getComputedStyle(e).cursor === 'pointer';
+const mouse = [...document.querySelectorAll('body *')].filter((e) => hand(e) && !hand(e.parentElement) && shown(e)
+  && !e.closest(all) && !e.querySelector(all) && !(e.closest('label') || {}).control);
+return { due: due.map(window.nameOf), mouse: mouse.map(window.nameOf) };
+"""
+
+# Where the focus is: its number, whether any of it can be seen, and whether
+# something marks it. The mark is an outline, its own, one drawn around it or its
+# label's.
+FOCUS = """
+const e = document.activeElement;
+if (!e || e === document.body) return null;
+const line = (s) => s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 1;
+const marked = [null, '::before', '::after'].some((p) => line(getComputedStyle(e, p)))
+  || !!e.closest('label') && line(getComputedStyle(e.closest('label')));
+const seen = [...e.getClientRects()].some((r) => {
+  const [left, top] = [Math.max(r.left, 0), Math.max(r.top, 0)];
+  const [right, bottom] = [Math.min(r.right, innerWidth), Math.min(r.bottom, innerHeight)];
+  if (right - left < 1 || bottom - top < 1) return false;
+  return [0.5, 0.1, 0.9].some((x) => [0.5, 0.1, 0.9].some((y) => {
+    const at = document.elementFromPoint(left + (right - left) * x, top + (bottom - top) * y);
+    return at && (e.contains(at) || at.contains(e) && at.closest('label'));
+  }));
+});
+return { stop: window.stops.get(e) ?? -1, name: window.nameOf(e), seen, marked };
+"""
+
+# More stops than any page has.
+MOST_STOPS = 600
+
+
+def tab_problems(controls: dict, stops: list[dict]) -> list[str]:
+    """What is wrong with the way the Tab key goes through a page."""
+    due, reached = controls["due"], {s["stop"] for s in stops}
+    missed = [name for i, name in enumerate(due) if i not in reached]
+    out = []
+    for what, names in (("the Tab key never reaches", missed),
+                        ("the focus cannot be seen, being hidden or covered, on",
+                         [s["name"] for s in stops if not s["seen"]]),
+                        ("nothing marks the focus on", [s["name"] for s in stops if not s["marked"]]),
+                        ("only the mouse can use", controls["mouse"])):
+        if names:
+            more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+            out.append(f"{what} {', '.join(names[:5])}{more}")
+    return out
+
+
+def by_keyboard(browser: Browser, base: str, page: tuple) -> dict:
+    """Goes through a page with the Tab key until it comes round."""
+    _, address, name = page
+    width, height = SIZES[0]
+    browser.size(width, height)
+    browser.errors()
+    browser.call("POST", "/url", {"url": base + address})
+    bad = [] if browser.until(READY) else ["the page did not render"]
+    stops: list[dict] = []
+    if not bad:
+        controls = browser.run(CONTROLS)
+        met, ended = set(), False
+        for _ in range(MOST_STOPS):
+            browser.tab()
+            at = browser.run(FOCUS)
+            if at and not at["seen"]:
+                time.sleep(0.2)  # for a scroll to end
+                at = browser.run(FOCUS)
+            if at is None and not ended:
+                # The end of the page. Where the page put the focus further down
+                # by itself, what is above is still to come.
+                ended = True
+                continue
+            key = at and (at["stop"], at["name"])
+            if at is None or key in met:
+                break
+            met.add(key)
+            stops.append(at)
+        bad = tab_problems(controls, stops)
+    return {"page": f"{name} by keyboard", "address": address, "width": width, "heading": "", "problems": bad,
+            "wide": "", "axe": [], "stops": [s["name"] for s in stops]}
 
 
 def by_rule(results: list[dict]) -> dict[str, dict]:
@@ -671,6 +962,11 @@ def report(results: list[dict], known_rules: dict, known_wide: dict) -> tuple[st
     lines = ["## Mission control pages", "",
              f"{len(results)} views of {len({r['page'] for r in results})} pages: {len(problems)} problems and "
              f"{len(rules)} broken accessibility rules, {new} of them new."]
+    measured = [m for r in results for m in r.get("measured", [])]
+    if measured:
+        lines += ["", "| At 500 machines and 5,000 programs | Ready or press, ms | Elements |", "|---|---|---|"]
+        lines += [f"| {cell(m['what'])} | {'never' if m['ms'] is None else round(m['ms'])} | {m['elements']} |"
+                  for m in measured]
     if problems:
         lines += ["", "| Page | Width | Problem | Known |", "|---|---|---|---|"]
         lines += [f"| {page} | {width} | {cell(text)} | {known} |" for page, width, text, known in problems]
@@ -704,9 +1000,15 @@ def main() -> int:
                 result = visit(browser, base, axe, page, size, args.out)
                 results.append(result)
                 print(f"{size[0]:>5} {result['address']:<28} {'; '.join(filter(None, [*result['problems'], result['wide']])) or 'ok'}", flush=True)
-        for used in (drawer(browser, base, args.out), use(browser, base, args.out)):
+        for used in (drawer(browser, base, args.out), use(browser, base, args.out), at_size(browser, base, args.out)):
             results.append(used)
             print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
+            for m in used.get("measured", []):
+                print(f"      {m['what']:<48} {m['ms']} ms, {m['elements']} elements", flush=True)
+        for page in PAGES:
+            used = by_keyboard(browser, base, page)
+            results.append(used)
+            print(f"{used['width']:>5} {used['page']:<40} {len(used['stops'])} stops: {'; '.join(used['problems']) or 'ok'}", flush=True)
     text, ok = report(results, KNOWN_RULES, KNOWN_WIDE)
     (args.out / "report.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     (args.out / "report.md").write_text(text, encoding="utf-8")

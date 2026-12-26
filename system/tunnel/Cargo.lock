@@ -343,8 +343,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-core"
-version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=cadef78e70eac6259a4e3e287daf0e386d4c4a3e#cadef78e70eac6259a4e3e287daf0e386d4c4a3e"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "serde",
  "serde_json",
@@ -613,11 +613,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "nl-machine-felix"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+ "nl-credentials",
+ "rustls-pki-types",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

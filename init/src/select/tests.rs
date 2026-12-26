@@ -150,7 +150,7 @@ fn a_provisioning_service_runs_and_names_its_state_dir() {
     assert_eq!(names(&specs), ["time", "issuer-provision"]);
     assert_eq!(role, phases::Role::Settled);
     let provisions: Vec<_> = specs.iter().map(|s| s.provisions).collect();
-    assert_eq!(provisions, [None, Some("issuer")]);
+    assert_eq!(provisions, [None, Some(issuer_block())]);
     let (specs, _) = services(valid(), RoleFile::Absent);
     assert!(specs.iter().all(|s| s.provisions.is_none()));
 }
@@ -185,7 +185,7 @@ fn a_fixed_role_runs_its_services_from_the_start() {
     assert_eq!(role, phases::Role::Settled);
     // The provisioning service still names the directory of its block.
     let provisions: Vec<_> = specs.iter().map(|s| s.provisions).collect();
-    assert_eq!(provisions, [None, Some("issuer"), None]);
+    assert_eq!(provisions, [None, Some(issuer_block()), None]);
     // A joined role's config, if one were ever paired with a fixed role,
     // runs only what lists it: nothing here.
     let (specs, role) = services(valid(), RoleFile::Fixed(Role::Issuer));
@@ -208,6 +208,25 @@ fn without_the_data_partition_only_time_and_network_run() {
     // The firewall is phase 0, left to early boot; the rest need the
     // partition, the role or both.
     assert_eq!(names(&without_data(valid())), ["time"]);
+}
+
+#[test]
+fn net_bridge_holds_a_capability_but_needs_the_data_partition() {
+    // It runs on joined workers only: its capability is no reason to run
+    // on a machine whose role is unknown.
+    let text = format!(
+        "{}\n[[service]]\nname = \"net-bridge\"\nroles = [\"worker\"]\nphase = 4\n\
+         kind = \"long-running\"\nexec = [\"/usr/lib/ninelives/nl-net-bridge\"]\n\
+         uid = 1301\ngid = 1301\nambient = [\"CAP_NET_ADMIN\"]\n\
+         seccomp = \"/usr/lib/ninelives/seccomp/net-bridge.bpf\"\n\
+         landlock = {{ execute = [\"/usr\"], write = [\"/run/ninelives/net-bridge\"] }}\nstop_timeout_s = 10\n\
+         cgroup = {{ cpu_weight = 100, memory_min = \"0\", memory_low = \"0\", memory_max = \"64M\", \
+         io_weight = 100, pids_max = 8 }}\n",
+        crate::config::tests::guest_config()
+    );
+    let config = crate::config::load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:#?}"));
+    let config: &'static Config = Box::leak(Box::new(config));
+    assert_eq!(names(&without_data(config)), ["time"]);
 }
 
 #[test]
@@ -406,5 +425,43 @@ fn a_config_with_no_join_env_needs_no_file() {
     assert_eq!(
         parse_env(config, Some(Role::Core), Some(b"FELIX_BROKERS=x\n")),
         Err("join env names an unknown variable")
+    );
+}
+
+fn issuer_block() -> provisioning::Provisions {
+    provisioning::Provisions {
+        dir: "issuer",
+        header: b"nl-issuer provisioning block v1",
+    }
+}
+
+/// Two provisioning services: each spec names its own directory and its
+/// own partition's header, so neither's block is read as the other's.
+#[test]
+fn each_provisioning_service_names_its_own_block() {
+    let text = config::tests::issuer(&format!(
+        "{}\n{}",
+        config::tests::PROVISION,
+        config::tests::PEOPLE
+    ));
+    let config: &'static Config = Box::leak(Box::new(
+        config::load(text.as_bytes()).expect("the issuer's config loads"),
+    ));
+    let (specs, _) = services(config, RoleFile::Absent);
+    assert_eq!(
+        names(&specs),
+        ["time", "issuer-provision", "people-provision"]
+    );
+    let provisions: Vec<_> = specs.iter().map(|s| s.provisions).collect();
+    assert_eq!(
+        provisions,
+        [
+            None,
+            Some(issuer_block()),
+            Some(provisioning::Provisions {
+                dir: "people",
+                header: b"nl-people provisioning block v1",
+            }),
+        ]
     );
 }

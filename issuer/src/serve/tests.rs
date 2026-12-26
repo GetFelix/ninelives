@@ -94,6 +94,8 @@ pub(crate) struct Lab {
     pub(crate) clock: TestClock,
     pub(crate) cluster_root: Vec<u8>,
     pub(crate) roots: crate::entry::Roots,
+    /// The People root's pin, which Start holds and join configs carry.
+    pub(crate) people_root: Option<crate::entry::Hash>,
 }
 
 impl Lab {
@@ -114,9 +116,12 @@ impl Lab {
             start.roots.issuer = issuer;
         }
         let roots = start.roots;
+        let people_root = start.people_root;
         let registry = Registry::create(SharedDisk::default(), start).unwrap();
         let clock = TestClock::new();
-        let policy = Policy::new(false, 7000, Vec::new()).unwrap();
+        let policy = Policy::new(false, 7000, Vec::new())
+            .unwrap()
+            .with_lease_keys(crate::testutil::lease_keys());
         let rng = SystemRandom::new();
         let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(
             &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
@@ -141,6 +146,7 @@ impl Lab {
             clock,
             cluster_root: cluster.root,
             roots,
+            people_root,
         }
     }
 
@@ -363,11 +369,16 @@ fn a_clock_that_loses_its_sync_before_the_proof_commits_nothing() {
 
 /// Joins `node-1` as a storage machine: its keys and certificates.
 fn joined(lab: &Lab) -> (Arc<KeySet>, Issued) {
-    lab.token(1, Role::Storage, "node-1");
-    let keys = storage_keys();
+    joined_as(lab, 1, Role::Storage, "node-1")
+}
+
+/// Joins `node` with token `n`: its keys and certificates.
+fn joined_as(lab: &Lab, n: u8, role: Role, node: &str) -> (Arc<KeySet>, Issued) {
+    lab.token(n, role, node);
+    let keys = Arc::new(KeySet::generate(kinds_for(role)).unwrap());
     let mut link = Script::new(
         peer(1),
-        vec![join_msg(1, secret(1)), proof(1, keys.clone())],
+        vec![join_msg(n, secret(n)), proof(n, keys.clone())],
     );
     assert!(matches!(lab.handle(&mut link), Done::Join(Note::Issued)));
     let Some(Message::Issued(issued)) = link.sent.pop() else {
@@ -453,6 +464,69 @@ fn a_certified_connection_asserts() {
 }
 
 #[test]
+fn a_machine_asks_for_the_storage_brokers_as_they_are_now() {
+    let lab = Lab::new();
+    let leaf = |issued: &Issued, kind| {
+        let cert = issued.certs.iter().find(|c| c.kind == kind).unwrap();
+        cert.leaf.clone()
+    };
+    let ask = |leaf: &[u8]| {
+        let brokers = Message::Fetch(ninelives_join::wire::Fetch::Brokers);
+        let mut link = Script::new(peer(1), vec![message(&brokers)]).certified(leaf);
+        let done = lab.handle(&mut link);
+        assert_eq!(link.sent.len(), 1);
+        (done, link.sent.remove(0))
+    };
+    let list = |leaf: &[u8]| match ask(leaf) {
+        (Done::Fetch(fetch::Note::Brokers), Message::Fetched { value }) => {
+            String::from_utf8(value).unwrap()
+        }
+        other => panic!("{other:?}"),
+    };
+    let at = |node| ninelives_join::answer::socket_address(machine_address(node), 7000);
+
+    let (_, storage) = joined_as(&lab, 1, Role::Storage, "node-1");
+    let (_, worker) = joined_as(&lab, 2, Role::Worker, "node-2");
+    let felixd = leaf(&worker, Kind::FelixdClient);
+    assert_eq!(list(&felixd), at("node-1"));
+    // A machine that joined after it, and the storage machine itself too.
+    joined_as(&lab, 3, Role::Storage, "node-3");
+    assert_eq!(list(&felixd), format!("{},{}", at("node-1"), at("node-3")));
+    assert_eq!(list(&leaf(&storage, Kind::FelixdClient)), list(&felixd));
+
+    // A broker's own certificates aren't a client's of the brokers.
+    let (done, answer) = ask(&leaf(&storage, Kind::BrokerTls));
+    let why = fetch::Why::Certificate(assertion::Why::Kind);
+    assert!(matches!(done, Done::Fetch(fetch::Note::Refused(w)) if w == why));
+    assert!(done.failed());
+    assert!(matches!(answer, Message::Refused(Refusal::TokenRefused)));
+
+    // With every storage machine revoked there is none, which is a wait.
+    for node in ["node-1", "node-3"] {
+        lab.shared
+            .registry()
+            .unwrap()
+            .commit(&Entry::NodeRevoked {
+                node: node.into(),
+                operator: "ana".into(),
+                time: NOW,
+            })
+            .unwrap();
+    }
+    let (done, answer) = ask(&felixd);
+    assert!(matches!(
+        done,
+        Done::Fetch(fetch::Note::Refused(fetch::Why::NoBrokers))
+    ));
+    assert!(!done.failed());
+    assert!(matches!(answer, Message::Refused(Refusal::Retry(_))));
+    // And a revoked machine learns nothing.
+    let (done, _) = ask(&leaf(&storage, Kind::FelixdClient));
+    let why = fetch::Why::Certificate(assertion::Why::Refused);
+    assert!(matches!(done, Done::Fetch(fetch::Note::Refused(w)) if w == why));
+}
+
+#[test]
 fn a_certified_connection_keeps_checks_1_and_3() {
     let lab = Lab::new();
     let (keys, issued) = joined(&lab);
@@ -467,7 +541,7 @@ fn a_certified_connection_keeps_checks_1_and_3() {
     assert_eq!(link.sent.len(), 1);
     assert_eq!(refused(&link), Refusal::BadRequest);
     assert!(!lab.joined("node-2"));
-    // A Fetch is retired: refused with bad_request, whoever asks.
+    // The Raft peer token is retired: refused with bad_request, whoever asks.
     let raft_token = Message::Fetch(ninelives_join::wire::Fetch::RaftToken);
     let mut link = Script::new(peer(1), vec![message(&raft_token)]).certified(&leaf);
     assert!(matches!(
@@ -782,7 +856,9 @@ fn the_issuer_starts_signing_with_the_key_the_registry_made_active() {
             assertions,
             World::new().cas,
             mem_keys(),
-            Policy::new(false, 7000, Vec::new()).unwrap(),
+            Policy::new(false, 7000, Vec::new())
+                .unwrap()
+                .with_lease_keys(crate::testutil::lease_keys()),
             Box::new(TestClock::new()),
             Box::new(SystemRandom::new()),
             admin::Maker::new(vec!["192.0.2.1:7443".parse().unwrap()]).unwrap(),

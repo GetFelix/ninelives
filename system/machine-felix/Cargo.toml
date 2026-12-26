@@ -11,6 +11,14 @@ publish.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 felix-client = { workspace = true }
+# A stored password or key from the core machines, for a service that needs one.
+nl-credentials = { path = "../credentials", optional = true }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["std"], optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+[features]
+credentials = ["dep:nl-credentials", "dep:rustls-pki-types", "dep:serde_json", "dep:tokio"]
 
 [lints]
 workspace = true

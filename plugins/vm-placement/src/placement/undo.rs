@@ -10,7 +10,7 @@
 use std::fmt;
 
 use super::{Action, Cause, Input, Of, Outcome, Output, Phase, Placement, Refusal, Vm, Vol};
-use crate::body::{DiskAsk, NicAsk, VmAsk};
+use crate::body::{DiskAsk, FirmwareAsk, NicAsk, VmAsk};
 
 /// What an undo comes to. It has sent nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +50,8 @@ pub enum Change {
     Attach(String),
     /// The volume is detached, and stays.
     Detach(String),
-    /// The volume stays attached: its serial, or whether it is the boot
-    /// disk or read only.
+    /// The volume stays attached: its serial or bus, or whether it is the
+    /// boot disk or read only.
     Disk(String),
     /// The same disks in another order.
     DiskOrder,
@@ -61,6 +61,8 @@ pub enum Change {
         then: Vec<String>,
     },
     CloudInit,
+    /// It boots with the firmware it had: BIOS, or UEFI.
+    Firmware(FirmwareAsk),
     /// The labels its machine must carry.
     Labels,
 }
@@ -111,6 +113,8 @@ impl fmt::Display for Change {
                 write!(f, "networks {} -> {}", list(now), list(then))
             }
             Self::CloudInit => f.write_str("what cloud-init is told"),
+            Self::Firmware(FirmwareAsk::Uefi) => f.write_str("UEFI firmware"),
+            Self::Firmware(FirmwareAsk::Bios) => f.write_str("BIOS firmware"),
             Self::Labels => f.write_str("the labels its machine must carry"),
         }
     }
@@ -168,6 +172,7 @@ fn disks(vm: &Vm) -> Vec<DiskAsk> {
             serial: d.serial.clone(),
             boot: d.boot,
             read_only: d.read_only,
+            bus: d.bus,
         })
         .collect()
 }
@@ -177,6 +182,8 @@ fn disks(vm: &Vm) -> Vec<DiskAsk> {
 fn described(vm: &Vm) -> VmAsk {
     VmAsk {
         disks: disks(vm),
+        // It is a create's alone, and what is made again is started.
+        start: true,
         ..vm.ask.clone()
     }
 }
@@ -191,7 +198,7 @@ fn available<'a>(
     let is = now
         .vols
         .get(name)
-        .filter(|v| v.deleting.is_none())
+        .filter(|v| v.rare.deleting.is_none())
         .ok_or_else(|| Left::VolumeGone(name.to_owned()))?;
     if was.is_none_or(|w| w.id != is.id) {
         return Err(Left::VolumeReplaced(name.to_owned()));
@@ -234,8 +241,9 @@ pub fn undo(then: &Placement, now: &Placement, name: &str) -> Undo {
     for (nic, (mac, vlan)) in was.ask.nics.iter().zip(&was.nics) {
         match now.networks.get(&nic.network) {
             None => left.push(Left::NetworkGone(nic.network.clone())),
-            Some(v) => {
-                if v != vlan {
+            // The card of an app's copy isn't on another's network.
+            Some(net) => {
+                if vlan.is_some_and(|vlan| vlan != net.vlan) {
                     left.push(Left::NetworkChanged(nic.network.clone()));
                 }
                 body.nics.push(nic.clone());
@@ -398,6 +406,9 @@ fn changes(now: &VmAsk, then: &VmAsk) -> Vec<Change> {
     }
     if now.cloud_init != then.cloud_init {
         out.push(Change::CloudInit);
+    }
+    if now.firmware != then.firmware {
+        out.push(Change::Firmware(then.firmware));
     }
     if now.on != then.on {
         out.push(Change::Labels);

@@ -7,13 +7,16 @@
 //! `FELIX_AUTH_TENANT`, `FELIX_AUTH_TOKEN_FILE` and `FELIX_CA_FILE` are
 //! needed; `FELIX_CLIENT_CERT_FILE` and `FELIX_CLIENT_KEY_FILE` go together.
 
+pub mod tls;
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use felix_client::{
-    Client, ClientConfig, ClientIdentity, ReconnectPolicy, Seed, TokenFuture, TokenProvider,
-    quic_client_config, quic_client_config_with_identity, root_store_from_pem_file,
+    Client, ClientConfig, ReconnectPolicy, Seed, TokenFuture, TokenProvider, quic_client_config,
+    root_store_from_pem_file,
 };
 
 /// A token file holds one token, of a few KiB at most.
@@ -64,21 +67,19 @@ impl Felix {
     }
 
     /// One connection, which keeps itself up ([`ReconnectPolicy`]). The token
-    /// file is read again each time Felix asks for a token, so a renewed one
-    /// is taken without a restart.
+    /// file is read again each time Felix asks for a token, and the
+    /// certificate and key at each handshake ([`tls`]), so renewed ones are
+    /// taken without a restart.
     pub async fn connect(&self) -> Result<Client> {
         // The only roots: `None` would mean the platform's.
         let roots = root_store_from_pem_file(&self.ca_file)
             .with_context(|| format!("{}", self.ca_file.display()))?;
-        let roots = Some(Arc::new(roots));
         let quic = match &self.identity {
             Some((cert, key)) => {
-                // Without the reason, which may quote the file: it may be the key.
-                let identity = ClientIdentity::from_pem_files(cert, key)
-                    .map_err(|_| anyhow::anyhow!("{} and its key can't be used", cert.display()))?;
-                quic_client_config_with_identity(roots, identity, true)?
+                let cert = tls::ClientCert::from_files(cert, key)?;
+                tls::broker_quic_config(roots, &cert)?
             }
-            None => quic_client_config(roots, true)?,
+            None => quic_client_config(Some(Arc::new(roots)), true)?,
         };
         let config = ClientConfig {
             auth_tenant_id: Some(self.tenant.clone()),
@@ -94,6 +95,37 @@ impl Felix {
         .await
         .context("connect to Felix")
     }
+
+    /// The address by which this machine reaches the brokers, which is the
+    /// one other machines reach it by: they are all on the machines' network.
+    /// The kernel says it for a socket that is connected and sends nothing,
+    /// so it's today's, also where DHCP gives another one later.
+    pub async fn own_address(&self) -> Result<IpAddr> {
+        for broker in &self.brokers {
+            let found = match broker {
+                Seed::Addr(address) => vec![*address],
+                Seed::Name(name) => match tokio::net::lookup_host(name).await {
+                    Ok(found) => found.collect(),
+                    Err(_) => continue,
+                },
+            };
+            if let Some(own) = found.into_iter().find_map(towards) {
+                return Ok(own);
+            }
+        }
+        bail!("no broker is reached from an address that other machines can reach")
+    }
+}
+
+fn towards(broker: SocketAddr) -> Option<IpAddr> {
+    let any: IpAddr = match broker {
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let socket = std::net::UdpSocket::bind((any, 0)).ok()?;
+    socket.connect(broker).ok()?;
+    let own = socket.local_addr().ok()?.ip();
+    (!own.is_unspecified() && !own.is_loopback()).then_some(own)
 }
 
 /// Which machine a service runs on: `FELIXD_NODE_ID`, its name as the

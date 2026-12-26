@@ -377,8 +377,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-core"
-version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=bfd2f0b88d09bc916353fa59e3db12afa5584ae1#bfd2f0b88d09bc916353fa59e3db12afa5584ae1"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "serde",
  "serde_json",
@@ -389,8 +389,8 @@ dependencies = [
 
 [[package]]
 name = "felixd-driver"
-version = "0.2.0-preview.5"
-source = "git+https://github.com/GetFelix/felixd?rev=bfd2f0b88d09bc916353fa59e3db12afa5584ae1#bfd2f0b88d09bc916353fa59e3db12afa5584ae1"
+version = "0.2.0-preview.6"
+source = "git+https://github.com/GetFelix/felixd?rev=3742f7b4611f3e1a0d386aae0b32383fcb2c1558#3742f7b4611f3e1a0d386aae0b32383fcb2c1558"
 dependencies = [
  "anyhow",
  "bytes",
@@ -691,8 +691,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felix-client",
+ "felix-wire",
  "felixd-core",
  "felixd-driver",
+ "quinn",
+ "rustls",
  "serde_json",
  "tokio",
  "tracing",
@@ -703,6 +706,14 @@ name = "nl-net-bridge"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "nl-quota"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -718,10 +729,13 @@ name = "nl-storage-local-driver"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "felix-client",
  "felixd-core",
  "felixd-driver",
  "nl-driver-host",
  "nl-storage-local",
+ "nl-views",
+ "nl-vm-backup",
  "nl-vm-images",
  "ring",
  "rustix",
@@ -729,6 +743,25 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "nl-views"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+]
+
+[[package]]
+name = "nl-vm-backup"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -747,6 +780,7 @@ dependencies = [
  "felix-client",
  "felixd-core",
  "felixd-driver",
+ "futures-util",
  "nl-driver-host",
  "nl-net-bridge",
  "nl-storage-local",
@@ -769,12 +803,15 @@ version = "0.1.0"
 dependencies = [
  "miniz_oxide",
  "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "nl-vm-placement"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "nl-vm-qemu",
  "serde",
  "serde_json",

@@ -12,14 +12,22 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use felix_client::Client;
+use felixd_driver::desired::Place;
 use nl_driver_host::felix::{Felix, Node};
+use nl_driver_host::room::Room;
 use nl_driver_host::{Config, SYSTEM, placement};
 use nl_storage_local::attach::{Service, listen};
-use nl_storage_local::{DEFAULT_IMAGE_LIMIT, Store};
-use nl_storage_local_driver::plugin::{StoreVolumes, VolumePlugin};
+use nl_storage_local::tries::LOOK;
+use nl_storage_local::{Beside, DEFAULT_IMAGE_LIMIT, Store};
+use nl_storage_local_driver::backup::{self, BackupPlugin, Socket};
+use nl_storage_local_driver::fetch::Fetcher;
+use nl_storage_local_driver::plugin::{ImageVolumes, StoreVolumes, VolumePlugin, Volumes};
+use nl_storage_local_driver::restore::Restorer;
 use nl_storage_local_driver::service::{Args, USAGE, sizes};
+use nl_storage_local_driver::source::{BackupStep, Links, Source};
 
 /// How long after the host loop failed it starts again.
 const AGAIN: Duration = Duration::from_secs(5);
@@ -51,9 +59,27 @@ fn main() -> ExitCode {
     let (capacity, image_limit) =
         sizes(total, args.capacity, args.image_limit, DEFAULT_IMAGE_LIMIT);
     let store = match Store::open_with_images(&args.root, capacity, image_limit) {
-        Ok(s) => Arc::new(Mutex::new(s)),
+        Ok(mut s) => {
+            // What a crash kept of deletes: their room was given back already.
+            match s.sweep() {
+                Ok(0) => {}
+                Ok(n) => say(&format!("removed {n} files that were deleted before")),
+                Err(e) => say(&format!("removing what was deleted before: {e}")),
+            }
+            Arc::new(Mutex::new(s))
+        }
         Err(e) => return fail("the store", &e),
     };
+    // Said before anything here can fail for a while, since storage-replicated
+    // promises nothing until it is. The images' limit is taken from the start.
+    if let Some((own, other)) = args.shared.clone() {
+        let room = Room::new(own, vec![other]);
+        let beside = Beside::new(move |volumes| room.say(volumes.saturating_add(image_limit)));
+        let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = store.share(beside) {
+            return fail("the partition's room", &e);
+        }
+    }
     say(&format!(
         "store at {}: {capacity} bytes for volumes, {image_limit} for images",
         args.root.display()
@@ -65,6 +91,8 @@ fn main() -> ExitCode {
     let attach = Service::new(listener, args.vm_driver);
     let shared = store.clone();
     let attached = std::thread::spawn(move || serve(attach, &shared));
+    let shared = store.clone();
+    std::thread::spawn(move || look(&shared));
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -72,11 +100,48 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail("tokio", &e),
     };
-    let plugin = Arc::new(VolumePlugin {
-        volumes: StoreVolumes(store),
-        host: node.host.clone(),
-    });
-    runtime.block_on(run(args, node, felix, plugin, attached))
+    runtime.block_on(async {
+        let client = connect(&felix).await;
+        let volumes = StoreVolumes(store.clone());
+        let Some(socket) = args.backup.clone() else {
+            say("no --backup, so no image is fetched here");
+            return run(args, node, felix, client, volumes, attached).await;
+        };
+        // The backup steps the controller asks of this machine, beside the
+        // volumes, on the same store.
+        let plugin = Arc::new(BackupPlugin {
+            store: store.clone(),
+            steps: Socket(socket.clone()),
+            host: node.host.clone(),
+            dir: backup::steps_dir(&args.state),
+        });
+        let config = Config {
+            place: Place::View {
+                controller: backup::PLUGIN.to_owned(),
+                view: "desired".to_owned(),
+            },
+            ..config(&args, &node, &felix)
+        };
+        let steps = backups(client.clone(), config, plugin);
+        let links = Links::new(client.clone(), felix.tenant.clone(), SYSTEM.to_owned());
+        let source = Source {
+            links,
+            step: BackupStep {
+                socket: socket.clone(),
+            },
+        };
+        let volumes = ImageVolumes {
+            volumes,
+            fetcher: Fetcher::new(store.clone(), source),
+            restorer: Restorer::new(store, Socket(socket)),
+        };
+        // The backup loop never ends of itself; the volumes' says how the
+        // program ends.
+        tokio::select! {
+            code = run(args, node, felix, client, volumes, attached) => code,
+            () = steps => ExitCode::FAILURE,
+        }
+    })
 }
 
 /// The attach socket: waits without the store, then takes it only to answer
@@ -100,33 +165,55 @@ fn serve(mut attach: Service, store: &Mutex<Store>) {
     }
 }
 
-async fn run(
-    args: Args,
-    node: Node,
-    felix: Felix,
-    plugin: Arc<VolumePlugin<StoreVolumes>>,
-    attached: std::thread::JoinHandle<()>,
-) -> ExitCode {
-    let client = loop {
+/// Looks at the room while there is a copy made for a try, and ends those that
+/// have to end (0035). A failed look is made again at the next.
+fn look(store: &Mutex<Store>) {
+    loop {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let looked = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .look(now);
+        match looked {
+            Ok(verdict) if !verdict.end.is_empty() => {
+                for (copy, why) in &verdict.end {
+                    say(&format!("ended the copy {copy}: {why:?}"));
+                }
+                // More may have to go, and soon.
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Ok(_) => {}
+            Err(e) => say(&format!("looking at the copies: {e}")),
+        }
+        std::thread::sleep(LOOK);
+    }
+}
+
+async fn connect(felix: &Felix) -> Arc<Client> {
+    loop {
         match felix.connect().await {
-            Ok(c) => break Arc::new(c),
+            Ok(c) => return Arc::new(c),
             Err(e) => {
                 say(&format!("{e:#}; trying again"));
                 tokio::time::sleep(AGAIN).await;
             }
         }
-    };
-    let config = Config {
-        host: node.host,
-        owner: owner(),
-        incarnation: node.incarnation,
-        tenant: felix.tenant.clone(),
-        namespace: args.namespace.clone(),
-        control: SYSTEM.to_owned(),
-        place: placement(),
-        timing: felixd_core::lease::LeaseTiming::default(),
-        state: args.state.clone(),
-    };
+    }
+}
+
+async fn run<V: Volumes + 'static>(
+    args: Args,
+    node: Node,
+    felix: Felix,
+    client: Arc<Client>,
+    volumes: V,
+    attached: std::thread::JoinHandle<()>,
+) -> ExitCode {
+    let plugin = Arc::new(VolumePlugin::new(volumes, node.host.clone()));
+    let config = config(&args, &node, &felix);
     let (_stop, stopped) = tokio::sync::watch::channel(false);
     loop {
         if attached.is_finished() {
@@ -142,6 +229,42 @@ async fn run(
         {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => say(&format!("the host loop: {e:#}; starting it again")),
+        }
+        tokio::time::sleep(AGAIN).await;
+    }
+}
+
+/// The host loop's settings for the volumes: vm-placement's view.
+fn config(args: &Args, node: &Node, felix: &Felix) -> Config {
+    Config {
+        host: node.host.clone(),
+        owner: owner(),
+        incarnation: node.incarnation.clone(),
+        tenant: felix.tenant.clone(),
+        namespace: args.namespace.clone(),
+        control: SYSTEM.to_owned(),
+        place: placement(),
+        timing: felixd_core::lease::LeaseTiming::default(),
+        state: args.state.clone(),
+    }
+}
+
+/// The backup steps' host loop, started again whenever it fails, for as long
+/// as the program runs.
+async fn backups(client: Arc<Client>, config: Config, plugin: Arc<BackupPlugin<Socket>>) {
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    loop {
+        let ran = nl_driver_host::run(
+            client.clone(),
+            config.clone(),
+            plugin.clone(),
+            stopped.clone(),
+        )
+        .await;
+        if let Err(e) = ran {
+            say(&format!(
+                "the backup steps' host loop: {e:#}; starting it again"
+            ));
         }
         tokio::time::sleep(AGAIN).await;
     }

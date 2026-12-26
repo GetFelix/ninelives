@@ -5,9 +5,9 @@
 #[cfg(test)]
 mod tests;
 
-use crate::ImageId;
-use crate::blocks::{Present, object_len};
-use crate::parts::Parts;
+use crate::parts::{PART, Parts};
+use crate::present::{Present, object_len};
+use crate::{Entry, ImageId};
 
 /// An image's id, length and blocks, and its object's parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +42,19 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The six bits that a character of base64 stands for. A lookup, since a
+/// workload that reads an image's record may compute only so much.
+fn six(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => c.checked_sub(b'A'),
+        b'a'..=b'z' => c.checked_sub(b'a')?.checked_add(26),
+        b'0'..=b'9' => c.checked_sub(b'0')?.checked_add(52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
 /// [`base64`] read back; refused unless canonical.
 pub fn unbase64(text: &str) -> Option<Vec<u8>> {
     let t = text.as_bytes();
@@ -59,17 +72,30 @@ pub fn unbase64(text: &str) -> Option<Vec<u8>> {
         let keep = 4usize.saturating_sub(pad);
         let mut n = 0u32;
         for (k, c) in quad.iter().enumerate() {
-            let v = if k >= keep {
-                0
-            } else {
-                u32::try_from(B64.iter().position(|b| b == c)?).ok()?
-            };
+            let v = if k >= keep { 0 } else { u32::from(six(*c)?) };
             n = n << 6 | v;
         }
         let bytes = n.to_be_bytes();
         out.extend_from_slice(bytes.get(1..keep)?);
     }
     (base64(&out) == text).then_some(out)
+}
+
+impl Entry {
+    /// What a fetch needs of it.
+    pub fn record(&self) -> Record {
+        let length = object_len(self.length, &self.present);
+        Record {
+            id: self.id,
+            length: self.length,
+            present: self.present.clone(),
+            object: Parts {
+                length,
+                part: PART,
+                parts: self.parts.clone(),
+            },
+        }
+    }
 }
 
 impl Record {

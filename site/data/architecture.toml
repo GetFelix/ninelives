@@ -140,7 +140,7 @@ ceph = { is = "decided", since = 2026-12-25, see = ["docs/components/volumes-and
 vm-card = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/taps.rs", "docs/components/guest-network.md"] }
 bridge = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src", "#483"] }
 vlan = { is = "built", since = 2026-12-24, see = ["plugins/net-bridge/src/devices.rs", "#483"] }
-tunnel = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/private-tunnel"] }
+tunnel = { is = "built", since = 2026-12-26, see = ["plugins/net-bridge/src/devices/tunnel.rs", "system/tunnel", "docs/components/tunnel.md", "0032"] }
 home-lan = { is = "decided", since = 2026-12-25, see = ["0032", "docs/experiments/lan-bridge"] }
 address-program = { is = "built", since = 2026-12-25, see = ["plugins/ipam/src", "system/controllers/ipam", "#576"] }
 address-answer = { is = "built", since = 2026-12-24, see = ["plugins/guest-dhcp/src", "#489"] }
@@ -645,7 +645,7 @@ after = "Through one jailed QEMU storage process per volume. Nothing is mounted.
 id = "networks"
 at = "bridge"
 lane = "do"
-today = "The code for bridges, VLANs and guest addresses is written, and no cluster uses it yet. The tunnel, the home LAN and the guest rules are designed."
+today = "The code for bridges, VLANs, the tunnel, guest addresses and the guest rules is written, and no cluster uses it yet. The home LAN is designed."
 records = ["0032"]
 read = [
   { name = "Volumes and networks", file = "docs/components/volumes-and-networks.md" },

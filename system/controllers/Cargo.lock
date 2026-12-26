@@ -628,6 +628,7 @@ dependencies = [
  "felixd-core",
  "felixd-runtime",
  "nl-ipam",
+ "nl-tunnel-list",
  "serde_json",
  "wit-component 0.262.0",
 ]
@@ -646,6 +647,23 @@ version = "0.1.0"
 dependencies = [
  "nl-controller-shell",
  "nl-ipam",
+]
+
+[[package]]
+name = "nl-tunnel-list"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "nl-tunnel-workload"
+version = "0.1.0"
+dependencies = [
+ "nl-controller-shell",
+ "nl-tunnel-list",
 ]
 
 [[package]]

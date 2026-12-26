@@ -235,9 +235,10 @@ bridge does in Proxmox. A cluster has at most one.
   doesn't change. The bridge is `nlb<number>` as before, with `nlx<number>` as
   its way to the other machines in place of `nlu<number>`.
 - **WireGuard between the machines.** Each compute machine makes a key at boot, which never
-  leaves it, and publishes the public half with its facts, under its own certificate. A
-  small service without capabilities reads the others' and hands `nl-net-bridge` the
-  list. A machine that leaves the cluster is off the list at once.
+  leaves it, and says the public half on the log, under its own certificate. A workload
+  makes a list of them, and a small service without capabilities hands it to
+  `nl-net-bridge` ([tunnel.md](tunnel.md)). A machine that was taken out of the cluster is
+  off the list within five minutes.
 - **One more port**, UDP 51820, from the cluster's machines. VXLAN is accepted from the
   WireGuard device and from nowhere else. A probe showed why
   ([private-tunnel](../experiments/private-tunnel/README.md)): without it, anyone on the

@@ -26,42 +26,55 @@ use serde_json::{Value, json};
 const T: u64 = 1_798_243_200_000;
 const SET: &[(&str, &str)] = &[("lease-seconds", "600"), ("vlans", "3000-3999")];
 
-/// The runtime with the module, built and compiled once.
+#[path = "replay/tunnel.rs"]
+mod tunnel;
+
+/// The runtime with the address controller, built and compiled once.
 fn built() -> &'static (Runtime, Compiled) {
     static BUILT: OnceLock<(Runtime, Compiled)> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        // A target directory of its own, so this build never waits on the one
-        // running the tests.
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map_or_else(|| workspace.join("target"), PathBuf::from)
-            .join("replay-wasm");
-        let status = Command::new(env!("CARGO"))
-            .current_dir(&workspace)
-            .args(["build", "--release", "--quiet", "--locked", "--lib"])
-            .args(["--target", "wasm32-unknown-unknown"])
-            .args(["-p", "nl-ipam-workload"])
-            .arg("--target-dir")
-            .arg(&target)
-            .status()
-            .expect("run cargo to build the module");
-        assert!(status.success(), "building the module failed");
-        let file = "wasm32-unknown-unknown/release/nl_ipam_workload.wasm";
-        let core = std::fs::read(target.join(file)).expect("read the built module");
-        let component = wit_component::ComponentEncoder::default()
-            .module(&core)
-            .expect("a workload module")
-            .validate(true)
-            .encode()
-            .expect("wrap the module as a component");
-        let runtime = Runtime::new().unwrap();
-        let compiled = runtime.compile(&component).unwrap();
-        (runtime, compiled)
-    })
+    BUILT.get_or_init(|| build("nl-ipam-workload"))
+}
+
+/// The runtime with the workload of the crate `package`.
+fn build(package: &str) -> (Runtime, Compiled) {
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    // A target directory of its own, so this build never waits on the one
+    // running the tests.
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| workspace.join("target"), PathBuf::from)
+        .join("replay-wasm");
+    let status = Command::new(env!("CARGO"))
+        .current_dir(&workspace)
+        .args(["build", "--release", "--quiet", "--locked", "--lib"])
+        .args(["--target", "wasm32-unknown-unknown"])
+        .args(["-p", package])
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .expect("run cargo to build the module");
+    assert!(status.success(), "building the module failed");
+    let file = format!("{}.wasm", package.replace('-', "_"));
+    let built = target.join("wasm32-unknown-unknown/release").join(file);
+    let core = std::fs::read(built).expect("read the built module");
+    let component = wit_component::ComponentEncoder::default()
+        .module(&core)
+        .expect("a workload module")
+        .validate(true)
+        .encode()
+        .expect("wrap the module as a component");
+    let runtime = Runtime::new().unwrap();
+    let compiled = runtime.compile(&component).unwrap();
+    (runtime, compiled)
 }
 
 fn load_with(set: &[(&str, &str)]) -> Result<Workload, LoadError> {
-    let (runtime, compiled) = built();
+    load(built(), set)
+}
+
+fn load(
+    (runtime, compiled): &(Runtime, Compiled),
+    set: &[(&str, &str)],
+) -> Result<Workload, LoadError> {
     let set = set.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned()));
     let set = GuestSettings::try_from(set.collect::<BTreeMap<_, _>>()).unwrap();
     let given = Given {
@@ -72,9 +85,13 @@ fn load_with(set: &[(&str, &str)]) -> Result<Workload, LoadError> {
 }
 
 fn restarted(workload: &mut Workload, set: &[(&str, &str)]) -> Workload {
+    moved(workload, load_with(set).unwrap())
+}
+
+/// `next`, going on from where `workload` is.
+fn moved(workload: &mut Workload, mut next: Workload) -> Workload {
     let chunks = workload.snapshot().unwrap();
     let chunks: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
-    let mut next = load_with(set).unwrap();
     next.restore(&chunks).unwrap();
     next
 }

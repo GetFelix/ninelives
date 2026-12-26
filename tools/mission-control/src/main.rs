@@ -150,6 +150,39 @@ fn main() {
     dioxus::launch(App);
 }
 
+/// What the page in the desktop window may load and reach: Dioxus's two
+/// addresses, the socket it draws over, and the app's styles, images and font.
+/// Dioxus answers `dioxus:` with any file the person can open, so what is not
+/// named here is what keeps a script in the page from their token. No script is
+/// loaded from there either: the error of one that is no script quotes it.
+/// Dioxus starts from an inline script and evaluates strings, so those two stay
+/// allowed, as they are not in the web build (`csp.txt`). It joins its addresses
+/// with a second slash. The policy leaves ways out: docs/threat-model.md, T111.
+///
+/// `scripts/mission_control_policy.py` tries it in WebKit. On Windows the page is
+/// at another address, and this policy would leave it blank.
+#[cfg(feature = "desktop")]
+const DESKTOP_POLICY: &str = concat!(
+    "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; ",
+    "style-src dioxus://index.html/assets/ 'unsafe-inline'; ",
+    "img-src dioxus://index.html/assets/ data:; ",
+    "font-src dioxus://index.html/assets/; ",
+    "connect-src dioxus://index.html//__events dioxus://index.html//__file_dialog ws://127.0.0.1:*; ",
+    "base-uri 'none'; form-action 'none'",
+);
+
+/// The web build's page, so the desktop one also says its language. dx fills
+/// in the title there; here nothing does.
+#[cfg(feature = "desktop")]
+fn desktop_page(title: &str) -> String {
+    let policy = format!(
+        "<head>\n        <meta http-equiv=\"Content-Security-Policy\" content=\"{DESKTOP_POLICY}\">"
+    );
+    include_str!("../index.html")
+        .replace("{app_title}", title)
+        .replace("<head>", &policy)
+}
+
 /// The desktop window opens at a size where the sidebar and two columns fit,
 /// with no menu bar: the app has nothing to put in one.
 #[cfg(feature = "desktop")]
@@ -160,13 +193,13 @@ fn main() {
         .with_title(TITLE)
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
         .with_min_inner_size(LogicalSize::new(390.0, 600.0));
-    // The web build's page, so the desktop one also says its language. dx fills
-    // in the title there; here nothing does.
-    let index = include_str!("../index.html").replace("{app_title}", TITLE);
     let config = Config::new()
         .with_menu(None)
         .with_window(window)
-        .with_custom_index(index);
+        .with_custom_index(desktop_page(TITLE))
+        // Asked about addresses that are neither the app's nor the web's, such
+        // as `file:`. The app has no link to one.
+        .with_navigation_handler(|_| false);
     dioxus::LaunchBuilder::desktop()
         .with_cfg(config)
         .launch(App);
@@ -225,5 +258,35 @@ fn Console(#[props(!optional)] on: Option<connect::Form>) -> Element {
     use_context_provider(|| session);
     rsx! {
         Router::<Route> {}
+    }
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_desktop_policy_names_no_other_computer() {
+        let page = desktop_page("a title");
+        assert!(page.contains("<title>a title</title>"));
+        assert!(page.contains(&format!(
+            r#"<meta http-equiv="Content-Security-Policy" content="{DESKTOP_POLICY}">"#
+        )));
+        let known = [
+            "'none'",
+            "'unsafe-inline'",
+            "'unsafe-eval'",
+            "data:",
+            "dioxus://index.html/assets/",
+            "dioxus://index.html//__events",
+            "dioxus://index.html//__file_dialog",
+            "ws://127.0.0.1:*",
+        ];
+        for directive in DESKTOP_POLICY.split(';') {
+            for source in directive.split_whitespace().skip(1) {
+                assert!(known.contains(&source), "{source}");
+            }
+        }
+        assert!(DESKTOP_POLICY.starts_with("default-src 'none';"));
     }
 }

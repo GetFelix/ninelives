@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Write which issues are done, for the roadmap, to site/data/done_issues.json, and say
-where data/milestones.toml is behind GitHub.
+where data/milestones.toml is behind GitHub. The status that the pages show for each
+milestone comes from here too: one with an open issue is never shown as done.
 
 Run by build.sh. An issue is done when it is closed as completed on GitHub.
 GH_TOKEN is used when set. In CI a failed read fails the build, so a deploy
-never shows a guess; elsewhere it warns and every issue shows as open. What is said about
-the milestones never fails a build.
+never shows a guess; elsewhere it warns and every issue shows as open. A pull
+request's build fails when a milestone says done and has an open issue. A deploy shows
+that milestone as in progress instead, so an issue that is reopened can't hold one up.
 """
 import json
 import os
@@ -46,6 +48,19 @@ def is_done(issue):
     return issue["state"] == "closed" and issue.get("state_reason") != "not_planned"
 
 
+def too_early(milestones, found):
+    """The milestones that say done, with their open issues: those listed and those that
+    GitHub has in the milestone."""
+    is_open = {i["number"]: (i.get("milestone") or {}).get("number") for i in found if i["state"] == "open"}
+    early = {}
+    for m in milestones:
+        listed = {i["n"] for i in m["issues"]}
+        if left := sorted(n for n, on in is_open.items() if n in listed or on == m["number"]):
+            if m["status"] == "done":
+                early[m["id"]] = left
+    return early
+
+
 def behind(milestones, found):
     """Where the roadmap no longer says what GitHub does, as lines."""
     lines, done = [], {i["number"] for i in found if is_done(i)}
@@ -68,11 +83,19 @@ def main():
             sys.exit(f"could not read the issues from GitHub: {e}")
         print(f"warning: could not read the issues from GitHub ({e}); all show as open", file=sys.stderr)
         found = []
-    OUT.write_text(json.dumps({"done": sorted(i["number"] for i in found if is_done(i))}) + "\n", encoding="utf-8")
     milestones = tomllib.loads((OUT.parent / "milestones.toml").read_text(encoding="utf-8"))["milestones"]
+    early = too_early(milestones, found)
+    OUT.write_text(json.dumps({"done": sorted(i["number"] for i in found if is_done(i)),
+                               "status": {m["id"]: "active" if m["id"] in early else m["status"] for m in milestones}}) + "\n",
+                   encoding="utf-8")
     if lines := found and behind(milestones, found):
         print("\n".join(lines))
         print(f"::notice file={MILESTONES},title=Roadmap::" + "%0A".join(lines))
+    if early:
+        lines = [f"{m} says done, and these issues are open: {', '.join(f'#{n}' for n in left)}" for m, left in early.items()]
+        print(f"::error file={MILESTONES},title=Roadmap::" + "%0A".join(lines))
+        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+            sys.exit("\n".join(lines))
 
 
 if __name__ == "__main__":

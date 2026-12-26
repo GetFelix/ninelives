@@ -8,6 +8,7 @@ use ninelives_reader::felix::Felix;
 use ninelives_reader::settings::{self, Fault, Setting};
 
 use crate::connect::{Check, FIELDS, Form};
+use crate::follow::cut;
 
 /// The form with what is known: the environment, or else what the last check
 /// that passed left.
@@ -79,7 +80,13 @@ pub(crate) async fn check(form: &Form) -> Check {
         }
     };
     if let Err(faults) = Felix::check(&conn).await {
-        return Check::Failed(faults.into_iter().map(|(s, why)| (s.var(), why)).collect());
+        // Partly the broker's own words.
+        return Check::Failed(
+            faults
+                .into_iter()
+                .map(|(s, why)| (s.var(), cut(&why, 1_000)))
+                .collect(),
+        );
     }
     let read = format!(
         "Your token may read tenant {}, namespace {}.",

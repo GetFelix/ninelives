@@ -32,6 +32,7 @@ a long-running service at that service's uid and gid
 | tunnel | `renew-tunnel` | tunnel client | tunnel client (`client.pem`) |
 | vm-qemu | `renew-vm-qemu` | VM driver client | the same (`client.pem`) |
 | storage-local | `renew-storage-local` | disk driver client | the same (`client.pem`) |
+| guest-dhcp | `renew-guest-dhcp` | guest DHCP client | the same (`client.pem`) |
 
 `nl-renew <service> --data PATH`. The service name picks the row; nothing
 else on the command line or in the environment changes what it renews.

@@ -333,6 +333,7 @@ from its registry, never taken from the request.
 | Tunnel client | cluster | URI `felix:principal:<tunnel principal>` | client | tunnel (worker) | `client.pem`, `client.key` |
 | VM driver client | cluster | URI `felix:principal:<vm-qemu principal>` | client | vm-qemu (worker) | `client.pem`, `client.key` |
 | Disk driver client | cluster | URI `felix:principal:<storage-local principal>` | client | storage-local (worker) | `client.pem`, `client.key` |
+| Guest DHCP client | cluster | URI `felix:principal:<guest-dhcp principal>` | client | guest-dhcp (worker) | `client.pem`, `client.key` |
 
 A worker holds a storage peer certificate because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the
@@ -341,8 +342,8 @@ storage-replicated plugin; core and storage machines hold none
 the plugin's service the `credentials/storage-replicated/` directory the
 join writes into.
 
-`nl-credentials`, `nl-figures`, `nl-tunnel` and the drivers of vm-qemu and
-storage-local each reach Felix as a principal of their own, as 0009 has it, so
+`nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp` and the drivers of
+vm-qemu and storage-local each reach Felix as a principal of their own, as 0009 has it, so
 each has a client certificate. What
 `nl-credentials` signs with is a second one, under a root that signs nothing
 else, so that whether a statement comes from a core machine is a question of
@@ -737,7 +738,8 @@ Kinds on the wire, in the order of [Certificates per role](#certificates-per-rol
 `1` felixd client, `2` broker client listener, `3` broker internal, `4`
 broker control-plane client, `5` control-plane API, `6` control-plane Raft,
 `7` storage peer, `8` credentials, `9` credentials client, `10` figures client,
-`11` tunnel client, `12` VM driver client, `13` disk driver client.
+`11` tunnel client, `12` VM driver client, `13` disk driver client,
+`14` guest DHCP client.
 Every message has one encoding, so a frame that reads as a message encodes
 back to the same bytes.
 

@@ -53,9 +53,9 @@ dm-verity, the UKI with its command line, the GPT disk, and every check in
 `.root.erofs`, `.root.verity`, `.roothash`, `.efi`, `.inventory.json`,
 `.files.json`, `.spdx.json` and `SHA256SUMS`, plus `.origins.json`. The `boot` job then
 boots the `.raw` (see [Boot test](#boot-test)). The `image-rebuild` and
-`image-compare` jobs build it a second time and compare ([Reproducibility](#reproducibility)). The slice does not
-build the source or provenance outputs
-([#100](https://github.com/GetFelix/ninelives/issues/100)).
+`image-compare` jobs build it a second time and compare ([Reproducibility](#reproducibility)). The
+`image-sources` job makes the source archive ([The source archive](#the-source-archive)).
+The slice does not build the provenance output ([#620](https://github.com/GetFelix/ninelives/issues/620)).
 
 ### aarch64
 
@@ -236,6 +236,8 @@ partitions only by GPT name, on the root's disk (init design, boot step 4).
 | 6 | `ninelives-config` | NineLives config, no filesystem | 1 MiB, fixed | Zeros in the image. Provisioning writes the join config here before first boot; on a cloud it stays empty and the join reads cloud metadata. Format: [join design](join.md#the-config-partition). | Provisioning, before first boot; zeroed by the join after it succeeds | Never. The join reads it raw through an fd PID 1 opens before the drop ([join design](join.md#reading-it-without-root)). |
 | 6a | `ninelives-people` (issuer image only) | NineLives provisioning, no filesystem, its own type | 1 MiB, fixed | Zeros in the image. The ceremony writes `nl-people`'s provisioning request here, then its answer ([issuer design](issuer.md#nl-people-beside-the-issuer)) | The ceremony; zeroed by `nl-people provision` once provisioned | Never. `nl-people provision` reads it raw through an fd PID 1 opens for it alone ([init design](init.md#the-config-partition-for-provisioning)) |
 | 7 | `ninelives-data` | Linux data | The target's `data_mib`, fixed (qemu: 128 MiB); growing to the disk is M5's | An empty ext4 filesystem the build writes ([data partition design](data.md)) | The build; then services, in their own directories | `data_mount`, `nosuid,nodev,noexec,prjquota,resuid=<init_uid>`, by the init |
+| 8 | `ninelives-volumes` | Linux data | Compute images only, planned ([#584](https://github.com/GetFelix/ninelives/issues/584)). The target's size, fixed at first | A marker, then zeros. An empty XFS from first boot on ([volumes partition design](volumes-partition.md)) | The init, once; then the storage service | `nosuid,nodev,noexec`, by the init |
+| 9 | `ninelives-volumes-sums` | Linux data | 1% of partition 8, rounded up to a MiB | Zeros, for dm-integrity later (0033) | Nobody yet | Never |
 
 What is mutable where, at run time:
 
@@ -417,7 +419,7 @@ repository; changing one is a reviewed pull request
 | Input | Pin | Verified by | On failure |
 |---|---|---|---|
 | **Debian packages**, for the root and for the build's tools | `images/debian.lock`: the snapshot timestamp, the architecture, and every package's name, version and SHA-256, for the root and the tools tree separately | The snapshot's `InRelease` is checked with `gpgv` against the Debian archive keys in `images/keys/debian/`, by fingerprint, never against the runner's keyring. The `Packages` index is checked against the hashes in `InRelease`, and each `.deb` against both the index and the lock. Valid-Until is off (0006); the timestamp is what makes the set fixed. | Build fails |
-| **Debian source packages** (S12) | The same lock, by source package: one `[[root.source]]` entry per source of a root package, with its name, version, archive, pool directory and the SHA-256 of its `.dsc` | `.dsc` hashes from the signed `Sources` index. *Built so far:* `image_lock.py generate --sources` reads each suite's `Sources.xz` against the hash its verified InRelease lists and records the root's sources (a binNMU's by the source version in its `Source` field), and fails if one is missing; a regeneration keeps them once the lock holds them, and `check` requires one entry for every root package's source and no other. Both locks hold them. *Not built yet:* source packages are not fetched for a release ([#100](https://github.com/GetFelix/ninelives/issues/100)). | Release fails |
+| **Debian source packages** (S12) | The same lock, by source package: one `[[root.source]]` entry per source of a root package, with its name, version, archive, pool directory and the SHA-256 of its `.dsc` | `.dsc` hashes from the signed `Sources` index. *Built so far:* `image_lock.py generate --sources` reads each suite's `Sources.xz` against the hash its verified InRelease lists and records the root's sources (a binNMU's by the source version in its `Source` field), and fails if one is missing; a regeneration keeps them once the lock holds them, and `check` requires one entry for every root package's source and no other. Both locks hold them. `check` also requires the source of the UKI's stub, which comes from the tools set. `image_sources.py` fetches each `.dsc` against the lock's hash, and the files it lists against the `.dsc`'s ([The source archive](#the-source-archive)). | Release fails |
 | **Kernel source** | `kernel/VERSION`: the version, the `.tar.xz` URL on cdn.kernel.org and its SHA-256 | The SHA-256 first, then the `.tar.sign` signature over the decompressed tarball with `gpgv` against `kernel/keys/`. The signing key's fingerprint must be in the pinned list (0007). Both checks, because a hash alone trusts the reviewer and a signature alone accepts any release the maintainers signed. The bump job also compares the tarball with `git archive` of the signed stable tag ([Tarballs against tags](#tarballs-against-tags)). The kernel job does this; the image job takes its artifact. | Build fails |
 | **Microcode** (x86_64) | Debian's `intel-microcode` and `amd64-microcode`, in the lock | As Debian packages. Built into the kernel with `CONFIG_EXTRA_FIRMWARE`, never installed in the root ([kernel design](kernel.md)). *Not built yet:* the qemu kernel is built without microcode; it arrives with the real-hardware targets. | Build fails |
 | **Felix and felixd** | `images/components.toml` | As 0004: SHA-256, and for felixd the Sigstore bundle on `SHA256SUMS` against the identity and issuer in the manifest, verified offline against a Sigstore trusted root pinned in `images/keys/sigstore/`. Felix 0.7.2 has no signature and is checked by hash only. On main, after v0.7.2, the server `SHA256SUMS` is signed with Sigstore ([felix#2845](https://github.com/GetFelix/felix/pull/2845)); once M1 pins a release that has the bundle, the manifest records it like felixd's and the fetch verifies it. A nightly is never pinned. The fetch downloads `SHA256SUMS` and its bundle, verifies the bundle offline with the pinned cosign, checks that the certificate carries exactly the manifest's identity and issuer, and then requires the artifact's hash to match the manifest and the signed line for its file name. *Not built yet:* Felix is checked by hash only until a pinned release carries a bundle ([#93](https://github.com/GetFelix/ninelives/issues/93)). | Build fails |
@@ -425,7 +427,7 @@ repository; changing one is a reviewed pull request
 | **mkosi** | `images/tools.toml`: an exact release, its source archive URL and SHA-256 | SHA-256. mkosi needs only Python's standard library, so it runs from the archive with nothing resolved from PyPI. The version is chosen in #1. | Build fails |
 | **Bootstrap container** | `images/tools.toml`: the official Debian 13 slim container image by digest, plus the `bootstrap` set of `images/debian.lock` (python3, `gpgv`, xz-utils, ca-certificates and their dependencies) | The container runtime checks the digest. `scripts/bootstrap.sh` checks each bootstrap `.deb` against the lock's SHA-256 with `sha256sum` before `dpkg` unpacks it, and the lock is then regenerated against the signed archive, which catches drift but not a tampered lock ([Bootstrap](#bootstrap)). | Build fails |
 | **Build tools** (`mkfs.erofs`, `veritysetup`, `ukify`, `sbsign`, Clang (the kernel's compiler, [kernel design](kernel.md)), the Sigstore verifier, diffoscope) | mkosi's tools tree, built from the same Debian snapshot and listed in the lock; the Sigstore verifier (cosign, a static binary not in Debian 13), by version and SHA-256 in `images/tools.toml` | As Debian packages *Built so far:* `mkfs.erofs`, `veritysetup`, `ukify`, `systemd-repart` and their dependencies from Debian, in the lock, and diffoscope as the lock's `compare` set. cosign is fetched and hash-checked before it runs. *Not built yet:* `sbsign` and Clang in the image job; the tools are installed straight from the verified store, not through mkosi's tools tree. | Build fails |
-| **CI runner** | The `ubuntu-24.04` label for jobs that build what ships, `ubuntu-26.04` for the checks that do not, never `ubuntu-latest`. The image version GitHub reports is recorded in the provenance. | Nothing can verify a hosted runner. The bootstrap container and tools tree keep it to its kernel, its container runtime and the network. *Not built yet:* the runner image version is not recorded in provenance (no provenance yet, [#100](https://github.com/GetFelix/ninelives/issues/100)). | See [Open questions](#open-questions) |
+| **CI runner** | The `ubuntu-24.04` label for jobs that build what ships, `ubuntu-26.04` for the checks that do not, never `ubuntu-latest`. The image version GitHub reports is recorded in the provenance. | Nothing can verify a hosted runner. The bootstrap container and tools tree keep it to its kernel, its container runtime and the network. *Not built yet:* the runner image version is not recorded in provenance (no provenance yet, [#620](https://github.com/GetFelix/ninelives/issues/620)). | See [Open questions](#open-questions) |
 | **Boot splash** | `boot/splash.bmp` and its SHA-256 in `boot/splash.toml`, generated from `docs/brand/mark-dark.svg` | `scripts/brand/splash.py --check` in the Python tests; the build and `check_image.py` compare the file with the recorded hash and the UKI's `.splash` with the file ([The boot splash](#the-boot-splash)) | Build fails |
 | **GitHub Actions** | Each by full commit SHA, with the tag in a comment | The workflow checks in [Actions hygiene](#actions-hygiene) (S21, #65) | PR fails |
 
@@ -790,7 +792,7 @@ yet:* chrony and the other fault hooks
 
 ### Reproducibility
 
-*Built so far:* `SOURCE_DATE_EPOCH` from the commit, fixed UUID and verity seeds, a salt derived from the commit, a check that every file's time is `SOURCE_DATE_EPOCH`, and the two-build comparison below: the `image-rebuild` and `image-compare` jobs, part of `CI ok`. *Not built yet:* the independent rebuild on other hardware (first published image); the provenance ([#100](https://github.com/GetFelix/ninelives/issues/100)).
+*Built so far:* `SOURCE_DATE_EPOCH` from the commit, fixed UUID and verity seeds, a salt derived from the commit, a check that every file's time is `SOURCE_DATE_EPOCH`, and the two-build comparison below: the `image-rebuild` and `image-compare` jobs, part of `CI ok`. *Not built yet:* the independent rebuild on other hardware (first published image); the provenance ([#620](https://github.com/GetFelix/ninelives/issues/620)).
 
 S5 asks for the same bytes from the same commit, on a clean runner, with a
 different build path and time.
@@ -1226,10 +1228,36 @@ Per architecture and variant, named
 | `.files.json` | Every path in the root with type, mode, owner, size and SHA-256, sorted. Pull requests diff it. | M0 |
 | `.spdx.json` | SPDX 2.3 SBOM built by `scripts/image_sbom.py` from the inventory and the `.raw`, deterministic: created at `SOURCE_DATE_EPOCH`, its namespace derived from the `.raw`'s SHA-256. It lists what the image holds (kept packages with a Debian purl, components, kernel, init) and the image `CONTAINS` each. A package's `licenseDeclared` is the SPDX form of its Debian license names only when every one has an SPDX identifier, otherwise `NOASSERTION`; `licenseComments` keeps the Debian names either way | M0 |
 | Provenance | A SLSA build provenance attestation over every output's digest, a GitHub artifact attestation from the signing workflow | First published image (S12) |
-| Source | The kernel tarball and config, every Debian source package, and the tagged source of Felix and felixd | First published image (S12) |
-| `SHA256SUMS` | Over everything above but the provenance | M0 |
+| `.source.tar` | The kernel tarball and configs, every Debian source package, and the tagged source of Felix and felixd. One file for both architectures and every variant, `ninelives-<version>.source.tar` ([The source archive](#the-source-archive)) | M0; published from the first published image (S12) |
+| `SHA256SUMS` | Over everything above but the provenance and the source archive, which has its own inside | M0 |
 
-The release workflow fails if any of the S12 outputs is missing.
+The release workflow fails if any of the S12 outputs is missing
+(*not built yet,* [#620](https://github.com/GetFelix/ninelives/issues/620)).
+
+#### The source archive
+
+`scripts/image_sources.py` makes it, in three steps that anyone can run from a
+checkout with Python and no other tool:
+
+1. `fetch --store DIR` downloads every source the pins name and checks each
+   file: a `.dsc` against the SHA-256 in the locks, the files it lists against
+   the hashes in it, the kernel's tarball against `kernel/VERSION`, and Felix
+   and felixd against their `[component.source_archive]`.
+2. `pack` checks the store again and writes the archive from it, with no
+   network. The bytes depend only on the pins, the commit and its time.
+3. `check FILE` holds a finished archive against the pins of the checkout. It
+   fails on a file that is missing, changed or not pinned. The release
+   workflow runs it before it publishes.
+
+The archive holds `debian/`, `kernel/`, `components/`, a `README` and
+`SHA256SUMS`. It is about 0.5 GB, and is not compressed again. The root's
+packages are the same sources on both architectures, and each variant's are
+among them, so there is one archive. NineLives' own source, with the scripts
+that build the kernel and the image, is the commit the `README` names.
+
+The `image-sources` job does all three when a pull request changes a source's
+pin or these scripts, and on every push to main, where it keeps the archive as
+the artifact `image-source`.
 
 ### How a bump flows through review
 
@@ -1404,6 +1432,7 @@ first published image.
 | The signer refuses a token from a different workflow SHA, from a branch, and for a tag whose commit is not on `main` | Signer test, from M3 | I10 |
 | A fixture ESP with an extra file fails the ESP check; in OVMF with Secure Boot on, an unsigned addon in `.extra.d/` is not loaded and PCR 12 stays at its initial value | CI, from M3 (#9) | I8, stub requirement |
 | A pull request that moves a pin and changes another file fails the pin check; a new pin, a lock that gains a package, and a kernel bump with its resolved configs pass | unit (`scripts/tests/test_check_pins.py`) | I12 |
+| Every file of the source archive is one the pins name, with its hash; a missing, changed or extra file, a link, and a component with no source fail. The same pins give the same bytes | `scripts/tests/test_image_sources.py`; the `image-sources` job on the real archive | I13, for the source |
 | Release dry run on a test tag: every S12 output present, the signed UKI's digest equals the unsigned one's | *Not built yet,* first published image. Release workflow | I11, I13 |
 | With secure boot on and only NineLives keys enrolled (OVMF): a modified UKI, a modified root, a stock signed shim and a UKI whose hash is in `dbx` do not boot | CI, from M3 (#9) | S13 |
 | With swtpm: an older signed image boots after the minimum version rose and cannot unseal the data key or the cluster key; the updater refuses to install it | CI, from M3 (#8, #60) | I15, S13 |
@@ -1424,10 +1453,10 @@ first published image.
 | Development images: unsigned, or signed with a development key production firmware never enrolls | A separate development key | #9 | M3 |
 | GitHub-hosted runners cannot be pinned to an exact image build, which S21 asks for | Record the version in provenance and accept it with the bootstrap container; the independent rebuild checks the result | NineLives maintainers | First published image |
 | Who runs the independent rebuild (T39) | The maintainer, on their own hardware, before signing targets, fetching every input from the pins; a second rebuilder later | Threat model | First published image |
-| Felix's AGPL source for S12: `components.toml` has the `[component.source_archive]` schema but pins no archive yet | Pin each component's tag archive, its SHA-256 and commit, after comparing it with `git archive` of the tag ([#100](https://github.com/GetFelix/ninelives/issues/100)) | NineLives maintainers | First published image |
 
 ### Decided
 
 | Question | Decision |
 |---|---|
+| Felix's AGPL source for S12 | `components.toml` pins each component's tag archive by SHA-256 and commit, compared with `git archive` of the tag when it is pinned, and the source archive holds it. A component that pins none fails the `image-sources` job. |
 | aarch64: native arm runners or cross-compiled on x86_64, given both builds must match | Native `ubuntu-24.04-arm` runners for the image and init builds and their rebuilds, so one method builds both A and B and the root's maintainer scripts run for real. The kernel stays cross-built on x86_64 in both builds, as before. See [aarch64](#aarch64). |

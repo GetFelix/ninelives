@@ -50,14 +50,30 @@ first 4096 bytes are zero: it writes everything after them, syncs, then
 writes them and syncs. A driver that stops in between leaves them zero, so
 the next start fills it again, and a half-written store is never booted.
 
-Every volume records the VM it belongs to (`owner`, set at create and never
-changed). A request for a volume names the VM, and a volume whose owner is
-another VM is refused.
-[0032](../decisions/0032-volumes-and-networks-stand-alone.md) makes it the VM the
-volume is attached to, changed only while no QEMU has the file.
+Every volume records the VM it belongs to (`owner`), which is the VM it is
+attached to ([0032](../decisions/0032-volumes-and-networks-stand-alone.md)). It is
+set when the volume is made, and changed by the `hand` step when the volume's
+entry names another VM, which is refused while a QEMU has the file. A request for
+a volume names the VM, and a volume whose owner is another VM is refused. Handing
+a volume starts its attach fence (L3) again at 0: the new VM's claim counts its
+own epochs, and the old owner's requests are refused by L2 whatever their epoch.
+If the volume later comes back to a VM it was with before, an attach of an older
+claim of that VM's is no longer refused by the fence. It still can't write beside
+another one (L6).
 [0033](../decisions/0033-vm-volumes-on-xfs.md) moves volumes and cached images to an
 XFS partition, where a snapshot, a roll back and a volume from an image share blocks.
-Neither is built.
+That is not built.
+
+A volume of a **copy made for a try** ([0035](../decisions/0035-a-copy-is-promised-no-room.md))
+has a mark in its record: `try <copy> <ends> runs`. It isn't counted in what is
+promised, and it can't be grown or snapshotted. `tries::look` is the rule on room: from
+the free room, the time and the pieces each file is in, it says which tries to pause and
+which to end. `Store::end_try` ends one volume and is the only place where the store
+takes data away with no step that asks for it. It refuses a volume without the mark
+(K4 in [copies-and-undo.md](copies-and-undo.md)). It writes `ended` to the record and
+empties the file, which gives the room back while a QEMU still has it open. Then the
+driver stops the VM and deletes the volume as always. Nothing makes a marked volume or
+asks the rule yet: that needs clones, so the XFS partition.
 
 ### The attach socket
 
@@ -125,7 +141,7 @@ an open that failed part way, count as the older.
 
 ### Steps and observed entries
 
-The store's steps (`plugins/storage-local/README.md`), with one more for
+The store's steps (`plugins/storage-local/README.md`), `hand` among them, with one more for
 images: `create-from-image` makes the volume a copy of a cached image,
 holes kept, grown to the volume's length (vm-images.md, "A VM names an
 image"). It is refused while the image is not cached for its namespace,
@@ -138,7 +154,7 @@ attached at, or none) and `hosts: [<this machine>]`.
 
 - **L1.** No descriptor leaves `nl-storage-local` but over the attach
   socket, to the VM driver's uid.
-- **L2.** A volume is handed only for the VM that owns it.
+- **L2.** A volume is handed only for the VM that owns it, the VM it is attached to.
 - **L3.** An `open` with an epoch below the highest the volume has seen for
   attaching is refused, and nothing is opened.
 - **L4.** A volume whose file is not at its record's length, or that is

@@ -16,7 +16,7 @@ const GREETING: &str = r#"{"QMP": {"version": {"qemu": {"micro": 2, "minor": 2, 
 
 /// What the fake QEMU was asked, and its exit.
 #[derive(Default)]
-struct Qemus {
+pub(super) struct Qemus {
     starts: Mutex<Vec<(u16, Vec<String>, usize)>>,
     exits: Mutex<BTreeMap<u16, oneshot::Sender<Exit>>>,
     powerdowns: Mutex<u32>,
@@ -34,7 +34,7 @@ struct Qemus {
     /// Each app VM's channel socket, the same way.
     channels: Mutex<Vec<OwnedFd>>,
     /// Every QMP command, by name, in order.
-    commands: Mutex<Vec<String>>,
+    pub(super) commands: Mutex<Vec<String>>,
     /// Slots whose cgroup still holds a process with no launcher to say
     /// so: left out of `busy` (#473).
     orphans: Mutex<Vec<u16>>,
@@ -43,10 +43,16 @@ struct Qemus {
     /// Slots out of use until the next boot, and whether a start in one
     /// leaves a QEMU there all the same.
     lost: Mutex<BTreeMap<u16, bool>>,
+    /// The guest stands still, since QMP's `stop`.
+    pub(super) paused: Mutex<bool>,
+    /// How long a `stop` flushes before QEMU answers it.
+    pub(super) flush: Mutex<Duration>,
+    /// QEMU hangs up in place of its next answers to these commands.
+    pub(super) hang_up: Mutex<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
-struct FakeLauncher(Arc<Qemus>);
+pub(super) struct FakeLauncher(pub(super) Arc<Qemus>);
 
 impl FakeLauncher {
     fn exit(&self, slot: u16, exit: Exit) {
@@ -75,9 +81,30 @@ fn serve_qmp(listener: OwnedFd, qemus: Arc<Qemus>, slot: u16, launcher: FakeLaun
                     .lock()
                     .unwrap()
                     .push(v["execute"].as_str().unwrap().to_owned());
-                let reply = match v["execute"].as_str().unwrap() {
+                let command = v["execute"].as_str().unwrap();
+                match command {
+                    "stop" => {
+                        *qemus.paused.lock().unwrap() = true;
+                        let flush = *qemus.flush.lock().unwrap();
+                        std::thread::sleep(flush);
+                    }
+                    "cont" if !qemus.hang_up.lock().unwrap().iter().any(|c| c == "cont") => {
+                        *qemus.paused.lock().unwrap() = false;
+                    }
+                    _ => {}
+                }
+                {
+                    let mut hang_up = qemus.hang_up.lock().unwrap();
+                    if let Some(at) = hang_up.iter().position(|c| c == command) {
+                        hang_up.remove(at);
+                        break;
+                    }
+                }
+                let reply = match command {
                     "query-status" => {
-                        serde_json::json!({"return": {"status": "running", "running": true}, "id": id})
+                        let paused = *qemus.paused.lock().unwrap();
+                        let status = if paused { "paused" } else { "running" };
+                        serde_json::json!({"return": {"status": status, "running": !paused}, "id": id})
                     }
                     "system_powerdown" => {
                         *qemus.powerdowns.lock().unwrap() += 1;
@@ -178,7 +205,7 @@ impl Launcher for FakeLauncher {
 }
 
 #[derive(Default)]
-struct FakeVolumes {
+pub(super) struct FakeVolumes {
     open: Mutex<BTreeMap<String, u64>>,
     /// The highest epoch seen: lower ones are refused, as storage-local
     /// refuses them.
@@ -212,9 +239,10 @@ impl Volumes for FakeVolumes {
     async fn opened(&self, vm: &VmId) -> Result<Option<u64>> {
         Ok(self.open.lock().unwrap().get(vm.as_str()).copied())
     }
-    async fn fds(&self, spec: &VmSpec, _: u64, e: u64) -> Result<(OwnedFd, Vec<OwnedFd>)> {
+    async fn fds(&self, spec: &VmSpec, _: u64, e: u64) -> Result<(Option<OwnedFd>, Vec<OwnedFd>)> {
         self.check(e)?;
-        Ok((null(), spec.disks.iter().map(|_| null()).collect()))
+        let vars = spec.firmware.vars().map(|_| null());
+        Ok((vars, spec.disks.iter().map(|_| null()).collect()))
     }
     async fn close(&self, vm: &VmId, e: u64, _: &ActionKey) -> Result<Verdict> {
         if let Err(refused) = self.check(e) {
@@ -236,7 +264,7 @@ impl Volumes for FakeVolumes {
     }
 }
 
-struct FakeTaps;
+pub(super) struct FakeTaps;
 
 impl Taps for FakeTaps {
     async fn open(&self, spec: &VmSpec, _: u64) -> Result<Vec<OwnedFd>> {
@@ -247,12 +275,13 @@ impl Taps for FakeTaps {
     }
 }
 
-fn spec() -> VmSpec {
+pub(super) fn spec() -> VmSpec {
     VmSpec {
         id: VmId::new("web-1").unwrap(),
         vcpus: 2,
         memory_mib: 1024,
         disks: vec![Disk {
+            bus: nl_vm_qemu::Bus::Virtio,
             source: Source::Volume("web-1-root".into()),
             serial: "root".into(),
             read_only: false,
@@ -262,7 +291,9 @@ fn spec() -> VmSpec {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, 1]).unwrap(),
             vlan: 120,
         }],
-        vars: "web-1-vars".into(),
+        firmware: nl_vm_qemu::Firmware::Uefi {
+            vars: "web-1-vars".into(),
+        },
         cloud_init: Some(CloudInit {
             user: "nl".into(),
             ssh_keys: vec![],
@@ -280,9 +311,9 @@ fn run_dir(name: &str) -> PathBuf {
     d
 }
 
-type Host = QemuHost<FakeLauncher, FakeVolumes, FakeTaps>;
+pub(super) type Host = QemuHost<FakeLauncher, FakeVolumes, FakeTaps>;
 
-fn host(name: &str) -> (Host, FakeLauncher) {
+pub(super) fn host(name: &str) -> (Host, FakeLauncher) {
     let launcher = FakeLauncher::default();
     let h = QemuHost::new(
         launcher.clone(),
@@ -295,7 +326,7 @@ fn host(name: &str) -> (Host, FakeLauncher) {
     (h, launcher)
 }
 
-fn key(step: &str) -> ActionKey {
+pub(super) fn key(step: &str) -> ActionKey {
     ActionKey {
         resource: "vm-qemu.vm.web-1".into(),
         desired_version: 3,
@@ -490,7 +521,7 @@ async fn a_restarted_driver_adopts_what_still_runs() {
     assert!(!run.join("db-1/record").exists());
 }
 
-fn again(launcher: &FakeLauncher, run: &Path) -> Host {
+pub(super) fn again(launcher: &FakeLauncher, run: &Path) -> Host {
     QemuHost::new(
         launcher.clone(),
         FakeVolumes::default(),

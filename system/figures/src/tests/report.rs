@@ -5,9 +5,13 @@ use serde_json::{Value, json};
 use crate::Figure::*;
 use crate::report::*;
 
+const INC: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+const OWN: &str = "ec5ce35fa79bde60a97604fe9190a0cfa3c1f34de25e722a93426a48e9c8b3de";
+const ISSUER: &str = "https://issuer.example";
+
 /// The example of the design.
 fn example() -> Value {
-    json!({"format": 1, "machine": "core-2", "boot": "2c91a4d8", "span_ms": 10003, "ago_ms": 0,
+    json!({"format": 1, "machine": "core-2", "incarnation": INC, "boot": "2c91a4d8", "up_ms": 86_410_250, "span_ms": 10003, "ago_ms": 0,
         "node": {"cpu": 312, "mem": 640, "mem_kib": 65_536_000, "data": 410,
                  "rd": 1_200_000, "wr": 5_200_000, "rx": 900_000, "tx": 450_000},
         "vms": {"shop": {"cpu": 87, "mem_kib": 8_388_608, "rd": 0, "wr": 40960, "rx": 1200, "tx": 900}},
@@ -46,10 +50,12 @@ fn what_is_no_report() {
         assert_eq!(with(key, value), Err(Refused::Span), "{key}");
     }
     for (key, value) in [
+        ("up_ms", json!(null)),
         ("span_ms", json!(-1)),
         ("span_ms", json!(1.5)),
         ("machine", json!(1)),
         ("boot", json!(null)),
+        ("incarnation", json!(null)),
         ("vms", json!([])),
         ("services", json!({"felix": 1})),
     ] {
@@ -86,12 +92,42 @@ fn a_machine_speaks_for_itself_and_its_vms() {
     let mut v = example();
     v["vms"]["other"] = json!({"cpu": 1000});
     let raw = v.to_string().into_bytes();
-    let report = Report::take(&raw, "core-2", |vm| vm == "shop").unwrap();
+    let on = |machine: &str, vm: &str| machine == "core-2" && vm == "shop";
+    let own = principal(ISSUER, "core-2", INC).unwrap();
+    let report = Report::take(&raw, ISSUER, &own, on).unwrap();
     assert_eq!(report.vms.keys().collect::<Vec<_>>(), ["shop"]);
-    for publisher in ["core-3", "", "core-2 "] {
+    let other = |issuer, machine, incarnation| principal(issuer, machine, incarnation).unwrap();
+    for publisher in [
+        String::new(),
+        "core-2".to_owned(),
+        own.to_uppercase(),
+        other(ISSUER, "core-3", INC),
+        other("https://issuer.other", "core-2", INC),
+        other(ISSUER, "core-2", &INC.replace('0', "1")),
+    ] {
+        let took = Report::take(&raw, ISSUER, &publisher, |_, _| true);
+        assert_eq!(took, Err(Refused::Machine), "{publisher}");
+    }
+}
+
+/// The SHA-256 of `https://issuer.example|nl/core-2/0f1e…/figures`, as Felix
+/// makes a principal of an issuer and a subject.
+#[test]
+fn a_machine_has_one_principal_for_each_time_it_joined() {
+    let own = principal(ISSUER, "core-2", INC).unwrap();
+    assert_eq!(own, OWN);
+    for (machine, incarnation) in [
+        ("core-2/x", INC),
+        ("", INC),
+        ("core-2", ""),
+        ("core-2", &INC[1..]),
+        ("core-2", &INC.to_uppercase()),
+        ("core-2", "0f1e2d3c4b5a6978/796a5b4c3d2e1f0"),
+    ] {
         assert_eq!(
-            Report::take(&raw, publisher, |_| true),
-            Err(Refused::Machine)
+            principal(ISSUER, machine, incarnation),
+            None,
+            "{machine} {incarnation}"
         );
     }
 }
@@ -110,4 +146,28 @@ fn a_flood_ends_with_the_minute() {
     let admitted = (0..100).filter(|n| flood.admits(60_000 + n)).count();
     assert_eq!(admitted, 14);
     assert!(flood.admits(120_000));
+}
+
+/// The answer to the second report was lost, so it was sent again.
+#[test]
+fn what_is_sent_again_counts_once() {
+    let mut repeats = Repeats::default();
+    let mut admits = |boot: &str, up_ms: u64| {
+        repeats.admits(&Report {
+            boot: boot.to_owned(),
+            up_ms,
+            ..Report::default()
+        })
+    };
+    let sent = [
+        ("a", 0),
+        ("a", 10),
+        ("a", 20),
+        ("a", 10),
+        ("a", 20),
+        ("a", 30),
+    ];
+    let counts = sent.map(|(boot, up)| admits(boot, up));
+    assert_eq!(counts, [true, true, true, false, false, true]);
+    assert!(admits("b", 5), "it started again");
 }

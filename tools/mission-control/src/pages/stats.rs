@@ -377,7 +377,7 @@ pub(crate) fn Stats() -> Element {
                     table { class: "table", style: "min-width:520px",
                         thead {
                             tr {
-                                th { "Workload" }
+                                th { "Program" }
                                 th { class: "num", "Behind" }
                                 th { class: "num", "Worst in range" }
                                 th { "When" }

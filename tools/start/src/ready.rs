@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use felixd_core::admission::Decision;
+use felixd_core::guest_names::GuestNames;
 use felixd_core::labels::Labels;
 use felixd_core::lease::Lease;
 use felixd_core::module::{Head, Manifest};
@@ -296,6 +297,19 @@ pub(crate) async fn look<L: Log + Caches>(
     Ok((found, held.module))
 }
 
+/// Whether admission, the machine that runs it and one more that is up know
+/// records of level `needs`. For a request that is no library entry's.
+pub async fn reads<L: Log + Caches>(log: &L, needs: u32) -> Result<Ready> {
+    let mut found = Ready::default();
+    let holder = if admission(log, needs, &mut found).await? {
+        holder(log, &mut found).await
+    } else {
+        None
+    };
+    nodes(log, needs, holder, &mut found).await;
+    Ok(found)
+}
+
 /// Whether admission is meant to run, and that it knows records of level
 /// `needs`. One that does not would accept the entry without its settings, and
 /// it would run so.
@@ -544,7 +558,9 @@ async fn nodes<L: Caches>(log: &L, needs: u32, holder: Option<String>, found: &m
         }
     };
     let (none, no_labels) = (BTreeSet::new(), Labels::default());
+    let no_names = GuestNames::default();
     let asks = Needs {
+        names: &no_names,
         id: "",
         abi: None,
         upgrades: &[],

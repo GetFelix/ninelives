@@ -294,6 +294,7 @@ virtio devices needs:
 | `NF_TABLES_BRIDGE` | nftables' bridge family, for the per-port rules that pin each tap to its lease's MAC and IP and keep guests off the host, Felix and the metadata address ([#346](https://github.com/GetFelix/ninelives/issues/346)). They load with the packet filter and need no bridge meta keys, reject or connection tracking |
 | `SCHED_CORE` (and `SCHED_SMT` on aarch64) | The VM driver gives each VM's vCPU threads a core scheduling cookie (`prctl(PR_SCHED_CORE)`), so two tenants never share a core's SMT threads at once. Turning SMT off on machines with more than one tenant was the other answer; it costs every machine its second thread whether or not it shares |
 | `MITIGATION_VMSCAPE` (x86_64), `ARM64_ERRATUM_834220` (aarch64) | The VMSCAPE mitigation and the Cortex-A57 KVM erratum, which only a KVM host builds |
+| `XFS_FS` | The volumes partition ([0033](../decisions/0033-vm-volumes-on-xfs.md), [volumes-partition.md](volumes-partition.md)): a snapshot, a copy or a volume from an image is a clone of an open file, which needs no capability. Without its v4 format, case-folding, quotas, ACLs, realtime device, online repair and debugging. `EXPORTFS` comes with it |
 
 | Off | Why |
 |---|---|

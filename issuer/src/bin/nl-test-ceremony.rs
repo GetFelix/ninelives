@@ -7,9 +7,6 @@
 //!                          [--broker-port PORT] [--env NAME=VALUE]...
 //! nl-test-ceremony answer --state DIR --block FILE
 //! nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
-//! nl-test-ceremony people-request --state DIR
-//! nl-test-ceremony people-answer --state DIR --block FILE
-//! nl-test-ceremony certify --state DIR --address IP:PORT... --out FILE
 //! nl-test-ceremony form --state DIR --node ID...
 //! nl-test-ceremony approve --state DIR --token HEX --fingerprint HEX
 //! ```
@@ -51,11 +48,11 @@ use zeroize::Zeroizing;
 const USAGE: &str = "usage: nl-test-ceremony request --state DIR --issuer-name NAME --address IP:PORT... [--development] [--broker-port PORT] [--env NAME=VALUE]...
        nl-test-ceremony answer --state DIR --block FILE
        nl-test-ceremony make-token --state DIR --role core|storage|worker --node ID [--address IP] --out FILE
+       nl-test-ceremony form --state DIR --node ID...
+       nl-test-ceremony approve --state DIR --token HEX --fingerprint HEX
        nl-test-ceremony people-request --state DIR
        nl-test-ceremony people-answer --state DIR --block FILE
-       nl-test-ceremony certify --state DIR --address IP:PORT... --out FILE
-       nl-test-ceremony form --state DIR --node ID...
-       nl-test-ceremony approve --state DIR --token HEX --fingerprint HEX";
+       nl-test-ceremony certify --state DIR --address IP:PORT... --out FILE";
 
 /// The files in the state directory.
 const KEY_FILES: [&str; 7] = [
@@ -218,6 +215,24 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 &PathBuf::from(flags.one("--out")?),
             )
         }
+        "form" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--node"])?;
+            let nodes: Vec<String> = flags
+                .all("--node")
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect();
+            form(Path::new(flags.one("--state")?), &nodes)
+        }
+        "approve" => {
+            let flags = Flags::parse(rest, &[])?;
+            flags.only(&["--state", "--token", "--fingerprint"])?;
+            let token = hex16(flags.one("--token")?).ok_or("bad --token: not 32 hex digits")?;
+            let fingerprint =
+                hex16(flags.one("--fingerprint")?).ok_or("bad --fingerprint: not 32 hex digits")?;
+            approve(Path::new(flags.one("--state")?), token, fingerprint)
+        }
         "people-request" => {
             let flags = Flags::parse(rest, &[])?;
             flags.only(&["--state"])?;
@@ -247,24 +262,6 @@ fn run(args: Vec<String>) -> Result<String, String> {
                 &addresses,
                 &PathBuf::from(flags.one("--out")?),
             )
-        }
-        "form" => {
-            let flags = Flags::parse(rest, &[])?;
-            flags.only(&["--state", "--node"])?;
-            let nodes: Vec<String> = flags
-                .all("--node")
-                .iter()
-                .map(|n| (*n).to_owned())
-                .collect();
-            form(Path::new(flags.one("--state")?), &nodes)
-        }
-        "approve" => {
-            let flags = Flags::parse(rest, &[])?;
-            flags.only(&["--state", "--token", "--fingerprint"])?;
-            let token = hex16(flags.one("--token")?).ok_or("bad --token: not 32 hex digits")?;
-            let fingerprint =
-                hex16(flags.one("--fingerprint")?).ok_or("bad --fingerprint: not 32 hex digits")?;
-            approve(Path::new(flags.one("--state")?), token, fingerprint)
         }
         _ => Err(USAGE.to_owned()),
     }
@@ -468,6 +465,24 @@ fn make_token(
     ))
 }
 
+fn form(state: &Path, nodes: &[String]) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
+    ceremony::form(&keys, &request, &certificate, nodes).map_err(|e| e.to_string())?;
+    Ok(format!("formed: {}", nodes.join(", ")))
+}
+
+fn approve(state: &Path, token: [u8; 16], fingerprint: [u8; 16]) -> Result<String, String> {
+    let keys = load_keys(state)?;
+    let request = load_request(state)?;
+    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
+    ceremony::approve(&keys, &request, &certificate, token, fingerprint)
+        .map_err(|e| e.to_string())?;
+    let hex: String = token.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("approved the join of token {hex}"))
+}
+
 fn load_people_request(state: &Path) -> Result<PeopleRequest, String> {
     PeopleRequest::read(&read(&state.join(PEOPLE_REQUEST), PARTITION)?)
         .map_err(|e| format!("{}: {e}", state.join(PEOPLE_REQUEST).display()))
@@ -522,22 +537,4 @@ fn certify(state: &Path, addresses: &[SocketAddr], out: &Path) -> Result<String,
         "the operator's certificate is in {}",
         out.display()
     ))
-}
-
-fn form(state: &Path, nodes: &[String]) -> Result<String, String> {
-    let keys = load_keys(state)?;
-    let request = load_request(state)?;
-    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
-    ceremony::form(&keys, &request, &certificate, nodes).map_err(|e| e.to_string())?;
-    Ok(format!("formed: {}", nodes.join(", ")))
-}
-
-fn approve(state: &Path, token: [u8; 16], fingerprint: [u8; 16]) -> Result<String, String> {
-    let keys = load_keys(state)?;
-    let request = load_request(state)?;
-    let certificate = read(&state.join(OPERATOR_CERT), 4096)?;
-    ceremony::approve(&keys, &request, &certificate, token, fingerprint)
-        .map_err(|e| e.to_string())?;
-    let hex: String = token.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("approved the join of token {hex}"))
 }

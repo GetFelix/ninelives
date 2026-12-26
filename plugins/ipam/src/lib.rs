@@ -14,10 +14,32 @@
 pub mod alloc;
 
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
+
+/// What a network is (volumes-and-networks.md, "Two kinds").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// VMs on it reach each other and nobody else: a VLAN for now, a
+    /// tunnel later.
+    Private,
+    /// The network the machines themselves are on; at most one a cluster.
+    Lan,
+}
+
+/// The number a network has inside: `0` for the LAN, 1 to 4094 for a
+/// VLAN, [`TUNNELS`] for a tunnel. 4095 is never used.
+pub const LAN_VLAN: u16 = 0;
+
+/// The numbers of tunnels. Only a copy's network gets one for now, since
+/// net-bridge has no tunnels yet (#585) and a copy waits for them: it has its
+/// original's MAC addresses, which a switch with one table for all VLANs
+/// would mix up.
+pub const TUNNELS: RangeInclusive<u16> = 4096..=u16::MAX;
 
 /// A network (guest-leases.md, "A network"), as its desired entry has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Network {
+    pub kind: Kind,
     pub vlan: u16,
     pub subnet: Ipv4Addr,
     pub prefix: u8,
@@ -27,6 +49,10 @@ pub struct Network {
     pub pool: (Ipv4Addr, Ipv4Addr),
     /// The guest DHCP responder's address.
     pub responder: Ipv4Addr,
+    /// The copy of an app that the network belongs to
+    /// (copies-and-undo.md, "Cut off"). It may have its original's range,
+    /// has no way out, and takes only VMs of that copy.
+    pub copy: Option<String>,
 }
 
 /// Why a network entry was refused.
@@ -43,6 +69,8 @@ pub enum NetworkError {
     Pool,
     /// More than three DNS servers.
     Dns,
+    /// A copy's network with a gateway, or one that isn't private.
+    Copy,
 }
 
 impl Network {
@@ -63,9 +91,24 @@ impl Network {
         Some(a) == self.gateway || a == self.responder
     }
 
+    /// Whether two networks' subnets share an address.
+    pub fn overlaps(&self, other: &Network) -> bool {
+        let shorter = self.prefix.min(other.prefix);
+        let mask = u32::MAX << (32u8.saturating_sub(shorter));
+        u32::from(self.subnet) & mask == u32::from(other.subnet) & mask
+    }
+
     /// Checks the entry whole.
     pub fn check(&self) -> Result<(), NetworkError> {
-        if !(1..=4094).contains(&self.vlan) {
+        let vlan_ok = match self.kind {
+            Kind::Lan => self.vlan == LAN_VLAN,
+            Kind::Private if self.copy.is_some() => TUNNELS.contains(&self.vlan),
+            Kind::Private => (1..=4094).contains(&self.vlan),
+        };
+        if self.copy.is_some() && (self.kind != Kind::Private || self.gateway.is_some()) {
+            return Err(NetworkError::Copy);
+        }
+        if !vlan_ok {
             return Err(NetworkError::Vlan);
         }
         if !(8..=30).contains(&self.prefix) || u32::from(self.subnet) & !self.mask() != 0 {

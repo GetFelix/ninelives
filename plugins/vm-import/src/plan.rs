@@ -1,4 +1,4 @@
-//! What a VM from Proxmox becomes here, and what of it doesn't come over.
+//! What a VM from elsewhere becomes here, and what of it doesn't come over.
 //!
 //! [`Plan::of`] decides everything before anything is sent (N2): what a person
 //! reads and what would be asked of the cluster come from one place, so they
@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 
-use crate::conf::{Conf, Controller, Firmware, Medium, Nic, Slot};
+use crate::conf::{Conf, Controller, Firmware, Medium, Nic, Slot, Source};
 use crate::printable;
 
 /// vm-qemu's bounds (`plugins/vm-qemu/src/spec.rs`).
@@ -51,6 +51,9 @@ pub struct Found {
     pub taken: Option<i64>,
     /// The bytes of each device that aren't zeros, once the file has been read.
     pub data: Option<BTreeMap<String, u64>>,
+    /// It is an export with no manifest, so nothing shows that its files are
+    /// the ones that were written.
+    pub unchecked: bool,
 }
 
 /// The controller a disk is on here.
@@ -102,10 +105,13 @@ pub struct Block {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    pub source: Source,
     pub id: Option<String>,
-    /// Its name on Proxmox, as it was.
+    /// Its old name, as it was.
     pub was: Option<String>,
     pub taken: Option<i64>,
+    /// [`Found::unchecked`].
+    pub unchecked: bool,
     pub name: String,
     pub vcpus: u32,
     pub memory_mib: u32,
@@ -128,9 +134,11 @@ impl Plan {
     pub fn of(conf: &Conf, found: &Found, options: &Options) -> Plan {
         let name = options.name.clone().or_else(|| conf.name.clone());
         let mut plan = Plan {
+            source: conf.source,
             id: options.id.clone(),
             was: conf.name.clone(),
             taken: found.taken,
+            unchecked: found.unchecked,
             name: name.unwrap_or_default().to_ascii_lowercase(),
             vcpus: conf.vcpus,
             memory_mib: conf.memory_mib,
@@ -237,10 +245,10 @@ impl Plan {
                 continue;
             }
             let Some(size) = found.devices.get(&device).copied() else {
-                let why = if drive.left_out {
+                let why = if drive.left_out && self.source == Source::Proxmox {
                     "it was set to be left out of backups"
                 } else {
-                    "it isn't in the backup"
+                    self.source.lacks()
                 };
                 if boot == Some(slot) {
                     let reason = format!("The disk it starts from, {slot}, can't come: {why}");
@@ -266,7 +274,7 @@ impl Plan {
                 ));
             }
             let bus = bus(slot, conf.virtio_scsi);
-            if bus == Bus::Sata && slot.controller == Controller::Scsi {
+            if bus == Bus::Sata && matches!(slot.controller, Controller::Scsi | Controller::Nvme) {
                 self.differs.push(format!(
                     "The disk {slot} is on a SATA controller, since its own kind isn't here"
                 ));
@@ -316,24 +324,23 @@ impl Plan {
                 .get(&device)
                 .is_some_and(|size| *size >= VARS_4MB);
             match conf.vars {
-                Some(vars) if vars.four_mb && there => {
-                    self.vars = Some(device);
-                    if vars.secure_boot {
-                        self.differs
-                            .push("Secure Boot is off. The system starts without it".to_owned());
-                    }
-                }
+                Some(vars) if vars.four_mb && there => self.vars = Some(device),
                 Some(vars) => {
-                    let what = if vars.four_mb {
-                        "aren't in the backup"
-                    } else {
-                        "are in an older form that can't be used here"
+                    let what = match (vars.four_mb, self.source) {
+                        (false, _) => "are in an older form that can't be used here",
+                        (true, Source::Proxmox) => "aren't in the backup",
+                        (true, Source::Files) => "aren't among the disks given",
+                        (true, Source::Ovf) => "aren't in the export",
                     };
                     self.differs.push(format!(
                         "The firmware's boot entries {what}. A system that is also at the standard path starts, and others need their entry added by hand"
                     ));
                 }
                 None => {}
+            }
+            if conf.vars.is_some_and(|vars| vars.secure_boot) {
+                self.differs
+                    .push("Secure Boot is off. The system starts without it".to_owned());
             }
         }
         if conf.tpm {
@@ -604,12 +611,20 @@ impl Plan {
     /// The report, as a person reads it, for a terminal `width` wide.
     pub fn text(&self, width: usize) -> String {
         let mut out = printable(&self.name, 64);
-        out.push_str(", from Proxmox VM");
+        out.push_str(match self.source {
+            Source::Proxmox | Source::Files => ", from Proxmox VM",
+            Source::Ovf => ", from an OVF export of",
+        });
         if let Some(id) = &self.id {
             let _ = write!(out, " {}", printable(id, 20));
         }
         if let Some(was) = &self.was {
             let _ = write!(out, " \"{}\"", printable(was, 64));
+        } else if self.source == Source::Ovf {
+            out.push_str(" a VM with no name");
+        }
+        if self.unchecked {
+            out.push_str(", with no manifest to check it against");
         }
         if let Some(taken) = self.taken.and_then(minute) {
             let _ = write!(out, ", backed up {taken}");
@@ -650,6 +665,16 @@ impl Plan {
     }
 }
 
+impl Source {
+    fn lacks(self) -> &'static str {
+        match self {
+            Source::Proxmox => "it isn't in the backup",
+            Source::Ovf => "it isn't in the export",
+            Source::Files => "no --disk was given for it",
+        }
+    }
+}
+
 /// The disk to start from: the first of the order that comes over, or the
 /// first there is, as Proxmox does.
 fn boot_disk(conf: &Conf, options: &Options) -> Option<Slot> {
@@ -660,10 +685,16 @@ fn boot_disk(conf: &Conf, options: &Options) -> Option<Slot> {
                 .iter()
                 .any(|d| d.slot == *slot && d.medium == Medium::Disk)
     };
+    // By name among the drives there are: from an OVF, their numbers go higher
+    // than on Proxmox.
+    let named = |name: &String| {
+        let mut slots = conf.drives.iter().map(|d| d.slot);
+        slots.find(|slot| slot.to_string() == *name)
+    };
     conf.boot
         .iter()
         .flatten()
-        .filter_map(|name| Slot::parse(name))
+        .filter_map(named)
         .find(is_disk)
         .or_else(|| conf.drives.iter().map(|d| d.slot).find(is_disk))
 }
@@ -673,7 +704,7 @@ fn bus(slot: Slot, virtio_scsi: bool) -> Bus {
     match slot.controller {
         Controller::Virtio => Bus::Virtio,
         Controller::Scsi if virtio_scsi => Bus::Scsi,
-        Controller::Scsi | Controller::Ide | Controller::Sata => Bus::Sata,
+        Controller::Scsi | Controller::Ide | Controller::Sata | Controller::Nvme => Bus::Sata,
     }
 }
 

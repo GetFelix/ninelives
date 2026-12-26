@@ -346,6 +346,21 @@ impl Opener {
     }
 }
 
+/// A record on `plg.vm.images.links.reply`: the request's id, then the
+/// answer sealed to its key. The id is in the clear so that each requester
+/// passes over the others' answers without trying to open them; it says
+/// nothing an observer of the request stream did not see already.
+pub fn reply(request: &[u8; 16], sealed: &[u8]) -> Vec<u8> {
+    let mut out = request.to_vec();
+    out.extend_from_slice(sealed);
+    out
+}
+
+/// A reply record's request id and sealed answer.
+pub fn split_reply(bytes: &[u8]) -> Option<(&[u8; 16], &[u8])> {
+    bytes.split_first_chunk::<16>()
+}
+
 /// `nl-links`'s side: `answer` sealed to the request's key.
 pub fn seal(
     rng: &dyn SecureRandom,

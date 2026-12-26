@@ -5,11 +5,11 @@ desktop app and on a phone, built with [Dioxus 0.7](https://dioxuslabs.com/learn
 Why it is built this way is [decision 0012](../../docs/decisions/0012-mission-control-is-a-dioxus-client.md);
 what it shows and promises is [docs/components/mission-control.md](../../docs/components/mission-control.md).
 
-The desktop app shows a real cluster on Overview, Workloads, Names, Why, Run,
+The desktop app shows a real cluster on Overview, Programs, Names, Requests, Why,
 the resource tree and the request strip, and starts entries of the workload
-library there. The web build shows a fixed sample cluster (`src/data.rs`), marked
+library there. Run opens the Library and gives the `fx run` command. The web build shows a fixed sample cluster (`src/data.rs`), marked
 "Sample data" in the top bar of every page, and sends nothing. Submit on Run and
-Stop on a workload show the request they would write and are switched off in
+Stop on a program show the request they would write and are switched off in
 both.
 
 ## Connecting to a cluster
@@ -28,9 +28,11 @@ The web build has no network client and shows the sample only
 
 An admin console in four parts (design: "Layout"): a top bar with the cluster,
 the tenant (switching signs in to that tenant), search, the replay position
-and the signed-in person; a resource tree on the left, by name as `fx ls`
-lists it, or grouped by machine, state or tenant; the page; and a strip of the tenant's latest requests and
-admission's answers at the bottom. On a phone the tree is a drawer.
+and the signed-in person; a sidebar on the left with the pages and, below them,
+the resource tree, by name as `fx ls` lists it, or grouped by machine, state or
+tenant; the page, under a row of tabs where a few pages share an entry; and a strip of the
+tenant's latest requests and admission's answers at the bottom, on every page but
+Activity's list of them. On a phone the sidebar is a drawer.
 
 The sample signs in as gabriel@getfelix.dev. The role menu under the name
 previews what each role template sees (decision 0016); a real build reads
@@ -41,28 +43,29 @@ the token instead.
 | Page | Answers |
 |---|---|
 | Overview | Where the cluster stands and what needs you |
-| Cluster | Which machines are up and what each runs, at any past moment |
-| Capacity | How much room is left, and what happens if a machine is lost |
-| Workloads | Is each workload keeping up: records, lease history, effects, spec, state |
+| Programs (`/programs`) | Is each program keeping up: records, lease history, effects, spec, state. felixd calls them workloads |
 | Library (`/library`, `/library/<publisher>/<name>`) | What can be started without writing code, by category and with a search, and what each entry may see and be told |
 | Start (`/library/<publisher>/<name>/start`) | The form that starts an entry: its name, records and settings, what the cluster still lacks, the `fx library start` command that does the same, and admission's answer |
 | Names (`/names/<path>`) | What is at a path of the tree of names: a directory, or what a name is bound to, by whom and in whose view ([names.md](../../docs/components/names.md)) |
-| Why (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
-| Run | Start new work: plan it against admission, then submit. On a cluster, for now, the last 50 requests and their answers |
+| Run | Start new work: plan it against admission, then submit. On a cluster, for now, the way to the Library and the `fx run` command |
+| Requests, under Activity (`/activity`) | What was asked for, and admission's answers: the last 50 on a cluster |
+| Why, under Activity (`/why?from=<record>`) | What caused a record, step by step (the walk `fx why` does) |
 | Stats | How the last hour, day or week went; each machine's CPU, memory, disk and network; alert rules, whether each is firing now, and where they notify |
 | Machines | Every machine in a dense table; drain, reboot or power off any selection, previewed as one request per machine and admission's verdict on the set |
-| Node (`/machines/<id>`) | One machine: summary, workloads, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only |
+| Cluster, under Machines | Which machines are up and what each runs, at any past moment |
+| Capacity, under Machines | How much room is left, and what happens if a machine is lost |
+| Node (`/machines/<id>`) | One machine: summary, programs, drains, hardware and its requests; each operation previewed as the exact request, who carries it out, the grants it needs and admission's answer with the quorum check; issuer actions in the desktop and mobile builds only |
 | A plugin's resources (`/r/<noun>`, `/r/<noun>/<name>`) | Drawn from the plugin's declarations ([docs/plugins.md](../../docs/plugins.md#fx-and-mission-control)): the list with its declared columns, and a resource's page with its declared sections, each drawn by a widget (fields, table, history, why, console), and its actions previewed as a request and admission's grant check. The sample has VMs, volumes and networks; VMs also sit under their host in the tree |
 | Create (`/run/<noun>`) | A create wizard on Run: steps from the plugin's create action, fields from its request schema, then the request and admission's answer: the grant, the name, the image and whether a machine serving the plugin has room |
 | Access | The tenant's roles and who holds them, what you can do and which grant you lack, and how sign-in works |
-| Audit | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read |
+| Audit, under Activity | The control plane's audit log and NineLives' records in one timeline, exported as CSV or JSON Lines with a manifest of what was read |
 
 The Machines table's filter, sort, columns and grouping are in its address,
 so a view is a link.
 
 The moment is shared: move Cluster's timeline, or pick a step in Why, and
 every page shows that moment. `[` and `]` step 30 seconds, `L` returns to
-live, `Ctrl K` jumps to a workload, machine or path.
+live, `Ctrl K` jumps to a program, machine, page or path.
 
 ## Look
 
@@ -70,8 +73,8 @@ live, `Ctrl K` jumps to a workload, machine or path.
 v1.2. KBL uses the same tokens, and adds its own accent and heat colours. `assets/app.css` sets
 NineLives' brand mark and the components, with tokens only, following the
 design language's dark specimen: gradient hero cards, raised panels, small
-corners, tabs as one control in parts, smooth area charts with a Max label, and the sidebar's
-magenta group headings with a violet current page. Change a colour in the
+corners, tabs as one control in parts, smooth area charts with a Max label, and a violet
+current page in the sidebar. Change a colour in the
 shared file, not here.
 
 The top bar shows the brand's horizontal lockup, the 9 mark and the
@@ -115,6 +118,8 @@ Xcode and has not been built yet.
 
 - `src/main.rs`: routes, the shared moment, the desktop window.
 - `src/shell.rs`: top bar, resource tree, request strip, keys and search.
+- `src/nav.rs`: the sidebar's entries, the rows of tabs, and the names a page is
+  found by.
 - `src/pages/`: one file per page.
 - `src/ui.rs`: cards, panels, gauges, donut, area chart.
 - `src/page.rs`: what goes around Dioxus to the page itself, keys and saving a

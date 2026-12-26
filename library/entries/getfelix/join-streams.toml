@@ -1,0 +1,72 @@
+# The module is join.wasm of felixd 0.2.0-preview.5, and its hash is from that release's signed SHA256SUMS.
+format = 1
+id = "getfelix/join-streams"
+version = "1.0.0"
+name = "Join two streams"
+summary = "Adds to each record what a slower stream last said of the same thing, such as the product to a sale."
+licence = "MIT"
+for = ["home", "company"]
+category = "routing"
+needs-client = 1
+
+[needs]
+level = 14
+
+[[program]]
+name = "join"
+kind = "stream"
+contract = "0.6"
+module = "sha256:40bcec612b17a904514588b9a22da293e5571957532840d45cacb60d9f150694"
+
+[program.names]
+in = { read = "?", label = "Records" }
+reference = { read = "?", label = "What to add, such as products" }
+
+[[program.setting]]
+id = "key"
+type = "field"
+label = "Name of the thing"
+help = "Where a record says which thing it is about."
+required = true
+
+[[program.setting]]
+id = "reference-key"
+type = "field"
+label = "Its name in the slower stream"
+help = "Where a record of the slower stream says the same."
+default = "the same place"
+
+[[program.setting]]
+id = "into"
+type = "text"
+label = "Field to add"
+help = "It holds the whole record of the slower stream."
+default = "reference"
+
+[[program.setting]]
+id = "missing"
+type = "text"
+label = "When nothing is known"
+help = "What becomes of the record. One that comes before its thing is known counts too."
+default = "pass"
+choices = ["pass", "drop", "reject"]
+
+[[program.setting]]
+id = "gone"
+type = "field"
+label = "Says that a thing is gone"
+help = "A slower record with true here is forgotten."
+default = "nothing is forgotten"
+
+[[program.setting]]
+id = "max-keys"
+type = "number"
+label = "Most things to know"
+help = "One more is rejected."
+default = "1000"
+min = 1
+max = 5000
+whole = true
+
+[watch]
+healthy = "behind < 100 and last-input < 5m"

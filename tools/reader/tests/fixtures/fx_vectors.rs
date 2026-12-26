@@ -1,10 +1,11 @@
 //! Prints the records the reader is tested against, as written by this
-//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.4:
+//! felixd-core. Run from a checkout of felixd at v0.2.0-preview.5:
 //! `cargo run --locked -p felixd-core --example fx_vectors`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use felixd_core::class::{ErrorClass, OperatorReason};
+use felixd_core::guest_names::GuestNames;
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::keyed::Secret;
 use felixd_core::merge::{self, Entry};
@@ -32,6 +33,7 @@ fn spec(inputs: &[&str], output: &str, upgrades: Vec<Upgrade>) -> WorkloadSpec {
         restart_intensity: None,
         upgrades,
         settings: GuestSettings::default(),
+        names: GuestNames::default(),
         state: WorkloadState::Running,
         group: None,
         limits: Limits::default(),
@@ -47,6 +49,10 @@ fn spec(inputs: &[&str], output: &str, upgrades: Vec<Upgrade>) -> WorkloadSpec {
         failure: None,
         record: Some(7),
     }
+}
+
+fn names(json: &str) -> GuestNames {
+    serde_json::from_str(json).unwrap()
 }
 
 fn settings(each: &[(&str, &str)]) -> GuestSettings {
@@ -156,14 +162,14 @@ fn main() {
         spec(
             &["wl.stats.out", "sensors.humidity"],
             "wl.alerts.out",
-            vec![Upgrade { at: 100, module: "b".repeat(64), abi: None, provisional: false, from_start: false, settings: None }],
+            vec![Upgrade { at: 100, module: "b".repeat(64), abi: None, provisional: false, from_start: false, settings: None, names: None }],
         ),
     );
     several.admitted = Some(55);
     let mut bound = spec(
         &["sensors.temp"],
         "wl.weather.out",
-        vec![Upgrade { at: 200, module: "c".repeat(64), abi: None, provisional: true, from_start: false, settings: None }],
+        vec![Upgrade { at: 200, module: "c".repeat(64), abi: None, provisional: true, from_start: false, settings: None, names: None }],
     );
     bound.effects = Effects {
         kinds: BTreeSet::from(["felixd:http/fetch@0.1.0".to_owned()]),
@@ -178,7 +184,7 @@ fn main() {
     let mut owned = spec(
         &["sensors.temp"],
         "wl.owned.out",
-        vec![Upgrade { at: 100, module: "d".repeat(64), abi: None, provisional: false, from_start: true, settings: None }],
+        vec![Upgrade { at: 100, module: "d".repeat(64), abi: None, provisional: false, from_start: true, settings: None, names: None }],
     );
     owned.owner = Some("alice".to_owned());
     owned.say_reads();
@@ -198,11 +204,31 @@ fn main() {
             provisional: false,
             from_start: false,
             settings: Some(settings(&[("above", "90")])),
+            names: None,
         }],
     );
     set.settings = settings(&[("above", "80"), ("for", "3m")]);
     set.say_reads();
     v.push(("spec-record-settings", SpecRecord::new("boiler", set).encode()));
+    let mut named = spec(
+        &["shop.products", "shop.sales"],
+        "wl.priced.out",
+        vec![Upgrade {
+            at: 20,
+            module: "a".repeat(64),
+            abi: None,
+            provisional: false,
+            from_start: false,
+            settings: None,
+            names: Some(names(r#"{"in":{"read":"shop.sales"},"reference":{"read":"shop.products"},
+                "rates":{"ask":{"kind":"felixd:http/fetch@0.1.0","target":"https://rates.example/v2/","credential":"rates"}}}"#)),
+        }],
+    );
+    named.names = names(r#"{"in":{"read":"shop.sales","from":"/stream/shop.sales"},"reference":{"read":"shop.products"},
+        "rates":{"ask":{"kind":"felixd:http/fetch@0.1.0","target":"https://rates.example/v1/"}}}"#);
+    named.say_reads();
+    assert_eq!(named.bindings_problem(), None);
+    v.push(("spec-record-names", SpecRecord::new("priced", named).encode()));
     let mut archived = spec(&["sensors.temp"], "wl.archived.out", vec![]);
     archived.archive_every = Some(10);
     archived.keep_archive = Some(100);
@@ -217,7 +243,7 @@ fn main() {
     v.push(("spec-record-several-inputs", several.encode()));
     v.push(("spec-record-effects", effects.encode()));
     v.push(("workloads-value", spec(&["sensors.temp"], "wl.stats.out", vec![]).encode()));
-    println!("# Records written by felixd-core v0.2.0-preview.4, for the reader's tests.");
+    println!("# Records written by felixd-core v0.2.0-preview.5, for the reader's tests.");
     println!("# Regenerate with tools/reader/tests/fixtures/fx_vectors.rs (see the README there).");
     for (name, bytes) in v {
         println!("{name} {}", hex(&bytes));

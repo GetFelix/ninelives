@@ -4,9 +4,11 @@
 //! and a token file are required, and the token and key files must be the
 //! user's own and private (I7).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use felixd_core::guest_settings::{self, GuestSettings};
 use ninelives_reader::conn::{Conn, broker};
 use ninelives_reader::settings::{self, Fault, Setting};
 
@@ -39,6 +41,8 @@ pub(crate) enum Command {
         from: Option<String>,
         /// Where comparing stops, as given.
         to: Option<String>,
+        /// Tell it call by call.
+        calls: bool,
         max_inputs: u64,
         json: bool,
         conn: Box<Conn>,
@@ -54,7 +58,7 @@ pub(crate) enum Command {
         /// needs.
         control_plane: Option<Box<crate::controlplane::CpConn>>,
     },
-    /// `fx vm import --dry-run`: a report on a backup, with no cluster.
+    /// `fx vm import --dry-run`: a report on a backup or an export, with no cluster.
     Import(Box<crate::import::Ask>),
     /// `fx cluster token|init`: an operator's Felix tokens, and `felixd init`.
     Cluster(Box<crate::cluster::Cluster>),
@@ -102,6 +106,8 @@ pub(crate) enum Command {
         path: String,
         /// The paths of the streams it reads, in the order given.
         inputs: Vec<String>,
+        /// The module's settings, by name.
+        settings: GuestSettings,
         /// How long to wait for admission's decision and its spec record.
         wait: Duration,
         json: bool,
@@ -128,9 +134,10 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx at <offset|time> /vm/<name>[/spec]|/vol/<id>[/spec]|/node/<id>[/log]
              [--json] [settings]
        fx what-if <module> /proc/<id> [--from <offset|time>]
-             [--to <offset|time>] [--max-inputs <n>] [--json] [settings]
-       fx run <module> --in <path>... --as /proc/<id> [--wait-secs <n>]
-             [--json] [settings]
+             [--to <offset|time>] [--calls] [--max-inputs <n>] [--json]
+             [settings]
+       fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
+             [--wait-secs <n>] [--json] [settings]
        fx library list [--json]
        fx library show <publisher>/<name> [--json]
        fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
@@ -156,7 +163,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
-       fx vm import <backup> --dry-run [--name <name>]
+       fx vm import <backup|export> --dry-run [--name <name>]
+             or --conf <id>.conf [--disk <drive>=<file>]... in place of the file
              [--network <bridge>[.<vlan>]=<network>]... [--address <card>=<ip>]...
              [--without <disk|card|tpmstate0>]... [--notes] [--json]
 
@@ -215,17 +223,20 @@ record-only: a recorded response reaches the module only when it asked the
 same request, and nothing is ever performed. It compares from --from (the
 first input by default) to --to or the last input with a recorded decision,
 whichever is first, starting from the nearest snapshot the module can read. It
-exits 1 when no input in that range has a recorded decision. It reads only, and
-runs at most 1000000 inputs unless --max-inputs says more.
+exits 1 when no input in that range has a recorded decision. --calls puts the
+inputs together into the calls they belong to, and says how many of those it
+decides the same. It reads only, and runs at most 1000000 inputs unless --max-inputs says more.
 
 run asks the cluster to run <module>, a component file, as workload <id>,
 reading the streams the --in paths name, and waits up to 60 seconds (or
 --wait-secs) for admission to decide and record it. Admission decides under
 the cluster's policy, as you: a workload is changed only by its owner. It
 writes the module to the modules cache and one request to sys.intake, and
-nothing else. Everything but the module and its inputs is felixd's default,
-so it refuses a workload whose spec sets more, or that has output from
-another module or inputs.
+nothing else. --set gives the module a setting, and the module is run on them
+here first, so one that refuses them is refused before anything is sent. Anyone
+who may read the cluster's specs can read a setting, so it is no place for a
+secret. Everything else is felixd's default, so it refuses a workload whose spec
+sets more, or that has output from another module, inputs or settings.
 
 library shows the workload library, ready-made workloads that need settings
 and no code. list prints every entry fx comes with, and show what one reads
@@ -266,10 +277,14 @@ machine's Felix principals there. It stops with exit 2 at the first step fx
 does not run yet. Run it again to go on: what the issuer shows done is
 skipped, and revoking again is harmless.
 
-vm import says what of a Proxmox backup would come over to a cluster, what
-would differ, what stays behind and what isn't possible, with the option that
-goes on without it. <backup> is what vzdump wrote, .vma, .vma.zst or .vma.gz,
-or - for one on standard input. It reads the backup to its end, needs no
+vm import says what of a VM from Proxmox, ESXi or VirtualBox would come over to
+a cluster, what would differ, what stays behind and what isn't possible, with
+the option that goes on without it. <backup> is what vzdump wrote, .vma,
+.vma.zst or .vma.gz, or - for one on standard input. <export> is an .ova, or an
+.ovf with its files beside it. --conf takes a VM's configuration from
+/etc/pve/qemu-server instead, and --disk each disk of it, such as
+scsi0=/dev/pve/vm-104-disk-0 or a raw, .qcow2 or .vmdk file, with the VM off.
+It reads everything to its end, needs no
 settings, and sends and writes nothing; sending the VM isn't built yet. A
 setting's value that it has no use for, such as a password, is never shown.
 It exits 1 when something isn't possible.
@@ -380,11 +395,13 @@ pub(crate) fn parse(
     let mut words: Vec<String> = Vec::new();
     let mut json = false;
     let mut from_start = false;
+    let mut calls = false;
     let mut max_inputs = None;
     let mut from = None;
     let mut to = None;
     let mut inputs: Vec<String> = Vec::new();
     let mut run_as = None;
+    let mut set: BTreeMap<String, String> = BTreeMap::new();
     let mut wait_secs = None;
     let mut root = false;
     let mut last = None;
@@ -394,6 +411,8 @@ pub(crate) fn parse(
             json = true;
         } else if command == "at" && arg == "--from-start" {
             from_start = true;
+        } else if command == "what-if" && arg == "--calls" {
+            calls = true;
         } else if command == "what-if" && (arg == "--from" || arg == "--to") {
             let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
             let slot = if arg == "--from" { &mut from } else { &mut to };
@@ -404,6 +423,14 @@ pub(crate) fn parse(
         } else if command == "run" && arg == "--in" {
             let value = args.next().ok_or("--in needs a path")?;
             inputs.push(value.clone());
+        } else if command == "run" && arg == "--set" {
+            let text = args.next().ok_or("--set needs <name>=<value>")?;
+            let (name, value) =
+                guest_settings::parse(text).map_err(|why| format!("--set: {why}"))?;
+            if set.contains_key(&name) {
+                return Err(format!("--set {name} given twice"));
+            }
+            set.insert(name, value);
         } else if command == "run" && arg == "--as" {
             let value = args.next().ok_or("--as needs a path")?;
             if run_as.is_some() {
@@ -548,6 +575,7 @@ pub(crate) fn parse(
             path,
             from,
             to,
+            calls,
             max_inputs: max_inputs.unwrap_or(MAX_INPUTS),
             json,
             conn,
@@ -556,6 +584,7 @@ pub(crate) fn parse(
             module,
             path,
             inputs,
+            settings: GuestSettings::try_from(set).map_err(|why| format!("--set: {why}"))?,
             wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
             json,
             conn,
@@ -1688,6 +1717,7 @@ mod tests {
             path,
             from,
             to,
+            calls,
             max_inputs,
             json,
             ..
@@ -1701,10 +1731,11 @@ mod tests {
         );
         assert_eq!((from, to), (None, None));
         assert_eq!(max_inputs, MAX_INPUTS);
-        assert!(!json);
+        assert!(!json && !calls);
         let Command::WhatIf {
             from,
             to,
+            calls,
             max_inputs,
             json,
             ..
@@ -1717,6 +1748,7 @@ mod tests {
             "90",
             "--max-inputs",
             "50",
+            "--calls",
             "--json",
         ])
         .unwrap()
@@ -1726,7 +1758,7 @@ mod tests {
         assert_eq!(from.as_deref(), Some("2026-10-24T14:02:00Z"));
         assert_eq!(to.as_deref(), Some("90"));
         assert_eq!(max_inputs, 50);
-        assert!(json);
+        assert!(json && calls);
         for bad in [
             &["policy.wasm"][..],
             &["policy.wasm", "/proc/scheduler", "more"],
@@ -1751,6 +1783,48 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_settings_of_fx_run() {
+        let run = |extra: &[&str]| {
+            let mut a = args(&["run", "t.wasm", "--in", "/stream/o", "--as", "/proc/s"]);
+            a.extend(args(extra));
+            a.extend(full().into_iter().skip(2));
+            parse(&a, &none)
+        };
+        // A value is everything after the first =, and may be empty.
+        let given = ["--set", "above=80", "--set", "by=/a=b", "--set", "note="];
+        let Command::Run { settings, .. } = run(&given).unwrap() else {
+            panic!()
+        };
+        let got: Vec<(&str, &str)> = settings.iter().collect();
+        assert_eq!(got, [("above", "80"), ("by", "/a=b"), ("note", "")]);
+        let long = format!("a={}", "x".repeat(4097));
+        for (bad, said) in [
+            (&["--set", "above"][..], "name=value"),
+            (&["--set", "Above=1"], "a-z, 0-9"),
+            (&["--set", "=1"], "a-z, 0-9"),
+            (&["--set", long.as_str()], "at most 4096 bytes"),
+            (&["--set", "a=1", "--set", "a=2"], "--set a given twice"),
+        ] {
+            let why = run(bad).unwrap_err();
+            assert!(why.contains(said), "{why}");
+        }
+        let why = parse(&args(&["run", "t.wasm", "--set"]), &none).unwrap_err();
+        assert_eq!(why, "--set needs <name>=<value>");
+        // Each is within its bound, and together they are not.
+        let value = "x".repeat(4096);
+        let many: Vec<String> = (0..9)
+            .flat_map(|n| ["--set".to_owned(), format!("s{n}={value}")])
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let why = run(&many).unwrap_err();
+        assert!(why.contains("at most 32768 bytes together"), "{why}");
+        // It is no flag of the commands beside it.
+        let mut a = full();
+        a.extend(args(&["--set", "above=80"]));
+        assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
     fn reads_fx_run() {
         let run = |extra: &[&str]| {
             let mut a = args(&["run"]);
@@ -1762,6 +1836,7 @@ mod tests {
             module,
             path,
             inputs,
+            settings,
             wait,
             json,
             ..
@@ -1781,6 +1856,7 @@ mod tests {
             ("stats.wasm", "/proc/stats")
         );
         assert_eq!(inputs, ["/stream/orders"]);
+        assert!(settings.is_empty());
         assert_eq!(wait, Duration::from_secs(WAIT_SECS));
         assert!(!json);
         let Command::Run {

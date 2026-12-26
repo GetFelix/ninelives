@@ -26,7 +26,7 @@
 //! driver's epoch from either is [`Fenced`]: the VM is then reported
 //! fenced and drained.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::io::Write as _;
@@ -45,6 +45,9 @@ use tokio::sync::oneshot;
 
 use crate::plugin::{Hypervisor, Seen};
 use crate::pool::{Exit, Note, Pick, PoolError, Reason};
+
+mod pause;
+pub use pause::{LONGEST_PAUSE, Pause, Paused, Refused};
 
 /// How long a VM runs before a crash counts as the first again.
 pub const STEADY: Duration = Duration::from_secs(600);
@@ -80,14 +83,14 @@ pub trait Volumes: Send + Sync {
     ) -> impl Future<Output = Result<Verdict>> + Send;
     /// The desired version the VM's volumes are open for, if they are.
     fn opened(&self, vm: &VmId) -> impl Future<Output = Result<Option<u64>>> + Send;
-    /// For a start: the firmware variable store, then each of `spec`'s
+    /// For a start: the firmware variable store, if the VM has one, then each of `spec`'s
     /// disks in its order, each opened as its disk is (read-only or not).
     fn fds(
         &self,
         spec: &VmSpec,
         version: u64,
         epoch: u64,
-    ) -> impl Future<Output = Result<(OwnedFd, Vec<OwnedFd>)>> + Send;
+    ) -> impl Future<Output = Result<(Option<OwnedFd>, Vec<OwnedFd>)>> + Send;
     /// Closes them, fenced by `epoch`. A refusal means that a newer holder
     /// has them, so there is nothing of this host's left to close.
     fn close(
@@ -249,6 +252,8 @@ pub struct QemuHost<L, V, T> {
     /// The slot each VM keeps while its disks are here (until `drain`), by
     /// VM: its `slot` file, read back by `adopt`.
     pins: Arc<Mutex<BTreeMap<String, u16>>>,
+    /// The VMs a pause of this driver holds now.
+    pauses: Arc<Mutex<BTreeSet<String>>>,
     clock: Instant,
     /// Set once [`Self::adopt`] has run: nothing is started before the
     /// driver knows what an earlier one left running (#474).
@@ -452,6 +457,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             fenced: Mutex::new(BTreeMap::new()),
             owners: Arc::new(Mutex::new(BTreeMap::new())),
             pins: Arc::new(Mutex::new(BTreeMap::new())),
+            pauses: Arc::new(Mutex::new(BTreeSet::new())),
             clock: Instant::now(),
             adopted: std::sync::atomic::AtomicBool::new(false),
         }
@@ -874,10 +880,14 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         }
         // Running: does it answer?
         let answers = if runs {
-            qmp_session(self.dir(id).join("qmp.sock"), |s| s.status())
-                .await
-                .map(|state| state != RunState::Shutdown)
-                .unwrap_or(false)
+            let pauses = self.pauses.clone();
+            let name = id.as_str().to_owned();
+            qmp_session(self.dir(id).join("qmp.sock"), move |s| {
+                pause::look(s, &pauses, &name)
+            })
+            .await
+            .map(|state| state != RunState::Shutdown)
+            .unwrap_or(false)
         } else {
             false
         };
@@ -1034,7 +1044,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         let mut control = Some(control);
         let mut console = Some(console);
         let mut app = app;
-        let mut vars = Some(vars);
+        let mut vars = vars;
         let mut disks = disks.into_iter();
         let mut seed = seed;
         let mut taps = taps.into_iter();

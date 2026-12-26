@@ -12,7 +12,9 @@
 //! record, and it only goes forward here.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::report::MAX_AGO_MS;
@@ -25,7 +27,7 @@ const DAY: u64 = 24 * HOUR;
 const END: u64 = 253_402_300_800_000;
 
 /// The three lengths of a view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Length {
     /// An hour, in minutes.
     Hour,
@@ -106,7 +108,7 @@ fn date(at_ms: u64) -> (u64, u64, u64) {
 }
 
 /// What one figure was over a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 struct Sum {
     /// Each value times the milliseconds it stood for. A value is at most
     /// 2^60 and a month has under 2^32 of them.
@@ -118,7 +120,7 @@ struct Sum {
 type Step = [Option<Sum>; Figure::ALL.len()];
 
 /// One view that isn't over yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Open {
     length: Length,
     start: u64,
@@ -151,6 +153,32 @@ impl Open {
             sum.high = sum.high.max(value);
         }
         self.unsaid = true;
+    }
+
+    /// What is to be written of it at `now`, if a step is over that has
+    /// something no output has, or all of it is.
+    fn look(&mut self, of: &str, now: u64) -> Option<Written> {
+        let last = now > self.end.saturating_add(MAX_AGO_MS);
+        // The hours and days wait for what may still come of them.
+        let wait = if self.length == Length::Hour {
+            0
+        } else {
+            MAX_AGO_MS
+        };
+        let step = self.step_of(now.saturating_sub(wait));
+        if !last && !(self.unsaid && step > self.seen) {
+            return None;
+        }
+        self.seen = step;
+        self.unsaid = false;
+        Some(Written {
+            of: of.to_owned(),
+            length: self.length,
+            start_ms: self.start,
+            end_ms: self.end,
+            value: self.value(),
+            last,
+        })
     }
 
     fn value(&self) -> String {
@@ -187,25 +215,49 @@ impl Open {
 /// A value to put in the cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
-    /// `node/core-2/m/2026-12-24T21`.
-    pub key: String,
+    /// What it is about, such as `node/core-2`.
+    pub of: String,
+    pub length: Length,
+    /// When the view starts and ends.
+    pub start_ms: u64,
+    pub end_ms: u64,
     pub value: String,
     /// It is over, and won't be written again.
     pub last: bool,
 }
 
+impl Written {
+    /// `node/core-2/m/2026-12-24T21`.
+    pub fn key(&self) -> String {
+        key(&self.of, self.length, self.start_ms)
+    }
+}
+
+/// The key of the view of `of` that starts at `start_ms`.
+pub fn key(of: &str, length: Length, start_ms: u64) -> String {
+    format!("{of}/{}", length.key(start_ms))
+}
+
 /// The open views of everything that figures are about.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Fold {
     /// By the start of their keys, such as `node/core-2`.
     open: BTreeMap<String, Vec<Open>>,
     now: u64,
+    /// Where the next look goes on, if the last one had enough to write
+    /// before it was through.
+    rest: Option<String>,
 }
 
 impl Fold {
+    /// How many views are open.
+    pub(crate) fn len(&self) -> usize {
+        self.open.values().map(Vec::len).sum()
+    }
+
     /// Takes the figures of `of` over the `span_ms` that ended at `ended_ms`,
-    /// from a record appended at `appended_ms`. Gives what is over since the
-    /// last call, about anything.
+    /// from a record appended at `appended_ms`. [`Fold::pass`] comes after it,
+    /// so that the last report of a minute is in what is written of it.
     pub fn add(
         &mut self,
         of: &str,
@@ -213,14 +265,8 @@ impl Fold {
         span_ms: u64,
         ended_ms: u64,
         appended_ms: u64,
-    ) -> Vec<Written> {
-        // Before time goes on, so that the last report of a minute is in what
-        // is written of it.
-        self.put(of, figures, span_ms, ended_ms, self.now.max(appended_ms));
-        self.pass(appended_ms)
-    }
-
-    fn put(&mut self, of: &str, figures: &Figures, span_ms: u64, ended_ms: u64, now: u64) {
+    ) {
+        let now = self.now.max(appended_ms);
         // Nothing is of the future, and what waited for too long is of a view
         // that may be over.
         let ended = ended_ms.min(now).min(END);
@@ -253,46 +299,49 @@ impl Fold {
         }
     }
 
-    /// Time goes on to `now_ms`, with no report. Gives what is over since the
-    /// last call.
-    pub fn pass(&mut self, now_ms: u64) -> Vec<Written> {
+    /// Time goes on to `now_ms`. Gives what is to be written since the last
+    /// call, about anything, and `most` of it at a time: the rest comes with the
+    /// next calls, so that one step doesn't write the views of a whole cluster.
+    pub fn pass(&mut self, now_ms: u64, most: usize) -> Vec<Written> {
         let before = self.now;
         self.now = self.now.max(now_ms);
         let mut out = Vec::new();
         // Nothing is over but at a minute's end.
-        if before / MINUTE == self.now / MINUTE {
+        if before / MINUTE == self.now / MINUTE && self.rest.is_none() {
             return out;
         }
+        let from = self.rest.take().unwrap_or_default();
         let now = self.now;
-        self.open.retain(|of, views| {
-            views.retain_mut(|view| {
-                let last = now > view.end.saturating_add(MAX_AGO_MS);
-                // The hours and days wait for what may still come of them.
-                let wait = if view.length == Length::Hour {
-                    0
-                } else {
-                    MAX_AGO_MS
-                };
-                let step = view.step_of(now.saturating_sub(wait));
-                if last || (view.unsaid && step > view.seen) {
-                    view.seen = step;
-                    view.unsaid = false;
-                    out.push(Written {
-                        key: format!("{of}/{}", view.length.key(view.start)),
-                        value: view.value(),
-                        last,
-                    });
+        let mut empty = Vec::new();
+        let (first, then) = (Bound::Included(&from), Bound::Excluded(&from));
+        let turns = [
+            (first, Bound::Unbounded),
+            (Bound::Unbounded::<&String>, then),
+        ];
+        'all: for turn in turns {
+            // The second turn is of nothing if the first began at the start.
+            for (of, views) in self.open.range_mut::<String, _>(turn) {
+                if out.len() >= most {
+                    self.rest = Some(of.clone());
+                    break 'all;
                 }
-                !last
-            });
-            !views.is_empty()
-        });
+                views.retain_mut(|view| match view.look(of, now) {
+                    Some(written) => {
+                        let last = written.last;
+                        out.push(written);
+                        !last
+                    }
+                    None => true,
+                });
+                if views.is_empty() {
+                    empty.push(of.clone());
+                }
+            }
+        }
+        for of in empty {
+            self.open.remove(&of);
+        }
         out
-    }
-
-    /// What `of` starts with is gone: its open views are forgotten.
-    pub fn forget(&mut self, of: &str) {
-        self.open.remove(of);
     }
 }
 

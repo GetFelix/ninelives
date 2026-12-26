@@ -197,6 +197,8 @@ jobs:
         run: cargo fmt --check
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: WireGuard and VXLAN, for the packet filter's test of the tunnel
+        run: sudo modprobe -a tun veth vxlan wireguard
       - name: test
         run: cargo test --locked
       # The test image's init (the test-image feature, image.md "Variants"):

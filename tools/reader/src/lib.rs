@@ -49,6 +49,7 @@ pub mod names;
 pub mod networks;
 mod once;
 pub mod path;
+pub mod quotas;
 pub mod records;
 pub mod requests;
 pub mod resources;

@@ -46,9 +46,9 @@ felixd's to this one by an upgrade of its module, `felixd run --id admission
 - **Keep who holds which grant.** That is Felix's, and a copy of it is on the log.
 - **Decide a change of a program that runs.** An app's update that has one is refused:
   felixd takes no request for it yet ([apps.md](apps.md#open-questions)).
-- **Quotas.** They are planned here, since it knows who made what
-  ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). None is
-  built.
+- **Count for a quota.** It decides who may set one. `vm-placement` and the address
+  controller keep to it, since they know what there is
+  ([volumes-and-networks.md](volumes-and-networks.md#quotas)).
 
 ## Interfaces
 
@@ -84,6 +84,7 @@ the other side takes.
 | `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
 | `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
+| `quota/set`, `quota/delete` | `quota.set` | | `nl-quota` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
 `ask.vm.create=.*` is every VM, and `ask.vm.create=web-.*` each whose name begins

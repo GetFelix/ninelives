@@ -24,9 +24,12 @@ a log in memory: a cluster decides and carries out their requests once it
 runs a felixd with typed requests, NineLives' admission
 ([admission.md](admission.md)) and the controllers' workloads. They have
 run on one broker so: `scripts/fx_e2e.py` starts Felix, felixd 0.2.0-preview.6
-or later, admission and both controllers, and `tools/fx/tests/cluster.rs`
-makes, changes and deletes a network, a volume and a VM through fx, with
-drivers that stand in for one machine and no QEMU.
+or later, admission and the three programs `fx cluster init --programs`
+starts, and `tools/fx/tests/cluster.rs` makes, changes and deletes a network,
+a volume and VMs through fx, with drivers that stand in for one machine and
+no QEMU: a VM from an image by its name, `fx grant` and `fx revoke` for a
+second person, a stop with a time of its own and a forced one, and a disk the
+machine refuses, with its reason in `fx ls /vol`.
 `fx what-if` and `fx run` are designed below ([`fx what-if`](#fx-what-if),
 [`fx run`](#fx-run)). `fx cluster token` and `fx cluster init`, an operator's
 own Felix tokens and `felixd init` after formation, are built
@@ -1025,7 +1028,7 @@ fx vm create db --vcpus 2 --memory 2GiB --image public/debian-13 --disk new:20Gi
     --network office[=192.168.1.210] [--label ssd]... [--user ops --ssh-key ~/.ssh/id_ed25519.pub [--host-name db]]
 fx vm create db -f db.json
 fx vm start db
-fx vm stop db
+fx vm stop db [--force | --within 30]
 fx vm delete db --volumes keep|delete
 fx vm reconfigure db [--vcpus 4] [--memory 8GiB]
 fx vm describe db > db.json
@@ -1036,7 +1039,7 @@ fx vm reconfigure db -f db.json [--if 41]
 |---|---|---|
 | `vm create` | `ninelives:vm/create@1` | `vcpus`; `memory_mib`; `disks`; `nics`?; `cloud_init`?; `on`? |
 | `vm start` | `ninelives:vm/start@1` | nothing |
-| `vm stop` | `ninelives:vm/stop@1` | `{"how": "clean"}` |
+| `vm stop` | `ninelives:vm/stop@1` | `{"how": "clean"}`, with `"within_s"` from `--within`; `{"how": "forced"}` with `--force` |
 | `vm delete` | `ninelives:vm/delete@1` | `{"volumes": "keep"}` or `"delete"` |
 | `vm reconfigure` | `ninelives:vm/reconfigure@1`, with `if` | the description whole |
 
@@ -1072,9 +1075,10 @@ there, and whether a machine has room, are the cluster's to say.
 VM's new volumes there and starts the VM once they are. A machine passed over
 is listed with why. **Start** and **stop** are answered `changed`: the VM's
 desired state says on or off, and its machine's driver does it. A stop is
-clean, the only one NineLives' admission takes; the driver powers the guest
-down and ends it after its own limit (`--forced` and a limit of one's own are
-refused there as `not_supported`, so fx has neither). **Delete** says what
+clean: the driver powers the guest down and ends it if it hasn't gone after
+two minutes, or after `--within` seconds, an hour at most. `--force` ends it
+at once, as pulling the plug does. vm-placement writes the way and the time
+beside the off power, and a start takes them away. **Delete** says what
 becomes of the VM's volumes, with no default: `keep`, for another VM, or
 `delete`. It is answered `deleting`; `vm-placement` answers `deleted` later.
 

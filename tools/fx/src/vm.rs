@@ -80,6 +80,8 @@ struct Flags {
     volumes: Option<String>,
     seen: Option<String>,
     wait: Option<String>,
+    within: Option<String>,
+    force: bool,
     disks: Vec<String>,
     networks: Vec<String>,
     labels: Vec<String>,
@@ -98,6 +100,8 @@ impl Flags {
             ("--host-name", self.host_name.is_some()),
             ("--volumes", self.volumes.is_some()),
             ("--if", self.seen.is_some()),
+            ("--within", self.within.is_some()),
+            ("--force", self.force),
             ("--disk", !self.disks.is_empty()),
             ("--network", !self.networks.is_empty()),
             ("--label", !self.labels.is_empty()),
@@ -143,6 +147,9 @@ pub(crate) fn parse(
             "--volumes" => once(&mut flags.volumes, value()?)?,
             "--if" => once(&mut flags.seen, value()?)?,
             "--wait-secs" => once(&mut flags.wait, value()?)?,
+            "--within" => once(&mut flags.within, value()?)?,
+            "--force" if flags.force => return Err("--force given twice".to_owned()),
+            "--force" => flags.force = true,
             "--disk" => flags.disks.push(value()?),
             "--network" => flags.networks.push(value()?),
             "--label" => flags.labels.push(value()?),
@@ -185,7 +192,8 @@ pub(crate) fn parse(
         ],
         "reconfigure" => &["-f", "--vcpus", "--memory", "--if"],
         "delete" => &["--volumes"],
-        "start" | "stop" | "describe" => &[],
+        "stop" => &["--force", "--within"],
+        "start" | "describe" => &[],
         _ => return Err(usage.to_owned()),
     };
     if let Some(flag) = flags.given().into_iter().find(|f| !takes.contains(f)) {
@@ -216,7 +224,7 @@ pub(crate) fn parse(
         },
         "reconfigure" => reconfigure(name, &flags)?,
         "start" => Ask::VmStart { name },
-        "stop" => Ask::VmStop { name },
+        "stop" => stop(name, &flags)?,
         _ => Ask::VmDelete {
             volumes: match flags.volumes.as_deref() {
                 Some("keep") => AfterDelete::Keep,
@@ -256,6 +264,32 @@ fn create(name: &str, flags: &Flags) -> Result<Value, String> {
     };
     check(&body)?;
     Ok(body)
+}
+
+/// A stop: clean unless `--force`, within the driver's own time unless
+/// `--within` gives one, at most an hour as vm-qemu reads it.
+fn stop(name: String, flags: &Flags) -> Result<Ask, String> {
+    let within_s = flags
+        .within
+        .as_deref()
+        .map(|w| {
+            w.parse::<u32>()
+                .ok()
+                .filter(|s| (1..=nl_vm_placement::body::MAX_STOP_S).contains(s))
+                .ok_or("--within is the seconds the guest has to power down, 1 to 3600")
+        })
+        .transpose()?;
+    if flags.force && within_s.is_some() {
+        return Err(
+            "--force ends the VM at once, and --within is how long a clean stop waits: give one"
+                .to_owned(),
+        );
+    }
+    Ok(Ask::VmStop {
+        name,
+        forced: flags.force,
+        within_s,
+    })
 }
 
 fn reconfigure(name: String, flags: &Flags) -> Result<Ask, String> {

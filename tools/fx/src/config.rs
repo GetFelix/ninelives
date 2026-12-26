@@ -342,7 +342,8 @@ Control plane settings, for fx issuer make-token, which first grants the new
 node what only it may do (its broker its node, a worker's drivers their claim
 on it), for fx issuer remove-operator --yes, which then revokes the operator's Felix
 principal, and for fx node replace --yes: --control-plane <host:port>
-(FX_CONTROL_PLANE), whose host is the name on its certificate, with
+(FX_CONTROL_PLANE), whose host is a name or an address on its certificate
+(an IPv6 address in brackets), checked against it either way, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
 when it asks for a certificate.
 

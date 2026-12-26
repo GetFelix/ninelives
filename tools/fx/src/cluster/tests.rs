@@ -611,6 +611,8 @@ fn init_gets_both_tokens_and_runs_felixd_init_once_with_files_only() {
         "vm-backup".to_owned(),
         "--grant-driver".to_owned(),
         "storage-replicated".to_owned(),
+        "--grant-driver".to_owned(),
+        "storage-box".to_owned(),
         init.admission.display().to_string(),
     ];
     assert_eq!(given, expected);

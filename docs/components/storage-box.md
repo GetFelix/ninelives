@@ -110,6 +110,13 @@ A box can't tell an old holder from a new one, so two machines must never both w
 - **Later, for iSCSI:** a persistent reservation under the start's number, which makes the
   box itself refuse an older holder.
 
+## Who it is
+
+The service has a certificate and a Felix token of its own on each machine that runs VMs
+([join.md](join.md#certificates-per-role)). It may read `vm-placement`'s entries for
+volumes on boxes, say what is there on `obs.storage-box`, and ask for a password. It may
+claim its own machine and no other, by the grant that `fx issuer make-token worker` writes.
+
 ## What to know
 
 - Everything goes in the clear. A network of its own between machines and box is worth it,

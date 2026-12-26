@@ -24,7 +24,7 @@ They aren't deployed yet. Their specs, in the namespace `system`, under the ids 
 
 | | `ipam` | `vm-placement` | `images` | `apps` |
 |---|---|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` | `wl.admission.out` |
+| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local`, `obs.storage-box` | `wl.admission.out` | `wl.admission.out` |
 | Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | none |
 | Effects | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
 | View | `out` | `desired` | `out` | `update` |

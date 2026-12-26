@@ -352,6 +352,7 @@ fn a_service_that_the_image_is_without_gets_no_files() {
     let disk = Disk {
         without: &[
             "storage-replicated",
+            "storage-box",
             "tunnel",
             "vm-qemu",
             "storage-local",

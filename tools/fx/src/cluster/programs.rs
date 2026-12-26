@@ -51,6 +51,7 @@ pub(crate) const PROGRAMS: [Program; 3] = [
             "wl.images.out",
             "obs.vm-qemu",
             "obs.storage-local",
+            "obs.storage-box",
         ],
         settings: &[("issuer", Setting::Issuer)],
         views: &["desired"],

@@ -523,8 +523,8 @@ pub(crate) struct NodeGrant {
     /// Over one node or one machine's claim, all for the grouping's role.
     pub(crate) rules: Vec<Policy>,
     pub(crate) grouping: Grouping,
-    /// The stream the grant is no use without.
-    pub(crate) log: Option<DriverLog>,
+    /// The streams the grant is no use without.
+    pub(crate) logs: Vec<DriverLog>,
 }
 
 /// A driver's action log on one machine, `drv.<host>.<plugin>.actions` (felixd
@@ -550,7 +550,7 @@ impl NodeGrant {
                 user: format!("group:{iss}#node-{node}"),
                 role,
             },
-            log: None,
+            logs: Vec::new(),
         }
     }
 
@@ -564,7 +564,12 @@ impl NodeGrant {
     ) -> Result<NodeGrant, String> {
         let role = format!("role:{service}-node-{node}");
         let mut rules = Vec::new();
+        let mut logs = Vec::new();
         for plugin in plugins {
+            logs.push(DriverLog {
+                stream: format!("drv.{node}.{plugin}.actions"),
+                like: format!("obs.{plugin}"),
+            });
             let own = driver_host_policies(tenant, FELIXD_NAMESPACE, &role, node, plugin)?;
             rules.extend(own.into_iter().map(|r| Policy {
                 subject: r.subject,
@@ -578,10 +583,7 @@ impl NodeGrant {
                 user: format!("group:{iss}#{service}-node-{node}"),
                 role,
             },
-            log: Some(DriverLog {
-                stream: format!("drv.{node}.{plugin}.actions"),
-                like: format!("obs.{plugin}"),
-            }),
+            logs,
         })
     }
 
@@ -607,7 +609,7 @@ impl NodeGrant {
                 role,
             },
             // It makes its VMs' streams itself, by the seed's rule.
-            log: None,
+            logs: Vec::new(),
         }
     }
 
@@ -655,10 +657,11 @@ impl NodeGrant {
 /// The services that are drivers on every worker (issuer.md, "Assertions"),
 /// each with the plugins it is the driver of. The backups' steps are in
 /// storage-local's program, since that is what opens a volume's snapshot.
-const DRIVERS: [(&str, &[&str]); 3] = [
+const DRIVERS: [(&str, &[&str]); 4] = [
     ("vm-qemu", &["vm-qemu"]),
     ("storage-local", &["storage-local", "vm-backup"]),
     ("storage-replicated", &["storage-replicated"]),
+    ("storage-box", &["storage-box"]),
 ];
 
 /// The plugins that have a driver on every worker.
@@ -905,12 +908,15 @@ impl Rbac for Https {
 
 /// The grant in words.
 fn grant_words(grant: &NodeGrant) -> String {
-    let log = match &grant.log {
-        Some(log) => format!(", with its stream {}", escape(log.stream.as_bytes())),
-        None => String::new(),
+    let logs = grant.logs.iter().map(|log| escape(log.stream.as_bytes()));
+    let logs = logs.collect::<Vec<_>>().join(" and ");
+    let logs = match grant.logs.len() {
+        0 => logs,
+        1 => format!(", with its stream {logs}"),
+        _ => format!(", with its streams {logs}"),
     };
     format!(
-        "{} to {}, and {} to {}{log}",
+        "{} to {}, and {} to {}{logs}",
         grant.rights(),
         escape(grant.grouping.role.as_bytes()),
         escape(grant.grouping.role.as_bytes()),
@@ -958,10 +964,10 @@ pub(crate) fn with_grant_json(json: &str) -> String {
 /// to a caller who can view a scope holding the node. So a second run
 /// writes both again. Felix keeps every copy it is given; a copy grants
 /// nothing the first did not, and removing a rule or a grouping removes
-/// every copy of it. A driver's log comes first, since that fails where
+/// every copy of it. A driver's logs come first, since that fails where
 /// felixd isn't set up.
 pub(crate) fn grant(grants: &mut dyn Grants, grant: &NodeGrant) -> Result<(), String> {
-    if let Some(log) = &grant.log {
+    for log in &grant.logs {
         grants.make_log(log)?;
     }
     for rule in &grant.rules {

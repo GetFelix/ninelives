@@ -299,7 +299,8 @@ fn with_the_control_plane_a_worker_s_principal_is_revoked_and_the_run_stops_at_s
             "storage-local",
             "guest-dhcp",
             "vm-console",
-            "storage-replicated"
+            "storage-replicated",
+            "storage-box"
         ]
         .map(principal)
     );
@@ -332,7 +333,7 @@ fn a_machine_that_may_still_get_passwords_stops_the_run() {
     );
     assert_eq!(
         cp.revoked.len(),
-        8,
+        9,
         "its principals are revoked all the same"
     );
 }

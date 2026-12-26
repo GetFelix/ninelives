@@ -387,3 +387,80 @@ fn a_backup_whose_outcome_comes_late_is_still_recorded() {
             .any(|o| matches!(o, Output::Recorded { .. }))
     );
 }
+
+#[test]
+fn an_unknown_end_after_a_backup_was_let_go_still_lets_its_outcome_count() {
+    let mut log = Log::new();
+    log.at(
+        T0,
+        Input::Schedule {
+            vm: "web".to_owned(),
+            schedule: daily(2),
+        },
+    );
+    let out = placed(&mut log, T0, "web", "h1");
+    let (step, _) = asked(&out).remove(0);
+    log.at(T0 + 10, Input::Started { step: step.clone() });
+    // Let go of: past its deadline and the grace, with no outcome.
+    log.at(T0 + 2 * DAY, Input::Tick);
+    assert!(!log.c.is_live(&step) && log.c.knows(&step));
+    log.at(
+        T0 + 2 * DAY + 1,
+        Input::Ended {
+            step: step.clone(),
+            ended: Ended::Unknown,
+        },
+    );
+    assert!(log.c.knows(&step));
+    let out = log.at(
+        T0 + 2 * DAY + 2,
+        Input::Ended {
+            step: step.clone(),
+            ended: Ended::BackedUp,
+        },
+    );
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Recorded { backup, .. } if *backup == step))
+    );
+}
+
+#[test]
+fn a_backup_let_go_of_is_forgotten_after_a_week() {
+    let mut log = Log::new();
+    log.at(
+        T0,
+        Input::Schedule {
+            vm: "web".to_owned(),
+            schedule: daily(2),
+        },
+    );
+    let out = placed(&mut log, T0, "web", "h1");
+    let (step, _) = asked(&out).remove(0);
+    log.at(T0 + 10, Input::Started { step: step.clone() });
+    log.at(T0 + 2 * DAY, Input::Tick);
+    assert!(log.c.knows(&step));
+    log.at(T0 + 10 * DAY, Input::Tick);
+    assert!(!log.c.knows(&step));
+}
+
+#[test]
+fn a_vm_that_goes_takes_its_backup_now_with_it() {
+    let mut log = Log::new();
+    // Wanted before the VM's machine is known.
+    log.at(
+        T0,
+        Input::Now {
+            vm: "web".to_owned(),
+        },
+    );
+    log.at(
+        T0,
+        Input::Placed {
+            vm: "web".to_owned(),
+            host: None,
+        },
+    );
+    let out = placed(&mut log, T0, "web", "h1");
+    assert!(asked(&out).is_empty());
+}

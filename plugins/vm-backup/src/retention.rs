@@ -7,13 +7,15 @@
 use std::cmp::Reverse;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// The latest time a backup may carry: the last second of the year 9999,
 /// UTC. Bounding times keeps every date calculation below in range.
 pub const MAX_TIME: i64 = 253_402_300_799;
 
 /// How many of each to keep. A backup kept by more than one rule counts for
 /// each, as in restic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Policy {
     /// The newest this many.
     pub last: u32,

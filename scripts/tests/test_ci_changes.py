@@ -47,7 +47,7 @@ class Outputs(unittest.TestCase):
         self.assertEqual(ran("pull_request", "plugins/vm-import/src/vma.rs"), {"vm_import", "fx"})
         self.assertEqual(ran("pull_request", "plugins/vm-console/src/lib.rs"), {"vm_console", "vm_driver"})
         self.assertEqual(ran("pull_request", "ops/src/journal.rs"), {"ops", "admission"})
-        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup"})
+        self.assertEqual(ran("pull_request", "plugins/vm-backup/src/retention.rs"), {"vm_backup", "admission"})
         self.assertEqual(ran("pull_request", "plugins/ipam/src/lib.rs"), {"ipam", "controllers", "admission", "fx"})
         self.assertEqual(ran("pull_request", "system/controllers/ipam/src/lib.rs"), {"controllers"})
         self.assertEqual(ran("pull_request", "system/tunnel/list/src/list.rs"), {"controllers", "tunnel"})

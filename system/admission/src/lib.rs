@@ -19,6 +19,7 @@
 
 mod alerts;
 mod apps;
+mod backups;
 mod images;
 mod library;
 mod machines;
@@ -66,6 +67,12 @@ pub const TYPES: &[TypeRule] = &[
         volumes::create,
     ),
     rule("ninelives:volume/grow@1", "volume.grow", &[], volumes::grow),
+    rule(
+        volumes::USE_COPY,
+        volumes::USE_COPY_GRANT,
+        &[],
+        volumes::use_copy,
+    ),
     rule(
         "ninelives:volume/delete@1",
         "volume.delete",
@@ -151,6 +158,8 @@ pub const TYPES: &[TypeRule] = &[
         apps::start,
     ),
     rule("ninelives:app/stop@1", "app.stop", &[], apps::stop),
+    rule(backups::SCHEDULE, "vm.backup", &[], backups::schedule),
+    rule(backups::NOW, "vm.backup", &[], backups::now),
     rule(
         "ninelives:app/update@1",
         "app.update",

@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
 use ninelives_reader::conn::Conn;
 use ninelives_reader::felix::Felix;
@@ -44,6 +45,11 @@ pub(crate) use ninelives_start::Stopped;
 
 use crate::config::{Command, WAIT_SECS, conn};
 use crate::render::{escape, escaped};
+
+/// How long the controller may take to hear of an image that the library has,
+/// and how often it is asked meanwhile.
+const HEARS: Duration = Duration::from_secs(10);
+const LOOK: Duration = Duration::from_millis(250);
 
 /// The largest volume, in GiB, as `vm-placement` takes it.
 const MAX_GIB: u32 = 65_536;
@@ -294,13 +300,46 @@ pub(crate) async fn send<L: Log, R: Requests>(
             .map_err(unsent)?,
         (_, None) => return Err(Stopped::Unasked(anyhow!("nothing to send"))),
     };
-    let sent = sent::send(control, intake, &request, wait).await?;
+    let late = Instant::now().checked_add(HEARS);
+    let sent = loop {
+        let sent = sent::send(control, intake, &request, wait).await?;
+        let again = late.is_some_and(|late| Instant::now() < late);
+        if !(again && unheard_image(control, &request, &sent).await) {
+            break sent;
+        }
+        tokio::time::sleep(LOOK).await;
+    };
     Ok(Done {
         command: ask.command(),
         request,
         sent,
         wait,
     })
+}
+
+/// Whether the controller refused `request` for an image that the library has
+/// now. The two are workloads that hear of things in their own time, so a disk
+/// asked for right after `fx image upload` can be a moment too early. What is
+/// refused leaves nothing, so it can be asked again.
+async fn unheard_image<L: Log>(control: &L, request: &Request, sent: &sent::Sent) -> bool {
+    let Settled::Granted {
+        answer: Some(answer),
+        ..
+    } = &sent.settled
+    else {
+        return false;
+    };
+    if !matches!(answer.word.as_deref(), Some("no_image" | "image_not_ready")) {
+        return false;
+    }
+    let disks = request.body.get("disks").and_then(Value::as_array);
+    let all = disks.into_iter().flatten().chain([&request.body]);
+    for name in all.filter_map(|of| of.get("image")?.as_str()) {
+        if !crate::image::there(control, name).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// The `reconfigure` of VM `vm` that makes `change`.

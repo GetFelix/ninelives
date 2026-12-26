@@ -53,9 +53,14 @@ IMAGE = re.compile(
 
 # The compute profile's own inputs, beyond what every image build reads: the
 # profile, the kernel options it adds, the volumes partition (its templates
-# and PID 1's side), and the scripts that make a profile's image differ.
+# and PID 1's side), the scripts that make a profile's image differ, and the
+# pins of the plugins' programs it installs (their locks and toolchains, and
+# the build that vendors them): a lock that names an unpinned source fails
+# only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
     r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$)|"
+    r"plugins/(net-bridge|guest-dhcp|vm-driver|storage-local-driver)/(Cargo\.lock|rust-toolchain\.toml)$|"
+    r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening)\.py$|"
     r"scripts/(image-build|kernel_build)\.sh$|tools/image\.sh$|\.github/workflows/ci\.yml$)")
@@ -145,7 +150,9 @@ def outputs(event: str, files: list[str]) -> dict[str, str]:
     def touched(pattern: re.Pattern) -> bool:
         return everything or any(pattern.match(f) for f in files)
 
-    run = touched(IMAGE)
+    # A compute input that no other image reads (a plugin program's lock)
+    # still needs the init and the join, which the compute image waits for.
+    run = touched(IMAGE) or touched(COMPUTE)
     full = run and touched(FULL)
     out = {
         "run": run,

@@ -41,7 +41,7 @@ All read in the workload's merge order.
 | Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A VM keeps the VLAN its NICs were given until it is reconfigured |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
-| storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`absent`, `deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`) |
+| storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`). `absent` and `lost` are none of these: nothing that a VM can use, and its delete not yet taken |
 | vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), and how far the machine is with its part of a copy |
 
 Its one setting is `issuer`, the name of the cluster's issuer as its assertions
@@ -196,6 +196,9 @@ then a machine that did stop is quiet.
 5. **Deleted** (`volume/delete@1`): refused while attached. One with no file
    goes at once; otherwise its entry is deleted, and it is `deleted` once
    storage-local reports it gone.
+6. **Lost.** Its machine came back without it (storage-local.md, L7). It keeps its
+   name, its machine and its VM, which doesn't start. Deleting it takes what is left
+   of it, if anything is.
 
 A volume made with a VM is marked as made for it until it is detached or
 attached to another VM. Deleting a VM with `volumes: delete` deletes only

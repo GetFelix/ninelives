@@ -278,10 +278,10 @@ async fn a_vm_by_request_runs_and_goes() {
     let dir = std::env::temp_dir().join(format!("nl-vm-controller-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let volumes = VolumePlugin {
-        volumes: StoreVolumes(Arc::new(Mutex::new(Store::open(&dir, 8 << 30).unwrap()))),
-        host: "a".to_owned(),
-    };
+    let volumes = VolumePlugin::new(
+        StoreVolumes(Arc::new(Mutex::new(Store::open(&dir, 8 << 30).unwrap()))),
+        "a".to_owned(),
+    );
     let vms = VmPlugin::new(Vms::default(), machine());
     let mut c = Cluster::default();
 
@@ -378,10 +378,7 @@ async fn an_apps_copy_comes_and_goes() {
 
 async fn copied(dir: &std::path::Path, can: bool) {
     let store = Arc::new(Mutex::new(Store::open(dir, 7 << 30).unwrap()));
-    let volumes = VolumePlugin {
-        volumes: StoreVolumes(store.clone()),
-        host: "a".to_owned(),
-    };
+    let volumes = VolumePlugin::new(StoreVolumes(store.clone()), "a".to_owned());
     let host = Vms {
         store: Some(store.clone()),
         ..Vms::default()

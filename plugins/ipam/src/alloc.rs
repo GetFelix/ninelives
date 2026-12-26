@@ -226,6 +226,9 @@ pub enum Outcome {
         address: Ipv4Addr,
         cause: Cause,
     },
+    /// There is no such card any more, and nothing was released: its lease went to
+    /// another place with it, or it had none.
+    Vacant { vm: String, nic: u8 },
 }
 
 type NicKey = (String, u8);
@@ -418,6 +421,8 @@ impl Ipam {
                         None => self.release(&key, rec, &mut out),
                     }
                 }
+                // Where nothing may be left, for which nothing else says so.
+                let mut left: Vec<NicKey> = moved.iter().map(|(key, _)| key.clone()).collect();
                 let moved: Vec<(u8, Held)> = moved
                     .into_iter()
                     .filter_map(|(key, nic)| Some((nic, self.leases.remove(&key)?)))
@@ -436,6 +441,12 @@ impl Ipam {
                         self.allocate(&key, ask, copy.as_ref(), None, rec, &mut out);
                     }
                 }
+                left.extend(waited);
+                left.retain(|k| !self.leases.contains_key(k) && !self.waiting.contains_key(k));
+                out.extend(
+                    left.into_iter()
+                        .map(|(vm, nic)| Outcome::Vacant { vm, nic }),
+                );
             }
         }
         // Whatever a NIC waits for on a network, time brings only by the end

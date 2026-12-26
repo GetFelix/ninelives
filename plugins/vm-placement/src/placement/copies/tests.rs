@@ -524,6 +524,12 @@ fn a_copy_that_is_kept_is_promised_its_room() {
     assert_eq!(pool(&run, "pve-1"), 2 * had);
     assert_eq!(run.ask("vm/keep", "shop-try", body), Outcome::Changed);
     assert_eq!(run.desired(), []);
+    // One that its machine had ended by then isn't there, and takes nothing of
+    // what somebody has kept with it.
+    let id = run.p.vols["shop-try-db-disk1"].id.clone();
+    let host = "pve-1".to_owned();
+    assert_eq!(run.step(Input::Ended { host, id }), []);
+    assert!(run.p.vms.values().all(|vm| vm.phase == Phase::Live));
     // It is as any app now: its disks grow, and stay without their VM.
     run.volumes_there();
     let grow = json!({"size_gib": 41});

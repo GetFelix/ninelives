@@ -10,7 +10,7 @@ use nl_vm_qemu::{Addressing, Bus, CloudInit, Disk, Firmware, Mac, Nic, Source, V
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::body::{self, BodyError, CopyAsk, Need, StopAsk, VmAsk, VolumeAsk, Volumes};
+use crate::body::{self, BodyError, CopyAsk, Need, NicAsk, StopAsk, VmAsk, VolumeAsk, Volumes};
 use crate::pick::{self, Clocks, Machine, Promised, Reason};
 
 mod copies;
@@ -123,8 +123,8 @@ pub enum Input {
         host: String,
         facts: Option<Machine>,
     },
-    /// A network's VLAN, or its deletion. A VM keeps the VLAN its NICs were
-    /// given until it is reconfigured; nothing else reads it.
+    /// A network's VLAN, or its deletion. A VM's cards have the VLAN that their
+    /// network has now: another network may get the one it had.
     Network {
         name: String,
         vlan: Option<u16>,
@@ -849,14 +849,19 @@ impl Placement {
             },
             Input::Network { name, vlan, copy } => match vlan {
                 Some(vlan) => {
-                    let of = copy.clone();
-                    self.networks.insert(name, Net { vlan, copy });
+                    let net = Net { vlan, copy };
+                    let of = net.copy.clone();
+                    let was = self.networks.insert(name.clone(), net.clone());
+                    if was != Some(net) {
+                        self.rewire(&name, &mut step);
+                    }
                     if let Some(copy) = of {
                         self.advance(&copy, &mut step);
                     }
                 }
                 None => {
                     self.networks.remove(&name);
+                    self.rewire(&name, &mut step);
                 }
             },
             Input::Volume {
@@ -1007,15 +1012,39 @@ impl Placement {
                 });
             }
         }
-        step.out.push(Output::Nics {
-            vm: name.to_owned(),
-            nics: None,
-            copy: None,
-        });
         step.out.push(Output::Where {
             vm: name.to_owned(),
             at: None,
         });
+    }
+
+    /// Gives every card on the network `name` the VLAN that it has now, if it is
+    /// there. ipam lets no network go that a card is on, but a VM may have been
+    /// placed on it at that moment.
+    fn rewire(&mut self, name: &str, step: &mut Step) {
+        let net = self.networks.get(name).cloned();
+        let mut changed = Vec::new();
+        for (vm, v) in self.vms.iter().filter(|(_, v)| v.phase == Phase::Live) {
+            let copy = v.copy.as_ref().map(|c| &c.name);
+            let on = net.as_ref().filter(|n| n.copy.as_ref() == copy);
+            let on = on.map(|n| n.vlan);
+            let cards = v.ask.nics.iter().zip(&v.nics);
+            if cards
+                .into_iter()
+                .any(|(ask, (_, had))| ask.network == name && *had != on)
+            {
+                changed.push((vm.clone(), on));
+            }
+        }
+        for (vm, on) in changed {
+            if let Some(vm) = self.vm_mut(step, &vm) {
+                for (ask, nic) in vm.ask.nics.iter().zip(&mut vm.nics) {
+                    if ask.network == name {
+                        nic.1 = on;
+                    }
+                }
+            }
+        }
     }
 
     /// The VLAN of each NIC asked for, or the network that has none. A copy's
@@ -1212,13 +1241,11 @@ impl Placement {
             copy: None,
             ask,
         };
-        self.add_nics(&mut vm, &vlans);
+        let next_mac = self.cards(&mut vm, &[], &vlans);
         if let Err(e) = self.spec_with(&name, &vm, &disks) {
             return refused(cause, Of::Vm, name, Refusal::Spec(e), passed);
         }
-        self.next_mac = self
-            .next_mac
-            .wrapping_add(u32::try_from(vm.nics.len()).unwrap_or(0));
+        self.next_mac = next_mac;
         self.attach(step, &name, (&vm.owner, vm.made), &host, disks);
         step.out.push(nics_out(&name, &vm));
         step.out.push(Output::Where {
@@ -1294,20 +1321,48 @@ impl Placement {
         }
     }
 
-    /// Gives `vm` the NICs `vlans` has beyond what it has, in order, and
-    /// the VLANs of those it keeps.
-    fn add_nics(&self, vm: &mut Vm, vlans: &[Option<u16>]) {
-        let mut n = self.next_mac;
-        for (i, vlan) in vlans.iter().enumerate() {
-            match vm.nics.get_mut(i) {
-                Some(nic) => nic.1 = *vlan,
-                None => {
-                    vm.nics.push((mac(n), *vlan));
-                    n = n.wrapping_add(1);
+    /// Gives `vm` a card for each that it asks for, on `vlans`. It had those of
+    /// `had`, as they were asked for. A card is the same if it is on the same
+    /// network, whatever its place, so one that is taken away leaves the others
+    /// their MAC and with it their addresses. If there are as many as before, one
+    /// that is on another network now is the one that had its place. Gives the
+    /// number of the next MAC.
+    fn cards(&self, vm: &mut Vm, had: &[NicAsk], vlans: &[Option<u16>]) -> u32 {
+        let mut old: Vec<Option<(&NicAsk, [u8; 6])>> = had
+            .iter()
+            .zip(&vm.nics)
+            .map(|(ask, nic)| Some((ask, nic.0)))
+            .collect();
+        let mut macs: Vec<Option<[u8; 6]>> = vec![None; vlans.len()];
+        let same: [fn(&NicAsk, &NicAsk) -> bool; 2] =
+            [|was, now| was == now, |was, now| was.network == now.network];
+        for same in same {
+            for (ask, mac) in vm.ask.nics.iter().zip(&mut macs) {
+                let is = |o: &&mut Option<(&NicAsk, _)>| o.is_some_and(|(was, _)| same(was, ask));
+                if mac.is_none()
+                    && let Some(o) = old.iter_mut().find(is)
+                {
+                    *mac = o.take().map(|(_, mac)| mac);
                 }
             }
         }
-        vm.nics.truncate(vlans.len());
+        if had.len() == vlans.len() {
+            for (mac, old) in macs.iter_mut().zip(&mut old) {
+                *mac = mac.or_else(|| old.take().map(|(_, mac)| mac));
+            }
+        }
+        let mut n = self.next_mac;
+        let mut given = || {
+            let new = mac(n);
+            n = n.wrapping_add(1);
+            new
+        };
+        let macs: Vec<[u8; 6]> = macs
+            .into_iter()
+            .map(|mac| mac.unwrap_or_else(&mut given))
+            .collect();
+        vm.nics = macs.into_iter().zip(vlans.iter().copied()).collect();
+        n
     }
 
     /// A reconfigure: the whole description again. A disk it no longer
@@ -1353,12 +1408,9 @@ impl Placement {
         if detached.iter().any(|d| of_try(&d)) {
             return Err(Refusal::NotOffered("a copy without one of its disks"));
         }
-        self.add_nics(&mut next, &vlans);
+        let next_mac = self.cards(&mut next, &vm.ask.nics, &vlans);
         self.spec_with(name, &next, &disks).map_err(Refusal::Spec)?;
-        let added = next.nics.len().saturating_sub(vm.nics.len());
-        self.next_mac = self
-            .next_mac
-            .wrapping_add(u32::try_from(added).unwrap_or(0));
+        self.next_mac = next_mac;
         if next.nics != vm.nics || next.ask.nics != vm.ask.nics {
             step.out.push(nics_out(name, &next));
         }
@@ -1577,7 +1629,16 @@ impl Placement {
             let (cause, volumes, asked) = (cause.clone(), *volumes, *asked);
             let doomed = match doomed {
                 Some(d) => d.clone(),
-                None => self.doom(&name, &cause, volumes, step),
+                None => {
+                    // Its addresses are free only now: until then it may still
+                    // have used them.
+                    step.out.push(Output::Nics {
+                        vm: name.clone(),
+                        nics: None,
+                        copy: None,
+                    });
+                    self.doom(&name, &cause, volumes, step)
+                }
             };
             let doomed: Vec<Whose> = doomed
                 .iter()
@@ -1961,10 +2022,11 @@ fn volume_entry(
 }
 
 fn nics_out(name: &str, vm: &Vm) -> Output {
-    // A card with its cable out wants no address.
+    // A copy's card on a network of others has its cable out and wants no
+    // address.
     let wired = |network: &String, vlan: Option<u16>| {
         let copy = vm.copy.as_ref();
-        vlan.is_some() || copy.is_some_and(|copy| copy.networks.contains(network))
+        vlan.is_some() || copy.is_none_or(|copy| copy.networks.contains(network))
     };
     Output::Nics {
         vm: name.to_owned(),

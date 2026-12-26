@@ -1219,3 +1219,80 @@ fn long_names_that_begin_alike_get_volumes_of_their_own() {
     assert_eq!(names, expected);
     whole(&p);
 }
+
+/// The cards of `web-1` as the machine is told them: `(mac's last byte, vlan)`.
+fn told(out: &[Output]) -> Vec<(u8, Option<u16>)> {
+    let entry = desired(out)
+        .into_iter()
+        .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+        .and_then(|(_, v)| v)
+        .expect("the VM's entry");
+    let nics = entry["spec"]["nics"].as_array().unwrap();
+    nics.iter()
+        .map(|n| {
+            let mac = n["mac"].as_str().unwrap();
+            let vlan = n["vlan"].as_u64().map(|v| u16::try_from(v).unwrap());
+            (u8::from_str_radix(&mac[15..], 16).unwrap(), vlan)
+        })
+        .collect()
+}
+
+fn network(name: &str, vlan: Option<u16>) -> Input {
+    Input::Network {
+        name: name.to_owned(),
+        vlan,
+        copy: None,
+    }
+}
+
+fn cards(offset: u64, networks: &[&str]) -> Input {
+    let nics: Vec<_> = networks.iter().map(|n| json!({"network": n})).collect();
+    decision(
+        offset,
+        "web-1",
+        "ninelives:vm/reconfigure@1",
+        json!({"vcpus": 2, "memory_mib": 2048,
+               "disks": [{"volume": "web-1-disk0", "boot": true}], "nics": nics}),
+    )
+}
+
+fn a_running_vm() -> Placement {
+    let mut p = cluster();
+    p.step(create(1, "web-1", 2048, 20));
+    p.step(volume("pve-2", "v1-vars", Some(crate::VARS_BYTES), "web-1"));
+    p.step(volume("pve-2", "v1-d0", Some(20 << 30), "web-1"));
+    p
+}
+
+/// A card is on the network it names, not on the number that the network had:
+/// the next network may get that one.
+#[test]
+fn a_card_has_the_number_that_its_network_has_now() {
+    let mut p = a_running_vm();
+    assert_eq!(told(&p.step(network("prod", None))), [(0, None)]);
+    // The number is another network's now, and no concern of the VM's.
+    assert!(p.step(network("other", Some(120))).is_empty());
+    assert_eq!(told(&p.step(network("prod", Some(121)))), [(0, Some(121))]);
+    assert!(p.step(network("prod", Some(121))).is_empty());
+    assert_eq!(told(&p.step(network("prod", Some(122)))), [(0, Some(122))]);
+}
+
+/// A card keeps its MAC, and with it its address, when one before it goes.
+#[test]
+fn a_card_is_known_by_its_network_and_not_by_its_place() {
+    let mut p = a_running_vm();
+    for (name, vlan) in [("lab", 130), ("office", 140)] {
+        p.step(network(name, Some(vlan)));
+    }
+    let out = p.step(cards(2, &["prod", "lab", "office"]));
+    let (prod, lab, office) = ((0, Some(120)), (1, Some(130)), (2, Some(140)));
+    assert_eq!(told(&out), [prod, lab, office]);
+    assert_eq!(told(&p.step(cards(3, &["lab", "office"]))), [lab, office]);
+    assert_eq!(told(&p.step(cards(4, &["office", "lab"]))), [office, lab]);
+    // Moved to another network, it is the same card there.
+    let there = [(2, Some(120)), lab];
+    assert_eq!(told(&p.step(cards(5, &["prod", "lab"]))), there);
+    // One more is a new one, wherever it stands.
+    let out = p.step(cards(6, &["office", "prod", "lab"]));
+    assert_eq!(told(&out), [(3, Some(140)), there[0], there[1]]);
+}

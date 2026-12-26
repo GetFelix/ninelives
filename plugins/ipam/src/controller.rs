@@ -476,7 +476,7 @@ impl fmt::Display for NetworkRefusal {
                 Ok(())
             }
             Self::LanTaken { network } => write!(f, "the cluster has a LAN already, {network}"),
-            Self::InUse { vm, nic } => write!(f, "card {nic} of {vm} has an address on it"),
+            Self::InUse { vm, nic } => write!(f, "card {nic} of {vm} is on it"),
             Self::NoNetwork => f.write_str("no such network"),
             Self::HasVlan => f.write_str(
                 "it has a VLAN now, and goes through the tunnel again only if it is deleted and made anew",

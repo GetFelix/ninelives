@@ -114,7 +114,7 @@ Other workloads can read `out` and nothing else of it.
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...], "copies"?: [...]}`: the VMs whose entry is written, by name, and the parts of copies, `<id>.<host>` |
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
 | `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made"}`: the machine a VM is on, who asked for it (the decision's `requester`), and the offset of the decision that made it. Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
-| `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty when the VM is deleted |
+| `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
 | `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it. Empty when it is gone |
 | `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume" or "copy", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
 
@@ -130,6 +130,13 @@ serial is the one asked for, else the volume's name if it is 1 to 20 of
 else the volume's id, so it stays with the volume whatever its place in the
 list. A NIC's MAC is `02:4e:` and a 32-bit number the
 controller counts up: locally administered, unicast, and never given twice.
+
+A card is known by the network it is on, not by its place in the list. One that is taken
+away leaves the others their MACs, and so their addresses ([guest-leases.md](guest-leases.md)).
+In a list that is as long as before, one that names another network is the card that had its
+place, moved there. Any other gets a MAC of its own. A card's VLAN is what its network has
+now: if the network is gone the card has its cable out, until one of that name is there
+again, since the number may be another network's by then.
 
 ## The rule
 

@@ -178,8 +178,9 @@ pub enum NetworkRefusal {
     LanRange { ranges: Vec<Range> },
     /// The cluster has a LAN already.
     LanTaken { network: String },
-    /// A NIC holds a lease on it: it can't be deleted, and its VLAN,
-    /// subnet and responder can't change, until no NIC does.
+    /// A NIC is on it: it can't be deleted, and its number can't change, until
+    /// none is. One that waits for an address is on it too, since its VM has the
+    /// number. The subnet and the responder can't change while one has a lease.
     InUse { vm: String, nic: u8 },
     /// No such network to delete.
     NoNetwork,
@@ -393,36 +394,45 @@ impl Ipam {
                 }),
             },
             Input::Vm { vm, nics, copy } => {
-                let nics = nics.clone().unwrap_or_default();
+                let mut nics = nics.clone().unwrap_or_default();
+                nics.sort_by_key(|a| a.nic);
+                // An entry that has a NIC twice gives it one lease, the first's.
+                nics.dedup_by_key(|a| a.nic);
                 let all = (vm.clone(), 0)..=(vm.clone(), u8::MAX);
                 let held = self.leases.range(all.clone()).map(|(k, _)| k.clone());
                 let held: Vec<NicKey> = held.collect();
+                let mut moved = Vec::new();
                 for key in held {
-                    let ask = nics.iter().find(|a| a.nic == key.1);
-                    let still = self.leases.get(&key).is_some_and(|h| {
-                        ask.is_some_and(|a| {
+                    // A card is known by its MAC address. Its place is another once
+                    // one before it is gone.
+                    let still = self.leases.get(&key).and_then(|h| {
+                        let network = self.networks.get(&h.network)?;
+                        let card = nics.iter().find(|a| {
                             a.network == h.network && a.mac == h.mac && a.address == h.asked
-                        }) && self
-                            .networks
-                            .get(&h.network)
-                            .is_some_and(|n| n.copy == *copy)
+                        });
+                        card.filter(|_| network.copy == *copy).map(|a| a.nic)
                     });
-                    if !still {
-                        self.release(&key, rec, &mut out);
+                    match still {
+                        Some(nic) if nic == key.1 => {}
+                        Some(nic) => moved.push((key, nic)),
+                        None => self.release(&key, rec, &mut out),
                     }
+                }
+                let moved: Vec<(u8, Held)> = moved
+                    .into_iter()
+                    .filter_map(|(key, nic)| Some((nic, self.leases.remove(&key)?)))
+                    .collect();
+                for (nic, held) in moved {
+                    self.put(&(vm.clone(), nic), held, rec, &mut out);
                 }
                 let waited = self.waiting.range(all).map(|(k, _)| k.clone());
                 let waited: Vec<NicKey> = waited.collect();
                 for key in &waited {
                     self.stop_waiting(key);
                 }
-                let mut asks: Vec<&NicAsk> = nics.iter().collect();
-                asks.sort_by_key(|a| a.nic);
-                for ask in asks {
+                for ask in &nics {
                     let key = (vm.clone(), ask.nic);
-                    // An entry that has a NIC twice gives it one lease, the
-                    // first's.
-                    if !self.leases.contains_key(&key) && !self.waiting.contains_key(&key) {
+                    if !self.leases.contains_key(&key) {
                         self.allocate(&key, ask, copy.as_ref(), None, rec, &mut out);
                     }
                 }
@@ -450,6 +460,15 @@ impl Ipam {
         }
         let on = self.on.get(name);
         let in_use = on.and_then(|on| on.addresses.values().min()).map(used);
+        // Not one that has its cable out there, a copy's or another's.
+        let waits = self.waits.get(name).and_then(|keys| {
+            let on = |key: &&NicKey| {
+                let waiting = self.waiting.get(key);
+                waiting.is_some_and(|w| w.reason != Refusal::OtherCopy)
+            };
+            keys.iter().find(on)
+        });
+        let on_it = || in_use.clone().or_else(|| waits.map(used));
         let old = self.networks.get(name);
         let (kind, ask) = match (ask, old) {
             (NetworkRequest::Create(..) | NetworkRequest::Copy { .. }, Some(_)) => {
@@ -466,7 +485,7 @@ impl Ipam {
             }
             (NetworkRequest::Create(kind, ask), None) => (*kind, ask),
             (NetworkRequest::Change(ask), Some(o)) => (o.kind, ask),
-            (NetworkRequest::Delete, Some(_)) => return in_use.map_or(Ok(None), Err),
+            (NetworkRequest::Delete, Some(_)) => return on_it().map_or(Ok(None), Err),
             (NetworkRequest::Change(_) | NetworkRequest::Delete, None) => {
                 return Err(NetworkRefusal::NoNetwork);
             }
@@ -518,11 +537,13 @@ impl Ipam {
                 network: other.clone(),
             });
         }
+        if old.is_some_and(|o| o.vlan != n.vlan)
+            && let Some(r) = on_it()
+        {
+            return Err(r);
+        }
         let reshaped = old.is_some_and(|o| {
-            o.vlan != n.vlan
-                || o.subnet != n.subnet
-                || o.prefix != n.prefix
-                || o.responder != n.responder
+            o.subnet != n.subnet || o.prefix != n.prefix || o.responder != n.responder
         });
         if reshaped && let Some(r) = in_use {
             return Err(r);
@@ -680,6 +701,22 @@ impl Ipam {
         });
     }
 
+    /// Writes down `held` as what the NIC `key` has.
+    fn put(&mut self, key: &NicKey, held: Held, rec: &Record, out: &mut Vec<Outcome>) {
+        let on = self.on.entry(held.network.clone()).or_default();
+        on.addresses.insert(held.address, key.clone());
+        on.macs.insert(held.mac, key.clone());
+        out.push(Outcome::Leased {
+            vm: key.0.clone(),
+            nic: key.1,
+            network: held.network.clone(),
+            mac: held.mac,
+            address: held.address,
+            cause: rec.cause.clone(),
+        });
+        self.leases.insert(key.clone(), held);
+    }
+
     /// Leases `ask` an address, or has it wait. `was` is why it waited until
     /// now, which isn't written again.
     fn allocate(
@@ -693,11 +730,9 @@ impl Ipam {
     ) {
         match self.pick(ask, copy) {
             Ok((address, vlan, lowest)) => {
-                let on = self.on.entry(ask.network.clone()).or_default();
-                on.addresses.insert(address, key.clone());
-                on.macs.insert(ask.mac, key.clone());
                 // It was the lowest that is free.
                 if lowest {
+                    let on = self.on.entry(ask.network.clone()).or_default();
                     on.full_below = Some(address);
                 }
                 let held = Held {
@@ -707,15 +742,7 @@ impl Ipam {
                     address,
                     asked: ask.address,
                 };
-                out.push(Outcome::Leased {
-                    vm: key.0.clone(),
-                    nic: key.1,
-                    network: ask.network.clone(),
-                    mac: ask.mac,
-                    address,
-                    cause: rec.cause.clone(),
-                });
-                self.leases.insert(key.clone(), held);
+                self.put(key, held, rec, out);
             }
             Err(reason) => {
                 if reason == Refusal::PoolFull

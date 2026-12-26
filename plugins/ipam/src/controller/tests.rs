@@ -125,7 +125,7 @@ fn a_network_by_request_and_a_vm_on_it() {
     let answer = l.ask(3, "delete", "office", json!({}));
     assert_eq!(answer["outcome"], "refused");
     assert_eq!(answer["word"], "in_use");
-    assert_eq!(answer["reason"], "card 0 of db has an address on it");
+    assert_eq!(answer["reason"], "card 0 of db is on it");
     // Its DNS servers are the network's to say, so no lease is written again.
     let mut body = office();
     body["dns"] = json!([]);

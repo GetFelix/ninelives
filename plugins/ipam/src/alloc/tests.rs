@@ -1186,3 +1186,92 @@ fn it_is_always_the_lowest_free_address() {
     }
     assert!(picked > 5_000 && full > 500, "{picked} {full}");
 }
+
+/// A card with no address yet is on its network all the same: its VM has the
+/// number, which the next network could get.
+#[test]
+fn a_network_stays_while_a_card_waits_on_it() {
+    let mut l = Log::new();
+    l.vm(1, "a", Some(vec![ask(0, 1, Some("10.99.0.9"))]));
+    let refused = |out: Vec<Outcome>| match &out[..] {
+        [Outcome::NetworkRefused { reason, .. }] => reason.clone(),
+        other => panic!("{other:?}"),
+    };
+    let a = || NetworkRefusal::InUse {
+        vm: "a".into(),
+        nic: 0,
+    };
+    assert_eq!(refused(l.request(2, "prod", None)), a());
+    let other = Network {
+        vlan: 130,
+        ..prod()
+    };
+    assert_eq!(refused(l.request(3, "prod", Some(other.clone()))), a());
+    // What it waits for can come by a change that leaves the number.
+    let wide = Network {
+        prefix: 8,
+        subnet: ip("10.0.0.0"),
+        ..prod()
+    };
+    let out = l.request(4, "prod", Some(wide));
+    assert!(matches!(out[0], Outcome::NetworkEntry { .. }));
+    assert!(matches!(&out[1], Outcome::Leased { address, .. } if *address == ip("10.99.0.9")));
+    l.vm(5, "a", None);
+    assert!(matches!(
+        l.request(6, "prod", Some(other))[0],
+        Outcome::NetworkEntry { .. }
+    ));
+}
+
+/// The first of two cards is taken away: the other has another place, and the
+/// address it had.
+#[test]
+fn a_card_keeps_its_address_when_its_place_changes() {
+    let mut l = Log::new();
+    l.vm(1, "a", Some(vec![ask(0, 1, None), ask(1, 2, None)]));
+    let out = l.vm(2, "a", Some(vec![ask(0, 2, None)]));
+    let [
+        Outcome::Released { nic: 0, .. },
+        Outcome::Leased {
+            nic: 0,
+            mac: m,
+            address,
+            ..
+        },
+    ] = &out[..]
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!((*m, *address), (mac(2), ip("10.20.0.11")));
+    assert_eq!(l.ipam.nics("a"), [0]);
+    // Both change places.
+    let l0 = l.vm(3, "b", Some(vec![ask(0, 3, None), ask(1, 4, None)]));
+    let l1 = l.vm(4, "b", Some(vec![ask(0, 4, None), ask(1, 3, None)]));
+    let had = |out: &[Outcome]| {
+        let mut had: Vec<_> = out
+            .iter()
+            .map(|o| match o {
+                Outcome::Leased { mac, address, .. } => (*mac, Some(*address)),
+                Outcome::Refused { .. } => ([0; 6], None),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        had.sort();
+        had
+    };
+    assert_eq!(had(&l0), had(&l1));
+    let on = &l.ipam.on["prod"];
+    assert_eq!((on.addresses.len(), on.macs.len()), (2, 2));
+    for (key, held) in &l.ipam.leases {
+        assert_eq!(&on.addresses[&held.address], key);
+        assert_eq!(&on.macs[&held.mac], key);
+    }
+    // Another card with that place is another card.
+    l.vm(5, "a", Some(vec![ask(0, 9, None)]));
+    let out = l.vm(6, "a", Some(vec![ask(0, 2, None)]));
+    assert!(
+        !out.iter().any(|o| {
+            matches!(o, Outcome::Leased { address, .. } if *address == ip("10.20.0.11"))
+        })
+    );
+}

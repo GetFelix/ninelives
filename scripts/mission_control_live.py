@@ -328,7 +328,7 @@ def check(a, stack, work, processes):
     shot("1c-name", "/plant/windows", "/plant/windows")
     shot("2-programs", "counter", "Programs")
     # "Why its last output" on the program's page.
-    shot("2a-why", (1317, 647), "Why")
+    shot("2a-why", (1317, 691), "Why")
     # Pages by name, the last a tab whose page has nothing from a cluster yet.
     shot("2b-requests", "requests", "Requests")
     shot("2c-run", "run", "Run")

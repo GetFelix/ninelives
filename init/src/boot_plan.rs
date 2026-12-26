@@ -24,16 +24,16 @@ pub(crate) trait BootOps {
     fn mount_data(&mut self, machine: &Machine) -> Result<(), Failure>;
     /// Whether the mounted data partition has no `file`, a path beneath
     /// `$DATA` looked up without links: `join/role` on a first boot, whose
-    /// join has not run, or the `config_partition` service's file. Only
+    /// join has not run, or a `config_partition` service's file. Only
     /// "no such file" is absent; anything else, an unreadable path or a
     /// link included, is not.
     fn absent(&mut self, file: &str) -> bool;
-    /// Opens the root disk's `ninelives-config` partition read and write,
+    /// Opens the root disk's partition named `label` read and write,
     /// checks the open fd (`config_partition::open`) and keeps it for the
-    /// launcher of the service that holds it, the join or the
+    /// launcher of the one service that holds that label, the join or a
     /// `config_partition` service. The failure is the check that failed;
-    /// nothing is kept then.
-    fn open_config_partition(&mut self) -> Result<(), Failure>;
+    /// nothing is kept for that label then.
+    fn open_config_partition(&mut self, label: &'static str) -> Result<(), Failure>;
     /// Step 5: makes or fixes one directory beneath `$DATA`, then sets its
     /// project and that project's quota; a failure says which.
     fn data_dir(&mut self, dir: &data::Dir) -> Result<(), (data::Stage, i32)>;
@@ -177,25 +177,34 @@ pub(crate) fn run(ops: &mut impl BootOps) -> Planned {
     }
     // Step 4 on a first boot: the config partition, for the join, which
     // alone reads and writes it, as fd 3 (init.md, "The join's config
-    // partition fd"); on an issuer, for the `config_partition` service
-    // until its file exists (init.md, "The config partition for
+    // partition fd"); on an issuer, each provisioning partition for the
+    // one `config_partition` service that names its label, until that
+    // service's file exists (init.md, "The config partition for
     // provisioning"). Opened now, as root, while the data partition says
-    // whether that service has finished; never read here. A failure is
-    // recorded and boot goes on without it: the service, given no fd 3,
-    // fails closed, and its retries are the machine's.
-    let first_boot = emergency.is_none()
+    // whether each service has finished; never read here. A failure is
+    // recorded, naming the service the partition was for, and boot goes on
+    // without it: that service, given no fd 3, fails closed, and its
+    // retries are the machine's. Every other holder's partition is opened
+    // as if it were alone.
+    let mut first_boot = false;
+    if emergency.is_none()
         && degraded.is_none()
-        && config
-            .and_then(Config::config_partition_gate)
-            .is_some_and(|gate| ops.absent(gate));
-    if first_boot {
-        let opened = ops.open_config_partition();
-        ops.record(&Record {
-            step: Some(opened.err().map_or(CONFIG_PARTITION, |f| f.step)),
-            result: opened.is_ok().then_some("opened"),
-            error: opened.err().map(|f| f.errno),
-            ..Record::new(MachineState::Booting)
-        });
+        && let Some(c) = config
+    {
+        for gate in c.config_partition_gates() {
+            if !ops.absent(gate.file) {
+                continue;
+            }
+            first_boot |= gate.first_boot;
+            let opened = ops.open_config_partition(gate.label);
+            ops.record(&Record {
+                service: Some(gate.service),
+                step: Some(opened.err().map_or(CONFIG_PARTITION, |f| f.step)),
+                result: opened.is_ok().then_some("opened"),
+                error: opened.err().map(|f| f.errno),
+                ..Record::new(MachineState::Booting)
+            });
+        }
     }
     // Step 5, only on a mounted partition. A directory that cannot be made
     // as it should be leaves the services nowhere safe to keep state, so it

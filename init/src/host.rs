@@ -160,11 +160,11 @@ enum Job {
     Fingerprint {
         service: &'static str,
     },
-    /// Read the provisioning block in `dir` for the console, for this
-    /// service.
+    /// Read the provisioning block in `block.dir` for the console, for
+    /// this service, under its header.
     Block {
         service: &'static str,
-        dir: &'static str,
+        block: provisioning::Provisions,
     },
     /// Read how the previous boot ended, and the earlier boots'
     /// launcher-loss reboots, before this boot's records are appended.
@@ -930,9 +930,9 @@ impl Worker {
                             };
                             Done::Fingerprint { service, read }
                         }
-                        Job::Block { service, dir } => {
+                        Job::Block { service, block } => {
                             let read = match data.as_deref() {
-                                Some(data) => data::beneath::read_block(data, dir),
+                                Some(data) => data::beneath::read_block(data, block),
                                 None => Err("no data partition"),
                             };
                             Done::Block { service, read }
@@ -1381,8 +1381,12 @@ impl Os for LinuxOs {
             .map_err(|_| "no thread to read the fingerprint")
     }
 
-    fn read_block(&mut self, service: &'static str, dir: &'static str) -> Result<(), &'static str> {
-        self.hand(Job::Block { service, dir })
+    fn read_block(
+        &mut self,
+        service: &'static str,
+        block: provisioning::Provisions,
+    ) -> Result<(), &'static str> {
+        self.hand(Job::Block { service, block })
             .map_err(|_| "no thread to read the block")
     }
 

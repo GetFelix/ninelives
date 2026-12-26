@@ -3,6 +3,9 @@
 //!
 //! - [`ImageId`], [`Kind`] and [`Entry`]: an image named by the SHA-256 of
 //!   its bytes, and its record, checked.
+//! - [`present`]: which of an image's blocks hold data.
+//! - [`library`]: the controller that keeps the records, and the requests about
+//!   images, with nothing of an image's bytes (`library`).
 //! - [`blocks`]: the image's encrypted 1 MiB blocks, which of them are
 //!   present, its key wrapped under its namespace's, and the image's check.
 //! - [`parts`]: the encrypted object's 256 MiB parts and their SHA-256s,
@@ -17,11 +20,16 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(feature = "bytes")]
 pub mod blocks;
 #[cfg(feature = "flat")]
 pub mod flat;
+#[cfg(feature = "library")]
+pub mod library;
 pub mod links;
 pub mod parts;
+pub mod present;
+#[cfg(feature = "bytes")]
 pub mod qcow2;
 pub mod record;
 
@@ -118,7 +126,7 @@ pub struct Entry {
     /// The raw length in bytes.
     pub length: u64,
     /// Which blocks hold data.
-    pub present: blocks::Present,
+    pub present: present::Present,
     /// The image's key, wrapped under its namespace's images key.
     pub key: Vec<u8>,
     /// Each part of the encrypted object's SHA-256, in order
@@ -169,8 +177,8 @@ impl Entry {
         {
             return Err(EntryError::Length);
         }
-        if self.present.blocks() != self.length.div_ceil(blocks::BLOCK)
-            || parts::count(blocks::object_len(self.length, &self.present))
+        if self.present.blocks() != self.length.div_ceil(present::BLOCK)
+            || parts::count(present::object_len(self.length, &self.present))
                 != self.parts.len() as u64
         {
             return Err(EntryError::Parts);

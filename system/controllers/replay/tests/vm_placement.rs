@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
 
 use nl_vm_placement::controller::{
-    Controller, DECISIONS, NETWORKS, NotTaken, Read, Settings, To, principal,
+    Controller, DECISIONS, IMAGES, NETWORKS, NotTaken, Read, Settings, To, principal,
 };
 use runtime::{Limits, Module, Record, T, Taken, Workload, chance, run, step};
 use serde_json::{Value, json};
@@ -294,6 +294,7 @@ fn it_starts_only_with_an_issuer_and_stops_at_a_stream_it_doesnt_know() {
 struct System {
     vms: Workload,
     addresses: Workload,
+    images: Workload,
     drivers: Drivers,
     offset: u64,
     /// The latest record of each key that ipam wrote, and vm-placement.
@@ -314,6 +315,10 @@ impl System {
             if [DECISIONS, "wl.vm-placement.out"].contains(&record.stream) {
                 let out = run(&mut self.addresses, self.offset, &record).unwrap();
                 self.keep("ipam", NETWORKS, out, &mut all);
+            }
+            if record.stream == DECISIONS {
+                let out = run(&mut self.images, self.offset, &record).unwrap();
+                self.keep("images", IMAGES, out, &mut all);
             }
         }
     }
@@ -355,9 +360,11 @@ impl System {
 #[test]
 fn a_network_and_a_vm_by_request() {
     let addresses = Module::build("nl-ipam-workload");
+    let images = Module::build("nl-images-workload");
     let mut system = System {
         vms: module().load(SET).unwrap(),
         addresses: addresses.load(&[("lease-seconds", "600")]).unwrap(),
+        images: images.load(&[]).unwrap(),
         drivers: Drivers::default(),
         offset: 0,
         seen: BTreeMap::new(),
@@ -368,10 +375,29 @@ fn a_network_and_a_vm_by_request() {
     let prod = json!({"kind": "private", "subnet": "10.7.0.0/24",
         "pool": ["10.7.0.10", "10.7.0.250"]});
     system.put(asked(1, "p:ann", "network/create", "prod", prod));
+    let id = "ab".repeat(32);
+    let debian = json!({"id": id, "kind": "disk", "length": 8 << 20, "present": "Dw==",
+        "key": "BwcH".repeat(20), "part": 256 << 20, "parts": [id], "upload": "up-1"});
+    system.put(asked(
+        1,
+        "p:ann",
+        "image/create",
+        "public.debian-13",
+        debian,
+    ));
+    let finish = json!({"id": id});
+    system.put(asked(
+        1,
+        "p:ann",
+        "image/finish",
+        "public.debian-13",
+        finish,
+    ));
     let disk = json!({"size_gib": 5});
     system.put(asked(2, "p:ann", "volume/create", "data", disk));
     let web = json!({"vcpus": 1, "memory_mib": 1024, "nics": [{"network": "prod"}],
-        "disks": [{"size_gib": 1, "boot": true}, {"volume": "data"}]});
+        "disks": [{"size_gib": 1, "boot": true, "image": "public/debian-13"},
+            {"volume": "data"}]});
     system.put(asked(3, "p:ann", "vm/create", "web", web));
 
     let entry = system
@@ -392,6 +418,12 @@ fn a_network_and_a_vm_by_request() {
             .unwrap()["vms"],
         json!(["web"])
     );
+    let filled = system.seen.iter().filter(|((output, key), value)| {
+        output == "vm-placement desired"
+            && key.starts_with("storage-local.volume.")
+            && value.contains(&format!("\"image\":\"public/{id}\""))
+    });
+    assert_eq!(filled.count(), 1);
     let data = system.get("vm-placement out", "volume/data").unwrap();
     assert_eq!((&data["vm"], &data["host"]), (&json!("web"), &json!("a")));
 
@@ -441,6 +473,13 @@ fn a_network_and_a_vm_by_request() {
     system.put(asked(5, "p:ann", "vm/delete", "web", body));
     system.put(asked(6, "p:ann", "volume/delete", "data", json!({})));
     system.put(asked(7, "p:ann", "network/delete", "prod", json!({})));
+    system.put(asked(
+        7,
+        "p:ann",
+        "image/delete",
+        "public.debian-13",
+        json!({}),
+    ));
     let left: Vec<_> = system
         .seen
         .iter()
@@ -493,6 +532,19 @@ fn a_large_cluster_stays_far_below_the_limits() {
         all.concat()
     };
     step(&mut workload, network("prod", 3000));
+    // As many images as the library has at most.
+    for n in 0..4_096u64 {
+        let image = json!({"format": 1, "id": format!("{n:064x}"), "kind": "disk",
+            "length": 3u64 << 30, "state": "uploaded"});
+        let record = Record {
+            stream: IMAGES,
+            at: T,
+            key: format!("image/public/debian-{n}"),
+            payload: image.to_string(),
+            publisher: None,
+        };
+        step(&mut workload, record);
+    }
     for host in 0..200 {
         for record in machine(&format!("m{host:03}"), 64, 65_536) {
             step(&mut workload, record);
@@ -500,7 +552,8 @@ fn a_large_cluster_stays_far_below_the_limits() {
     }
     let body = |mib: u64| {
         json!({"vcpus": 2, "memory_mib": mib, "nics": [{"network": "prod"}],
-            "disks": [{"size_gib": 10, "boot": true}, {"size_gib": 20}, {"size_gib": 30}],
+            "disks": [{"size_gib": 10, "boot": true, "image": "public/debian-4095"},
+                {"size_gib": 20}, {"size_gib": 30}],
             "cloud_init": {"user": "ann", "ssh_keys": [KEY, KEY, KEY]}})
     };
     for vm in 0..5_000u64 {

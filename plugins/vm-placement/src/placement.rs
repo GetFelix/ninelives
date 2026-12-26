@@ -90,7 +90,7 @@ pub const TYPES: [&str; 10] = [
 pub fn action(kind: &str, body: &serde_json::Value) -> Option<Result<Action, BodyError>> {
     Some(match kind {
         "ninelives:vm/create@1" => body::vm(body).map(Action::Create),
-        "ninelives:vm/reconfigure@1" => body::vm(body).map(Action::Reconfigure),
+        "ninelives:vm/reconfigure@1" => body::reconfigure(body).map(Action::Reconfigure),
         "ninelives:vm/start@1" => body::start(body).map(|_| Action::Start),
         "ninelives:vm/stop@1" => body::stop(body).map(Action::Stop),
         "ninelives:vm/delete@1" => body::delete(body).map(|d| Action::Delete(d.volumes)),
@@ -130,7 +130,19 @@ pub enum Input {
         vlan: Option<u16>,
         /// The app's copy that the network is of.
         copy: Option<String>,
+        /// What a guest on it sets beside its address, for cloud-init's
+        /// static addressing (guest-leases.md, "cloud-init").
+        addr: Option<NetAddr>,
     },
+    /// ipam leased `address` to the VM's card `nic`, whose MAC is `mac`, or
+    /// has no lease for it (`None`: none yet, refused, or released).
+    Lease {
+        vm: String,
+        nic: u8,
+        lease: Option<([u8; 6], Ipv4Addr)>,
+    },
+    /// An image of the library, by `namespace/name`, or its going.
+    Image { name: String, image: Option<Image> },
     /// storage-local on `host` observed a volume at `length` bytes and
     /// handed to `owner`, or gone.
     Volume {
@@ -149,6 +161,9 @@ pub enum Input {
         here: bool,
         /// Why it isn't as it was asked to be, if the machine refused that.
         why: Option<String>,
+        /// Its guest powered itself off (`"by": "guest"`): taken as a stop,
+        /// so its entry says off and a start turns it on again.
+        guest_off: bool,
     },
     /// vm-qemu on `host` said how far it is with its part of the copy `id`.
     Copied {
@@ -159,6 +174,18 @@ pub enum Input {
     /// storage-local on `host` ended the volume `id`, which is a copy's: its time
     /// was over, or the machine needed the room (0035).
     Ended { host: String, id: String },
+}
+
+/// What the library says of an image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    /// The SHA-256 of its bytes, in hex: what a machine fetches it by.
+    pub id: String,
+    pub length: u64,
+    /// All of it is in the bucket.
+    pub ready: bool,
+    /// It is a disk's bytes, and not a CD's.
+    pub disk: bool,
 }
 
 /// Why a request was refused. Each is final for that request: the person
@@ -185,6 +212,17 @@ pub enum Refusal {
     VolumeExists(String),
     /// No volume of that name.
     NoVolume(String),
+    /// No image of that name or id.
+    NoImage(String),
+    /// The image isn't all there: its upload is under way, or was never finished.
+    ImageNotReady(String),
+    /// The image is a CD's, which no disk is filled from.
+    ImageNotDisk(String),
+    /// The disk is smaller than the image that is to fill it.
+    ImageLarger {
+        image: String,
+        length: u64,
+    },
     /// The volume is attached to this VM.
     Attached {
         volume: String,
@@ -234,6 +272,14 @@ impl std::fmt::Display for Refusal {
             Self::Name => f.write_str("the name is not one this request takes"),
             Self::VolumeExists(v) => write!(f, "a volume named {v} exists"),
             Self::NoVolume(v) => write!(f, "no volume {v}"),
+            Self::NoImage(i) => write!(f, "no image {i}"),
+            Self::ImageNotReady(i) => write!(f, "the image {i} isn't uploaded yet"),
+            Self::ImageNotDisk(i) => write!(f, "the image {i} is a CD's and not a disk's"),
+            Self::ImageLarger { image, length } => write!(
+                f,
+                "the image {image} needs a disk of {} GiB",
+                length.div_ceil(1 << 30)
+            ),
             Self::Attached { volume, vm } => write!(f, "{volume} is attached to {vm}"),
             Self::NotTheirs(v) => write!(f, "{v} isn't its owner's"),
             Self::Apart(a, b) => write!(f, "its volumes are on {a} and {b}"),
@@ -274,6 +320,10 @@ impl Refusal {
             Self::Name => "name",
             Self::VolumeExists(_) => "volume_exists",
             Self::NoVolume(_) => "no_volume",
+            Self::NoImage(_) => "no_image",
+            Self::ImageNotReady(_) => "image_not_ready",
+            Self::ImageNotDisk(_) => "image_not_a_disk",
+            Self::ImageLarger { .. } => "image_larger",
             Self::Attached { .. } => "attached",
             Self::NotTheirs(_) => "not_theirs",
             Self::Apart(..) => "apart",
@@ -478,7 +528,9 @@ struct Vol {
     by: String,
     made: u64,
     bytes: u64,
-    image: Option<String>,
+    /// The image that fills it, as the person named it, and the id that the name
+    /// had then: another image may have the name later.
+    image: Option<(String, String)>,
     /// Its machine: the first VM that used it decided, or the person.
     host: Option<String>,
     /// The VM it was made with, until it is detached from it or attached to
@@ -518,7 +570,7 @@ impl Vol {
         VolumeOut {
             id: self.id.clone(),
             bytes: self.bytes,
-            image: self.image.clone(),
+            image: self.image.as_ref().map(|(name, _)| name.clone()),
             owner: self.by.clone(),
             made: self.made,
             host: self.host.clone(),
@@ -579,8 +631,21 @@ struct Vm {
     copy: Option<OfCopy>,
     /// Why vm-qemu doesn't do what is asked for it.
     refused: Option<String>,
+    /// Its machine said last that its guest powered it off. The driver says so
+    /// until it starts the VM, so only the first time turns it off here.
+    #[serde(default)]
+    guest_off: bool,
+    /// How the last stop was asked for, while the VM is wanted off; a start
+    /// clears it.
+    #[serde(default)]
+    stop: Option<StopAsk>,
     /// What its record says is refused: that, or what is of one of its disks.
     says: Option<String>,
+    /// ipam's lease for each card, by its place: the MAC it was for and the
+    /// address. A card whose lease is for its MAC gets the address as a
+    /// static one in cloud-init.
+    #[serde(default)]
+    leases: BTreeMap<u8, ([u8; 6], Ipv4Addr)>,
 }
 
 impl Vm {
@@ -621,7 +686,7 @@ enum Resolved {
         name: String,
         id: String,
         bytes: u64,
-        image: Option<String>,
+        image: Option<(String, String)>,
     },
     Existing(String),
 }
@@ -678,6 +743,16 @@ struct Net {
     vlan: u16,
     /// The app's copy that it is of.
     copy: Option<String>,
+    #[serde(default)]
+    addr: Option<NetAddr>,
+}
+
+/// A network's prefix length, gateway and DNS servers, as ipam writes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetAddr {
+    pub prefix: u8,
+    pub gateway: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
 }
 
 /// The controller. One for every VM, since a workload per VM would use up
@@ -687,6 +762,9 @@ pub struct Placement {
     clocks: Clocks,
     machines: BTreeMap<String, Machine>,
     networks: BTreeMap<String, Net>,
+    /// The library's images, by `namespace/name`.
+    #[serde(deserialize_with = "crate::sorted::deserialize")]
+    images: BTreeMap<String, Image>,
     #[serde(deserialize_with = "crate::sorted::deserialize")]
     vms: BTreeMap<String, Vm>,
     /// Every volume, by name.
@@ -877,11 +955,40 @@ impl Placement {
                     self.machines.remove(&host);
                 }
             },
-            Input::Network { name, vlan, copy } => match vlan {
+            Input::Lease { vm, nic, lease } => {
+                let had = self.vms.get(&vm).map(|v| v.leases.get(&nic).copied());
+                if let Some(had) = had
+                    && had != lease
+                    && let Some(v) = self.vm_mut(&mut step, &vm)
+                {
+                    match lease {
+                        Some(l) => v.leases.insert(nic, l),
+                        None => v.leases.remove(&nic),
+                    };
+                }
+            }
+            Input::Network {
+                name,
+                vlan,
+                copy,
+                addr,
+            } => match vlan {
                 Some(vlan) => {
-                    let net = Net { vlan, copy };
+                    let net = Net { vlan, copy, addr };
                     let of = net.copy.clone();
                     let was = self.networks.insert(name.clone(), net.clone());
+                    if was.as_ref().map(|w| &w.addr) != Some(&net.addr) {
+                        // Its cards' static addresses in cloud-init change.
+                        let on: Vec<String> = self
+                            .vms
+                            .iter()
+                            .filter(|(_, v)| v.ask.nics.iter().any(|n| n.network == name))
+                            .map(|(vm, _)| vm.clone())
+                            .collect();
+                        for vm in on {
+                            self.touch_vm(&mut step, &vm);
+                        }
+                    }
                     if was != Some(net) {
                         self.rewire(&name, &mut step);
                     }
@@ -892,6 +999,14 @@ impl Placement {
                 None => {
                     self.networks.remove(&name);
                     self.rewire(&name, &mut step);
+                }
+            },
+            Input::Image { name, image } => match image {
+                Some(image) => {
+                    self.images.insert(name, image);
+                }
+                None => {
+                    self.images.remove(&name);
                 }
             },
             Input::Volume {
@@ -906,11 +1021,18 @@ impl Placement {
                 name,
                 here,
                 why,
+                guest_off,
             } => {
                 if let Some(vm) = self.vm_mut(&mut step, &name)
                     && vm.host == host
                 {
                     vm.refused = why;
+                    // As a stop asked of the machine: the entry follows what
+                    // the guest did, and a start is a change again (F6).
+                    if guest_off && !vm.guest_off && vm.phase == Phase::Live {
+                        vm.on = false;
+                    }
+                    vm.guest_off = guest_off;
                     if let Phase::Deleting { gone, .. } = &mut vm.phase {
                         *gone = !here;
                     }
@@ -1006,9 +1128,13 @@ impl Placement {
             _ if cloning => Err(Refusal::NotReady(name.clone())),
             Action::Reconfigure(ask) => self.reconfigure(&cause, &name, ask, step),
             Action::Start | Action::Stop(_) => {
-                let on = matches!(action, Action::Start);
+                let stop = match action {
+                    Action::Stop(ask) => Some(ask),
+                    _ => None,
+                };
                 if let Some(vm) = self.vm_mut(step, &name) {
-                    vm.on = on;
+                    vm.on = stop.is_none();
+                    vm.stop = stop;
                 }
                 Ok(Outcome::Changed)
             }
@@ -1167,14 +1293,44 @@ impl Placement {
                     free
                 }
             };
+            let bytes = body::gib(d.size_gib.unwrap_or(0));
             disks.push(Resolved::New {
                 name,
                 id: format!("v{offset:x}-d{i}"),
-                bytes: body::gib(d.size_gib.unwrap_or(0)),
-                image: d.image.clone(),
+                bytes,
+                image: self.fill(d.image.as_deref(), bytes)?,
             });
         }
         Ok((disks, host))
+    }
+
+    /// The image that is to fill a volume of `bytes`, with its id. It is named by
+    /// `namespace/name`, or by `namespace/id`.
+    fn fill(&self, image: Option<&str>, bytes: u64) -> Result<Option<(String, String)>, Refusal> {
+        let Some(name) = image else { return Ok(None) };
+        let by_id = || {
+            let (ns, id) = name.split_once('/')?;
+            let mut all = self.images.iter();
+            let is = |(n, i): &(&String, &Image)| {
+                i.id == id && n.split_once('/').is_some_and(|(of, _)| of == ns)
+            };
+            all.find(is).map(|(_, i)| i)
+        };
+        let found = self.images.get(name).or_else(by_id);
+        let i = found.ok_or_else(|| Refusal::NoImage(name.to_owned()))?;
+        if !i.ready {
+            return Err(Refusal::ImageNotReady(name.to_owned()));
+        }
+        if !i.disk {
+            return Err(Refusal::ImageNotDisk(name.to_owned()));
+        }
+        if i.length > bytes {
+            return Err(Refusal::ImageLarger {
+                image: name.to_owned(),
+                length: i.length,
+            });
+        }
+        Ok(Some((name.to_owned(), i.id.clone())))
     }
 
     /// What `disks` add to a machine: the new volumes, and those not placed
@@ -1269,7 +1425,7 @@ impl Placement {
             host: host.clone(),
             owner: by,
             made: cause.offset,
-            on: true,
+            on: ask.start,
             epoch: 0,
             vars_file: File::default(),
             disks: disks.iter().map(|d| d.name().to_owned()).collect(),
@@ -1280,7 +1436,10 @@ impl Placement {
             written: None,
             copy: None,
             refused: None,
+            guest_off: false,
+            stop: None,
             says: None,
+            leases: BTreeMap::new(),
             ask,
         };
         let next_mac = self.cards(&mut vm, &[], &vlans);
@@ -1500,6 +1659,10 @@ impl Placement {
             );
         }
         let bytes = body::gib(ask.size_gib);
+        let image = match self.fill(ask.image.as_deref(), bytes) {
+            Ok(image) => image,
+            Err(why) => return refused(cause, Of::Volume, name, why, Vec::new()),
+        };
         // Placed now only when the person says where. Its file is made with
         // the first VM that uses it, since a file always has a VM.
         let (host, passed) = match &ask.on {
@@ -1531,7 +1694,7 @@ impl Placement {
                 by,
                 made: cause.offset,
                 bytes,
-                image: ask.image,
+                image,
                 host: host.clone(),
                 made_for: None,
                 attached: None,
@@ -1626,7 +1789,7 @@ impl Placement {
                         host,
                         owner,
                         v.bytes,
-                        v.image.as_deref(),
+                        v.image.as_ref(),
                         v.of_try.as_deref(),
                     )),
                 });
@@ -1917,7 +2080,9 @@ impl Placement {
         } else {
             // Its new disks are on their way. A start or stop does not wait
             // for them: it is written at once, on the spec the VM has.
-            vm.written.as_deref().and_then(|w| with_power(w, vm.on))
+            vm.written
+                .as_deref()
+                .and_then(|w| with_power(w, vm.on, vm.stop))
         };
         let Some(entry) = entry.filter(|e| vm.written.as_ref() != Some(e)) else {
             return;
@@ -2001,12 +2166,41 @@ impl Placement {
                     .unwrap_or_default(),
             })
             .collect();
-        spec(name, vm, &ids)
+        spec(name, vm, &ids, &[])
     }
 
     /// The VM's entry, in the form vm-driver reads (`wire::vm_desired`).
     fn vm_entry(&self, name: &str, vm: &Vm) -> Result<String, String> {
-        vm_entry(name, vm, &self.ids(vm.disks.iter().map(String::as_str)))
+        let ids = self.ids(vm.disks.iter().map(String::as_str));
+        vm_entry(name, vm, &ids, &self.addressing(vm))
+    }
+
+    /// Each card's addressing in cloud-init: its lease as a static address
+    /// once ipam has given one for its MAC on a network whose prefix is
+    /// known, DHCP until then (guest-leases.md, "cloud-init").
+    fn addressing(&self, vm: &Vm) -> Vec<Addressing> {
+        vm.ask
+            .nics
+            .iter()
+            .zip(&vm.nics)
+            .enumerate()
+            .map(|(i, (ask, (mac, _)))| {
+                let lease = u8::try_from(i).ok().and_then(|i| vm.leases.get(&i));
+                let addr = self
+                    .networks
+                    .get(&ask.network)
+                    .and_then(|n| n.addr.as_ref());
+                match (lease, addr) {
+                    (Some((for_mac, address)), Some(a)) if for_mac == mac => Addressing::Static {
+                        address: *address,
+                        prefix: a.prefix,
+                        gateway: a.gateway,
+                        dns: a.dns.clone(),
+                    },
+                    _ => Addressing::Dhcp,
+                }
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -2028,6 +2222,12 @@ impl Placement {
             self.vms.len(),
             self.vols.len(),
         ]
+    }
+
+    /// The VM's entry as last written for its machine.
+    #[cfg(test)]
+    pub(crate) fn vm_entry_of(&self, vm: &str) -> Option<String> {
+        self.vms.get(vm).and_then(|v| v.written.clone())
     }
 
     /// The machine a VM is on, if the controller knows the VM.
@@ -2077,11 +2277,13 @@ fn volume_entry(
     host: &str,
     owner: &str,
     bytes: u64,
-    image: Option<&str>,
+    image: Option<&(String, String)>,
     of_try: Option<&str>,
 ) -> Vec<u8> {
     let mut v = json!({"format": 1, "host": host, "owner": owner, "length": bytes});
-    for (name, value) in [("image", image), ("try", of_try)] {
+    // As storage-local fetches it: in the namespace, by its id.
+    let image = image.and_then(|(name, id)| Some(format!("{}/{id}", name.split_once('/')?.0)));
+    for (name, value) in [("image", image.as_deref()), ("try", of_try)] {
         if let (Some(value), Some(map)) = (value, v.as_object_mut()) {
             map.insert(name.to_owned(), json!(value));
         }
@@ -2136,7 +2338,13 @@ fn serial(asked: Option<&str>, volume: &str, id: &str) -> String {
 
 /// The spec vm-qemu will be given, with each disk's volume name and id,
 /// checked as the driver checks it.
-fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, String> {
+/// `addressing` is each card's, by its place; a card past its end gets DHCP.
+fn spec(
+    name: &str,
+    vm: &Vm,
+    disks: &[(String, String)],
+    addressing: &[Addressing],
+) -> Result<VmSpec, String> {
     let id = VmId::new(name).map_err(|e| e.to_string())?;
     let nics = vm
         .nics
@@ -2156,7 +2364,11 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
             .iter()
             .zip(&vm.ask.disks)
             .map(|((volume, id), d)| Disk {
-                bus: Bus::Virtio,
+                bus: match d.bus {
+                    body::BusAsk::Virtio => Bus::Virtio,
+                    body::BusAsk::Scsi => Bus::Scsi,
+                    body::BusAsk::Sata => Bus::Sata,
+                },
                 source: Source::Volume(id.clone()),
                 serial: serial(d.serial.as_deref(), volume, id),
                 read_only: d.read_only,
@@ -2164,9 +2376,14 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
             })
             .collect(),
         nics,
-        // The request has no field for either yet (#341, piece 3).
-        firmware: Firmware::Uefi {
-            vars: vm.vars.clone(),
+        // A VM with BIOS keeps its variable store's volume all the same, so
+        // a reconfigure can turn it to UEFI and back; the entry names it
+        // only for UEFI.
+        firmware: match vm.ask.firmware {
+            body::FirmwareAsk::Uefi => Firmware::Uefi {
+                vars: vm.vars.clone(),
+            },
+            body::FirmwareAsk::Bios => Firmware::Bios,
         },
         cloud_init: vm.ask.cloud_init.as_ref().map(|c| CloudInit {
             user: c.user.clone(),
@@ -2176,7 +2393,9 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
                 .copy
                 .as_ref()
                 .and_then(|copy| VmId::new(&copy.instance).ok()),
-            networks: vm.nics.iter().map(|_| Addressing::Dhcp).collect(),
+            networks: (0..vm.nics.len())
+                .map(|i| addressing.get(i).cloned().unwrap_or(Addressing::Dhcp))
+                .collect(),
         }),
         // The create body's `app` (app-runner.md) comes with admission's
         // checks of it (#504).
@@ -2187,19 +2406,37 @@ fn spec(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<VmSpec, Strin
 }
 
 /// The VM's entry, in the form vm-driver reads (`wire::vm_desired`).
-fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, String> {
-    let s = spec(name, vm, disks)?;
+fn vm_entry(
+    name: &str,
+    vm: &Vm,
+    disks: &[(String, String)],
+    addressing: &[Addressing],
+) -> Result<String, String> {
+    let s = spec(name, vm, disks, addressing)?;
     let disks: Vec<_> = s
         .disks
         .iter()
-        .map(|d| match &d.source {
-            Source::Volume(v) => {
-                json!({"volume": v, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
+        .map(|d| {
+            let mut disk = match &d.source {
+                Source::Volume(v) => {
+                    json!({"volume": v, "serial": d.serial, "read_only": d.read_only, "boot": d.boot})
+                }
+                Source::Image { id, namespace } => json!({
+                    "image": id, "namespace": namespace, "serial": d.serial,
+                    "read_only": d.read_only, "boot": d.boot
+                }),
+            };
+            // Virtio is what an entry without a bus means, so a VM's entry
+            // reads as it did before there was a choice.
+            let bus = match d.bus {
+                Bus::Virtio => None,
+                Bus::Scsi => Some("scsi"),
+                Bus::Sata => Some("sata"),
+            };
+            if let (Some(bus), Some(map)) = (bus, disk.as_object_mut()) {
+                map.insert("bus".to_owned(), json!(bus));
             }
-            Source::Image { id, namespace } => json!({
-                "image": id, "namespace": namespace, "serial": d.serial,
-                "read_only": d.read_only, "boot": d.boot
-            }),
+            disk
         })
         .collect();
     let nics: Vec<_> = s
@@ -2214,8 +2451,24 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         "disks": disks,
         "nics": nics,
     });
+    if let (Firmware::Bios, Some(map)) = (&s.firmware, spec.as_object_mut()) {
+        map.remove("vars");
+        map.insert("firmware".to_owned(), json!("bios"));
+    }
     if let (Some(c), Some(map)) = (&s.cloud_init, spec.as_object_mut()) {
-        let networks: Vec<_> = c.networks.iter().map(|_| json!({"dhcp": true})).collect();
+        let networks: Vec<_> = c
+            .networks
+            .iter()
+            .map(|a| match a {
+                Addressing::Dhcp => json!({"dhcp": true}),
+                Addressing::Static {
+                    address,
+                    prefix,
+                    gateway,
+                    dns,
+                } => json!({"address": format!("{address}/{prefix}"), "gateway": gateway, "dns": dns}),
+            })
+            .collect();
         let mut told = json!({"user": c.user, "ssh_keys": c.ssh_keys,
             "host_name": c.host_name, "networks": networks});
         if let (Some(instance), Some(told)) = (&c.instance, told.as_object_mut()) {
@@ -2223,19 +2476,47 @@ fn vm_entry(name: &str, vm: &Vm, disks: &[(String, String)]) -> Result<String, S
         }
         map.insert("cloud_init".to_owned(), told);
     }
-    Ok(json!({"format": 1, "power": power(vm.on), "spec": spec}).to_string())
+    let mut entry = json!({"format": 1, "power": power(vm.on), "spec": spec});
+    set_stop(&mut entry, vm.on, vm.stop);
+    Ok(entry.to_string())
+}
+
+/// The stop's way and time beside an off power, only when it asked for one
+/// (vm-qemu's reconcile): an ordinary stop's entry stays as every driver
+/// reads it.
+fn set_stop(entry: &mut serde_json::Value, on: bool, stop: Option<StopAsk>) {
+    let Some(map) = entry.as_object_mut() else {
+        return;
+    };
+    match stop.filter(|s| !on && s.told()) {
+        Some(s) => {
+            // Written out here: the ask is in the state too, whose snapshots
+            // have no names, so serde must write each of its fields there.
+            let mut stop = serde_json::Map::new();
+            stop.insert("how".to_owned(), json!(s.how));
+            if let Some(within) = s.within_s {
+                stop.insert("within_s".to_owned(), within.into());
+            }
+            map.insert("stop".to_owned(), stop.into());
+        }
+        None => {
+            map.remove("stop");
+        }
+    }
 }
 
 fn power(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
-/// `entry`, a VM's entry as [`vm_entry`] wrote it, with its power set.
-fn with_power(entry: &str, on: bool) -> Option<String> {
+/// `entry`, a VM's entry as [`vm_entry`] wrote it, with its power and stop
+/// set.
+fn with_power(entry: &str, on: bool, stop: Option<StopAsk>) -> Option<String> {
     let mut entry: serde_json::Value = serde_json::from_str(entry).ok()?;
     entry
         .as_object_mut()?
         .insert("power".to_owned(), json!(power(on)));
+    set_stop(&mut entry, on, stop);
     Some(entry.to_string())
 }
 

@@ -11,16 +11,17 @@ publish = false
 # SHA-256 for ids and parts; X25519, HKDF and ChaCha20-Poly1305 for the
 # sealed link answers. The cryptography vm-backup, the join and the issuer
 # already carry.
-ring = { version = "0.17.14", default-features = false }
+ring = { version = "0.17.14", default-features = false, optional = true }
 # A qcow2's compressed clusters are raw deflate.
-miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"], optional = true }
 # Flattening a container image (app-runner.md): its manifests and config
 # are JSON, its layers tar, gzip or zstd. Pure Rust, so fx builds them on
 # macOS too; gzip through miniz_oxide, which the qcow2 reader uses.
 # Only with the `flat` feature: no cluster machine parses a container image
 # (app-runner.md, R1), so the crates storage-local and nl-backup build carry
 # none of it.
-serde_json = { version = "1.0.157", optional = true }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"], optional = true }
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"], optional = true }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"], optional = true }
 ruzstd = { version = "0.9.1", optional = true }
 
@@ -29,7 +30,13 @@ name = "flatten"
 required-features = ["flat"]
 
 [features]
-flat = ["dep:serde_json", "dep:flate2", "dep:ruzstd"]
+default = ["bytes"]
+# Reading, sealing and checking an image's bytes. A workload that keeps the
+# records goes without.
+bytes = ["dep:ring", "dep:miniz_oxide"]
+# The controller over the records, and the requests about images.
+library = ["dep:serde", "dep:serde_json"]
+flat = ["bytes", "dep:serde_json", "dep:flate2", "dep:ruzstd"]
 
 [lints]
 workspace = true

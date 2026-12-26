@@ -18,10 +18,18 @@ client, `fx` or Mission Control, holds no right of its own and calls nobody. Wha
 carries a request out, felixd, `vm-placement`, the address controller, `nl-ops` or
 the `library` and `alerts` programs, reads accepted decisions and nothing else. The
 policy shares that stream with every workload, which felixd's own module does not.
-It shows nobody more: who may submit a request may read the decisions. It shares
-`wl.ipam.out` and `wl.vm-placement.out` too, which each of the two controllers reads
-of the other: a workload that doesn't exist yet has no owner, so without them neither
-could be started first.
+It shows nobody more: who may submit a request may read the decisions.
+Apart from its own and its owner's workload streams, a workload that somebody
+asks for reads no other stream there: the rest of `system` is what the machines
+say of everybody's VMs, volumes and networks.
+
+The cluster's own programs do read it, and each other's outputs. felixd runs
+nothing in a namespace with admission but what admission accepted, so an operator
+starts them by a request too, and the policy has a table of them
+(`PROGRAMS`): the id each runs under, the streams it may read and the effects it
+may ask for. The id is what the rule goes by. Whoever asked first owns an id for
+good, and an operator asks for these when the cluster is set up, before anybody
+else holds a right in `system`. When that operator goes, the programs stay.
 
 felixd's own module decides requests about workloads. This one is built from the
 same code (`felixd_core::admission`), decides those the same way, and has a table
@@ -36,8 +44,8 @@ felixd's to this one by an upgrade of its module, `felixd run --id admission
 - **Say whether there is room.** Room changes between the decision and the act.
 - **Carry anything out,** or know whether it was.
 - **Keep who holds which grant.** That is Felix's, and a copy of it is on the log.
-- **Decide an app's update.** It changes workloads that run, which felixd takes no
-  request for yet ([apps.md](apps.md#open-questions)).
+- **Decide a change of a program that runs.** An app's update that has one is refused:
+  felixd takes no request for it yet ([apps.md](apps.md#open-questions)).
 - **Quotas.** They are planned here, since it knows who made what
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). None is
   built.
@@ -65,16 +73,30 @@ the other side takes.
 | `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
 | `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from | `nl-vm-placement` |
+| `image/create`, `image/finish`, `image/upload-links` | `image.upload` | | `nl-vm-images` |
+| `image/delete`, `image/delete-link` | `image.delete` | | `nl-vm-images` |
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |
-| `app/start`, `app/stop` | `app.start`, `app.stop` | Those of each item, by its own type | `nl-library` |
+| `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
+| `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
 `ask.vm.create=.*` is every VM, and `ask.vm.create=web-.*` each whose name begins
-with `web-`. An image is written `<namespace>.<id>`. A grant on all machines is
+with `web-`. An image is written `<namespace>_<name>`, or
+`<namespace>_<id>` where it is asked for by its id, so `ask.image.read=public_.*` is all of
+`public`. A `.` in a pattern is any character: with one between the two, that grant would
+reach `public-2` too. A grant on all machines is
 one that reaches the key `_every`, which no machine can be called.
+
+`workload.run` is on `<namespace>.<id>`. A program that this admission accepts runs in
+its own namespace, `system`, so on core machines, beside the controllers. Only an
+operator holds `workload.run=system..*`, and anybody else's app has VMs alone. Decision
+0036, proposed, has one admission for every namespace, so that an app's programs run
+where people's programs do. A request for a workload by itself is felixd's own form and
+asks for no grant yet: that takes a change in felixd, and no cluster should run this
+admission before it.
 
 ### An app
 
@@ -93,6 +115,13 @@ act on theirs without knowing of apps.
   time it is made now, and otherwise `vm-placement` answers `exists` to the first
   and does the second.
 
+- `app/update` starts and stops nothing by itself. All that it will do is tried, and
+  undone again, so that it is refused now if a step would be. Then `apps` asks for its
+  steps one by one. Each is taken once, in its order, and only for the update that is
+  under way.
+- A step is decided as whoever asked for the update, with their grants of that moment.
+  Somebody who lost a grant since has the update go back.
+
 ### Refusals
 
 `reason` is felixd's: `no_grant`, `unknown_type`, `invalid_id`, `unreadable`,
@@ -101,7 +130,7 @@ act on theirs without knowing of apps.
 | Word | When |
 |---|---|
 | `invalid_body`, `invalid_key` | It doesn't read, or has a field nothing here knows. A request never means less than the person asked |
-| `not_supported` | The form has room for it and nothing does it yet: a forced stop, a limit on a stop, a volume from a snapshot or with two copies. Somebody who asked would believe it was done |
+| `not_supported` | The form has room for it and nothing does it yet: a volume from a snapshot or with two copies. Somebody who asked would believe it was done |
 | `changed_since` | A later request about the key was accepted than the one in `if` |
 | `one_at_a_time`, `past` | A machine: [below](#invariants). Its deadline has passed |
 | `exists`, `no_such`, `not_running`, `another_entry`, … | An app, a library entry or an alert rule: these are admission's decisions and nothing else, so it knows ([apps.md](apps.md#starting-and-stopping), [library.md](library.md#requests)) |

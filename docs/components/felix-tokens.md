@@ -30,7 +30,7 @@ tenant this exchanges into, is [formation.md](formation.md).
 |---|---|---|---|---|---|---|
 | broker | `renew-broker` | Broker control-plane client (`cp-client.pem`) | `felix-controlplane` | `credentials/broker/node.jwt` (`FELIX_NODE_TOKEN_FILE`) | `credentials/broker/node-refresh.jwt` (`FELIX_NODE_REFRESH_TOKEN_FILE`) | The broker |
 | felixd | `renew-felixd` | felixd client (`client.pem`) | `felix-broker` | `credentials/felixd/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/felixd/refresh.jwt` (`FELIXD_REFRESH_TOKEN_FILE`) | felixd ([felixd#276](https://github.com/GetFelix/felixd/issues/276), released) |
-| credentials, figures, tunnel, vm-qemu, storage-local, guest-dhcp, felixd-system (which has [two](#two-tokens-for-one-service)) | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
+| credentials and felixd-system (which have [two](#two-tokens-for-one-service)), figures, tunnel, vm-qemu, storage-local, guest-dhcp | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
 
 The control plane holds no Felix principal and gets no token. The
 renewal design already says the broker's helper connects to the issuer
@@ -57,7 +57,13 @@ for each, on one certificate:
 `renew-felixd-system` refreshes both, since felixd refreshes only its broker
 token and there is no use in two that take turns.
 
-Decided: one principal, in two groups. felixd's own setup keeps a node and
+`nl-credentials` has two in the same way: it reads the tenant's rules at the control
+plane on its own machine ([credentials.md](credentials.md#which-machines-are-core)), with
+`credentials/credentials/control.jwt` and `control-refresh.jwt`. Felix ties a refresh
+token to one audience and answers 400 to a refresh for another, so one chain can't serve
+both. An assertion buys either.
+
+Decided: `felixd-system` is one principal, in two groups. felixd's own setup keeps a node and
 admission on two principals, so that a node that is broken into can't write
 what admission alone may. In `system` every node is a core machine that runs
 admission when its turn comes, so the one process would hold both credentials
@@ -164,7 +170,7 @@ Added to the renewal design's [Privileges](renew.md#privileges):
 
 | | |
 |---|---|
-| Landlock write | The two token files are in `$DATA/credentials/<service>`, which it already writes |
+| Landlock write | The token files are in `$DATA/credentials/<service>`, which it already writes |
 | Network | TCP to the control plane's API port (8443), beside the issuer's 7443 |
 | Seccomp | No new calls: the exchange is the same TLS client as Assert |
 

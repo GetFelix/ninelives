@@ -17,8 +17,8 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Context as _, Result, bail};
 use nl_vm_qemu::{
-    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Qemu, Source, VmId,
-    VmSpec,
+    Addressing, App, Bus, CloudInit, Desired, Disk, Firmware, Mac, Nic, Power, Qemu, Source, Stop,
+    VmId, VmSpec,
 };
 use serde::Deserialize;
 
@@ -104,6 +104,26 @@ fn host_entry(bytes: &[u8]) -> Result<HostEntry> {
 enum PowerWire {
     On,
     Off,
+}
+
+/// The longest a stop may give a guest to power down: an hour.
+pub const MAX_STOP_S: u32 = 3600;
+
+/// vm/stop@1's `how` and `within_s`, which vm-placement writes beside an
+/// off power only when the stop asked for either.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopWire {
+    how: HowWire,
+    #[serde(default)]
+    within_s: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum HowWire {
+    Clean,
+    Forced,
 }
 
 /// `uefi` where the entry says nothing, as every entry did before there was
@@ -217,6 +237,8 @@ struct VmEntry {
     format: u32,
     power: PowerWire,
     spec: SpecWire,
+    #[serde(default)]
+    stop: Option<StopWire>,
 }
 
 fn mac(s: &str) -> Result<Mac> {
@@ -339,6 +361,18 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
     };
     spec.check()
         .map_err(|e| anyhow::anyhow!("VM {}: {e}", id.as_str()))?;
+    let stop = match e.stop {
+        None => Stop::default(),
+        Some(s) => {
+            if s.within_s.is_some_and(|w| w > MAX_STOP_S) {
+                bail!("VM {}: a stop's within_s is over {MAX_STOP_S}", id.as_str());
+            }
+            Stop {
+                forced: matches!(s.how, HowWire::Forced),
+                within_ms: s.within_s.map(|w| u64::from(w).saturating_mul(1000)),
+            }
+        }
+    };
     Ok(Desired {
         version,
         power: match e.power {
@@ -346,6 +380,7 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             PowerWire::Off => Power::Off,
         },
         spec,
+        stop,
     })
 }
 
@@ -353,9 +388,18 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
 /// version it runs, and whether anything of it is on this machine (`here`:
 /// a QEMU, a fence or open volumes), which the placement controller waits
 /// for to be false before it deletes the VM's volumes. `stands` says that it is
-/// a copy's and stands still for want of room (0035), as `"paused": "room"`. No times: when
-/// something was seen is the log's order.
-pub fn status(qemu: Qemu, here: bool, stands: bool) -> serde_json::Value {
+/// a copy's and stands still for want of room (0035), as `"paused": "room"`;
+/// `full`, that a write failed with no room on the machine and QEMU holds the
+/// guest still until there is (`"paused": "disk-full"`); `by_guest`, that its
+/// guest powered itself off (`"by": "guest"`), which vm-placement takes as a
+/// stop. No times: when something was seen is the log's order.
+pub fn status(
+    qemu: Qemu,
+    here: bool,
+    stands: bool,
+    full: bool,
+    by_guest: bool,
+) -> serde_json::Value {
     use serde_json::json;
     let mut v = match qemu {
         Qemu::Absent => json!({ "state": "stopped" }),
@@ -368,8 +412,13 @@ pub fn status(qemu: Qemu, here: bool, stands: bool) -> serde_json::Value {
     };
     if let Some(map) = v.as_object_mut() {
         map.insert("here".to_owned(), json!(here));
-        if stands {
+        if full {
+            map.insert("paused".to_owned(), json!("disk-full"));
+        } else if stands {
             map.insert("paused".to_owned(), json!("room"));
+        }
+        if by_guest {
+            map.insert("by".to_owned(), json!("guest"));
         }
     }
     v

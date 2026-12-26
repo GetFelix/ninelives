@@ -62,6 +62,9 @@ pub(crate) enum Command {
     Import(Box<crate::import::Ask>),
     /// `fx cluster token|init`: an operator's Felix tokens, and `felixd init`.
     Cluster(Box<crate::cluster::Cluster>),
+    /// `fx grant`, `fx grant list` or `fx revoke`: who may ask admission
+    /// for what, as Felix rules at the control plane.
+    Grant(Box<crate::grants::Grants>),
     /// `fx node replace`: a preview with no settings, or with `--yes` a run
     /// of the issuer's steps.
     Replace(Box<crate::replace::Ask>),
@@ -104,6 +107,9 @@ pub(crate) enum Command {
     Typed(Box<crate::typed::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx undo --dry-run`: what putting a VM, a network or a volume back
+    /// would do. It reads only.
+    Undo(Box<crate::undo::Given>),
     Run {
         /// The component file's path, as given.
         module: String,
@@ -118,9 +124,17 @@ pub(crate) enum Command {
         json: bool,
         conn: Box<Conn>,
     },
+    Stop {
+        /// The workload to stop, `/proc/<id>`.
+        path: String,
+        /// How long to wait for admission's decision and its spec record.
+        wait: Duration,
+        json: bool,
+        conn: Box<Conn>,
+    },
 }
 
-/// How long `fx run` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
+/// How long `fx run`, `fx stop` and `fx library start` wait for admission, and `fx bind` and `fx unbind` for
 /// the name service, unless `--wait-secs` says otherwise.
 pub(crate) const WAIT_SECS: u64 = 60;
 
@@ -143,6 +157,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [settings]
        fx run <module> --in <path>... --as /proc/<id> [--set <name>=<value>]...
              [--wait-secs <n>] [--json] [settings]
+       fx stop /proc/<id> [--wait-secs <n>] [--json] [settings]
        fx library list [--built-in] [--json] [settings]
        fx library show <publisher>/<name> [--built-in] [--json] [settings]
        fx library start <publisher>/<name> --as <app> [--set <id>=<value>]...
@@ -164,10 +179,12 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--gateway <ip>|--no-gateway] [--dns <ip>...|--no-dns] [--vlan <n>]
              [--wait-secs <n>] [--json] [settings]
        fx network delete <name> [--wait-secs <n>] [--json] [settings]
-       fx network attach|detach <network> <vm> [--wait-secs <n>] [--json]
-             [settings]
+       fx network attach <network> <vm> [--address <ip>] [--wait-secs <n>]
+             [--json] [settings]
+       fx network detach <network> <vm> [--wait-secs <n>] [--json] [settings]
        fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
-             [--image <namespace>/<id>] [--network <network>]... [--label <label>]...
+             [--image <namespace>/<id>] [--network <network>[=<ip>]]...
+             [--label <label>]...
              [--user <name> [--ssh-key <file>]... [--host-name <name>]]
              [--wait-secs <n>] [--json] [settings]
        fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
@@ -179,6 +196,8 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
              [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
+             --dry-run [--max-inputs <n>] [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -196,6 +215,11 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx cluster init --felixd <path> --admission <path> --brokers <list>
              --server-name <name> [--namespace <ns>] [--replication-factor <n>]
              [--yes] [--token-dir <dir>] issuer settings control plane settings
+       fx grant <principal|role:name> <grant> <name-pattern> [--yes] [--json]
+             control plane settings
+       fx grant list [<principal|role:name>] [--json] control plane settings
+       fx revoke <principal|role:name> <grant> <name-pattern> [--yes] [--json]
+             control plane settings
        fx node replace <id> --role <core|storage|worker> --reason <text>
              [--keep-evidence] [--retire] [--json]
              [--yes [--cut-off] issuer settings [control plane settings]]
@@ -284,6 +308,13 @@ who may read the cluster's specs can read a setting, so it is no place for a
 secret. Everything else is felixd's default, so it refuses a workload whose spec
 sets more, or that has output from another module, inputs or settings.
 
+stop asks the cluster to stop workload <id>, and waits as run does. It sends
+the request that admission last accepted for the workload again, to be
+stopped, and nothing else. Its streams stay, so run with the same module,
+inputs and settings goes on from where it stopped. Only its owner or an
+operator may stop it; one of the cluster's own programs, or one that an
+operator wrote past admission, only an operator.
+
 library shows the workload library, ready-made workloads that need settings
 and no code. list prints every entry, and show what one reads and every
 setting it takes. The entries are the cluster's own, from the library
@@ -353,6 +384,27 @@ make-token writes the new token's config, padded to a config partition, to
 --out, a new file only you can read; it holds the token's secret. The issuer
 logs every command with your name.
 
+grant lets a person, by the principal fx login prints, or a role assigned to
+people ask admission for something: vm.create, vm.reconfigure, vm.start,
+vm.stop, vm.delete, volume.create, volume.grow, volume.delete,
+volume.attach, network.create, network.change, network.delete,
+network.attach, network.lan, network.vlan, image.read, image.upload,
+image.delete, node.reboot, node.poweroff, node.view, library.offer,
+app.start, app.stop, app.update, alert.set, alert.delete or workload.run,
+on the names <name-pattern> matches: web-1 is that one, web-.* each that
+begins web-, and .* every one ('.' is any one character). An image is
+<namespace>_<name>, such as default_web-.*, and a program <namespace>.<id>.
+It is one Felix rule, publish on
+system.sys/ask.<grant>=<name-pattern>, which admission reads; an identity
+provider's group is refused, since admission counts no grant a group holds.
+revoke removes that rule and nothing else, and Felix ends the sessions of
+whom it reaches, who sign in again; it refuses when a group reaches it,
+since Felix would then end every session in the tenant. Without --yes each
+prints the rule and sends nothing. grant list shows every grant, or those
+one principal or role holds and through which role. All three take an
+operator's control plane token (fx cluster token --audience controlplane)
+and the control plane settings below.
+
 node replace lists, in order, every step that replaces a machine believed
 compromised: cutting it off, revoking it at the issuer and the control plane,
 rotating what it could reach, the wipe and the rejoin under a new id, with the
@@ -406,8 +458,9 @@ Issuer settings, for fx issuer and fx node replace --yes, each required:
 
 Control plane settings, for fx issuer make-token, which first grants the new
 node what only it may do (its broker its node, a worker's drivers their claim
-on it), for fx issuer remove-operator --yes, which then revokes the operator's Felix
-principal, and for fx node replace --yes: --control-plane <host:port>
+on it), for fx issuer remove-operator --yes, which then revokes the operator's
+Felix principal, for fx node replace --yes, and for fx grant and fx revoke:
+--control-plane <host:port>
 (FX_CONTROL_PLANE), whose host is the name on its certificate, with
 --tenant, --token-file and --ca-file above, and --cert-file and --key-file
 when it asks for a certificate.
@@ -424,15 +477,16 @@ FX_BROKERS, FX_SERVER_NAME, FX_NAMESPACE); without --yes it prints what it
 would run and the two files' SHA-256.
 
 Exit status: 0 when the walk reached its end, the state was rebuilt, the
-comparison ran, whatever it found, the workload was accepted and recorded,
+comparison ran, whatever it found, the workload was accepted and recorded, or
+its stop was, or it was stopped already,
 the name service accepted the request, ls or cat showed the path, or library
 showed its entries; 1 when
 any stopped early, or ls or cat found nothing bound or no name service, or
 cat's stream or cache entry is not there, or the request was rejected, not
 settled in time or may have been published with its answer lost, or
 admission or the name service does not run, or the cluster is not ready for
-the entry library start was given, or the issuer answered refused or not
-found; 2 for a usage, settings or connection error, a module, an entry or a
+the entry library start was given, the issuer answered refused or not
+found, or revoke found no such rule; 2 for a usage, settings or connection error, a module, an entry or a
 name request refused before anything was written, a write Felix refused, or
 an issuer answer that breaks the protocol.
 ";
@@ -454,6 +508,7 @@ pub(crate) fn parse(
         Some("at") => "at",
         Some("what-if") => "what-if",
         Some("run") => "run",
+        Some("stop") => "stop",
         Some("issuer") => return parse_issuer(args.as_slice(), env),
         Some("cluster") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
@@ -462,7 +517,15 @@ pub(crate) fn parse(
             return crate::cluster::parse(args.as_slice(), env)
                 .map(|c| Command::Cluster(Box::new(c)));
         }
+        Some(word @ ("grant" | "revoke")) => {
+            if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
+                return Ok(Command::Help);
+            }
+            return crate::grants::parse(args.as_slice(), word == "revoke", env)
+                .map(|g| Command::Grant(Box::new(g)));
+        }
         Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("undo") => return crate::undo::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
@@ -546,7 +609,7 @@ pub(crate) fn parse(
                     .filter(|n| (1..=crate::cat::MAX_LAST).contains(n))
                     .ok_or("--last is 1 to 1000")?,
             );
-        } else if matches!(command, "run" | "bind" | "unbind") && arg == "--wait-secs" {
+        } else if matches!(command, "run" | "stop" | "bind" | "unbind") && arg == "--wait-secs" {
             let value = args.next().ok_or("--wait-secs needs a value")?;
             if wait_secs.is_some() {
                 return Err("--wait-secs given twice".to_owned());
@@ -626,6 +689,8 @@ pub(crate) fn parse(
                     .to_owned(),
             );
         }
+        ("stop", [path]) => Shape::Stop(path.clone()),
+        ("stop", _) => return Err("give one workload, such as fx stop /proc/stats".to_owned()),
         ("what-if", _) => {
             return Err(
                 "give fx what-if <module> /proc/<id>, such as fx what-if policy.wasm /proc/scheduler"
@@ -680,6 +745,12 @@ pub(crate) fn parse(
             path,
             inputs,
             settings: GuestSettings::try_from(set).map_err(|why| format!("--set: {why}"))?,
+            wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
+            json,
+            conn,
+        },
+        Shape::Stop(path) => Command::Stop {
+            path,
             wait: Duration::from_secs(wait_secs.unwrap_or(WAIT_SECS)),
             json,
             conn,
@@ -1068,6 +1139,7 @@ enum Shape {
     At(String, String),
     WhatIf(String, String),
     Run(String, String),
+    Stop(String),
 }
 
 #[cfg(test)]
@@ -1871,6 +1943,50 @@ mod tests {
         let mut a = full();
         a.extend(args(&["--from", "1"]));
         assert!(parse(&a, &none).is_err());
+    }
+
+    #[test]
+    fn parses_stop() {
+        let none = |_: &str| None;
+        let conn = [
+            "--brokers",
+            "a:5000",
+            "--server-name",
+            "a",
+            "--ca-file",
+            "/ca",
+            "--token-file",
+            "/t",
+            "--tenant",
+            "t",
+            "--namespace",
+            "n",
+        ];
+        let stop = |more: &[&str]| parse(&args(&[&["stop"], more, &conn].concat()), &none);
+        let given = stop(&["/proc/stats", "--wait-secs", "5", "--json"]).unwrap();
+        let Command::Stop {
+            path, wait, json, ..
+        } = given
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (path.as_str(), wait.as_secs(), json),
+            ("/proc/stats", 5, true)
+        );
+        assert!(matches!(
+            stop(&["/proc/stats"]).unwrap(),
+            Command::Stop { wait, json: false, .. } if wait.as_secs() == WAIT_SECS
+        ));
+        for (bad, said) in [
+            (&[][..], "give one workload"),
+            (&["/proc/a", "/proc/b"], "give one workload"),
+            (&["/proc/a", "--in", "/x"], "unknown flag"),
+            (&["/proc/a", "--wait-secs", "0"], "1 to 3600"),
+        ] {
+            let why = stop(bad).unwrap_err();
+            assert!(why.contains(said), "{bad:?}: {why}");
+        }
     }
 
     #[test]

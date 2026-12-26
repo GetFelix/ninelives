@@ -22,15 +22,20 @@ const MAX_SIGNATURE: usize = 80;
 /// How far ahead of ours the clock of whoever signed may be, in seconds.
 pub(crate) const SKEW_S: u64 = 300;
 
-/// A root that certificates of one kind chain to.
+/// What certificates of one kind chain to: one root, or two while the old one
+/// is being replaced. Without any, nobody is believed.
 #[derive(Debug, Clone)]
-pub struct Root(TrustAnchor<'static>);
+pub struct Root(Vec<TrustAnchor<'static>>);
 
 impl Root {
-    pub fn new(der: &[u8]) -> Option<Root> {
-        let der = CertificateDer::from(der);
-        let anchor = webpki::anchor_from_trusted_cert(&der).ok()?;
-        Some(Root(anchor.to_owned()))
+    pub fn new<'a>(ders: impl IntoIterator<Item = &'a [u8]>) -> Option<Root> {
+        let anchor = |der: &[u8]| {
+            let der = CertificateDer::from(der);
+            let anchor = webpki::anchor_from_trusted_cert(&der).ok()?;
+            Some(anchor.to_owned())
+        };
+        let anchors = ders.into_iter().map(anchor);
+        anchors.collect::<Option<_>>().map(Root)
     }
 }
 
@@ -95,7 +100,7 @@ impl Signature {
         let now = UnixTime::since_unix_epoch(Duration::from_secs(now_s));
         leaf.verify_for_usage(
             &[ECDSA_P256_SHA256],
-            std::slice::from_ref(&root.0),
+            &root.0,
             between,
             now,
             KeyUsage::client_auth(),

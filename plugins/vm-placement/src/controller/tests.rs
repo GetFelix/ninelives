@@ -250,6 +250,35 @@ fn what_is_for_others_is_passed_over_and_what_doesnt_read_is_said() {
     );
 }
 
+/// The image library's own records, as its controller writes them.
+#[test]
+fn an_image_is_read_from_the_library() {
+    let mut run = cluster();
+    let mut image = json!({"format": 1, "id": "ab".repeat(32), "kind": "disk", "length": 5 << 20,
+        "bytes": 1 << 20, "owner": "p:ann", "made": 3, "state": "uploading", "upload": "x"});
+    let mut from = web();
+    from["disks"][0]["image"] = json!("public/debian-13");
+    let asks = |run: &mut Run, image: &Value| {
+        let read = run.take(IMAGES, "image/public/debian-13", image, None);
+        assert_eq!(read.unwrap(), []);
+        let out = run.asked("vm/create", "web", from.clone());
+        let answer = on(&out, To::Answers)[0].1.clone();
+        answer.get("word").unwrap_or(&answer["outcome"]).clone()
+    };
+    assert_eq!(asks(&mut run, &image), "image_not_ready");
+    assert_eq!(asks(&mut run, &Value::Null), "no_image");
+    image["state"] = json!("uploaded");
+    assert_eq!(asks(&mut run, &image), "placed");
+    // The entry beside it is for the machines, however long.
+    let entry = json!("x".repeat(9000));
+    assert_eq!(
+        run.take(IMAGES, "entry/public/ab", &entry, None),
+        Ok(vec![])
+    );
+    let odd = run.take(IMAGES, "image/public/x", &json!({"format": 2}), None);
+    assert!(matches!(odd, Err(NotTaken::Unreadable(_))));
+}
+
 /// A machine that is broken into says nothing of another one.
 #[test]
 fn a_drivers_event_counts_from_its_own_machine_only() {
@@ -551,4 +580,39 @@ fn a_card_with_an_address_of_its_own() {
         {"nic": 0, "mac": "02:4e:00:00:00:00", "network": "prod", "address": "10.0.0.9"},
         {"nic": 1, "mac": "02:4e:00:00:00:01", "network": "prod"}]});
     assert!(on(&out, To::Out).contains(&("nics/web", &cards)));
+}
+
+/// ipam's lease records: a key that names no card is unreadable; a refused
+/// card, or one whose record doesn't read, has no lease.
+#[test]
+fn leases_are_read_by_their_card() {
+    let mut run = cluster();
+    let unreadable = |r: Result<Out, NotTaken>| matches!(r, Err(NotTaken::Unreadable(_)));
+    for key in ["lease/web", "lease/web/x", "lease/web/300"] {
+        assert!(
+            unreadable(run.take(NETWORKS, key, &json!({}), None)),
+            "{key}"
+        );
+    }
+    let leased = json!({"format": 1, "network": "prod", "mac": "02:4e:00:00:00:00",
+        "address": "10.0.0.7", "cause": {"stream": DECISIONS, "offset": 1}});
+    assert_eq!(run.take(NETWORKS, "lease/web/0", &leased, None), Ok(vec![]));
+    let refused = json!({"format": 1, "network": "prod",
+        "refused": {"word": "full", "reason": "no address is free"}});
+    assert_eq!(
+        run.take(NETWORKS, "lease/web/0", &refused, None),
+        Ok(vec![])
+    );
+    assert_eq!(
+        mac_bytes("02:4e:00:0a:ff:01"),
+        Some([2, 0x4e, 0, 10, 0xff, 1])
+    );
+    for bad in [
+        "02:4e:00:0a:ff",
+        "02:4e:00:0a:ff:01:02",
+        "2:4e:00:0a:ff:01",
+        "zz:4e:00:0a:ff:01",
+    ] {
+        assert_eq!(mac_bytes(bad), None, "{bad}");
+    }
 }

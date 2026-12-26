@@ -74,8 +74,23 @@ fn cluster() -> Placement {
         name: "prod".to_owned(),
         vlan: Some(120),
         copy: None,
+        addr: None,
     });
     p
+}
+
+/// An uploaded image of `length` bytes, whose id is `n` in hex.
+pub(super) fn image(name: &str, n: u8, length: u64) -> Input {
+    let image = Image {
+        id: format!("{n:064x}"),
+        length,
+        ready: true,
+        disk: true,
+    };
+    Input::Image {
+        name: name.to_owned(),
+        image: Some(image),
+    }
 }
 
 fn answers(out: &[Output]) -> Vec<&Answer> {
@@ -259,6 +274,7 @@ fn a_vm_is_created_started_stopped_and_deleted() {
         name: "web-1".to_owned(),
         here,
         why: None,
+        guest_off: false,
     };
     assert!(p.step(here(true)).is_empty());
     let out = p.step(here(false));
@@ -609,6 +625,7 @@ fn a_volume_made_alone_goes_from_one_vm_to_another() {
         name: "db".to_owned(),
         here: false,
         why: None,
+        guest_off: false,
     });
     assert_eq!(
         desired(&out),
@@ -1153,6 +1170,7 @@ fn a_volume_says_whose_it_is_and_where() {
     let out = volumes(p.step(decision(7, "pg", "ninelives:volume/create@1", ask)));
     let mut pg = json!({"format": 1, "id": "v7", "length": 1u64 << 30, "owner": "ann", "made": 7});
     assert_eq!(out, [("pg".to_owned(), Some(pg.clone()))]);
+    p.step(image("lib/debian", 1, 1 << 30));
     let with = json!([{"size_gib": 1, "boot": true, "image": "lib/debian"}, {"volume": "pg"}]);
     let out = volumes(p.step(vm(8, "db", "ninelives:vm/create@1", 512, with)));
     pg["host"] = json!("pve-2");
@@ -1245,6 +1263,7 @@ fn network(name: &str, vlan: Option<u16>) -> Input {
         name: name.to_owned(),
         vlan,
         copy: None,
+        addr: None,
     }
 }
 
@@ -1298,4 +1317,267 @@ fn a_card_is_known_by_its_network_and_not_by_its_place() {
     // One more is a new one, wherever it stands.
     let out = p.step(cards(6, &["office", "prod", "lab"]));
     assert_eq!(told(&out), [(3, Some(140)), there[0], there[1]]);
+}
+
+/// F6: a guest that powered itself off is a stop. Its entry says off, so the
+/// driver doesn't start it again, and a start is a change that turns it on.
+/// Another machine's word, or one about a VM being deleted, changes nothing.
+#[test]
+fn a_guest_off_by_itself_is_a_stop_and_a_start_turns_it_on() {
+    let mut p = a_running_vm();
+    let said = |host: &str, guest_off| Input::Vm {
+        host: host.to_owned(),
+        name: "web-1".to_owned(),
+        here: true,
+        why: None,
+        guest_off,
+    };
+    assert!(power(&p.step(said("pve-2", false))).is_empty());
+    assert!(power(&p.step(said("pve-1", true))).is_empty());
+    let out = p.step(said("pve-2", true));
+    assert_eq!(power(&out), [("vm-qemu.vm.web-1", json!("off"))]);
+    // Said again: nothing new.
+    assert!(power(&p.step(said("pve-2", true))).is_empty());
+    let out = p.step(decision(0x40, "web-1", "ninelives:vm/start@1", json!({})));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    assert_eq!(power(&out), [("vm-qemu.vm.web-1", json!("on"))]);
+    // The driver says it once more before it has read the start, and it isn't
+    // taken for another power-off.
+    assert!(power(&p.step(said("pve-2", true))).is_empty());
+    // Once it ran since, it is.
+    assert!(power(&p.step(said("pve-2", false))).is_empty());
+    let out = p.step(said("pve-2", true));
+    assert_eq!(power(&out), [("vm-qemu.vm.web-1", json!("off"))]);
+}
+
+/// vm/stop@1's `how` and `within_s` reach the driver beside the off power,
+/// only when asked for: an ordinary stop's entry is as every driver reads
+/// it, and a start takes the stop away.
+#[test]
+fn a_stops_way_and_time_reach_the_driver() {
+    let mut p = a_running_vm();
+    let entry = |out: &[Output]| desired(out)[0].1.clone().unwrap();
+    let stop = |p: &mut Placement, offset, body| {
+        let out = p.step(decision(offset, "web-1", "ninelives:vm/stop@1", body));
+        assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+        entry(&out)
+    };
+    let e = stop(&mut p, 0x40, json!({"how": "forced"}));
+    assert_eq!(e["power"], "off");
+    assert_eq!(e["stop"], json!({"how": "forced"}));
+    let e = stop(&mut p, 0x41, json!({"how": "clean", "within_s": 30}));
+    assert_eq!(e["stop"], json!({"how": "clean", "within_s": 30}));
+    let e = stop(&mut p, 0x42, json!({"how": "clean"}));
+    assert!(e.get("stop").is_none(), "{e}");
+    stop(&mut p, 0x43, json!({"how": "forced"}));
+    let out = p.step(decision(0x44, "web-1", "ninelives:vm/start@1", json!({})));
+    let e = entry(&out);
+    assert_eq!(e["power"], "on");
+    assert!(e.get("stop").is_none(), "{e}");
+    // An hour at most.
+    let out = p.step(decision(
+        0x45,
+        "web-1",
+        "ninelives:vm/stop@1",
+        json!({"how": "clean", "within_s": 3601}),
+    ));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Refused(_)));
+}
+
+/// A person names an image, and the machine is told the bytes that the name had
+/// then.
+#[test]
+fn an_image_is_known_by_its_name_and_filled_from_by_its_id() {
+    let mut p = cluster();
+    let create = |offset: u64, name: &str, image: &str, gib: u32| {
+        let disks = json!([{"size_gib": gib, "boot": true, "image": image}]);
+        vm(offset, name, "ninelives:vm/create@1", 512, disks)
+    };
+    let refused = |p: &mut Placement, input| match outcome(p, input) {
+        Outcome::Refused(why) => (why.word(), why.to_string()),
+        other => panic!("{other:?}"),
+    };
+    let debian = "public/debian-13.1";
+    let (word, _) = refused(&mut p, create(1, "a", debian, 4));
+    assert_eq!(word, "no_image");
+    let state = |ready, disk| Input::Image {
+        name: debian.to_owned(),
+        image: Some(Image {
+            id: format!("{:064x}", 1),
+            length: 3 << 30,
+            ready,
+            disk,
+        }),
+    };
+    p.step(state(false, true));
+    assert_eq!(
+        refused(&mut p, create(2, "a", debian, 4)).0,
+        "image_not_ready"
+    );
+    p.step(state(true, false));
+    assert_eq!(
+        refused(&mut p, create(3, "a", debian, 4)).0,
+        "image_not_a_disk"
+    );
+    p.step(image(debian, 1, (3 << 30) - 512));
+    let why = "the image public/debian-13.1 needs a disk of 3 GiB";
+    let small = refused(&mut p, create(4, "a", debian, 2));
+    assert_eq!(small, ("image_larger", why.to_owned()));
+
+    let id = |n: u8| format!("public/{n:064x}");
+    let fills = |out: Vec<Output>| {
+        let entries = desired(&out);
+        let volume = entries.iter().find(|(k, _)| k.ends_with("-d0"));
+        volume.unwrap().1.as_ref().unwrap()["image"].clone()
+    };
+    assert_eq!(fills(p.step(create(5, "a", debian, 3))), json!(id(1)));
+    // The name is another image's now. The VM before it keeps its own.
+    p.step(image(debian, 2, 1 << 30));
+    assert_eq!(fills(p.step(create(6, "b", debian, 3))), json!(id(2)));
+    assert!(p.step(volume("pve-2", "v5-d0", None, "a")).is_empty());
+    // By its id, in its own namespace alone.
+    assert_eq!(fills(p.step(create(7, "c", &id(2), 3))), json!(id(2)));
+    let elsewhere = format!("team/{:064x}", 2);
+    assert_eq!(refused(&mut p, create(8, "d", &elsewhere, 3)).0, "no_image");
+    // A volume by itself, and one of an image that is gone.
+    let alone = |offset, name: &str| {
+        let body = json!({"size_gib": 1, "image": debian});
+        decision(offset, name, "ninelives:volume/create@1", body)
+    };
+    assert_eq!(outcome(&mut p, alone(9, "x")), Outcome::Made { host: None });
+    p.step(Input::Image {
+        name: debian.to_owned(),
+        image: None,
+    });
+    assert_eq!(refused(&mut p, alone(10, "y")).0, "no_image");
+}
+
+/// guest-leases.md, "cloud-init": a card with ipam's lease for its MAC, on a
+/// network whose prefix is known, gets the address as a static one in its
+/// seed; DHCP before that, for a lease of another MAC, and once it goes.
+#[test]
+fn a_cards_lease_is_its_static_address_in_cloud_init() {
+    let mut p = cluster();
+    let body = json!({"vcpus": 2, "memory_mib": 2048,
+        "disks": [{"size_gib": 20, "boot": true}], "nics": [{"network": "prod"}],
+        "cloud_init": {"user": "ops", "ssh_keys": []}});
+    p.step(decision(1, "web-1", "ninelives:vm/create@1", body));
+    p.step(volume("pve-2", "v1-vars", Some(crate::VARS_BYTES), "web-1"));
+    p.step(volume("pve-2", "v1-d0", Some(20 << 30), "web-1"));
+    let networks = |p: &Placement| -> serde_json::Value {
+        let e: serde_json::Value = serde_json::from_str(&p.vm_entry_of("web-1").unwrap()).unwrap();
+        e["spec"]["cloud_init"]["networks"].clone()
+    };
+    assert_eq!(networks(&p), json!([{"dhcp": true}]));
+    let mac = [2, 0x4e, 0, 0, 0, 0];
+    let lease = |lease| Input::Lease {
+        vm: "web-1".to_owned(),
+        nic: 0,
+        lease,
+    };
+    let address = Ipv4Addr::new(10, 20, 0, 7);
+    // Leased, but the network's prefix isn't known yet: still DHCP.
+    p.step(lease(Some((mac, address))));
+    assert_eq!(networks(&p), json!([{"dhcp": true}]));
+    let addr = NetAddr {
+        prefix: 24,
+        gateway: Some(Ipv4Addr::new(10, 20, 0, 1)),
+        dns: vec![Ipv4Addr::new(10, 20, 0, 2)],
+    };
+    let out = p.step(Input::Network {
+        name: "prod".to_owned(),
+        vlan: Some(120),
+        copy: None,
+        addr: Some(addr),
+    });
+    assert_eq!(power(&out), [("vm-qemu.vm.web-1", json!("on"))]);
+    assert_eq!(
+        networks(&p),
+        json!([{"address": "10.20.0.7/24", "gateway": "10.20.0.1", "dns": ["10.20.0.2"]}])
+    );
+    // A lease for another card's MAC is no address of this one's.
+    p.step(lease(Some(([2, 0x4e, 0, 0, 0, 9], address))));
+    assert_eq!(networks(&p), json!([{"dhcp": true}]));
+    p.step(lease(Some((mac, address))));
+    p.step(lease(None));
+    assert_eq!(networks(&p), json!([{"dhcp": true}]));
+    // A lease of a VM nobody knows changes nothing.
+    assert!(
+        p.step(Input::Lease {
+            vm: "nobody".to_owned(),
+            nic: 0,
+            lease: Some((mac, address)),
+        })
+        .is_empty()
+    );
+}
+
+/// #341 piece 3: an imported VM's firmware and buses, and a create that
+/// leaves it off, reach the driver's entry. BIOS keeps no variables, so the
+/// entry names none, though the volume is made so a reconfigure can turn
+/// it to UEFI; a VM with neither field has the entry it always had.
+#[test]
+fn firmware_buses_and_a_create_left_off() {
+    let mut p = cluster();
+    let body = json!({"vcpus": 2, "memory_mib": 2048, "firmware": "bios", "start": false,
+        "disks": [{"size_gib": 20, "boot": true, "bus": "scsi"}, {"size_gib": 5, "bus": "sata"}],
+        "nics": [{"network": "prod"}]});
+    let out = p.step(decision(0x1a, "shop", "ninelives:vm/create@1", body));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Placed { .. }));
+    for (vol, len) in [
+        ("v1a-d0", 20u64 << 30),
+        ("v1a-d1", 5 << 30),
+        ("v1a-vars", crate::VARS_BYTES),
+    ] {
+        p.step(volume("pve-2", vol, Some(len), "shop"));
+    }
+    let entry = p
+        .vm_entry_of("shop")
+        .map(|e| serde_json::from_str::<serde_json::Value>(&e).unwrap())
+        .unwrap();
+    assert_eq!(entry["power"], "off");
+    assert_eq!(entry["spec"]["firmware"], "bios");
+    assert!(entry["spec"].get("vars").is_none(), "{entry}");
+    assert_eq!(entry["spec"]["disks"][0]["bus"], "scsi");
+    assert_eq!(entry["spec"]["disks"][1]["bus"], "sata");
+    // A reconfigure to UEFI and virtio names the variables again.
+    let body = json!({"vcpus": 2, "memory_mib": 2048,
+        "disks": [{"volume": "shop-disk0", "boot": true}, {"volume": "shop-disk1"}],
+        "nics": [{"network": "prod"}]});
+    let then = p.clone();
+    let out = p.step(decision(
+        0x1b,
+        "shop",
+        "ninelives:vm/reconfigure@1",
+        body.clone(),
+    ));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    let entry: serde_json::Value = serde_json::from_str(&p.vm_entry_of("shop").unwrap()).unwrap();
+    assert_eq!(entry["spec"]["vars"], "v1a-vars");
+    assert!(entry["spec"].get("firmware").is_none(), "{entry}");
+    assert!(entry["spec"]["disks"][0].get("bus").is_none(), "{entry}");
+    // Back to BIOS and SCSI is a reconfigure that says so and starts nothing.
+    let back = crate::undo(&then, &p, "shop");
+    assert!(
+        back.changes
+            .contains(&crate::Change::Firmware(body::FirmwareAsk::Bios))
+    );
+    assert_eq!(back.refused, None);
+    let back = back.request.unwrap();
+    assert_eq!(back.kind, "ninelives:vm/reconfigure@1");
+    let written = back.body.write();
+    assert_eq!(
+        (&written["firmware"], &written["disks"][0]["bus"]),
+        (&json!("bios"), &json!("scsi"))
+    );
+    assert!(body::reconfigure(&written).is_ok(), "{written}");
+    // Still off: a reconfigure starts nothing, and has no `start` of its own.
+    assert_eq!(entry["power"], "off");
+    let mut with_start = body;
+    with_start["start"] = json!(true);
+    assert!(
+        action("ninelives:vm/reconfigure@1", &with_start)
+            .unwrap()
+            .is_err()
+    );
 }

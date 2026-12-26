@@ -17,12 +17,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use felixd_core::admission::{Decision, FUEL_PER_CALL, Outcome, Owners, TypedRequest, step};
+use felixd_core::admission::{Decision, FUEL_PER_CALL, Outcome, Owners, TypedRequest};
 use felixd_core::guest_settings::GuestSettings;
 use felixd_core::revocations::Grant;
 use felixd_core::rules::Rules;
 use felixd_runtime::{Compiled, Emit, Input, Limits, Runtime, Stepped, Workload};
-use nl_admission::{TYPES, policy};
+use nl_admission::{TYPES, step};
 use serde_json::{Value, json};
 
 const ANA: &str = "p:ana";
@@ -107,15 +107,7 @@ fn run(module: &mut Workload, offset: u64, (who, payload): &Record) -> Vec<Decis
 
 fn native(owners: &mut Owners, offset: u64, (who, payload): &Record) -> Vec<Decision> {
     let copiers = [COPIER.to_owned()];
-    step(
-        &policy(),
-        owners,
-        offset,
-        at(offset),
-        Some(who),
-        payload,
-        &copiers,
-    )
+    step(owners, offset, at(offset), Some(who), payload, &copiers)
 }
 
 fn at(offset: u64) -> u64 {
@@ -153,7 +145,7 @@ fn app(name: &str, workloads: usize) -> Value {
     let workload = |i: usize| {
         let id = format!("{name}-{i}");
         let spec = json!({
-            "module": "ab".repeat(32), "input": "orders", "output": format!("wl.{id}.out"),
+            "module": "ab".repeat(32), "input": format!("wl.{id}.in"), "output": format!("wl.{id}.out"),
             "state": "running",
             "limits": {"fuel_per_call": 50_000_000, "max_memory_bytes": 1 << 26},
             "settings": {"above": "80", "for": "3m"},
@@ -199,6 +191,12 @@ fn day() -> Vec<Record> {
         ask("app/stop", "shop", json!({})),
         ask("app/start", "shop", app("shop", 3)),
         ask("vm/delete", "db", json!({"volumes": "keep"})),
+        ask("app/update", "shop", app("shop", 4)),
+        ask(
+            "app/step",
+            "shop",
+            json!({"update": 15, "do": "change", "program": "shop-3"}),
+        ),
         ("p:ben", ask("vm/create", "his", vm()).1),
     ]
 }
@@ -221,6 +219,7 @@ fn the_module_decides_as_the_rules_do_from_any_snapshot() {
     assert_eq!(all.iter().filter(|d| refused(d)).count(), 6, "{all:#?}");
     // The app's own, its four programs, and its VM's start the second time.
     assert_eq!([decided[6].len(), decided[13].len()], [5, 6]);
+    assert_eq!([decided[15].len(), decided[16].len()], [1, 2]);
     assert_eq!(module.snapshot().unwrap(), [owners.encode()]);
     for (from, snapshot) in snapshots.iter().enumerate() {
         let mut again = load();
@@ -287,6 +286,17 @@ fn a_large_cluster_stays_within_the_fuel_of_a_step() {
         &ask("app/start", "big", app("big", 31)),
     );
     assert_eq!(whole.len(), 33);
+    // 30 programs go and 30 come, each tried.
+    let mut next = app("big", 61);
+    next["items"].as_array_mut().unwrap().drain(1..31);
+    let update = ask("app/update", "big", next);
+    let decided = run(&mut module, "largest update", &update);
+    let Outcome::Granted { .. } = decided[0].outcome else {
+        panic!("{decided:?}");
+    };
+    let step = json!({"update": decided[0].request, "do": "change", "program": "big-31"});
+    let decided = run(&mut module, "app/step", &ask("app/step", "big", step));
+    assert_eq!(decided.len(), 2, "{decided:?}");
     run(&mut module, "vm/create", &ask("vm/create", "db", vm()));
     let state = module.snapshot().unwrap();
     let state: usize = state.iter().map(Vec::len).sum();

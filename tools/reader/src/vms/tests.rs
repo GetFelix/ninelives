@@ -109,6 +109,48 @@ fn a_deleted_vm_and_one_never_made_say_so() {
 }
 
 #[test]
+fn what_vm_placement_refused_is_passed_over() {
+    let refusal = json!({"format": 1, "request": 16, "vm": "db", "outcome": "refused",
+        "word": "unplaced", "reason": "no such volume"});
+    let done = json!({"format": 1, "request": 10, "vm": "db", "outcome": "placed"});
+    let get = |log: &MemLog| run(described(log, "db")).unwrap();
+    let mut log = decisions();
+    log.put(PLACEMENT, 0, out("answers", "1", &done));
+    let changed = json!({"vcpus": 4});
+    log.put(DECIDED, 7, granted(16, RECONFIGURE, "db", changed.clone()));
+    // Not answered yet, it is what was asked last.
+    let Found::There(asked) = get(&log) else {
+        panic!()
+    };
+    assert_eq!((asked.decision, asked.seen), (7, 16));
+    // Refused, the one before it stands, and a change still names the latest
+    // grant, as admission compares.
+    log.put(PLACEMENT, 1, out("answers", "7", &refusal));
+    let Found::There(stands) = get(&log) else {
+        panic!()
+    };
+    assert_eq!(stands.body, description());
+    assert_eq!((stands.decision, stands.seen), (1, 16));
+    // So does a delete that was refused, also further back than a page.
+    log.put(DECIDED, 8, granted(17, DELETE, "db", json!({})));
+    log.put(PLACEMENT, 2, out("answers", "8", &refusal));
+    let last = PAGE * 3;
+    log.put(PLACEMENT, last, out("answers", "9", &done));
+    let Found::There(stands) = get(&log) else {
+        panic!()
+    };
+    assert_eq!((stands.decision, stands.seen), (1, 17));
+    // With the answer trimmed, the delete stands.
+    log.floors.insert(PLACEMENT.to_owned(), last);
+    assert_eq!(get(&log), Found::Deleted { decision: 8 });
+    // A create that was refused made nothing.
+    let mut log = MemLog::default();
+    log.put(DECIDED, 0, granted(10, CREATE, "db", description()));
+    log.put(PLACEMENT, 0, out("answers", "0", &refusal));
+    assert_eq!(get(&log), Found::Never);
+}
+
+#[test]
 fn what_is_trimmed_or_too_far_back_is_unread() {
     let mut log = decisions();
     log.floors.insert(DECIDED.to_owned(), 2);

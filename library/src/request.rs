@@ -187,8 +187,13 @@ pub(crate) struct Body(Map<String, Value>);
 
 impl Body {
     pub(crate) fn new(body: &Value) -> Result<Body, Refused> {
+        Body::of(body.clone())
+    }
+
+    /// The same without a copy, which counts where there is much of it.
+    pub(crate) fn of(body: Value) -> Result<Body, Refused> {
         match body {
-            Value::Object(fields) => Ok(Body(fields.clone())),
+            Value::Object(fields) => Ok(Body(fields)),
             _ => invalid("the body is not an object"),
         }
     }
@@ -295,7 +300,7 @@ impl Body {
 }
 
 fn item(value: Value) -> Result<Item, Refused> {
-    let mut fields = Body::new(&value)?;
+    let mut fields = Body::of(value)?;
     if let Some(request) = fields.0.remove("workload") {
         fields.end()?;
         let id = match request.get("id") {

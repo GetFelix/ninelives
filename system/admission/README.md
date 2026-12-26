@@ -16,4 +16,4 @@ cargo test
 
 builds the module for `wasm32-unknown-unknown` and runs it in felixd's runtime.
 
-**Not yet:** an app's update, quotas, a place in the image. It pins felixd at a commit that has typed requests, and moves to the release that has them.
+**Not yet:** an app's update that changes a program that runs, quotas, a place in the image. It pins felixd at a commit that has typed requests, and moves to the release that has them.

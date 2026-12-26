@@ -3,7 +3,9 @@
 Status: design ([#586](https://github.com/GetFelix/ninelives/issues/586)), for
 [volumes-and-networks.md](volumes-and-networks.md#storage-on-another-box). Built in
 [`plugins/storage-box/`](../../plugins/storage-box/): both protocols, and a disk that waits
-for a box that is away. Not yet: the service around them, and `vm-placement`'s half.
+for a box that is away; and in
+[`plugins/storage-box-driver/`](../../plugins/storage-box-driver/): the service on a machine.
+Not yet: `vm-placement`'s half, the password, and the service's place in the image.
 
 Many homes have a storage box, and many companies a SAN. A volume can live there instead
 of on one of our machines. Every machine that reaches the box can use it, so its VM isn't
@@ -52,6 +54,30 @@ three commands and a sign-in. Written in safe Rust, the service connects to the 
 in its entries and knows no other way to connect. Ceph is another matter: its protocol is
 too large to write again. It waits for a way to hold a daemon.
 
+### What it is told
+
+`vm-placement` writes two kinds of entry, and the service reads both strictly:
+
+| Entry | Holds |
+|---|---|
+| `storage-box.host.<machine>` | `volumes`, the ids of the volumes that the machine is to see to |
+| `storage-box.volume.<id>` | `host`, `length`, `at`, `for` (a VM and one start of it), and `deleting` |
+
+```json
+{"format": 1, "host": "w1", "length": 536870912000,
+ "at": {"kind": "nfs", "address": "10.0.0.5", "path": "/volume1/vms", "file": "nl-7f3a-v12.raw"},
+ "for": {"vm": "web", "start": 4}}
+```
+
+For iSCSI, `at` has `kind`, `address` with its port, `target`, `lun`, and maybe `sign_in`:
+a `user`, and the `credential` that holds the password.
+
+A volume is made the first time that any machine acts on it. From then on it is only looked
+for. One that isn't there any more is reported `lost`, and no empty disk takes its place. A
+disk on a target is never made or deleted, and one that is too small is refused, with what
+it has. A volume only grows. The service reports `present`, its length and whether its disk
+is open, and beside it what the last step or the disk waits for.
+
 ### The box goes away
 
 - **The VM waits.** A read or write that finds no box is asked again, after 200 ms at
@@ -70,8 +96,9 @@ A box can't tell an old holder from a new one, so two machines must never both w
 
 - The service serves a volume to one start of one VM, and only while its entry names
   this machine and that start.
-- The volume moves to another machine only after this one says that it has let go. If this
-  one is silent, only once it is shown to be off
+- The volume moves to another machine only after this one says that it has let go: the
+  service holds the volume's claim, and gives it up when the volume is off its list and no
+  disk of it is open. If this one is silent, only once it is shown to be off
   ([#333](https://github.com/GetFelix/ninelives/issues/333)).
 - A machine that is only cut off from the log goes on with what it has. Silence never
   stops a VM.
@@ -95,13 +122,13 @@ A box can't tell an old holder from a new one, so two machines must never both w
 | A disk under random reads, writes and flushes on a real NFS and a real iSCSI server that is killed every 0.7 s: every read is right, and the box's own disk at the end | CI, `tests/boxes.rs` |
 | A box that restarts at every point of every call and loses what it hadn't flushed; short and reordered answers; garbage | Unit |
 | A wrong password, no password, a target, disk or share that isn't there, a file that is gone or short | CI |
-| A volume made, written, moved to a VM on another machine and read there | qemu, with the service |
+| A volume made, written, moved to a VM on another machine and read there; the service killed; the box killed under a write | By hand on a real broker with two services; then qemu |
 | Two machines ask for one volume, also when the first is only cut off from the log | qemu |
 
 ## Order of building
 
 1. The protocols and the waiting disk. Built.
-2. The service: a volume made, grown and deleted by its entry, and offered to its VM.
+2. The service: a volume made, grown and deleted by its entry, and offered to its VM. Built.
 3. `vm-placement` and admission: the requests, and where a VM may run.
 4. fx, then the password from `nl-credentials`, then the place in the image.
 5. Backups to a share (row 25), with the same NFS client.

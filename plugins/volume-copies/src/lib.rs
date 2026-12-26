@@ -12,6 +12,7 @@
 pub mod controller;
 pub mod place;
 pub mod record;
+pub mod workload;
 
 pub use controller::{Controller, Input, Output};
 pub use place::{Machine, PLUGIN};

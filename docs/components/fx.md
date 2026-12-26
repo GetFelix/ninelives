@@ -1450,8 +1450,8 @@ none. A role that a group is assigned reaches only the principals assigned
 it directly, and `fx grant` says so.
 
 **Grants.** Only those admission's rules ask for: `vm.create`,
-`vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `volume.create`,
-`volume.grow`, `volume.delete`, `volume.attach`, `network.create`,
+`vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `vm.backup`, `volume.create`,
+`volume.grow`, `volume.delete`, `volume.attach`, `volume.force`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
 `node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,

@@ -243,6 +243,44 @@ fn bios_and_the_buses() {
     assert_eq!(on(Bus::Sata, MAX_SATA, false), Ok(()));
     assert_eq!(on(Bus::Sata, MAX_SATA + 1, false), Err(SpecError::Sata));
     assert_eq!(on(Bus::Sata, 2, true), Err(SpecError::Sata));
+    // A CD drive takes a SATA port, holds an image and is read-only.
+    let cd = |id: &str| Disk {
+        bus: Bus::Cd,
+        source: Source::Image {
+            id: id.repeat(32),
+            namespace: "acme".into(),
+        },
+        serial: format!("cd{id}"),
+        read_only: true,
+        boot: false,
+    };
+    let mut s = good();
+    s.disks.push(cd("a1"));
+    assert_eq!(s.check(), Ok(()));
+    let mut full = good();
+    full.disks = (0..MAX_SATA)
+        .map(|i| Disk {
+            bus: Bus::Sata,
+            source: Source::Volume(format!("v{i}")),
+            serial: format!("d{i}"),
+            read_only: false,
+            boot: i == 0,
+        })
+        .collect();
+    full.disks.push(cd("a2"));
+    assert_eq!(full.check(), Err(SpecError::Sata));
+    let mut written = good();
+    written.disks.push(Disk {
+        read_only: false,
+        ..cd("a3")
+    });
+    assert_eq!(written.check(), Err(SpecError::Image));
+    let mut volume = good();
+    volume.disks.push(Disk {
+        source: Source::Volume("v9".into()),
+        ..cd("a4")
+    });
+    assert_eq!(volume.check(), Err(SpecError::Image));
 }
 
 #[test]

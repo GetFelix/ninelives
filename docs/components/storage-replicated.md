@@ -167,9 +167,19 @@ as its own principal.
 | neither places nor names it | there | deletes it |
 
 A copy the record counts is never deleted, and every step holds the
-volume's claim. Not built yet: the sessions between machines, `open` and
-the disk for a VM's start, `drop`, `add` and `close`, catching up, and a
-copy left on disk for a volume no longer listed here.
+volume's claim.
+
+The keeper listens on `--listen` (every address, port 7439 unless said),
+with the storage peer certificate under `$DATA/credentials/storage-replicated/`
+and the storage roots under `$DATA/trust/`, read again for each session. A
+session is taken only from the machine the volume's record names as holder,
+at the epoch it names, as the volume's loop last read the record; any other
+ends unanswered after the handshake. The machine's packet filter has to let
+the machines' own networks reach the port, and nothing else.
+
+Not built yet: the holder's side, `open` and the disk for a VM's start,
+`drop`, `add` and `close`, catching up, and a copy left on disk for a volume
+no longer listed here.
 
 ### Files
 

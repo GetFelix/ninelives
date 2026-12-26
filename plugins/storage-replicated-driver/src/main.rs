@@ -20,7 +20,11 @@ use felixd_driver::desired::Place;
 use felixd_driver::observed::events;
 use nl_driver_host::felix::{Felix, Node};
 use nl_driver_host::{Config, SYSTEM};
+use std::net::TcpListener;
+
+use nl_storage_replicated::keeper::Caller;
 use nl_storage_replicated::store::Store;
+use nl_storage_replicated_driver::keeper::{self, Holders};
 use nl_storage_replicated_driver::plugin::{Asks, Copies, CopiesPlugin};
 use nl_storage_replicated_driver::service::{Args, USAGE};
 use nl_storage_replicated_driver::wire;
@@ -31,7 +35,7 @@ const AGAIN: Duration = Duration::from_secs(5);
 
 /// The store, and the quota it reports.
 struct StoreCopies {
-    store: Store,
+    store: Arc<Store>,
     room: u64,
 }
 
@@ -107,10 +111,15 @@ fn main() -> ExitCode {
         Ok(f) => f,
         Err(why) => return usage(&why),
     };
-    // No lengths yet: each copy is kept once its record is read. No session
-    // is taken until the keeper's listener comes, so none is authorized.
-    let store = match Store::open(&args.root, &BTreeMap::new(), Box::new(|_, _, _| false)) {
-        Ok(s) => s,
+    // No lengths yet: each copy is kept once its record is read. A session
+    // is taken only from the holder its record names, as last read.
+    let holders = Arc::new(Holders::default());
+    let named = holders.clone();
+    let authorize = Box::new(move |volume: &str, ticket, caller: &dyn Caller| {
+        named.authorize(volume, ticket, caller)
+    });
+    let store = match Store::open(&args.root, &BTreeMap::new(), authorize) {
+        Ok(s) => Arc::new(s),
         Err(e) => return fail("the copies", &e),
     };
     match store.on_disk() {
@@ -122,6 +131,12 @@ fn main() -> ExitCode {
         )),
         Err(e) => return fail("the copies", &e),
     }
+    let listener = match TcpListener::bind(args.listen) {
+        Ok(l) => l,
+        Err(e) => return fail(&format!("listening on {}", args.listen), &e),
+    };
+    let (data, kept) = (args.data.clone(), store.clone());
+    let keeper = std::thread::spawn(move || keeper::serve(&listener, &data, kept));
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -129,10 +144,16 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail("tokio", &e),
     };
-    runtime.block_on(run(args, node, felix, store))
+    runtime.block_on(run(args, node, felix, (store, holders), keeper))
 }
 
-async fn run(args: Args, node: Node, felix: Felix, store: Store) -> ExitCode {
+async fn run(
+    args: Args,
+    node: Node,
+    felix: Felix,
+    (store, holders): (Arc<Store>, Arc<Holders>),
+    keeper: std::thread::JoinHandle<std::io::Result<()>>,
+) -> ExitCode {
     let client = loop {
         match felix.connect().await {
             Ok(c) => break Arc::new(c),
@@ -154,6 +175,7 @@ async fn run(args: Args, node: Node, felix: Felix, store: Store) -> ExitCode {
         },
         host: node.host.clone(),
         labels: args.labels.clone(),
+        holders,
     });
     let config = Config {
         host: node.host,
@@ -172,6 +194,11 @@ async fn run(args: Args, node: Node, felix: Felix, store: Store) -> ExitCode {
     };
     let (_stop, stopped) = tokio::sync::watch::channel(false);
     loop {
+        // Without the keeper, the other copies' holders can't write here.
+        if keeper.is_finished() {
+            say("the keeper's listener stopped");
+            return ExitCode::FAILURE;
+        }
         let ran = nl_driver_host::run(
             client.clone(),
             config.clone(),

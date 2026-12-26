@@ -61,6 +61,8 @@ pub struct CopiesPlugin<C, A> {
     pub asks: A,
     pub host: String,
     pub labels: Vec<String>,
+    /// Each volume's holder as its record says, for the keeper.
+    pub holders: std::sync::Arc<crate::keeper::Holders>,
 }
 
 impl<C: Copies, A: Asks> CopiesPlugin<C, A> {
@@ -175,13 +177,25 @@ impl<C: Copies, A: Asks> Plugin for CopiesPlugin<C, A> {
 
     fn next(
         &self,
-        _resource: &str,
+        resource: &str,
         desired: Option<&Desired>,
         seen: &Seen,
         claim: &State,
         acted_on: u64,
         placed: bool,
     ) -> Next {
+        // The keeper takes a session only from the holder this read names.
+        if let Ok(volume) = wire::volume(resource) {
+            match desired {
+                Some(Desired::Set { value, .. }) => {
+                    if let Ok(record) = wire::record(value) {
+                        self.holders.read(volume, Some(&record));
+                    }
+                }
+                Some(Desired::Deleted { .. }) => self.holders.read(volume, None),
+                None => {}
+            }
+        }
         decide(&self.host, desired, seen, claim, acted_on, placed)
     }
 

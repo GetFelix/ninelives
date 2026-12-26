@@ -5,11 +5,13 @@
 //! ```text
 //! nl-storage-replicated --state DIR --room-bytes N [--root DIR]
 //!                       [--label KEY=VALUE ...] [--namespace NS]
+//!                       [--listen ADDR:PORT] [--data DIR]
 //! ```
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: nl-storage-replicated --state DIR --room-bytes N [--root DIR] [--label KEY=VALUE ...] [--namespace NS]
+pub const USAGE: &str = "usage: nl-storage-replicated --state DIR --room-bytes N [--root DIR] [--label KEY=VALUE ...] [--namespace NS] [--listen ADDR:PORT] [--data DIR]
 From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The copies' directory on the volumes partition (volumes-partition.md),
@@ -30,11 +32,17 @@ pub struct Args {
     /// `site=` and `rack=` among them place a volume's two copies apart.
     pub labels: Vec<String>,
     pub namespace: String,
+    /// Where the keeper takes sessions from the other copies' holders.
+    pub listen: SocketAddr,
+    /// The machine's data directory, with the storage peer certificate
+    /// under `credentials/storage-replicated/` and the roots under `trust/`.
+    pub data: PathBuf,
 }
 
 impl Args {
     pub fn parse(argv: &[String]) -> Result<Self, String> {
         let (mut state, mut root, mut room, mut namespace) = (None, None, None, None);
+        let (mut listen, mut data) = (None, None);
         let mut labels: Vec<String> = Vec::new();
         let mut it = argv.iter();
         while let Some(flag) = it.next() {
@@ -51,6 +59,8 @@ impl Args {
                 "--root" => once(&mut root)?,
                 "--room-bytes" => once(&mut room)?,
                 "--namespace" => once(&mut namespace)?,
+                "--listen" => once(&mut listen)?,
+                "--data" => once(&mut data)?,
                 "--label" => {
                     let ok = |b: u8| b.is_ascii_alphanumeric() || b"-_.=".contains(&b);
                     let good = value.contains('=') && value.len() <= 128 && value.bytes().all(ok);
@@ -85,7 +95,16 @@ impl Args {
         }
         labels.sort();
         labels.dedup();
+        let listen = match listen {
+            None => crate::keeper::default_listen(),
+            Some(l) => l
+                .parse::<SocketAddr>()
+                .map_err(|_| format!("--listen {l}: ADDR:PORT"))?,
+        };
+        let data = data.unwrap_or_else(|| crate::keeper::data_default().display().to_string());
         Ok(Self {
+            listen,
+            data: path("--data", Some(data))?,
             state: path("--state", state)?,
             root: path("--root", root.or_else(|| Some(ROOT.to_owned())))?,
             room,

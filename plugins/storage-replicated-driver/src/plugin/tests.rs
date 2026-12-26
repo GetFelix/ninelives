@@ -171,6 +171,7 @@ async fn copies_are_made_told_kept_and_deleted() {
         asks: &fake,
         host: "b".to_owned(),
         labels: vec!["rack=1".to_owned()],
+        holders: std::sync::Arc::default(),
     };
     let r = "storage-replicated.volume.v1";
     let placed = entry(5, json!({}));
@@ -280,6 +281,7 @@ async fn the_machine_says_its_room_labels_and_plugin() {
         asks: fake,
         host: "b".to_owned(),
         labels: vec!["rack=1".to_owned()],
+        holders: std::sync::Arc::default(),
     };
     let has = serde_json::Value::from(plugin.has().await.unwrap());
     assert_eq!(

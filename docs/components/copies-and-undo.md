@@ -90,6 +90,10 @@ What the disks hold is what they would after a power cut. The copy's VMs boot fr
 The controller of addresses allows a range twice only when one of the two networks is
 marked a copy's. Such a network has no gateway, can't be given one, and no other VM can
 be put on it. Its number is a tunnel's of its own (0032), so the two never share a wire.
+Built in the address controller (`NetworkRequest::Copy`,
+[guest-leases.md](guest-leases.md#a-copys-network)). It holds the other way round too: a
+card of the copy on any other network gets no lease. What `fx app keep` does with such a
+network isn't built.
 
 That is why nothing inside has to be changed, and also why a copy is safe to start: a
 shop's copy that finds 2,000 unsent mails in its queue can't send one.

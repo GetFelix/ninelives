@@ -18,6 +18,7 @@ use std::net::SocketAddr;
 use ninelives_join::config::PARTITION_SIZE;
 use ninelives_join::der as join_der;
 use ninelives_join::keys::{SPKI_LEN, SPKI_PREFIX};
+use ninelives_join::leasekeys::{LEASE_KEY_LEN, LeaseKeys};
 use ninelives_join::records::{self, Record, RecordError};
 use ring::rand::SecureRandom;
 use ring::signature::{
@@ -41,7 +42,7 @@ pub const ANSWER_MAGIC: [u8; 8] = *b"NLISSA01";
 pub const VERSION: u16 = 1;
 /// The longest request body: names, fingerprints and a few env values.
 pub const MAX_REQUEST: usize = 4096;
-/// The longest answer body: ten certificates of under 1 KiB each and an
+/// The longest answer body: fourteen certificates of under 1 KiB each and an
 /// operator list of up to 16 KiB.
 pub const MAX_ANSWER: usize = 64 * 1024;
 /// The first line of the block the issuer shows.
@@ -68,7 +69,7 @@ pub struct Request {
     pub broker: String,
     /// The control-plane name, the assertions' audience.
     pub control_plane: String,
-    /// The four roots' fingerprints.
+    /// The six roots' fingerprints.
     pub roots: Roots,
     /// The one-time code.
     pub code: Code,
@@ -82,6 +83,10 @@ pub struct Request {
     /// The addresses machines reach this issuer at, 1 to 4, in the order
     /// they try them: what every join config Make token writes carries.
     pub addresses: Vec<SocketAddr>,
+    /// The People root's fingerprint (sign-in.md): the issuer neither
+    /// holds nor uses its key, and only passes the root on to joining
+    /// machines for their client CA bundle (join.md, J5).
+    pub people_root: Hash,
 }
 
 /// Why a request or an answer was refused.
@@ -143,6 +148,8 @@ mod tag {
     pub(super) const ENV: u16 = 11;
     pub(super) const ADDRESS: u16 = 12;
     pub(super) const STORAGE_ROOT: u16 = 13;
+    pub(super) const PEOPLE_ROOT: u16 = 14;
+    pub(super) const CREDENTIALS_ROOT: u16 = 15;
 }
 
 /// Answer tags.
@@ -159,6 +166,9 @@ mod answer_tag {
     pub(super) const OPERATORS: u16 = 10;
     pub(super) const STORAGE_INTERMEDIATE: u16 = 11;
     pub(super) const STORAGE_ROOT: u16 = 12;
+    pub(super) const PEOPLE_ROOT: u16 = 13;
+    pub(super) const CREDENTIALS_INTERMEDIATE: u16 = 14;
+    pub(super) const CREDENTIALS_ROOT: u16 = 15;
 }
 
 /// Block tags.
@@ -170,6 +180,7 @@ mod block_tag {
     pub(super) const RAFT: u16 = 5;
     pub(super) const ASSERTION: u16 = 6;
     pub(super) const STORAGE: u16 = 7;
+    pub(super) const CREDENTIALS: u16 = 8;
 }
 
 /// Wraps `body` in the partition layout under `magic`, padded with zeros
@@ -275,7 +286,7 @@ impl Request {
     /// See [`ProvisionError`].
     pub fn read(partition: &[u8]) -> Result<Request, ProvisionError> {
         let body = unframe(REQUEST_MAGIC, partition, MAX_REQUEST)?;
-        let f = Fields::read(body, tag::STORAGE_ROOT, &[tag::ENV, tag::ADDRESS])?;
+        let f = Fields::read(body, tag::CREDENTIALS_ROOT, &[tag::ENV, tag::ADDRESS])?;
         let [development] = exact::<1>(tag::DEVELOPMENT, f.one(tag::DEVELOPMENT)?)?;
         let development = match development {
             0 => false,
@@ -319,12 +330,14 @@ impl Request {
                 internal: exact(tag::INTERNAL_ROOT, f.one(tag::INTERNAL_ROOT)?)?,
                 raft: exact(tag::RAFT_ROOT, f.one(tag::RAFT_ROOT)?)?,
                 storage: exact(tag::STORAGE_ROOT, f.one(tag::STORAGE_ROOT)?)?,
+                credentials: exact(tag::CREDENTIALS_ROOT, f.one(tag::CREDENTIALS_ROOT)?)?,
             },
             code: exact(tag::CODE, f.one(tag::CODE)?)?,
             broker_port,
             development,
             env,
             addresses,
+            people_root: exact(tag::PEOPLE_ROOT, f.one(tag::PEOPLE_ROOT)?)?,
         };
         // The join's policy holds the env values to its rules.
         crate::join::Policy::new(!development, broker_port, request.env.clone())
@@ -356,6 +369,8 @@ impl Request {
             records::push(&mut body, tag::ADDRESS, address.to_string().as_bytes())?;
         }
         records::push(&mut body, tag::STORAGE_ROOT, &self.roots.storage)?;
+        records::push(&mut body, tag::PEOPLE_ROOT, &self.people_root)?;
+        records::push(&mut body, tag::CREDENTIALS_ROOT, &self.roots.credentials)?;
         let partition = frame(REQUEST_MAGIC, &body, MAX_REQUEST)?;
         if Request::read(&partition)? != *self {
             return Err(ProvisionError::Layout);
@@ -374,6 +389,7 @@ impl Request {
             roots: self.roots,
             time,
             log_key: Some(log_key),
+            people_root: Some(self.people_root),
         }
     }
 }
@@ -390,12 +406,17 @@ pub struct Made {
     pub raft: Zeroizing<Vec<u8>>,
     /// The storage intermediate's key (0029).
     pub storage: Zeroizing<Vec<u8>>,
+    /// The credentials intermediate's key (0034).
+    pub credentials: Zeroizing<Vec<u8>>,
     /// The first assertion key.
     pub assertion: Zeroizing<Vec<u8>>,
     /// The log key, which signs the registry's mirror records and head
     /// (security-log.md). The ceremony does not certify it: its public key
     /// is in Start, which an operator reads from the issuer to pin it.
     pub log: Zeroizing<Vec<u8>>,
+    /// The brokers' lease key, which Issued gives to every machine with a
+    /// broker. The ceremony neither certifies nor sees it.
+    pub lease: LeaseKeys,
 }
 
 impl fmt::Debug for Made {
@@ -417,7 +438,7 @@ pub(crate) fn spki(
 }
 
 impl Made {
-    /// Makes the seven keys.
+    /// Makes the nine keys.
     ///
     /// # Errors
     ///
@@ -428,12 +449,17 @@ impl Made {
                 .map(|d| Zeroizing::new(d.as_ref().to_vec()))
                 .map_err(|_| ProvisionError::Key)
         };
+        let mut lease = Zeroizing::new([0u8; LEASE_KEY_LEN]);
+        rng.fill(lease.as_mut_slice())
+            .map_err(|_| ProvisionError::Key)?;
         Ok(Made {
+            lease: LeaseKeys::new(lease.as_slice()).ok_or(ProvisionError::Key)?,
             server: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             cluster: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             internal: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             raft: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             storage: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
+            credentials: make(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
             assertion: make(&ECDSA_P256_SHA256_FIXED_SIGNING)?,
             log: make(&ECDSA_P256_SHA256_FIXED_SIGNING)?,
         })
@@ -464,11 +490,12 @@ impl Made {
             raft: key(&self.raft, asn1)?,
             assertion: key(&self.assertion, &ECDSA_P256_SHA256_FIXED_SIGNING)?,
             storage: key(&self.storage, asn1)?,
+            credentials: key(&self.credentials, asn1)?,
         })
     }
 }
 
-/// The public half of a provisioning: the code and the six public keys.
+/// The public half of a provisioning: the code and the seven public keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     /// The request's code.
@@ -485,6 +512,8 @@ pub struct Block {
     pub assertion: [u8; SPKI_LEN],
     /// The storage intermediate's key (0029).
     pub storage: [u8; SPKI_LEN],
+    /// The credentials intermediate's key (0034).
+    pub credentials: [u8; SPKI_LEN],
 }
 
 impl Block {
@@ -500,6 +529,7 @@ impl Block {
             (block_tag::RAFT, self.raft.as_slice()),
             (block_tag::ASSERTION, self.assertion.as_slice()),
             (block_tag::STORAGE, self.storage.as_slice()),
+            (block_tag::CREDENTIALS, self.credentials.as_slice()),
         ] {
             let _ = records::push(&mut out, tag, content);
         }
@@ -559,11 +589,16 @@ pub struct Answer {
     pub operators: Vec<u8>,
     /// The storage intermediate and root (0029).
     pub storage: (Vec<u8>, Vec<u8>),
+    /// The credentials intermediate and root (0034).
+    pub credentials: (Vec<u8>, Vec<u8>),
+    /// The People root (sign-in.md), alone: its intermediate is
+    /// `nl-people`'s, never the issuer's.
+    pub people_root: Vec<u8>,
 }
 
 /// An answer that checked: what the issuer writes and serves with.
 pub struct Checked {
-    /// The four CAs, each with its key.
+    /// The five CAs, each with its key.
     pub cas: crate::cert::Cas,
     /// The first operator list.
     pub operators: List,
@@ -584,7 +619,7 @@ impl Answer {
     pub fn read(partition: &[u8]) -> Result<Answer, ProvisionError> {
         use answer_tag as t;
         let body = unframe(ANSWER_MAGIC, partition, MAX_ANSWER)?;
-        let f = Fields::read(body, t::STORAGE_ROOT, &[])?;
+        let f = Fields::read(body, t::CREDENTIALS_ROOT, &[])?;
         let cert = |tag: u16| -> Result<Vec<u8>, ProvisionError> {
             let c = f.one(tag)?;
             join_der::parse(c).map_err(|_| ProvisionError::Field(tag))?;
@@ -599,6 +634,11 @@ impl Answer {
             raft: (cert(t::RAFT_INTERMEDIATE)?, cert(t::RAFT_ROOT)?),
             operators: f.one(t::OPERATORS)?.to_vec(),
             storage: (cert(t::STORAGE_INTERMEDIATE)?, cert(t::STORAGE_ROOT)?),
+            credentials: (
+                cert(t::CREDENTIALS_INTERMEDIATE)?,
+                cert(t::CREDENTIALS_ROOT)?,
+            ),
+            people_root: cert(t::PEOPLE_ROOT)?,
         })
     }
 
@@ -622,6 +662,9 @@ impl Answer {
         records::push(&mut body, t::OPERATORS, &self.operators)?;
         records::push(&mut body, t::STORAGE_INTERMEDIATE, &self.storage.0)?;
         records::push(&mut body, t::STORAGE_ROOT, &self.storage.1)?;
+        records::push(&mut body, t::PEOPLE_ROOT, &self.people_root)?;
+        records::push(&mut body, t::CREDENTIALS_INTERMEDIATE, &self.credentials.0)?;
+        records::push(&mut body, t::CREDENTIALS_ROOT, &self.credentials.1)?;
         let partition = frame(ANSWER_MAGIC, &body, MAX_ANSWER)?;
         if Answer::read(&partition)? != *self {
             return Err(ProvisionError::Layout);
@@ -650,6 +693,7 @@ impl Answer {
         }
         let block = made.block(&request.code)?;
         check_root(&self.issuer_root, &request.roots.issuer, t::ISSUER_ROOT)?;
+        check_root(&self.people_root, &request.people_root, t::PEOPLE_ROOT)?;
         check_server(
             &self.server,
             &self.issuer_root,
@@ -693,6 +737,12 @@ impl Answer {
                 &request.roots.storage,
                 &made.storage,
                 (t::STORAGE_INTERMEDIATE, t::STORAGE_ROOT),
+            )?,
+            ca(
+                &self.credentials,
+                &request.roots.credentials,
+                &made.credentials,
+                (t::CREDENTIALS_INTERMEDIATE, t::CREDENTIALS_ROOT),
             )?,
         );
         let list = List::read(&self.operators).map_err(ProvisionError::Operators)?;

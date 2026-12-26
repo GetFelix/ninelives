@@ -28,6 +28,15 @@ impl Role {
         }
     }
 
+    /// The same role as the join has it.
+    fn joined(self) -> ninelives_join::state::Role {
+        match self {
+            Role::Core => ninelives_join::state::Role::Core,
+            Role::Storage => ninelives_join::state::Role::Storage,
+            Role::Worker => ninelives_join::state::Role::Worker,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Role::Core => "core",

@@ -36,6 +36,7 @@ struct World {
     internal: TestCa,
     raft: TestCa,
     storage: TestCa,
+    credentials: TestCa,
     keys: KeySet,
 }
 
@@ -46,6 +47,7 @@ impl World {
             internal: TestCa::new("internal"),
             raft: TestCa::new("raft"),
             storage: TestCa::new("storage"),
+            credentials: TestCa::new("credentials"),
             keys: KeySet::generate(service.kinds()).unwrap(),
         };
         let disk = Disk::default();
@@ -78,6 +80,7 @@ impl World {
             Ca::Internal => &self.internal,
             Ca::Raft => &self.raft,
             Ca::Storage => &self.storage,
+            Ca::Credentials => &self.credentials,
         }
     }
 
@@ -166,6 +169,20 @@ fn a_chain_or_key_that_is_not_the_leaf_s_does_not_read() {
     assert_eq!(
         read_current(&disk, Service::Felixd).unwrap_err(),
         Error::Installed(kind)
+    );
+}
+
+/// The image had no such service when the machine joined, so there is nothing
+/// to renew, and an operator is told which service and what to do.
+#[test]
+fn a_service_the_machine_never_joined_with_is_named() {
+    let (_, disk) = World::new(Service::Felixd);
+    let e = read_current(&disk, Service::Tunnel).unwrap_err();
+    assert_eq!(e, Error::NeverJoined(Service::Tunnel));
+    let said = e.to_string();
+    assert!(
+        said.contains("had tunnel,") && said.contains("join again"),
+        "{said}"
     );
 }
 

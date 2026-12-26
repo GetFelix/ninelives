@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! nl-net-bridge --taps PATH --epochs DIR --driver UID --responder UID
-//!               [--tunnel UID] [--uplink name:NAME|mac:MAC] [--max-learned N]
+//!               [--tunnel UID] [--uplink only|name:NAME|mac:MAC] [--max-learned N]
 //! ```
 //!
 //! It does not return while it works. Exit 2 is a usage error, 1 a failure
@@ -20,7 +20,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     use std::path::Path;
 
-    use nl_net_bridge::cli::{Args, USAGE, uplink_name};
+    use nl_net_bridge::cli::{Args, USAGE, Uplink, uplink_name};
     use nl_net_bridge::devices::Netlink;
     use nl_net_bridge::taps::{self, Epochs, Service};
 
@@ -35,22 +35,39 @@ fn main() -> ExitCode {
     // A MAC is looked up once, at the start: the init restarts the helper
     // if the NIC comes later, and a VLAN asked for meanwhile is refused
     // `no uplink`, which the VM driver tries again.
+    let mut nl = match Netlink::open("", args.max_learned) {
+        Ok(n) => n,
+        Err(e) => return fail("netlink", &e),
+    };
+    let cards = match &args.uplink {
+        Some(Uplink::Only) => match nl.cards() {
+            Ok(cards) => cards,
+            Err(e) => return fail("the network cards", &e),
+        },
+        _ => Vec::new(),
+    };
     let uplink = match args
         .uplink
         .as_ref()
-        .map(|u| uplink_name(u, Path::new("/sys/class/net")))
+        .map(|u| uplink_name(u, Path::new("/sys/class/net"), &cards))
     {
         None => String::new(),
         Some(Ok(Some(name))) => name,
         Some(Ok(None)) => {
             let _ = writeln!(
                 io::stdout(),
-                "nl-net-bridge: no NIC has the uplink's MAC; VLANs are refused"
+                "nl-net-bridge: no NIC is the uplink; VLANs are refused"
             );
+            String::new()
+        }
+        // The machine's own network and the tunnel's need none.
+        Some(Err(e)) if args.uplink == Some(Uplink::Only) => {
+            let _ = writeln!(io::stderr(), "nl-net-bridge: {e}; VLANs are refused");
             String::new()
         }
         Some(Err(e)) => return fail("uplink", &e),
     };
+    nl.set_uplink(&uplink);
     // The epochs' directory is the helper's own, under its directory in
     // /run: made the first time in a boot, kept when the helper restarts.
     {
@@ -64,10 +81,6 @@ fn main() -> ExitCode {
     let mut epochs = match Epochs::open(&args.epochs) {
         Ok(e) => e,
         Err(e) => return fail("epochs", &e),
-    };
-    let mut nl = match Netlink::open(&uplink, args.max_learned) {
-        Ok(n) => n,
-        Err(e) => return fail("netlink", &e),
     };
     let listener = match taps::listen(&args.taps) {
         Ok(l) => l,

@@ -690,9 +690,10 @@ fn where_a_volume_is_decides_where_its_vm_goes() {
         made(&mut p, 3, "a", json!({"size_gib": 1})),
         Outcome::Refused(Refusal::VolumeExists("a".to_owned()))
     );
+    // On machines that volume-copies chooses.
     assert_eq!(
-        made(&mut p, 3, "c", json!({"size_gib": 1, "copies": 2})),
-        Outcome::Refused(Refusal::NotOffered("two copies"))
+        made(&mut p, 3, "two", json!({"size_gib": 1, "copies": 2})),
+        Outcome::Made { host: None }
     );
     assert!(matches!(
         made(&mut p, 3, "c", json!({"size_gib": 1, "from": "a@before"})),
@@ -1582,6 +1583,439 @@ fn firmware_buses_and_a_create_left_off() {
     );
 }
 
+/// An ISO in a CD drive (vm-images.md, "A VM names an image"): found by name
+/// or id when asked for, kept by id, written as a read-only CD after the
+/// disks; an installer boots from it, and a reconfigure takes it out.
+#[test]
+fn an_iso_in_a_cd_drive() {
+    let mut p = cluster();
+    let iso = |name: &str, n: u8, ready: bool, disk: bool| Input::Image {
+        name: name.to_owned(),
+        image: Some(Image {
+            id: format!("{n:064x}"),
+            length: 600 << 20,
+            ready,
+            disk,
+        }),
+    };
+    p.step(iso("acme/netinst", 7, true, false));
+    p.step(iso("acme/half", 8, false, false));
+    p.step(image("acme/root", 9, 1 << 30));
+    let body = |cds: serde_json::Value| {
+        json!({"vcpus": 2, "memory_mib": 2048, "disks": [{"size_gib": 20}],
+            "nics": [{"network": "prod"}], "cds": cds})
+    };
+    let word = |o: Outcome| match o {
+        Outcome::Refused(r) => r.word(),
+        o => panic!("{o:?}"),
+    };
+    let ask = |p: &mut Placement, offset, cds| {
+        outcome(
+            p,
+            decision(offset, "web-1", "ninelives:vm/create@1", body(cds)),
+        )
+    };
+    assert_eq!(
+        word(ask(
+            &mut p,
+            1,
+            json!([{"image": "acme/none", "boot": true}])
+        )),
+        "no_image"
+    );
+    assert_eq!(
+        word(ask(
+            &mut p,
+            2,
+            json!([{"image": "acme/half", "boot": true}])
+        )),
+        "image_not_ready"
+    );
+    assert_eq!(
+        word(ask(
+            &mut p,
+            3,
+            json!([{"image": "acme/root", "boot": true}])
+        )),
+        "image_not_an_iso"
+    );
+    // By its id too, and as the one it boots from.
+    let by_id = format!("acme/{:064x}", 7);
+    let made = ask(&mut p, 4, json!([{"image": by_id, "boot": true}]));
+    assert!(matches!(made, Outcome::Placed { .. }), "{made:?}");
+    p.step(volume("pve-2", "v4-vars", Some(crate::VARS_BYTES), "web-1"));
+    let out = p.step(volume("pve-2", "v4-d0", Some(20 << 30), "web-1"));
+    let (_, entry) = desired(&out)
+        .into_iter()
+        .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+        .unwrap();
+    let disks = entry.unwrap()["spec"]["disks"].clone();
+    assert_eq!(disks[0]["boot"], json!(false));
+    assert_eq!(
+        disks[1],
+        json!({"image": format!("{:064x}", 7), "namespace": "acme", "serial": "cd0",
+            "read_only": true, "boot": true, "bus": "cd"})
+    );
+    // Installed: the CD out, and the disk is the boot disk at the next start.
+    let done = json!({"vcpus": 2, "memory_mib": 2048,
+        "disks": [{"volume": "web-1-disk0", "boot": true}], "nics": [{"network": "prod"}]});
+    let out = p.step(decision(5, "web-1", "ninelives:vm/reconfigure@1", done));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    let (_, entry) = desired(&out)
+        .into_iter()
+        .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+        .unwrap();
+    let disks = entry.unwrap()["spec"]["disks"].clone();
+    assert_eq!(disks.as_array().unwrap().len(), 1);
+    // The body's own limits: one boot disk or CD, two CDs at most.
+    for cds in [
+        json!([{"image": "acme/netinst", "boot": true}, {"image": "acme/netinst", "boot": true}]),
+        json!([{"image": "acme/netinst"}, {"image": "acme/netinst"}, {"image": "acme/netinst", "boot": true}]),
+        json!([{"image": "netinst", "boot": true}]),
+        json!([{"image": "acme/netinst", "boot": true, "eject": true}]),
+    ] {
+        assert!(
+            action("ninelives:vm/create@1", &body(cds.clone()))
+                .unwrap()
+                .is_err(),
+            "{cds}"
+        );
+    }
+}
+
+fn copies_of(id: &str, placed: &[&str], hosts: &[&str]) -> Input {
+    Input::Copies {
+        id: id.to_owned(),
+        copies: Some(Copied {
+            placed: placed.iter().map(|m| (*m).to_owned()).collect(),
+            hosts: hosts.iter().map(|m| (*m).to_owned()).collect(),
+        }),
+    }
+}
+
+fn of_two(out: &[Output]) -> Vec<String> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::Copies { id, make } => Some(format!("copies {id} {make:?}")),
+            Output::Start {
+                id,
+                number,
+                machine,
+            } => Some(format!("start {id} {number} {machine}")),
+            Output::Ha { vm, ha } => Some(format!(
+                "ha {vm} {}",
+                ha.as_ref().map_or("gone".to_owned(), |h| format!(
+                    "{} {} {:?}",
+                    h.machine, h.start, h.disks
+                ))
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A VM with a disk of two copies that names its machine: it goes there only
+/// where a copy is, and vm-ha never starts it on the other.
+#[test]
+fn a_named_machine_and_a_disk_of_two_copies() {
+    let mut p = cluster();
+    let data = json!({"size_gib": 1, "copies": 2});
+    p.step(decision(1, "data", "ninelives:volume/create@1", data));
+    p.step(copies_of("v1", &["pve-1", "pve-9"], &["pve-1", "pve-9"]));
+    let ask = |offset, machine: Option<&str>| {
+        let mut body = json!({"vcpus": 1, "memory_mib": 1024,
+            "disks": [{"volume": "data", "boot": true}]});
+        if let Some(m) = machine {
+            body["machine"] = json!(m);
+        }
+        decision(offset, "db", "ninelives:vm/create@1", body)
+    };
+    assert_eq!(
+        outcome(&mut p, ask(2, Some("pve-2"))),
+        Outcome::Refused(Refusal::NotWithCopies("data".to_owned()))
+    );
+    let ha = |out: &[Output]| {
+        out.iter().find_map(|o| match o {
+            Output::Ha { ha, .. } => ha.clone(),
+            _ => None,
+        })
+    };
+    let told = ha(&p.step(ask(3, Some("pve-1")))).unwrap();
+    assert_eq!((told.machine.as_str(), told.stays), ("pve-1", true));
+    let grace = |h: &HaOut| -> serde_json::Value {
+        serde_json::from_slice::<serde_json::Value>(&h.write()).unwrap()["grace_s"].clone()
+    };
+    assert_eq!(grace(&told), json!(3_153_600_000_u64));
+    // Named no more, it may be started on the other again.
+    let free = json!({"vcpus": 1, "memory_mib": 1024,
+        "disks": [{"volume": "data", "boot": true}]});
+    let told = ha(&p.step(decision(4, "db", "ninelives:vm/reconfigure@1", free))).unwrap();
+    assert!(!told.stays && grace(&told).is_null());
+}
+
+/// A volume of two copies (0022): volume-copies places it; a VM goes only
+/// where a copy is, starts once its machine's copy is current, is opened
+/// for its start alone, and is told to vm-ha; vm-ha's move takes it to the
+/// other copy under a newer start.
+#[test]
+fn a_volume_of_two_copies_and_its_vm() {
+    let mut p = cluster();
+    let made = |p: &mut Placement, offset, name: &str, body| {
+        p.step(decision(offset, name, "ninelives:volume/create@1", body))
+    };
+    let out = made(
+        &mut p,
+        1,
+        "data",
+        json!({"size_gib": 1, "copies": 2, "on": {"labels": ["ssd"]}}),
+    );
+    assert_eq!(answers(&out)[0].outcome, Outcome::Made { host: None });
+    assert_eq!(desired(&out), []);
+    assert_eq!(
+        of_two(&out),
+        [r#"copies v1 Some((1073741824, {"ssd"}, "data"))"#]
+    );
+    for (body, what) in [
+        (
+            json!({"size_gib": 1, "copies": 2, "image": "ann/debian"}),
+            "from an image",
+        ),
+        (
+            json!({"size_gib": 1, "copies": 2, "on": {"machine": "pve-1"}}),
+            "on a machine",
+        ),
+    ] {
+        let o = answers(&made(&mut p, 2, "other", body))[0].outcome.clone();
+        assert!(
+            matches!(&o, Outcome::Refused(Refusal::NotOffered(w)) if w.contains(what)),
+            "{o:?}"
+        );
+    }
+    let disks = json!([{"volume": "data", "boot": true}]);
+    // Not before volume-copies has placed it.
+    assert_eq!(
+        outcome(
+            &mut p,
+            vm(3, "db", "ninelives:vm/create@1", 1024, disks.clone())
+        ),
+        Outcome::Refused(Refusal::NotReady("data".to_owned()))
+    );
+    p.step(copies_of("v1", &["pve-1", "pve-9"], &[]));
+    // pve-2 has more room, but no copy.
+    let out = p.step(vm(4, "db", "ninelives:vm/create@1", 1024, disks.clone()));
+    assert_eq!(
+        answers(&out)[0].outcome,
+        Outcome::Placed {
+            host: "pve-1".to_owned()
+        }
+    );
+    assert_eq!(
+        of_two(&out),
+        [r#"ha db pve-1 1 ["v1"]"#, "start v1 1 pve-1"]
+    );
+    // Nothing of storage-local's for it, and no room promised: only the
+    // firmware settings' file.
+    assert_eq!(
+        desired(&out).iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        ["storage-local.volume.v4-vars", "storage-local.host.pve-1"]
+    );
+    assert!(
+        p.step(volume("pve-1", "v4-vars", Some(crate::VARS_BYTES), "db"))
+            .is_empty()
+    );
+    // Its entry once pve-1's copy is current.
+    let out = p.step(copies_of("v1", &["pve-1", "pve-9"], &["pve-1", "pve-9"]));
+    let entry = desired(&out)[0].1.clone().unwrap();
+    assert_eq!(
+        entry["spec"]["disks"][0],
+        json!({"volume": "v1", "provider": "storage-replicated", "start": 1,
+            "serial": "data", "read_only": false, "boot": true})
+    );
+    // Not grown, not deleted while attached, and not another VM's too.
+    assert!(matches!(
+        outcome(
+            &mut p,
+            decision(5, "data", "ninelives:volume/grow@1", json!({"size_gib": 2}))
+        ),
+        Outcome::Refused(Refusal::NotOffered(_))
+    ));
+    assert!(matches!(
+        outcome(
+            &mut p,
+            vm(6, "db2", "ninelives:vm/create@1", 1024, disks.clone())
+        ),
+        Outcome::Refused(Refusal::Attached { .. })
+    ));
+    // vm-ha moves it to pve-9: a newer start there, a new firmware file,
+    // and its entry once that is there.
+    let moved = |number, machine: &str| Input::Moved {
+        vm: "db".to_owned(),
+        number,
+        machine: machine.to_owned(),
+    };
+    p.step(Input::Machine {
+        host: "pve-9".to_owned(),
+        facts: Some(machine(8192)),
+    });
+    let out = p.step(moved(7, "pve-9"));
+    assert_eq!(
+        wheres(&out),
+        [(
+            "db".to_owned(),
+            Some(Whereabouts {
+                host: "pve-9".to_owned(),
+                owner: "ann".to_owned(),
+                made: 4,
+                refused: None,
+            })
+        )]
+    );
+    assert_eq!(
+        of_two(&out),
+        [r#"ha db pve-9 7 ["v1"]"#, "start v1 7 pve-9"]
+    );
+    let keys: Vec<&str> = desired(&out).iter().map(|(k, _)| *k).collect();
+    assert!(keys.contains(&"storage-local.volume.v4-vars"), "{keys:?}");
+    assert_eq!(p.host_of("db"), Some("pve-9"));
+    let out = p.step(volume("pve-9", "v4-vars", Some(crate::VARS_BYTES), "db"));
+    let entry = desired(&out)[0].1.clone().unwrap();
+    assert_eq!(entry["spec"]["disks"][0]["start"], 7);
+    // An older start is passed over.
+    assert!(of_two(&p.step(moved(6, "pve-1"))).is_empty());
+    assert_eq!(p.host_of("db"), Some("pve-9"));
+    // A later VM's start is higher than vm-ha's.
+    p.step(copies_of("v1", &["pve-1", "pve-9"], &["pve-1", "pve-9"]));
+    let out = p.step(decision(
+        8,
+        "data2",
+        "ninelives:volume/create@1",
+        json!({"size_gib": 1, "copies": 2}),
+    ));
+    assert_eq!(
+        of_two(&out),
+        [r#"copies v8 Some((1073741824, {}, "data2"))"#]
+    );
+    p.step(copies_of("v8", &["pve-1", "pve-2"], &["pve-1", "pve-2"]));
+    // Attached to db, whose machine has no copy of it.
+    let both = json!([{"volume": "data", "boot": true}, {"volume": "data2"}]);
+    assert_eq!(
+        outcome(
+            &mut p,
+            vm(9, "db", "ninelives:vm/reconfigure@1", 1024, both)
+        ),
+        Outcome::Refused(Refusal::NotWithCopies("data2".to_owned()))
+    );
+    let out = p.step(vm(
+        10,
+        "web",
+        "ninelives:vm/create@1",
+        1024,
+        json!([{"volume": "data2", "boot": true}]),
+    ));
+    assert_eq!(
+        answers(&out)[0].outcome,
+        Outcome::Placed {
+            host: "pve-2".to_owned()
+        },
+        "{out:?}"
+    );
+    assert_eq!(of_two(&out)[1], "start v8 8 pve-2");
+    // A VM with a disk of storage-local's isn't moved.
+    let out = p.step(vm(
+        11,
+        "local",
+        "ninelives:vm/create@1",
+        1024,
+        json!([{"size_gib": 1, "boot": true}]),
+    ));
+    let host = p.host_of("local").unwrap().to_owned();
+    let other = if host == "pve-1" { "pve-2" } else { "pve-1" };
+    assert!(of_two(&out)[0].starts_with("ha local"));
+    p.step(Input::Moved {
+        vm: "local".to_owned(),
+        number: 99,
+        machine: other.to_owned(),
+    });
+    assert_eq!(p.host_of("local"), Some(host.as_str()));
+    // Its VM deleted, keeping its volumes; then the volume deleted at once.
+    // A volume of two copies is never one made for its VM, so it stays.
+    let out = p.step(decision(
+        12,
+        "db",
+        "ninelives:vm/delete@1",
+        json!({"volumes": "delete"}),
+    ));
+    assert_eq!(of_two(&out), ["ha db gone"]);
+    p.step(Input::Vm {
+        host: "pve-9".to_owned(),
+        name: "db".to_owned(),
+        here: false,
+        guest_off: false,
+        why: None,
+    });
+    p.step(volume("pve-9", "v4-vars", None, ""));
+    assert_eq!(p.volume("data").unwrap().attached, None);
+    let out = p.step(decision(13, "data", "ninelives:volume/delete@1", json!({})));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Deleted);
+    assert_eq!(of_two(&out), ["copies v1 None"]);
+    assert!(p.volume("data").is_none());
+}
+
+/// `vm/restart@1`: the entry counts the restarts, with the restart's own way
+/// beside it. One asked while a new disk is on its way is written once the disk
+/// is there, so the restart takes it. A VM that is off is started.
+#[test]
+fn a_restart_is_counted_in_the_entry() {
+    let mut p = a_running_vm();
+    let entry = |out: &[Output]| -> Option<serde_json::Value> {
+        desired(out)
+            .into_iter()
+            .find(|(k, _)| *k == "vm-qemu.vm.web-1")
+            .and_then(|(_, v)| v)
+    };
+    let restart =
+        |offset, how: serde_json::Value| decision(offset, "web-1", "ninelives:vm/restart@1", how);
+    let out = p.step(restart(0x20, json!({"how": "clean"})));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    let e = entry(&out).unwrap();
+    assert_eq!(
+        (&e["power"], &e["restarts"], e.get("stop")),
+        (&json!("on"), &json!(1), None)
+    );
+    let e = entry(&p.step(restart(0x21, json!({"how": "forced"})))).unwrap();
+    assert_eq!(
+        (&e["restarts"], &e["stop"]),
+        (&json!(2), &json!({"how": "forced"}))
+    );
+    // A start clears the way, and keeps the count.
+    let e = entry(&p.step(decision(0x22, "web-1", "ninelives:vm/start@1", json!({})))).unwrap();
+    assert_eq!((&e["restarts"], e.get("stop")), (&json!(2), None));
+    // A new disk, then a restart: nothing that says restart until it is there.
+    let disks = json!([{"volume": "web-1-disk0", "boot": true}, {"size_gib": 5}]);
+    p.step(vm(0x23, "web-1", "ninelives:vm/reconfigure@1", 2048, disks));
+    let out = p.step(restart(0x24, json!({"how": "clean", "within_s": 60})));
+    if let Some(e) = entry(&out) {
+        assert_eq!(e["restarts"], json!(2), "{e}");
+    }
+    let e = entry(&p.step(volume("pve-2", "v23-d1", Some(5 << 30), "web-1"))).unwrap();
+    assert_eq!(e["restarts"], json!(3));
+    assert_eq!(e["stop"], json!({"how": "clean", "within_s": 60}));
+    assert_eq!(e["spec"]["disks"].as_array().unwrap().len(), 2);
+    // Off, then restarted: on again.
+    let off = p.step(decision(
+        0x25,
+        "web-1",
+        "ninelives:vm/stop@1",
+        json!({"how": "clean"}),
+    ));
+    assert_eq!(power(&off), [("vm-qemu.vm.web-1", json!("off"))]);
+    let e = entry(&p.step(restart(0x26, json!({"how": "clean"})))).unwrap();
+    assert_eq!((&e["power"], &e["restarts"]), (&json!("on"), &json!(4)));
+    // Its body is a stop's.
+    let bad = action("ninelives:vm/restart@1", &json!({"how": "gently"})).unwrap();
+    assert!(bad.is_err());
+}
+
 /// vm-placement.md, "A machine gone for good": only a quiet machine can be
 /// forgotten. Then its VMs and volumes go at once, a delete that waited for its
 /// drivers ends, nothing is written to them again, and the names are free.
@@ -1801,4 +2235,39 @@ fn a_vm_goes_where_it_names_and_a_spread_goes_apart() {
         outcome(&mut p, a_again),
         Outcome::Refused(Refusal::NoRoomHere(Reason::Spread("web".to_owned())))
     );
+}
+
+/// A volume of two copies outlives a machine that is gone for good: its other
+/// copy is the volume. The VM there had a disk on that machine too, or vm-ha
+/// would have moved it.
+#[test]
+fn a_volume_of_two_copies_outlives_a_forgotten_machine() {
+    let mut p = cluster();
+    let two = json!({"size_gib": 1, "copies": 2});
+    p.step(decision(1, "data", "ninelives:volume/create@1", two));
+    p.step(copies_of("v1", &["pve-1", "pve-9"], &["pve-1", "pve-9"]));
+    let disks = json!([{"size_gib": 1, "boot": true}, {"volume": "data"}]);
+    p.step(vm(2, "db", "ninelives:vm/create@1", 1024, disks));
+    assert_eq!(p.volume("data").unwrap().attached, Some("db"));
+    let mut m = machine(8_192);
+    m.heard = PLUGINS.iter().map(|p| ((*p).to_owned(), 0)).collect();
+    p.step(Input::Machine {
+        host: "pve-1".to_owned(),
+        facts: Some(m),
+    });
+    for at in [150_000, 300_000, 450_000] {
+        for plugin in PLUGINS {
+            p.spoke(plugin, at);
+        }
+    }
+    let out = p.step(decision(3, "pve-1", FORGET, json!({})));
+    assert_eq!(
+        answers(&out)[0].outcome,
+        Outcome::Forgotten {
+            vms: vec!["db".to_owned()],
+            volumes: vec!["db-disk0".to_owned()],
+        }
+    );
+    assert_eq!(of_two(&out), ["ha db gone"]);
+    assert_eq!(p.volume("data").unwrap().attached, None);
 }

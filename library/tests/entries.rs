@@ -64,6 +64,15 @@ fn each_entry_is_where_its_id_says() {
     }
 }
 
+/// What the `library` program offers is what is kept here.
+#[test]
+fn every_entry_is_shipped() {
+    let shipped = nl_library::shipped::SHIPPED;
+    let shipped: Vec<Entry> = shipped.map(|text| read(text.as_bytes()).unwrap()).into();
+    let kept: Vec<Entry> = entries().into_iter().map(|(_, entry)| entry).collect();
+    assert_eq!(shipped, kept);
+}
+
 /// The settings each workload is started with in felixd's own README for it.
 #[test]
 fn the_settings_felixd_shows_for_each_are_accepted() {

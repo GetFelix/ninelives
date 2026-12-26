@@ -24,6 +24,7 @@ mod machines;
 mod networks;
 mod vms;
 mod volumes;
+mod web;
 
 use felixd_core::admission::{Allowed, Asked, Change, Policy, Refusal, TypeRule};
 use serde_json::Value;
@@ -125,6 +126,8 @@ pub const TYPES: &[TypeRule] = &[
         &[],
         alerts::delete,
     ),
+    rule("ninelives:web/open@1", "web.open", web::ALSO, web::open),
+    rule("ninelives:web/close@1", "web.open", web::ALSO, web::close),
 ];
 
 /// The streams any workload may read though they are another's: the decisions

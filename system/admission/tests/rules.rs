@@ -167,6 +167,8 @@ fn every_type_needs_its_own_grant() {
         ("app/stop", "shop", json!({})),
         ("alert/set", "busy", alert("node/*")),
         ("alert/delete", "busy", json!({})),
+        ("web/open", "shop.example", address()),
+        ("web/close", "shop.example", json!({})),
     ];
     assert_eq!(bodies.len(), TYPES.len());
     let mut admission = Admission::anas();
@@ -179,8 +181,8 @@ fn every_type_needs_its_own_grant() {
         );
         assert_eq!(admission.ask(ANA, kind, key, body), "ok", "{kind}");
         // A body with a field that nothing here knows means more than was
-        // understood.
-        if kind != "app/start" {
+        // understood. (A closed address isn't open to be closed again.)
+        if kind != "app/start" && kind != "web/close" {
             let body = json!({"surprise": 1});
             let refused = admission.ask(ANA, kind, key, body);
             assert!(refused == "invalid_body", "{kind}: {refused}");
@@ -659,4 +661,138 @@ fn an_entry_that_ships_is_started() {
     assert_eq!(ids(&started)[1], ("boiler-alert", "running".to_owned()));
     let spec = started[1].accepted().unwrap();
     assert_eq!(spec.owner.as_deref(), Some(ANA));
+}
+
+/// The address of the shop that [`every_type_needs_its_own_grant`] starts.
+fn address() -> Value {
+    json!({
+        "app": "shop",
+        "site": format!("sha256:{}", "b".repeat(64)),
+        "calls": [{"path": "/api/", "to": "shop-desk", "what": "getfelix:shop/web@1"}],
+        "live": [{"path": "/live/totals/", "program": "shop-desk", "view": "totals"}],
+        "who": "anyone",
+        "limits": {"per_person_s": 20, "body_kib": 1024},
+    })
+}
+
+/// An address sends strangers' requests to programs of one app: only that
+/// app's, only to `anyone` until there is sign-in, and one app's host name
+/// isn't another's.
+#[test]
+fn an_address_reaches_only_its_own_apps_programs() {
+    let mut admission = Admission::anas();
+    admission.all(ANA, "app/start", "shop", shop());
+    let other = app(&[workload("blog-desk", "running")]);
+    admission.all(ANA, "app/start", "blog", other);
+    assert_eq!(
+        admission.ask(ANA, "web/open", "shop.example", address()),
+        "ok"
+    );
+
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut body = address();
+        change(&mut body);
+        body
+    };
+    let cases: [(&str, Value, &str); 12] = [
+        (
+            "shop.example",
+            with(&|b| b["calls"][0]["to"] = json!("blog-desk")),
+            "invalid_body",
+        ),
+        (
+            "shop.example",
+            with(&|b| b["live"][0]["program"] = json!("blog-desk")),
+            "invalid_body",
+        ),
+        (
+            "shop.example",
+            with(&|b| b["app"] = json!("blog")),
+            "exists",
+        ),
+        (
+            "blog.example",
+            with(&|b| b["app"] = json!("nothing")),
+            "no_app",
+        ),
+        (
+            "blog.example",
+            with(&|b| b["who"] = json!({"groups": ["staff"]})),
+            "not_supported",
+        ),
+        (
+            "blog.example",
+            with(&|b| {
+                b.as_object_mut().unwrap().remove("who");
+            }),
+            "invalid_body",
+        ),
+        (
+            "blog.example",
+            with(&|b| b["pages"] = json!({"to": "cloud", "port": 80})),
+            "not_supported",
+        ),
+        (
+            "blog.example",
+            with(&|b| b["calls"][0]["path"] = json!("/api/../admin/")),
+            "invalid_body",
+        ),
+        (
+            "blog.example",
+            with(&|b| b["limits"]["body_kib"] = json!(8192)),
+            "invalid_body",
+        ),
+        (
+            "blog.example",
+            with(&|b| b["site"] = json!("md5:00")),
+            "invalid_body",
+        ),
+        ("10.0.0.1", address(), "invalid_key"),
+        // felixd refuses a key in upper case before the rule sees it.
+        ("Shop.Example", address(), "invalid_id"),
+    ];
+    for (host, body, word) in cases {
+        assert_eq!(
+            admission.ask(ANA, "web/open", host, body.clone()),
+            word,
+            "{host} {body}"
+        );
+    }
+    // Changed by its own app, closed once.
+    let fewer = with(&|b| b["live"] = json!([]));
+    assert_eq!(admission.ask(ANA, "web/open", "shop.example", fewer), "ok");
+    assert_eq!(
+        admission.ask(ANA, "web/close", "shop.example", json!({})),
+        "ok"
+    );
+    assert_eq!(
+        admission.ask(ANA, "web/close", "shop.example", json!({})),
+        "not_open"
+    );
+}
+
+/// Opening a host name needs it, and the app's grant too.
+#[test]
+fn an_address_needs_its_name_and_its_app() {
+    let mut admission = Admission::new(&[(
+        ANA,
+        &[
+            "app.start=.*",
+            "vm.create=.*",
+            "volume.attach=.*",
+            "image.read=.*",
+            "network.attach=.*",
+            "web.open=.*\\.example",
+            "app.update=blog",
+        ],
+    )]);
+    admission.all(ANA, "app/start", "shop", shop());
+    assert_eq!(
+        admission.ask(ANA, "web/open", "shop.example", address()),
+        "no_grant"
+    );
+    assert_eq!(
+        admission.ask(ANA, "web/open", "shop.other", address()),
+        "no_grant"
+    );
 }

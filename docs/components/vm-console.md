@@ -1,6 +1,6 @@
 # VM console (`nl-vm-console`)
 
-Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). Built: the proxy's sessions, its messages, the driver's console socket with both consoles (in [`plugins/vm-console/`](../../plugins/vm-console/), the VM driver and vm-qemu), the `nl-vm-console` program over Felix, and `fx vm console` with `--screen`. Not yet: the program in the compute image, its identity from the issuer, the streams' creation, `fx grant` for `vm.console`, and mission control's viewer ([Where it runs](#where-it-runs-and-as-whom)). The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
+Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). Consoles are [off by default](#off-by-default) until their rights can be limited to each machine's own VMs. Built: the proxy's sessions, its messages, the driver's console socket with both consoles (in [`plugins/vm-console/`](../../plugins/vm-console/), the VM driver and vm-qemu), the `nl-vm-console` program over Felix with its off switch, and `fx vm console` with `--screen`. Not yet: the cluster's console setting at the issuer and the join, the program in the compute image, its identity from the issuer, the streams' creation, `fx grant` for `vm.console`, and mission control's viewer ([Where it runs](#where-it-runs-and-as-whom)). The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
 
 ## What it does
 
@@ -118,6 +118,29 @@ On start, the proxy reads `sessions` for sessions its machine opened with
 no close record and writes one for each (`restart`): their descriptors went with
 the old process.
 
+### Off by default
+
+VM consoles are off by default, until the proxy's rights can be limited to
+each machine's own VMs. A cluster turns them on with one setting,
+`NINELIVES_VM_CONSOLES=on`, chosen for the whole cluster and handed to each
+compute machine by the join, as `core_workloads` is
+([0018](../decisions/0018-workloads-on-core-machines.md)); no image sets it.
+
+- `nl-vm-console` serves only when the setting is exactly `on`. Missing,
+  empty or `off`, it says once that consoles are off and stays up serving
+  nothing: it connects to no Felix broker and asks the driver for nothing.
+  Any other value is a usage error, never on.
+- The VM driver serves its console socket only with `--console-proxy`,
+  which an image gives it only beside `nl-vm-console`.
+- The image tests hold every profile and variant to this: no service sets
+  the setting itself, a service that runs `nl-vm-console` takes it from the
+  join, and no driver gets `--console-proxy` without the proxy.
+- `fx vm console` says that consoles are off by default with each refusal
+  that may mean they are off: Felix not taking the `open`, or no answer.
+
+A fresh cluster therefore exposes no console. Not yet: the setting in the
+issuer's config and the join's answer, with the program in the image.
+
 ### Where it runs, and as whom
 
 `nl-vm-console` is one program on each compute machine, beside the VM
@@ -134,13 +157,10 @@ every 5 s, serving nothing meanwhile.
 Its Felix rights, all in `system`: `stream.subscribe` on
 `plg.vm.console.*.in`, `stream.publish` on `plg.vm.console.*.out`, and
 `stream.publish` and `stream.subscribe` on `plg.vm.console.sessions`.
-Felix's rules name streams, not machines, so every compute machine's
-proxy may read every VM's `in` and write every VM's `out`, as every
-machine's driver may read every VM's desired entry. A machine taken over
-could read what people type into other machines' VMs and show them false
-output; it still cannot reach another machine's QEMU, and the open records
-are written by the machine that served each session. Narrowing that needs
-a right per machine's VMs, which Felix does not have.
+Felix's rules name streams, not machines, so these rights cannot yet be
+limited to the VMs of the proxy's own machine. Limiting them needs a right
+per machine's VMs, which Felix does not have. Until it does, consoles are
+[off by default](#off-by-default).
 
 The `vm.console` grant is two Felix rules for a person or a group, written
 by an operator: `stream.publish` on `stream:<t>/system/plg.vm.console.<vm>.in`
@@ -151,6 +171,8 @@ every session of that VM shows.
 
 **Not yet:**
 
+- **The cluster's console setting** at the issuer and in the join's
+  answer ([Off by default](#off-by-default)).
 - **The program in the compute image** (init service, user, group,
   seccomp filter, `--console-proxy` on the VM driver, the console socket's
   directory reachable by the proxy's group, the build with `--features
@@ -215,6 +237,9 @@ refusals and exit statuses are in [fx.md](fx.md#fx-vm-console).
   guest.
 - **Requirements.** S1 (no shell: a console is the guest's, never the
   host's), S7 (no listener added), and the record #332 asks for.
+- **Off by default.** The proxy's rights cover every VM's console streams,
+  not only its own machine's, so no cluster serves consoles until its
+  operator turns them on ([Off by default](#off-by-default)).
 - **Threats.** T86 is unchanged: the guest's own console is what a person
   reaches, and RFB is parsed by QEMU as it would be on a listening port,
   but only after Felix authorized the sender. A person with `vm.console`
@@ -226,6 +251,7 @@ refusals and exit statuses are in [fx.md](fx.md#fx-vm-console).
 | Test | Where |
 |---|---|
 | The message codecs, each refusal and the session state machine (open record before `opened`, other principals dropped, idle, close) | Unit, against fake streams and a fake driver |
+| Consoles off: the program is off unless the setting is exactly `on`, reads no Felix setting when off, and refuses any other value; no image sets it, the proxy takes it from the join, and no driver gets `--console-proxy` without the proxy | Unit (`program`), the image profile tests |
 | The program: old sessions closed as `restart` before any is served, and only this machine's; a serial session through a real driver socket to a fake QEMU, carried both ways; another principal's bytes never reach the guest; the close record before `closed`; a VM the driver lists but will not hand over fails with both records; a start that cannot read `sessions` serves nothing until it can | Unit (`program`), against fake Felix streams |
 | `fx vm console`: `open` first and its own answer, refusals, framing, `Ctrl-]`, `alive`, the proxy's `closed`, the console's one write | Unit (fx's `console`), against fake streams |
 | The driver answers `console` only for a VM it runs; `screen` adds a VNC client through `add_client` | Unit, against the driver's fakes |

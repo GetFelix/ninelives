@@ -182,6 +182,25 @@ class ProfileLists(unittest.TestCase):
         base = ic.tomllib.loads(ic.variant_init_config("production", profile=ic.BASE_PROFILE).decode())
         self.assertNotIn("guest", base)
 
+    def test_no_image_turns_vm_consoles_on(self):
+        # VM consoles are off by default (vm-console.md, "Off by default"):
+        # no image sets NINELIVES_VM_CONSOLES itself, so it can only come
+        # from the cluster through the join; nl-vm-console, wherever it
+        # runs, takes it from there; and the VM driver serves its console
+        # socket only where the proxy runs.
+        for profile in (ic.BASE_PROFILE, self.compute):
+            for variant in ic.VARIANTS:
+                config = ic.tomllib.loads(ic.variant_init_config(variant, profile=profile).decode())
+                services = config.get("service", [])
+                proxy = [s for s in services if s["exec"][0].endswith("/nl-vm-console")]
+                for s in services:
+                    where = (variant, s["name"])
+                    self.assertNotIn("NINELIVES_VM_CONSOLES", s.get("env", {}), where)
+                    if "--console-proxy" in s["exec"]:
+                        self.assertTrue(proxy, where)
+                for s in proxy:
+                    self.assertIn("NINELIVES_VM_CONSOLES", s.get("join_env", []), (variant, s["name"]))
+
     def test_the_responders_lease_is_the_guests(self):
         config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
         dhcp = next(s for s in config["service"] if s["name"] == "guest-dhcp")

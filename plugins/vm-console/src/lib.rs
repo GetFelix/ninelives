@@ -32,3 +32,8 @@ pub mod proxy;
 pub mod service;
 pub mod session;
 pub mod wire;
+
+/// The cluster's setting that turns VM consoles on (vm-console.md, "Off by
+/// default"): exactly `on`, which the join hands each compute machine. Off
+/// when missing; no image sets it.
+pub const SWITCH: &str = "NINELIVES_VM_CONSOLES";

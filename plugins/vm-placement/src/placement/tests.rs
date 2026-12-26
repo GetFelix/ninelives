@@ -1903,6 +1903,13 @@ fn a_named_machine_and_a_disk_of_two_copies() {
         "disks": [{"volume": "data", "boot": true}]});
     let told = ha(&p.step(decision(4, "db", "ninelives:vm/reconfigure@1", free))).unwrap();
     assert!(!told.stays && grace(&told).is_null());
+    // A spread group, by its owner, so that vm-ha keeps it apart too.
+    let spread = json!({"vcpus": 1, "memory_mib": 1024, "spread": "web",
+        "disks": [{"volume": "data", "boot": true}]});
+    let told = ha(&p.step(decision(5, "db", "ninelives:vm/reconfigure@1", spread))).unwrap();
+    assert_eq!(told.spread.as_deref(), Some("ann/web"));
+    let written = serde_json::from_slice::<serde_json::Value>(&told.write()).unwrap();
+    assert_eq!(written["spread"], "ann/web");
 }
 
 /// A volume of two copies (0022): volume-copies places it; a VM goes only

@@ -256,6 +256,9 @@ pub struct HaOut {
     pub disks: Vec<String>,
     /// It names its machine and runs on no other.
     pub stays: bool,
+    /// Its spread group, `<owner>/<spread>`, which vm-ha keeps apart where
+    /// it has a choice.
+    pub spread: Option<String>,
 }
 
 /// The grace of a VM that names its machine: a hundred years without the
@@ -267,8 +270,13 @@ impl HaOut {
     pub fn write(&self) -> Vec<u8> {
         let mut value = json!({"format": 1, "machine": self.machine, "start": self.start,
             "vcpus": self.vcpus, "memory_mib": self.memory_mib, "disks": self.disks});
-        if let (true, Some(map)) = (self.stays, value.as_object_mut()) {
-            map.insert("grace_s".to_owned(), STAYS_S.into());
+        if let Some(map) = value.as_object_mut() {
+            if self.stays {
+                map.insert("grace_s".to_owned(), STAYS_S.into());
+            }
+            if let Some(spread) = &self.spread {
+                map.insert("spread".to_owned(), spread.as_str().into());
+            }
         }
         value.to_string().into_bytes()
     }
@@ -2759,6 +2767,7 @@ impl Placement {
                 memory_mib: u64::from(vm.ask.memory_mib),
                 disks: disks.map(|v| v.id.clone()).collect(),
                 stays: vm.ask.machine.is_some(),
+                spread: (vm.ask.spread.as_ref()).map(|s| format!("{}/{s}", vm.owner)),
             })
         };
         let (was_ha, now_ha) = (ha(was), ha(now));
@@ -3290,6 +3299,10 @@ fn vm_entry(
                 Source::Image { id, namespace } => json!({
                     "image": id, "namespace": namespace, "serial": d.serial,
                     "read_only": d.read_only, "boot": d.boot
+                }),
+                Source::Replicated { volume, start } => json!({
+                    "volume": volume, "provider": "storage-replicated", "start": start,
+                    "serial": d.serial, "read_only": d.read_only, "boot": d.boot
                 }),
             };
             // Virtio is what an entry without a bus means, so a VM's entry

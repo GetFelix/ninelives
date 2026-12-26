@@ -151,13 +151,26 @@ fn main() {
     dioxus::launch(App);
 }
 
-/// What the page in the desktop window may load and reach: the app's own files,
-/// and Dioxus, which draws over a socket on this computer. Dioxus starts from an
-/// inline script and evaluates strings, so those two stay allowed here, as they
-/// are not in the web build (`csp.txt`). The app's files are at `dioxus:`, and on
-/// Windows at `'self'`. The policy leaves ways out: docs/threat-model.md, T111.
+/// What the page in the desktop window may load and reach: Dioxus's two
+/// addresses, the socket it draws over, and the app's styles, images and font.
+/// Dioxus answers `dioxus:` with any file the person can open, so what is not
+/// named here is what keeps a script in the page from their token. No script is
+/// loaded from there either: the error of one that is no script quotes it.
+/// Dioxus starts from an inline script and evaluates strings, so those two stay
+/// allowed, as they are not in the web build (`csp.txt`). It joins its addresses
+/// with a second slash. The policy leaves ways out: docs/threat-model.md, T111.
+///
+/// `scripts/mission_control_policy.py` tries it in WebKit. On Windows the page is
+/// at another address, and this policy would leave it blank.
 #[cfg(feature = "desktop")]
-const DESKTOP_POLICY: &str = "default-src 'none'; script-src 'self' dioxus: 'unsafe-inline' 'unsafe-eval'; style-src 'self' dioxus: 'unsafe-inline'; img-src 'self' dioxus: data:; font-src 'self' dioxus: data:; connect-src 'self' dioxus: ws://127.0.0.1:*; base-uri 'none'; form-action 'none'";
+const DESKTOP_POLICY: &str = concat!(
+    "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; ",
+    "style-src dioxus://index.html/assets/ 'unsafe-inline'; ",
+    "img-src dioxus://index.html/assets/ data:; ",
+    "font-src dioxus://index.html/assets/; ",
+    "connect-src dioxus://index.html//__events dioxus://index.html//__file_dialog ws://127.0.0.1:*; ",
+    "base-uri 'none'; form-action 'none'",
+);
 
 /// The web build's page, so the desktop one also says its language. dx fills
 /// in the title there; here nothing does.
@@ -262,11 +275,12 @@ mod tests {
         )));
         let known = [
             "'none'",
-            "'self'",
             "'unsafe-inline'",
             "'unsafe-eval'",
-            "dioxus:",
             "data:",
+            "dioxus://index.html/assets/",
+            "dioxus://index.html//__events",
+            "dioxus://index.html//__file_dialog",
             "ws://127.0.0.1:*",
         ];
         for directive in DESKTOP_POLICY.split(';') {

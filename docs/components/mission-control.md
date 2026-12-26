@@ -481,8 +481,8 @@ page has Attach or Detach. On the sample the same forms open, and nothing is sen
 
 Each form checks what `fx` checks before it connects, in the same words, and puts
 each fault at its field. It guesses nothing that `fx` does not: vCPUs, memory and
-the disk have to be given. Beside the form are the request as it will be sent and the
-`fx` command for the same. What only the cluster knows, such as whether a machine
+the disk have to be given. The form shows the `fx` command for the same, and the request
+exactly as it will be sent under "The exact request", which is closed until you open it. What only the cluster knows, such as whether a machine
 has room, is the cluster's to say.
 
 Pressing the button sends one request to `sys.intake` in `system`, as you. That takes

@@ -128,6 +128,7 @@ a.chip,button.chip{cursor:pointer}
 .start details{margin-top:var(--space-4)}
 .start summary{cursor:pointer;font-weight:var(--weight-medium);min-height:var(--control-sm)}
 .start details>.setting{margin-top:var(--space-4)}
+.start details>.code+.code{margin-top:var(--space-2)}
 /* what is asked for stays beside a long form */
 .start-side{position:sticky;top:var(--surface-gap);align-self:start}
 textarea.input{height:auto;padding:var(--space-2) var(--space-3);resize:vertical}

@@ -294,30 +294,34 @@ fn Open(
     }
 }
 
-/// The requests as they are sent, and the commands that send the same.
+/// The commands that send the same, and the requests as they are sent. Those are
+/// long, so they are closed at first and leave the button in sight.
 #[component]
 pub(super) fn Requests(plan: changes::Plan) -> Element {
     let several = plan.requests.len() > 1;
     let commands = plan.ask.commands().join("\n");
     rsx! {
-        if several {
-            p { class: "muted",
-                "Three requests to admission, sent as you, each once and only after the one before it is seen to be done. Each says, as its “if”, which request it was made after, so admission refuses it if somebody else asked for something about this virtual machine since. The second and the third get theirs once the one before is sent:"
-            }
-        } else {
-            p { class: "muted", "One request to admission, sent as you:" }
-        }
-        for (i , request) in plan.requests.iter().enumerate() {
-            pre { key: "{i}", class: "code", "{request}" }
-        }
         p { class: "muted",
             if several {
-                "These commands do the same, but fx does not look whether somebody else changed it before it stops or starts it. Wait until it is off before the second, and until it has the volume before the third:"
+                "Three requests to admission, sent as you, each once and only after the one before it is seen to be done. These commands do the same, but fx does not look whether somebody else changed it before it stops or starts it. Wait until it is off before the second, and until it has the volume before the third:"
             } else {
-                "This command sends the same:"
+                "One request to admission, sent as you. This command sends the same:"
             }
         }
         pre { class: "code", "{commands}" }
+        details {
+            summary {
+                if several { "The exact requests" } else { "The exact request" }
+            }
+            if several {
+                p { class: "muted",
+                    "Each says, as its “if”, which request it was made after, so admission refuses it if somebody else asked for something about this virtual machine since. The second and the third get theirs once the one before is sent."
+                }
+            }
+            for (i , request) in plan.requests.iter().enumerate() {
+                pre { key: "{i}", class: "code", "{request}" }
+            }
+        }
     }
 }
 

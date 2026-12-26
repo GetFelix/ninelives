@@ -5,14 +5,14 @@
 //! ```text
 //! nl-storage-replicated --state DIR --room-bytes N [--root DIR]
 //!                       [--label KEY=VALUE ...] [--namespace NS]
-//!                       [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR] [--vm-driver UID [--attach SOCKET] [--disks DIR]]
+//!                       [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR]
 //!                       [--vm-driver UID [--attach SOCKET] [--disks DIR]]
 //! ```
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: nl-storage-replicated --state DIR --room-bytes N [--root DIR] [--label KEY=VALUE ...] [--namespace NS] [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR]
+pub const USAGE: &str = "usage: nl-storage-replicated --state DIR --room-bytes N [--root DIR] [--label KEY=VALUE ...] [--namespace NS] [--listen ADDR:PORT] [--advertise ADDR:PORT] [--data DIR] [--vm-driver UID [--attach SOCKET] [--disks DIR]]
 From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The copies' directory on the volumes partition (volumes-partition.md),

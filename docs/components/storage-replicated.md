@@ -248,15 +248,23 @@ the record before the disk is offered. The answer is
 alone, or `{"refused": {"reason"}}` with one of `unknown`, `not-current`,
 `not-newest-start`, `not-opened`, `busy` or `failed`. Asking again for the
 same start gets the same socket. The socket takes one connection at a time,
-from that uid only, until the volume is over here.
+from that uid only, until the volume is over here. A newer start, once the
+record has it, ends an older one still offered here, as a `close` would: a VM
+driver that restarted has nothing to close it by. After a restart of the
+service, an open waits for the volume's entry to be read, and is `not-opened`
+if that takes longer than 30 s, so the relay asks again.
 
 While the disk is offered, the service looks every 5 s for a copy the record
 keeps and doesn't count, on a machine whose keeper answers. It opens a session
 there at a higher session number, sends what the copy lacks (the regions
 noted since the drop, or every region whose hash differs when the notes can't
 be trusted), holds writes while both copies flush, and asks `add` with the
-generation catching up began at. A refused or unanswered `add` leaves the
-copy behind, to be caught up again.
+generation catching up began at. A refused `add` leaves the copy behind, to be
+caught up again. An unanswered one is asked again every 5 s, and writes wait
+for its answer: it may still be accepted, and a write answered from this copy
+alone meanwhile would be missing from a copy that counts. After each batch sent,
+the catching up pauses for as long as it took, up to 100 ms, for the guest's
+own requests.
 
 A `close` flushes every copy that counts (dropping one that doesn't answer),
 asks the record to `close`, waits for it to be clean, and answers `"closed"`.
@@ -274,7 +282,8 @@ Under the plugin's own state directory and quota on the data partition, kept
 by the same volume store as `storage-local`
 ([#327](https://github.com/GetFelix/ninelives/issues/327)): `volumes/<id>.raw`,
 and `state/<id>` with the copy's id and the highest epoch it has seen, synced
-before a higher epoch is answered.
+before a higher epoch is answered. A state with no file, which a crash inside
+`make` leaves, is no copy: it is made again under a new id.
 
 ## How it works
 

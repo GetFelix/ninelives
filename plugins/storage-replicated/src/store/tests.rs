@@ -205,3 +205,20 @@ fn the_holder_takes_its_own_copy_at_the_records_epoch() {
     assert!(store.hold("v1", 3).is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A crash inside `make` leaves the state and no file. Its id is no copy's,
+/// so the service makes the copy again under a new one, never offering the
+/// record an id with nothing behind it.
+#[test]
+fn a_state_without_its_file_is_no_copy() {
+    let root = crate::copy::tests::dir("half-made");
+    let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
+    let first = store.make("v1", REGION).unwrap();
+    drop(store);
+    std::fs::remove_file(root.join("volumes/v1.raw")).unwrap();
+    let store = Store::open(&root, &BTreeMap::new(), holder_at(1)).unwrap();
+    assert_eq!(store.copy_id("v1").unwrap(), None);
+    let second = store.make("v1", REGION).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(store.copy_id("v1").unwrap(), Some(second));
+}

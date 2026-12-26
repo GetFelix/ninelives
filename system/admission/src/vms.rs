@@ -1,7 +1,8 @@
 //! Requests about VMs, which `vm-placement` acts on.
 
 use felixd_core::admission::{Allowed, Asked, Change, Refusal};
-use nl_vm_placement::body;
+use nl_vm_placement::body::{self, BodyError, VmAsk};
+use serde_json::Value;
 
 use crate::{IMAGE_READ, NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, invalid, known, reads};
 
@@ -14,11 +15,22 @@ pub(crate) const STOP: &str = "ninelives:vm/stop@1";
 /// a volume that somebody else is about to make and then boots from.
 pub(crate) const ALSO: &[&str] = &[NETWORK_ATTACH, VOLUME_ATTACH, VOLUME_CREATE, IMAGE_READ];
 
-/// `create` and `reconfigure`: the VM's description, whole. What it names is
-/// asked for in the order it stands there, so the refusal is of the first.
-pub(crate) fn describe(asked: &Asked) -> Result<Allowed, Refusal> {
+pub(crate) fn create(asked: &Asked) -> Result<Allowed, Refusal> {
+    describe(asked, body::vm)
+}
+
+pub(crate) fn reconfigure(asked: &Asked) -> Result<Allowed, Refusal> {
+    describe(asked, body::reconfigure)
+}
+
+/// The VM's description, whole. What it names is asked for in the order it
+/// stands there, so the refusal is of the first.
+fn describe(
+    asked: &Asked,
+    read: fn(&Value) -> Result<VmAsk, BodyError>,
+) -> Result<Allowed, Refusal> {
     named(asked)?;
-    let ask = body::vm(&asked.request.body).map_err(invalid)?;
+    let ask = read(&asked.request.body).map_err(invalid)?;
     for disk in &ask.disks {
         if let Some(volume) = &disk.volume {
             asked.holds(VOLUME_ATTACH, volume)?;

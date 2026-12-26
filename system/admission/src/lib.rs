@@ -49,12 +49,12 @@ const IMAGE_READ: &str = "image.read";
 /// Every type of request that this admission decides, with the grant it needs
 /// on its key.
 pub const TYPES: &[TypeRule] = &[
-    rule(vms::CREATE, "vm.create", vms::ALSO, vms::describe),
+    rule(vms::CREATE, "vm.create", vms::ALSO, vms::create),
     rule(
         "ninelives:vm/reconfigure@1",
         "vm.reconfigure",
         vms::ALSO,
-        vms::describe,
+        vms::reconfigure,
     ),
     rule(vms::START, "vm.start", &[], vms::start),
     rule(vms::STOP, "vm.stop", &[], vms::stop),

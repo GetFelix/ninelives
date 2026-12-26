@@ -1449,3 +1449,73 @@ fn an_image_is_known_by_its_name_and_filled_from_by_its_id() {
     });
     assert_eq!(refused(&mut p, alone(10, "y")).0, "no_image");
 }
+
+/// #341 piece 3: an imported VM's firmware and buses, and a create that
+/// leaves it off, reach the driver's entry. BIOS keeps no variables, so the
+/// entry names none, though the volume is made so a reconfigure can turn
+/// it to UEFI; a VM with neither field has the entry it always had.
+#[test]
+fn firmware_buses_and_a_create_left_off() {
+    let mut p = cluster();
+    let body = json!({"vcpus": 2, "memory_mib": 2048, "firmware": "bios", "start": false,
+        "disks": [{"size_gib": 20, "boot": true, "bus": "scsi"}, {"size_gib": 5, "bus": "sata"}],
+        "nics": [{"network": "prod"}]});
+    let out = p.step(decision(0x1a, "shop", "ninelives:vm/create@1", body));
+    assert!(matches!(answers(&out)[0].outcome, Outcome::Placed { .. }));
+    for (vol, len) in [
+        ("v1a-d0", 20u64 << 30),
+        ("v1a-d1", 5 << 30),
+        ("v1a-vars", crate::VARS_BYTES),
+    ] {
+        p.step(volume("pve-2", vol, Some(len), "shop"));
+    }
+    let entry = p
+        .vm_entry_of("shop")
+        .map(|e| serde_json::from_str::<serde_json::Value>(&e).unwrap())
+        .unwrap();
+    assert_eq!(entry["power"], "off");
+    assert_eq!(entry["spec"]["firmware"], "bios");
+    assert!(entry["spec"].get("vars").is_none(), "{entry}");
+    assert_eq!(entry["spec"]["disks"][0]["bus"], "scsi");
+    assert_eq!(entry["spec"]["disks"][1]["bus"], "sata");
+    // A reconfigure to UEFI and virtio names the variables again.
+    let body = json!({"vcpus": 2, "memory_mib": 2048,
+        "disks": [{"volume": "shop-disk0", "boot": true}, {"volume": "shop-disk1"}],
+        "nics": [{"network": "prod"}]});
+    let then = p.clone();
+    let out = p.step(decision(
+        0x1b,
+        "shop",
+        "ninelives:vm/reconfigure@1",
+        body.clone(),
+    ));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    let entry: serde_json::Value = serde_json::from_str(&p.vm_entry_of("shop").unwrap()).unwrap();
+    assert_eq!(entry["spec"]["vars"], "v1a-vars");
+    assert!(entry["spec"].get("firmware").is_none(), "{entry}");
+    assert!(entry["spec"]["disks"][0].get("bus").is_none(), "{entry}");
+    // Back to BIOS and SCSI is a reconfigure that says so and starts nothing.
+    let back = crate::undo(&then, &p, "shop");
+    assert!(
+        back.changes
+            .contains(&crate::Change::Firmware(body::FirmwareAsk::Bios))
+    );
+    assert_eq!(back.refused, None);
+    let back = back.request.unwrap();
+    assert_eq!(back.kind, "ninelives:vm/reconfigure@1");
+    let written = back.body.write();
+    assert_eq!(
+        (&written["firmware"], &written["disks"][0]["bus"]),
+        (&json!("bios"), &json!("scsi"))
+    );
+    assert!(body::reconfigure(&written).is_ok(), "{written}");
+    // Still off: a reconfigure starts nothing, and has no `start` of its own.
+    assert_eq!(entry["power"], "off");
+    let mut with_start = body;
+    with_start["start"] = json!(true);
+    assert!(
+        action("ninelives:vm/reconfigure@1", &with_start)
+            .unwrap()
+            .is_err()
+    );
+}

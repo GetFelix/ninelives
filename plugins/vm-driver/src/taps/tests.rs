@@ -112,7 +112,9 @@ fn spec(nics: u8) -> VmSpec {
                 vlan: 120 + u16::from(i),
             })
             .collect(),
-        vars: "web-1-vars".into(),
+        firmware: nl_vm_qemu::Firmware::Uefi {
+            vars: "web-1-vars".into(),
+        },
         cloud_init: None,
         app: None,
     }

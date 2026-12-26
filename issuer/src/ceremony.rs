@@ -536,6 +536,84 @@ pub fn make_token(
     Ok((token, padded))
 }
 
+/// The operator's Form: the founding core nodes, member 1 first
+/// (formation.md, "The founding set").
+///
+/// # Errors
+///
+/// See [`CeremonyError`]; [`CeremonyError::Answered`] with `Refused` when
+/// the issuer will not form, for instance because it has already.
+pub fn form(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    nodes: &[String],
+) -> Result<(), CeremonyError> {
+    command(
+        keys,
+        request,
+        certificate,
+        Command::Form {
+            nodes: nodes.to_vec(),
+        },
+    )
+    .map(|_| ())
+}
+
+/// The operator's Approve: a held core join's token and the fingerprint
+/// its console showed (issuer.md, "Admin commands").
+///
+/// # Errors
+///
+/// See [`CeremonyError`]; [`CeremonyError::Answered`] when no held join
+/// matches.
+pub fn approve(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    token: [u8; 16],
+    fingerprint: [u8; 16],
+) -> Result<(), CeremonyError> {
+    command(
+        keys,
+        request,
+        certificate,
+        Command::Approve { token, fingerprint },
+    )
+    .map(|_| ())
+}
+
+/// Sends one Admin command as the ceremony's operator, over the pinned
+/// connection `fx` uses, and returns the issuer's `done` answer.
+fn command(
+    keys: &Keys,
+    request: &Request,
+    certificate: &[u8],
+    command: Command,
+) -> Result<admin::Answer, CeremonyError> {
+    let config = tls::client_config_as(
+        &request.issuer,
+        request.roots.issuer,
+        CertificateDer::from(certificate.to_vec()),
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(keys.operator.pkcs8().to_vec())),
+    )
+    .map_err(|_| CeremonyError::Key)?;
+    let mut session = tls::connect(&request.addresses, Arc::new(config), &request.issuer)
+        .map_err(|_| CeremonyError::Connect)?;
+    session
+        .send(&Message::Admin(command))
+        .map_err(|_| CeremonyError::Connect)?;
+    let answer = match session.receive() {
+        Ok(Message::AdminAnswer(answer)) => answer,
+        Ok(Message::Refused(_)) => return Err(CeremonyError::Refused),
+        Ok(_) | Err(_) => return Err(CeremonyError::Protocol),
+    };
+    if answer.outcome != Outcome::Done {
+        return Err(CeremonyError::Answered(answer.outcome));
+    }
+    Ok(answer)
+}
+
 /// The request for `nl-people` beside the issuer `request` describes,
 /// pinning `keys`' issuer and People roots, with a fresh one-time code.
 ///
@@ -720,84 +798,6 @@ pub fn certify(
         Ok(Message::Refused(_)) => Err(CeremonyError::Refused),
         Ok(_) | Err(_) => Err(CeremonyError::Protocol),
     }
-}
-
-/// The operator's Form: the founding core nodes, member 1 first
-/// (formation.md, "The founding set").
-///
-/// # Errors
-///
-/// See [`CeremonyError`]; [`CeremonyError::Answered`] with `Refused` when
-/// the issuer will not form, for instance because it has already.
-pub fn form(
-    keys: &Keys,
-    request: &Request,
-    certificate: &[u8],
-    nodes: &[String],
-) -> Result<(), CeremonyError> {
-    command(
-        keys,
-        request,
-        certificate,
-        Command::Form {
-            nodes: nodes.to_vec(),
-        },
-    )
-    .map(|_| ())
-}
-
-/// The operator's Approve: a held core join's token and the fingerprint
-/// its console showed (issuer.md, "Admin commands").
-///
-/// # Errors
-///
-/// See [`CeremonyError`]; [`CeremonyError::Answered`] when no held join
-/// matches.
-pub fn approve(
-    keys: &Keys,
-    request: &Request,
-    certificate: &[u8],
-    token: [u8; 16],
-    fingerprint: [u8; 16],
-) -> Result<(), CeremonyError> {
-    command(
-        keys,
-        request,
-        certificate,
-        Command::Approve { token, fingerprint },
-    )
-    .map(|_| ())
-}
-
-/// Sends one Admin command as the ceremony's operator, over the pinned
-/// connection `fx` uses, and returns the issuer's `done` answer.
-fn command(
-    keys: &Keys,
-    request: &Request,
-    certificate: &[u8],
-    command: Command,
-) -> Result<admin::Answer, CeremonyError> {
-    let config = tls::client_config_as(
-        &request.issuer,
-        request.roots.issuer,
-        CertificateDer::from(certificate.to_vec()),
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(keys.operator.pkcs8().to_vec())),
-    )
-    .map_err(|_| CeremonyError::Key)?;
-    let mut session = tls::connect(&request.addresses, Arc::new(config), &request.issuer)
-        .map_err(|_| CeremonyError::Connect)?;
-    session
-        .send(&Message::Admin(command))
-        .map_err(|_| CeremonyError::Connect)?;
-    let answer = match session.receive() {
-        Ok(Message::AdminAnswer(answer)) => answer,
-        Ok(Message::Refused(_)) => return Err(CeremonyError::Refused),
-        Ok(_) | Err(_) => return Err(CeremonyError::Protocol),
-    };
-    if answer.outcome != Outcome::Done {
-        return Err(CeremonyError::Answered(answer.outcome));
-    }
-    Ok(answer)
 }
 
 /// A CA certificate's fields.

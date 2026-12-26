@@ -79,6 +79,17 @@ fn i9_specs_name_the_module_and_the_streams_of_each_step() {
     assert_eq!(set.settings_at(9).get("above"), Some("80"));
     assert_eq!(set.settings_at(10).get("above"), Some("90"));
 
+    // Or what its names are bound to alone.
+    let named = spec_record(&fixture("spec-record-names")).unwrap().spec;
+    assert_eq!(named.reads, 14);
+    let bound = |at: u64| named.names_at(at).get("rates").unwrap().to.to_string();
+    assert!(bound(19).ends_with(" on https://rates.example/v1/"));
+    assert!(bound(20).ends_with("/v2/ with credential rates"));
+    assert_eq!(
+        named.names_at(19).reading("shop.products"),
+        Some("reference")
+    );
+
     let archived = spec_record(&fixture("spec-record-archive")).unwrap().spec;
     assert_eq!((archived.archive_every, archived.reads), (Some(10), 11));
 
@@ -258,7 +269,7 @@ fn i9_the_pinned_felixd_is_one_whose_records_are_read() {
         releases()
     );
     assert_eq!(FELIXD.last(), Some(&NEWEST));
-    assert!(releases().ends_with(" and 0.2.0-preview.4"));
+    assert!(releases().ends_with(" and 0.2.0-preview.5"));
 }
 
 #[test]

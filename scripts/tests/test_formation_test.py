@@ -17,6 +17,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 import formation_test as ft  # noqa: E402
+from test_join_test import gpt_disk  # noqa: E402
 
 FP = "0123 4567 89ab cdef 0f1e 2d3c 4b5a 6978"
 
@@ -164,6 +165,7 @@ class TheImages(unittest.TestCase):
         with (REPO / "images" / "issuer" / "init.toml").open("rb") as f:
             issuer = {s["name"]: s for s in tomllib.load(f)["service"]}
         self.assertIn(ft.PEOPLE, issuer)
+        self.assertEqual(issuer[ft.PEOPLE].get("partition_label"), ft.PEOPLE_PARTITION)
         self.assertEqual(issuer[ft.PEOPLE_SERVE]["listen"], [f"tcp/{ft.PEOPLE_PORT}"])
 
     def test_only_the_api_and_brokers_client_listeners_read_the_people_bundle(self):
@@ -178,6 +180,31 @@ class TheImages(unittest.TestCase):
         self.assertTrue(cp["FELIX_CONTROLPLANE_BIND"].endswith(f":{ft.API_PORT}"))
         self.assertTrue(cp["FELIX_RAFT_BIND_ADDR"].endswith(f":{ft.RAFT_PORT}"))
         self.assertTrue(cp["FELIX_RAFT_TLS_CA"].endswith("/trust/raft.pem"))
+
+
+class Partitions(unittest.TestCase):
+    def test_a_request_lands_on_its_named_partition_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk.raw"
+            gpt_disk(disk, [("ninelives-config", 34, 2048), ("ninelives-people", 2082, 2048)])
+            ft.write_partition(disk, ft.PEOPLE_PARTITION, b"people request")
+            raw = disk.read_bytes()
+            self.assertEqual(raw[2082 * 512:2082 * 512 + 14], b"people request")
+            self.assertFalse(any(raw[2082 * 512 + 14:2082 * 512 + (1 << 20)]))
+            self.assertFalse(any(raw[34 * 512:2082 * 512]))
+
+    def test_no_single_1_mib_partition_of_that_name_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk.raw"
+            for parts in ([("ninelives-config", 34, 2048)],
+                          [("ninelives-people", 34, 2047)],
+                          [("ninelives-people", 34, 2048), ("ninelives-people", 2082, 2048)]):
+                gpt_disk(disk, parts)
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, ft.PEOPLE_PARTITION, b"x")
+            gpt_disk(disk, [("ninelives-people", 34, 2048)])
+            with self.assertRaises(ValueError):
+                ft.write_partition(disk, ft.PEOPLE_PARTITION, bytes((1 << 20) + 1))
 
 
 class Consoles(unittest.TestCase):
@@ -354,67 +381,6 @@ class Checks(unittest.TestCase):
         self.assertIn("founders' felixd", ft.WAITING[0])
 
 
-def alert(reason: str) -> ssl.SSLError:
-    e = ssl.SSLError(1, reason.lower())
-    e.reason = reason
-    return e
-
-
-class PeopleHandshakes(unittest.TestCase):
-    def test_the_listeners_are_the_issuers_ports_and_each_founders_api_and_raft(self):
-        ms = ft.machines(3, 2)
-        got = {name: (address, port, takes) for name, address, port, takes, _ in ft.people_listeners(ms)}
-        self.assertEqual(got["issuer (Renew)"], ("10.77.0.2", ft.ISSUER_PORT, False))
-        self.assertEqual(got["nl-people"], ("10.77.0.2", ft.PEOPLE_PORT, False))
-        for m in ms:
-            if m.role == "core":
-                self.assertEqual(got[f"{m.name} control-plane API"], (m.address, ft.API_PORT, True))
-                self.assertEqual(got[f"{m.name} control-plane Raft"], (m.address, ft.RAFT_PORT, False))
-        # Only the API takes it: the storage machines' brokers are QUIC.
-        self.assertEqual(len(got), 2 + 2 * 3)
-        self.assertEqual([n for n, (_, _, takes) in got.items() if takes], [f"core-{i}" + " control-plane API" for i in (1, 2, 3)])
-
-    def test_an_alert_for_the_certificate_is_a_refusal_and_nothing_else_is(self):
-        for reason in ("TLSV1_ALERT_UNKNOWN_CA", "SSLV3_ALERT_BAD_CERTIFICATE", "SSLV3_ALERT_CERTIFICATE_UNKNOWN",
-                       "TLSV1_ALERT_ACCESS_DENIED"):
-            self.assertEqual(ft.outcome(alert(reason), False), "refused", reason)
-        # Not about the certificate: no ALPN, no answer, nothing listening.
-        self.assertTrue(ft.outcome(alert("TLSV1_ALERT_NO_APPLICATION_PROTOCOL"), False).startswith("other"))
-        self.assertTrue(ft.outcome(ConnectionRefusedError(111, "refused"), False).startswith("other"))
-        self.assertTrue(ft.outcome(TimeoutError("timed out"), False).startswith("other"))
-        self.assertEqual(ft.outcome(None, True), "accepted")
-        self.assertTrue(ft.outcome(None, False).startswith("other"))
-
-    def test_i7_holds_only_when_the_api_takes_it_and_every_other_listener_refuses_it(self):
-        good = {"issuer (Renew)": (False, "refused"), "core-1 control-plane API": (True, "accepted"),
-                "core-1 control-plane Raft": (False, "refused")}
-        self.assertEqual(ft.people_errors(good), [])
-        self.assertEqual(ft.people_errors({}), [])
-        bad = dict(good, **{"core-1 control-plane Raft": (False, "accepted")})
-        self.assertEqual(ft.people_errors(bad), ["core-1 control-plane Raft did not refuse the People certificate"
-                                                 " for its CA (accepted): I7"])
-        bad = dict(good, **{"core-1 control-plane API": (True, "refused")})
-        self.assertIn("lacks the People root", ft.people_errors(bad)[0])
-        # A listener that could not be reached shows neither.
-        bad = dict(good, **{"issuer (Renew)": (False, "other: TimeoutError: timed out")})
-        self.assertEqual(len(ft.people_errors(bad)), 1)
-
-    def test_a_partition_is_written_whole_by_name(self):
-        with tempfile.TemporaryDirectory() as d:
-            disk = pathlib.Path(d) / "disk"
-            disk.write_bytes(bytes(4 << 20))
-            part = {"name": ft.PEOPLE_PARTITION, "offset": 1 << 20, "size": 1 << 20}
-            with mock.patch.object(ft.ci, "read_gpt", return_value=[part]):
-                ft.write_partition(disk, ft.PEOPLE_PARTITION, b"NLPEOA01")
-                data = disk.read_bytes()
-                self.assertEqual(data[1 << 20:(1 << 20) + 8], b"NLPEOA01")
-                self.assertFalse(any(data[(1 << 20) + 8:2 << 20]))
-                with self.assertRaises(ValueError):
-                    ft.write_partition(disk, "ninelives-config", b"x")
-                with self.assertRaises(ValueError):
-                    ft.write_partition(disk, ft.PEOPLE_PARTITION, bytes((1 << 20) + 1))
-
-
 class AMachineCannotGrant(unittest.TestCase):
     def test_it_tries_a_cluster_rule_and_the_operators_role(self):
         attempts = ft.grant_attempts("storage-1")
@@ -483,6 +449,65 @@ class AMachineCannotGrant(unittest.TestCase):
         init = (REPO / "images" / "production" / "init.toml").read_text()
         for rel in (ft.MACHINE_REFRESH, ft.MACHINE_CERT, ft.MACHINE_KEY, ft.CLUSTER_CA):
             self.assertIn(f"/var/lib/ninelives/{rel}", init)
+def alert(reason: str) -> ssl.SSLError:
+    e = ssl.SSLError(1, reason.lower())
+    e.reason = reason
+    return e
+
+
+class PeopleHandshakes(unittest.TestCase):
+    def test_the_listeners_are_the_issuers_ports_and_each_founders_api_and_raft(self):
+        ms = ft.machines(3, 2)
+        got = {name: (address, port, takes) for name, address, port, takes, _ in ft.people_listeners(ms)}
+        self.assertEqual(got["issuer (Renew)"], ("10.77.0.2", ft.ISSUER_PORT, False))
+        self.assertEqual(got["nl-people"], ("10.77.0.2", ft.PEOPLE_PORT, False))
+        for m in ms:
+            if m.role == "core":
+                self.assertEqual(got[f"{m.name} control-plane API"], (m.address, ft.API_PORT, True))
+                self.assertEqual(got[f"{m.name} control-plane Raft"], (m.address, ft.RAFT_PORT, False))
+        # Only the API takes it: the storage machines' brokers are QUIC.
+        self.assertEqual(len(got), 2 + 2 * 3)
+        self.assertEqual([n for n, (_, _, takes) in got.items() if takes], [f"core-{i}" + " control-plane API" for i in (1, 2, 3)])
+
+    def test_an_alert_for_the_certificate_is_a_refusal_and_nothing_else_is(self):
+        for reason in ("TLSV1_ALERT_UNKNOWN_CA", "SSLV3_ALERT_BAD_CERTIFICATE", "SSLV3_ALERT_CERTIFICATE_UNKNOWN",
+                       "TLSV1_ALERT_ACCESS_DENIED"):
+            self.assertEqual(ft.outcome(alert(reason), False), "refused", reason)
+        # Not about the certificate: no ALPN, no answer, nothing listening.
+        self.assertTrue(ft.outcome(alert("TLSV1_ALERT_NO_APPLICATION_PROTOCOL"), False).startswith("other"))
+        self.assertTrue(ft.outcome(ConnectionRefusedError(111, "refused"), False).startswith("other"))
+        self.assertTrue(ft.outcome(TimeoutError("timed out"), False).startswith("other"))
+        self.assertEqual(ft.outcome(None, True), "accepted")
+        self.assertTrue(ft.outcome(None, False).startswith("other"))
+
+    def test_i7_holds_only_when_the_api_takes_it_and_every_other_listener_refuses_it(self):
+        good = {"issuer (Renew)": (False, "refused"), "core-1 control-plane API": (True, "accepted"),
+                "core-1 control-plane Raft": (False, "refused")}
+        self.assertEqual(ft.people_errors(good), [])
+        self.assertEqual(ft.people_errors({}), [])
+        bad = dict(good, **{"core-1 control-plane Raft": (False, "accepted")})
+        self.assertEqual(ft.people_errors(bad), ["core-1 control-plane Raft did not refuse the People certificate"
+                                                 " for its CA (accepted): I7"])
+        bad = dict(good, **{"core-1 control-plane API": (True, "refused")})
+        self.assertIn("lacks the People root", ft.people_errors(bad)[0])
+        # A listener that could not be reached shows neither.
+        bad = dict(good, **{"issuer (Renew)": (False, "other: TimeoutError: timed out")})
+        self.assertEqual(len(ft.people_errors(bad)), 1)
+
+    def test_a_partition_is_written_whole_by_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk = pathlib.Path(d) / "disk"
+            disk.write_bytes(bytes(4 << 20))
+            part = {"name": ft.PEOPLE_PARTITION, "offset": 1 << 20, "size": 1 << 20}
+            with mock.patch.object(ft.ci, "read_gpt", return_value=[part]):
+                ft.write_partition(disk, ft.PEOPLE_PARTITION, b"NLPEOA01")
+                data = disk.read_bytes()
+                self.assertEqual(data[1 << 20:(1 << 20) + 8], b"NLPEOA01")
+                self.assertFalse(any(data[(1 << 20) + 8:2 << 20]))
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, "ninelives-config", b"x")
+                with self.assertRaises(ValueError):
+                    ft.write_partition(disk, ft.PEOPLE_PARTITION, bytes((1 << 20) + 1))
 
 
 class Supervisor(unittest.TestCase):

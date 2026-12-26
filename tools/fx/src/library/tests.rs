@@ -11,7 +11,7 @@ use ninelives_reader::testing::{MemLog, run as on_paused_clock};
 use ninelives_start::writes::{Published, WriteError};
 
 use super::*;
-use crate::at::tests::{COUNTER, FAULTY, THRESHOLD};
+use crate::at::tests::{COUNTER, FAULTY, JOIN, THRESHOLD};
 use crate::config::parse;
 
 const ALERT: &str = "getfelix/threshold-alert";
@@ -279,6 +279,32 @@ fn settings_the_module_refuses_are_refused_before_connecting() {
     assert!(wrong[0].contains("takes none"), "{wrong:?}");
 }
 
+/// The entry names the module that the release ships, and it takes what the
+/// form gives it, names included.
+#[test]
+fn the_released_join_takes_its_two_streams_by_name() {
+    let wasm = file("join.wasm", JOIN);
+    let path = wasm.display().to_string();
+    let asking = |more: &[&str]| {
+        let id = "getfelix/join-streams";
+        let list = ["start", id, "--as", "shop", "--set", "key=/sku", "--module"];
+        match parse(&args(&[&list[..], &[path.as_str()], more].concat()), &env) {
+            Ok(Command::Library(Ask::Start(ask))) => prepare(&ask).map(drop),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (sales, products) = ("in=shop.sales", "reference=shop.products");
+    assert_eq!(asking(&["--in", sales, "--in", products]), Ok(()));
+    // One of them can be made with it, and the other is named.
+    assert_eq!(asking(&["--in", products]), Ok(()));
+    let wrong = asking(&[]).unwrap_err();
+    assert!(
+        wrong.len() == 1 && wrong[0].starts_with("--in reference: needs a stream there is"),
+        "{wrong:?}"
+    );
+    std::fs::remove_file(&wasm).unwrap();
+}
+
 /// An intake nothing may reach.
 struct Closed;
 
@@ -341,9 +367,19 @@ fn an_entry_fx_does_not_have_is_said() {
     assert!(why.contains("no entry getfelix/none\\x1b"), "{why}");
 }
 
+/// All that fx ships, with `id` as it is before a release has its module.
+fn with_one_unpublished(id: &str) -> Vec<Kept> {
+    let mut all = shipped();
+    let kept = all.iter_mut().find(|k| k.entry.id.to_string() == id);
+    kept.unwrap().entry.programs[0].module = "0".repeat(64);
+    all
+}
+
 #[test]
 fn list_says_what_each_entry_does() {
-    let text = list_text(&shipped());
+    const MASK: &str = "getfelix/mask-fields";
+    let all = with_one_unpublished(MASK);
+    let text = list_text(&all);
     let line = text.lines().find(|l| l.starts_with(ALERT)).unwrap();
     assert!(
         line.contains("alerts") && line.contains("Writes an alert"),
@@ -354,15 +390,15 @@ fn list_says_what_each_entry_does() {
         let line = text.lines().find(|l| l.starts_with(id)).unwrap();
         line.ends_with("(can't be started yet)")
     };
-    assert!(!off(ALERT) && off("getfelix/mask-fields"), "{text}");
-    let json: Value = serde_json::from_str(&list_json(&shipped())).unwrap();
+    assert!(!off(ALERT) && off(MASK), "{text}");
+    let json: Value = serde_json::from_str(&list_json(&all)).unwrap();
     assert_eq!(json["entries"].as_array().unwrap().len(), SHIPPED.len());
     let published = |id: &str| {
         let all = json["entries"].as_array().unwrap();
         all.iter().find(|e| e["id"] == id).unwrap()["published"].clone()
     };
     assert_eq!(published(ALERT), true);
-    assert_eq!(published("getfelix/mask-fields"), false);
+    assert_eq!(published(MASK), false);
     assert_eq!(json["complete"], true);
 }
 
@@ -379,7 +415,12 @@ fn show_says_what_an_entry_reads_and_takes() {
         assert!(text.contains(says), "{says:?} in {text}");
     }
     assert!(!text.contains("can't be started"), "{text}");
-    let off = show_text(&find("getfelix/mask-fields").unwrap());
+    let kept = with_one_unpublished("getfelix/mask-fields");
+    let off = kept
+        .iter()
+        .map(show_text)
+        .find(|t| t.contains("mask-fields"));
+    let off = off.unwrap();
     assert!(off.contains("can't be started yet"), "{off}");
     let json: Value = serde_json::from_str(&show_json(&find(ALERT).unwrap())).unwrap();
     assert_eq!(json["id"], ALERT);

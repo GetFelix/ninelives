@@ -584,7 +584,10 @@ pub(crate) fn id_token(status: u16, body: &[u8]) -> Result<Zeroizing<String>, St
         || token.len() > MAX_ID_TOKEN
         || !token.bytes().all(|b| b.is_ascii_graphic())
     {
-        return Err("the ID token is not one nl-people reads (at most 8 KiB)".to_owned());
+        return Err(format!(
+            "the ID token is not one nl-people reads (at most {} KiB)",
+            MAX_ID_TOKEN / 1024
+        ));
     }
     Ok(Zeroizing::new(token.to_owned()))
 }

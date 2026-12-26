@@ -1,7 +1,8 @@
 # Credentials: how a password reaches the service that uses it (`nl-credentials`)
 
 Status: **Design accepted, 2026-12-25**
-([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)). Not built.
+([0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md)). The library
+is built in [`system/credentials/`](../../system/credentials/), the service isn't.
 Its first user is storage on another box
 ([#586](https://github.com/GetFelix/ninelives/issues/586)). The probe behind it is
 [storage-sign-in](../experiments/storage-sign-in/README.md).
@@ -54,7 +55,7 @@ flowchart LR
 | `ninelives:credential/set@1` | name | `credential.set` | `version`; `for`: 1 to 8 targets; `sealed`: SHA-256 of the sealed value; `signature`; `note`, optional, at most 200 characters |
 | `ninelives:credential/make@1` | name | `credential.set` | `version`; `for`; `bytes`, 16 to 64; `signature`. A core machine draws the value, so no person ever has it |
 | `ninelives:credential/end@1` | name | `credential.set` | `version`, `signature`. That version is never given again, used or not |
-| `ninelives:credential/delete@1` | name | `credential.delete` | `signature`. Ends every version. Refused while something names it, with the list |
+| `ninelives:credential/delete@1` | name | `credential.delete` | `version`, the newest there is; `signature`. Ends every version up to that one, so an old `delete` that is shown again ends nothing newer. Refused while something names it, with the list |
 
 A name is 1 to 64 bytes of `a-z`, `0-9` and `-`, as in 0013. Its full name is
 `{tenant}/{namespace}/<name>`, which is also the grant's object, after `credential:`.
@@ -93,6 +94,7 @@ doesn't have that address, and `nl-credentials` refuses.
 |---|---|
 | format | 1 |
 | full name, version, targets | as in the request, and bound to the value (additional data) |
+| commitment | A hash of the data key. AES-GCM alone would let whoever chooses two keys make one ciphertext that opens to a value under each (C8) |
 | value | AES-256-GCM under a data key drawn for this value; 1 byte to 8 KiB |
 
 It is kept in the cache `credentials` under its hash. Beside it is one entry for each
@@ -116,7 +118,7 @@ own. Under the backups' key, that would have every later backup encrypted with a
 knows. The log's word is therefore not enough to take a value in.
 
 **The signature.** The person's device signs the request's type, full name, version,
-targets, hash and time with the key it signs in with, and adds its certificate from
+targets, hash, note and time with the key it signs in with, and adds its certificate from
 `nl-people` ([sign-in.md](sign-in.md)): a person's lives 12 hours, an operator's one.
 The signed bytes start with `ninelives credential v1` and a zero byte, so they can be
 taken for nothing else that key signs.
@@ -129,7 +131,8 @@ it was ended. It writes a version only when all of this holds:
 2. the control plane on its own machine says that this principal holds the grant. That
    answer comes from the store that only core machines have, not from a stream;
 3. the version is higher than every one in the book for that name, ended and deleted
-   ones included;
+   ones included, and at most 1,000 higher, so that one request can't use up the
+   numbers;
 4. for a target of kind `cluster`, the principal is an operator of this cluster and the
    request is a `make`.
 
@@ -139,12 +142,22 @@ hash.** Each writes one hash for a version, so two values can never both be in u
 person sees "set" at that point, and "ended" once every core machine's book has it, with
 the names of those that are missing.
 
-**A core machine that was off, or is new,** takes over the books of the others. It
-believes an entry when more than half of the core machines state it, each with a
-certificate valid now. Each statement carries a random number that the newcomer chose, so
-a storage machine can't show it an old one from before an end, and a version that any of
-them calls ended is ended. Until it has done that it gives nothing. So a request that is
-older than its signer's certificate needs no second check.
+**A core machine that was off** reads what the others wrote since. **One that is new, or
+lost its book,** begins a new book with a number of its own, states that, and takes over
+the others'. It believes an entry when more than half of the core machines state it, each
+with a certificate valid now. Each statement names the new book's number, so a storage
+machine can't show it an old one from before an end, and a version that any of them calls
+ended is ended. Until more than half have answered it gives nothing and takes nothing in.
+So a request that is older than its signer's certificate needs no second check.
+
+It may have said yes to a value before it lost its book. Two rules keep it from saying yes
+to a second one under the same version:
+
+- A version that some state, but not more than half, is **burnt** in its new book: nothing
+  is taken in under that number any more.
+- Whoever answers it forgets what it said from its old book, for good. Each core machine
+  puts beside what it states which books of the others it knows, so a third one that
+  hears from it forgets too. These numbers are kept on the disk.
 
 **A value that is made.** `make` has no hash in it, because nobody has drawn the value
 yet. The core machine that takes the request draws it, seals it as a device would and
@@ -332,6 +345,7 @@ For a core machine the list is every credential.
 | Every rule of an ask, each failing alone; an ask for work that moved away a moment ago; the same name in two namespaces | C3, C11 | Unit |
 | Every rule of the book, each failing alone: no signature, another person's, a certificate that ran out, no grant, a version that is taken, `set` for a cluster's key | C7, C8 | Unit |
 | Two core machines draw for one `make`, in every order of arrival, with one of three down | C8 | Model, every order |
+| Three to five core machines lose their books and restart, while a storage machine shows each of them any request and statement, late, twice or never | C8 | Model, thousands of random runs, and the one case they don't reach |
 | A broker of ours writes an accepted `set` with its own value under the backups' key; puts an old value back after an end; answers an ask itself; shows a new core machine a statement from before an end | C7, C9, C10: none is ever used | qemu |
 | A marked value set, used for a volume and replaced; then a search of every stream, log line, metric, process list and disk of the test cluster | C1, C2 | qemu |
 | An iSCSI target that asks for a password: open, wrong password, a change while open, the box away for ten minutes | The table above | CI, with a real target |
@@ -341,7 +355,7 @@ For a core machine the list is every credential.
 ## Order of building
 
 1. The sealed value, the signature, the book's rules and the ask as a library, with
-   tests. Needs nothing.
+   tests. Built, but for the book that an operator signs.
 2. The certificate kind, in the issuer, the join and the renewal. Built, with the
    certificate and the token that the service reaches Felix with.
 3. `nl-credentials`, and the requests (admission's typed requests).

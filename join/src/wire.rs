@@ -115,9 +115,10 @@ const TYPE_NOT_CERTIFIED: u8 = 21;
 /// The longest tenant id a Person or an identity provider's Admin command
 /// carries.
 pub const MAX_TENANT: usize = 64;
-/// The longest ID token a Person carries (sign-in.md: `nl-people` reads at
-/// most 8 KiB of one).
-pub const MAX_ID_TOKEN: usize = 8 * 1024;
+/// The longest ID token a Person carries, and the longest `nl-people`
+/// reads: 16 KiB. Entra ID puts up to 200 group ids in an ID token before
+/// it gives an overage claim instead, about 10 KB once encoded and signed.
+pub const MAX_ID_TOKEN: usize = 16 * 1024;
 /// A Person's salt: 32 bytes (sign-in.md, "The flow", step 1).
 pub const PERSON_SALT_LEN: usize = 32;
 /// The longest certificate request a Person carries. A P-256 PKCS#10 with

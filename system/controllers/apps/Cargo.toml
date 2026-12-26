@@ -1,0 +1,20 @@
+[package]
+name = "nl-apps-workload"
+description = "The program that carries out the updates of apps, as a felixd workload (apps.md, 0025)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nl-controller-shell = { workspace = true }
+nl-library = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

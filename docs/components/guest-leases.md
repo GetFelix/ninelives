@@ -1,6 +1,6 @@
 # Guest address leases (IPAM)
 
-Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` without a source of leases; this page decides where leases come from. The controller's step is built in [`plugins/ipam/`](../../plugins/ipam/); the workload around it, which reads the streams and writes `ipam.leases`, is not.
+Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` with its read of the leases below (`nl-guest-dhcp`), not yet in an image; this page decides where leases come from. The controller is built in [`plugins/ipam/`](../../plugins/ipam/), and the felixd workload around it in [`system/controllers/`](../../system/controllers/). It isn't deployed: it needs NineLives' own admission ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
 ## What it does
 
@@ -26,20 +26,22 @@ image gets it in its cloud-init seed as well.
 
 ### A network
 
-A network is a desired entry, `network/<name>`:
+A network is a record of the controller's, `network/<name>`:
 
 ```json
-{"kind": "private", "vlan": 3000, "subnet": "10.20.0.0/24", "gateway": "10.20.0.1",
- "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.249"],
- "responder": "10.20.0.250"}
+{"format": 1, "kind": "private", "vlan": 4096, "subnet": "10.20.0.0/24",
+ "gateway": "10.20.0.1", "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.249"],
+ "responder": "10.20.0.250", "cause": {"stream": "wl.admission.out", "offset": 8790}}
 ```
 
 The controller writes it from a `network/create@1` or `network/change@1`
 ([volumes-and-networks.md](volumes-and-networks.md)): `vlan` is `0` for the
-LAN, the one named, the one the network had, or the lowest free one of the
-cluster's range (3000 to 3999 unless its settings say otherwise), and the
+LAN, the VLAN named, the number the network had, or the lowest free one from
+4096 up, which is a number of the tunnel
+([volumes-and-networks.md](volumes-and-networks.md#the-tunnel)), and the
 responder takes the last address of the pool asked for, so on a LAN it is in
-the range set aside for NineLives too.
+the range set aside for NineLives too. A cluster has at most 4,096
+networks, copies counted; one more is refused `too_many_networks`.
 
 `pool` is the range the controller hands out, inside `subnet`, holding
 neither the gateway nor the responder's address nor the subnet's own or
@@ -52,8 +54,9 @@ controller decides, since it holds the leases the answer depends on. It is
 the one writer of these entries. It refuses a second network on a VLAN, and
 while a NIC holds a lease on a network, it refuses to delete it, to change
 its VLAN, subnet or responder, or to leave a lease outside its pool or on its
-gateway. New DNS servers or a new gateway are written to the leases as well,
-which keep their addresses. The request's public shape is not settled here.
+gateway. New DNS servers or a new gateway are in the network's record alone, and
+the leases on it stand as they are. The request's form is in
+[volumes-and-networks.md](volumes-and-networks.md#networks).
 
 #### A copy's network
 
@@ -64,10 +67,6 @@ up that no network has and on which no address is in quarantine, so a second try
 after the first can have the same addresses. Its range may be another network's, but
 not one's of the same copy. It can be deleted and not changed. The LAN can't be copied,
 and neither can a copy's network.
-
-Numbers from 4096 up are for tunnels
-([volumes-and-networks.md](volumes-and-networks.md#the-tunnel)), which net-bridge doesn't
-have yet, so no copy can start before that.
 
 ### A NIC asks for a network
 
@@ -84,9 +83,18 @@ networks.
 
 ### The controller
 
-`ipam` is a felixd workload with two inputs, the requests about networks
-that admission let through and the stream of VM entries, and one output,
-`ipam.leases`. It doesn't read the network entries: it wrote them, and one
+`ipam` is a felixd workload in the `system` namespace with two inputs:
+admission's decisions (`wl.admission.out`), of which it takes the accepted requests about
+networks, and what vm-placement writes for others (`wl.vm-placement.out`), of
+which it takes `nics/<vm>`:
+
+```json
+{"format": 1, "nics": [{"nic": 0, "mac": "02:4e:00:00:00:01", "network": "prod",
+                        "address": "10.20.0.40"}], "copy": "shop-try"}
+```
+
+`address` and `copy` are left out where there is none, and the record is empty once the VM is
+deleted. The controller doesn't read the network entries: it wrote them, and one
 read back late would undo a later request. For each NIC
 of each VM it sees, in the order it reads them, unless I6 refuses it:
 
@@ -94,8 +102,10 @@ of each VM it sees, in the order it reads them, unless I6 refuses it:
    if it asked, address) gets nothing new.
 2. A fixed address is leased if it is in the network's subnet, is not the
    gateway's, the responder's, the subnet's or its broadcast, and no other
-   lease and no quarantine holds it. Otherwise the NIC's lease is a
-   refusal, with its reason.
+   lease and no quarantine holds it. On the LAN it has to be in the pool too, or the
+   refusal is `not_in_pool`: a machine there knows a guest by the range it is from
+   ([guest-network.md](guest-network.md#on-the-machines-own-network)). Otherwise the
+   NIC's lease is a refusal, with its reason.
 3. Otherwise the lowest address of the pool that no lease and no quarantine
    holds. A full pool is a refusal.
 4. A NIC that is gone, or whose VM was deleted, has its lease released: the
@@ -106,22 +116,44 @@ of each VM it sees, in the order it reads them, unless I6 refuses it:
 
 A refused NIC waits. It is tried again when its network changes or a
 quarantine on it ends, and its refusal is written again only when the reason
-changes.
+changes. A hundred are tried in one step, in the order of their VMs' names, and the rest at
+the next records. A step has a limit on what it may compute, and one that ran
+into it would stop the controller for everybody.
 
-Each outcome is a record on `ipam.leases`:
+Networks and leases are records of the output `out`, on `wl.ipam.out`. felixd keeps
+the latest of each key as a view. A NIC's is `lease/<vm>/<nic>`:
 
 ```json
-{"vm": "web-1", "nic": 0, "network": "prod", "mac": "52:54:00:12:34:56",
- "lease": {"address": "10.20.0.40", "prefix": 24, "gateway": "10.20.0.1",
-           "dns": ["10.20.0.2"]},
- "cause": {"stream": "vm.desired", "offset": 8812}}
+{"format": 1, "network": "prod", "mac": "02:4e:00:00:00:01", "address": "10.20.0.40",
+ "cause": {"stream": "wl.vm-placement.out", "offset": 8812}}
 ```
 
-or `"refused": "the address is leased to db-1"` in place of `lease`, or
-`"released": true`. `cause` is the input record the decision came from,
-which is what `fx why` follows. The controller's state, the leases and the
-quarantine, is a cache it rebuilds by replaying its output; nothing else
-writes the stream.
+or, in place of `mac` and `address`,
+`"refused": {"word": "taken", "reason": "card 0 of db-1 has the address"}`. An empty
+record says that there is no lease and nobody asks for one. `cause` is the input
+record the decision came from, which is what `fx why` follows. A lease doesn't repeat what its
+network's record says. Otherwise a change of a network's DNS server would write all of its
+leases again, which is too much for one step in a large network.
+
+Every accepted request about a network is answered on the output `answers`, under the
+offset of admission's decision:
+
+```json
+{"format": 1, "request": 41, "network": "prod", "outcome": "refused",
+ "word": "in_use", "reason": "card 0 of db has an address on it"}
+```
+
+`outcome` is `written`, `deleted` or `refused`. `request` is the request's own offset on
+`sys.intake`.
+
+The workload has two settings, which init's firewall has as well:
+
+- `lease-seconds`, the responders' lease time.
+- `lan-guests`, the ranges set aside for guests on the machines' own network, as
+  `192.168.1.192/26`, with commas between them. It has to say what `lan.guests` in the images does. Left out,
+  a LAN is refused `no_lan`. A LAN whose pool, with the responder's address, isn't in one
+  of them is refused `lan_range`. A LAN that is there when its range goes stays, and can
+  be deleted or given a pool in another range.
 
 Because the controller reads its inputs in log order and picks by a fixed
 rule, a replay gives the same leases, and `fx what-if` can show what a
@@ -130,10 +162,18 @@ changed pool would have handed out.
 ### The responder's read
 
 The responder on a machine reads the leases of the VMs on that machine's
-host entry, from the cache the controller keeps (`lease/<vm>/<nic>`,
-through felixd's views, #274), and keeps one set per VLAN
+host entry, and their networks, from the view the controller keeps (`lease/<vm>/<nic>` and
+`network/<name>`, #274), and keeps one set per VLAN
 (`Service::set_leases`). A refusal or a release takes the NIC out of the
 set. The responder's own address on a VLAN is the network's `responder`.
+It reads again whenever the host's entry changes, and every 15 seconds,
+or every 2 while a lease or a network it needs is still being decided, so
+a new VM's lease is served within a few seconds of ipam writing it. Each
+entry is checked against the controller's output record it names, as the
+drivers check theirs, since any node of `system` can write cache `views`.
+Reading `system` takes, for the responder's own principal: cache.read on
+`views` keys `vm-placement/desired/vm-qemu.*` and `ipam/out/*`, and
+stream.read on `wl.vm-placement.out` and `wl.ipam.out`.
 
 ### cloud-init
 
@@ -181,7 +221,7 @@ first DHCP request. A NIC with no lease yet gets DHCP in the seed.
   responder learns of the release only once the controller has written it, so
   a controller that was down for longer than the quarantine would release an
   address and lease it again at once, while the old guest's pin still holds.
-  Counting has to start at the release on `ipam.leases`, such as by reading
+  Counting has to start at the release on `wl.ipam.out`, such as by reading
   that stream back.
 - What wakes the controller when a quarantine ends and no other record comes.
   The step tries a waiting NIC again at the next record. felixd's alarm

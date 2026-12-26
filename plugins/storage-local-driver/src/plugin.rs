@@ -25,6 +25,8 @@ use crate::wire;
 
 /// The store's side of a volume's steps.
 pub trait Volumes: Send + Sync {
+    /// The bytes that the store may promise to volumes.
+    fn capacity(&self) -> impl Future<Output = Result<u64>> + Send;
     /// The volume's record and file, as they are now.
     fn see(&self, volume: &VolumeId) -> impl Future<Output = Result<Observed>> + Send;
     /// Takes `step`: `Ok(Err(_))` for a refusal, `Err` when whether it
@@ -59,6 +61,10 @@ impl StoreVolumes {
 }
 
 impl Volumes for StoreVolumes {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(self.store().capacity())
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         let all = self.store().probe().map_err(|e| anyhow!("probe: {e}"))?;
         Ok(all
@@ -89,6 +95,10 @@ pub struct ImageVolumes<S> {
 }
 
 impl<S: ImageSource> Volumes for ImageVolumes<S> {
+    async fn capacity(&self) -> Result<u64> {
+        self.volumes.capacity().await
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         self.volumes.see(volume).await
     }
@@ -112,8 +122,14 @@ fn volume(resource: &str) -> Result<VolumeId> {
     wire::volume_of(resource).with_context(|| format!("{resource} is not a volume's key"))
 }
 
-/// The four steps, and the byte each puts in its idempotency key.
-const STEPS: [(&str, u8); 4] = [("create", 1), ("grow", 2), ("delete", 3), ("hand", 4)];
+/// The steps, and the byte each puts in its idempotency key.
+const STEPS: [(&str, u8); 5] = [
+    ("create", 1),
+    ("grow", 2),
+    ("delete", 3),
+    ("hand", 4),
+    ("keep", 5),
+];
 
 /// The store's idempotency key for `key`: the desired version, the intent's
 /// offset and the step, 17 bytes, all from the log. The volume is the
@@ -150,7 +166,7 @@ pub fn decide(
     let record = seen.record.as_ref();
     match desired {
         None => Next::Wait,
-        Some(Desired::Deleted) => match record {
+        Some(Desired::Deleted { .. }) => match record {
             Some(r) if !r.deleted => Next::Step("delete".to_owned()),
             // Gone, or never made: reported so, and the controller takes it
             // off the list.
@@ -171,9 +187,14 @@ pub fn decide(
                 return Next::Wait;
             }
             match record {
+                // A try's volume is made and ended elsewhere, and takes no
+                // other step.
+                _ if wanted.of_try.is_some() => Next::Settled,
                 None => Next::Step("create".to_owned()),
                 // A deleted id is never made again: the status says so.
                 Some(r) if r.deleted => Next::Wait,
+                // What was a try's is to stay.
+                Some(r) if r.of_try.is_some() => Next::Step("keep".to_owned()),
                 // Attached to another VM now (0032). The store refuses it
                 // while a QEMU has the file, and the next pass tries again.
                 Some(r) if r.owner.as_ref() != Some(&wanted.owner) => Next::Step("hand".to_owned()),
@@ -260,6 +281,7 @@ impl<V: Volumes> Plugin for VolumePlugin<V> {
                     }
                 }
             }
+            "keep" => Action::Keep,
             "delete" => Action::Delete,
             other => bail!("{resource}: no step {other}"),
         };

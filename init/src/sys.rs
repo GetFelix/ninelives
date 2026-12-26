@@ -316,6 +316,90 @@ struct Fsxattr {
     pad: [u8; 8],
 }
 
+/// `struct xfs_fsop_geom_v1`, what `XFS_IOC_FSGEOMETRY_V1` fills: eight
+/// `u32`s (block size to `imaxpct`), then the data blocks, then fields
+/// the volumes partition doesn't read.
+#[repr(C)]
+#[derive(Default)]
+struct XfsGeomV1 {
+    blocksize: u32,
+    rtextsize: u32,
+    agblocks: u32,
+    agcount: u32,
+    logblocks: u32,
+    sectsize: u32,
+    inodesize: u32,
+    imaxpct: u32,
+    datablocks: u64,
+    rest: [u64; 9],
+}
+
+/// `struct xfs_growfs_data`: the new size in blocks and the share of space
+/// inodes may take, padded to 16 bytes.
+#[repr(C)]
+struct XfsGrowfsData {
+    newblocks: u64,
+    imaxpct: u32,
+}
+
+/// `_IOR('X', 100, struct xfs_fsop_geom_v1)` and
+/// `_IOW('X', 110, struct xfs_growfs_data)`, in the generic encoding.
+#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
+const XFS_IOC_FSGEOMETRY_V1: libc::Ioctl = (2 << 30)
+    | ((size_of::<XfsGeomV1>() as libc::Ioctl) << 16)
+    | ((b'X' as libc::Ioctl) << 8)
+    | 100;
+#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
+const XFS_IOC_FSGROWFSDATA: libc::Ioctl = (1 << 30)
+    | ((size_of::<XfsGrowfsData>() as libc::Ioctl) << 16)
+    | ((b'X' as libc::Ioctl) << 8)
+    | 110;
+
+// Checked against <xfs/xfs_fs.h> on x86_64.
+const _: () = {
+    assert!(size_of::<XfsGeomV1>() == 112);
+    assert!(size_of::<XfsGrowfsData>() == 16);
+    assert!(XFS_IOC_FSGEOMETRY_V1 == 0x8070_5864);
+    assert!(XFS_IOC_FSGROWFSDATA == 0x4010_586e);
+};
+
+/// The XFS file system open on `fd` (any file or directory in it): its data
+/// blocks and the share of space inodes may take, in percent.
+pub(crate) fn xfs_size(fd: impl AsFd) -> io::Result<(u64, u32)> {
+    let mut geom = XfsGeomV1::default();
+    // SAFETY: the request writes one `struct xfs_fsop_geom_v1`, whose layout
+    // `XfsGeomV1` has (checked above), to the pointer, which is valid for
+    // the call. The descriptor is borrowed for the call.
+    let rc = unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), XFS_IOC_FSGEOMETRY_V1, &raw mut geom) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((geom.datablocks, geom.imaxpct))
+}
+
+/// Grows the XFS file system open on `fd` to `blocks`, keeping `imaxpct`.
+/// The kernel journals it, so a power cut leaves the old size or the new.
+pub(crate) fn xfs_grow(fd: impl AsFd, blocks: u64, imaxpct: u32) -> io::Result<()> {
+    let grow = XfsGrowfsData {
+        newblocks: blocks,
+        imaxpct,
+    };
+    // SAFETY: the request reads one `struct xfs_growfs_data`, whose layout
+    // `XfsGrowfsData` has (checked above), from the pointer, which is valid
+    // for the call. The descriptor is borrowed for the call.
+    let rc = unsafe {
+        libc::ioctl(
+            fd.as_fd().as_raw_fd(),
+            XFS_IOC_FSGROWFSDATA,
+            &raw const grow,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// `FS_XFLAG_PROJINHERIT`: what is created in the directory takes its
 /// project id.
 const FS_XFLAG_PROJINHERIT: u32 = 0x200;

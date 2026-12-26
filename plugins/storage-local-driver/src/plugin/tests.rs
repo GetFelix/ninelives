@@ -76,16 +76,25 @@ fn decisions() {
     assert_eq!(d(Some(&want), &seen(Some(gone.clone()))), Next::Wait);
     // A deleted entry deletes it once.
     assert_eq!(
-        d(Some(&Desired::Deleted), &seen(Some(record(8192, "web-1")))),
+        d(
+            Some(&Desired::Deleted { version: None }),
+            &seen(Some(record(8192, "web-1")))
+        ),
         step("delete")
     );
-    assert_eq!(d(Some(&Desired::Deleted), &seen(Some(gone))), Next::Wait);
-    assert_eq!(d(Some(&Desired::Deleted), &seen(None)), Next::Wait);
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: None }), &seen(Some(gone))),
+        Next::Wait
+    );
+    assert_eq!(
+        d(Some(&Desired::Deleted { version: None }), &seen(None)),
+        Next::Wait
+    );
     // Off the list: let go, never deleted.
     assert_eq!(
         decide(
             RES,
-            Some(&Desired::Deleted),
+            Some(&Desired::Deleted { version: None }),
             &seen(Some(record(8192, "web-1"))),
             &State::Held,
             "pve-2",
@@ -124,6 +133,31 @@ fn decisions() {
         .into_bytes(),
     };
     assert_eq!(d(Some(&named), &seen(None)), step("create"));
+}
+
+/// A try's volume is cloned while its copy is made, and nothing else makes it.
+#[test]
+fn a_volume_of_a_try_is_never_made_empty_and_stays_when_it_is_kept() {
+    let with = |of: &str| Desired::Set {
+        version: 3,
+        value: format!(r#"{{"format":1,"host":"pve-2","owner":"web-1","length":8192{of}}}"#)
+            .into_bytes(),
+    };
+    let of_try = with(r#","try":"shop-try""#);
+    assert_eq!(d(Some(&of_try), &seen(None)), Next::Settled);
+    let mut clone = record(8192, "web-1");
+    clone.of_try = Some(nl_storage_local::OfTry {
+        copy: VolumeId::new("shop-try").unwrap(),
+        ends: 9,
+        ended: false,
+    });
+    let made = seen(Some(clone));
+    assert_eq!(d(Some(&of_try), &made), Next::Settled);
+    let gone = Desired::Deleted { version: None };
+    assert_eq!(d(Some(&gone), &made), step("delete"));
+    // The entry of an ordinary volume.
+    assert_eq!(d(Some(&with("")), &made), step("keep"));
+    assert_eq!(d(Some(&with(r#","try":"No Name""#)), &made), Next::Wait);
 }
 
 #[test]
@@ -226,7 +260,7 @@ async fn steps_on_a_real_store() {
             .act(
                 RES,
                 "delete",
-                Some(&Desired::Deleted),
+                Some(&Desired::Deleted { version: None }),
                 5,
                 4,
                 &key("delete", 6, 16)
@@ -240,7 +274,7 @@ async fn steps_on_a_real_store() {
             .act(
                 RES,
                 "delete",
-                Some(&Desired::Deleted),
+                Some(&Desired::Deleted { version: None }),
                 5,
                 6,
                 &key("delete", 5, 14)
@@ -267,6 +301,10 @@ async fn steps_on_a_real_store() {
 struct Broken(StdMutex<u32>);
 
 impl Volumes for Broken {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         Ok(Observed {
             volume: volume.clone(),
@@ -304,6 +342,10 @@ struct Fetching {
 }
 
 impl Volumes for Fetching {
+    async fn capacity(&self) -> Result<u64> {
+        Ok(0)
+    }
+
     async fn see(&self, volume: &VolumeId) -> Result<Observed> {
         Ok(Observed {
             volume: volume.clone(),

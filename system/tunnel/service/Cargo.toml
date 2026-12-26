@@ -1,0 +1,27 @@
+[package]
+name = "nl-tunnel"
+description = "nl-tunnel, the service that says which key a machine has for the tunnel and hands net-bridge the others' (tunnel.md, #585)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+felix-client = { workspace = true }
+# What a workload's view and its output hold, at the commit of felixd's tag
+# v0.2.0-preview.5, as fx pins it.
+felixd-core = { version = "=0.2.0-preview.5", git = "https://github.com/GetFelix/felixd", rev = "cadef78e70eac6259a4e3e287daf0e386d4c4a3e" }
+nl-machine-felix = { workspace = true }
+# The messages of its socket.
+nl-net-bridge = { path = "../../../plugins/net-bridge" }
+nl-tunnel-list = { workspace = true }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "net"] }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

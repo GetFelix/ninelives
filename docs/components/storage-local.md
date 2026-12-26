@@ -8,7 +8,9 @@ Status: design, in review ([#327](https://github.com/GetFelix/ninelives/issues/3
 state directory on the data partition ([0021](../decisions/0021-vm-disks-are-files.md)).
 It takes the `volume` driver's steps (create, grow, delete, snapshot, roll
 back) from felixd's driver runtime, fenced by the claim's epoch, and reports
-each volume on its observed entry. When the VM driver on the same machine
+each volume on its observed entry. It tells the placement controller first how
+many bytes it may promise to volumes
+([vm-placement.md](vm-placement.md#a-machines-drivers)). When the VM driver on the same machine
 starts a VM, it asks `nl-storage-local` for each of the VM's volumes on a
 local socket, and gets the open file back as a descriptor, which the pool
 hands to QEMU. QEMU opens no path, and the VM driver never sees the state
@@ -89,11 +91,13 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
 | `open` (1) | driver | VM id, volume id (each a `u8` length and bytes), epoch (`u64`), the VM's desired version (`u64`), mode (`u8`: 0 read-write, 1 read-only), direct (`u8`) |
 | `close` (2) | driver | VM id, epoch |
 | `opened` (3) | storage-local | length (`u64`); the file as `SCM_RIGHTS` |
-| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8) |
+| `refused` (4) | storage-local | reason (`u8`): no such volume, another VM's, fenced, in use, not ready (a roll back or a length mismatch), the request's layout, failed (storage-local's own state could not be read or written; tried again), no such image here (7), the image not fetched for that namespace (8), and for a copy: the clone is there already (9), too many pieces (10), too little free (11), a file system that can't clone (12), a try's own volume (13) |
 | `closed` (5) | storage-local | (empty) |
 | `list` (6) | driver | A volume id to go on after, or empty for the start |
 | `attached` (7) | storage-local | Up to 16 volumes attached here, by volume id: VM id, volume id, epoch, version each; and whether there are more (`u8`) |
 | `open-image` (8) | driver | VM id, image id (32 bytes), the image's namespace; answered `opened` with the cached image read-only, or `refused` ([vm-images.md](vm-images.md)) |
+| `ready` (9), `clone` (10) | driver | One VM's part of a copy made for a try: VM id, epoch, the clones' VM, the copy's name, when it ends (`u64`, seconds since 1970), then up to 9 volumes, each with its clone's id. Answered `done` (11, empty) or `refused` |
+| `low` (12) | driver | (empty); answered `stand` (13): up to 16 names of copies whose VMs have to stand still for want of room |
 
 - **open** checks the epoch against the highest the volume has seen for
   attaching (its own counter, beside the step counter, in the volume's
@@ -122,6 +126,15 @@ Messages are one datagram each, fixed fields, little-endian, as the pool's
   there is no epoch: a stale holder can read an ISO, never write it. An
   image the cache does not hold is refused `no such image`; the driver has
   it fetched and asks again.
+- **ready** and **clone** copy a VM's volumes
+  ([copies-and-undo.md](copies-and-undo.md#one-moment)). `ready` comes while the VM
+  runs. It checks that the volumes are this VM's and not a try's themselves, that each is
+  in 20,000 pieces at most and that the room is there (0035), brings their data to the
+  disk, and writes each clone's record and an empty file. `clone` comes with the VM
+  standing still and does one `FICLONE` for each. An empty file is a clone that was never
+  made: it isn't as long as its record, so nobody opens it. A clone is never made twice,
+  since the second would be of another moment.
+- **low** is asked every second by a driver that runs a try's VMs.
 - **list** is what the driver's `opened()` and `open_vms()` read: what
   storage-local has recorded on this machine, never the observed entries in
   Felix, which may be old, and which a machine cut off cannot read.
@@ -149,6 +162,12 @@ which the driver answers by having it fetched. Each step
 fenced by its claim's epoch and keyed, its outcome on the action log. The
 observed entry of a volume adds `owner`, `attached` (the epoch it is
 attached at, or none) and `hosts: [<this machine>]`.
+
+A volume of a try has `try`, the copy's name, in its desired entry. It is never created
+from that entry, because an empty disk would look like the real one. When the entry has
+it no longer, the step `keep` takes the mark off, if there is room for the whole promise.
+The observed entry says whose it is too, and its state can be `ended`, emptied for the
+room or because its time was over, or `unmade`.
 
 ## Invariants
 

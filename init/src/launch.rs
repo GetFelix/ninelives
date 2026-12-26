@@ -488,6 +488,8 @@ pub(crate) fn decode_faults(bytes: &[u8]) -> Result<crate::fault::Report, Bad> {
             uid: [id(0)?, id(1)?, id(2)?],
             gid: [id(3)?, id(4)?, id(5)?],
             groups: usize::try_from(id(6)?).map_err(|_| Bad::Length)?,
+            // The report carries the count; the launcher compared the list.
+            group_ids: [0; crate::privilege::MAX_GROUPS],
             permitted,
             effective,
             inheritable,

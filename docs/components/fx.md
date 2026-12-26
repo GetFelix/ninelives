@@ -23,7 +23,8 @@ releases ship the modules of all nine entries.
 own Felix tokens and `felixd init` after formation, are built
 ([`fx cluster`](#fx-cluster)), with the operator's client certificate from
 `nl-people` ([sign-in](sign-in.md#operators-certificates)), which is not in
-the issuer image yet.
+the issuer image yet. `fx grant`, `fx revoke` and `fx grant list`, the grants
+admission reads, are built ([`fx grant` and `fx revoke`](#fx-grant-and-fx-revoke)).
 
 ## What it does
 
@@ -114,6 +115,8 @@ refused. A path names exactly one stream.
 | `fx issuer remove-operator <name>` | The issuer's answer | With `--yes`, Remove operator at the issuer, then `refresh-tokens/revoke` for `op/<name>` at the control plane | [`fx cluster`](#fx-cluster) |
 | `fx cluster token --audience controlplane\|broker` | An assertion from the issuer, Felix's exchange or refresh | The operator's own token files, on their computer | [`fx cluster`](#fx-cluster) |
 | `fx cluster init` | What `fx cluster token` reads, for both audiences | Nothing itself: with `--yes`, it runs `felixd init`, which creates the namespace, its caches and grants and admission's spec | [`fx cluster`](#fx-cluster) |
+| `fx grant <who> <grant> <name-pattern>`, `fx revoke <who> <grant> <name-pattern>` | The tenant's rules and role assignments, at the control plane | With `--yes`, one Felix rule added or removed there: `stream.publish` on `system.sys/ask.<grant>=<name-pattern>` | [`fx grant`](#fx-grant-and-fx-revoke) |
+| `fx grant list [<who>]` | The same | Nothing | [`fx grant`](#fx-grant-and-fx-revoke) |
 | `fx node replace <id> --role <role> --reason <text>` | The steps of [replacing a compromised machine](replace-compromised.md) for that role; with `--yes`, the machine's record at the issuer | Nothing; with `--yes --cut-off`, Revoke node at the issuer, and with `--control-plane` `refresh-tokens/revoke` for each of the machine's principals, for a worker or storage machine | replace-compromised.md, slices 2 and 3 |
 | `fx vm import <backup or export> --dry-run` | A Proxmox backup, or an `.ova` or `.ovf`, on this computer, and no cluster | Nothing | [vm-import.md](vm-import.md) |
 
@@ -1038,6 +1041,106 @@ Decided:
   from the settings: one issued to another principal would only be
   refused, and one in a person's environment is not an operator's.
 
+### `fx grant` and `fx revoke`
+
+Who may ask admission for what (admission.md, "Requests", which comes with
+NineLives' admission module on its branch `admission/rules`;
+[volumes and networks](volumes-and-networks.md#who-may-do-what)). An
+operator gives a person a grant after their first sign-in, by the principal
+`fx login` printed for them ([sign-in](sign-in.md), choice 5: by person).
+
+| Command | What it does |
+|---|---|
+| `fx grant <who> <grant> <name-pattern>` | Adds the rule below, unless it is there already, and says what `<who>` now holds of that grant, and for a role who is assigned it |
+| `fx revoke <who> <grant> <name-pattern>` | Removes that rule and no other, and says whose sessions Felix ended and what `<who>` still holds of that grant |
+| `fx grant list [<who>]` | Every grant in the tenant, or those `<who>` holds, by its own rules and through its roles |
+
+Without `--yes`, `fx grant` and `fx revoke` print the rule and send nothing.
+`--json` prints one object. Settings: the control plane settings
+([`fx issuer`](#fx-issuer)), with an operator's control plane token and
+client certificate from `fx cluster token --audience controlplane`.
+
+**The rule.** Admission decides a typed request only if who published it
+holds the type's grant on its key, in admission's copy of the tenant's Felix
+rules. Felix knows only its own actions, so felixd writes a grant as one of
+them, on a name in the system namespace that no stream has (felixd-core
+`admission::typed::grant_object`; felixd `docs/records.md`). One admission, in
+`system`, decides for the whole cluster ([0036](../decisions/0036-one-admission-for-every-namespace.md)),
+so every grant is written there:
+
+```
+p, <who>, stream:<tenant>/system.sys/ask.<grant>=<name-pattern>, stream.publish
+```
+
+`fx grant 1f5a…7081 vm.create web-.*` writes
+`stream:cluster/system.sys/ask.vm.create=web-.*` for that principal.
+`fx grant role:team-web volume.attach pgdata` writes
+`stream:cluster/system.sys/ask.volume.attach=pgdata` for the role.
+
+**Who.** A person's principal, the 64 hex digits `fx login` prints (Felix's
+`sha256(iss|sub)`), or `role:<name>`. Admission follows a principal's role
+assignments, and theirs, as Felix does. An identity provider's group,
+`group:<iss>#<name>`, is refused: admission can't tell who is in a group and
+counts no grant a group holds, so such a rule would look like a grant and be
+none. A role that a group is assigned reaches only the principals assigned
+it directly, and `fx grant` says so.
+
+**Grants.** Only those admission's rules ask for: `vm.create`,
+`vm.reconfigure`, `vm.start`, `vm.stop`, `vm.delete`, `volume.create`,
+`volume.grow`, `volume.delete`, `volume.attach`, `network.create`,
+`network.change`, `network.delete`, `network.attach`, `network.lan`,
+`network.vlan`, `image.read`, `node.reboot`, `node.poweroff`, `node.view`,
+`library.offer`, `app.start`, `app.stop`, `app.update`, `alert.set`,
+`alert.delete` and `workload.run`. Any other name reaches nothing admission
+checks, so it is refused with the names of the same kind. No grant's rule on
+every name reaches another grant's (admission's A7), which a test checks
+over the whole list.
+
+**Name patterns.** Admission matches a rule's object as Felix's `keyMatch2`
+does: `.` is any one character, `.*` any run of characters, `x*` any run of
+`x`, and the rest as written. `web-1` is that VM, `web-.*` each whose name
+begins `web-`, `.*` every one. fx takes lowercase letters, digits, `-`, `_`,
+`.`, and `*` only right after a `.`: Felix's own regular expression and
+felixd's matcher read those alike, and a `/`, `:`, brackets or other syntax
+would be read differently by the two, or reach no key. `web-*` is refused,
+since it means `web` and dashes, and fx says `web-.*` is the pattern for
+every name that begins `web-`. A pattern is at most 128 characters, as a key
+is. `image.read` and `workload.run` are on `<namespace>.<id>`, such as
+`default.web-.*`, and a pattern with no `.` is refused for them, since it
+reaches no key. A `.` in a name also stands for any one character, so
+`a.b` reaches `a-b` too; names of one kind seldom differ only there. A grant
+on every machine (`node.view` on `.*`) reaches `_every`, the key of an alert
+rule about all machines.
+
+Decided:
+
+- **Read first, then write.** `fx grant` reads the rules and writes the rule
+  only if it is not there, so a second run writes nothing. Felix keeps every
+  copy it is given; a copy would grant nothing more, and a revoke would
+  remove all of them.
+- **A revoke ends sessions.** Felix revokes the subject of a removed rule and
+  whoever reaches it through role assignments, in the same write: they sign
+  in again, and fx names them. When an identity provider's group reaches it,
+  Felix revokes every principal of the tenant, the machines' too, so every
+  machine would authenticate again. fx refuses that, sends nothing, and
+  prints the call to make by hand once the group's assignment is gone or if
+  that is wanted.
+- **A rule fx can't read** in `system.sys/ask.` (a group's, an unknown
+  grant, a pattern fx wouldn't write) is listed as not counted, escaped, and
+  never revoked by a pattern that only resembles it.
+- **Only an operator.** Writing and reading rules takes `rbac.policy.manage`
+  and `rbac.view` over the tenant, which operators hold as tenant admins
+  ([formation](formation.md#operators-felix-access)). A person's own token
+  holds neither: Felix answers 403, and fx says that only an operator may,
+  with their token from `fx cluster token`.
+- **When it takes effect.** The node holding admission's lease copies the
+  tenant's rules to admission when they change, within its poll of 2 seconds
+  (admission.md, "Failure modes"). A request decided before then
+  is decided on the rules before.
+- **No grant to a machine's role.** Machines reach their roles through
+  groups, which admission doesn't count, so a grant to one gives no machine
+  anything.
+
 ### Output
 
 Text by default, one line per fact, for people. `--json` prints one JSON
@@ -1311,6 +1414,8 @@ grant that only an operator gives.
 target's stream or `cache.read` on its cache. `fx bind` and `fx unbind` need
 publish on `stream:t/n.sys/sys.names.in`, read on `wl.names.out` and
 `cache.read` on `workloads`.
+`fx grant`, `fx revoke` and `fx grant list` need `rbac.view` and
+`rbac.policy.manage` over the tenant at the control plane: an operator's.
 
 ### Requirements and threats
 
@@ -1346,6 +1451,7 @@ answered by I2.
 | `fx library` | The entries fx carries are those in `library/entries/`; those of a cluster's view are listed and started instead, a withdrawn one is not, one of another format is said, and without a library, or without the grant, fx's own are used and it says why; flags; every problem at once by its flag; an entry and a module from files; text and JSON, escaped. In `ninelives-start`, against an in-memory cluster with an admission stand-in: each reason a cluster is not ready, with nothing written; the request is the library's own item; accepted, rejected, not decided and passed over; a lost answer not retried; a leader move waited out; settings dropped by an older admission and by an older machine | unit |
 | I13, `fx cluster` | No module but `cluster.rs` starts a process, and it starts one; `felixd init` gets files and flags only, an empty environment, no grant flag; a token run exchanges, then refreshes at once; a token with 10 minutes left is used as it is; a refused refresh starts a new chain; a refresh whose answer was lost is set aside and never sent again; one never sent is kept; a refused exchange writes nothing; token directories open to others and shared token files are refused; removing an operator removes them at `nl-people` and revokes `op/<name>` after the issuer, also when a list holds them no more, revokes when `nl-people` cannot be reached, and asks neither when the issuer refused; the client certificate is asked for, held while it has 10 minutes left, refused and not kept when it is for another key or too short, and `--cert-file` and `FX_CERT_FILE` are never used | unit |
 | I13 | The two writing adapters' sources have only the three writes. In fx, only `run.rs` and `library.rs` reach `ninelives-start`'s asking and only `bind.rs` the names request; in `ninelives-start`, only `ask.rs` calls the writes, and the check before a start cannot; a module that imports or is not a component is refused with nothing written; against an in-memory log with an admission stand-in: an accepted request records its spec, a rejected one prints the reason escaped, a decision that never comes ends at the wait, a lost publish answer is not retried, a refused conditional write is retried at the new tail, an accepted spec that differs is reported | unit |
+| `fx grant`, `fx revoke` | The exact rule for one name, a pattern, a role, an image and a program; against felixd's `keyMatch2`, what is written reaches the keys admission asks about and no other grant's or namespace's; every grant admission asks for is known and none reaches another; refused: groups, unknown grants, `*` not after `.`, `/`, `:` and regular expression syntax, empty and long patterns, a namespaced grant with no `.`; against an in-memory control plane: a grant written once, then not again; a revoke removes that rule and no other, ends the sessions Felix ends, and names what is still held through roles; a revoke of a rule not held sends nothing; one a group reaches is refused with nothing sent; a 403 says only an operator may; list, by subject and through roles, with rules fx can't read escaped; the HTTPS calls' paths and bodies | unit |
 | A walk against a real cluster | A dev cluster runs a two-stage pipeline and `fx why` walks it back to the source | with M2's cluster in CI (#7), not in slice 1 |
 
 ## Open questions

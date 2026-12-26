@@ -495,8 +495,9 @@ servers (`images/symlinks.toml`). A change under
 `join/` runs the x86_64 image jobs, as one under `init/` does.
 
 Two kinds of program are not in every image (`image_common.PROGRAMS`). The
-production variant of every profile installs `nl-credentials` and `nl-links`
-(`PRODUCTION_PROGRAMS`; [credentials.md](credentials.md), [vm-images.md](vm-images.md)),
+production variant of every profile installs `nl-credentials`, `nl-links` and `nl-figures`
+(`PRODUCTION_PROGRAMS`; [credentials.md](credentials.md), [vm-images.md](vm-images.md),
+[figures.md](figures.md)),
 which only a joined machine runs. A profile may install plugins' programs, which it lists
 as `programs` in `images/profiles/<name>.toml`: the compute profile's
 `nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver`, `nl-storage-local` and `nl-tunnel`.

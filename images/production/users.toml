@@ -108,6 +108,20 @@ requirement = "S24: nl-links, and its renewal helper, under a uid of their own (
 name = "links"
 gid = 1109
 
+# What reports a machine's figures (figures.md): on every machine, reading
+# /proc, /sys and loopback metrics ports, and publishing to inputs.figures.
+[[user]]
+name = "figures"
+uid = 1110
+gid = 1110
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: nl-figures, and its renewal helper, under a uid of their own (#339)"
+
+[[group]]
+name = "figures"
+gid = 1110
+
 # nl-tpm (attested-join.md, "Who opens the TPM"), the only process that
 # opens the TPM after the join.
 [[user]]

@@ -11,12 +11,15 @@
 //! - [`service`]: the proxy with its I/O, over a [`service::Bus`] (Felix)
 //!   and [`service::Consoles`] (the driver's socket); with the `felix`
 //!   feature, `felix::FelixBus` is the bus over a Felix connection.
+//! - [`program`]: the `nl-vm-console` program's flags, environment and
+//!   start, which the binary (`main.rs`, `felix` feature) runs.
 
 #![deny(unsafe_code)]
 
 pub mod driver;
 #[cfg(feature = "felix")]
 pub mod felix;
+pub mod program;
 pub mod proxy;
 pub mod service;
 pub mod session;

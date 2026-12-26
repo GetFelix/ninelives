@@ -23,6 +23,12 @@ anyhow = { version = "1.0.104", optional = true }
 [features]
 felix = ["dep:felix-client", "dep:anyhow"]
 
+# The proxy itself, over Felix (src/main.rs).
+[[bin]]
+name = "nl-vm-console"
+path = "src/main.rs"
+required-features = ["felix"]
+
 [dev-dependencies]
 tokio = { version = "1.54.1", default-features = false, features = ["test-util", "rt-multi-thread"] }
 

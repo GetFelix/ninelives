@@ -5,15 +5,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use felix_client::{AckMode, Client};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use felix_client::{
+    AckMode, Client, ClientConfig, ClientIdentity, ReconnectPolicy, Seed, TokenFuture,
+    TokenProvider, quic_client_config, quic_client_config_with_identity, root_store_from_pem_file,
+};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::program::{History, Settings};
 use crate::service::{Bus, Event};
 use crate::session::{Out, Record};
 
-/// The durable stream of session records.
-pub const SESSIONS: &str = "plg.vm.console.sessions";
+pub use crate::session::{SESSIONS, in_stream, out_stream};
 
 /// How long a watch waits before subscribing again after Felix dropped it.
 const RESUBSCRIBE: Duration = Duration::from_secs(1);
@@ -21,14 +27,67 @@ const RESUBSCRIBE: Duration = Duration::from_secs(1);
 /// Records read a page.
 const PAGE: u32 = 1000;
 
-/// A VM's `in` stream.
-pub fn in_stream(vm: &str) -> String {
-    format!("plg.vm.console.{vm}.in")
+/// A token file holds one token, of a few KiB at most.
+const MAX_TOKEN: usize = 64 << 10;
+
+/// One connection to Felix as the proxy's own principal, which keeps itself
+/// up, with `publishers` asked for so each `in` event carries who sent it
+/// (C2). The token file is read again each time Felix asks, so a renewed
+/// token is taken without a restart.
+pub async fn connect(settings: &Settings) -> Result<Client> {
+    let brokers = settings
+        .brokers
+        .iter()
+        .map(|b| b.parse::<Seed>())
+        .collect::<Result<Vec<Seed>, _>>()
+        .map_err(|e| anyhow::anyhow!("FELIX_BROKERS: {e}"))?;
+    // The only roots: `None` would mean the platform's.
+    let roots = root_store_from_pem_file(&settings.ca_file)
+        .with_context(|| format!("{}", settings.ca_file.display()))?;
+    let roots = Some(Arc::new(roots));
+    let quic = match &settings.identity {
+        Some((cert, key)) => {
+            // Without the reason, which may quote the file: it may be the key.
+            let identity = ClientIdentity::from_pem_files(cert, key)
+                .map_err(|_| anyhow::anyhow!("{} and its key can't be used", cert.display()))?;
+            quic_client_config_with_identity(roots, identity, true)?
+        }
+        None => quic_client_config(roots, true)?,
+    };
+    let config = ClientConfig {
+        auth_tenant_id: Some(settings.tenant.clone()),
+        token_provider: Some(Arc::new(TokenFile(settings.token_file.clone()))),
+        publishers: true,
+        ..ClientConfig::optimized_defaults(quic)
+    };
+    Client::connect_seeds(
+        &brokers,
+        &settings.server_name,
+        config,
+        ReconnectPolicy::default(),
+    )
+    .await
+    .context("connect to Felix")
 }
 
-/// A VM's `out` stream.
-pub fn out_stream(vm: &str) -> String {
-    format!("plg.vm.console.{vm}.out")
+/// The token file, read again each time Felix asks for a token.
+struct TokenFile(PathBuf);
+
+impl TokenProvider for TokenFile {
+    fn token(&self) -> TokenFuture<'_> {
+        let token = read_token(&self.0);
+        Box::pin(async move { token })
+    }
+}
+
+/// The one token in `path`, trimmed.
+fn read_token(path: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?;
+    let token = text.trim();
+    if token.is_empty() || token.len() > MAX_TOKEN {
+        bail!("{} holds no token", path.display());
+    }
+    Ok(token.to_owned())
 }
 
 /// The session streams of one tenant's plugin namespace.
@@ -55,6 +114,12 @@ impl FelixBus {
             out.extend(page.records.into_iter().map(|r| r.payload.to_vec()));
             from = page.next_offset;
         }
+    }
+}
+
+impl History for FelixBus {
+    async fn sessions(&self) -> Result<Vec<Vec<u8>>, String> {
+        FelixBus::sessions(self).await.map_err(|e| format!("{e:#}"))
     }
 }
 

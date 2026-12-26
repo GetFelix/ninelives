@@ -13,6 +13,24 @@ use crate::wire::{Which, vm_ok};
 /// A session's id, which the person's client picks at random.
 pub type SessionId = [u8; 16];
 
+/// The namespace the session streams are in: `system`, where the VM
+/// controllers run and a person's `vm.*` grants are written (0019, 0036).
+pub const NAMESPACE: &str = "system";
+
+/// The durable stream of session records.
+pub const SESSIONS: &str = "plg.vm.console.sessions";
+
+/// A VM's `in` stream: a person's [`In`], for the proxy on the VM's machine.
+pub fn in_stream(vm: &str) -> String {
+    format!("plg.vm.console.{vm}.in")
+}
+
+/// A VM's `out` stream: the proxy's [`Out`], for the people with
+/// `vm.console` on the VM.
+pub fn out_stream(vm: &str) -> String {
+    format!("plg.vm.console.{vm}.out")
+}
+
 /// The most bytes one `data` carries.
 pub const MAX_DATA: usize = 64 * 1024;
 

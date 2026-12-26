@@ -75,8 +75,15 @@ pub(crate) enum Match {
     LoopbackOut,
     /// The input interface's name begins with this.
     From(&'static str),
+    /// The output interface's name begins with this.
+    To(&'static str),
     /// IPv4 from an address in this network.
     Within(Net),
+    /// IPv4 to an address in this network.
+    Towards(Net),
+    /// The packet's mark, which a program without `CAP_NET_ADMIN` or
+    /// `CAP_NET_RAW` can't set.
+    Mark(u32),
     /// The socket that sent the packet belongs to this uid.
     SkUid(u32),
     Ipv6,
@@ -144,6 +151,11 @@ pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
         for &subnet in &guest.subnets {
             input.push(rule(&[Match::Within(subnet)], Verdict::Drop));
         }
+        // From the other machines' tunnels their guests' frames, and nothing
+        // for the host.
+        let inside = Match::From(guests::TUNNEL);
+        input.push(rule(&[inside, Match::Port(guests::VXLAN)], Verdict::Accept));
+        input.push(rule(&[inside], Verdict::Drop));
     }
     input.extend([
         rule(&[Match::CtState(CT_INVALID)], Verdict::Drop),
@@ -166,13 +178,35 @@ pub(crate) fn compile(config: &Config, scope: Scope) -> Ruleset {
         input.push(rule(&[Match::Port(port)], Verdict::Accept));
     }
 
-    let mut output = vec![
+    let mut output = Vec::new();
+    if let Some(guest) = &config.guest {
+        // Into the tunnel guests' frames alone, which the bridge table marked.
+        // Before the connections there are, so that no program's is one.
+        let inside = Match::To(guests::TUNNEL);
+        let marked = Match::Mark(guests::MARK);
+        output.push(rule(
+            &[inside, marked, Match::Port(guests::VXLAN)],
+            Verdict::Accept,
+        ));
+        output.push(rule(&[inside], Verdict::Drop));
+        // The tunnel itself, between the machines. The kernel sends it, for no
+        // uid, with the mark that net-bridge told WireGuard to use.
+        for &net in &guest.machines {
+            let tunnel = Match::Port(guests::WIREGUARD);
+            input.push(rule(&[Match::Within(net), tunnel], Verdict::Accept));
+            output.push(rule(
+                &[marked, Match::Towards(net), tunnel],
+                Verdict::Accept,
+            ));
+        }
+    }
+    output.extend([
         rule(&[Match::CtState(CT_INVALID)], Verdict::Drop),
         rule(
             &[Match::CtState(CT_ESTABLISHED | CT_RELATED)],
             Verdict::Accept,
         ),
-    ];
+    ]);
     // Metadata first, so no port rule below can reach it: the join's uid
     // to its HTTP port, then nothing else from anyone.
     for &addr in &config.machine.metadata {
@@ -284,7 +318,10 @@ fn show_rule(r: &Rule) -> String {
             Match::Loopback => "iif \"lo\"".to_string(),
             Match::LoopbackOut => "oif \"lo\"".to_string(),
             Match::From(name) => format!("iifname \"{name}*\""),
+            Match::To(name) => format!("oifname \"{name}*\""),
             Match::Within(net) => format!("ip saddr {}", listed(*net)),
+            Match::Towards(net) => format!("ip daddr {}", listed(*net)),
+            Match::Mark(mark) => format!("meta mark {mark:#010x}"),
             Match::SkUid(uid) => format!("meta skuid {uid}"),
             // nft prints the family only through the match that needs it.
             Match::Ipv6 => continue,
@@ -358,6 +395,8 @@ const NFTA_EXPR_NAME: u16 = 1;
 const NFTA_EXPR_DATA: u16 = 2;
 const NFTA_META_DREG: u16 = 1;
 const NFTA_META_KEY: u16 = 2;
+const NFTA_META_SREG: u16 = 3;
+const NFT_META_MARK: u32 = 3;
 const NFT_META_IIF: u32 = 4;
 const NFT_META_OIF: u32 = 5;
 const NFT_META_IIFNAME: u32 = 6;
@@ -551,10 +590,20 @@ fn expressions(rule: &Rule) -> Result<Vec<u8>, TooLarge> {
                 list.extend(cmp(NFT_CMP_EQ, &1u32.to_ne_bytes())?);
             }
             Match::From(name) => list.extend(begins(NFT_META_IIFNAME, name)?),
+            Match::To(name) => list.extend(begins(NFT_META_OIFNAME, name)?),
             Match::Within(net) => {
                 list.extend(meta(NFT_META_NFPROTO)?);
                 list.extend(cmp(NFT_CMP_EQ, &[NFPROTO_IPV4])?);
                 list.extend(within(12, net)?);
+            }
+            Match::Towards(net) => {
+                list.extend(meta(NFT_META_NFPROTO)?);
+                list.extend(cmp(NFT_CMP_EQ, &[NFPROTO_IPV4])?);
+                list.extend(within(16, net)?);
+            }
+            Match::Mark(mark) => {
+                list.extend(meta(NFT_META_MARK)?);
+                list.extend(cmp(NFT_CMP_EQ, &mark.to_ne_bytes())?);
             }
             Match::SkUid(uid) => {
                 list.extend(meta(NFT_META_SKUID)?);
@@ -611,6 +660,18 @@ fn meta(key: u32) -> Result<Vec<u8>, TooLarge> {
     let mut a = attr(NFTA_META_DREG, &NFT_REG_1.to_be_bytes())?;
     a.extend(attr(NFTA_META_KEY, &key.to_be_bytes())?);
     expr("meta", &a)
+}
+
+/// Gives the packet the mark `mark`.
+fn set_mark(mark: u32) -> Result<Vec<u8>, TooLarge> {
+    let mut imm = attr(NFTA_IMMEDIATE_DREG, &NFT_REG_1.to_be_bytes())?;
+    let value = attr(NFTA_DATA_VALUE, &mark.to_ne_bytes())?;
+    imm.extend(nested(NFTA_IMMEDIATE_DATA, &value)?);
+    let mut list = expr("immediate", &imm)?;
+    let mut a = attr(NFTA_META_KEY, &NFT_META_MARK.to_be_bytes())?;
+    a.extend(attr(NFTA_META_SREG, &NFT_REG_1.to_be_bytes())?);
+    list.extend(expr("meta", &a)?);
+    Ok(list)
 }
 
 /// The interface name that `key` gives begins with `name`: its first bytes

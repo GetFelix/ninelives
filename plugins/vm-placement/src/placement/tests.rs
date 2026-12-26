@@ -903,6 +903,8 @@ pub(super) fn whole(p: &Placement) {
         }
     }
     assert_eq!(p.promised, promised);
+    let unplaced = p.vols.values().filter(|v| v.host.is_none()).count();
+    assert_eq!(p.unplaced as usize, unplaced);
     assert_eq!(p.files, files);
     let some = |l: &BTreeMap<String, Lists>| -> Vec<(String, Lists)> {
         let l = l.iter().filter(|(_, l)| **l != Lists::default());
@@ -1124,4 +1126,26 @@ fn a_volume_says_whose_it_is_and_where() {
     assert_eq!(out, [("pg".to_owned(), Some(pg))]);
     let out = volumes(p.step(volume("pve-2", "v7", None, "")));
     assert_eq!(out, [("pg".to_owned(), None)]);
+}
+
+/// A volume on no machine is held back by no machine's room.
+#[test]
+fn there_are_only_so_many_volumes_on_no_machine() {
+    let mut p = cluster();
+    let make = |n: u32| {
+        let name = format!("v{n}");
+        let body = json!({"size_gib": 1});
+        decision(n.into(), &name, "ninelives:volume/create@1", body)
+    };
+    for n in 0..MAX_UNPLACED {
+        assert_eq!(outcome(&mut p, make(n)), Outcome::Made { host: None });
+    }
+    let more = || make(MAX_UNPLACED);
+    assert_eq!(outcome(&mut p, more()), Outcome::Refused(Refusal::Unplaced));
+    // One that a VM uses is on its machine, and makes room.
+    let disks = json!([{"volume": "v0", "boot": true}]);
+    let use_it = vm(9_000, "web", "ninelives:vm/create@1", 1024, disks);
+    assert!(matches!(outcome(&mut p, use_it), Outcome::Placed { .. }));
+    assert_eq!(outcome(&mut p, more()), Outcome::Made { host: None });
+    whole(&p);
 }

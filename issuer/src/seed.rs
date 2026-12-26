@@ -62,9 +62,19 @@ pub const BROKER_ROLE: &str = "role:ninelives.broker";
 /// every cluster-scope rule, not only node grants; Felix has no narrower
 /// right yet.
 pub const OPERATOR_ROLE: &str = "role:ninelives.operator";
+/// felixd's system service's own role here (`role:ninelives.<service>`).
+/// It reads Felix's feed of revoked principals, so that admission stops the
+/// programs of someone whose rights were taken away (felixd#394). felixd reads the
+/// tenant's own feed under `rbac.view` where Felix has it. Felix 0.8.1 has the
+/// cluster's feed only, under `node.view` over `cluster:*`, as the brokers on the same core
+/// machines already hold it. A cluster has one tenant, so the cluster's feed
+/// shows it nothing of anybody else's. Once a Felix with the tenant's feed is
+/// in the image, this rule can go.
+pub const FELIXD_SYSTEM_ROLE: &str = "role:ninelives.felixd-system";
 /// The cluster-scope rules the seed writes, by role.
-const CLUSTER_POLICIES: [(&str, &str); 6] = [
+const CLUSTER_POLICIES: [(&str, &str); 7] = [
     (BROKER_ROLE, "node.view"),
+    (FELIXD_SYSTEM_ROLE, "node.view"),
     (OPERATOR_ROLE, "tenant.manage"),
     (OPERATOR_ROLE, "node.view"),
     (OPERATOR_ROLE, "node.manage"),

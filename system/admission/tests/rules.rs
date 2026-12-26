@@ -1162,6 +1162,29 @@ fn an_entry_that_ships_is_started() {
     assert_eq!(spec.owner.as_deref(), Some(ANA));
 }
 
+/// An ISO in a CD drive takes `image.read` on it, as a disk's image does.
+#[test]
+fn a_cd_needs_the_right_to_read_its_iso() {
+    let mut admission = Admission::new(&[(
+        ANA,
+        &[
+            "vm.create=web-.*",
+            "network.attach=office",
+            "volume.attach=pgdata",
+            "image.read=public_debian-13",
+        ],
+    )]);
+    let mut body = vm();
+    body["cds"] = json!([{"image": "public/debian-13"}]);
+    assert_eq!(admission.ask(ANA, "vm/create", "web-1", body.clone()), "ok");
+    body["cds"] = json!([{"image": "acme/windows"}]);
+    let decided = admission.all(ANA, "vm/create", "web-2", body).remove(0);
+    assert_eq!(word(&decided), "no_grant");
+    assert!(
+        detail(&decided).contains("image.read on acme_windows"),
+        "{decided:?}"
+    );
+}
 #[test]
 fn a_backup_needs_its_vms_grant_and_a_schedule_that_can_run() {
     let mut admission = Admission::new(&[(ANA, &["vm.backup=web-.*"])]);

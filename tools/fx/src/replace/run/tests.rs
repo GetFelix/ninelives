@@ -250,6 +250,9 @@ struct FakeControlPlane {
     answer: Option<std::result::Result<Revoked, String>>,
     /// Fail the call with this index (from 0) as unreachable.
     fail_at: Option<usize>,
+    /// How often it was told that the machine has left.
+    left: u32,
+    refuses_rules: bool,
 }
 
 impl ControlPlane for FakeControlPlane {
@@ -259,6 +262,15 @@ impl ControlPlane for FakeControlPlane {
             return Err("could not reach the control plane".to_owned());
         }
         self.answer.clone().unwrap_or(Ok(Revoked::Ended(1)))
+    }
+
+    fn left(&mut self, node: &str) -> std::result::Result<(), String> {
+        assert_eq!(node, "worker-2");
+        self.left = self.left.saturating_add(1);
+        match self.refuses_rules {
+            true => Err("it needs rbac.policy.manage over what it grants".to_owned()),
+            false => Ok(()),
+        }
     }
 }
 
@@ -284,12 +296,35 @@ fn with_the_control_plane_a_worker_s_principal_is_revoked_and_the_run_stops_at_s
     let r = results(&report);
     assert_eq!(r[4], ("4", Result::Done));
     assert_eq!(r[5], ("5", Result::Stopped));
+    assert_eq!(cp.left, 1);
     assert!(
         report.lines[4]
             .said
             .contains("felixd (1 refresh tokens ended)")
     );
     assert_eq!(report.exit, 2);
+}
+
+#[test]
+fn a_machine_that_may_still_get_passwords_stops_the_run() {
+    let mut issuer = FakeIssuer::new(WireRole::Worker, false);
+    let mut cp = FakeControlPlane {
+        refuses_rules: true,
+        ..FakeControlPlane::default()
+    };
+    let report = go_cp(&ask("worker"), &mut issuer, &mut cp);
+    let r = results(&report);
+    assert_eq!(r[4..6], [("4", Result::Stopped), ("4", Result::Done)]);
+    assert!(
+        report.lines[4]
+            .said
+            .contains("can still get stored credentials")
+    );
+    assert_eq!(
+        cp.revoked.len(),
+        5,
+        "its principals are revoked all the same"
+    );
 }
 
 #[test]

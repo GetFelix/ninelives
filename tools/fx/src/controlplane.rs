@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use felixd_core::grants::driver_host_policies;
+use ninelives_join::felixtoken::{MACHINES_ACTION, MACHINES_ROLE, MachineIs};
 use ninelives_join::state::Role;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -188,6 +189,9 @@ pub(crate) trait ControlPlane {
     /// Revokes one principal of the tenant: its refresh chains and the
     /// broker streams its tokens opened.
     fn revoke(&mut self, principal: &str) -> Result<Revoked, String>;
+
+    /// Writes down that `node` has left the cluster, for good.
+    fn left(&mut self, node: &str) -> Result<(), String>;
 }
 
 /// The control plane over HTTPS.
@@ -461,6 +465,15 @@ impl ControlPlane for Https {
         let body = serde_json::json!({ "principal_id": principal }).to_string();
         let (status, answer) = self.request("POST", &path, &body)?;
         revoked(status, &answer)
+    }
+
+    fn left(&mut self, node: &str) -> Result<(), String> {
+        let object = MachineIs::Gone.object(&self.conn.tenant, node);
+        self.add_rule(&Policy {
+            subject: MACHINES_ROLE.to_owned(),
+            object,
+            action: MACHINES_ACTION.to_owned(),
+        })
     }
 }
 

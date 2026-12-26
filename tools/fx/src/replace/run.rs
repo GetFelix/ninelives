@@ -280,7 +280,12 @@ pub(crate) fn run(
         let mut ended = Vec::new();
         // One that fails does not spare the others: the machine is believed
         // compromised, and each principal revoked is one less it can use.
-        for service in TokenService::of(ask.role.joined()).map(TokenService::dir) {
+        // One principal has a token for each audience it reaches.
+        let mut services: Vec<_> = TokenService::of(ask.role.joined())
+            .map(TokenService::dir)
+            .collect();
+        services.dedup();
+        for service in services {
             let sub = format!("nl/{n}/{}/{service}", issuer::hex(&node.incarnation));
             let problem = match cp.revoke(&principal_id(iss, &sub)) {
                 Ok(Revoked::Ended(count)) => {
@@ -297,6 +302,16 @@ pub(crate) fn run(
             lines.push("4", Result::Stopped, problem);
             stopped = true;
         }
+        // Its certificates work for some hours yet, and with one of them it
+        // could still ask nl-credentials for a stored password.
+        if let Err(error) = cp.left(n) {
+            lines.push(
+                "4",
+                Result::Stopped,
+                format!("{n} can still get stored credentials: {error}"),
+            );
+            stopped = true;
+        }
         if stopped && !ended.is_empty() {
             lines.push(
                 "4",
@@ -310,7 +325,7 @@ pub(crate) fn run(
                 Result::Done,
                 format!(
                     "revoked {n}'s principals at the control plane, ending their refresh chains and \
-                     broker streams: {}",
+                     broker streams: {}; it gets no stored credential any more",
                     ended.join(", ")
                 ),
             );

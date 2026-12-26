@@ -157,6 +157,7 @@ mod tests {
                 "bind.rs",
                 "run.rs",
                 "library.rs",
+                "image.rs",
                 "intake.rs",
                 "main.rs",
                 "typed.rs",
@@ -167,8 +168,8 @@ mod tests {
         }
         // main.rs makes a writer for these commands alone.
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches("ninelives_start").count(), 3);
-        assert_eq!(main.matches("ninelives_start::connect(").count(), 3);
+        assert_eq!(main.matches("ninelives_start").count(), 4);
+        assert_eq!(main.matches("ninelives_start::connect(").count(), 4);
         assert_eq!(main.matches("Submitter::over").count(), 1);
         assert_eq!(main.matches("felix::client(").count(), 1);
         let part = |start: &str, end: &str| {
@@ -182,6 +183,9 @@ mod tests {
         // And for fx volume, fx network and fx vm, whose one write is a typed request.
         assert!(part("fntyped_request(", "///").contains("ninelives_start::connect("));
         assert_eq!(main.matches("typed_request(").count(), 2);
+        // fx image's too, each about one image.
+        assert!(part("fnimage_library(", "///").contains("ninelives_start::connect("));
+        assert_eq!(main.matches("image_library(").count(), 2);
         // Defined once, and called once: by the library command that starts.
         assert_eq!(main.matches("library_start(").count(), 2);
         assert!(part("Command::Library(", "Command::").contains("Ask::Start(ask)=>library_start("));

@@ -102,6 +102,8 @@ pub(crate) enum Command {
     /// `fx volume ...` and `fx network ...`: one typed request about a
     /// volume, a network or the VM one is given to.
     Typed(Box<crate::typed::Given>),
+    /// `fx image upload|list|delete`.
+    Image(Box<crate::image::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
     Run {
@@ -149,7 +151,7 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--in <name>=<stream>]... [--entry <file>|--built-in]
              [--module <file>] [--copies <n>] [--wait-secs <n>] [--json]
              [settings]
-       fx volume create <name> --size <GiB> [--image <namespace>/<id>]
+       fx volume create <name> --size <GiB> [--image <namespace>/<name>]
              [--machine <id>] [--label <label>]... [--wait-secs <n>] [--json]
              [settings]
        fx volume grow <name> --size <GiB> [--wait-secs <n>] [--json] [settings]
@@ -167,7 +169,7 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx network attach|detach <network> <vm> [--wait-secs <n>] [--json]
              [settings]
        fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
-             [--image <namespace>/<id>] [--network <network>]... [--label <label>]...
+             [--image <namespace>/<name>] [--network <network>]... [--label <label>]...
              [--user <name> [--ssh-key <file>]... [--host-name <name>]]
              [--wait-secs <n>] [--json] [settings]
        fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]
@@ -179,6 +181,11 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
              [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx image upload <file> --name <name> [--kind disk|iso] [--sha256 <hex>]
+             [--store-ca <file>] [--wait-secs <n>] [--json] [settings]
+       fx image list [--json] [settings]
+       fx image delete <name> [--store-ca <file>] [--wait-secs <n>] [--json]
+             [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
        fx issuer alerts [--after <hash>] [--json] [issuer settings]
        fx issuer keys [--jwks] [--json] [issuer settings]
@@ -326,7 +333,7 @@ one it has unless --vlan names another.
 
 vm create makes a VM and starts it once vm-placement has put it on a
 machine and made its new volumes there. --disk is new:<size>, a new volume,
-with ,image=<namespace>/<id>, ,name=<volume> or neither, or the name of a
+with ,image=<namespace>/<name>, ,name=<volume> or neither, or the name of a
 volume that is there; either takes ,serial=<serial>, ,boot and ,ro. The disk
 that says boot boots, or else the first, and --image fills it, so it has to
 be new. --memory is in MiB, or with M, MiB, G or GiB, such as 2GiB. --user,
@@ -341,6 +348,16 @@ description whole with -f, as describe prints it, every disk named by its
 volume; the VM sees it from its next start. describe prints that
 description, and on standard error the --if to send it back with, so a change
 someone made in between is refused, not undone.
+
+image keeps the images that VMs and volumes are made from, by name
+(docs/components/vm-images.md): <namespace>/<name>, or <name> for
+default/<name>. upload reads a raw disk, a qcow2 or an ISO, checks it against
+--sha256, the sum its publisher lists, converts a qcow2, encrypts it and sends
+it to the cluster's object storage. One that stopped goes on where it was when
+it is uploaded again. The storage's certificate is checked against the CAs
+this computer trusts, or the ones in --store-ca or FX_STORE_CA. delete takes
+the image out of the library and deletes its bytes; the disks made from it
+stay.
 
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
@@ -463,6 +480,7 @@ pub(crate) fn parse(
                 .map(|c| Command::Cluster(Box::new(c)));
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
+        Some("image") => return crate::image::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {

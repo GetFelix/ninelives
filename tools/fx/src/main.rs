@@ -16,6 +16,7 @@ mod cluster;
 mod computed;
 mod config;
 mod controlplane;
+mod image;
 mod import;
 mod instance;
 mod intake;
@@ -609,6 +610,7 @@ fn run(command: Command) -> ExitCode {
             library::Ask::Start(ask) => library_start(&ask),
         },
         Command::Typed(given) => typed_request(&given),
+        Command::Image(given) => image_library(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
         Command::Run {
             module,
@@ -1070,6 +1072,55 @@ fn typed_request(given: &typed::Given) -> ExitCode {
             }
         }
     })
+}
+
+/// `fx image`: the library's images, read and asked for in `system`.
+fn image_library(given: &image::Given) -> ExitCode {
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let word = given.ask.word();
+    let say: image::Say = std::sync::Arc::new(|line: &str| {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    });
+    let done =
+        runtime.block_on(async {
+            let connected = ninelives_start::connect(&given.conn).await;
+            let (felix, intake) = connected.map_err(|e| format!("{e:#}"))?;
+            let control = typed::control(&felix);
+            let cluster = image::Cluster {
+                control: &control,
+                intake: &intake,
+                wait: given.wait,
+            };
+            match &given.ask {
+                image::Ask::Upload(upload) => image::upload(&cluster, upload, &say)
+                    .await
+                    .map(|done| image::uploaded(&done, given.json)),
+                image::Ask::List => image::list(&control)
+                    .await
+                    .map(|(images, unread)| match given.json {
+                        true => image::listed_json(&images, unread),
+                        false => image::listed(&images, unread).trim_end().to_owned(),
+                    }),
+                image::Ask::Delete { name, store_ca } => {
+                    image::delete(&cluster, name, store_ca.as_deref())
+                        .await
+                        .map(|id| image::deleted(name, id, given.json))
+                }
+            }
+        });
+    match done {
+        Ok(text) => out(&(text + "\n"), ExitCode::SUCCESS),
+        Err(error) => stopped(&format!("image {word}"), &error, given.json),
+    }
 }
 
 /// `fx vm describe`: a VM's description as a reconfigure names it, read in

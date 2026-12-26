@@ -1,6 +1,6 @@
 # VM image library
 
-Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. **Also decided 2026-12-25:** `nl-links`, on the storage machines, alone holds the bucket's key and signs links for images and backups alike, so no machine that runs VMs holds one; a link reaches the machine that asked over Felix, sealed so only it can read it, on a stream kept in memory for a minute; and images are encrypted in the bucket, as backups are. Everything else on this page is proposed, the encryption scheme below included. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service in [`system/links/`](../../system/links/). and the fetch onto a machine in [`storage-local-driver`](../../plugins/storage-local-driver/) and [`vm-backup`](../../plugins/vm-backup/). fx's commands are not.
+Status: design, in review ([#328](https://github.com/GetFelix/ninelives/issues/328)). **Decided 2026-12-25:** an image's bytes live in the cluster's S3-compatible object storage, one object per image; Felix keeps only the image's record (name, length, SHA-256 and its parts'); a machine fetches the bytes by a short-lived signed link issued when it asks and never kept in Felix, holds no key for the bucket, opens no port, and checks the SHA-256 before the image is used. **Also decided 2026-12-25:** `nl-links`, on the storage machines, alone holds the bucket's key and signs links for images and backups alike, so no machine that runs VMs holds one; a link reaches the machine that asked over Felix, sealed so only it can read it, on a stream kept in memory for a minute; and images are encrypted in the bucket, as backups are. Everything else on this page is proposed, the encryption scheme below included. The shared library is built in [`plugins/vm-images/`](../../plugins/vm-images/); the signing service in [`system/links/`](../../system/links/). and the fetch onto a machine in [`storage-local-driver`](../../plugins/storage-local-driver/) and [`vm-backup`](../../plugins/vm-backup/). `fx image upload`, `list` and `delete` are built in [`fx`](../../tools/fx/). Not yet: `fx image sweep`, and an ISO that a VM names and its machine hasn't got.
 
 ## What it does
 
@@ -190,17 +190,25 @@ read. A refusal goes back the same way, with its reason. The answer to
 
 | Command | What it does |
 |---|---|
-| `fx image upload <file> --name <name> [--kind disk\|iso] [--sha256 <hex>] [--system]` | Checks `--sha256` against the file, converts a qcow2 to raw, reads it once for the id and which blocks hold data, gets the image's key with the `create` link, reads it again to encrypt and hash the object's parts, writes the record (`uploading`), gets the part links, sends the parts (four at a time) and completes the upload, then marks it `uploaded` |
-| `fx image list` | Name, kind, length, id, state, and the VMs that name each |
-| `fx image delete <name or id>` | Removes the record, then deletes the object by a link |
+| `fx image upload <file> --name <name> [--kind disk\|iso] [--sha256 <hex>] [--store-ca <file>]` | Checks `--sha256` against the file, converts a qcow2 to raw, reads it once for the id and which blocks hold data, gets the image's key with the `create` link, reads it again to encrypt and hash the object's parts, writes the record (`uploading`), gets the part links, sends the parts (four at a time) and completes the upload, then marks it `uploaded` |
+| `fx image list` | Name, kind, length, id and state |
+| `fx image delete <name>` | Gives up an upload that never ended, removes the record, then deletes the object by a link |
 | `fx image sweep` | Lists `images/` in the bucket by a link and deletes objects no record names |
+
+A name is `<namespace>/<name>`, or `<name>` for `default/<name>`. fx takes an image as an ISO
+if it has a CD's volume descriptor, and as a disk otherwise. It reaches the bucket at the host in
+the link it is given, and trusts the CAs that the computer trusts, since the bucket may well be a
+cloud's, or those in `--store-ca` (`FX_STORE_CA`), for one with the cluster's own. Whoever stands
+between the two sees what whoever runs the bucket sees: names, sizes and encrypted bytes.
 
 An upload that stops can start again from its record, on any computer that
 has the file: the observed entry's `uploading` state names the writer and
 the store's upload id, which opens nothing without a link, and the `upload`
 answer has the image's key. fx asks the store which parts it holds and sends
 the rest. fx checks each part against the record before sending it, so a file
-that changed in between sends nothing under a nonce already used.
+that changed in between sends nothing under a nonce already used. Links that got too old while
+parts were sent are asked for again. An upload that the store ended and the library never heard of
+can't be told from one that was given up, so fx asks for the image to be deleted and uploaded again.
 
 ### A VM names an image
 
@@ -372,6 +380,7 @@ is vm-backup's S3 module, which `nl-backup` already uses.
 | A block opens only under its image's key, id and index; absent blocks read as zeros; a wrapped key opens only under its namespace | Unit |
 | A VM boots from an uploaded ISO and from a cloud image, each named by id | The test image, with the driver, storage-local and an S3-compatible store |
 | A fetch that stops part way leaves no cached file; the next fetch completes | Integration |
+| An image goes up through fx, `images` and `nl-links` into a bucket and comes back with the same bytes; an upload that stopped goes on; a delete leaves nothing; `nl-backup serve` brings one into the cache | Integration, against a bucket on the same machine (`nl_vm_backup::standin`) |
 | A 4 GiB image uploaded and fetched onto two machines at once, timed | The test cluster |
 
 ## Open questions

@@ -226,14 +226,19 @@ impl Bucket {
         })
     }
 
-    /// `nl-links`, for this bucket. Objects are under `c/images`.
-    pub fn links(&self) -> Links {
-        Links(Signer {
+    /// What `nl-links` signs with, for this bucket. Objects are under
+    /// `c/images`.
+    pub fn signer(&self) -> Signer {
+        Signer {
             endpoint: self.endpoint.clone(),
             creds: self.creds.clone(),
             prefix: "c".to_owned(),
             images_key: [7; 32],
-        })
+        }
+    }
+
+    pub fn links(&self) -> Links {
+        Links(self.signer())
     }
 
     pub fn tls(&self) -> Result<Tls, String> {
@@ -296,7 +301,7 @@ impl Bucket {
         };
         let batch = links.granted(namespace, id, what, Some((&entry, state)))?;
         let mut etags = vec![None; parts.parts.len()];
-        send_batch(&store, &image, &parts, &batch, 0, &mut etags).map_err(said)?;
+        send_batch(&store, &image, &parts, &batch, 0, &mut etags, &mut |_| {}).map_err(said)?;
         let body = complete_body(&parts, &etags).ok_or("a part is missing")?;
         let complete = batch.links.last().ok_or("no link")?;
         store.complete(complete, &body).map_err(said)?;
@@ -375,7 +380,11 @@ fn serve(
     let Some(asked) = read(&mut stream) else {
         return;
     };
+    let long = matches!(asked.method.as_str(), "GET" | "DELETE")
+        || asked.headers.contains_key("content-length");
     let (status, headers, body) = match signed(&asked, at, creds) {
+        // What follows the head is anybody's guess.
+        _ if !long => (411, Vec::new(), Vec::new()),
         Some((path, query)) => {
             let mut held = lock(held);
             let answer = answer(&mut held, &asked, &path, &query);

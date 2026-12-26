@@ -1050,7 +1050,10 @@ dependencies = [
  "ninelives-reader",
  "ninelives-start",
  "nl-library",
+ "nl-links",
  "nl-names",
+ "nl-vm-backup",
+ "nl-vm-images",
  "nl-vm-import",
  "ring",
  "rustix",
@@ -1115,12 +1118,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-links"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+ "nl-machine-felix",
+ "nl-views",
+ "nl-vm-backup",
+ "nl-vm-images",
+ "ring",
+ "tokio",
+]
+
+[[package]]
+name = "nl-machine-felix"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+]
+
+[[package]]
 name = "nl-names"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
  "wit-bindgen",
+]
+
+[[package]]
+name = "nl-views"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felix-client",
+ "felixd-core",
+]
+
+[[package]]
+name = "nl-vm-backup"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "nl-vm-images",
+ "ring",
+ "rustix",
+ "rustls",
+]
+
+[[package]]
+name = "nl-vm-images"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+ "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -722,7 +722,7 @@ fn volume(
             let size = take("--size").ok_or("give its size with --size <GiB>, such as 100GiB")?;
             let image = take("--image");
             if image.as_deref().is_some_and(|i| !image_ok(i)) {
-                return Err("--image is <namespace>/<id>, such as lib/debian-13".to_owned());
+                return Err("--image is <namespace>/<name>, such as default/debian-13".to_owned());
             }
             let machine = take("--machine");
             for name in machine.iter().chain(&labels) {
@@ -965,9 +965,10 @@ fn vm_name(name: &str) -> Result<String, String> {
 }
 
 fn image_ok(image: &str) -> bool {
-    image
-        .split_once('/')
-        .is_some_and(|(namespace, id)| valid_id(namespace) && valid_id(id))
+    image.split_once('/').is_some_and(|(namespace, image)| {
+        let id = nl_vm_images::ImageId::parse(image).is_some();
+        nl_vm_images::library::namespace_ok(namespace) && (id || nl_vm_images::name_ok(image))
+    })
 }
 
 fn serial_ok(serial: &str) -> bool {

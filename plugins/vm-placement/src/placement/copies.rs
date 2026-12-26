@@ -227,6 +227,11 @@ impl Placement {
             for (i, disk) in original.disks.iter().enumerate() {
                 let vol = self.vols.get(disk);
                 let vol = vol.ok_or_else(|| Refusal::NoVolume(disk.clone()))?;
+                if vol.two.is_some() {
+                    return Err(Refusal::NotOffered(
+                        "a copy of a VM with a disk of two copies",
+                    ));
+                }
                 let free = (i..)
                     .map(|n| body::default_name(new, n))
                     .find(|n| !taken.contains(n) && !self.vols.contains_key(n))
@@ -249,6 +254,7 @@ impl Placement {
                         bytes: vol.bytes,
                         image: vol.image.clone(),
                         host: vol.host.clone(),
+                        two: None,
                     },
                 ));
             }
@@ -277,6 +283,7 @@ impl Placement {
                 copy: Some(of_copy),
                 refused: None,
                 says: None,
+                start: 0,
             };
             let disks: Vec<Resolved> = volumes.iter().map(resolved).collect();
             self.spec_with(new, &vm, &disks).map_err(Refusal::Spec)?;

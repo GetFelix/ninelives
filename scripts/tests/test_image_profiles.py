@@ -227,6 +227,36 @@ class ProfileLists(unittest.TestCase):
             self.assertEqual(listed, want)
         self.assertIn("NINELIVES_INCARNATION", listed)
 
+    def test_a_profiles_service_takes_the_place_of_one_of_its_name(self):
+        base = ic.tomllib.loads(ic.variant_init_config("production", profile=ic.BASE_PROFILE).decode())
+        compute = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        names = [s["name"] for s in compute["service"]]
+        self.assertEqual(names.count("figures"), 1)
+        figures = {s["name"]: s for s in compute["service"]}["figures"]
+        self.assertEqual(figures["env"]["NL_FIGURES_PORTS"], "vm-driver=127.0.0.1:9102")
+        self.assertEqual(figures["connect_local"], ["tcp/9102"])
+        was = {s["name"]: s for s in base["service"]}["figures"]
+        self.assertNotIn("NL_FIGURES_PORTS", was["env"])
+        # A role variant runs its service's exec, so the two differ in nothing
+        # else that init check holds them to.
+        for key in ("exec", "uid", "gid", "seccomp", "phase", "kind", "roles"):
+            self.assertEqual(figures[key], was[key], key)
+        vm_qemu = {s["name"]: s for s in compute["service"]}["vm-qemu"]
+        port = vm_qemu["exec"][vm_qemu["exec"].index("--metrics") + 1]
+        self.assertEqual(f"vm-driver={port}", figures["env"]["NL_FIGURES_PORTS"])
+        self.assertEqual(vm_qemu["listen_local"], ["tcp/" + port.rsplit(":", 1)[1]])
+
+    def test_without_services_cuts_a_table_and_its_comment_only(self):
+        text = (b'[machine]\nrole = "x"\n\n# a\n[[service]]\nname = "a"\n\n'
+                b'# b, two lines\n# of it\n[[service]]\nname = "b"\n[service.children]\nexec = "/q"\n\n'
+                b'[[service]]\nname = "c"\n')
+        cut = ic.without_services(text, ["b"])
+        self.assertEqual(cut, b'[machine]\nrole = "x"\n\n# a\n[[service]]\nname = "a"\n\n[[service]]\nname = "c"\n')
+        self.assertEqual(ic.without_services(text, ["z"]), text)
+        both = ic.tomllib.loads(ic.without_services(text, ["a", "c"]).decode())
+        self.assertEqual([s["name"] for s in both["service"]], ["b"])
+        self.assertEqual(both["machine"], {"role": "x"})
+
     def test_with_join_env_rewrites_only_the_joins_list(self):
         text = (b'[[service]]\nname = "join"\nfirst_boot = true\nexec = ["/j", "--join-env", "A"]\n'
                 b'[[service]]\nname = "s"\njoin_env = ["B", "A"]\n')

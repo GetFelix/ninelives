@@ -26,7 +26,7 @@ why = "A VM's seed and description, handed to QEMU as files"
 calls = ["memfd_create"]
 
 [[allow]]
-why = "Unix sockets: the pool socket on stdin, each VM's QMP, console and app sockets (bound, listened on, handed to QEMU), the taps and attach sockets, the console's"
+why = "Unix sockets: the pool socket on stdin, each VM's QMP, console and app sockets (bound, listened on, handed to QEMU), the taps and attach sockets, the console's; and the metrics port on loopback"
 calls = ["listen", "accept4", "accept"]
 
 [[allow]]
@@ -44,6 +44,11 @@ calls = ["futex", "epoll_wait", "epoll_pwait", "epoll_create1", "epoll_ctl", "ev
 why = "IPv4 and IPv6 for QUIC only: datagram sockets, which cannot listen on a port"
 calls = ["socket"]
 args = [{ arg = 0, in = [2, 10] }, { arg = 1, mask = 0xf, in = [2] }]   # AF_INET, AF_INET6; SOCK_DGRAM
+
+[[allow]]
+why = "The metrics port (--metrics, for nl-figures): one IPv4 stream socket, which init's listen_local holds to loopback and its port"
+calls = ["socket"]
+args = [{ arg = 0, in = [2] }, { arg = 1, mask = 0xf, in = [1] }]   # AF_INET; SOCK_STREAM
 
 [[allow]]
 why = "std's set_nonblocking"

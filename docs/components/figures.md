@@ -247,8 +247,9 @@ minutes in place of reports, so a peak shorter than one may be missed.
    It reads `/proc` and `/sys`, connects to Felix and, through `connect_local`, to the
    broker's port (9100) on core and storage machines and the control plane's (9101) on
    core ones, which the role variants `figures-core` and `figures-storage` give it in
-   `NL_FIGURES_PORTS`. felixd's port is left until felixd has one in the image, and the VM
-   driver's until the compute profile's wiring.
+   `NL_FIGURES_PORTS`. On a compute worker the profile's `figures` takes the base one's place
+   with the VM driver's port (9102, `vm-qemu`'s `--metrics`), and every one names the slots'
+   control groups. felixd's port is left until felixd has one in the image.
 4. The two workloads, on felixd's workload contract 0.5. Built and run in felixd's runtime.
    `alerts` starts only on a felixd that has the alarm
    ([proposal](https://github.com/GetFelix/felixd/blob/main/docs/proposals/456-alarm.md)):

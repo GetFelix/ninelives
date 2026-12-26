@@ -180,7 +180,7 @@ name = "vm-qemu"
 roles = ["worker"]
 phase = 6
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps"]
+exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--metrics", "127.0.0.1:9102"]
 uid = 1304
 gid = 1304
 groups = [1302, 1307]
@@ -190,8 +190,11 @@ run_dir = { mode = 0o700, gid = 1304 }
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-qemu/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
 seccomp = "/usr/lib/ninelives/seccomp/vm-qemu.bpf"
-landlock = { read = ["/etc/ld.so.cache", "/proc", "/sys/devices/system/cpu", "/usr/share/OVMF", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-qemu"], write = ["/var/lib/ninelives/vm-qemu", "/run/ninelives/vm-qemu", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"] }
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/sys/devices/system/cpu", "/sys/class/net", "/sys/devices/virtual/net", "/usr/share/OVMF", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-qemu"], write = ["/var/lib/ninelives/vm-qemu", "/run/ninelives/vm-qemu", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"] }
 connect = ["udp/5000"]
+# Each VM's figures for nl-figures, on loopback only; the taps' counters are
+# read from /sys/class/net.
+listen_local = ["tcp/9102"]
 stop_timeout_s = 135
 rlimits = { nofile = 8192 }
 cgroup = { cpu_weight = 200, memory_min = "0", memory_low = "64M", memory_max = "512M", io_weight = 100, pids_max = 256 }
@@ -212,3 +215,25 @@ group_devices = ["/dev/kvm"]
 rlimits = { nofile = 1024, core = 0 }
 oom_score_adj = 500
 ceiling = { memory_max = "1024G", cpu_weight = 100, pids_max = 16384 }
+
+# nl-figures on a compute worker (figures.md): the base image's worker service,
+# with the VM driver's metrics port and the slots' control groups, which say
+# each VM's processor time and memory. It takes the base one's place.
+[[service]]
+name = "figures"
+roles = ["worker"]
+phase = 5
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-figures", "--data", "/var/lib/ninelives", "--slots", "/sys/fs/cgroup/ninelives/system/vm-qemu/children"]
+uid = 1110
+gid = 1110
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/figures/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/figures/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/figures/client.key", NL_FIGURES_PORTS = "vm-driver=127.0.0.1:9102" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
+seccomp = "/usr/lib/ninelives/seccomp/figures.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/proc", "/sys", "/var/lib/ninelives/credentials/figures", "/var/lib/ninelives/trust"] }
+connect = ["udp/5000"]
+# The VM driver's metrics listener.
+connect_local = ["tcp/9102"]
+stop_timeout_s = 5
+rlimits = { nofile = 1024 }
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 32 }

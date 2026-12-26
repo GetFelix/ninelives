@@ -1,5 +1,5 @@
-//! What storage-local's driver reads from the `desired` cache, as JSON, and
-//! what it writes as a volume's status in its observed entry. The
+//! What storage-local's driver reads from the placement controller's view
+//! `desired`, as JSON, and what it writes as a volume's status in its observed entry. The
 //! placement controller writes both entries (vm-placement.md):
 //!
 //! - `storage-local.host.<host>`: the volumes on the machine, by id. The

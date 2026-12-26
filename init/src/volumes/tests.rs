@@ -289,6 +289,7 @@ enum Did {
     Record,
     Mount,
     Grow(u64),
+    Dir(String),
 }
 
 struct Fake {
@@ -300,6 +301,7 @@ struct Fake {
     record: Result<(), i32>,
     mount: Result<(), i32>,
     grow: Result<bool, i32>,
+    dir: Result<(), i32>,
     did: Vec<Did>,
 }
 
@@ -318,6 +320,7 @@ impl Fake {
             record: Ok(()),
             mount: Ok(()),
             grow: Ok(true),
+            dir: Ok(()),
             did: Vec::new(),
         }
     }
@@ -355,20 +358,67 @@ impl VolumesOps for Fake {
         self.did.push(Did::Grow(blocks));
         self.grow
     }
+    fn dir(&mut self, dir: &Dir) -> Result<(), i32> {
+        self.did.push(Did::Dir(dir.name.clone()));
+        self.dir
+    }
+}
+
+fn store() -> Dir {
+    Dir {
+        name: "store".to_owned(),
+        uid: 952,
+        gid: 952,
+    }
+}
+
+#[test]
+fn a_services_directory_is_made_after_the_grow() {
+    let mut f = Fake::new(&marker());
+    let got = run(&mut f, &[store()]);
+    assert_eq!(got, Ok(Outcome::Made { grown: true }));
+    assert_eq!(f.did.last(), Some(&Did::Dir("store".to_owned())));
+    assert!(matches!(f.did[f.did.len() - 2], Did::Grow(_)));
+}
+
+#[test]
+fn a_directory_that_cannot_be_made_is_degraded_with_the_partition_mounted() {
+    let mut f = Fake::new(&marker());
+    f.dir = Err(13);
+    let got = run(&mut f, &[store()]);
+    assert_eq!(
+        got,
+        Err(Failure {
+            step: DIR,
+            errno: 13
+        })
+    );
+    assert!(f.did.contains(&Did::Mount));
+}
+
+#[test]
+fn the_configs_volumes_dirs() {
+    let text = format!(
+        "{}{}",
+        crate::config::tests::VALID,
+        crate::config::tests::DIR_SERVICES
+    );
+    let c = crate::config::load(text.as_bytes()).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(dirs(&c), [store()]);
 }
 
 #[test]
 fn no_partition_is_nothing_to_do() {
     let mut f = Fake::new(&marker());
     f.length = None;
-    assert_eq!(run(&mut f), Ok(Outcome::Absent));
+    assert_eq!(run(&mut f, &[]), Ok(Outcome::Absent));
     assert!(f.did.is_empty());
 }
 
 #[test]
 fn the_marker_is_written_over_then_made_then_mounted_and_grown() {
     let mut f = Fake::new(&marker());
-    assert_eq!(run(&mut f), Ok(Outcome::Made { grown: true }));
+    assert_eq!(run(&mut f, &[]), Ok(Outcome::Made { grown: true }));
     // 3 GiB: the 2 GiB template, then grown to the partition.
     assert_eq!(
         f.did,
@@ -391,7 +441,7 @@ fn a_file_system_there_is_mounted_and_made_recorded_if_missing() {
         f.made = made;
         f.grow = Ok(false);
         assert_eq!(
-            run(&mut f),
+            run(&mut f, &[]),
             Ok(Outcome::Mounted { grown: false }),
             "{made:?}"
         );
@@ -416,13 +466,13 @@ fn what_is_not_clearly_new_is_left_alone() {
     for (first, made, step) in cases {
         let mut f = Fake::new(&first);
         f.made = made;
-        assert_eq!(run(&mut f).map_err(|e| e.step), Err(step));
+        assert_eq!(run(&mut f, &[]).map_err(|e| e.step), Err(step));
         assert!(f.did.is_empty(), "{step}");
         assert_eq!(f.disk.borrow().writes, 0, "{step}");
     }
     let mut f = Fake::new(&marker());
     f.length = Some(256 << 20);
-    assert_eq!(run(&mut f).map_err(|e| e.step), Err(TOO_SMALL));
+    assert_eq!(run(&mut f, &[]).map_err(|e| e.step), Err(TOO_SMALL));
     assert_eq!(f.disk.borrow().writes, 0);
 }
 
@@ -431,7 +481,7 @@ fn a_bad_template_writes_nothing() {
     for bytes in [Ok(b"junk".to_vec()), Ok(template(1 << 30).encode()), Err(2)] {
         let mut f = Fake::new(&marker());
         f.template = bytes;
-        assert_eq!(run(&mut f).map_err(|e| e.step), Err(TEMPLATE));
+        assert_eq!(run(&mut f, &[]).map_err(|e| e.step), Err(TEMPLATE));
         assert_eq!(f.disk.borrow().writes, 0);
         assert_eq!(f.did, [Did::Template(31)]);
     }
@@ -442,7 +492,7 @@ fn nothing_is_mounted_until_made_is_on_the_disk() {
     let mut f = Fake::new(&marker());
     f.record = Err(28);
     assert_eq!(
-        run(&mut f),
+        run(&mut f, &[]),
         Err(Failure {
             step: RECORD,
             errno: 28
@@ -451,7 +501,7 @@ fn nothing_is_mounted_until_made_is_on_the_disk() {
     assert!(!f.did.contains(&Did::Mount));
     let mut f = Fake::new(&superblock());
     f.record = Err(28);
-    assert_eq!(run(&mut f).map_err(|e| e.step), Err(RECORD));
+    assert_eq!(run(&mut f, &[]).map_err(|e| e.step), Err(RECORD));
     assert!(!f.did.contains(&Did::Mount));
 }
 
@@ -461,7 +511,7 @@ fn a_mount_or_grow_that_fails_is_its_own_step() {
     f.made = Made::Yes;
     f.mount = Err(22);
     assert_eq!(
-        run(&mut f),
+        run(&mut f, &[]),
         Err(Failure {
             step: MOUNT,
             errno: 22
@@ -471,7 +521,7 @@ fn a_mount_or_grow_that_fails_is_its_own_step() {
     f.made = Made::Yes;
     f.grow = Err(28);
     assert_eq!(
-        run(&mut f),
+        run(&mut f, &[]),
         Err(Failure {
             step: GROW,
             errno: 28
@@ -485,9 +535,9 @@ fn a_boot_cut_after_the_write_mounts_what_it_wrote() {
     // second finds a superblock and no `made`, records it and mounts.
     let mut f = Fake::new(&marker());
     f.record = Err(5);
-    assert!(run(&mut f).is_err());
+    assert!(run(&mut f, &[]).is_err());
     let first = f.disk.borrow().first.clone();
     let mut again = Fake::new(&first);
-    assert_eq!(run(&mut again), Ok(Outcome::Mounted { grown: true }));
+    assert_eq!(run(&mut again, &[]), Ok(Outcome::Mounted { grown: true }));
     assert_eq!(again.did[0], Did::Record);
 }

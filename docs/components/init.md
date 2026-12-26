@@ -376,14 +376,16 @@ What each part is for:
   `$DATA/join/role`; the role is known before phase 0, the firewall is
   loaded for it, and every service starts in its phase with no join to
   wait for ([A fixed role](#a-fixed-role)).
-- `config_partition = "<file>"` gives the config partition to a service
-  other than the join: an issuer's `nl-issuer provision`
+- `config_partition = "<file>"` gives a provisioning partition to a
+  service other than the join: an issuer's `nl-issuer provision`
   ([issuer design](issuer.md#provisioning-an-issuer)), which holds it on
   fd 3 while `$DATA/<file>` is absent, as the join does while
   `join/role` is ([The config partition for provisioning](#the-config-partition-for-provisioning)).
-- `state_of = "<service>"` lets one long-running service work in the
+  `partition_label = "<GPT name>"` says which: `ninelives-config`, the
+  default, or `ninelives-people` for an issuer's `nl-people provision`.
+- `state_of = "<service>"` lets one long-running service work in a
   `config_partition` service's `state_dir` at its uid and gid, in a later
-  phase: an issuer's `nl-issuer serve`
+  phase: an issuer's `nl-issuer serve` and `nl-people serve`
   ([Serving the provisioned state](#serving-the-provisioned-state)).
 - `role_variant_of = "<service>"` makes a service that service on other
   roles, with its own env, ports and `state_dir` but the service's account,
@@ -418,11 +420,12 @@ service's credentials), so it shares the account too.
 Beyond the rules above, `init check` holds the config to these limits: at
 most 64 KiB; phases 0 to 9; every `once` service has a `run_timeout_s` and
 no long-running one does; at most one `first_boot` service, which runs on
-every role; at most one `config_partition` service, never beside a
-`first_boot` one, `once`, not in phase 0, not the join, without
+every role; at most one `config_partition` service on each partition
+label, none beside a `first_boot` one, each `once`, not in phase 0, not the join, without
 `ambient`, `join_env` or `console`, and with a `state_dir` that its file
 lies under as `<state_dir>/` and plain components (relative, no empty,
-`.` or `..` component); every path is absolute with no empty, `.` or `..` component;
+`.` or `..` component; `partition_label` only on a `config_partition`
+service and only `ninelives-config` or `ninelives-people`; every path is absolute with no empty, `.` or `..` component;
 Landlock devices are under `/dev`; `rlimits` names only `nofile`, `nproc`,
 `memlock`, `core`, `stack` and `fsize`, `core` is 0, and `nofile` is at
 most 1048576, the kernel's default `fs.nr_open`, which the image keeps; a `state_dir` comes
@@ -1931,17 +1934,30 @@ An issuer's provisioning and serving services both act as `nl-issuer` on
 
 An issuer is provisioned, not joined: `nl-issuer provision` reads the
 ceremony's request and later its answer from the config partition
-([issuer design](issuer.md#provisioning-an-issuer)). Its service names
-the file whose presence means it is done, `config_partition =
-"issuer/registry"`, and the init treats it as it treats the join:
+([issuer design](issuer.md#provisioning-an-issuer)), and `nl-people
+provision`, the People CA beside it, reads its own from a second
+partition, `ninelives-people`
+([issuer design](issuer.md#nl-people-beside-the-issuer)). Each service
+names the file whose presence means it is done, `config_partition =
+"issuer/registry"` and `config_partition = "people/config"`, and the
+partition it holds, `partition_label = "ninelives-config"` (the default)
+and `partition_label = "ninelives-people"`. The init treats each as it
+treats the join:
 
-- In step 4, with the data partition mounted, `$DATA/<file>` is looked up
-  beneath the `$DATA` fd with no links. Only when there is no such file is
-  the partition opened, with the join's checks, and recorded the same way.
-- That service's launcher alone gets it, on fd 3, and passes it to every
-  start; PID 1 lets go of the launcher once the service is done after
-  exit 0, and the partition closes with it. A later boot finds the file
-  and opens nothing.
+- In step 4, with the data partition mounted, each service's
+  `$DATA/<file>` is looked up beneath the `$DATA` fd with no links. Only
+  when there is no such file is that service's partition opened, by its
+  own GPT name, with the join's checks, and recorded the same way, the
+  record naming the service it is for. Each partition is opened as if it
+  were alone: one that is missing, has a duplicate name or fails a check
+  is recorded under its service (`config partition: not found`, `two
+  matches` and so on), that service gets no fd 3 and fails closed, and
+  the other service's partition is opened as before.
+- That service's launcher alone gets its partition, on fd 3, and passes
+  it to every start; no launcher ever gets a partition by another
+  service's label. PID 1 lets go of each holder's launcher once that
+  service is done after exit 0, and its partition closes with it. A later
+  boot finds the file and opens nothing for that service.
 - Unlike the join, the service is not skipped once its file exists: it
   runs every boot, without fd 3, since provisioning is also what lets the
   long-running issuer start. So `nl-issuer provision` has to look for its
@@ -1950,11 +1966,27 @@ the file whose presence means it is done, `config_partition =
   zeroing on a later run assumed it could reach
   ([issuer design](issuer.md#changes-this-design-needs-elsewhere)).
 
-`init check` holds it to the join's shape: at most one such service, and
-never in a config that has a `first_boot` service, so one partition has
-one holder; `once`; not in phase 0, which is the firewall's; not the join
-itself; no `ambient`, `join_env` or `console`; and a `state_dir`, with the
-file a plain relative path under it.
+`init check` holds each to the join's shape: at most one such service for
+each partition label, and none in a config that has a `first_boot`
+service, so one partition has one holder; `once`; not in phase 0, which
+is the firewall's; not the join itself; no `ambient`, `join_env` or
+`console`; and a `state_dir`, with the file a plain relative path under
+it. `partition_label` is allowed only on a `config_partition` service and
+only with one of the provisioning partitions the init knows,
+`ninelives-config` and `ninelives-people`, so no config can have boot open
+the data partition, a root slot, the ESP or a compute image's
+`ninelives-volumes` and `ninelives-volumes-sums` read and write and hand it
+to a service. The volumes partition is found by its own name in boot step 5
+and only ever written and mounted by PID 1 itself.
+
+What the init cannot see is what a partition holds: PID 1 never reads one.
+A ceremony that wrote the two partitions the wrong way round hands each
+service the other's request; each refuses the other's magic by name
+(`nl-issuer`: "the config partition holds nl-people's provisioning",
+`nl-people`: "the partition holds the issuer's provisioning"), exits 78
+without reading or zeroing it, and is retried, so the console shows both
+exiting 78 and then `crash-looping`, and no block, and the reason is in
+each service's output.
 
 Decided: the file lies in the service's own `state_dir`. That directory is
 the service's, under its own quota, so no other service can make or remove
@@ -1963,11 +1995,24 @@ init's own directories are out of reach. The service could remove its own
 file and get the partition again on the next boot, which is the join's
 position with `join/role` too.
 
-Decided: a config holds either a join or a `config_partition` service, not
+Decided: a config holds either a join or `config_partition` services, not
 both. Two holders would mean two launchers with one block device, and
 neither format can tell which service a partition was written for.
 issuer.md's development image runs both on `core-dev`; how those two share
 or split the partition is decided with that image.
+
+Decided, for `nl-people`: a second partition with its own label for the
+service that names it, not a shared one. One partition, one holder, as
+before; the ceremony writes two. Turned down: two `config_partition`
+services holding one partition in turn, each while its own file is absent,
+which breaks the one-holder rule above and makes the ceremony come back
+between the two; and `nl-issuer provision` passing `nl-people`'s public
+files across through a directory the init shares between the two uids,
+which keeps the keys apart but puts the public keys `nl-people` shows on
+the console through `nl-issuer`, which could swap them. Decided: the
+labels the init opens are a fixed list in the init, not any name a config
+gives, because a GPT name is all that finds a partition, and the list is
+what keeps the data partition and the root out of a service's reach.
 
 #### Serving the provisioned state
 
@@ -2051,11 +2096,12 @@ still refused.
 While `nl-issuer provision` waits for the ceremony's answer it exits 75,
 and before each such exit it writes the block the ceremony needs, the
 public keys, the one-time code and a fingerprint, to `block` in its
-`state_dir` ([issuer design](issuer.md#provisioning-an-issuer)). Its output
-goes to its file like any service's, so the init shows that file as it
-shows the join's fingerprint:
+`state_dir` ([issuer design](issuer.md#provisioning-an-issuer));
+`nl-people provision` does the same in its own. Their output goes to their
+files like any service's, so the init shows each block as it shows the
+join's fingerprint:
 
-- After each run of the `config_partition` service that exits 75, while
+- After each run of a `config_partition` service that exits 75, while
   the machine is up, the worker thread reads `$DATA/<state_dir>/block` as
   it reads `join/role`: beneath the `$DATA` fd, no links, non-blocking, a
   regular file, at most 1 KiB. PID 1 has dropped to `init` by then, so
@@ -2064,8 +2110,10 @@ shows the join's fingerprint:
   keys, request and registry are 0600, the issuer's alone. Decided after
   the issuer image's first boot, where a 0700 directory left PID 1 unable
   to look in and every read was `block unreadable`.
-- The file is shown only in the exact form `nl-issuer` writes: the line
-  `nl-issuer provisioning block v1`; one or more lines of base64url
+- The file is shown only in the exact form the program for that service's
+  partition writes: the line `nl-issuer provisioning block v1` for the
+  holder of `ninelives-config`, `nl-people provisioning block v1` for the
+  holder of `ninelives-people`, and no other; one or more lines of base64url
   (`A`-`Z`, `a`-`z`, `0`-`9`, `-`, `_`, no `=`), each of 64 characters but
   the last, which has 1 to 64 and never leaves one character over a group
   of four; then `fingerprint ` and eight groups of four lowercase hex
@@ -2080,7 +2128,9 @@ shows the join's fingerprint:
   as its config says.
 
 Decided: the block is read from the service's own `state_dir`, not a fixed
-path, so only that service's writes can appear under its name. Decided: a
+path, so only that service's writes can appear under its name, and only
+under its own partition's header, so neither service can put a block in
+the other's form on the console. Decided: a
 record a line, not one record for the block. A line of the block is at
 most 64 characters, so each record stays short on a serial console and in
 a photo of it, and the `line` field shows a record the console dropped
@@ -3110,7 +3160,7 @@ lands at a random point of the shutdown.
 | A writeback error injected on the data disk (dm-flakey) before shutdown: `syncfs` reports it, no `synced` record, next boot `forced` | fault | I10, errseq |
 | A test service dumps its environment and `/proc/self/fd` | qemu (test image). *Built so far:* the test image's `probe-env` (`init probe env NAME=VALUE ...`, `boot-test`), uid 1908 with an `env` table of two variables, one with a space in its value, reads its own environment and `/proc/self/fd` after its `execve` and fails if a variable is there that its config does not give, one it gives is missing or has another value, any fd above 2 is open, fd 0 is not `/dev/null` (a character device 1:3), or fds 1 and 2 are not one pipe. Its arguments repeat its `env` table, so it compares against what the config says, and a unit test keeps the two the same. Decided: the `join_env` half waits for the join's image entry, since the test image has no join and so no values to pass; the probe takes the expected pairs as arguments rather than reading the config, so it does not lean on the same parser whose result it checks | I11 |
 | The config partition reaches the join as fd 3 on a first boot only, after its checks, and no other service or launcher holds it | Unit, built: `config_partition` picks the one `ninelives-config` on the root's disk and fails each check (none, two, a root on two disks, a refused open, another device behind the fd, the wrong size on the fd or in sysfs, before LBA 34, into the last 33 sectors, an overlap) with the fd closed; `boot_plan` opens it after the data partition and before the launchers only with a join and no `join/role`, and records a failure without degrading; `launcher::gaps` keeps a third fd; `phases` releases the join's launcher once, when the join is done after exit 0, and never another's. qemu waits for an image that runs the join: the test image has none, and adding one would need `nl-join` and a first-boot probe in it | I11, I20 |
-| On an issuer the config partition reaches the `config_partition` service as fd 3 while its file is absent, and nothing else holds it | Unit, built: `init check` refuses a second such service, one beside a join, a long-running one, one in phase 0, one that is the join, one with `ambient`, `join_env` or `console`, one without a `state_dir`, and a file that is absolute, has an empty, `.` or `..` component, or lies outside `<state_dir>/`; the config names the file as the gate and that service, alone, as the holder; `boot_plan` looks the file up after the data partition and opens the partition before the launchers only when it is absent, and opens nothing when it is there; the lookup on a real directory counts only "no such file" as absent, not a link, a path out of `$DATA`, a directory or a socket; `phases` releases that service's launcher once, when it is done after exit 0. The launcher's side is the join's (the fd rows above). qemu waits for an issuer image | I11, I20 |
+| On an issuer each provisioning partition reaches the one `config_partition` service that names its label as fd 3 while that service's file is absent, and nothing else holds it | Unit, built: `config_partition` opens only a label on its list, each by its own name, and a missing, duplicated or overlapping `ninelives-people` fails for it alone with the fd closed; `keep` and `take` hand each launcher only its own label's fd, once; `boot_plan` opens each absent service's partition by its label and records each under its service, a failure for one leaving the other opened; `select` gives each service its own block's directory and header, and `provisioning` shows a block only under its own partition's header; `phases` releases each holder's launcher once; `init check` (unit and `tests/check.rs`) refuses two services on one label, by default or by name, a label off the list (the data partition, a root slot, the ESP, the volumes partitions), and `partition_label` without `config_partition`, and passes the issuer image's config with both. qemu: `boot_image.py --issuer` writes a request on each partition of a copy of the issuer image and asks for each partition opened for its own service and, with the hypervisor's clock, each block on the console. Before that row: `init check` refuses a second such service on one label, one beside a join, a long-running one, one in phase 0, one that is the join, one with `ambient`, `join_env` or `console`, one without a `state_dir`, and a file that is absolute, has an empty, `.` or `..` component, or lies outside `<state_dir>/`; the config names the file as the gate and that service, alone, as the holder; `boot_plan` looks the file up after the data partition and opens the partition before the launchers only when it is absent, and opens nothing when it is there; the lookup on a real directory counts only "no such file" as absent, not a link, a path out of `$DATA`, a directory or a socket; `phases` releases that service's launcher once, when it is done after exit 0. The launcher's side is the join's (the fd rows above). qemu waits for an issuer image | I11, I20 |
 | `state_of`: the issuer's serving service runs at the provisioning service's uid and gid with no `state_dir` of its own; `init check` refuses it naming another service, no service, or itself, at another uid or gid, in the same or an earlier phase, `once`, with its own `state_dir`, with `ambient`, and a second service naming the same one; without it the shared uid is refused. *Built:* unit tests and `tests/check.rs` | unit | issuer.md, the files table |
 | `role_variant_of`: a service's role variant runs its `exec` under its `seccomp`, kind and phase, at its uid and gid, on roles none of its other forms runs on, as the service's user, with the service's credential directory and renewal helper, and may share its `listen` ports; `init check` refuses one naming no service, itself, another variant, a renewal helper or the join, at another uid, program, filter or phase, on a role the service runs on, or with `ambient`, and a helper that renews a variant or runs on fewer roles than all of them; without it the shared uid and ports are refused. *Built:* unit tests, and the production config in `tests/check.rs` | unit | formation.md, "A broker's own address" |
 | The `config_partition` service exits 75: `<state_dir>/block` is read and shown as `provisioning` records, a line each with its `line` and `block`; a block not in `nl-issuer`'s form, over 1 KiB, not a regular file or behind a link is recorded and not shown, no file records nothing, and its other exits and the join's 75 read nothing. *Built:* unit tests of the form check (the issuer's 755-byte layout, every short last line, each malformed variant), the read on a real directory, the record, the machine and the loop. qemu waits for an issuer image | issuer.md, provisioning |

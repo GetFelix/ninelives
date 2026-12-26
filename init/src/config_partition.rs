@@ -5,6 +5,10 @@
 //! keeps the fd only until it forks the join's launcher, which passes it to
 //! the join as fd 3. PID 1 never reads from it.
 //!
+//! An issuer's provisioning services each hold one such partition by its
+//! own name, one of [`LABELS`], under the same checks (init.md, "The config
+//! partition for provisioning"): one partition, one holder.
+//!
 //! GPT entries are written by whoever wrote the disk (X7), so an entry with
 //! this name is believed only if it is exactly 1 MiB and lies wholly inside
 //! the disk's usable sectors without overlapping any other partition: the
@@ -19,6 +23,15 @@ use crate::machine::Failure;
 
 /// The partition's GPT name, as the image writes it (image.md).
 pub(crate) const LABEL: &str = "ninelives-config";
+/// The issuer image's second provisioning partition, `nl-people`'s
+/// (issuer.md, "`nl-people` beside the issuer").
+pub(crate) const PEOPLE_LABEL: &str = "ninelives-people";
+/// Every GPT name a service may hold. None is a partition the image or the
+/// init uses for anything else, so no config can hand a service the data
+/// partition, a root slot, the ESP, or the compute image's volumes partition
+/// (which PID 1 itself writes and mounts, [`crate::volumes::PARTITION`]) and
+/// the empty one after it (volumes-partition.md).
+pub(crate) const LABELS: [&str; 2] = [LABEL, PEOPLE_LABEL];
 /// Its size: 1 MiB, in 512-byte sectors as sysfs counts them.
 pub(crate) const SECTORS: u64 = 2048;
 /// Its size in bytes, as `BLKGETSIZE64` gives it.
@@ -97,22 +110,26 @@ pub(crate) trait ConfigOps {
     fn close(&mut self);
 }
 
-/// Finds and opens the config partition, checked: on `Ok` the ops hold its
-/// fd, and on any failure they hold none.
-pub(crate) fn open(ops: &mut impl ConfigOps) -> Result<(), Failure> {
-    let found = find(ops);
+/// Finds and opens the partition named `label`, checked: on `Ok` the ops
+/// hold its fd, and on any failure they hold none. A label outside
+/// [`LABELS`] is never looked for.
+pub(crate) fn open(ops: &mut impl ConfigOps, label: &str) -> Result<(), Failure> {
+    let found = find(ops, label);
     if found.is_err() {
         ops.close();
     }
     found
 }
 
-fn find(ops: &mut impl ConfigOps) -> Result<(), Failure> {
+fn find(ops: &mut impl ConfigOps, label: &str) -> Result<(), Failure> {
     let fail = |step, errno| Failure { step, errno };
+    if !LABELS.contains(&label) {
+        return Err(fail(NOT_FOUND, EINVAL));
+    }
     let disks = ops.root_disks().map_err(|e| fail(ROOT_DISK, e))?;
     let disk = data::one_disk(&disks).ok_or(fail(ROOT_DISK, ENODEV))?;
     let partitions = ops.partitions().map_err(|e| fail(SCAN, e))?;
-    let name = match data::matching(&partitions, &disk, LABEL).as_slice() {
+    let name = match data::matching(&partitions, &disk, label).as_slice() {
         [] => return Err(fail(NOT_FOUND, ENOENT)),
         [one] => (*one).to_owned(),
         // Either could be an attacker's, and zeroing the wrong one loses
@@ -163,6 +180,24 @@ pub(crate) fn check(
         return Err(fail(OVERLAP, EEXIST));
     }
     Ok(())
+}
+
+/// Keeps `fd` as the one open partition named `label`, until its
+/// holder's launcher takes it. `init check` allows one holder a label, so
+/// no label is opened twice; were it, the earlier fd is dropped, never
+/// handed on twice.
+pub(crate) fn keep<T>(held: &mut Vec<(&'static str, T)>, label: &'static str, fd: T) {
+    held.retain(|(l, _)| *l != label);
+    held.push((label, fd));
+}
+
+/// The partition a launcher gets: the one kept for the label its service
+/// holds (`Service::config_label`), taken out so it is handed on once, and
+/// none for a service that holds no label or one boot did not open.
+pub(crate) fn take<T>(held: &mut Vec<(&'static str, T)>, label: Option<&str>) -> Option<T> {
+    let label = label?;
+    let at = held.iter().position(|(l, _)| *l == label)?;
+    Some(held.swap_remove(at).1)
 }
 
 /// sysfs's `dev`: `<major>:<minor>` and a newline.

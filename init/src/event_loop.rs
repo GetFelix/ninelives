@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::clock_watch;
 use crate::machine::{Action, Event, Machine, StopKind};
+use crate::provisioning;
 use crate::record::Record;
 use crate::service;
 
@@ -46,7 +47,11 @@ pub(crate) trait Os {
     /// Hands the read of `$DATA/<dir>/block` to the worker thread, which
     /// reports `Event::Block` for `service`, once a line. An error means it
     /// could not be handed over.
-    fn read_block(&mut self, service: &'static str, dir: &'static str) -> Result<(), &'static str>;
+    fn read_block(
+        &mut self,
+        service: &'static str,
+        block: provisioning::Provisions,
+    ) -> Result<(), &'static str>;
     /// Hands every record so far to the worker thread, then a sync of the
     /// records file and its directory, which reports `RecordsSynced`. An
     /// error means the records cannot reach the disk, and says why.
@@ -138,8 +143,8 @@ fn execute_all(os: &mut impl Os, machine: &mut Machine, now: Duration, actions: 
                 queue.extend(machine.handle(now, Event::Env(Err(why))));
                 Event::Role(Err(why))
             }),
-            Action::ReadBlock { service, dir } => {
-                os.read_block(service, dir).err().map(|why| Event::Block {
+            Action::ReadBlock { service, block } => {
+                os.read_block(service, block).err().map(|why| Event::Block {
                     service,
                     read: Err(why),
                 })

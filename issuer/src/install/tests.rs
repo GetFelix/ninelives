@@ -69,6 +69,11 @@ impl MemData {
     fn dirs(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, u32>> {
         self.1.lock().unwrap()
     }
+
+    /// The mode a directory was last made with.
+    pub(crate) fn mode(&self, path: &str) -> Option<u32> {
+        self.dirs().get(path).copied()
+    }
 }
 
 impl Data for MemData {
@@ -325,4 +330,55 @@ fn the_inits_state_directory_keeps_its_mode() {
     let alone = Issuer::with(c.request.write().unwrap());
     alone.block();
     assert_eq!(alone.data.dirs().get(ISSUER), Some(&DIR_MODE));
+}
+
+#[test]
+fn nl_people_s_partition_is_refused_by_name_and_left_alone() {
+    // The ceremony's two partitions the wrong way round: nl-people's
+    // request, or its answer, on the issuer's config partition.
+    for magic in [
+        crate::people::provision::REQUEST_MAGIC,
+        crate::people::provision::ANSWER_MAGIC,
+    ] {
+        let mut partition = vec![0u8; PARTITION];
+        partition[..8].copy_from_slice(&magic);
+        partition[8] = 0x5a;
+        let issuer = Issuer::with(partition.clone());
+        assert!(matches!(issuer.step(), Err(InstallError::Swapped)));
+        assert!(
+            issuer
+                .step()
+                .unwrap_err()
+                .to_string()
+                .contains("nl-people's provisioning")
+        );
+        // Nothing made, nothing zeroed.
+        assert!(issuer.data.files().is_empty());
+        let mut read = vec![0u8; PARTITION];
+        ninelives_join::partition::Device::read_at(&issuer.device, &mut read, 0).unwrap();
+        assert_eq!(read, partition);
+    }
+    // Under way, a swapped answer is refused too, not waited past.
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    issuer.block();
+    let mut partition = vec![0u8; PARTITION];
+    partition[..8].copy_from_slice(&crate::people::provision::ANSWER_MAGIC);
+    issuer.device.put(partition);
+    assert!(matches!(issuer.step(), Err(InstallError::Swapped)));
+}
+
+/// The request scripts/boot_image.py --issuer writes onto the issuer
+/// image's config partition, so `nl-issuer provision` shows its block in
+/// qemu: the test ceremony's, kept without its zero padding. It must stay a
+/// request this crate reads and waits on.
+#[test]
+fn the_boot_test_s_request_is_one_this_issuer_waits_on() {
+    let mut partition = include_bytes!("../vectors/boot-request.bin").to_vec();
+    partition.resize(PARTITION, 0);
+    let request = Request::read(&partition).unwrap();
+    assert_eq!(request.issuer, "issuer.boot.test");
+    let issuer = Issuer::with(partition);
+    let block = issuer.block();
+    assert_eq!(block.code, request.code);
 }

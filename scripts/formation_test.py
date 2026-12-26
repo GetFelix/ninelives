@@ -13,14 +13,16 @@ and the production image on one bridge, nlbr0 10.77.0.1/24, as an operator
 would bring up a cluster, with nothing planted on any disk but what the
 operator's tools write there:
 
-  1. nl-test-ceremony makes throwaway roots and the issuer's provisioning
-     request, which goes onto the issuer disk's config partition
-     (issuer.md, "Provisioning an issuer"). The issuer boots, makes its keys
-     and shows its block on the console; the ceremony reads the block from
-     the console's records and signs the answer.
-  2. The issuer is powered off, the answer goes onto its config partition,
-     and it boots again: provisioning takes the answer and serving starts on
-     10.77.0.2:7443.
+  1. nl-test-ceremony makes throwaway roots and the two provisioning
+     requests, the issuer's onto the issuer disk's config partition and
+     nl-people's onto its ninelives-people partition (issuer.md,
+     "Provisioning an issuer" and "`nl-people` beside the issuer"). The
+     issuer boots, both make their keys and show their blocks on the
+     console; the ceremony reads each block from the console's records and
+     signs its answer.
+  2. The issuer is powered off, each answer goes onto its partition, and it
+     boots again: provisioning takes the answers, and the issuer serves on
+     10.77.0.2:7443 and nl-people on 10.77.0.2:7444.
   3. As the ceremony's operator, over the issuer's port: a core token with
      its fixed address for each founding core machine, a storage token with
      its fixed address for each storage machine, then Form with the
@@ -130,6 +132,10 @@ CLIENT_PORT, INTERNAL_PORT, API_PORT, RAFT_PORT = 5000, 5001, 8443, 9444
 FOUNDERS = (1, 3, 5)
 # The init's services (images/production/init.toml, images/issuer/init.toml).
 JOIN, FORM, PROVISION, SERVE = "join", "form", "nl-issuer", "nl-issuer-serve"
+# nl-people beside the issuer: its services, its provisioning partition, its
+# block's first line and its port (images/issuer/init.toml; issuer.md).
+PEOPLE, PEOPLE_SERVE, PEOPLE_PARTITION, PEOPLE_PORT = "nl-people", "nl-people-serve", "ninelives-people", 7444
+ISSUER_HEADER, PEOPLE_HEADER = "nl-issuer provisioning block", "nl-people provisioning block"
 BROKER = {"core": "broker", "storage": "broker-storage"}
 # The renewal helpers that exchange an assertion for Felix tokens, by role
 # (felix-tokens.md), and the line nl-renew says when one does (join/src/renewd.rs).
@@ -274,13 +280,13 @@ def states(recs: list[dict], service: str) -> list[dict]:
     return bi.service_records(recs, service)
 
 
-def block_text(recs: list[dict]) -> str | None:
-    """The newest whole provisioning block the issuer's console showed, as
-    the ceremony reads it: its lines in order, each ending in a newline.
-    The init shows it after each exit 75 of provisioning, one record a
-    line, from line 1 (init/src/provisioning.rs)."""
+def block_text(recs: list[dict], service: str = PROVISION, header: str = ISSUER_HEADER) -> str | None:
+    """The newest whole provisioning block `service` showed on the issuer's
+    console, as the ceremony reads it: its lines in order, each ending in a
+    newline. The init shows it after each exit 75 of provisioning, one
+    record a line, from line 1 (init/src/provisioning.rs)."""
     lines = [(r["line"], r["block"]) for r in recs
-             if r.get("service") == PROVISION and r.get("step") == "provisioning"
+             if r.get("service") == service and r.get("step") == "provisioning"
              and isinstance(r.get("line"), int) and isinstance(r.get("block"), str)]
     blocks, current = [], []
     for number, text in lines:
@@ -293,7 +299,7 @@ def block_text(recs: list[dict]) -> str | None:
         if text.startswith("fingerprint "):
             blocks.append(current)
             current = []
-    if not blocks or not blocks[-1][0].startswith("nl-issuer provisioning block"):
+    if not blocks or not blocks[-1][0].startswith(header):
         return None
     return "".join(f"{line}\n" for line in blocks[-1])
 
@@ -310,10 +316,25 @@ def fingerprint(recs: list[dict], service: str = JOIN) -> str | None:
     return digits if re.fullmatch(r"[0-9a-f]{32}", digits) else None
 
 
-def provisioned(recs: list[dict]) -> bool:
+def provisioned(recs: list[dict], service: str = PROVISION, serve: str = SERVE) -> bool:
     """Provisioning exited 0 and serving is running."""
-    prov = [r for r in states(recs, PROVISION) if r["state"] == "exited"]
-    return bool(prov) and prov[-1].get("code") == 0 and any(r["state"] == "running" for r in states(recs, SERVE))
+    prov = [r for r in states(recs, service) if r["state"] == "exited"]
+    return bool(prov) and prov[-1].get("code") == 0 and any(r["state"] == "running" for r in states(recs, serve))
+
+
+def write_partition(disk: pathlib.Path, name: str, data: bytes) -> None:
+    """Writes `data`, zero-padded to 1 MiB, onto the disk image's one
+    1 MiB partition called `name`, as the ceremony does before a boot."""
+    if len(data) > jt.PARTITION:
+        raise ValueError(f"{len(data)} bytes do not fit a partition")
+    parts = [p for p in ci.read_gpt(disk) if p["name"] == name]
+    if len(parts) != 1 or parts[0]["size"] != jt.PARTITION:
+        raise ValueError(f"{disk.name}: not one 1 MiB {name} partition")
+    with disk.open("r+b") as f:
+        f.seek(parts[0]["offset"])
+        f.write(data + bytes(jt.PARTITION - len(data)))
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def exited_zero(recs: list[dict], service: str) -> bool:
@@ -771,24 +792,31 @@ class Run:
         iss = issuer_machine()
         log(self.ceremony("request", *request_args(self.ms)))
         jt.write_config(self.disk(iss), (self.state / "request").read_bytes())
+        write_partition(self.disk(iss), PEOPLE_PARTITION, (self.state / "people-request").read_bytes())
         self.boot(iss)
-        block = within(ISSUER_TIMEOUT, lambda: block_text(self.console(iss)) or self.exited(iss) and "exited")
-        if not block or block == "exited":
-            raise RuntimeError(f"the issuer showed no provisioning block within {ISSUER_TIMEOUT} s")
-        (self.work / "block").write_text(block)
-        log(self.ceremony("answer", "--block", str(self.work / "block")))
+        for service, header, answer, name in ((PROVISION, ISSUER_HEADER, "answer", "block"),
+                                              (PEOPLE, PEOPLE_HEADER, "people-answer", "people-block")):
+            block = within(ISSUER_TIMEOUT,
+                           lambda: block_text(self.console(iss), service, header) or self.exited(iss) and "exited")
+            if not block or block == "exited":
+                raise RuntimeError(f"{service} showed no provisioning block within {ISSUER_TIMEOUT} s")
+            (self.work / name).write_text(block)
+            log(self.ceremony(answer, "--block", str(self.work / name)))
         self.power_off(iss)
         jt.write_config(self.disk(iss), (self.state / "answer").read_bytes())
+        write_partition(self.disk(iss), PEOPLE_PARTITION, (self.state / "people-answer").read_bytes())
         self.boot(iss)
 
         def serving():
             recs = self.console(iss)
-            return provisioned(recs) or failed(recs, PROVISION) and "failed" or self.exited(iss) and "exited"
+            if failed(recs, PROVISION) or failed(recs, PEOPLE):
+                return "failed"
+            return provisioned(recs) and provisioned(recs, PEOPLE, PEOPLE_SERVE) or self.exited(iss) and "exited"
 
         got = within(ISSUER_TIMEOUT, serving)
         if got is not True:
             raise RuntimeError(f"the issuer is not serving ({got or 'timed out'})")
-        log("issuer provisioned and serving")
+        log("issuer and nl-people provisioned and serving")
 
     def tokens_made(self) -> None:
         self.configs.mkdir(mode=0o700)

@@ -175,6 +175,16 @@ fn day() -> Vec<Record> {
     });
     let offer = json!({"version": "1.0.0", "manifest": format!("sha256:{}", "c".repeat(64))});
     let alert = json!({"of": "vm/*", "figure": "cpu", "above": 900, "tell": "oncall"});
+    // As a person's device writes it, with a byte for the certificate and one for
+    // the signature, which the core machines check.
+    let signature = [
+        "00000006706572736f6e01",
+        "000000006b2ed400",
+        "00000001",
+        "0000000130",
+        "0000000130",
+    ];
+    let end = json!({"version": 1, "signature": signature.concat()});
     vec![
         ask("vm/create", "early", vm()),
         rules(0),
@@ -198,6 +208,12 @@ fn day() -> Vec<Record> {
             json!({"update": 15, "do": "change", "program": "shop-3"}),
         ),
         ("p:ben", ask("vm/create", "his", vm()).1),
+        ask(
+            "quota/set",
+            "everyone",
+            json!({"vms": 2, "volumes_gib": 100}),
+        ),
+        ask("credential/end", "nas-login", end),
     ]
 }
 

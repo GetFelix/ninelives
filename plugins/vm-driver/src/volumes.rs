@@ -6,10 +6,13 @@
 #[cfg(test)]
 mod tests;
 
-use std::io;
+use std::collections::BTreeMap;
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -17,7 +20,7 @@ use felixd_driver::actions::{ActionKey, Verdict};
 use nl_storage_local::attach::wire::{MAX_MESSAGE, Open, Reason, Reply, Request};
 use nl_storage_local::{Part as Clones, VolumeId};
 use nl_vm_images::ImageId;
-use nl_vm_qemu::{Source, VmId, VmSpec};
+use nl_vm_qemu::{Disk, Source, VmId, VmSpec};
 use rustix::fs::{fdatasync, fstat};
 use rustix::io::{Errno, pread, pwrite};
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
@@ -31,6 +34,12 @@ use crate::qemu::{Fenced, Volumes};
 
 /// Where the image puts the attach socket.
 pub const SOCKET: &str = "/run/ninelives/storage-local/attach";
+/// Where the VM driver asks for a disk of two copies: the disk relay, which
+/// takes nl-storage-replicated's requests and holds QEMU's connection
+/// across the service's restarts (storage-replicated.md, "The disk relay").
+pub const REPLICATED: &str = "/run/ninelives/disk-relay/attach";
+/// The longest reply read from it.
+const MAX_REPLICATED_REPLY: u64 = 4096;
 /// OVMF's empty variable store, from the same package as its code
 /// (`nl_vm_qemu::FIRMWARE_CODE`), copied into a VM's vars volume before its
 /// first start.
@@ -45,12 +54,22 @@ const MAX_TEMPLATE: u64 = 4 << 20;
 /// one that takes longer is stuck, and the step fails and is tried again.
 const REPLY_WITHIN: Duration = Duration::from_secs(30);
 
-/// The VM's volumes in storage-local on this machine.
+/// The VM's volumes in storage-local on this machine, and its disks of two
+/// copies from nl-storage-replicated.
 #[derive(Debug, Clone)]
 pub struct StorageLocal {
     socket: PathBuf,
     template: PathBuf,
+    replicated: PathBuf,
+    /// Each VM's disks of two copies opened here, by this run of the driver:
+    /// the version they were opened for, and each volume and start, which a
+    /// close names. nl-storage-replicated keeps no list a driver can read.
+    opened: Arc<Mutex<Replicas>>,
 }
+
+/// By VM: the version its disks of two copies were opened for, and each
+/// volume and start.
+type Replicas = BTreeMap<String, (u64, Vec<(String, u64)>)>;
 
 impl StorageLocal {
     /// On `socket`, filling new vars stores from [`VARS_TEMPLATE`].
@@ -62,7 +81,75 @@ impl StorageLocal {
         Self {
             socket: socket.into(),
             template: template.into(),
+            replicated: REPLICATED.into(),
+            opened: Arc::default(),
         }
+    }
+
+    /// With nl-storage-replicated's socket at `socket`.
+    #[must_use]
+    pub fn with_replicated(mut self, socket: impl Into<PathBuf>) -> Self {
+        self.replicated = socket.into();
+        self
+    }
+
+    fn replicas(&self) -> std::sync::MutexGuard<'_, Replicas> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A disk of two copies for `start`, once the record has opened it on
+    /// this machine: a connection to its NBD socket, which QEMU takes as
+    /// its own. The connection comes from this driver, so the uid the
+    /// service checks is ours.
+    async fn open_replicated(&self, volume: &str, start: u64) -> Result<OwnedFd> {
+        let socket = self.replicated.clone();
+        let uid = rustix::process::getuid().as_raw();
+        let ask = serde_json::json!({"open": {"volume": volume, "start": start, "uid": uid}});
+        let volume = volume.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let reply = ask_replicated(&socket, &ask)?;
+            let Some(opened) = reply.get("opened") else {
+                let reason = reply.pointer("/refused/reason").and_then(|r| r.as_str());
+                bail!(
+                    "volume {volume}: nl-storage-replicated refused it: {}",
+                    reason.unwrap_or("?")
+                );
+            };
+            let path = opened
+                .get("socket")
+                .and_then(|s| s.as_str())
+                .with_context(|| format!("volume {volume}: an open without its socket"))?;
+            let nbd = UnixStream::connect(path)
+                .with_context(|| format!("volume {volume}: its disk's socket {path}"))?;
+            Ok(OwnedFd::from(nbd))
+        })
+        .await
+        .map_err(|e| anyhow!("storage-replicated request: {e}"))?
+    }
+
+    /// Tells nl-storage-replicated that the VM's QEMU for each start has
+    /// stopped, so it flushes both copies and closes the volume.
+    async fn close_replicated(&self, vm: &VmId) -> Result<()> {
+        let Some((_, disks)) = self.replicas().get(vm.as_str()).cloned() else {
+            return Ok(());
+        };
+        let socket = self.replicated.clone();
+        tokio::task::spawn_blocking(move || {
+            for (volume, start) in &disks {
+                let ask = serde_json::json!({"close": {"volume": volume, "start": start}});
+                let reply = ask_replicated(&socket, &ask)?;
+                if reply.get("refused").is_some()
+                    && reply.pointer("/refused/reason") != Some(&serde_json::json!("not-opened"))
+                {
+                    bail!("volume {volume}: close answered {reply}");
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| anyhow!("storage-replicated request: {e}"))??;
+        self.replicas().remove(vm.as_str());
+        Ok(())
     }
 
     async fn ask(&self, request: Request) -> Result<(Reply, Option<OwnedFd>)> {
@@ -78,6 +165,7 @@ impl StorageLocal {
     /// retry or a newer holder wants anyway.
     async fn open_all(&self, spec: &VmSpec, version: u64, epoch: u64) -> Result<Vec<OwnedFd>> {
         let mut fds = Vec::with_capacity(spec.disks.len().saturating_add(1));
+        let mut replicated = Vec::new();
         for part in plan(spec) {
             let (volume, read_only, direct) = match part {
                 Part::Volume(v, read_only, direct) => (v, read_only, direct),
@@ -85,30 +173,56 @@ impl StorageLocal {
                     fds.push(self.open_image(&spec.id, id, namespace).await?);
                     continue;
                 }
-            };
-            let request = Request::Open(Open {
-                vm: as_volume(spec.id.as_str())?,
-                volume: as_volume(volume)?,
-                epoch,
-                version,
-                read_only,
-                direct,
-            });
-            match self.ask(request).await? {
-                (Reply::Opened { length }, Some(fd)) => {
-                    let size = u64::try_from(fstat(&fd)?.st_size).unwrap_or(0);
-                    if size != length {
-                        bail!(
-                            "volume {volume}: storage-local said {length} bytes, the file has {size}"
-                        );
-                    }
-                    fds.push(fd);
+                Part::Replicated(volume, start) => {
+                    fds.push(self.open_replicated(volume, start).await?);
+                    replicated.push((volume.to_owned(), start));
+                    continue;
                 }
-                (Reply::Refused(reason), _) => return Err(refused(volume, reason)),
-                (other, _) => bail!("volume {volume}: open answered {other:?}"),
-            }
+            };
+            fds.push(
+                self.open_volume(&spec.id, volume, read_only, direct, version, epoch)
+                    .await?,
+            );
+        }
+        if !replicated.is_empty() {
+            self.replicas()
+                .insert(spec.id.as_str().to_owned(), (version, replicated));
         }
         Ok(fds)
+    }
+
+    /// One volume's file for the VM's QEMU, checked against the length that
+    /// storage-local gives with it.
+    async fn open_volume(
+        &self,
+        vm: &VmId,
+        volume: &str,
+        read_only: bool,
+        direct: bool,
+        version: u64,
+        epoch: u64,
+    ) -> Result<OwnedFd> {
+        let request = Request::Open(Open {
+            vm: as_volume(vm.as_str())?,
+            volume: as_volume(volume)?,
+            epoch,
+            version,
+            read_only,
+            direct,
+        });
+        match self.ask(request).await? {
+            (Reply::Opened { length }, Some(fd)) => {
+                let size = u64::try_from(fstat(&fd)?.st_size).unwrap_or(0);
+                if size != length {
+                    bail!(
+                        "volume {volume}: storage-local said {length} bytes, the file has {size}"
+                    );
+                }
+                Ok(fd)
+            }
+            (Reply::Refused(reason), _) => Err(refused(volume, reason)),
+            (other, _) => bail!("volume {volume}: open answered {other:?}"),
+        }
     }
 
     /// A cached image, read-only, from storage-local's `open-image`
@@ -174,6 +288,8 @@ enum Part<'a> {
     Volume(&'a str, bool, bool),
     /// An image and its namespace, read-only and shared.
     Image(&'a str, &'a str),
+    /// A volume of two copies, and the start it is opened for.
+    Replicated(&'a str, u64),
 }
 
 /// The vars store, but for a VM with BIOS (read-write, through the page cache, as QEMU opens it),
@@ -185,6 +301,7 @@ fn plan(spec: &VmSpec) -> Vec<Part<'_>> {
         .chain(spec.disks.iter().map(|d| match &d.source {
             Source::Volume(v) => Part::Volume(v.as_str(), d.read_only, true),
             Source::Image { id, namespace } => Part::Image(id.as_str(), namespace.as_str()),
+            Source::Replicated { volume, start } => Part::Replicated(volume.as_str(), *start),
         }))
         .collect()
 }
@@ -203,6 +320,20 @@ fn refused(volume: &str, reason: Reason) -> anyhow::Error {
 }
 
 impl Volumes for StorageLocal {
+    async fn disk(&self, vm: &VmId, disk: &Disk, version: u64, epoch: u64) -> Result<OwnedFd> {
+        match &disk.source {
+            Source::Volume(v) => {
+                self.open_volume(vm, v, disk.read_only, true, version, epoch)
+                    .await
+            }
+            Source::Image { .. } => bail!("an image's disk isn't added while a VM runs"),
+            // Opened through the disk relay for a start, with the VM.
+            Source::Replicated { .. } => {
+                bail!("a disk of two copies isn't added while a VM runs")
+            }
+        }
+    }
+
     async fn open(
         &self,
         spec: &VmSpec,
@@ -218,7 +349,7 @@ impl Volumes for StorageLocal {
             .into_iter()
             .filter_map(|p| match p {
                 Part::Volume(v, _, _) => Some(v),
-                Part::Image(..) => None,
+                Part::Image(..) | Part::Replicated(..) => None,
             })
             .collect();
         let id = spec.id.as_str();
@@ -240,12 +371,14 @@ impl Volumes for StorageLocal {
         // Volumes open for two versions, after an open that failed part way,
         // count as open for the older: not for the entry's, so they are
         // opened again, and still open here, so a VM let go closes them.
+        let replicated = self.replicas().get(vm.as_str()).map(|(v, _)| *v);
         Ok(self
             .attached()
             .await?
             .iter()
             .filter(|e| e.vm.as_str() == vm.as_str())
             .map(|e| e.version)
+            .chain(replicated)
             .min())
     }
 
@@ -272,6 +405,7 @@ impl Volumes for StorageLocal {
     }
 
     async fn close(&self, vm: &VmId, epoch: u64, _key: &ActionKey) -> Result<Verdict> {
+        self.close_replicated(vm).await?;
         let request = Request::Close {
             vm: as_volume(vm.as_str())?,
             epoch,
@@ -443,4 +577,17 @@ fn ask(socket: &Path, request: &Request) -> Result<(Reply, Option<OwnedFd>)> {
         (_, None) => Ok((reply, None)),
         (_, Some(_)) => bail!("storage-local sent a file with {reply:?}"),
     }
+}
+
+/// One request to nl-storage-replicated, a line of JSON each way.
+fn ask_replicated(socket: &Path, ask: &serde_json::Value) -> Result<serde_json::Value> {
+    let mut conn = UnixStream::connect(socket)
+        .with_context(|| format!("nl-storage-replicated at {}", socket.display()))?;
+    conn.set_read_timeout(Some(REPLY_WITHIN))?;
+    let mut line = serde_json::to_vec(ask)?;
+    line.push(b'\n');
+    conn.write_all(&line)?;
+    let mut reply = String::new();
+    BufReader::new((&conn).take(MAX_REPLICATED_REPLY)).read_line(&mut reply)?;
+    serde_json::from_str(&reply).context("nl-storage-replicated's reply")
 }

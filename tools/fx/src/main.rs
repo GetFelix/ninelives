@@ -16,7 +16,9 @@ mod cluster;
 mod computed;
 mod config;
 mod controlplane;
+mod credential;
 mod grants;
+mod image;
 mod import;
 mod instance;
 mod intake;
@@ -24,6 +26,7 @@ mod issuer;
 mod library;
 mod ls;
 mod people;
+mod quota;
 mod render;
 mod replace;
 mod run;
@@ -613,7 +616,11 @@ fn run(command: Command) -> ExitCode {
             library::Ask::Start(ask) => library_start(&ask),
         },
         Command::Typed(given) => typed_request(&given),
+        Command::Image(given) => image_library(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::Credential(given) => credential_command(&given),
+        Command::RecoveryKey(given) => recovery_key(&given),
+        Command::QuotaList(ask) => quota_list(&ask),
         Command::Undo(given) => undo_dry_run(&given),
         Command::Run {
             module,
@@ -1131,6 +1138,164 @@ fn typed_request(given: &typed::Given) -> ExitCode {
     })
 }
 
+/// `fx image`: the library's images, read and asked for in `system`.
+fn image_library(given: &image::Given) -> ExitCode {
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let word = given.ask.word();
+    let say: image::Say = std::sync::Arc::new(|line: &str| {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    });
+    let done =
+        runtime.block_on(async {
+            let connected = ninelives_start::connect(&given.conn).await;
+            let (felix, intake) = connected.map_err(|e| format!("{e:#}"))?;
+            let control = typed::control(&felix);
+            let cluster = image::Cluster {
+                control: &control,
+                intake: &intake,
+                wait: given.wait,
+            };
+            match &given.ask {
+                image::Ask::Upload(upload) => image::upload(&cluster, upload, &say)
+                    .await
+                    .map(|done| image::uploaded(&done, given.json)),
+                image::Ask::List => image::list(&control)
+                    .await
+                    .map(|(images, unread)| match given.json {
+                        true => image::listed_json(&images, unread),
+                        false => image::listed(&images, unread).trim_end().to_owned(),
+                    }),
+                image::Ask::Delete { name, store_ca } => {
+                    image::delete(&cluster, name, store_ca.as_deref())
+                        .await
+                        .map(|id| image::deleted(name, id, given.json))
+                }
+            }
+        });
+    match done {
+        Ok(text) => out(&(text + "\n"), ExitCode::SUCCESS),
+        Err(error) => stopped(&format!("image {word}"), &error, given.json),
+    }
+}
+
+/// `fx credential`: a value sealed here and sent, or another request for one,
+/// decided in `system` and then taken by the core machines; or, for `ls`, what
+/// they tell of them.
+fn credential_command(given: &credential::Given) -> ExitCode {
+    let command = given.ask.command();
+    let failed = |why: &str| fail(&format!("fx {command}: {why}"));
+    // Everything on this device comes first, and the value last of it, so
+    // that nobody types one for nothing.
+    let root = match &given.ask {
+        credential::Ask::Set { root, .. } => match credential::root(root) {
+            Ok(root) => Some(root),
+            Err(error) => return failed(&error),
+        },
+        _ => None,
+    };
+    if let Err(error) = conn::check_files(&given.conn) {
+        return fail(&error);
+    }
+    let signer = match &given.ask {
+        credential::Ask::List => None,
+        _ => match credential::signer(&given.conn) {
+            Ok(signer) => Some(signer),
+            Err(error) => return failed(&error),
+        },
+    };
+    let value = match &given.ask {
+        credential::Ask::Set { name, .. } => match credential::value(name) {
+            Ok(value) => Some(value),
+            Err(error) => return failed(&error),
+        },
+        _ => None,
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    let json = given.json;
+    runtime.block_on(async {
+        let sends = credential::sends(&given.ask, value);
+        let (Some((name, ask)), Some(signer)) = (sends, &signer) else {
+            let felix = match felix::Felix::connect(&given.conn).await {
+                Ok(felix) => felix,
+                Err(error) => return fail(&format!("{error:#}")),
+            };
+            let control = typed::control(&felix);
+            let tenant = &given.conn.tenant;
+            return match ninelives_reader::credentials::Credentials::read(&control, tenant).await {
+                Ok(all) if json => out(&(credential::list_json(&all) + "\n"), ExitCode::SUCCESS),
+                Ok(all) => out(&credential::list_text(&all), ExitCode::SUCCESS),
+                Err(why) => stopped(
+                    command,
+                    &format!("{:#}", ninelives_reader::error::said(why)),
+                    json,
+                ),
+            };
+        };
+        let (felix, intake) = match ninelives_start::connect(&given.conn).await {
+            Ok(connected) => connected,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        let person = credential::person(&given.conn, signer, root.as_ref(), tokens::now());
+        let sent =
+            ninelives_start::credential::send(&control, &intake, &person, name, ask, given.wait);
+        match sent.await {
+            Ok(sent) => {
+                let text = match json {
+                    true => credential::json(&given.ask, name, &sent) + "\n",
+                    false => credential::text(&given.ask, name, &sent, given.wait),
+                };
+                out(&text, ExitCode::from(credential::code(&sent)))
+            }
+            Err(typed::Stopped::Unasked(error)) => failed(&format!("{error:#}")),
+            Err(typed::Stopped::MayHaveAsked { asked_at, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(asked_at), json)
+            }
+            Err(typed::Stopped::Unsettled { request, why }) => {
+                request_stopped(command, &format!("{why:#}"), Some(request), json)
+            }
+        }
+    })
+}
+
+/// `fx credential recovery-key`: made here, shown once, and its public half
+/// named in the tenant's rules.
+fn recovery_key(given: &credential::RecoveryKey) -> ExitCode {
+    let conn = &given.control_plane;
+    if !given.yes {
+        return out(&credential::recovery_preview(conn), ExitCode::SUCCESS);
+    }
+    let mut show = |text: &str| {
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(text.as_bytes())?;
+        stdout.flush()
+    };
+    let made = controlplane::Https::new(conn)
+        .and_then(|mut cp| credential::recovery_key(&conn.tenant, &mut cp, &mut show));
+    match made {
+        Ok(()) => out(
+            "Every credential is sealed to it from now on, those there are within a few minutes.\n",
+            ExitCode::SUCCESS,
+        ),
+        Err(why) => fail(&format!("fx credential recovery-key: {why}")),
+    }
+}
+
 /// `fx vm describe`: a VM's description as a reconfigure names it, read in
 /// the namespace admission runs in.
 fn vm_describe(ask: &vm::Describe) -> ExitCode {
@@ -1167,6 +1332,42 @@ fn vm_describe(ask: &vm::Describe) -> ExitCode {
                 out(&text, ExitCode::SUCCESS)
             }
             Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
+/// `fx quota ls`: what the controllers count, read in the namespace they run in.
+fn quota_list(ask: &quota::List) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        match ninelives_reader::quotas::Counted::read(&control).await {
+            Ok(found) => {
+                let text = if ask.json {
+                    quota::json(&found) + "\n"
+                } else {
+                    quota::text(&found)
+                };
+                out(&text, ExitCode::SUCCESS)
+            }
+            Err(error) => {
+                let error = ninelives_reader::error::said(error);
+                let why = format!("read in {}: {error:#}", typed::CONTROL);
+                stopped("quota ls", &why, ask.json)
+            }
         }
     })
 }
@@ -1390,7 +1591,7 @@ fn cluster_command(c: &cluster::Cluster) -> ExitCode {
                     ..c.control_plane.clone()
                 };
                 let cp = controlplane::Https::new(&conn)?;
-                Ok(Box::new(cp) as Box<dyn controlplane::Features>)
+                Ok(Box::new(cp) as Box<dyn controlplane::Setup>)
             };
             let ended = cluster::init(
                 c,

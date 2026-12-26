@@ -144,7 +144,12 @@ enum BusWire {
     Virtio,
     Scsi,
     Sata,
+    /// A CD drive with an ISO in it (vm-images.md).
+    Cd,
 }
+
+/// The provider of a volume of two copies.
+pub const REPLICATED: &str = "storage-replicated";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +164,13 @@ struct DiskWire {
     /// controller checked; only with `image`.
     #[serde(default)]
     namespace: Option<String>,
+    /// `storage-replicated` for a volume of two copies, with the start it is
+    /// opened for (vm-placement.md, "A volume of two copies"); none for
+    /// storage-local's.
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    start: Option<u64>,
     #[serde(default)]
     bus: BusWire,
     serial: String,
@@ -320,8 +332,17 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
             .into_iter()
             .map(|d| {
                 let source = match (d.volume, d.image, d.namespace) {
-                    (Some(v), None, None) => Source::Volume(v),
-                    (None, Some(id), Some(namespace)) => Source::Image { id, namespace },
+                    (Some(v), None, None) => match (d.provider.as_deref(), d.start) {
+                        (None, None) => Source::Volume(v),
+                        (Some(REPLICATED), Some(start)) => Source::Replicated { volume: v, start },
+                        _ => bail!(
+                            "disk {:?}: a provider other than {REPLICATED}, or one without its start",
+                            d.serial
+                        ),
+                    },
+                    (None, Some(id), Some(namespace)) if d.provider.is_none() && d.start.is_none() => {
+                        Source::Image { id, namespace }
+                    }
                     _ => bail!(
                         "disk {:?} names neither or both of a volume and an image, \
                          or an image without its namespace",
@@ -334,6 +355,7 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
                         BusWire::Virtio => Bus::Virtio,
                         BusWire::Scsi => Bus::Scsi,
                         BusWire::Sata => Bus::Sata,
+                        BusWire::Cd => Bus::Cd,
                     },
                     serial: d.serial,
                     read_only: d.read_only,

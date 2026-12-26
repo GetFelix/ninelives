@@ -26,7 +26,7 @@ a long-running service at that service's uid and gid
 | felixd | `renew-felixd` | felixd client | felixd client (`client.pem`) |
 | broker | `renew-broker` | broker client listener, broker internal, broker control-plane client | broker internal (`internal.pem`) |
 | control plane | `renew-controlplane` | control-plane API, control-plane Raft | control-plane Raft (`raft.pem`) |
-| storage-replicated | `renew-storage-replicated` | storage peer | storage peer (`peer.pem`), [0029](../decisions/0029-storage-peer-certificates.md) |
+| storage-replicated | `renew-storage-replicated` | storage peer, storage-replicated client | storage-replicated client (`client.pem`), [0029](../decisions/0029-storage-peer-certificates.md) |
 | credentials | `renew-credentials` | credentials, credentials client | credentials client (`client.pem`), [0034](../decisions/0034-credentials-are-sealed-to-the-core-machines.md) |
 | figures | `renew-figures` | figures client | figures client (`client.pem`) |
 | tunnel | `renew-tunnel` | tunnel client | tunnel client (`client.pem`) |
@@ -34,6 +34,9 @@ a long-running service at that service's uid and gid
 | storage-local | `renew-storage-local` | disk driver client | the same (`client.pem`) |
 | guest-dhcp | `renew-guest-dhcp` | guest DHCP client | the same (`client.pem`) |
 | felixd-system | `renew-felixd-system` | system felixd client | the same (`client.pem`) |
+| vm-console | `renew-vm-console` | VM console client | the same (`client.pem`) |
+| links | `renew-links` | links client | the same (`client.pem`) |
+| apps | `renew-apps` | apps client | the same (`client.pem`) |
 
 `nl-renew <service> --data PATH`. The service name picks the row; nothing
 else on the command line or in the environment changes what it renews.

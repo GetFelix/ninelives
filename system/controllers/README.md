@@ -20,16 +20,17 @@ admission accepted into what machines should do. What it decides is in its own c
 ## Running it
 
 They aren't deployed yet. Their specs, in the namespace `system`, under the ids `ipam`,
-`vm-placement`, `images` and `apps`:
+`vm-placement`, `images`, `tunnel` and `apps`:
 
-| | `ipam` | `vm-placement` | `images` | `apps` |
-|---|---|---|---|---|
-| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` | `wl.admission.out` |
-| Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | none |
-| Effects | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
-| View | `out` | `desired` | `out` | `update` |
+| | `ipam` | `vm-placement` | `images` | `tunnel` | `apps` |
+|---|---|---|---|---|---|
+| Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `wl.images.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` | `inputs.tunnel` | `wl.admission.out` |
+| Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | `quota-gib`, the bucket space of each namespace's images, 1024 if it isn't given | `issuer`, as for `vm-placement` | none |
+| Effects | none | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
+| View | `out` | `desired` | `out` | `out` | `update` |
 
-felixd's own admission lets no workload read its decisions, so all four are refused there. With
+felixd's own admission lets no workload read its decisions, so all but `tunnel` are refused
+there. With
 NineLives' own ([#504](https://github.com/GetFelix/ninelives/issues/504)), whose policy
 shares them, they run. The brokers have to record publishers, as for admission: without
 that `vm-placement` takes no driver's word. `apps` also needs a felixd with the alarm, and the
@@ -53,8 +54,8 @@ publishers for it too.
 those streams don't exist, and a workload waits for each of its inputs, so the table leaves
 them out. `fx cluster init` starts neither until a machine has storage-replicated's service.
 
-`tunnel` reads `inputs.tunnel`, with the setting `issuer`, no effects and the view `out`. Its
-input is written by the machines and not by admission, so felixd's own admission takes it.
+`tunnel`'s input is written by the machines and not by admission, so felixd's own admission
+takes it. `fx cluster init` makes that stream before it starts the program.
 
 ## Build and test
 

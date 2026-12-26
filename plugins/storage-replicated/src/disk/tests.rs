@@ -46,8 +46,8 @@ impl Record<UnixStream> for Scripted {
         self.drops += 1;
         self.answer
     }
-    fn wait(&mut self, volume: &mut Volume<UnixStream>) {
-        volume.added();
+    fn wait(&mut self, volume: &std::sync::Mutex<Volume<UnixStream>>) {
+        lock(volume).added();
     }
 }
 
@@ -73,10 +73,10 @@ fn disk(name: &str, answer: Answer) -> (VolumeDisk<UnixStream, Scripted>, UnixSt
     gate.raise(T, |_| Ok(())).unwrap();
     let ours = CopyFile::create(&dir.join("o.raw"), LENGTH).unwrap();
     (
-        VolumeDisk {
-            volume: Volume::both(gate, T, ours, peer),
-            record: Scripted { answer, drops: 0 },
-        },
+        VolumeDisk::new(
+            Volume::both(gate, T, ours, peer),
+            Scripted { answer, drops: 0 },
+        ),
         cut,
     )
 }

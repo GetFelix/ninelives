@@ -98,7 +98,7 @@ fn yes() -> bool {
 }
 
 /// Where a volume made by itself goes, when the person decides early.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OnAsk {
     #[serde(default)]
@@ -114,9 +114,15 @@ pub struct VolumeAsk {
     pub size_gib: u32,
     #[serde(default)]
     pub image: Option<String>,
-    /// A snapshot or a backup to copy: not offered yet.
+    /// A snapshot to copy in place of an image, as `volume/snapshot`
+    /// ([`snapshot_of`]).
     #[serde(default)]
     pub from: Option<String>,
+    /// One disk of a backup to fill it from, in place of an image or a
+    /// snapshot (vm-backup.md, "Restore"): a restore always makes a new
+    /// volume.
+    #[serde(default)]
+    pub backup: Option<BackupAsk>,
     /// How many machines hold it: 1, and 2 once replicated volumes are
     /// measured (0022).
     #[serde(default = "one")]
@@ -129,11 +135,33 @@ fn one() -> u8 {
     1
 }
 
+/// One disk of a VM's backup: the VM by name, the backup's id as
+/// vm-backup's record has it, and the disk's place in the backup, from 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupAsk {
+    pub vm: String,
+    pub id: String,
+    pub disk: u8,
+}
+
+/// The most disks a backup has, as a VM has (vm-qemu).
+const MAX_BACKUP_DISKS: u8 = 8;
+
 /// The body of `volume/grow@1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrowAsk {
     pub size_gib: u32,
+}
+
+/// The body of `volume/snapshot@1`, `volume/rollback@1` and
+/// `volume/delete-snapshot@1`: the snapshot's name, which it has among its
+/// volume's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotAsk {
+    pub name: String,
 }
 
 /// One NIC: the NineLives network it is on. Its VLAN is the network's, and its
@@ -184,6 +212,32 @@ pub struct VmAsk {
     /// does until it is looked at (vm-import.md). A reconfigure has none.
     #[serde(default = "yes")]
     pub start: bool,
+    /// ISO images in CD drives, read-only, on the SATA controller's ports
+    /// (vm-images.md, "A VM names an image"): an installer boots from one.
+    // Never skipped: the controller's snapshot is postcard.
+    #[serde(default)]
+    pub cds: Vec<CdAsk>,
+    /// The machine it runs on, and no other (vm-placement.md, "Where a VM
+    /// goes").
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// VMs of one owner with the same `spread` run on different machines.
+    #[serde(default)]
+    pub spread: Option<String>,
+}
+
+/// The most CD drives a VM has.
+pub const MAX_CDS: usize = 2;
+
+/// An ISO image in a CD drive.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CdAsk {
+    /// `namespace/name`, or `namespace/id`, of an image of kind `iso`.
+    pub image: String,
+    /// It is the one the VM boots from, as an installer's.
+    #[serde(default)]
+    pub boot: bool,
 }
 
 /// The most VMs of one copy: an app has no more programs.
@@ -330,6 +384,26 @@ pub fn volume(value: &serde_json::Value) -> Result<VolumeAsk, BodyError> {
     if ask.image.as_deref().is_some_and(|i| !image_ok(i)) {
         return Err(BodyError::Limit("image is not namespace/name"));
     }
+    if let Some(from) = &ask.from {
+        if snapshot_of(from).is_none() {
+            return Err(BodyError::Limit("from is not volume/snapshot"));
+        }
+        if ask.image.is_some() {
+            return Err(BodyError::Limit("a volume is of an image or a snapshot"));
+        }
+    }
+    if let Some(b) = &ask.backup {
+        if ask.image.is_some() || ask.from.is_some() {
+            return Err(BodyError::Limit(
+                "a volume is of an image, a snapshot or a backup",
+            ));
+        }
+        if !vm_name_ok(&b.vm) || !backup_id_ok(&b.id) || b.disk >= MAX_BACKUP_DISKS {
+            return Err(BodyError::Limit(
+                "backup is {vm, id, disk}: a VM's name, a backup's id, a disk from 0 to 7",
+            ));
+        }
+    }
     if !(1..=2).contains(&ask.copies) {
         return Err(BodyError::Limit("copies is not 1 or 2"));
     }
@@ -352,6 +426,24 @@ pub fn grow(value: &serde_json::Value) -> Result<GrowAsk, BodyError> {
     Ok(ask)
 }
 
+/// A `volume/snapshot@1`, `volume/rollback@1` or `volume/delete-snapshot@1`
+/// body, checked.
+pub fn snapshot(value: &serde_json::Value) -> Result<SnapshotAsk, BodyError> {
+    let ask: SnapshotAsk = parse(value)?;
+    if !volume_name_ok(&ask.name) {
+        return Err(BodyError::Limit(
+            "a snapshot's name is 1 to 64 of a-z, 0-9 and -",
+        ));
+    }
+    Ok(ask)
+}
+
+/// The volume and the snapshot that `volume/snapshot` names.
+pub fn snapshot_of(from: &str) -> Option<(&str, &str)> {
+    let (volume, snapshot) = from.split_once('/')?;
+    (volume_name_ok(volume) && volume_name_ok(snapshot)).then_some((volume, snapshot))
+}
+
 /// A `volume/delete@1` body: nothing.
 pub fn empty(value: &serde_json::Value) -> Result<Empty, BodyError> {
     parse(value)
@@ -364,6 +456,17 @@ fn name_ok(s: &str) -> bool {
 /// A VM's name: 1 to 64 of `a-z`, `0-9` and `-`.
 pub fn vm_name_ok(s: &str) -> bool {
     name_ok(s)
+}
+
+/// A backup's id, as nl-backup takes one: 1 to 128 of ASCII letters,
+/// digits, `-`, `_` and `.`, and not `.` or `..`.
+pub fn backup_id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && s != "."
+        && s != ".."
 }
 
 /// A volume's name: 1 to 64 of `a-z`, `0-9` and `-`.
@@ -429,6 +532,7 @@ impl VmAsk {
             fields.retain(|k, v| match k.as_str() {
                 "firmware" => v != "uefi",
                 "start" => v != true,
+                "cds" => v.as_array().is_some_and(|a| !a.is_empty()),
                 _ => true,
             });
             if let Some(serde_json::Value::Array(disks)) = fields.get_mut("disks") {
@@ -455,19 +559,28 @@ impl VmAsk {
             ));
         }
         let seed = usize::from(self.cloud_init.is_some());
-        if self.disks.is_empty() || self.disks.len().saturating_add(seed) > nl_vm_qemu::MAX_DISKS {
+        let all = self.disks.len().saturating_add(self.cds.len());
+        if self.disks.is_empty() || all.saturating_add(seed) > nl_vm_qemu::MAX_DISKS {
             return Err(BodyError::Limit(
-                "not 1 to 8 disks, counting the cloud-init seed as one",
+                "not 1 to 8 disks, counting the CDs and the cloud-init seed",
             ));
         }
-        if self.disks.iter().filter(|d| d.boot).count() != 1 {
-            return Err(BodyError::Limit("not exactly one boot disk"));
+        if self.cds.len() > MAX_CDS {
+            return Err(BodyError::Limit("more than 2 CDs"));
+        }
+        let boots = self.disks.iter().filter(|d| d.boot).count();
+        if boots.saturating_add(self.cds.iter().filter(|c| c.boot).count()) != 1 {
+            return Err(BodyError::Limit("not exactly one boot disk or CD"));
         }
         let sata = || self.disks.iter().filter(|d| d.bus == BusAsk::Sata);
-        if sata().count() > nl_vm_qemu::MAX_SATA || sata().any(|d| d.read_only) {
+        let ports = sata().count().saturating_add(self.cds.len());
+        if ports > nl_vm_qemu::MAX_SATA || sata().any(|d| d.read_only) {
             return Err(BodyError::Limit(
-                "more than 6 SATA disks, or one read-only: SATA has no read-only disk",
+                "more than 6 SATA disks and CDs, or a SATA disk read-only: SATA has no read-only disk",
             ));
+        }
+        if self.cds.iter().any(|c| !image_ok(&c.image)) {
+            return Err(BodyError::Limit("a CD's image is not namespace/name"));
         }
         let mut named = BTreeSet::new();
         for d in &self.disks {
@@ -518,6 +631,18 @@ impl VmAsk {
         }
         if self.on.len() > MAX_LABELS || self.on.iter().any(|l| !name_ok(l)) {
             return Err(BodyError::Limit("more than 16 labels, or one not a name"));
+        }
+        if self.machine.as_deref().is_some_and(|m| !name_ok(m)) {
+            return Err(BodyError::Limit("machine is not a name"));
+        }
+        if self
+            .spread
+            .as_deref()
+            .is_some_and(|s| !name_ok(s) || s.len() > 32)
+        {
+            return Err(BodyError::Limit(
+                "spread is not 1 to 32 of a-z, 0-9 and '-'",
+            ));
         }
         if let Some(c) = &self.cloud_init
             && c.host_name.as_deref().is_some_and(|h| !name_ok(h))

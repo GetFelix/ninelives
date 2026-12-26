@@ -21,6 +21,8 @@
 //! - [`apps`]: apps, folded from admission's decisions about them.
 //! - [`by_call`]: a what-if over a workload, put together call by call.
 //! - [`names`]: the name service's tree, and what a path names in it.
+//! - [`credentials`]: stored passwords and keys, as the core machines tell of
+//!   them. No value is read.
 //! - [`networks`]: networks and their leases, from the address controller's
 //!   records.
 //! - [`requests`]: the latest requests, and what admission answered.
@@ -40,6 +42,7 @@ pub mod by_call;
 pub mod check;
 pub mod cluster;
 pub mod conn;
+pub mod credentials;
 pub mod error;
 pub mod felix;
 pub mod follow;
@@ -49,6 +52,7 @@ pub mod names;
 pub mod networks;
 mod once;
 pub mod path;
+pub mod quotas;
 pub mod records;
 pub mod requests;
 pub mod resources;

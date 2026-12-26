@@ -13,6 +13,11 @@ a press on Cluster's timeline, the tabs above a page with the way back, a
 redirect, and an export saved from Audit. On a phone, the button that opens the
 drawer.
 
+Then the Tab key goes through every page at the widest size, as somebody
+without a mouse does. A page fails when a control is never reached, when the
+focus lands on something that cannot be seen or shows no mark of it, or when
+something answers only to the mouse.
+
 Written to --out: a screenshot of what a person sees first, a second one of
 the whole page when it scrolls, report.json, and report.md, which also goes to
 the job's summary.
@@ -116,8 +121,21 @@ PAGES = [
     ("/programs", "/programs?state=empty", "programs-empty"),
     ("/programs", "/programs?state=stale", "programs-stale"),
     ("/programs", "/programs?state=failed", "programs-failed"),
+    ("/machines?:view", "/machines?state=ready", "machines-ready"),
+    ("/machines?:view", "/machines?state=empty", "machines-empty"),
+    ("/machines?:view", "/machines?state=loading", "machines-loading"),
+    ("/machines?:view", "/machines?state=stale", "machines-stale"),
+    ("/machines?:view", "/machines?state=refused", "machines-refused"),
+    ("/machines?:view", "/machines?state=failed", "machines-failed"),
+    ("/machines/:id", "/machines/worker-3?state=ready", "machine-ready"),
+    ("/machines/:id", "/machines/worker-2?state=ready", "machine-ready-lost"),
+    ("/machines/:id", "/machines/no-such-machine?state=ready", "machine-ready-unknown"),
+    ("/machines/:id", "/machines/worker-3?state=empty", "machine-empty"),
+    ("/machines/:id", "/machines/worker-3?state=loading", "machine-loading"),
+    ("/machines/:id", "/machines/worker-3?state=stale", "machine-stale"),
+    ("/machines/:id", "/machines/worker-3?state=refused", "machine-refused"),
+    ("/machines/:id", "/machines/worker-3?state=failed", "machine-failed"),
     ("/cluster", "/cluster?state=ready", "cluster-not-yet"),
-    ("/audit", "/audit?state=ready", "audit-not-yet"),
     ("/library?:find", "/library?state=ready", "library-ready"),
     ("/run", "/run?state=ready", "run-ready"),
     ("/activity", "/activity?state=ready", "activity-ready"),
@@ -355,6 +373,12 @@ class Browser:
         self.cdp("Input.dispatchKeyEvent", type="keyDown", key=key, code=code, modifiers=2 if ctrl else 0, **text)
         self.cdp("Input.dispatchKeyEvent", type="keyUp", key=key, code=code, modifiers=2 if ctrl else 0)
 
+    def tab(self):
+        """Moves the focus on, as the Tab key does."""
+        key = {"key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9}
+        self.cdp("Input.dispatchKeyEvent", type="rawKeyDown", **key)
+        self.cdp("Input.dispatchKeyEvent", type="keyUp", **key)
+
     def click(self, x: float, y: float):
         for kind in ("mousePressed", "mouseReleased"):
             self.cdp("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
@@ -550,6 +574,20 @@ return [r.left + r.width / 2, r.top + r.height / 2];
 """
 
 
+# Scrolls down, and says whether anything did.
+DOWN = """
+document.querySelector('main').scrollTop = 300;
+window.scrollTo(0, 300);
+return document.querySelector('main').scrollTop > 0 || window.scrollY > 0;
+"""
+AT_TOP = "document.querySelector('main').scrollTop === 0 && window.scrollY === 0;"
+ENTRY = """
+const entry = [...document.querySelectorAll('.nav a')].find((a) => a.textContent.trim() === arguments[0]);
+if (entry) entry.click();
+return !!entry;
+"""
+
+
 def drawer(browser: Browser, base: str, out: pathlib.Path) -> dict:
     """Opens the drawer on a phone, where every entry has to be in view."""
     width, height = SIZES[-1]
@@ -605,6 +643,18 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     expect("the search box is empty after it goes to a page, and keeps the focus", browser.until(
         "return document.title.startsWith('Programs ') && document.activeElement.id === 'jump' && document.activeElement.value === '';", seconds=5))
 
+    # A new page, so the Tab key starts at its first stop.
+    browser.call("POST", "/url", {"url": base + "/programs"})
+    expect("Programs opens", browser.until(READY))
+    browser.tab()
+    expect("the first stop of the Tab key is Skip to the page", browser.until(
+        "return document.activeElement.textContent === 'Skip to the page';", seconds=5))
+    browser.press("Enter", "Enter")
+    expect("Skip to the page takes the focus there", browser.until(
+        "return document.activeElement === document.querySelector('main');", seconds=5))
+    expect("a screen reader is told which page is open", browser.until(
+        "return document.querySelector('.top [role=status]').textContent === 'Programs';", seconds=5))
+
     for first, *others in ([("Machines", "/machines"), ("Cluster", "/cluster"), ("Capacity", "/capacity")],
                            [("Requests", "/activity"), ("Why", "/why"), ("Audit", "/audit")]):
         browser.call("POST", "/url", {"url": base + first[1]})
@@ -622,6 +672,15 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
            browser.until(READY) and browser.until(OPEN, "Programs", "/programs", "")
            and not browser.run("return document.querySelector('.console').textContent.includes('14:05:00');"))
 
+    # A wide window scrolls the page, and a phone the whole console.
+    for size in (SIZES[0], SIZES[-1]):
+        browser.size(*size)
+        browser.call("POST", "/url", {"url": base + "/programs"})
+        expect(f"Programs opens and scrolls at {size[0]}", browser.until(READY) and browser.until(DOWN, seconds=5))
+        expect(f"another page opens at its top at {size[0]}", browser.run(ENTRY, "Library")
+               and browser.until("return location.pathname === '/library' && " + AT_TOP, seconds=5))
+    browser.size(width, height)
+
     saved = out / "saved"
     shutil.rmtree(saved, ignore_errors=True)  # an earlier run's file would pass for this one's
     saved.mkdir(parents=True, exist_ok=True)
@@ -637,6 +696,107 @@ def use(browser: Browser, base: str, out: pathlib.Path) -> dict:
     bad += [f"console: {e[:400]}" for e in browser.errors()]
     return {"page": "keys, timeline, tabs and export", "address": "/cluster", "width": width, "heading": "",
             "problems": bad, "wide": "", "axe": []}
+
+
+# Numbers what the Tab key should stop at, and names what only the mouse can use:
+# it has the hand for a cursor, and no control in or around it.
+CONTROLS = """
+const shown = (e) => {
+  const r = e.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && e.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    && !e.closest('[inert]');
+};
+const words = (e) => (e.getAttribute('aria-label') || e.innerText || e.id || e.className || '').toString()
+  .trim().replace(/\\s+/g, ' ').slice(0, 50);
+const all = 'a[href], button, input, select, textarea, summary, [tabindex]';
+window.stops = new Map();
+window.nameOf = (e) => `${e.tagName.toLowerCase()} "${words(e)}"`;
+const due = [...document.querySelectorAll(all)].filter((e) => {
+  if (e.tabIndex < 0 || e.disabled || !shown(e)) return false;
+  if (e.type !== 'radio' || !e.name) return true;
+  // The arrow keys go between the radio buttons of a group.
+  const group = [...document.querySelectorAll(`input[type="radio"][name="${CSS.escape(e.name)}"]`)];
+  return e === (group.find((r) => r.checked) || group[0]);
+});
+due.forEach((e, i) => window.stops.set(e, i));
+const hand = (e) => e && getComputedStyle(e).cursor === 'pointer';
+const mouse = [...document.querySelectorAll('body *')].filter((e) => hand(e) && !hand(e.parentElement) && shown(e)
+  && !e.closest(all) && !e.querySelector(all) && !(e.closest('label') || {}).control);
+return { due: due.map(window.nameOf), mouse: mouse.map(window.nameOf) };
+"""
+
+# Where the focus is: its number, whether any of it can be seen, and whether
+# something marks it. The mark is an outline, its own, one drawn around it or its
+# label's.
+FOCUS = """
+const e = document.activeElement;
+if (!e || e === document.body) return null;
+const line = (s) => s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 1;
+const marked = [null, '::before', '::after'].some((p) => line(getComputedStyle(e, p)))
+  || !!e.closest('label') && line(getComputedStyle(e.closest('label')));
+const seen = [...e.getClientRects()].some((r) => {
+  const [left, top] = [Math.max(r.left, 0), Math.max(r.top, 0)];
+  const [right, bottom] = [Math.min(r.right, innerWidth), Math.min(r.bottom, innerHeight)];
+  if (right - left < 1 || bottom - top < 1) return false;
+  return [0.5, 0.1, 0.9].some((x) => [0.5, 0.1, 0.9].some((y) => {
+    const at = document.elementFromPoint(left + (right - left) * x, top + (bottom - top) * y);
+    return at && (e.contains(at) || at.contains(e) && at.closest('label'));
+  }));
+});
+return { stop: window.stops.get(e) ?? -1, name: window.nameOf(e), seen, marked };
+"""
+
+# More stops than any page has.
+MOST_STOPS = 600
+
+
+def tab_problems(controls: dict, stops: list[dict]) -> list[str]:
+    """What is wrong with the way the Tab key goes through a page."""
+    due, reached = controls["due"], {s["stop"] for s in stops}
+    missed = [name for i, name in enumerate(due) if i not in reached]
+    out = []
+    for what, names in (("the Tab key never reaches", missed),
+                        ("the focus cannot be seen, being hidden or covered, on",
+                         [s["name"] for s in stops if not s["seen"]]),
+                        ("nothing marks the focus on", [s["name"] for s in stops if not s["marked"]]),
+                        ("only the mouse can use", controls["mouse"])):
+        if names:
+            more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+            out.append(f"{what} {', '.join(names[:5])}{more}")
+    return out
+
+
+def by_keyboard(browser: Browser, base: str, page: tuple) -> dict:
+    """Goes through a page with the Tab key until it comes round."""
+    _, address, name = page
+    width, height = SIZES[0]
+    browser.size(width, height)
+    browser.errors()
+    browser.call("POST", "/url", {"url": base + address})
+    bad = [] if browser.until(READY) else ["the page did not render"]
+    stops: list[dict] = []
+    if not bad:
+        controls = browser.run(CONTROLS)
+        met, ended = set(), False
+        for _ in range(MOST_STOPS):
+            browser.tab()
+            at = browser.run(FOCUS)
+            if at and not at["seen"]:
+                time.sleep(0.2)  # for a scroll to end
+                at = browser.run(FOCUS)
+            if at is None and not ended:
+                # The end of the page. Where the page put the focus further down
+                # by itself, what is above is still to come.
+                ended = True
+                continue
+            key = at and (at["stop"], at["name"])
+            if at is None or key in met:
+                break
+            met.add(key)
+            stops.append(at)
+        bad = tab_problems(controls, stops)
+    return {"page": f"{name} by keyboard", "address": address, "width": width, "heading": "", "problems": bad,
+            "wide": "", "axe": [], "stops": [s["name"] for s in stops]}
 
 
 def by_rule(results: list[dict]) -> dict[str, dict]:
@@ -707,6 +867,10 @@ def main() -> int:
         for used in (drawer(browser, base, args.out), use(browser, base, args.out)):
             results.append(used)
             print(f"{used['width']:>5} {used['page']:<28} {'; '.join(used['problems']) or 'ok'}", flush=True)
+        for page in PAGES:
+            used = by_keyboard(browser, base, page)
+            results.append(used)
+            print(f"{used['width']:>5} {used['page']:<40} {len(used['stops'])} stops: {'; '.join(used['problems']) or 'ok'}", flush=True)
     text, ok = report(results, KNOWN_RULES, KNOWN_WIDE)
     (args.out / "report.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     (args.out / "report.md").write_text(text, encoding="utf-8")

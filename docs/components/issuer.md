@@ -380,8 +380,8 @@ refresh chain ([join design](join.md#felix-tokens-after-the-join)). It sends
 Assert over a connection with the service's `felix:principal:` client
 certificate: the felixd client for felixd, the broker control-plane client
 for a broker, and the one client certificate that each of `credentials`,
-`figures`, `tunnel`, `vm-qemu`, `storage-local`, `guest-dhcp` and `felixd-system` has. The control plane and storage-replicated ask for
-none.
+`figures`, `tunnel`, `vm-qemu`, `storage-local`, `storage-replicated`, `guest-dhcp`,
+`felixd-system`, `vm-console`, `links` and `apps` has. The control plane asks for none.
 
 An operator asks for one too, over a connection with their operator
 certificate, as for Admin ([formation](formation.md#operators-felix-access)):
@@ -398,7 +398,7 @@ assertion key, with:
 | `iss` | The cluster's issuer name, the one on `server.pem` |
 | `sub` | `nl/<node id>/<incarnation>/<service>`, the incarnation as 32 lowercase hex. `op/<operator name>` for an operator |
 | `aud` | The cluster's control-plane name, from `config` |
-| `groups` | The service's name: `["felixd"]`, `["figures"]`, `["tunnel"]`, `["guest-dhcp"]` or `["credentials"]`. `["broker", "node-<node id>"]` for a broker, `["vm-qemu", "vm-qemu-node-<node id>"]` for the driver of a machine's VMs, and the same with `storage-local` for that of its disks ([join.md](join.md#felix-tokens-after-the-join)). `["felixd-system", "felixd-core"]` for a core machine's felixd that runs the system programs: `felixd-core` is the group of the nodes of their namespaces ([0019](../decisions/0019-system-programs-namespace.md)), and no other service is in it. `["operators"]` for an operator, which the cluster tenant makes tenant admin ([formation](formation.md#the-cluster-tenant)) |
+| `groups` | The service's name: `["felixd"]`, `["figures"]`, `["tunnel"]`, `["guest-dhcp"]`, `["links"]`, `["apps"]` or `["credentials"]`. `["broker", "node-<node id>"]` for a broker, `["vm-qemu", "vm-qemu-node-<node id>"]` for the driver of a machine's VMs, the same with `storage-local` and `storage-replicated` for those of its disks and with `vm-console` for the consoles ([join.md](join.md#felix-tokens-after-the-join)). `["felixd-system", "felixd-core"]` for a core machine's felixd that runs the system programs: `felixd-core` is the group of the nodes of their namespaces ([0019](../decisions/0019-system-programs-namespace.md)), and no other service is in it. `["operators"]` for an operator, which the cluster tenant makes tenant admin ([formation](formation.md#the-cluster-tenant)) |
 | `iat`, `exp` | The issuer's time in seconds, and that plus exactly 60 |
 | `jti` | 16 random bytes, base64url |
 

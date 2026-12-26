@@ -112,6 +112,14 @@ fn a_vm_says_what_is_wanted_until_its_driver_has_seen_it() {
             resources,
             unnamed: 0,
         });
+        let host = all[0].host.as_deref();
+        assert_eq!(
+            host.is_some(),
+            all[0].says.ends_with(" on h1"),
+            "{:?}",
+            all[0]
+        );
+        assert!(host.is_none_or(|h| h == "h1"), "{host:?}");
         (all[0].says.clone(), all[0].dot)
     };
     let said = |s: &str, dot| (s.to_string(), dot);

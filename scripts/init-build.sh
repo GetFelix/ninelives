@@ -33,14 +33,20 @@
 #                                      prepare, then, with network, the crates of
 #                                      the plugins' programs (init_toolchain.py
 #                                      vendor) with the pinned cargo
-#   init-build.sh build --work DIR --plugins
-#                                      the programs a profile may install
-#                                      (image_common.PROGRAMS): nl-net-bridge,
-#                                      nl-guest-dhcp, nl-vm-driver and
-#                                      nl-storage-local, each from its plugin
-#                                      crate with the same toolchain and the
-#                                      crates prepare --plugins vendored,
-#                                      leaving each in DIR/out
+#   init-build.sh build --work DIR --plugins [NAME...]
+#                                      the programs that aren't in every image
+#                                      (image_common.PROGRAMS), or those named:
+#                                      nl-credentials and nl-links, for every
+#                                      profile's production image, and a profile's
+#                                      nl-net-bridge, nl-guest-dhcp,
+#                                      nl-vm-driver, nl-storage-local,
+#                                      nl-storage-replicated, nl-disk-relay and
+#                                      nl-tunnel, each from its own crate with the same
+#                                      toolchain and the crates prepare
+#                                      --plugins vendored, leaving each in
+#                                      DIR/out; it builds from a copy of
+#                                      system/ and plugins/ at /build, so as
+#                                      root, as in the container
 #
 # NL_ARCH picks the architecture (x86_64 if unset). The rebuild job runs
 # `build` with libfaketime loaded and RUSTC set to a rustc that drops it, as in
@@ -71,8 +77,11 @@ case ${4:-} in
     [[ $cmd == build ]] || { echo "usage: --network is for build" >&2; exit 2; }
     crate=network bins=(nl-network) out_name="" bin_args=(--bin nl-network) ;;
   # Both phases: prepare vendors the plugins' crates, build builds them.
-  --plugins) plugins=1 out_name="" ;;
-  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join|--network|--plugins]" >&2; exit 2 ;;
+  --plugins)
+    plugins=1 out_name=""
+    named=("${@:5}")
+    [[ $cmd == build || ${#named[@]} == 0 ]] || { echo "usage: --plugins takes names for build" >&2; exit 2; } ;;
+  *) echo "usage: init-build.sh $cmd --work DIR [--test-image|--issuer|--join|--network|--plugins [NAME...]]" >&2; exit 2 ;;
 esac
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
@@ -113,17 +122,24 @@ case $cmd in
       # aws-lc's C files are compiled by its build script, out of the
       # vendored crates: the same remap for the paths they keep.
       export CFLAGS="-ffile-prefix-map=$store/vendor-plugins=/vendor"
-      export RUSTFLAGS="--remap-path-prefix=$repo=/build --remap-path-prefix=$store/vendor-plugins=/vendor --remap-path-prefix=$work/rust=/rust"
+      export RUSTFLAGS="--remap-path-prefix=$store/vendor-plugins=/vendor --remap-path-prefix=$work/rust=/rust"
       mkdir -p "$work/out"
-      # Each plugin is a workspace of its own with its own lock; the
-      # programs are named as image_common.PROGRAMS names them.
-      for pair in net-bridge:nl-net-bridge guest-dhcp:nl-guest-dhcp vm-driver:nl-vm-driver storage-local-driver:nl-storage-local; do
-        dir=${pair%%:*} bin=${pair#*:}
-        (cd "$repo/plugins/$dir" && cargo build --release --locked --offline --bin "$bin" \
-          --config "$store/vendor-plugins.toml")
-        cp "$repo/plugins/$dir/target/release/$bin" "$work/out/$bin"
+      # Each crate is a workspace of its own with its own lock and has path
+      # dependencies outside it, so they build from a copy at one fixed path,
+      # as the issuer below does and for its reason. The programs and their
+      # crates are image_common.PROGRAMS'.
+      programs=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import image_common as ic
+names = sys.argv[2:] or list(ic.PROGRAMS)
+for n in names: print(n, ic.PROGRAMS[n])' "$repo/scripts" "${named[@]}")
+      rm -rf /build/system /build/plugins
+      mkdir -p /build
+      tar -C "$repo" -cf - --exclude=target system plugins | tar -C /build -xf -
+      while read -r bin dir; do
+        (cd "/build/$dir" && cargo build --release --locked --offline --bin "$bin" \
+          --config "$store/vendor-plugins.toml" < /dev/null)
+        cp "/build/$dir/target/release/$bin" "$work/out/$bin"
         sha256sum "$work/out/$bin"
-      done
+      done <<< "$programs"
       exit 0
     fi
     src=$repo

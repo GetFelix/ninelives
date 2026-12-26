@@ -9,9 +9,11 @@
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
 //! - [`typed`]: one typed request about a volume, a network or a VM, what
 //!   admission decided and what the controller answered.
+//! - [`credential`]: a stored password or key set, ended or deleted, sealed and
+//!   signed on the person's device.
 //! - [`vm`]: attaching and detaching, as a VM's description changed by one
 //!   disk or card.
-//! - [`writes`]: the three things this crate can write, and nothing else (I13
+//! - [`writes`]: the four things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
 //!
 //! It reads through [`ninelives_reader`], so everything here also runs on that
@@ -21,6 +23,7 @@
 #![deny(unsafe_code)]
 
 mod ask;
+pub mod credential;
 pub mod library;
 mod ready;
 mod start;
@@ -36,3 +39,7 @@ pub use ask::{
 pub use ready::{Ready, Reason, reads, ready};
 pub use start::{NotStarted, Read, Start, Started, start, start_checked};
 pub use writes::connect;
+
+// The tests make certificates as the credentials' library does.
+#[cfg(test)]
+use nl_credentials::cert;

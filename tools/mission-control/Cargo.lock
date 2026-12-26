@@ -3558,6 +3558,7 @@ dependencies = [
  "felixd-core",
  "futures-util",
  "nl-names",
+ "nl-quota",
  "rustix",
  "serde_json",
  "tokio",
@@ -3571,9 +3572,22 @@ dependencies = [
  "felix-client",
  "felixd-core",
  "ninelives-reader",
+ "nl-credentials",
  "nl-library",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nl-credentials"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -3592,6 +3606,14 @@ dependencies = [
  "serde",
  "serde_json",
  "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "nl-quota"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

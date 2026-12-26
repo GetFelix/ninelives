@@ -1,0 +1,588 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use super::*;
+use crate::placement::{Input, Phase, action};
+
+/// Each snapshot that a volume is being made from is there, and knows of it.
+pub(in crate::placement) fn whole(p: &Placement) {
+    let mut waits: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut has: BTreeSet<(String, String)> = BTreeSet::new();
+    for v in p.vols.values() {
+        if let Some(from) = v.rare.past.from.as_ref().filter(|from| from.waits) {
+            waits.insert((from.snapshot.clone(), v.id.clone()));
+        }
+        for snap in &v.rare.past.snaps {
+            assert!(snap.copies.is_empty() || snap.stage == Stage::Kept);
+            has.extend(snap.copies.iter().map(|id| (snap.id.clone(), id.clone())));
+        }
+    }
+    assert_eq!(waits, has);
+}
+
+/// The controller with one VM, `db`, off, on the machine `node-1`, and a driver
+/// of each kind there that does what it is told when [`Run::drive`] is called.
+struct Run {
+    p: Placement,
+    offset: u64,
+    told: Vec<(String, Option<Value>)>,
+    /// What the VM's entry said last.
+    power: Option<String>,
+    volumes: Vec<Value>,
+}
+
+fn run() -> Run {
+    let mut run = Run {
+        p: Placement::new(),
+        offset: 0x10,
+        told: Vec::new(),
+        power: None,
+        volumes: Vec::new(),
+    };
+    run.p.step(Input::Machine {
+        host: "node-1".to_owned(),
+        facts: Some(crate::pick::Machine {
+            vcpus: 16,
+            memory_mib: 16_384,
+            pool_bytes: 100 << 30,
+            labels: BTreeSet::new(),
+            plugins: crate::pick::PLUGINS
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+            heard: std::collections::BTreeMap::new(),
+            stops_ms: 0,
+        }),
+    });
+    let said = run.ask(
+        "vm/create",
+        "db",
+        vm(json!([{"size_gib": 10, "boot": true, "name": "data"}])),
+    );
+    assert_eq!(said.len(), 1);
+    run.drive();
+    run
+}
+
+fn vm(disks: Value) -> Value {
+    json!({"vcpus": 1, "memory_mib": 512, "disks": disks, "start": false})
+}
+
+fn named(name: &str) -> Value {
+    json!({"name": name})
+}
+
+impl Run {
+    /// The outcomes that the step answers with.
+    fn step(&mut self, input: Input) -> Vec<Outcome> {
+        let mut said = Vec::new();
+        for out in self.p.step(input) {
+            match out {
+                Output::Answer(a) => said.push(a.outcome),
+                Output::Desired { key, value } => {
+                    let value = value.map(|v| serde_json::from_slice::<Value>(&v).unwrap());
+                    if key == "vm-qemu.vm.db" {
+                        let power = value.as_ref().map(|v| v["power"].as_str().unwrap());
+                        self.power = power.map(str::to_owned);
+                    }
+                    self.told.push((key, value));
+                }
+                Output::Volume { name, volume } if name == "data" => {
+                    let v = volume.map(|v| serde_json::from_slice(&v.write()).unwrap());
+                    self.volumes.push(v.unwrap_or(Value::Null));
+                }
+                _ => {}
+            }
+        }
+        crate::placement::tests::whole(&self.p);
+        said
+    }
+
+    fn ask(&mut self, kind: &str, key: &str, body: Value) -> Vec<Outcome> {
+        self.offset += 1;
+        let kind = format!("ninelives:{kind}@1");
+        self.step(Input::Decision {
+            cause: Cause {
+                stream: "wl.admission.out".to_owned(),
+                offset: self.offset,
+                request: self.offset,
+            },
+            by: "ann".to_owned(),
+            of: Of::kind(&kind),
+            name: key.to_owned(),
+            action: action(&kind, &body).unwrap(),
+        })
+    }
+
+    fn refused(&mut self, kind: &str, key: &str, body: Value) -> &'static str {
+        match &self.ask(kind, key, body)[..] {
+            [Outcome::Refused(why)] => why.word(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Both drivers do all they were told.
+    fn drive(&mut self) -> Vec<Outcome> {
+        self.driven(false)
+    }
+
+    fn driven(&mut self, open: bool) -> Vec<Outcome> {
+        let mut said = Vec::new();
+        while !self.told.is_empty() {
+            for (key, v) in mem::take(&mut self.told) {
+                let host = "node-1".to_owned();
+                let id = key.strip_prefix("storage-local.volume.");
+                let input = match (id, key.strip_prefix("vm-qemu.vm."), &v) {
+                    (Some(id), _, _) => Input::Volume {
+                        host,
+                        id: id.to_owned(),
+                        length: v.as_ref().and_then(|v| v["length"].as_u64()),
+                        owner: v
+                            .as_ref()
+                            .and_then(|v| v["owner"].as_str().map(str::to_owned)),
+                        has: v.as_ref().map_or_else(Has::default, |v| Has {
+                            open,
+                            snapshots: serde_json::from_value(v["snapshots"].clone())
+                                .unwrap_or_default(),
+                            rolled: v["roll_back"]["number"].as_u64().unwrap_or(0),
+                        }),
+                        why: None,
+                    },
+                    (_, Some(name), v) => Input::Vm {
+                        host,
+                        name: name.to_owned(),
+                        here: v.is_some(),
+                        why: None,
+                        guest_off: false,
+                    },
+                    _ => continue,
+                };
+                said.extend(self.step(input));
+            }
+        }
+        said
+    }
+
+    /// The last entry of the volume `id` that nobody has acted on.
+    fn entry(&self, id: &str) -> &Value {
+        let key = format!("storage-local.volume.{id}");
+        let mut told = self.told.iter().rev();
+        told.find(|(k, _)| *k == key).unwrap().1.as_ref().unwrap()
+    }
+
+    fn room(&self) -> (u64, u32) {
+        let need = self.p.promised["node-1"].need;
+        (need.pool_bytes >> 30, need.files)
+    }
+}
+
+#[test]
+fn a_snapshot_is_taken_put_back_and_deleted() {
+    let mut run = run();
+    assert_eq!(run.room(), (10, 2));
+    assert_eq!(
+        run.ask("volume/snapshot", "data", named("a")),
+        [Outcome::Taking]
+    );
+    // Its room is taken from now on, all of it.
+    assert_eq!(run.room(), (20, 3));
+    assert_eq!(run.entry("v11-d0")["snapshots"], json!(["snap-12"]));
+    let last = run.volumes.last().unwrap();
+    assert_eq!(
+        last["snapshots"],
+        json!([{"name": "a", "length": 10u64 << 30, "made": 0x12, "state": "taking"}])
+    );
+    // One thing at a time.
+    assert_eq!(
+        run.refused("volume/snapshot", "data", named("b")),
+        "not_ready"
+    );
+    assert_eq!(
+        run.refused("volume/rollback", "data", named("a")),
+        "not_ready"
+    );
+    assert_eq!(
+        run.refused("volume/grow", "data", json!({"size_gib": 20})),
+        "not_ready"
+    );
+    assert_eq!(run.drive(), [Outcome::Taken]);
+    assert!(
+        run.volumes.last().unwrap()["snapshots"][0]
+            .get("state")
+            .is_none()
+    );
+
+    assert_eq!(
+        run.refused("volume/snapshot", "data", named("a")),
+        "snapshot_exists"
+    );
+    run.ask("volume/grow", "data", json!({"size_gib": 12}));
+    run.drive();
+    assert_eq!(run.room(), (22, 3));
+    // It is as long as it was then.
+    assert_eq!(
+        run.refused("volume/rollback", "data", named("b")),
+        "no_snapshot"
+    );
+    assert_eq!(
+        run.ask("volume/rollback", "data", named("a")),
+        [Outcome::Restoring]
+    );
+    let entry = run.entry("v11-d0");
+    assert_eq!(entry["roll_back"]["to"], "snap-12");
+    let number = entry["roll_back"]["number"].as_u64().unwrap();
+    assert_eq!(number, run.offset);
+    assert_eq!(entry["length"], 10u64 << 30);
+    assert_eq!(run.volumes.last().unwrap()["restoring"], "a");
+    assert_eq!(
+        run.refused("volume/delete-snapshot", "data", named("a")),
+        "not_ready"
+    );
+    assert_eq!(run.drive(), [Outcome::Restored]);
+    assert_eq!(run.room(), (20, 3));
+
+    // Deleted, its name is free at once, and the next one is another.
+    assert_eq!(
+        run.ask("volume/delete-snapshot", "data", named("a")),
+        [Outcome::Deleting]
+    );
+    assert_eq!(run.entry("v11-d0")["snapshots"], json!([]));
+    assert_eq!(run.room(), (20, 3));
+    assert_eq!(
+        run.refused("volume/rollback", "data", named("a")),
+        "no_snapshot"
+    );
+    assert_eq!(run.drive(), [Outcome::Deleted]);
+    assert_eq!(run.room(), (10, 2));
+    run.ask("volume/snapshot", "data", named("a"));
+    let entry = run.entry("v11-d0");
+    assert_ne!(entry["snapshots"], json!(["snap-12"]));
+    // The roll back stays in the entry, and its number says that it is done.
+    assert_eq!(entry["roll_back"]["number"], number);
+    assert_eq!(run.drive(), [Outcome::Taken]);
+}
+
+#[test]
+fn a_volume_that_a_vm_has_open_is_left_alone() {
+    let mut run = run();
+    run.ask("vm/start", "db", json!({}));
+    assert_eq!(run.power.as_deref(), Some("on"));
+    assert_eq!(
+        run.refused("volume/snapshot", "data", named("a")),
+        "running"
+    );
+    // Told to stop, and still at it.
+    run.ask("vm/stop", "db", json!({"how": "clean"}));
+    run.told.push((
+        "storage-local.volume.v11-d0".to_owned(),
+        Some(json!({"length": 10u64 << 30, "owner": "db"})),
+    ));
+    run.driven(true);
+    assert_eq!(
+        run.refused("volume/rollback", "data", named("a")),
+        "running"
+    );
+    run.told.push((
+        "storage-local.volume.v11-d0".to_owned(),
+        Some(json!({"length": 10u64 << 30, "owner": "db"})),
+    ));
+    run.drive();
+    assert_eq!(
+        run.ask("volume/snapshot", "data", named("a")),
+        [Outcome::Taking]
+    );
+    // The VM waits with its start until it is taken.
+    assert_eq!(run.ask("vm/start", "db", json!({})), [Outcome::Changed]);
+    assert_eq!(run.power.as_deref(), Some("off"));
+    assert_eq!(run.drive(), [Outcome::Taken]);
+    assert_eq!(run.power.as_deref(), Some("on"));
+}
+
+#[test]
+fn a_running_vm_that_is_given_such_a_volume_stays_on() {
+    let mut run = run();
+    // Another VM's, detached from it.
+    run.ask(
+        "vm/create",
+        "web",
+        vm(json!([{"size_gib": 1, "boot": true, "name": "root"}, {"size_gib": 1, "name": "more"}])),
+    );
+    run.drive();
+    run.ask("vm/reconfigure", "web", {
+        let mut body = vm(json!([{"volume": "root", "boot": true}]));
+        body.as_object_mut().unwrap().remove("start");
+        body
+    });
+    run.ask("vm/start", "db", json!({}));
+    run.drive();
+    assert_eq!(
+        run.ask("volume/snapshot", "more", named("a")),
+        [Outcome::Taking]
+    );
+    let mut body = vm(json!([{"volume": "data", "boot": true}, {"volume": "more"}]));
+    body.as_object_mut().unwrap().remove("start");
+    assert_eq!(run.ask("vm/reconfigure", "db", body), [Outcome::Changed]);
+    assert_eq!(run.power.as_deref(), Some("on"));
+    assert_eq!(run.drive(), [Outcome::Taken]);
+    assert_eq!(run.power.as_deref(), Some("on"));
+}
+
+#[test]
+fn what_cant_be_snapshotted_is_refused_with_its_reason() {
+    let mut run = run();
+    assert_eq!(
+        run.refused("volume/snapshot", "nothing", named("a")),
+        "no_volume"
+    );
+    run.ask("volume/create", "new", json!({"size_gib": 1}));
+    assert_eq!(run.refused("volume/snapshot", "new", named("a")), "no_disk");
+    assert_eq!(run.refused("volume/snapshot", "data", named("A")), "body");
+    assert_eq!(run.refused("volume/snapshot", "data", json!({})), "body");
+    for n in 0..8 {
+        assert_eq!(
+            run.ask("volume/snapshot", "data", named(&format!("s{n}"))),
+            [Outcome::Taking]
+        );
+        run.drive();
+    }
+    // 100 GiB for the volume, eight snapshots of it and one more, and the variable store.
+    assert_eq!(
+        run.refused("volume/snapshot", "data", named("s8")),
+        "no_room_on"
+    );
+
+    let mut run = self::run();
+    run.ask(
+        "vm/create",
+        "web",
+        vm(json!([{"size_gib": 1, "boot": true, "name": "root"}])),
+    );
+    run.drive();
+    for n in 0..MAX_SNAPSHOTS {
+        run.ask("volume/snapshot", "root", named(&format!("s{n}")));
+        run.drive();
+    }
+    assert_eq!(
+        run.refused("volume/snapshot", "root", named("more")),
+        "too_many_snapshots"
+    );
+}
+
+#[test]
+fn one_that_cant_be_taken_is_given_up() {
+    let mut run = run();
+    run.ask("volume/snapshot", "data", named("a"));
+    run.told.clear();
+    // Both who asked for it and who gave it up are told.
+    assert_eq!(
+        run.ask("volume/delete-snapshot", "data", named("a")),
+        [Outcome::Deleted, Outcome::Deleting, Outcome::Deleted]
+    );
+    assert_eq!(run.room(), (10, 2));
+    // With the VM and its volumes too.
+    run.ask("volume/snapshot", "data", named("b"));
+    run.told.clear();
+    run.ask("vm/delete", "db", json!({"volumes": "delete"}));
+    let said = run.drive();
+    assert_eq!(said, [Outcome::Deleted, Outcome::Deleted]);
+    assert!(run.p.vols.is_empty() && run.p.promised.is_empty());
+}
+
+#[test]
+fn a_volume_is_made_from_a_snapshot_on_its_machine() {
+    let mut run = run();
+    let from = |gib: u32| json!({"size_gib": gib, "from": "data/a"});
+    assert_eq!(
+        run.refused("volume/create", "copy", from(10)),
+        "no_snapshot"
+    );
+    run.ask("volume/snapshot", "data", named("a"));
+    assert_eq!(run.refused("volume/create", "copy", from(10)), "not_ready");
+    run.drive();
+    assert_eq!(
+        run.refused("volume/create", "copy", from(9)),
+        "snapshot_larger"
+    );
+    let mut elsewhere = from(10);
+    elsewhere["on"] = json!({"machine": "node-2"});
+    assert_eq!(
+        run.refused("volume/create", "copy", elsewhere),
+        "snapshot_elsewhere"
+    );
+    let mut both = from(10);
+    both["image"] = json!("library/debian");
+    assert_eq!(run.refused("volume/create", "copy", both), "body");
+
+    let made = Outcome::Made {
+        host: Some("node-1".to_owned()),
+    };
+    assert_eq!(run.ask("volume/create", "copy", from(12)), [made]);
+    let id = format!("v{:x}", run.offset);
+    let entry = run.entry(&id).clone();
+    assert_eq!(
+        entry["from"],
+        json!({"volume": "v11-d0", "snapshot": "snap-13"})
+    );
+    assert!(entry.get("owner").is_none());
+    assert_eq!(run.room(), (32, 4));
+    // The snapshot stays until the volume is there.
+    assert_eq!(
+        run.refused("volume/delete-snapshot", "data", named("a")),
+        "not_ready"
+    );
+    assert_eq!(
+        run.refused("vm/delete", "db", json!({"volumes": "delete"})),
+        "not_ready"
+    );
+    run.drive();
+    run.ask("volume/delete-snapshot", "data", named("a"));
+    run.drive();
+    assert_eq!(run.room(), (22, 3));
+    // It is a volume like any other now, one that no VM has had.
+    assert_eq!(
+        run.ask("volume/snapshot", "copy", named("own")),
+        [Outcome::Taking]
+    );
+    assert_eq!(run.drive(), [Outcome::Taken]);
+    run.ask(
+        "vm/create",
+        "web",
+        vm(json!([{"volume": "copy", "boot": true}])),
+    );
+    let entry = run.entry(&id);
+    assert_eq!(entry["owner"], "web");
+    assert_eq!(entry["snapshots"].as_array().unwrap().len(), 1);
+    run.drive();
+    assert_eq!(run.p.vms["web"].phase, Phase::Live);
+    assert!(run.p.vms["web"].written.is_some());
+}
+
+/// A machine that is gone for good takes them with it, and whoever waited for
+/// one is told.
+#[test]
+fn a_machine_gone_for_good_leaves_none_behind() {
+    let mut run = run();
+    run.ask("volume/snapshot", "data", named("a"));
+    run.drive();
+    run.ask(
+        "volume/create",
+        "copy",
+        json!({"size_gib": 10, "from": "data/a"}),
+    );
+    run.ask("volume/snapshot", "data", named("b"));
+    run.told.clear();
+    run.step(Input::Machine {
+        host: "node-1".to_owned(),
+        facts: None,
+    });
+    run.offset += 1;
+    let said = run.step(Input::Decision {
+        cause: Cause {
+            stream: "wl.admission.out".to_owned(),
+            offset: run.offset,
+            request: run.offset,
+        },
+        by: "ann".to_owned(),
+        of: Of::Machine,
+        name: "node-1".to_owned(),
+        action: Ok(crate::placement::Action::Forget),
+    });
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.contains(&Outcome::Deleted));
+    assert!(run.p.vols.is_empty() && run.p.promised.is_empty());
+}
+
+/// volumes-and-networks.md, "Quotas": what is promised for a snapshot counts, and
+/// for each copy of a volume of two.
+#[test]
+fn a_snapshot_counts_toward_its_owners_quota() {
+    let mut run = run();
+    let quota = json!({"volumes_gib": 25});
+    let cause = Cause {
+        stream: "wl.admission.out".to_owned(),
+        offset: 0,
+        request: 0,
+    };
+    let set = run.p.quota(cause, nl_quota::SET, "everyone", &quota);
+    assert_eq!(set.map(|out| out.len()), Some(2));
+    let has = |run: &Run| run.p.used["ann"].volumes_gib;
+    run.ask("volume/snapshot", "data", named("a"));
+    run.drive();
+    assert_eq!(has(&run), 20);
+    for (kind, name, body) in [
+        ("volume/snapshot", "data", named("b")),
+        ("volume/grow", "data", json!({"size_gib": 16})),
+        (
+            "volume/create",
+            "more",
+            json!({"size_gib": 10, "from": "data/a"}),
+        ),
+        ("volume/create", "two", json!({"size_gib": 3, "copies": 2})),
+    ] {
+        assert_eq!(run.refused(kind, name, body), "over_quota", "{kind}");
+    }
+    run.ask("volume/grow", "data", json!({"size_gib": 12}));
+    run.drive();
+    assert_eq!(has(&run), 22);
+    run.ask("volume/delete-snapshot", "data", named("a"));
+    run.drive();
+    assert_eq!(has(&run), 12);
+    run.ask("volume/create", "two", json!({"size_gib": 3, "copies": 2}));
+    assert_eq!(has(&run), 18);
+    assert_eq!(run.p.used["ann"].volumes, 2);
+}
+
+/// A volume from one disk of a backup is placed at once, and its machine is
+/// told which disk to write into it before it is the volume.
+#[test]
+fn a_volume_is_made_from_a_backup_where_there_is_room() {
+    let mut run = run();
+    let backup = json!({"vm": "db", "id": "b-20261226", "disk": 0});
+    let from = |gib: u32| json!({"size_gib": gib, "backup": backup.clone()});
+    let mut both = from(10);
+    both["image"] = json!("library/debian");
+    assert_eq!(run.refused("volume/create", "back", both), "body");
+    let mut both = from(10);
+    both["from"] = json!("data/a");
+    assert_eq!(run.refused("volume/create", "back", both), "body");
+    let mut far = from(10);
+    far["backup"]["disk"] = json!(8);
+    assert_eq!(run.refused("volume/create", "back", far), "body");
+    let mut two = from(10);
+    two["copies"] = json!(2);
+    assert_eq!(run.refused("volume/create", "back", two), "not_supported");
+    assert_eq!(run.refused("volume/create", "back", from(1000)), "no_room");
+
+    let made = Outcome::Made {
+        host: Some("node-1".to_owned()),
+    };
+    assert_eq!(run.ask("volume/create", "back", from(10)), [made]);
+    let id = format!("v{:x}", run.offset);
+    let entry = run.entry(&id).clone();
+    assert_eq!(entry["backup"], backup);
+    assert_eq!(entry["length"], 10u64 << 30);
+    assert!(entry.get("owner").is_none());
+    assert!(entry.get("image").is_none());
+    assert_eq!(run.room(), (20, 3));
+    let out = run.p.vols["back"].out();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.write()).unwrap()["backup"],
+        backup
+    );
+    run.drive();
+
+    // It is a volume like any other once it is there.
+    run.ask(
+        "vm/create",
+        "web",
+        vm(json!([{"volume": "back", "boot": true}])),
+    );
+    let entry = run.entry(&id);
+    assert_eq!(entry["owner"], "web");
+    assert_eq!(entry["backup"], backup);
+    run.drive();
+    assert_eq!(run.p.vms["web"].phase, Phase::Live);
+}

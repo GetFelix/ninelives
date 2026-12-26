@@ -90,6 +90,7 @@ impl Hypervisor for MoveHost {
             stands: false,
             by_guest: false,
             full: false,
+            attach_refused: None,
             now: 0,
         })
     }
@@ -359,6 +360,7 @@ fn what_runs_here() {
         stands: false,
         by_guest: false,
         full: false,
+        attach_refused: None,
         now: 0,
     };
     assert!(!runs_here(&seen(Qemu::Absent, None)));

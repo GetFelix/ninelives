@@ -46,9 +46,9 @@ felixd's to this one by an upgrade of its module, `felixd run --id admission
 - **Keep who holds which grant.** That is Felix's, and a copy of it is on the log.
 - **Decide a change of a program that runs.** An app's update that has one is refused:
   felixd takes no request for it yet ([apps.md](apps.md#open-questions)).
-- **Quotas.** They are planned here, since it knows who made what
-  ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). None is
-  built.
+- **Count for a quota.** It decides who may set one. `vm-placement` and the address
+  controller keep to it, since they know what there is
+  ([volumes-and-networks.md](volumes-and-networks.md#quotas)).
 
 ## Interfaces
 
@@ -73,7 +73,8 @@ the other side takes.
 | `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
 | `vm/restart` | `vm.stop` | `vm.start` on the same VM | `nl-vm-placement` |
-| `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from | `nl-vm-placement` |
+| `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from, `volume.snapshot` on the volume whose snapshot it is made from | `nl-vm-placement` |
+| `volume/snapshot`, `volume/delete-snapshot`, `volume/rollback` | `volume.snapshot`, the same, `volume.rollback` | | `nl-vm-placement` |
 | `image/create`, `image/finish`, `image/upload-links` | `image.upload` | | `nl-vm-images` |
 | `image/delete`, `image/delete-link` | `image.delete` | | `nl-vm-images` |
 | `volume/use-copy` | `volume.force`, on the volume's name | | Here: `{"machine", "confirmed_off"}`, and `confirmed_off` must be true. `volume-copies` carries it out ([storage-replicated.md](storage-replicated.md), `use-copy`) |
@@ -83,6 +84,7 @@ the other side takes.
 | `app/start`, `app/stop`, `app/update` | `app.start`, `app.stop`, `app.update` | Those of each item, by its own type, and `workload.run` for each felixd workload that is started | `nl-library` |
 | `app/step` | `app.step`, for the service that asks for [`apps`](apps.md#an-updates-steps) alone | Those of the program's item, of whoever asked for the update | `nl-library` |
 | `alert/set`, `alert/delete` | `alert.set`, `alert.delete` | `node.view` on the machine for a rule about one, and on all of them for `node/*` | `nl-figures` |
+| `quota/set`, `quota/delete` | `quota.set` | | `nl-quota` |
 
 A grant is a Felix rule of `stream.publish` on `<namespace>.sys/ask.<grant>=<key>`.
 `ask.vm.create=.*` is every VM, and `ask.vm.create=web-.*` each whose name begins
@@ -132,7 +134,7 @@ act on theirs without knowing of apps.
 | Word | When |
 |---|---|
 | `invalid_body`, `invalid_key` | It doesn't read, or has a field nothing here knows. A request never means less than the person asked |
-| `not_supported` | The form has room for it and nothing does it yet: a volume from a snapshot or with two copies. Somebody who asked would believe it was done |
+| `not_supported` | The form has room for it and nothing does it yet: a volume with two copies. Somebody who asked would believe it was done |
 | `changed_since` | A later request about the key was accepted than the one in `if` |
 | `one_at_a_time`, `past` | A machine: [below](#invariants). Its deadline has passed |
 | `exists`, `no_such`, `not_running`, `another_entry`, … | An app, a library entry or an alert rule: these are admission's decisions and nothing else, so it knows ([apps.md](apps.md#starting-and-stopping), [library.md](library.md#requests)) |

@@ -119,6 +119,14 @@ pub(crate) enum Ask {
         /// Whether its volumes go too.
         volumes: AfterDelete,
     },
+    /// The quota of a person, or everyone's, whole.
+    QuotaSet {
+        who: String,
+        quota: nl_quota::Quota,
+    },
+    QuotaDelete {
+        who: String,
+    },
 }
 
 /// What happens to a deleted VM's volumes.
@@ -173,6 +181,8 @@ impl Ask {
             Ask::VmStart { .. } => "vm start",
             Ask::VmStop { .. } => "vm stop",
             Ask::VmDelete { .. } => "vm delete",
+            Ask::QuotaSet { .. } => "quota set",
+            Ask::QuotaDelete { .. } => "quota delete",
         }
     }
 
@@ -226,6 +236,8 @@ impl Ask {
                 };
                 request("vm/delete", name, json!({"volumes": volumes}))
             }
+            Ask::QuotaSet { who, quota } => request("quota/set", who, quota.body()),
+            Ask::QuotaDelete { who } => request("quota/delete", who, json!({})),
             Ask::Vm { .. } | Ask::VmWhole { .. } | Ask::NetworkChange { .. } => return None,
         })
     }
@@ -546,6 +558,9 @@ fn meaning(done: &Done, answer: &Value) -> String {
         }
         (Some("changed"), _) if kind == "ninelives:vm/stop@1" => {
             ", its machine powers it down, and ends it if it doesn't go".to_owned()
+        }
+        (Some("changed"), _) if kind == nl_quota::SET => {
+            ", held against what is asked for from now on".to_owned()
         }
         (Some("changed"), _) => ", seen by its VM from that VM's next start".to_owned(),
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),

@@ -24,6 +24,7 @@ mod images;
 mod library;
 mod machines;
 mod networks;
+mod quotas;
 mod vms;
 mod volumes;
 
@@ -69,6 +70,24 @@ pub const TYPES: &[TypeRule] = &[
         volumes::create,
     ),
     rule("ninelives:volume/grow@1", "volume.grow", &[], volumes::grow),
+    rule(
+        "ninelives:volume/snapshot@1",
+        volumes::SNAPSHOT,
+        &[],
+        volumes::snapshot,
+    ),
+    rule(
+        "ninelives:volume/delete-snapshot@1",
+        volumes::SNAPSHOT,
+        &[],
+        volumes::snapshot,
+    ),
+    rule(
+        "ninelives:volume/rollback@1",
+        "volume.rollback",
+        &[],
+        volumes::snapshot,
+    ),
     rule(
         volumes::USE_COPY,
         volumes::USE_COPY_GRANT,
@@ -181,6 +200,8 @@ pub const TYPES: &[TypeRule] = &[
         &[],
         alerts::delete,
     ),
+    rule(nl_quota::SET, quotas::SET, &[], quotas::set),
+    rule(nl_quota::DELETE, quotas::SET, &[], quotas::delete),
 ];
 
 /// The streams any workload may read though they are another's: the decisions

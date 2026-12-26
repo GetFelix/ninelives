@@ -79,13 +79,14 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 # files outside them its tests read.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
-    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/names/|system/controllers/README\.md$|plugins/(vm-import|vm-placement|ipam|vm-qemu)/|images/components\.toml$)"),
+    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/names/|system/controllers/README\.md$|plugins/(vm-import|vm-placement|ipam|quota|vm-qemu)/|images/components\.toml$)"),
     "mission_control": re.compile(
-        r"^(tools/(mission-control|reader|start)/|system/names/|library/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
+        r"^(tools/(mission-control|reader|start)/|system/names/|library/|plugins/quota/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
     "ops": re.compile(r"^ops/"),
     "vm_backup": re.compile(r"^plugins/(vm-backup|vm-images)/"),
-    "ipam": re.compile(r"^plugins/ipam/"),
+    # The job also tests plugins/quota/ by itself.
+    "ipam": re.compile(r"^plugins/(ipam|quota)/"),
     "vm_images": re.compile(r"^plugins/vm-images/"),
     "vm_import": re.compile(r"^plugins/vm-import/"),
     "vm_runner": re.compile(r"^plugins/vm-runner/"),
@@ -98,13 +99,13 @@ CRATES = {
     "web": re.compile(r"^(web/|join/|scripts/web_certs_test\.sh$)"),
     "vm_qemu": re.compile(r"^plugins/vm-qemu/"),
     "security_relay": re.compile(r"^(security-relay/|issuer/|join/)"),
-    "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|driver-host|vm-console)|system/views)/"),
+    "vm_driver": re.compile(r"^(plugins/(vm-driver|vm-qemu|vm-placement|quota|storage-local|storage-local-driver|vm-images|vm-backup|net-bridge|driver-host|vm-console)|system/views)/"),
     "driver_host": re.compile(r"^plugins/driver-host/"),
     "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
-    "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
+    "vm_placement": re.compile(r"^plugins/(vm-placement|quota|vm-qemu)/"),
     # NineLives' admission checks each request with the crate that acts on it.
     "admission": re.compile(
-        r"^(system/(admission|figures)|plugins/(ipam|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
+        r"^(system/(admission|figures)|plugins/(ipam|quota|vm-backup|vm-images|vm-placement|vm-qemu)|library|ops)/"
     ),
     "names": re.compile(r"^system/names/"),
     # The program around the library, with the entries it ships.
@@ -115,7 +116,7 @@ CRATES = {
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
-    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies))/"),
+    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|quota|vm-backup|vm-ha|vm-images|vm-placement|vm-qemu|volume-copies))/"),
     "tunnel": re.compile(r"^(system/(credentials|tunnel|machine-felix)|plugins/net-bridge)/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),

@@ -144,6 +144,8 @@ enum BusWire {
     Virtio,
     Scsi,
     Sata,
+    /// A CD drive with an ISO in it (vm-images.md).
+    Cd,
 }
 
 #[derive(Deserialize)]
@@ -334,6 +336,7 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
                         BusWire::Virtio => Bus::Virtio,
                         BusWire::Scsi => Bus::Scsi,
                         BusWire::Sata => Bus::Sata,
+                        BusWire::Cd => Bus::Cd,
                     },
                     serial: d.serial,
                     read_only: d.read_only,

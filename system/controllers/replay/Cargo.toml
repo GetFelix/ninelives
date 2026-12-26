@@ -20,8 +20,11 @@ felixd-runtime = { version = "=0.2.0-preview.6", git = "https://github.com/GetFe
 nl-ipam = { workspace = true }
 nl-library = { workspace = true }
 nl-tunnel-list = { workspace = true }
+nl-vm-backup = { workspace = true }
+nl-vm-ha = { workspace = true }
 nl-vm-images = { workspace = true }
 nl-vm-placement = { workspace = true }
+nl-volume-copies = { workspace = true }
 serde_json = { workspace = true }
 wit-component = "=0.262.0"
 

@@ -19,6 +19,7 @@ fn disks() -> Vec<Disk> {
     let disk = |volume: &str, serial: Option<&str>, boot| Disk {
         volume: volume.to_owned(),
         serial: serial.map(str::to_owned),
+        bus: None,
         boot,
         read_only: false,
     };
@@ -134,6 +135,28 @@ fn another_size_keeps_the_rest_and_names_disks_by_volume() {
         memory_mib: Some(2048),
     };
     assert!(change(same).unwrap_err().contains("that size already"));
+}
+
+/// A VM that was imported and left off: a `reconfigure` with `start` is refused,
+/// and one that forgets the bus leaves the guest without the driver it boots by.
+#[test]
+fn an_imported_vm_keeps_its_buses_and_loses_its_start() {
+    let mut described = described();
+    described.body["start"] = json!(false);
+    described.body["firmware"] = json!("bios");
+    let mut disks = disks();
+    disks[0].bus = Some("sata".to_owned());
+    let attach = Change::AttachVolume {
+        volume: "logs".to_owned(),
+        serial: None,
+    };
+    let body = reconfigure("db", &described, &disks, &attach).unwrap().body;
+    assert_eq!(body.get("start"), None);
+    assert_eq!(body["firmware"], "bios");
+    assert_eq!(
+        body["disks"][0],
+        json!({"volume": "db-disk0", "boot": true, "bus": "sata"})
+    );
 }
 
 #[test]

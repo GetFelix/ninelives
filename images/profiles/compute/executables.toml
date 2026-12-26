@@ -266,3 +266,10 @@ origin = "ninelives-storage-local-driver (this commit)"
 arches = ["x86_64"]
 requirement = "S1, S4"
 needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]
+
+[[executable]]
+path = "/usr/lib/ninelives/nl-vm-console"
+origin = "ninelives-vm-console (this commit)"
+arches = ["x86_64"]
+requirement = "S1, S4"
+needed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "{ld_so}"]

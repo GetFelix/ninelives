@@ -343,6 +343,23 @@ fn write_record(dir: &Path, text: &str) -> std::io::Result<()> {
     write_whole(dir, "record", text.as_bytes())
 }
 
+/// Makes a VM's directory in the run directory, or takes one an earlier
+/// start left, as the driver's alone (0700): the run directory's group may
+/// pass through it to the console socket, and never into a VM's sockets,
+/// record or entry (vm-console.md).
+fn own_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("{}", dir.display()))?;
+        }
+        Err(e) => return Err(e).with_context(|| format!("{}", dir.display())),
+    }
+    Ok(())
+}
+
 /// Writes `dir/name` whole or not at all.
 fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let temp = dir.join(format!(".{name}.tmp"));
@@ -1120,7 +1137,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         // entry of the QEMU that runs.
         if self.adopted.load(std::sync::atomic::Ordering::Acquire) && !self.settle(&spec.id).await {
             let dir = self.dir(&spec.id);
-            std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+            own_dir(&dir)?;
             write_whole(&dir, "entry", &entry_text(version, entry))?;
         }
         self.start(spec, version, epoch, key).await
@@ -1169,7 +1186,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             bail!("{}: volumes or taps do not match the spec", id.as_str());
         }
         let dir = self.dir(id);
-        std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))?;
+        own_dir(&dir)?;
         let control = listen(&dir.join("qmp.sock"))?;
         let console = listen(&dir.join("console.sock"))?;
         // The app's channel only for a VM with an app; a stale socket of an

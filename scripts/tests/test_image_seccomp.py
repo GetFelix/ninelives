@@ -66,7 +66,7 @@ class Profiles(unittest.TestCase):
     def test_every_profile_compiles_for_both_architectures_and_checks(self):
         names = sp.profile_names()
         self.assertEqual(names, ["felix-broker", "felix-controlplane", "felixd", "form", "guest-dhcp", "join", "net-bridge",
-                                 "network", "network-parse", "qemu", "renew", "storage-local", "tpm", "vm-escape", "vm-qemu"])
+                                 "network", "network-parse", "qemu", "renew", "storage-local", "tpm", "vm-console", "vm-escape", "vm-qemu"])
         for name in names:
             for arch in sp.ARCHES:
                 data = sp.compile_profile(name, arch)
@@ -197,6 +197,19 @@ class Profiles(unittest.TestCase):
             # Starting workers itself: refused.
             for call in ("wait4", "waitid", "dup3", "kill", "pidfd_send_signal", "clone", "pidfd_open"):
                 self.assertEqual(run(data, t[call]), DENY, call)
+
+    def test_the_console_proxy_connects_to_the_driver_and_reaches_felix_only(self):
+        for arch in sp.ARCHES:
+            t = sp.load_tables()[arch]
+            data = sp.compile_profile("vm-console", arch)
+            sock = t["socket"]
+            self.assertEqual(run(data, sock, (AF_UNIX, 5 | SOCK_CLOEXEC)), ALLOW)      # SOCK_SEQPACKET
+            self.assertEqual(run(data, sock, (AF_INET, SOCK_DGRAM)), ALLOW)
+            self.assertEqual(run(data, sock, (AF_INET, SOCK_STREAM)), DENY)
+            self.assertEqual(run(data, sock, (AF_NETLINK, SOCK_DGRAM)), DENY)
+            for call in ("listen", "accept4", "clone", "wait4", "kill", "unlinkat", "mkdirat", "ptrace"):
+                if call in t:
+                    self.assertEqual(run(data, t[call]), DENY, call)
 
     def test_the_brokers_prctl_options(self):
         t = sp.load_tables()["x86_64"]

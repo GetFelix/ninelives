@@ -54,7 +54,8 @@ DIST = "https://static.rust-lang.org/dist"
 CRATES = ("init", "issuer", "join", "network")
 # The plugins' crates with a program a profile may install, by directory
 # (image_common.PROGRAMS), vendored by `vendor`.
-PLUGINS = ("plugins/net-bridge", "plugins/guest-dhcp", "plugins/vm-driver", "plugins/storage-local-driver")
+PLUGINS = ("plugins/net-bridge", "plugins/guest-dhcp", "plugins/vm-driver", "plugins/storage-local-driver",
+           "plugins/vm-console")
 VENDOR_PLUGINS = "vendor-plugins"
 
 

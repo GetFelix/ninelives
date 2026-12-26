@@ -83,6 +83,7 @@ PROGRAMS = {
     "nl-guest-dhcp": "plugins/guest-dhcp",
     "nl-vm-driver": "plugins/vm-driver",
     "nl-storage-local": "plugins/storage-local-driver",
+    "nl-vm-console": "plugins/vm-console",
 }
 # The issuer's seccomp program: allow-all until nl-issuer has a profile of
 # its own in images/seccomp/ (#272). Its user, Landlock and its empty

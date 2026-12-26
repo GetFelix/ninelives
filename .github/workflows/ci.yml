@@ -2620,7 +2620,7 @@ jobs:
           persist-credentials: false
       - name: Build tools, toolchain and the plugins' crates from the pins
         run: scripts/init-build.sh prepare --work /__w/_temp/init --plugins
-      - name: Build nl-net-bridge, nl-guest-dhcp, nl-vm-driver and nl-storage-local
+      - name: Build nl-net-bridge, nl-guest-dhcp, nl-vm-driver, nl-storage-local and nl-vm-console
         run: scripts/init-build.sh build --work /__w/_temp/init --plugins
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -2630,6 +2630,7 @@ jobs:
             /__w/_temp/init/out/nl-guest-dhcp
             /__w/_temp/init/out/nl-vm-driver
             /__w/_temp/init/out/nl-storage-local
+            /__w/_temp/init/out/nl-vm-console
           if-no-files-found: error
 
   # The compute image (NL_PROFILE=compute): the production variant with the
@@ -2674,7 +2675,7 @@ jobs:
           NL_PROFILE: compute
         run: |
           chmod +x "$RUNNER_TEMP/image/init/init" "$RUNNER_TEMP/image/join/nl-join" "$RUNNER_TEMP/image/join/nl-tpm" "$RUNNER_TEMP/image/join/nl-renew" "$RUNNER_TEMP/image/join/nl-form" "$RUNNER_TEMP/image/join/nl-network"
-          chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local"
+          chmod +x "$RUNNER_TEMP/image/join/nl-net-bridge" "$RUNNER_TEMP/image/join/nl-guest-dhcp" "$RUNNER_TEMP/image/join/nl-vm-driver" "$RUNNER_TEMP/image/join/nl-storage-local" "$RUNNER_TEMP/image/join/nl-vm-console"
           tools/image.sh --kernel "$RUNNER_TEMP/image/kernel" --init "$RUNNER_TEMP/image/init/init" \
             --join "$RUNNER_TEMP/image/join" --out "$RUNNER_TEMP/image/out" --work "$RUNNER_TEMP/image/work" --base "$RUNNER_TEMP/base"
       - name: Hand the build's files to the runner user

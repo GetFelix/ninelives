@@ -496,14 +496,14 @@ servers (`images/symlinks.toml`). A change under
 
 A profile may install plugins' programs, which it lists as `programs` in
 `images/profiles/<name>.toml` from `image_common.PROGRAMS`: the compute
-profile's `nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver` and
-`nl-storage-local`. `prepare --plugins` and `build --plugins` build them with
+profile's `nl-net-bridge`, `nl-guest-dhcp`, `nl-vm-driver`,
+`nl-storage-local` and `nl-vm-console` (with its `felix` feature). `prepare --plugins` and `build --plugins` build them with
 the same toolchain from each plugin's own `Cargo.lock`, into the same
 directory as the join's. Those locks take felixd's driver crates from git,
 which a directory of `.crate` files cannot hold, so `prepare --plugins` has
 the pinned cargo, once installed from the checked archives, lay their crates
 out (`init_toolchain.py vendor`, `cargo vendor --locked`). Before it runs,
-every package of the four locks must be a crates.io one with a checksum,
+every package of the five locks must be a crates.io one with a checksum,
 which cargo checks each download against, or come from a git source
 `images/tools.toml` pins (`[[plugins.git]]`, a repository and a full commit
 id, which git checks every object against); the config cargo prints must

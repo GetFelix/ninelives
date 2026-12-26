@@ -1,6 +1,6 @@
 # The compute profile's users and groups in the production image, after the
-# variant's: the four services that run VMs on a worker (init.toml here),
-# each under a uid of its own, the groups two of them give the socket
+# variant's: the five services that run VMs on a worker (init.toml here),
+# each under a uid of its own, the groups three of them give the socket
 # directories their peers enter, and the VM driver's pool of QEMU slots.
 
 # net-bridge's helper, which makes the bridges and taps (net-bridge.md).
@@ -80,3 +80,24 @@ gid = 1306
 [[group]]
 name = "storage-local-attach"
 gid = 1307
+
+# The console proxy (vm-console.md): a VM's serial console and screen
+# between the VM driver's console socket and Felix, under a uid of its own.
+[[user]]
+name = "vm-console"
+uid = 1308
+gid = 1308
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: the console proxy, which carries what people type into VMs, under a uid of its own and no capability"
+
+[[group]]
+name = "vm-console"
+gid = 1308
+
+# The group of /run/ninelives/vm-qemu: the console proxy is in it, and may
+# pass through that directory to the console socket only (0710), never
+# list it or enter a VM's own directory.
+[[group]]
+name = "vm-qemu-console"
+gid = 1309

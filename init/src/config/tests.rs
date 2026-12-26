@@ -323,11 +323,22 @@ fn a_services_own_directories() {
     assert!(store.volumes_dir);
 }
 
+/// A group that may pass through a directory to a socket it is told the
+/// name of, and list nothing in it: the console proxy's in the VM driver's.
+#[test]
+fn a_run_dir_may_be_passed_through_by_its_group() {
+    let c = plus(&DIR_SERVICES.replacen("mode = 0o750", "mode = 0o710", 1))
+        .unwrap_or_else(|p| panic!("{p:#?}"));
+    let bridge = c.services.iter().find(|s| s.name == "bridge").unwrap();
+    assert_eq!(bridge.run_dir.map(|d| d.mode), Some(0o710));
+}
+
 #[test]
 fn a_run_dir_is_held_to_its_modes_groups_and_names() {
     for (from, to, why) in [
         ("mode = 0o750", "mode = 0o777", "run_dir.mode"),
         ("mode = 0o750", "mode = 0o2750", "run_dir.mode"),
+        ("mode = 0o750", "mode = 0o730", "run_dir.mode"),
         ("gid = 951", "gid = 0", "run_dir.gid"),
         ("gid = 951", "gid = 901", "run_dir.gid"),
         (

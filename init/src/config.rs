@@ -328,9 +328,10 @@ pub(crate) struct RunDir {
     pub(crate) gid: u32,
 }
 
-/// The modes a `run_dir` may have: the service's alone, its group's too,
-/// or anyone's, for a socket whose peer it checks itself.
-pub(crate) const RUN_DIR_MODES: [u32; 3] = [0o700, 0o750, 0o755];
+/// The modes a `run_dir` may have: the service's alone, its group's to pass
+/// through to one socket whose name it knows but not to list, its group's
+/// too, or anyone's, for a socket whose peer it checks itself.
+pub(crate) const RUN_DIR_MODES: [u32; 4] = [0o700, 0o710, 0o750, 0o755];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Service {
@@ -1603,7 +1604,7 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     }
     if let Some(dir) = s.run_dir {
         if !RUN_DIR_MODES.contains(&dir.mode) {
-            p.add(at, "`run_dir.mode` is 0o700, 0o750 or 0o755");
+            p.add(at, "`run_dir.mode` is 0o700, 0o710, 0o750 or 0o755");
         }
         if [0, c.machine.init_gid, STOP_GID, INSPECT_GID].contains(&dir.gid) {
             p.add(

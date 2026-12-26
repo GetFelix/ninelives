@@ -231,7 +231,8 @@ What each part is for:
   `/run`: owned by the service's uid, with group `gid` and mode `mode`. The
   group is who besides the service may enter it, such as the one peer a
   socket serves, whose uid the service checks again with `SO_PEERCRED`.
-  `mode` is `0o700`, `0o750` or `0o755`; `gid` is not 0, `init_gid`,
+  `mode` is `0o700`, `0o710` (the group may pass through to a socket
+  whose name it knows, and list nothing), `0o750` or `0o755`; `gid` is not 0, `init_gid`,
   `nl-stop`'s or `nl-inspect`'s; and `tpm` and `network`, whose directories
   the init makes by name, may not ask for one.
 - `groups = [N, ...]` gives the service up to four supplementary groups, each

@@ -36,8 +36,9 @@
 #   init-build.sh build --work DIR --plugins
 #                                      the programs a profile may install
 #                                      (image_common.PROGRAMS): nl-net-bridge,
-#                                      nl-guest-dhcp, nl-vm-driver and
-#                                      nl-storage-local, each from its plugin
+#                                      nl-guest-dhcp, nl-vm-driver,
+#                                      nl-storage-local and nl-vm-console
+#                                      (with its felix feature), each from its plugin
 #                                      crate with the same toolchain and the
 #                                      crates prepare --plugins vendored,
 #                                      leaving each in DIR/out
@@ -117,10 +118,13 @@ case $cmd in
       mkdir -p "$work/out"
       # Each plugin is a workspace of its own with its own lock; the
       # programs are named as image_common.PROGRAMS names them.
-      for pair in net-bridge:nl-net-bridge guest-dhcp:nl-guest-dhcp vm-driver:nl-vm-driver storage-local-driver:nl-storage-local; do
-        dir=${pair%%:*} bin=${pair#*:}
+      # A third part names the features a program needs: the console proxy
+      # is behind `felix`, so the crate's library builds without Felix.
+      for pair in net-bridge:nl-net-bridge guest-dhcp:nl-guest-dhcp vm-driver:nl-vm-driver \
+          storage-local-driver:nl-storage-local vm-console:nl-vm-console:felix; do
+        IFS=: read -r dir bin feats <<< "$pair"
         (cd "$repo/plugins/$dir" && cargo build --release --locked --offline --bin "$bin" \
-          --config "$store/vendor-plugins.toml")
+          ${feats:+--features "$feats"} --config "$store/vendor-plugins.toml")
         cp "$repo/plugins/$dir/target/release/$bin" "$work/out/$bin"
         sha256sum "$work/out/$bin"
       done

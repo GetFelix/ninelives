@@ -5,14 +5,15 @@
 # responder's --lease-seconds is ../init.toml's lease_s.
 #
 # Order: net-bridge first, which makes the taps; storage-local and the
-# guest DHCP responder next; the VM driver last, which uses all three.
-# The three that reach Felix take the machine's name and Felix's settings
+# guest DHCP responder next; the VM driver, which uses all three; the
+# console proxy last, which reaches VMs' consoles through the driver.
+# The four that reach Felix take the machine's name and Felix's settings
 # from the join and their certificate and token from their own credential
 # directory, which the join and their renewal helper write; until the
 # join has run and a broker answers they exit and are started again.
 
 # The renewal helpers (renew.md), as every machine has for its own services:
-# one for each of the three that reach Felix, at that service's uid, writing
+# one for each of the four that reach Felix, at that service's uid, writing
 # only its credential directory. These services only read their token, so the
 # helper refreshes it as well.
 [[service]]
@@ -62,6 +63,26 @@ gid = 1304
 join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
 landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/vm-qemu"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+# The console proxy's needs the issuer and the join to know `vm-console`
+# as a service (vm-console.md, "Not yet"); until then it refuses the name
+# and the proxy has no credentials, so it exits and is started again.
+[[service]]
+name = "renew-vm-console"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "vm-console"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "vm-console", "--data", "/var/lib/ninelives"]
+uid = 1308
+gid = 1308
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/vm-console"] }
 connect = ["tcp/7443", "tcp/8443"]
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
@@ -137,18 +158,21 @@ cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "32M", memory_max = 
 # slot's own uid, with its disks and taps passed in as fds. It reads what
 # the machine has from /proc/meminfo, the online processors and its pool's
 # memory ceiling, and keeps each VM's sockets in its directory in /run.
+# Its console socket there answers the console proxy's uid alone, and the
+# directory's group lets the proxy through to that socket only (0710);
+# each VM's own directory in it is the driver's alone (0700).
 [[service]]
 name = "vm-qemu"
 roles = ["worker"]
 phase = 6
 kind = "long-running"
-exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps"]
+exec = ["/usr/lib/ninelives/nl-vm-driver", "--state", "/var/lib/ninelives/vm-qemu", "--slots", "64", "--children", "/sys/fs/cgroup/ninelives/system/vm-qemu/children", "--run", "/run/ninelives/vm-qemu", "--storage", "/run/ninelives/storage-local/attach", "--taps", "/run/ninelives/net-bridge/taps", "--console-proxy", "1308"]
 uid = 1304
 gid = 1304
 groups = [1302, 1307]
 state_dir = "vm-qemu"
 quota = "256M"
-run_dir = { mode = 0o700, gid = 1304 }
+run_dir = { mode = 0o710, gid = 1309 }
 env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-qemu/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-qemu/client.key" }
 join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME", "NINELIVES_INCARNATION"]
 seccomp = "/usr/lib/ninelives/seccomp/vm-qemu.bpf"
@@ -174,3 +198,25 @@ group_devices = ["/dev/kvm"]
 rlimits = { nofile = 1024, core = 0 }
 oom_score_adj = 500
 ceiling = { memory_max = "1024G", cpu_weight = 100, pids_max = 16384 }
+
+# The console proxy (vm-console.md): opens a VM's serial console or screen
+# on the VM driver's console socket for a session a person asks for over
+# Felix, and carries its bytes both ways. Its own uid, no capability, in
+# the driver's run directory's group to reach that one socket; it reads
+# nothing else on the machine, and reaches only Felix.
+[[service]]
+name = "vm-console"
+roles = ["worker"]
+phase = 7
+kind = "long-running"
+exec = ["/usr/lib/ninelives/nl-vm-console", "--socket", "/run/ninelives/vm-qemu/console", "--namespace", "system"]
+uid = 1308
+gid = 1308
+groups = [1309]
+env = { RUST_LOG = "info", SSL_CERT_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_CA_FILE = "/var/lib/ninelives/trust/cluster.pem", FELIX_AUTH_TOKEN_FILE = "/var/lib/ninelives/credentials/vm-console/token.jwt", FELIX_CLIENT_CERT_FILE = "/var/lib/ninelives/credentials/vm-console/client.pem", FELIX_CLIENT_KEY_FILE = "/var/lib/ninelives/credentials/vm-console/client.key" }
+join_env = ["FELIXD_NODE_ID", "FELIX_AUTH_TENANT", "FELIX_BROKERS", "FELIX_SERVER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/vm-console.bpf"
+landlock = { read = ["/etc/ld.so.cache", "/var/lib/ninelives/trust", "/var/lib/ninelives/credentials/vm-console"] }
+connect = ["udp/5000"]
+stop_timeout_s = 10
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "64M", io_weight = 100, pids_max = 32 }

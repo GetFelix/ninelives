@@ -1,6 +1,6 @@
 # VM console (`nl-vm-console`)
 
-Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). Built: the proxy's sessions, its messages, the driver's console socket with both consoles (in [`plugins/vm-console/`](../../plugins/vm-console/), the VM driver and vm-qemu), the `nl-vm-console` program over Felix, and `fx vm console` with `--screen`. Not yet: the program in the compute image, its identity from the issuer, the streams' creation, `fx grant` for `vm.console`, and mission control's viewer ([Where it runs](#where-it-runs-and-as-whom)). The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
+Status: design, in review ([#332](https://github.com/GetFelix/ninelives/issues/332)). Built: the proxy's sessions, its messages, the driver's console socket with both consoles (in [`plugins/vm-console/`](../../plugins/vm-console/), the VM driver and vm-qemu), the `nl-vm-console` program over Felix, `fx vm console` with `--screen`, and the program in the compute image (the `vm-console` service, uid 1308, in the VM driver's run directory's group 1309, which passes through that 0710 directory to the console socket only). Not yet: its identity from the issuer, the streams' creation, `fx grant` for `vm.console`, and mission control's viewer ([Where it runs](#where-it-runs-and-as-whom)). The byte path is decided: console bytes travel over Felix (2026-12-25), not through a port of their own, so [plugins.md](../plugins.md)'s port 5901 row goes. The rest of the page is proposed.
 
 ## What it does
 
@@ -151,10 +151,6 @@ every session of that VM shows.
 
 **Not yet:**
 
-- **The program in the compute image** (init service, user, group,
-  seccomp filter, `--console-proxy` on the VM driver, the console socket's
-  directory reachable by the proxy's group, the build with `--features
-  felix`).
 - **Its identity**: a service `vm-console` at the issuer and the join, with
   its own certificate and Felix token renewed as the drivers' are, and the
   rights above in the seed.

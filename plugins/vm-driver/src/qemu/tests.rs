@@ -1203,3 +1203,23 @@ async fn a_guest_the_driver_holds_is_not_let_go_on_for_a_full_disk() {
     h.stands.lock().unwrap().clear();
     assert!(!h.see(&id).await.unwrap().full);
 }
+
+/// A VM's directory is the driver's alone, made so or taken back so from
+/// an earlier start: the run directory's group, the console proxy's, may
+/// pass through to the console socket and never into a VM's sockets or
+/// record (vm-console.md).
+#[tokio::test]
+async fn a_vms_directory_is_the_drivers_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+    let (h, _launcher) = host("own-dir");
+    h.start(&spec(), 1, 1, &key("start")).await.unwrap();
+    assert_eq!(mode(&h.dir(&spec().id)), 0o700);
+    // One an earlier driver made under another umask is taken back.
+    let (h, _launcher) = host("own-dir-again");
+    let dir = h.dir(&spec().id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.start(&spec(), 1, 1, &key("start")).await.unwrap();
+    assert_eq!(mode(&dir), 0o700);
+}

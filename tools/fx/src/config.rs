@@ -164,10 +164,12 @@ usage: fx why <path>@<offset> [--json] [settings]
              [--gateway <ip>|--no-gateway] [--dns <ip>...|--no-dns] [--vlan <n>]
              [--wait-secs <n>] [--json] [settings]
        fx network delete <name> [--wait-secs <n>] [--json] [settings]
-       fx network attach|detach <network> <vm> [--wait-secs <n>] [--json]
-             [settings]
+       fx network attach <network> <vm> [--address <ip>] [--wait-secs <n>]
+             [--json] [settings]
+       fx network detach <network> <vm> [--wait-secs <n>] [--json] [settings]
        fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
-             [--image <namespace>/<id>] [--network <network>]... [--label <label>]...
+             [--image <namespace>/<id>] [--network <network>[=<ip>]]...
+             [--label <label>]...
              [--user <name> [--ssh-key <file>]... [--host-name <name>]]
              [--wait-secs <n>] [--json] [settings]
        fx vm create <name> -f <vm.json> [--wait-secs <n>] [--json] [settings]

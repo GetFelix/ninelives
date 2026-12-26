@@ -73,18 +73,32 @@ fn what_is_there_or_isnt_and_the_boot_disk_are_said() {
     assert!(none.contains("no disk on logs"), "{none}");
     let boot = change(Change::DetachVolume("db-disk0".to_owned())).unwrap_err();
     assert!(boot.contains("boot disk"), "{boot}");
-    let twice = change(Change::AttachNetwork("office".to_owned())).unwrap_err();
+    let twice = change(attach("office", None)).unwrap_err();
     assert!(twice.contains("already"), "{twice}");
     let no_card = change(Change::DetachNetwork("lab".to_owned())).unwrap_err();
     assert!(no_card.contains("no card on lab"), "{no_card}");
 }
 
+fn attach(network: &str, address: Option<&str>) -> Change {
+    Change::AttachNetwork {
+        network: network.to_owned(),
+        address: address.map(|a| a.parse().unwrap()),
+    }
+}
+
 #[test]
 fn a_card_is_added_or_taken_out_by_its_network() {
-    let request = change(Change::AttachNetwork("lab".to_owned())).unwrap();
+    let request = change(attach("lab", None)).unwrap();
     assert_eq!(
         request.body["nics"],
         json!([{"network": "office"}, {"network": "lab"}])
+    );
+    // A fixed address, as vm-placement's body reads a card's
+    // (plugins/vm-placement/src/body/tests.rs).
+    let request = change(attach("lab", Some("10.20.0.40"))).unwrap();
+    assert_eq!(
+        request.body["nics"],
+        json!([{"network": "office"}, {"network": "lab", "address": "10.20.0.40"}])
     );
     let request = change(Change::DetachNetwork("office".to_owned())).unwrap();
     assert!(request.body.get("nics").is_none());

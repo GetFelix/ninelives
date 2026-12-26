@@ -59,7 +59,7 @@ for. The broker says who published it, and that has to be the principal of
 
 A driver says first which incarnation it is on, with what the machine has, as the
 status of its claim on the machine, `<plugin>.host.<machine>`. It says so again
-when that changes:
+every two minutes:
 
 | Driver | Status |
 |---|---|
@@ -131,8 +131,8 @@ controller counts up: locally administered, unicast, and never given twice.
 
 ## The rule
 
-A machine fits a VM when it runs both `vm-qemu` and `storage-local`,
-carries every label asked for, and has room for the VM beside everything
+A machine fits a VM when it runs both `vm-qemu` and `storage-local`, both said
+what it has within the last five minutes, it carries every label asked for, and has room for the VM beside everything
 promised on it: vCPUs one for one, memory, the pool's bytes, and 4,096 volumes,
 since each change of one writes the machine's whole list. Promised
 is every VM placed there that is not yet deleted with its variable store,
@@ -140,11 +140,19 @@ and every volume there, attached or not.
 
 A VM that names a volume on a machine goes to that machine, or is refused
 with that machine's reason (`no_room_on`, or `machine_down` when it has no
-facts); one that names volumes on two machines is refused as `apart`. A
+facts or is quiet); one that names volumes on two machines is refused as `apart`. A
 volume on no machine yet goes with the first VM that uses it. Of the machines that fit, the VM goes to the one with the most memory
 left after it; then the one with fewer VMs; then the first by name. Each
 machine that does not fit is listed with its first reason: a missing
-plugin, a missing label, memory, vCPUs, pool or volumes, in that order.
+plugin, a missing label, memory, vCPUs, pool or volumes, in that order. For one
+that is quiet, that is the reason.
+
+**A machine that is off is quiet.** After five minutes without a word from either
+driver nothing new goes there, no VM and no volume. What is there stays: it can be
+changed, stopped and deleted, and the drivers do that when they are back. The five
+minutes are counted between the times that the broker put on the records, so a
+replay decides the same. A machine that goes off is still given VMs until then, and
+those wait for it.
 
 ## A volume's life
 
@@ -241,7 +249,8 @@ between (`if`), come next.
   ([volumes-and-networks.md](volumes-and-networks.md#who-may-do-what)). Until then
   whoever may make volumes can make so many that the controller's snapshot no
   longer fits its limit ([README](../../system/controllers/README.md#running-it)).
-- **A machine that is off or gone.** It keeps the last facts it gave, so a new VM
-  can still be placed on it, and waits there. A machine that an operator takes out
-  should say so here.
+- **A machine that an operator takes out.** Before a planned reboot nothing new should
+  go there from the moment it is asked for, and a machine that is taken out of the
+  cluster should be forgotten. Both are requests about a machine that the
+  controller doesn't read yet.
 - **`fx why` and `fx what-if`** over its answers.

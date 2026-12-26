@@ -15,6 +15,7 @@ use nl_driver_host::{Config, HostPlugin, SYSTEM, list_key, machine_event, placed
 use nl_storage_local::Store;
 use nl_storage_local_driver::plugin::{StoreVolumes, VolumePlugin};
 use nl_vm_placement::controller::{Controller, DECISIONS, NotTaken, Read, Settings, To, principal};
+use nl_vm_placement::pick::QUIET_MS;
 use serde_json::{Value, json};
 
 use super::*;
@@ -111,6 +112,7 @@ impl Cluster {
             key: key.as_bytes(),
             payload,
             publisher: who,
+            at_ms: self.offset,
         };
         let settings = Settings::read([("issuer", ISSUER)]).unwrap();
         for w in self.controller.step(&settings, read)? {
@@ -205,6 +207,13 @@ impl Cluster {
             self.said(plugin.name(), &event).unwrap();
         }
     }
+}
+
+/// The controller counts on two words from a machine in that time.
+#[test]
+fn a_machine_speaks_twice_before_it_counts_as_quiet() {
+    let twice = 2 * nl_driver_host::CHECK.as_millis();
+    assert!(twice < u128::from(QUIET_MS) && u128::from(QUIET_MS) < twice * 3 / 2);
 }
 
 #[tokio::test]

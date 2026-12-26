@@ -1,10 +1,10 @@
 //! Which machine a VM goes to, and why each other one was passed over.
 //!
-//! The rule is the same on every replay: only facts on the log and the
-//! controller's own record of what it promised count, never a clock or what
-//! a machine says it uses now. A machine fits when it carries both plugins,
-//! every label asked for, and room for the VM beside everything promised on
-//! it already. Of those that fit, the one with the most memory left after
+//! The rule is the same on every replay: only facts on the log, the time the
+//! broker put on each record and the controller's own record of what it
+//! promised count, never a clock or what a machine says it uses now. A machine
+//! fits when it carries both plugins, was heard from lately, has every label
+//! asked for, and room for the VM beside everything promised on it already. Of those that fit, the one with the most memory left after
 //! the VM takes it; then the one with fewest VMs; then the first by name.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +25,14 @@ pub struct Machine {
     pub labels: BTreeSet<String>,
     /// The plugins whose host part it runs.
     pub plugins: BTreeSet<String>,
+    /// When it was last heard from, in milliseconds: the last word of the
+    /// driver that has been silent longest.
+    pub heard_ms: u64,
 }
+
+/// How long a machine is counted on after its last word. Its drivers say every
+/// two minutes what it has (`nl_driver_host::CHECK`), so it has missed two.
+pub const QUIET_MS: u64 = 5 * 60 * 1000;
 
 impl Machine {
     pub fn room(&self) -> Need {
@@ -35,6 +42,13 @@ impl Machine {
             pool_bytes: self.pool_bytes,
             files: MAX_FILES,
         }
+    }
+
+    /// Why nothing new goes there at `now_ms`, if it is quiet: it may be off.
+    pub fn quiet(&self, now_ms: u64) -> Option<Reason> {
+        let silent = now_ms.saturating_sub(self.heard_ms);
+        let minutes = silent / 60_000;
+        (silent > QUIET_MS).then_some(Reason::Quiet { minutes })
     }
 }
 
@@ -50,6 +64,8 @@ pub const PLUGINS: [&str; 2] = ["vm-qemu", "storage-local"];
 pub enum Reason {
     /// It does not run this plugin's host part.
     NoPlugin(&'static str),
+    /// Not a word from it for this long.
+    Quiet { minutes: u64 },
     /// It lacks this label.
     NoLabel(String),
     /// Too few vCPUs left: left, asked.
@@ -66,6 +82,7 @@ impl std::fmt::Display for Reason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPlugin(p) => write!(f, "does not run {p}"),
+            Self::Quiet { minutes } => write!(f, "not heard from for {minutes} minutes"),
             Self::NoLabel(l) => write!(f, "has no label {l}"),
             Self::Vcpus { left, asked } => write!(f, "{left} vCPUs left, {asked} asked"),
             Self::Memory { left, asked } => write!(f, "{left} MiB left, {asked} MiB asked"),
@@ -132,12 +149,14 @@ pub fn choose(
     promised: &BTreeMap<String, Promised>,
     need: Need,
     labels: &BTreeSet<String>,
+    now_ms: u64,
 ) -> (Option<String>, Vec<(String, Reason)>) {
     let mut fits = Vec::new();
     let mut passed_over = Vec::new();
     for (name, machine) in machines {
         let p = promised.get(name).copied().unwrap_or_default();
-        match passed(machine, p.need, need, labels) {
+        let quiet = machine.quiet(now_ms);
+        match quiet.or_else(|| passed(machine, p.need, need, labels)) {
             Some(reason) => passed_over.push((name.clone(), reason)),
             None => {
                 let left = machine.room().minus(p.need.plus(need)).memory_mib;

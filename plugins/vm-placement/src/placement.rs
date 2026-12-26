@@ -511,6 +511,9 @@ struct Lists {
 /// what felixd plans for.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Placement {
+    /// The time of the newest record read, in milliseconds, as the broker
+    /// gave it.
+    now_ms: u64,
     machines: BTreeMap<String, Machine>,
     networks: BTreeMap<String, u16>,
     #[serde(deserialize_with = "crate::sorted::deserialize")]
@@ -653,6 +656,12 @@ impl Placement {
             step.vols
                 .insert(name.to_owned(), self.vols.get(name).cloned());
         }
+    }
+
+    /// Takes note of the time of a record, before what it says is stepped.
+    /// Records of different brokers can be a little out of order.
+    pub fn at(&mut self, ms: u64) {
+        self.now_ms = self.now_ms.max(ms);
     }
 
     /// Steps one input.
@@ -922,6 +931,23 @@ impl Placement {
             .fold(Need::default(), Need::plus)
     }
 
+    /// Whether `host` may be off, so that nothing new goes there. What is there
+    /// already can still be changed: that is done once it is back.
+    fn is_quiet(&self, host: &str) -> bool {
+        self.machines
+            .get(host)
+            .is_some_and(|m| m.quiet(self.now_ms).is_some())
+    }
+
+    fn choose(
+        &self,
+        machines: &BTreeMap<String, Machine>,
+        need: Need,
+        labels: &BTreeSet<String>,
+    ) -> (Option<String>, Vec<(String, pick::Reason)>) {
+        pick::choose(machines, &self.promised, need, labels, self.now_ms)
+    }
+
     /// Whether the machine `host`, which a VM's volumes tie it to, can take
     /// `need` beside what it has promised less `freed`.
     fn fits_on(
@@ -963,11 +989,15 @@ impl Placement {
         };
         let need = ask.base().plus(self.added(&disks));
         let (host, passed) = match fixed {
+            Some(host) if self.is_quiet(&host) => {
+                let down = Refusal::MachineDown(host);
+                return refused(cause, Of::Vm, name, down, Vec::new());
+            }
             Some(host) => match self.fits_on(&host, Need::default(), need, &ask.on) {
                 Ok(()) => (host, Vec::new()),
                 Err(r) => return refused(cause, Of::Vm, name, r, Vec::new()),
             },
-            None => match pick::choose(&self.machines, &self.promised, need, &ask.on) {
+            None => match self.choose(&self.machines, need, &ask.on) {
                 (Some(host), passed) => (host, passed),
                 (None, passed) => return refused(cause, Of::Vm, name, Refusal::NoRoom, passed),
             },
@@ -1188,7 +1218,7 @@ impl Placement {
                     .filter(|(h, _)| on.machine.as_ref().is_none_or(|m| m == *h))
                     .map(|(h, m)| (h.clone(), m.clone()))
                     .collect();
-                match pick::choose(&machines, &self.promised, need, &on.labels) {
+                match self.choose(&machines, need, &on.labels) {
                     (Some(host), passed) => (Some(host), passed),
                     (None, passed) => {
                         return refused(cause, Of::Volume, name, Refusal::NoRoom, passed);

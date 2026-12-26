@@ -98,6 +98,8 @@ pub struct Read<'a> {
     pub payload: &'a [u8],
     /// The principal that the broker took the record from.
     pub publisher: Option<&'a str>,
+    /// When the broker appended it, in milliseconds.
+    pub at_ms: u64,
 }
 
 /// A plugin's driver on a machine.
@@ -107,6 +109,8 @@ struct Driver {
     principal: String,
     /// The epoch of its claim on the machine.
     epoch: u64,
+    /// When it last said what the machine has.
+    heard_ms: u64,
     facts: Facts,
 }
 
@@ -145,6 +149,7 @@ impl Controller {
 
     /// Takes one record, and gives what it causes, in order.
     pub fn step(&mut self, settings: &Settings, read: Read) -> Result<Vec<Written>, NotTaken> {
+        self.placement.at(read.at_ms);
         if read.payload.len() > MAX_RECORD {
             return Err(NotTaken::Unreadable("it is over 64 KiB"));
         }
@@ -239,7 +244,7 @@ impl Controller {
                 // are what counts from here on.
                 self.placement.forget_epochs(&event.host, plugin);
             }
-            return Ok(self.machine(&event, plugin, publisher, said.facts));
+            return Ok(self.machine(&event, plugin, publisher, said.facts, read.at_ms));
         }
         if !known(self) {
             return Err(NotTaken::Unreadable(ANOTHER));
@@ -252,13 +257,15 @@ impl Controller {
         Ok(self.placement.observed(&event))
     }
 
-    /// What a machine has, once one of its drivers says so.
+    /// What a machine has, and that it was heard from, once one of its drivers
+    /// says so.
     fn machine(
         &mut self,
         event: &read::Event,
         plugin: &str,
         publisher: &str,
         facts: Facts,
+        heard_ms: u64,
     ) -> Vec<Output> {
         let drivers = self.drivers.entry(event.host.clone()).or_default();
         if drivers
@@ -270,6 +277,7 @@ impl Controller {
         let driver = Driver {
             principal: publisher.to_owned(),
             epoch: event.epoch,
+            heard_ms,
             facts,
         };
         drivers.insert(plugin.to_owned(), driver);
@@ -280,6 +288,7 @@ impl Controller {
             pool_bytes: of("storage-local").map_or(0, |f| f.pool_bytes),
             labels: of("vm-qemu").map_or_else(BTreeSet::new, |f| f.labels.clone()),
             plugins: drivers.keys().cloned().collect(),
+            heard_ms: drivers.values().map(|d| d.heard_ms).min().unwrap_or(0),
         };
         self.placement.step(Input::Machine {
             host: event.host.clone(),

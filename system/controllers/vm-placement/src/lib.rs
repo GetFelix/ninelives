@@ -52,6 +52,7 @@ impl Program for VmPlacement {
             key: record.key.as_deref().unwrap_or_default(),
             payload: &record.payload,
             publisher: record.publisher.as_deref(),
+            at_ms: input.timestamp_micros / 1000,
         };
         match controller.step(settings, read) {
             Ok(out) => Ok(out.into_iter().map(written).collect()),

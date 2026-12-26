@@ -22,6 +22,7 @@ type Out = Vec<(To, String, Value)>;
 struct Run {
     c: Controller,
     offset: u64,
+    at_ms: u64,
 }
 
 impl Run {
@@ -43,6 +44,7 @@ impl Run {
             key: key.as_bytes(),
             payload: payload.as_bytes(),
             publisher,
+            at_ms: self.at_ms,
         };
         let json = |v: Option<Vec<u8>>| match v {
             Some(v) => serde_json::from_slice(&v).unwrap(),
@@ -86,6 +88,7 @@ fn cluster() -> Run {
     let mut run = Run {
         c: Controller::default(),
         offset: 0,
+        at_ms: 1_800_000_000_000,
     };
     for (host, mib) in [("a", 4096), ("b", 8192)] {
         let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": mib, "labels": ["ssd"]});
@@ -326,6 +329,61 @@ fn a_machines_facts_are_the_latest_of_its_newest_claim() {
         run.take(VMS, key, &event("a", key, 9, odd), Some(&first))
             .is_err()
     );
+}
+
+/// A machine that is off says nothing. So nothing new goes there once it has
+/// missed two of its reports, and what is there stays.
+#[test]
+fn nothing_new_goes_to_a_machine_that_is_quiet() {
+    let mut run = cluster();
+    let placed = |out: &Out| on(out, To::Answers)[0].1.clone();
+    let on_b = json!({"size_gib": 1, "on": {"machine": "b"}});
+    run.asked("volume/create", "data", on_b.clone());
+    run.asked("vm/create", "old", web());
+    let start = run.at_ms;
+    let says = |run: &mut Run, host: &str, plugins: &[&str]| {
+        for plugin in plugins {
+            let has = json!({"incarnation": INC, "vcpus": 8, "memory_mib": 4096,
+                "labels": ["ssd"], "pool_bytes": 1u64 << 40});
+            let resource = format!("{plugin}.host.{host}");
+            run.said(&format!("obs.{plugin}"), host, &resource, has);
+        }
+    };
+    // `b`, the better one, has said nothing for exactly as long as it may.
+    run.at_ms = start + crate::pick::QUIET_MS;
+    says(&mut run, "a", &["vm-qemu", "storage-local"]);
+    assert_eq!(placed(&run.asked("vm/create", "one", web()))["host"], "b");
+    // Then for a little longer. One of its drivers alone isn't enough.
+    run.at_ms += 1;
+    says(&mut run, "b", &["vm-qemu"]);
+    let two = placed(&run.asked("vm/create", "two", web()));
+    assert_eq!(two["host"], "a");
+    assert_eq!(
+        two["passed"],
+        json!([{"host": "b", "reason": "not heard from for 5 minutes"}])
+    );
+    let volume = placed(&run.asked("volume/create", "more", on_b.clone()));
+    assert_eq!(
+        (&volume["outcome"], &volume["word"]),
+        (&json!("refused"), &json!("no_room"))
+    );
+    // A new VM can't go where its volume is, and a VM that is there can still
+    // be changed: its driver does that when it is back.
+    let mut with_data = web();
+    with_data["disks"] = json!([{"size_gib": 1, "boot": true}, {"volume": "data"}]);
+    let tied = placed(&run.asked("vm/create", "tied", with_data));
+    assert_eq!(tied["word"], "machine_down");
+    let stop = placed(&run.asked("vm/stop", "old", json!({"how": "clean"})));
+    assert_eq!(stop["outcome"], "changed");
+    // A record of a broker whose clock is behind doesn't turn the time back.
+    run.at_ms = start;
+    let three = placed(&run.asked("vm/create", "three", web()));
+    assert_eq!(three["host"], "a");
+    // Back again.
+    run.at_ms = start + crate::pick::QUIET_MS + 2;
+    says(&mut run, "b", &["storage-local"]);
+    let volume = placed(&run.asked("volume/create", "more", on_b));
+    assert_eq!(volume["host"], "b");
 }
 
 #[test]

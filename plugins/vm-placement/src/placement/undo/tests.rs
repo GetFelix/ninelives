@@ -35,6 +35,7 @@ impl Cluster {
                     pool_bytes: 4 << 40,
                     labels: BTreeSet::new(),
                     plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
+                    heard_ms: 0,
                 }),
             });
         }

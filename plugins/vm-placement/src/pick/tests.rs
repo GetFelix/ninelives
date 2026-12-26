@@ -9,6 +9,7 @@ fn machine(vcpus: u32, memory_mib: u64, labels: &[&str]) -> Machine {
         pool_bytes: 1 << 40,
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
         plugins: PLUGINS.iter().map(|p| (*p).to_owned()).collect(),
+        heard_ms: 0,
     }
 }
 
@@ -45,7 +46,7 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
     bare.plugins.remove("storage-local");
     machines.insert("pve-4".to_owned(), bare);
     let labels: BTreeSet<String> = ["ssd".to_owned()].into();
-    let (best, passed) = choose(&machines, &BTreeMap::new(), need(2, 4096), &labels);
+    let (best, passed) = choose(&machines, &BTreeMap::new(), need(2, 4096), &labels, 0);
     assert_eq!(best.as_deref(), Some("pve-2"));
     assert_eq!(
         passed,
@@ -63,7 +64,7 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
             vms: 3,
         },
     );
-    let (best, passed) = choose(&machines, &promised, need(2, 8192), &labels);
+    let (best, passed) = choose(&machines, &promised, need(2, 8192), &labels, 0);
     assert_eq!(best.as_deref(), Some("pve-1"));
     assert_eq!(
         passed.first(),
@@ -76,7 +77,7 @@ fn the_machine_with_most_memory_left_and_why_others_were_passed_over() {
         ))
     );
     // None fits: every machine's reason.
-    let (best, passed) = choose(&machines, &promised, need(16, 1024), &BTreeSet::new());
+    let (best, passed) = choose(&machines, &promised, need(16, 1024), &BTreeSet::new(), 0);
     assert_eq!(best, None);
     assert_eq!(passed.len(), 4);
     assert!(matches!(
@@ -90,7 +91,13 @@ fn ties_go_to_fewer_vms_then_the_first_name() {
     let mut machines = BTreeMap::new();
     machines.insert("b".to_owned(), machine(8, 8192, &[]));
     machines.insert("a".to_owned(), machine(8, 8192, &[]));
-    let (best, _) = choose(&machines, &BTreeMap::new(), need(1, 1024), &BTreeSet::new());
+    let (best, _) = choose(
+        &machines,
+        &BTreeMap::new(),
+        need(1, 1024),
+        &BTreeSet::new(),
+        0,
+    );
     assert_eq!(best.as_deref(), Some("a"));
     let mut promised = BTreeMap::new();
     promised.insert(
@@ -100,6 +107,6 @@ fn ties_go_to_fewer_vms_then_the_first_name() {
             vms: 1,
         },
     );
-    let (best, _) = choose(&machines, &promised, need(1, 1024), &BTreeSet::new());
+    let (best, _) = choose(&machines, &promised, need(1, 1024), &BTreeSet::new(), 0);
     assert_eq!(best.as_deref(), Some("b"));
 }

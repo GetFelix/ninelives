@@ -70,6 +70,9 @@ pub struct Held<C: Connect> {
     /// In the order they were written.
     kept: VecDeque<Kept>,
     bytes: usize,
+    /// Nothing was flushed yet: a run of the service before this one, which
+    /// ended without a word, may have written what the guest flushes now.
+    fresh: bool,
     watch: Arc<Watch>,
     again: (Duration, Duration),
 }
@@ -84,6 +87,7 @@ impl<C: Connect> Held<C> {
             length,
             kept: VecDeque::new(),
             bytes: 0,
+            fresh: true,
             watch: Arc::default(),
             again: AGAIN,
         })
@@ -228,7 +232,11 @@ impl<C: Connect> Disk for Held<C> {
     }
 
     fn flush(&mut self) -> Result<(), u32> {
+        if self.kept.is_empty() && !self.fresh {
+            return Ok(());
+        }
         self.until_done(Remote::flush)?;
+        self.fresh = false;
         self.kept.clear();
         self.bytes = 0;
         Ok(())

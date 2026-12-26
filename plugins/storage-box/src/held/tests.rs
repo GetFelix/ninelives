@@ -208,6 +208,22 @@ fn a_disk_let_go_stops_waiting() {
     assert!(Held::open(to, 1).is_err());
 }
 
+/// A service that ended without a word leaves writes that the next one has to
+/// flush, though it wrote nothing itself.
+#[test]
+fn the_first_flush_always_goes_to_the_box() {
+    let to = a_box(5, 0);
+    let mut disk = Held::open(to.clone(), LENGTH as u64).unwrap();
+    assert_eq!(disk.write(0, b"before"), Ok(()));
+    drop(disk);
+    let mut disk = Held::open(to.clone(), LENGTH as u64).unwrap();
+    assert_eq!(disk.flush(), Ok(()));
+    assert_eq!(&to.0.lock().unwrap().disk[..6], b"before");
+    // With nothing written since, a box that is away is nothing to wait for.
+    let _to = to.with(100);
+    assert_eq!(disk.flush(), Ok(()));
+}
+
 /// What is kept has a limit: a write that would pass it flushes first.
 #[test]
 fn what_is_kept_is_bounded() {

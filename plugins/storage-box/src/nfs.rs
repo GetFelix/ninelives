@@ -315,7 +315,8 @@ impl Share {
             share: self,
             file,
             run: None,
-            unflushed: false,
+            // What a run of the service before this one wrote.
+            unflushed: true,
         })
     }
 

@@ -26,7 +26,8 @@ They aren't deployed yet. Their specs, in the namespace `system`, under the ids 
 | Effects | none | none | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
 | View | `out` | `desired` | `out` | `out` | `update` |
 
-felixd's own admission lets no workload read its decisions, so all but `tunnel` are refused there. With
+felixd's own admission lets no workload read its decisions, so all but `tunnel` are refused
+there. With
 NineLives' own ([#504](https://github.com/GetFelix/ninelives/issues/504)), whose policy
 shares them, they run. The brokers have to record publishers, as for admission: without
 that `vm-placement` takes no driver's word. `apps` also needs a felixd with the alarm, and the

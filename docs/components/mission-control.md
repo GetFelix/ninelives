@@ -163,8 +163,9 @@ is cut keeps what needs attention.
   machines, Volumes, Networks and a page for each of those, Names,
   Requests, Why, Audit (one of its sources), the resource tree and the request
   strip, starts entries from the Library, runs a module of the person's own from
-  Run and stops a program from Programs; every other page says "not available
-  yet" and what it waits for. The web
+  Run, stops a program from Programs, makes a volume, a network or a virtual
+  machine, starts and stops a virtual machine, and attaches and detaches a
+  volume; every other page says "not available yet" and what it waits for. The web
   build, and the sample opened from the first screen, show a fixed sample
   cluster and say so.
 - It never runs on a NineLives machine and is never served by one (S1, S7).
@@ -178,9 +179,13 @@ is cut keeps what needs attention.
   metrics a reader is allowed to see, and nothing it shows is cached past the
   page.
 - It does not write anything fx cannot: `fx run`'s spec through intake, a
-  stop request for one workload, and the machine operations in 0014. In this
-  build the start of a library entry, the run of a module of one's own and the
-  stop of one program are wired up.
+  stop request for one workload, the requests of `fx volume`, `fx network` and
+  `fx vm`, and the machine operations in 0014. In this build the start of a
+  library entry, the run of a module of one's own, the stop of one program and
+  the forms under "Making and changing them" are wired up.
+- It does not delete, grow or reconfigure a virtual machine, a volume or a
+  network, undo a change, or open a console. Those are done with
+  [`fx`](fx.md).
 - It does not invent a look. Colours, type, spacing and radii are the shared
   tokens; the specimen sets the component shapes.
 - It has no users, groups, roles, passwords, second factors or sessions of
@@ -378,7 +383,8 @@ the page says it is not running and shows the rest.
 are things of their own, with a path and a history, and stay when a VM goes
 ([volumes-and-networks.md](volumes-and-networks.md)). What a cluster shows of them,
 and of its virtual machines (`/r/vm`), is under "Virtual machines, volumes and
-networks on a cluster" below. Nothing here makes, attaches or detaches anything yet.
+networks on a cluster" below, and how to make and change them under "Making and
+changing them".
 
 On the sample, a volume's page starts with its state, what that means and the VM it is attached
 to. Under that are its size, the room set aside for it and what is used of it, its
@@ -407,7 +413,7 @@ with the fields of the records they are read from. The pages are drawn from
 what the plugins declare, by `src/pages/resource.rs`.
 
 **Virtual machines, volumes and networks on a cluster.** The lists and the pages come
-from the records that `vm-placement` and the address controller keep, and only read.
+from the records that `vm-placement` and the address controller keep.
 The first look reads each of the two streams from the start, or its last 1,048,576
 records; each later look reads what is new. A cluster has these records once its
 controllers run, which `fx cluster init --programs` starts
@@ -468,6 +474,56 @@ The records do not hold what a VM uses of its CPU and memory, its console, wheth
 the machines hear each other on a network, or any history, so the pages leave these
 out and say so once.
 
+**Making and changing them.** On a cluster, each list and the Run page lead to a form that
+makes a virtual machine, a volume or a network (`/run/vm`, `/run/volume`, `/run/network`).
+A VM's page has Start or Stop, Attach a volume and Detach a volume, and a volume's
+page has Attach or Detach. On the sample the same forms open, and nothing is sent.
+
+Each form checks what `fx` checks before it connects, in the same words, and puts
+each fault at its field. It guesses nothing that `fx` does not: vCPUs, memory and
+the disk have to be given. Beside the form are the request as it will be sent and the
+`fx` command for the same. What only the cluster knows, such as whether a machine
+has room, is the cluster's to say.
+
+Pressing the button sends one request to `sys.intake` in `system`, as you. That takes
+`stream.publish` there and, from admission, the grant for the thing itself, such as
+`vm.create` on `vm:<name>`. The page then waits up to 30 seconds for each of two answers:
+admission's, and that of the controller which carries it out, `vm-placement` or the
+address controller. Each has a link to Why, or the `fx why` command when the app is not
+connected to `system`. A refusal names who refused, the reason and the word for it,
+and for a VM that no machine can take, each machine and why. One request waits for its
+answers at a time. The answer is kept when you go to another page.
+
+An answer is not yet the thing done. After it the machine makes the disk or starts the
+VM, and its page shows what the machine says of it, also when it cannot.
+
+A VM takes a changed disk at its next start. So when you attach a volume to one that runs,
+you choose:
+
+- **At its next start.** One request, and the VM runs on as it is.
+- **Attach and restart.** Three requests, each sent once and only after the step before it was
+  seen:
+
+  1. The app looks first at what would refuse the attach, since a refusal after the stop
+     leaves the VM off. Then it sends the stop, and waits up to three minutes until
+     the VM's machine says that it is off.
+  2. It sends the attach, only if nobody else asked for something about the VM meanwhile. Then
+     it waits up to three minutes until the VM's entry has the new disk. A start before
+     that would boot the VM without it.
+  3. It sends the start.
+
+  If a step is refused, not answered or not seen in time, it ends there. The page says which
+  step it was, how the VM is left and what to press next. Nothing is undone or sent again,
+  so the VM can stay off. The same happens if the app is closed before the start.
+
+Detaching leaves what is on the volume. A VM that runs keeps the volume open until it
+stops, and no other VM can have it before that. The volume that a VM boots from cannot be
+detached.
+
+The forms leave some of what `fx vm create` takes to `fx`: a disk's serial or read-only
+flag when a VM is made, and a boot disk other than the first. Attaching and detaching a network
+is done with `fx` too.
+
 **Requests** (`/activity`) lists the last 50 requests with admission's answers.
 
 **Run on a cluster** leads to the Library and has a form that does what `fx run`
@@ -526,7 +582,9 @@ cluster, add `?state=` and one of `ready`, `empty`, `loading`, `stale`,
 `refused` or `failed` to a page's address in the web build. It is still the
 sample, and still says so.
 
-**Operations (designed, previewed, not sent).** Every operation on a machine
+**Operations.** Creating, starting and stopping a VM, and attaching and detaching a
+volume, which is a reconfigure, are sent from a cluster's pages as described above. The others are
+designed, previewed on the sample and not sent. Every operation on a machine
 or a VM is a request made with the person's own credentials and decided by
 the authority that decides it from the command line
 ([0014](../decisions/0014-mission-control-manages-machines.md) for machines,
@@ -655,8 +713,12 @@ until the reader can check who may read a file there.
 - I2. The web build sends nothing, and links no network client. The desktop
   build connects to the brokers its settings name. It reads, and it writes only
   when the person asks: a request on `sys.intake` that starts an entry of the
-  library (Start), one that stops a program (once confirmed), and, for a module
-  of the person's own (Run), the module to the `modules` cache and one request.
+  library (Start), one that stops a program (once confirmed), one that makes or
+  changes a virtual machine, a volume or a network, and, for a module of the
+  person's own (Run), the module to the `modules` cache and one request. The
+  requests about VMs, volumes and networks go to `sys.intake` in `system`. Attach and
+  restart is the one button that sends more than one request: three at most, each
+  only after the one before it was carried out. No request is ever repeated by itself.
   Submit on the sample's Run is disabled, and nothing is sent while the sample
   is open.
 - I3. One moment for every page. Picking a moment on Cluster or Why changes
@@ -751,6 +813,17 @@ until the reader can check who may read a file there.
 - **The answer to a stop is lost, or does not come in 30 seconds.** The page
   says that the program may have been asked to stop, or was asked, and to look
   under Activity before trying again. It is never sent again by itself.
+- **The answer about a VM, a volume or a network is lost, or does not come in 30
+  seconds.** The page says that the request may have been sent, or that it was accepted and
+  not answered yet, and where to look before asking again. It is never sent again by itself.
+- **`vm-placement` or the address controller does not run.** Admission accepts the request
+  and nobody carries it out. The page says who did not answer, and to see whether it runs.
+- **A restart to attach a volume stops part way.** The page names the step and says how the
+  VM is left: running as before, off without the volume, or off with it. If somebody else starts
+  the VM or changes it meanwhile, nothing more is sent.
+- **The app is closed during a restart.** Nothing more is sent, so the VM can stay off. The
+  form says so before it is sent. The VM's page shows its state when the app is open
+  again, and Start starts it.
 - **It panics, or is closed, while a start waits.** The request is one record,
   so it is there or it is not, and nothing is left half done. Requests shows it, and
   admission's answer, when the app is open again. The lints that deny `unwrap`, `expect`,
@@ -800,6 +873,14 @@ T120). In short:
 - **An audit export with formulas** that run when opened in a spreadsheet:
   every CSV cell that starts with a formula character is prefixed with `'`
   and quoted (I9).
+- **A name or a reason written by somebody else** shows in the forms, among them the VMs and
+  volumes to choose from. It is shown as text with control and direction characters replaced,
+  and a name that cannot be shown as it is cannot be chosen.
+- **A change made on what is no longer so.** Attaching and detaching send the VM's description
+  whole. The request carries `if`, the decision it was made from, so `vm-placement`
+  refuses it if somebody changed the VM since.
+- **A private key pasted into a form** is refused at its field and is not part of the
+  request that is shown. The log keeps every request.
 - **A bulk action as a weapon**: twenty drains are twenty requests, each
   admitted on its own and as a set, so a bulk action never does what the
   same person could not do one at a time.
@@ -832,7 +913,7 @@ T120). In short:
 - I2: the buttons are rendered with `disabled`. `mission-control.yml` lists
   the web build's crates and fails if the reader or a network client is among
   them. In the desktop build a unit test reads the app's source: only
-  `src/starting.rs` and `src/running.rs` may name `ninelives-start`, and neither
+  `src/starting.rs`, `src/running.rs` and `src/changing.rs` may name `ninelives-start`, and none
   may name an upload or a publish of its own. That crate's tests hold it to a
   request on `sys.intake` and a module. The reader's own tests hold it to calls
   that read.
@@ -878,6 +959,14 @@ T120). In short:
   over, and where a decision leads. Those in `src/follow/tests.rs` check that one of
   them that cannot be read changes nothing else. The page script opens every list and
   page in every `?state=`.
+- Making and changing them: tests in `src/changing/tests.rs` hold each form's request to the
+  one `fx` makes of the same input, each fault to its field, and each answer to what is
+  told of it, a lost one among them. Those in `src/changes/tests.rs` hold one request at a time,
+  and what the page says at each step a restart can end at. Those in `tools/start` run the
+  restart against a cluster in memory: each step refused, lost or not seen, and somebody else's request in between, with
+  nothing sent twice. The page script opens each form and each kind of answer by address
+  (`/r/vm/db?state=ask-restart`). Sending from the app to a real cluster with these
+  controllers is not tested.
 - Machines on a cluster: tests in `src/follow/tests.rs` turn a look into the
   pages' machines (draining, an entry that cannot be read, a lost machine and
   its leases). Tests in `src/pages/machines/found.rs` hold the order, the counts

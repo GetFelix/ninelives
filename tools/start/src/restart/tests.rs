@@ -416,9 +416,10 @@ fn it_is_not_started_before_it_has_the_disk() {
     assert!(ended.is_ok(), "{ended:?}");
 
     let (world, _, ended, _) = went(Trouble::Started, |_| {});
-    let (step, other) = why(ended);
-    assert_eq!(step, Step::Disk);
-    assert!(other.contains("somebody else started db"), "{other}");
+    assert!(
+        matches!(ended, Err(Halted::Started(Step::Disk))),
+        "{ended:?}"
+    );
     assert_eq!(world.sent(), ALL[..2]);
 }
 

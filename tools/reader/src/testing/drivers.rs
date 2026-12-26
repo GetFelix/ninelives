@@ -77,12 +77,17 @@ pub fn put_view(system: &mut MemLog, key: &str, entry: Vec<u8>) {
 /// vm-placement's `desired` output keyed `key`, at step `step`; an empty
 /// value deletes it.
 pub fn desired_out(step: u64, key: &str, value: &[u8]) -> Vec<u8> {
+    keyed_out(step, "desired", key, value)
+}
+
+/// A controller's output `name` keyed `key`, at step `step`.
+pub fn keyed_out(step: u64, name: &str, key: &str, value: &[u8]) -> Vec<u8> {
     let header = OutputHeader {
         input_offset: step,
         index: 0,
     };
     let addressed = Addressed {
-        name: "desired",
+        name,
         key: Some(key.as_bytes()),
         payload: value,
     };

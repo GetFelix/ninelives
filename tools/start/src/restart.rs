@@ -78,6 +78,29 @@ pub enum Halted {
     Stopped(Step, Stopped),
     /// What the step waited for or looked at was not so. It sent nothing.
     Seen(Step, String),
+    /// Somebody else started the VM while the step waited.
+    Started(Step),
+}
+
+/// Why a wait ended.
+enum Ended {
+    So(String),
+    Started,
+}
+
+impl From<String> for Ended {
+    fn from(why: String) -> Ended {
+        Ended::So(why)
+    }
+}
+
+impl Ended {
+    fn at(self, step: Step) -> Halted {
+        match self {
+            Ended::So(why) => Halted::Seen(step, why),
+            Ended::Started => Halted::Started(step),
+        }
+    }
 }
 
 /// Whether the controller did what `sent` asks for.
@@ -116,7 +139,7 @@ pub async fn attach<L: Log, D: Log, R: Requests>(
     let stop = ask(control, intake, Step::Stop, &vm_stop(vm), waits, &mut tell).await?;
     off(control, drivers, vm, waits.off)
         .await
-        .map_err(seen(Step::Off))?;
+        .map_err(|ended| ended.at(Step::Off))?;
     tell(Step::Off, None);
 
     let now = volumes.more(control).await.map_err(crate::vm::read);
@@ -134,7 +157,7 @@ pub async fn attach<L: Log, D: Log, R: Requests>(
     };
     disk(control, drivers, vm, volume, &mut volumes, from, waits.disk)
         .await
-        .map_err(seen(Step::Disk))?;
+        .map_err(|ended| ended.at(Step::Disk))?;
     tell(Step::Disk, None);
 
     ask(
@@ -272,7 +295,7 @@ async fn off<L: Log, D: Log>(
     drivers: &D,
     vm: &str,
     wait: Duration,
-) -> Result<(), String> {
+) -> Result<(), Ended> {
     let mut was_off = false;
     let mut last = "its machine still says that it runs".to_owned();
     let until = Instant::now().checked_add(wait);
@@ -282,7 +305,7 @@ async fn off<L: Log, D: Log>(
                 let wanted = wants(vm, found.as_ref())?;
                 // The view follows the answer, so it can say on for a moment.
                 if wanted.on && was_off {
-                    return Err(format!("somebody else started {vm}"));
+                    return Err(Ended::Started);
                 }
                 was_off = !wanted.on;
                 let its = found.as_ref().and_then(|r| {
@@ -294,7 +317,7 @@ async fn off<L: Log, D: Log>(
                 }
             }
             // It is not this moment's trouble when the token is refused.
-            Err(why @ ReadError::Refused(_)) => return Err(said(why)),
+            Err(why @ ReadError::Refused(_)) => return Err(said(why).into()),
             Err(why) => last = said(why),
         }
         pause(until, wait, &last).await?;
@@ -311,13 +334,13 @@ async fn disk<L: Log, D: Log>(
     volumes: &mut Volumes,
     from: u64,
     wait: Duration,
-) -> Result<(), String> {
+) -> Result<(), Ended> {
     let mut last = "its machine does not have it ready yet".to_owned();
     let until = Instant::now().checked_add(wait);
     loop {
         match volumes.more(control).await {
             Ok(()) => {}
-            Err(why @ ReadError::Refused(_)) => return Err(said(why)),
+            Err(why @ ReadError::Refused(_)) => return Err(said(why).into()),
             Err(why) => last = said(why),
         }
         let record = volumes.volumes.get(volume);
@@ -326,13 +349,13 @@ async fn disk<L: Log, D: Log>(
             Ok(found) => {
                 let wanted = wants(vm, found.as_ref())?;
                 if wanted.on {
-                    return Err(format!("somebody else started {vm}"));
+                    return Err(Ended::Started);
                 }
                 if its.is_some_and(|v| wanted.disks.iter().any(|d| d.id == v.id)) {
                     return Ok(());
                 }
             }
-            Err(why @ ReadError::Refused(_)) => return Err(said(why)),
+            Err(why @ ReadError::Refused(_)) => return Err(said(why).into()),
             Err(why) => last = said(why),
         }
         let of_volume = record
@@ -341,7 +364,7 @@ async fn disk<L: Log, D: Log>(
         let of_vm = volumes.vms.get(vm).filter(|f| f.at > from);
         let of_vm = of_vm.and_then(|f| f.value.as_ref().ok()?.refused.as_deref());
         if let Some(why) = of_volume.or(of_vm) {
-            return Err(format!("its machine says: {why}"));
+            return Err(format!("its machine says: {why}").into());
         }
         pause(until, wait, &last).await?;
     }

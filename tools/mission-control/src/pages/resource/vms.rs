@@ -1,10 +1,12 @@
-//! A cluster's virtual machines, from the records of them. It reads only.
+//! A cluster's virtual machines, from the records of them.
 
 use dioxus::prelude::*;
 
+use super::change::{Came, Opened, Opening, Opens, Picks, use_opening};
 use super::link;
 use super::shared::{Led, Machines, OnMachine, WhyByFx, size};
 use crate::Route;
+use crate::changes::{Ask, Noun};
 use crate::data::thousands;
 use crate::feed::{Feed, Notice};
 use crate::networks::Lease;
@@ -161,7 +163,13 @@ pub(super) fn Vms() -> Element {
     let problems = all.iter().any(|v| problem(v).is_some());
     let nothing_read = look.vms.is_some() && all.is_empty() && !look.left_out.is_empty();
     rsx! {
-        PageHead { title: "Virtual machines".to_string(), lede }
+        PageHead {
+            title: "Virtual machines".to_string(),
+            lede,
+            actions: rsx! {
+                Link { class: "btn", to: Route::Create { noun: "vm".to_string() }, "Make one" }
+            },
+        }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
@@ -228,16 +236,25 @@ pub(super) fn Vms() -> Element {
 pub(super) fn One(name: String) -> Element {
     let feed = use_context::<Feed>();
     let look = look(&feed);
-    let back = rsx! {
-        Link { class: "btn", to: Route::Resources { noun: "vm".to_string() }, "All virtual machines" }
-    };
     let all = look.vms.clone().unwrap_or_default();
     let found = all.into_iter().find(|v| v.name == name);
+    let opening = use_opening(Noun::Vm, &name);
+    let back = rsx! {
+        if let Some(vm) = &found {
+            Buttons { vm: vm.clone(), opening }
+        }
+        Link { class: "btn", to: Route::Resources { noun: "vm".to_string() }, "All virtual machines" }
+    };
     rsx! {
         PageHead { title: name.clone(), lede: "One virtual machine.".to_string(), actions: back }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
+        if let Some(vm) = &found {
+            Changes { vm: vm.clone(), opening }
+        }
+        // It outlives the VM's page: what was asked may be why it is gone.
+        Came { noun: Noun::Vm, name: name.clone() }
         match &found {
             None if look.vms.is_none() => rsx! {},
             None => rsx! {
@@ -268,6 +285,85 @@ pub(super) fn One(name: String) -> Element {
             left_out: look.left_out.clone(),
             machines_read: look.machines.read || found.as_ref().is_none_or(|v| v.host().is_none()),
         }
+    }
+}
+
+/// What to ask of its power: the other of what is wanted, or either when that
+/// is not known.
+fn powers(vm: &Vm) -> Vec<(Ask, &'static str)> {
+    let on = wants(vm).map(|w| w.on);
+    let vm = || vm.name.clone();
+    let mut out = Vec::new();
+    if on != Some(false) {
+        out.push((Ask::Stop { vm: vm() }, "Stop"));
+    }
+    if on != Some(true) {
+        out.push((Ask::Start { vm: vm() }, "Start"));
+    }
+    out
+}
+
+#[component]
+fn Buttons(vm: Vm, opening: Opening) -> Element {
+    let attach = Ask::Attach {
+        volume: String::new(),
+        vm: vm.name.clone(),
+        serial: String::new(),
+        restart: false,
+    };
+    let detach = Ask::Detach {
+        volume: String::new(),
+        vm: vm.name.clone(),
+    };
+    rsx! {
+        // By place, so that the one that was pressed keeps the focus when what
+        // is wanted turns about.
+        for (i , (ask , label)) in powers(&vm).into_iter().enumerate() {
+            Opens { key: "{i}", opening, ask, label }
+        }
+        Opens { opening, ask: attach, label: "Attach a volume" }
+        Opens { opening, ask: detach, label: "Detach a volume" }
+    }
+}
+
+/// The volumes that `vm` can be given: those that no VM has, on its machine or
+/// on none yet.
+fn free(vm: &Vm, volumes: &Kept) -> Vec<String> {
+    let near = |host: Option<&str>| host.is_none() || vm.host().is_none() || host == vm.host();
+    let can = volumes.volumes.iter().filter(|e| {
+        let record = e.record.as_ref();
+        record.is_ok_and(|r| r.vm.is_none() && !r.deleting && near(r.host.as_deref()))
+    });
+    can.map(|e| e.name.clone()).collect()
+}
+
+/// The volumes that can be taken from `vm`: all but the one it boots from.
+fn has(vm: &Vm, volumes: &Kept) -> Vec<String> {
+    let boots = |id: &str| wants(vm).is_some_and(|w| w.disks.iter().any(|d| d.boot && d.id == id));
+    let its = volumes.volumes.iter().filter(|e| {
+        let record = e.record.as_ref();
+        record.is_ok_and(|r| r.vm.as_deref() == Some(vm.name.as_str()) && !boots(&r.id))
+    });
+    its.map(|e| e.name.clone()).collect()
+}
+
+#[component]
+fn Changes(vm: Vm, opening: Opening) -> Element {
+    let feed = use_context::<Feed>();
+    let read = feed.volumes.read();
+    let kept = read.value().cloned().unwrap_or_default();
+    let names = match opening.shown() {
+        Some(Ask::Detach { .. }) => has(&vm, &kept),
+        _ => free(&vm, &kept),
+    };
+    let picks = Picks {
+        names,
+        whole: read.current() && kept.left_out().is_empty(),
+    };
+    let on = wants(&vm).is_some_and(|w| w.on);
+    let running: Vec<String> = on.then(|| vm.name.clone()).into_iter().collect();
+    rsx! {
+        Opened { opening, noun: Noun::Vm, picks, running }
     }
 }
 
@@ -625,6 +721,29 @@ mod tests {
         let db = disks(&named("db"), Some(&kept));
         assert_eq!(db[0].volume.as_deref(), Some("ledger"));
         assert!(db[0].says.starts_with("detached"));
+    }
+
+    #[test]
+    fn only_what_is_not_so_is_asked_of_its_power() {
+        let labels = |name: &str| {
+            let all = powers(&named(name)).into_iter();
+            all.map(|(_, label)| label).collect::<Vec<_>>()
+        };
+        assert_eq!(labels("db"), ["Stop"]);
+        assert_eq!(labels("batch"), ["Start"]);
+        // What is wanted of it was not read.
+        assert_eq!(labels("files"), ["Stop", "Start"]);
+    }
+
+    #[test]
+    fn a_vm_is_offered_the_volumes_it_can_have() {
+        let kept = kept::sample();
+        // On its machine, and on none yet. Not the one that is being deleted.
+        assert_eq!(free(&named("db"), &kept), ["cold-store", "reports"]);
+        assert_eq!(free(&named("ci"), &kept), ["cold-store"]);
+        // It boots from its only one.
+        assert_eq!(has(&named("db"), &kept), [""; 0]);
+        assert_eq!(has(&named("files"), &kept), ["photos"]);
     }
 
     #[test]

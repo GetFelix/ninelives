@@ -1,7 +1,7 @@
 //! Checks a module of one's own and asks a cluster to run it, as the person
-//! using the app. In the desktop build only. With src/starting.rs, the only
-//! file that names `ninelives-start` (I2). The request and the checks against
-//! the cluster are `fx run`'s. The module is read and not compiled, so the
+//! using the app. In the desktop build only. With src/starting.rs and
+//! src/changing.rs, the only files that name `ninelives-start` (I2). The
+//! request and the checks against the cluster are `fx run`'s. The module is read and not compiled, so the
 //! cluster is the first to run it.
 
 use std::cell::RefCell;

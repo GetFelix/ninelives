@@ -9,6 +9,9 @@ mod alerts;
 mod audit;
 #[cfg(all(feature = "desktop", unix))]
 mod auditing;
+mod changes;
+#[cfg(all(feature = "desktop", unix))]
+mod changing;
 mod chart;
 mod connect;
 mod data;
@@ -228,6 +231,8 @@ fn App() -> Element {
     use_context_provider(|| stopper);
     let runner = run::use_runner(cluster);
     use_context_provider(|| runner);
+    let changer = changes::use_changer(cluster);
+    use_context_provider(|| changer);
     let font = format!(
         "@font-face{{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('{INTER}') format('woff2')}}"
     );

@@ -104,6 +104,19 @@ PAGES = [
     ("/run", "/run?state=run-denied", "run-denied-own"),
     ("/run", "/run?state=run-accepted", "run-accepted-own"),
     ("/run/:noun", "/run/vm", "run-vm"),
+    # The forms that make a resource on a cluster, and what becomes of the
+    # request (src/changes.rs).
+    ("/run/:noun", "/run/volume?state=ready", "make-volume"),
+    ("/run/:noun", "/run/network?state=ready", "make-network"),
+    ("/run/:noun", "/run/vm?state=ready", "make-vm"),
+    ("/run/:noun", "/run/vm?state=ask-filled", "make-vm-filled"),
+    ("/run/:noun", "/run/volume?state=ask-volume-asking", "make-volume-asking"),
+    ("/run/:noun", "/run/volume?state=ask-volume-made", "make-volume-made"),
+    ("/run/:noun", "/run/network?state=ask-network-made", "make-network-made"),
+    ("/run/:noun", "/run/network?state=ask-network-refused", "make-network-refused"),
+    ("/run/:noun", "/run/vm?state=ask-vm-refused", "make-vm-refused"),
+    ("/run/:noun", "/run/vm?state=ask-vm-maybe", "make-vm-maybe"),
+    ("/run/:noun", "/run/vm?state=ask-vm-made", "make-vm-made"),
     ("/activity", "/activity", "activity"),
     ("/stats", "/stats", "stats"),
     ("/machines?:view", "/machines", "machines"),
@@ -187,6 +200,16 @@ PAGES = [
     ("/r/:noun/:name", "/r/vm/batch?state=ready", "vm-ready-stopped"),
     ("/r/:noun/:name", "/r/vm/legacy?state=ready", "vm-ready-unreadable"),
     ("/r/:noun/:name", "/r/vm/no-such-vm?state=ready", "vm-ready-unknown"),
+    # What is opened from a page, and what becomes of it (src/changes.rs).
+    ("/r/:noun/:name", "/r/vm/db?state=ask-stop", "vm-stop"),
+    ("/r/:noun/:name", "/r/vm/batch?state=ask-start", "vm-start"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-attach", "vm-attach"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-restart", "vm-attach-restart"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-detach", "vm-detach"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-attached", "vm-attached"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-restarting", "vm-restarting"),
+    ("/r/:noun/:name", "/r/vm/db?state=ask-halted", "vm-halted"),
+    ("/r/:noun/:name", "/r/volume/reports?state=ask-attach", "volume-attach"),
     ("/r/:noun/:name", "/r/vm/db?state=empty", "vm-empty"),
     ("/r/:noun/:name", "/r/vm/db?state=loading", "vm-loading"),
     ("/r/:noun/:name", "/r/vm/db?state=stale", "vm-stale"),
@@ -570,8 +593,9 @@ def state_problems(address: str, text: str, moment: str) -> list[str]:
     # The Run form's states are drawn over the whole sample (src/run.rs).
     if state.startswith("run-"):
         return []
-    # How a start stands, on a cluster that answers (src/start.rs).
-    if state.startswith("start-"):
+    # How a start (src/start.rs) or a change of a resource (src/changes.rs)
+    # stands, on a cluster that answers.
+    if state.startswith(("start-", "ask-")):
         state = "ready"
     wrong = [t for t in SAMPLE_ONLY if t in text]
     if state not in ("ready", "stale"):

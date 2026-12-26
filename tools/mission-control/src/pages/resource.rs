@@ -5,14 +5,19 @@
 //! admission's grant check; nothing is sent in this build.
 //!
 //! These draw the sample. A cluster's virtual machines, volumes and networks
-//! have pages of their own, one module each.
+//! have pages of their own, one module each, and `make` and `change` are the
+//! forms that ask for them.
 
+mod change;
+mod make;
 mod networks;
 mod shared;
 mod vms;
 mod volumes;
 
 use dioxus::prelude::*;
+
+pub(super) use make::Make;
 
 use super::PageHead;
 use crate::Route;
@@ -146,10 +151,13 @@ pub(crate) fn Resource(noun: String, name: String) -> Element {
     if use_context::<Feed>().whole {
         rsx! { SampleOne { noun, name } }
     } else {
-        match noun.as_str() {
-            "vm" => rsx! { vms::One { name } },
-            "network" => rsx! { networks::One { name } },
-            _ => rsx! { volumes::Volume { name } },
+        rsx! {
+            // The key closes what was opened on the page of another one.
+            match noun.as_str() {
+                "vm" => rsx! { vms::One { key: "{name}", name } },
+                "network" => rsx! { networks::One { key: "{name}", name } },
+                _ => rsx! { volumes::Volume { key: "{name}", name } },
+            }
         }
     }
 }

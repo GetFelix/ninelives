@@ -225,6 +225,8 @@ fn a_request_is_felixds_typed_form() {
     );
     request.seen = Some(41);
     let encoded: serde_json::Value = serde_json::from_slice(&request.encode()).unwrap();
+    let shown: serde_json::Value = serde_json::from_str(&request.shown()).unwrap();
+    assert_eq!(shown, encoded);
     assert_eq!(encoded["if"], 41);
     assert_eq!(json_of(&request)["if"], 41);
 }
@@ -422,4 +424,21 @@ fn a_type_no_controller_carries_out_is_not_sent() {
     };
     assert!(format!("{why}").contains("no controller"));
     assert!(control.intake.borrow().is_empty());
+}
+
+#[test]
+fn an_answer_names_its_machine_and_those_passed_over() {
+    let answer = |json| Answer {
+        at: 9,
+        outcome: "placed".to_owned(),
+        word: None,
+        reason: None,
+        json,
+    };
+    let placed = answer(json!({"host": "node-2",
+        "passed": [{"host": "node-1", "reason": "1 GiB free"}, {"reason": 3}]}));
+    assert_eq!(placed.host(), Some("node-2"));
+    assert_eq!(placed.passed(), [("node-1", "1 GiB free"), ("", "")]);
+    let bare = answer(json!({}));
+    assert_eq!((bare.host(), bare.passed().len()), (None, 0));
 }

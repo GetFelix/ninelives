@@ -2,13 +2,18 @@
 //! create action declares and whose fields come from the request type's
 //! schema (`form` in the widget set; #334). Plan shows the request and
 //! admission's answer before Submit, which is off in this build.
+//!
+//! This is the sample's. On a cluster the forms are in `resource/make.rs`.
 
 use dioxus::prelude::*;
 
 use super::PageHead;
+use super::resource::Make;
 use crate::Route;
 use crate::access::Act;
+use crate::changes::Noun;
 use crate::data;
+use crate::feed::Feed;
 use crate::plugins;
 use crate::teams::Session;
 use crate::ui::{Panel, Scroll, capitalize};
@@ -16,6 +21,20 @@ use crate::wizard::{self, Input};
 
 #[component]
 pub(crate) fn Create(noun: String) -> Element {
+    let made = Noun::named(&noun).filter(|_| !use_context::<Feed>().whole);
+    match made {
+        Some(noun) => rsx! {
+            // Its key begins another form for another noun.
+            for noun in [noun] {
+                Make { key: "{noun.noun()}", noun }
+            }
+        },
+        None => rsx! { Sample { noun } },
+    }
+}
+
+#[component]
+fn Sample(noun: String) -> Element {
     let session = use_context::<Signal<Session>>();
     let all = plugins::sample();
     let found = plugins::by_noun(&all, &noun)

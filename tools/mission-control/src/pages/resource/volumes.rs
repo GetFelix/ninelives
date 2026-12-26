@@ -1,14 +1,17 @@
-//! A cluster's volumes, from the records of them. It reads only.
+//! A cluster's volumes, from the records of them.
 
 use dioxus::prelude::*;
 
+use super::change::{Came, Opened, Opening, Opens, Picks, use_opening};
 use super::link;
 use super::shared::{Led, Machines, OnMachine, WhyByFx, size};
 use crate::Route;
+use crate::changes::{Ask, Noun};
 use crate::feed::Feed;
 use crate::pages::PageHead;
 use crate::plugins::dot;
 use crate::ui::{Panel, ReadNotice, Scroll};
+use crate::vms::{self, Vm};
 use crate::volumes::kept::{Entry, Kept, Record};
 
 /// Said once on each of these pages.
@@ -140,7 +143,13 @@ pub(super) fn Volumes() -> Element {
     let problems = all.iter().any(|e| problem(e).is_some());
     let nothing_read = look.volumes.is_some() && all.is_empty() && !kept.left_out().is_empty();
     rsx! {
-        PageHead { title: "Volumes".to_string(), lede }
+        PageHead {
+            title: "Volumes".to_string(),
+            lede,
+            actions: rsx! {
+                Link { class: "btn", to: Route::Create { noun: "volume".to_string() }, "Make one" }
+            },
+        }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
@@ -208,20 +217,80 @@ pub(super) fn Volumes() -> Element {
     }
 }
 
+/// What can be asked for a volume: to give it to a VM, or to take it back from
+/// the one that has it.
+fn hand(name: &str, record: &Record) -> Option<(Ask, &'static str)> {
+    let volume = name.to_string();
+    match (&record.vm, record.deleting) {
+        (_, true) => None,
+        (Some(vm), _) => {
+            let vm = vm.clone();
+            Some((Ask::Detach { volume, vm }, "Detach"))
+        }
+        (None, _) => Some((
+            Ask::Attach {
+                volume,
+                vm: String::new(),
+                serial: String::new(),
+                restart: false,
+            },
+            "Attach",
+        )),
+    }
+}
+
+/// The VMs that can have a volume that is on `host`, and those wanted on.
+#[component]
+fn Changes(record: Record, opening: Opening) -> Element {
+    let feed = use_context::<Feed>();
+    let (placed, runs) = (feed.placed.read(), feed.runs.read());
+    let all = vms::joined(placed.value(), runs.value());
+    let near = |vm: &&Vm| {
+        let host = record.host.as_deref();
+        host.is_none() || vm.host().is_none() || vm.host() == host
+    };
+    let on = |vm: &&Vm| {
+        let wants = vm.run.as_ref().and_then(vms::Run::wants);
+        wants.is_some_and(|w| w.on)
+    };
+    let named = |vm: &Vm| vm.name.clone();
+    let picks = Picks {
+        names: all.iter().filter(near).map(named).collect(),
+        whole: placed.current()
+            && runs.current()
+            && vms::left_out(placed.value(), runs.value()).is_empty(),
+    };
+    let running = all.iter().filter(on).map(named).collect();
+    rsx! {
+        Opened { opening, noun: Noun::Volume, picks, running }
+    }
+}
+
 #[component]
 pub(super) fn Volume(name: String) -> Element {
     let look = look(&use_context::<Feed>());
-    let back = rsx! {
-        Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
-    };
     let kept = look.volumes.clone().unwrap_or_default();
     let found = kept.volumes.iter().find(|e| e.name == name).cloned();
+    let opening = use_opening(Noun::Volume, &name);
+    let ask = found
+        .as_ref()
+        .and_then(|e| hand(&name, e.record.as_ref().ok()?));
+    let back = rsx! {
+        if let Some((ask, label)) = ask {
+            Opens { opening, ask, label }
+        }
+        Link { class: "btn", to: Route::Resources { noun: "volume".to_string() }, "All volumes" }
+    };
     let (machines, stale) = (&look.machines, look.volumes_stale);
     rsx! {
         PageHead { title: name.clone(), lede: "One volume.".to_string(), actions: back }
         for notice in look.notices.iter() {
             ReadNotice { key: "{notice.title}", notice: Some(notice.clone()) }
         }
+        if let Some(Entry { record: Ok(r), .. }) = &found {
+            Changes { record: r.clone(), opening }
+        }
+        Came { noun: Noun::Volume, name: name.clone() }
         match &found {
             None if look.volumes.is_none() => rsx! {},
             None => rsx! {
@@ -316,6 +385,17 @@ mod tests {
     fn named(name: &str) -> Entry {
         let all = kept::sample().volumes;
         all.into_iter().find(|e| e.name == name).unwrap()
+    }
+
+    #[test]
+    fn a_volume_is_given_or_taken_back_and_neither_once_it_goes() {
+        let label = |name: &str| {
+            let entry = named(name);
+            hand(name, &entry.record.unwrap()).map(|(_, label)| label)
+        };
+        assert_eq!(label("reports"), Some("Attach"));
+        assert_eq!(label("ledger"), Some("Detach"));
+        assert_eq!(label("attic"), None);
     }
 
     #[test]

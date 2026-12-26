@@ -245,8 +245,9 @@ pub(crate) enum State {
 
 impl State {
     pub(crate) fn named(name: &str) -> Option<State> {
-        // How a start stands (src/start.rs), on a cluster that answers.
-        if name.starts_with("start-") {
+        // How a start (src/start.rs) or a change of a resource (src/changes.rs)
+        // stands, on a cluster that answers.
+        if name.starts_with("start-") || name.starts_with("ask-") {
             return Some(State::Ready);
         }
         Some(match name {

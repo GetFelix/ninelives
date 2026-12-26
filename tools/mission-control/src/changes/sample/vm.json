@@ -1,0 +1,21 @@
+{
+  "body": {
+    "disks": [
+      {
+        "boot": true,
+        "image": "getfelix/debian-13",
+        "size_gib": 40
+      }
+    ],
+    "memory_mib": 4096,
+    "nics": [
+      {
+        "network": "backend"
+      }
+    ],
+    "vcpus": 2
+  },
+  "format": 2,
+  "key": "mail-2",
+  "type": "ninelives:vm/create@1"
+}

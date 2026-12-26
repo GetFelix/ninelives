@@ -64,7 +64,9 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Audit {} => {
             return None;
         }
-        Route::Resources { noun } | Route::Resource { noun, .. } if resource::live(noun) => {
+        Route::Resources { noun } | Route::Resource { noun, .. } | Route::Create { noun }
+            if resource::live(noun) =>
+        {
             return None;
         }
         Route::Cluster {} => (
@@ -79,11 +81,7 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
             "Stats",
             "It shows the last day, and no collector keeps that yet.",
         ),
-        Route::Create { .. } => (
-            "Resources",
-            "Virtual machines, volumes and networks cannot be made from here yet.",
-        ),
-        Route::Resources { .. } | Route::Resource { .. } => (
+        Route::Resources { .. } | Route::Resource { .. } | Route::Create { .. } => (
             "Resources",
             "A cluster keeps virtual machines, volumes and networks, and nothing by this name.",
         ),
@@ -160,13 +158,14 @@ fn PageHead(
 mod tests {
     use super::*;
 
-    fn pages_of(noun: &str) -> [Route; 2] {
+    fn pages_of(noun: &str) -> [Route; 3] {
         let noun = noun.to_string();
         let one = Route::Resource {
             noun: noun.clone(),
             name: "pgdata".to_string(),
         };
-        [Route::Resources { noun }, one]
+        let list = Route::Resources { noun: noun.clone() };
+        [list, one, Route::Create { noun }]
     }
 
     #[test]
@@ -179,15 +178,11 @@ mod tests {
     }
 
     #[test]
-    fn a_clusters_resources_have_pages_and_none_can_be_made_there() {
+    fn a_clusters_resources_have_pages_and_can_be_made_there() {
         for noun in ["vm", "volume", "network"] {
             for route in pages_of(noun) {
                 assert_eq!(waits(&route), None, "{route:?}");
             }
         }
-        let create = Route::Create {
-            noun: "volume".to_string(),
-        };
-        assert!(waits(&create).unwrap().1.contains("cannot be made"));
     }
 }

@@ -151,6 +151,18 @@ fn OnCluster() -> Element {
                 }
             }
         }
+        Panel { title: "Virtual machines, volumes and networks",
+            p { style: "margin-top:0", "Each is made from a form, which shows the request before it is sent." }
+            div { class: "actions",
+                for (noun , label) in [
+                    ("vm", "Make a virtual machine"),
+                    ("volume", "Make a volume"),
+                    ("network", "Make a network"),
+                ] {
+                    Link { key: "{noun}", class: "btn", to: crate::Route::Create { noun: noun.to_string() }, "{label}" }
+                }
+            }
+        }
         Own {}
         Asked {}
     }

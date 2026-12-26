@@ -1,11 +1,12 @@
 //! A cluster's networks and the addresses on them, from the records of them.
-//! It reads only.
 
 use dioxus::prelude::*;
 
+use super::change::Came;
 use super::link;
 use super::shared::{Led, WhyByFx};
 use crate::Route;
+use crate::changes::Noun;
 use crate::feed::Feed;
 use crate::networks::kept::{Entry, Kept};
 use crate::networks::{Lease, Network};
@@ -112,7 +113,13 @@ pub(super) fn Networks() -> Element {
     let problems = all.iter().any(|e| problem(e, &kept).is_some());
     let nothing_read = look.networks.is_some() && all.is_empty() && !kept.left_out().is_empty();
     rsx! {
-        PageHead { title: "Networks".to_string(), lede }
+        PageHead {
+            title: "Networks".to_string(),
+            lede,
+            actions: rsx! {
+                Link { class: "btn", to: Route::Create { noun: "network".to_string() }, "Make one" }
+            },
+        }
         ReadNotice { notice: look.notice.clone() }
         if nothing_read {
             p { "No network was found in what was read." }
@@ -178,6 +185,7 @@ pub(super) fn One(name: String) -> Element {
     rsx! {
         PageHead { title: name.clone(), lede: "One network.".to_string(), actions: back }
         ReadNotice { notice: look.notice.clone() }
+        Came { noun: Noun::Network, name: name.clone() }
         match &found {
             None if look.networks.is_none() => rsx! {},
             None => rsx! {

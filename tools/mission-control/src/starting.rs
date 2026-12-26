@@ -1,6 +1,6 @@
 //! Starts an entry and stops a program on a cluster, as the person using the
-//! app. In the desktop build only. With src/running.rs, the only file that
-//! names `ninelives-start` (I2).
+//! app. In the desktop build only. With src/running.rs and src/changing.rs, the
+//! only files that name `ninelives-start` (I2).
 //!
 //! It never uploads an entry's module: a cluster without it says so, and
 //! `fx library start --module` puts it there.
@@ -438,9 +438,10 @@ mod tests {
         "Felix::over",
     ];
 
-    /// The rest of the app reads. This file asks for a start or a stop, and
+    /// The rest of the app reads. This file asks for a start or a stop,
     /// running.rs for a run of the person's own module, which `ninelives-start`
-    /// uploads. Neither names a write.
+    /// uploads, and changing.rs for typed requests about virtual machines,
+    /// volumes and networks. None names a write.
     #[test]
     fn i2_nothing_else_in_the_app_can_write() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -453,7 +454,12 @@ mod tests {
                     dirs.push(path);
                     continue;
                 }
-                let asks = ["src/starting.rs", "src/running.rs"];
+                let asks = [
+                    "src/starting.rs",
+                    "src/running.rs",
+                    "src/changing.rs",
+                    "src/changing/tests.rs",
+                ];
                 if path.extension().is_none_or(|e| e != "rs")
                     || asks.iter().any(|f| path.ends_with(f))
                 {
@@ -470,6 +476,7 @@ mod tests {
         for (file, source) in [
             ("starting.rs", include_str!("starting.rs")),
             ("running.rs", include_str!("running.rs")),
+            ("changing.rs", include_str!("changing.rs")),
         ] {
             let own = source.split("#[cfg(test)]").next().unwrap_or_default();
             for name in ["put_module", "publish", "cache_put", "Submitter"] {

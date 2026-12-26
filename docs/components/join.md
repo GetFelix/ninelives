@@ -335,6 +335,9 @@ from its registry, never taken from the request.
 | Disk driver client | cluster | URI `felix:principal:<storage-local principal>` | client | storage-local (worker) | `client.pem`, `client.key` |
 | Guest DHCP client | cluster | URI `felix:principal:<guest-dhcp principal>` | client | guest-dhcp (worker) | `client.pem`, `client.key` |
 | System felixd client | cluster | URI `felix:principal:<felixd-system principal>` | client | felixd-system (core) | `client.pem`, `client.key` |
+| VM console client | cluster | URI `felix:principal:<vm-console principal>` | client | vm-console (worker) | `client.pem`, `client.key` |
+| Links client | cluster | URI `felix:principal:<links principal>` | client | links (storage) | `client.pem`, `client.key` |
+| Apps client | cluster | URI `felix:principal:<apps principal>` | client | apps (core) | `client.pem`, `client.key` |
 
 A worker holds a storage peer certificate because the VMs, and so their
 disks' copies, run on workers, and every worker image carries the
@@ -343,8 +346,8 @@ storage-replicated plugin; core and storage machines hold none
 the plugin's service the `credentials/storage-replicated/` directory the
 join writes into.
 
-`nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp` and the drivers of
-vm-qemu and storage-local each reach Felix as a principal of their own, as 0009 has it, so
+`nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp`, `nl-vm-console`, `nl-links`,
+`nl-apps` and the drivers of vm-qemu and storage-local each reach Felix as a principal of their own, as 0009 has it, so
 each has a client certificate. What
 `nl-credentials` signs with is a second one, under a root that signs nothing
 else, so that whether a statement comes from a core machine is a question of
@@ -744,7 +747,7 @@ bytes. Tag 10, repeated 0 to 32 times, names strictly increasing, is one
 letter then uppercase letters, digits and underscores, and a value of 0 to
 1023 printable ASCII bytes. Tags 9 and 10 are the only fields that repeat.
 Tag 12, optional, after the storage root, is a founding core member's
-bootstrap seed, 1 to 16384 bytes of printable ASCII JSON, installed as
+bootstrap seed, 1 to 24576 bytes of printable ASCII JSON, installed as
 `credentials/form/seed.json`, where only `nl-form` reads it
 ([formation](formation.md#the-cluster-tenant)).
 Tag 13, optional, is the People root, one DER certificate of 1 to
@@ -1003,10 +1006,12 @@ so formation grants felixd's node role to `group:<iss>#felixd` once, and the
 operator's token command grants `node.manage` over `node:<id>` to
 `group:<iss>#node-<id>`, through a role of that node's own, when it creates
 a storage or core token ([formation](formation.md#a-storage-machine-joined-after-formation)).
-A worker's two drivers have the same need: felixd takes a driver's word for the
+A worker's `nl-vm-console` and its two drivers have the same need. What people type
+at a VM's console is for the machine that runs the VM. And felixd takes a driver's word for the
 machine whose claim it holds, `<id>.vm-qemu` or `<id>.storage-local`, so no
-machine may hold another's. A driver is in the group of its service, and in
-`<service>-node-<id>`, to which the token command grants that one claim. Only a
+machine may hold another's. Each is in the group of its service, and in
+`<service>-node-<id>`, to which the token command grants that one claim, or the
+console streams that begin with the machine's id. Only a
 broker's group begins with `node-`, so a machine called `w1-vm-qemu` shares none
 with the driver of `w1`.
 

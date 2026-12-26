@@ -85,6 +85,9 @@ impl Machine {
             Service::StorageLocal => Kind::StorageLocalClient,
             Service::GuestDhcp => Kind::GuestDhcpClient,
             Service::FelixdSystem => Kind::FelixdSystemClient,
+            Service::VmConsole => Kind::VmConsoleClient,
+            Service::Links => Kind::LinksClient,
+            Service::Apps => Kind::AppsClient,
         })
     }
 

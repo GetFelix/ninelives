@@ -91,6 +91,53 @@ fn an_uplink_and_its_port() {
     );
 }
 
+fn vxlan(name: &str) -> Vxlan<'_> {
+    Vxlan {
+        name,
+        number: 4096,
+        link: 7,
+        from: Ipv6Addr::LOCALHOST,
+        mtu: 1370,
+        max_learned: 64,
+    }
+}
+
+#[test]
+fn a_tunnel_and_where_it_goes() {
+    let m = new_vxlan(2, &vxlan("nlx4096"));
+    let a = attributes(&m, 16);
+    assert_eq!(find(&a, &[IFLA_MTU]), 1370u32.to_ne_bytes());
+    assert_eq!(find(&a, &[IFLA_LINKINFO, IFLA_INFO_KIND]), b"vxlan\0");
+    let data = |kind| find(&a, &[IFLA_LINKINFO, IFLA_INFO_DATA, kind]);
+    assert_eq!(data(IFLA_VXLAN_ID), 4096u32.to_ne_bytes());
+    assert_eq!(data(IFLA_VXLAN_LINK), 7u32.to_ne_bytes());
+    assert_eq!(data(IFLA_VXLAN_LOCAL6), Ipv6Addr::LOCALHOST.octets());
+    assert_eq!(data(IFLA_VXLAN_LIMIT), 64u32.to_ne_bytes());
+    assert_eq!(data(IFLA_VXLAN_PORT), [0x12, 0xb5]);
+
+    let to = Ipv6Addr::new(0xfe80, 0, 0, 0, 1, 2, 3, 4);
+    let m = vxlan_reach(3, 9, 7, to);
+    let (_, kind, flags, _) = header(&m);
+    assert_eq!(kind, RTM_NEWNEIGH);
+    assert_eq!(
+        flags,
+        NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_APPEND
+    );
+    let a = attributes(&m, 12);
+    assert_eq!(find(&a, &[NDA_LLADDR]), [0; 6]);
+    assert_eq!(find(&a, &[NDA_DST]), to.octets());
+    // Without it the kernel would look the way up in the routing table.
+    assert_eq!(find(&a, &[NDA_IFINDEX]), 7u32.to_ne_bytes());
+
+    let m = vxlan_forget(4, 9, to);
+    let (_, kind, flags, _) = header(&m);
+    assert_eq!(
+        (kind, flags),
+        (RTM_DELNEIGH, NLM_F_REQUEST | NLM_F_ACK | NLM_F_BULK)
+    );
+    assert_eq!(find(&attributes(&m, 12), &[NDA_DST]), to.octets());
+}
+
 #[test]
 fn addresses_off_and_up() {
     let m = no_addresses(1, 9);
@@ -146,10 +193,24 @@ fn a_guest_port_is_locked_and_pinned() {
 }
 
 #[test]
-fn no_request_adds_an_address_or_a_route() {
+fn no_request_adds_a_route_or_an_address_but_the_tunnels() {
     // N1: RTM_NEWADDR is 20 and RTM_NEWROUTE 24; IFLA_ADDRESS (1) would set
-    // a link's MAC. None of the builders sends them.
+    // a link's MAC. None of the builders sends them, but one the first.
+    let inside = Ipv6Addr::new(0xfe80, 0, 0, 0, 1, 2, 3, 4);
+    let address = link_local(1, 5, inside);
+    assert_eq!(header(&address).1, 20);
+    // IPv6, /64, no duplicate detection, link scope, then the interface.
+    assert_eq!(address[16..24], [10, 64, 2, 253, 5, 0, 0, 0]);
+    assert_eq!(
+        find(&attributes(&address, 8), &[IFA_LOCAL]),
+        inside.octets()
+    );
+
     let all = [
+        new_wireguard(1, "nlw0", 1440),
+        new_vxlan(1, &vxlan("nlx4096")),
+        vxlan_reach(1, 1, 2, inside),
+        vxlan_forget(1, 1, inside),
         new_bridge(1, "nlb1", 1),
         new_vlan(1, "nlu1", 1, 1),
         no_addresses(1, 1),

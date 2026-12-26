@@ -162,6 +162,8 @@ pub enum Refusal {
     NoRoomOn(String, Reason),
     /// The machine its volumes are on has no facts: it left, or never came.
     MachineDown(String),
+    /// There are [`MAX_UNPLACED`] volumes on no machine already.
+    Unplaced,
     /// A grow to no more than the volume has.
     NotLarger,
     /// Part of the form that is not built yet.
@@ -187,6 +189,10 @@ impl std::fmt::Display for Refusal {
             Self::Apart(a, b) => write!(f, "its volumes are on {a} and {b}"),
             Self::NoRoomOn(host, r) => write!(f, "its volumes are on {host}, which {r}"),
             Self::MachineDown(host) => write!(f, "its volumes are on {host}, which is down"),
+            Self::Unplaced => write!(
+                f,
+                "{MAX_UNPLACED} volumes are on no machine yet, the most there can be"
+            ),
             Self::NotLarger => f.write_str("a volume only grows"),
             Self::NotOffered(what) => write!(f, "{what} is not offered yet"),
         }
@@ -213,6 +219,7 @@ impl Refusal {
             Self::Apart(..) => "apart",
             Self::NoRoomOn(..) => "no_room_on",
             Self::MachineDown(_) => "machine_down",
+            Self::Unplaced => "too_many_volumes",
             Self::NotLarger => "not_larger",
             Self::NotOffered(_) => "not_supported",
         }
@@ -507,6 +514,11 @@ struct Lists {
     volumes: BTreeSet<String>,
 }
 
+/// The most volumes that are on no machine yet. Those on one are held back by
+/// its room, and these by nothing else: whoever may make them could make the
+/// state too large to go on from.
+pub const MAX_UNPLACED: u32 = 4096;
+
 /// The controller. One for every VM, since a workload per VM would use up
 /// what felixd plans for.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -526,6 +538,8 @@ pub struct Placement {
     /// What each machine has promised: every VM on it with its variable
     /// store, and every volume on it, attached or not.
     promised: BTreeMap<String, Promised>,
+    /// How many volumes are on no machine yet.
+    unplaced: u32,
     /// Each file there is or will be, by its volume id.
     #[serde(deserialize_with = "crate::sorted::deserialize")]
     files: BTreeMap<String, Whose>,
@@ -1207,6 +1221,9 @@ impl Placement {
         // Placed now only when the person says where. Its file is made with
         // the first VM that uses it, since a file always has a VM.
         let (host, passed) = match &ask.on {
+            None if self.unplaced >= MAX_UNPLACED => {
+                return refused(cause, Of::Volume, name, Refusal::Unplaced, Vec::new());
+            }
             None => (None, Vec::new()),
             Some(on) => {
                 let need = Need::volume(bytes);
@@ -1398,6 +1415,12 @@ impl Placement {
         let mut lists: BTreeMap<String, Lists> = BTreeMap::new();
         for (name, was) in mem::take(&mut step.vols) {
             let now = self.vols.get(&name).cloned();
+            let unplaced =
+                |v: &Option<Vol>| u32::from(v.as_ref().is_some_and(|v| v.host.is_none()));
+            self.unplaced = self
+                .unplaced
+                .saturating_add(unplaced(&now))
+                .saturating_sub(unplaced(&was));
             if let Some(was) = &was {
                 self.unlist(&mut lists, was.host.as_ref(), None, &was.id);
                 self.promise(was.host.as_ref(), |p| {

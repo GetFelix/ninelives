@@ -44,6 +44,8 @@ pub struct Responder {
     ip: Ipv4Addr,
     mac: [u8; 6],
     lease_secs: u32,
+    /// Said with every lease, where it isn't Ethernet's 1500.
+    mtu: Option<u16>,
     leases: HashMap<[u8; 6], Lease>,
 }
 
@@ -53,8 +55,16 @@ impl Responder {
             ip,
             mac,
             lease_secs: lease_secs.max(60),
+            mtu: None,
             leases: HashMap::new(),
         }
+    }
+
+    /// On a network whose largest packet is `mtu`.
+    #[must_use]
+    pub fn with_mtu(mut self, mtu: Option<u16>) -> Self {
+        self.mtu = mtu;
+        self
     }
 
     /// Replaces the leases with `leases`, checked whole: one that does not
@@ -168,6 +178,9 @@ impl Responder {
         }
         if !lease.dns.is_empty() {
             options.push((6, lease.dns.iter().flat_map(|a| a.octets()).collect()));
+        }
+        if let Some(mtu) = self.mtu {
+            options.push((26, mtu.to_be_bytes().to_vec()));
         }
         frame::reply(
             self.mac,

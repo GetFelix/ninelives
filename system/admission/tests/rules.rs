@@ -605,23 +605,23 @@ fn a_machine_is_forgotten_by_its_name_alone() {
     ] {
         assert_eq!(admission.ask(ANA, "node/forget", key, body), word);
     }
-    // One that was asked to reboot holds up no other any more.
-    assert_eq!(
-        admission.ask(ANA, "node/reboot", "worker-1", stop(300)),
-        "ok"
-    );
+    // It leaves nothing that holds up another machine's reboot.
     assert_eq!(
         admission.ask(ANA, "node/reboot", "worker-2", stop(300)),
+        "ok"
+    );
+    // One that was asked to reboot has its time all the same: this may be
+    // refused yet, and the machine on its way back.
+    let mut admission = Admission::anas();
+    assert_eq!(admission.ask(ANA, "node/reboot", "core-1", stop(300)), "ok");
+    assert_eq!(admission.ask(ANA, "node/forget", "core-1", json!({})), "ok");
+    assert_eq!(
+        admission.ask(ANA, "node/reboot", "core-2", stop(300)),
         "one_at_a_time"
     );
-    assert_eq!(
-        admission.ask(ANA, "node/forget", "worker-1", json!({})),
-        "ok"
-    );
-    assert_eq!(
-        admission.ask(ANA, "node/reboot", "worker-2", stop(300)),
-        "ok"
-    );
+    admission.now = NOW + 300 + 600;
+    assert_eq!(admission.ask(ANA, "node/forget", "core-1", json!({})), "ok");
+    assert!(admission.owners.resources.is_empty());
 }
 
 fn offer(version: &str, hash: char) -> Value {

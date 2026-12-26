@@ -1,5 +1,6 @@
-# cargo deny for storage-local, as for the init (decision 0005). It runs on
-# compute machines only.
+# cargo deny for the drivers' host loop, as for the VM driver: it links
+# felix-client and felixd-driver, so it takes fx's license list and
+# felixd's git source. It runs on compute machines only.
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 
@@ -7,15 +8,33 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 yanked = "deny"
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception"]
+# fx's list: the init's, and the permissive licenses felix-client's TLS and
+# QUIC stack adds.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "MIT-0",
+    "Zlib",
+    "Unicode-3.0",
+]
 confidence-threshold = 0.93
 
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
-# nl-net-bridge is a path dependency in this repo; neither crate is published.
+# felixd-driver names felixd-core by path inside felixd's own workspace;
+# neither is published.
 allow-wildcard-paths = true
+skip = [
+    # sha2 0.10 under felixd-core, beside quinn's rand at 0.3, as in fx.
+    { crate = "cpufeatures@0.2.17", reason = "sha2 0.10 under felixd-core" },
+]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# felixd-driver and felixd-core, which are not published to crates.io.
+allow-git = ["https://github.com/GetFelix/felixd"]

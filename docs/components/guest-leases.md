@@ -1,6 +1,6 @@
 # Guest address leases (IPAM)
 
-Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` without a source of leases; this page decides where leases come from. The controller is built in [`plugins/ipam/`](../../plugins/ipam/), and the felixd workload around it in [`system/controllers/`](../../system/controllers/). It isn't deployed: it needs NineLives' own admission ([#504](https://github.com/GetFelix/ninelives/issues/504)).
+Status: design, in review ([#331](https://github.com/GetFelix/ninelives/issues/331)). The responder that hands leases to guests is [guest-network.md](guest-network.md)'s (accepted) and is built in `plugins/guest-dhcp/` with its read of the leases below (`nl-guest-dhcp`), not yet in an image; this page decides where leases come from. The controller is built in [`plugins/ipam/`](../../plugins/ipam/), and the felixd workload around it in [`system/controllers/`](../../system/controllers/). It isn't deployed: it needs NineLives' own admission ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 
 ## What it does
 
@@ -160,6 +160,14 @@ host entry, and their networks, from the view the controller keeps (`lease/<vm>/
 `network/<name>`, #274), and keeps one set per VLAN
 (`Service::set_leases`). A refusal or a release takes the NIC out of the
 set. The responder's own address on a VLAN is the network's `responder`.
+It reads again whenever the host's entry changes, and every 15 seconds,
+or every 2 while a lease or a network it needs is still being decided, so
+a new VM's lease is served within a few seconds of ipam writing it. Each
+entry is checked against the controller's output record it names, as the
+drivers check theirs, since any node of `system` can write cache `views`.
+Reading `system` takes, for the responder's own principal: cache.read on
+`views` keys `vm-placement/desired/vm-qemu.*` and `ipam/out/*`, and
+stream.read on `wl.vm-placement.out` and `wl.ipam.out`.
 
 ### cloud-init
 

@@ -209,3 +209,23 @@ jobs:
           name: mission-control-live
           path: ${{ runner.temp }}/live
           retention-days: 14
+
+  # On scratch/all only: what ci.yml runs for fx on a pull request.
+  fx:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: tools/fx
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+        if: always()
+      - run: cargo test --locked
+        if: always()
+        working-directory: tools/mission-control

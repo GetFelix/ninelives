@@ -14,6 +14,9 @@ use felixd_core::admission::{overlapping_grants, step};
 use felixd_core::revocations::Grant;
 use felixd_core::rules::Rules;
 use nl_admission::{TYPES, policy};
+use nl_vm_images::library::body as images;
+use nl_vm_images::present::Present;
+use nl_vm_images::{Entry, ImageId, Kind};
 use nl_vm_placement::placement;
 use serde_json::{Value, json};
 
@@ -123,6 +126,31 @@ fn network() -> Value {
     json!({"kind": "private", "subnet": "10.20.0.0/24", "pool": ["10.20.0.10", "10.20.0.250"]})
 }
 
+/// An image of a MiB, with a block at its start.
+fn image() -> Value {
+    let length = 1 << 20;
+    let present = Present::from_bits(vec![1], length).unwrap();
+    let entry = Entry {
+        id: ImageId::from_digest([0xab; 32]),
+        name: "debian-13".to_owned(),
+        kind: Kind::Disk,
+        length,
+        present,
+        key: vec![0; 60],
+        parts: vec![[0; 32]],
+        source: None,
+    };
+    images::write_create(&entry, "an-upload")
+}
+
+/// A request for links to that image, sealed to a key of its own.
+fn links(mut body: Value) -> Value {
+    body["id"] = json!("ab".repeat(32));
+    body["request"] = json!("AAAAAAAAAAAAAAAAAAAAAA==");
+    body["key"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    body
+}
+
 #[test]
 fn no_grant_reaches_another() {
     assert_eq!(overlapping_grants(TYPES), Ok(()));
@@ -148,6 +176,19 @@ fn every_type_needs_its_own_grant() {
         ("volume/create", "pgdata", json!({"size_gib": 20})),
         ("volume/grow", "pgdata", json!({"size_gib": 40})),
         ("volume/delete", "pgdata", json!({})),
+        ("image/create", "public_debian-13", image()),
+        (
+            "image/finish",
+            "public_debian-13",
+            json!({"id": "ab".repeat(32)}),
+        ),
+        (
+            "image/upload-links",
+            "public_debian-13",
+            links(json!({"what": "create"})),
+        ),
+        ("image/delete", "public_debian-13", json!({})),
+        ("image/delete-link", "public_debian-13", links(json!({}))),
         ("network/create", "office", network()),
         ("network/change", "office", {
             let mut whole = network();
@@ -215,7 +256,7 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
                 "vm.reconfigure=web-.*",
                 "network.attach=office",
                 "volume.attach=pgdata",
-                "image.read=public.debian-13",
+                "image.read=public_debian-13",
             ],
         ),
         (
@@ -257,7 +298,7 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
         ANA,
         "/disks/0/image",
         "ben/secret",
-        "image.read on ben.secret",
+        "image.read on ben_secret",
     );
     // A name for a new disk is a volume of that name, as made by itself.
     let mut body = vm();
@@ -269,6 +310,46 @@ fn a_vm_needs_a_grant_on_each_thing_it_names() {
     assert_eq!(all.ask(ANA, "vm/create", "web-1", body), "ok");
     // Ben may make VMs, but not from that image.
     assert_eq!(admission.ask(BEN, "vm/create", "web-1", vm()), "no_grant");
+}
+
+/// Who may upload to one namespace may not to another, and what `images` or
+/// `nl-links` would not read is refused here.
+#[test]
+fn an_image_is_uploaded_to_a_namespace_that_is_ones_own() {
+    let grants: &[&str] = &["image.upload=team_.*", "image.read=.*"];
+    let mut admission = Admission::new(&[(ANA, grants)]);
+    let create = json!({"what": "create"});
+    for (key, word) in [
+        ("team_debian-13", "ok"),
+        ("team_debian-13.1", "ok"),
+        ("public_debian-13", "no_grant"),
+        ("teams_debian-13", "no_grant"),
+        ("team-_debian-13", "no_grant"),
+        ("team.debian-13", "no_grant"),
+        ("team_debian_13", "invalid_key"),
+        // Not a name: a grant to read the image with this id would reach it.
+        (&format!("team_{}", "ab".repeat(32)), "invalid_key"),
+    ] {
+        assert_eq!(admission.ask(ANA, "image/create", key, image()), word);
+        let links = links(create.clone());
+        let asked = admission.ask(ANA, "image/upload-links", key, links);
+        assert_eq!(asked, word, "{key}");
+    }
+    let mut other = image();
+    other["parts"] = json!([]);
+    let asked = admission.ask(ANA, "image/create", "team_a", other);
+    assert_eq!(asked, "invalid_body");
+    let read = links(json!({"what": "read"}));
+    let asked = admission.ask(ANA, "image/upload-links", "team_a", read);
+    assert_eq!(asked, "invalid_body");
+    assert_eq!(
+        admission.ask(ANA, "image/delete", "team_debian-13", json!({})),
+        "no_grant"
+    );
+    // Links leave nothing behind, and an image only that there is one.
+    let kept = &admission.owners.resources["image"];
+    assert_eq!(kept.len(), 2);
+    assert!(kept.values().all(|held| held.body == Value::Null));
 }
 
 /// What admission accepts, `vm-placement` reads, and what it would ignore is
@@ -613,7 +694,7 @@ fn an_app_needs_the_grants_of_all_that_is_in_it() {
         assert!(detail.contains("vm/create@1 shop-db: "), "{detail}");
         // The image comes first in the VM, so it is what Ana lacks first.
         assert!(
-            detail.contains(missing) || detail.contains("image.read on public.debian-13"),
+            detail.contains(missing) || detail.contains("image.read on public_debian-13"),
             "{detail}"
         );
         assert_eq!(admission.owners, before);

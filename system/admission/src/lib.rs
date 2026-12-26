@@ -19,6 +19,7 @@
 
 mod alerts;
 mod apps;
+mod images;
 mod library;
 mod machines;
 mod networks;
@@ -68,6 +69,36 @@ pub const TYPES: &[TypeRule] = &[
         "volume.delete",
         &[],
         volumes::delete,
+    ),
+    rule(
+        "ninelives:image/create@1",
+        images::UPLOAD,
+        &[],
+        images::create,
+    ),
+    rule(
+        "ninelives:image/finish@1",
+        images::UPLOAD,
+        &[],
+        images::finish,
+    ),
+    rule(
+        "ninelives:image/upload-links@1",
+        images::UPLOAD,
+        &[],
+        images::upload_links,
+    ),
+    rule(
+        "ninelives:image/delete@1",
+        images::DELETE,
+        &[],
+        images::delete,
+    ),
+    rule(
+        "ninelives:image/delete-link@1",
+        images::DELETE,
+        &[],
+        images::delete_link,
     ),
     rule(
         "ninelives:network/create@1",
@@ -180,8 +211,7 @@ fn not_supported(what: &str) -> Refusal {
     Refusal::new("not_supported", format!("{what} isn't built yet"))
 }
 
-/// Asks for the grant to read `image`, `namespace/id`. As the key of a grant it
-/// is `namespace.id`, since a key has no `/` and neither part has a dot.
+/// Asks for the grant to read `image`, `namespace/name` or `namespace/id`.
 fn reads(asked: &Asked, image: &str) -> Result<(), Refusal> {
-    asked.holds(IMAGE_READ, &image.replacen('/', ".", 1))
+    asked.holds(IMAGE_READ, &nl_vm_images::library::key_of(image))
 }

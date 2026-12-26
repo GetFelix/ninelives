@@ -668,6 +668,7 @@ dependencies = [
  "nl-ipam",
  "nl-library",
  "nl-ops",
+ "nl-vm-images",
  "nl-vm-placement",
  "serde_json",
  "wit-bindgen",
@@ -706,6 +707,14 @@ name = "nl-ops"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "nl-vm-images"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

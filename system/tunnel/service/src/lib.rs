@@ -19,4 +19,6 @@ pub mod config;
 pub mod hand;
 pub mod list;
 pub mod own;
-pub mod trouble;
+
+/// What goes wrong is said there.
+pub const LOG: nl_machine_felix::log::Log = nl_machine_felix::log::Log("nl-tunnel");

@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `credentials_service`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.
@@ -58,7 +58,7 @@ IMAGE = re.compile(
 # the build that vendors them): a lock that names an unpinned source fails
 # only there. The programs' code has its crates' own jobs.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$)|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$|seccomp/(net-bridge|storage-local|guest-dhcp|vm-qemu|qemu)\.toml$)|"
     r"plugins/(net-bridge|guest-dhcp|vm-driver|storage-local-driver)/(Cargo\.lock|rust-toolchain\.toml)$|"
     r"scripts/(init-build\.sh|init_toolchain\.py|image_inventory\.py|image_sbom\.py)$|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
@@ -110,6 +110,7 @@ CRATES = {
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
+    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix)/"),
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),

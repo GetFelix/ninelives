@@ -28,6 +28,7 @@ mod fault;
 mod filters;
 mod firewall;
 mod iocost;
+mod lan;
 mod launch;
 mod launcher;
 mod link;

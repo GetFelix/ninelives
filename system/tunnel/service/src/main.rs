@@ -10,8 +10,7 @@ use anyhow::{Context as _, Result};
 use nl_tunnel::bridge::NetBridge;
 use nl_tunnel::config::{Config, usage};
 use nl_tunnel::list::Lists;
-use nl_tunnel::trouble::{Trouble, say};
-use nl_tunnel::{hand, own};
+use nl_tunnel::{LOG, hand, own};
 use nl_tunnel_list::machines::Machines;
 use nl_tunnel_list::report::{EVERY_MS, Report};
 use nl_tunnel_list::{Key, Place};
@@ -26,7 +25,7 @@ async fn main() -> ExitCode {
     let config = match config {
         Ok(config) => config,
         Err(why) => {
-            say(&format!("{why}\n\n{}", usage()));
+            LOG.say(&format!("{why}\n\n{}", usage()));
             return ExitCode::from(2);
         }
     };
@@ -48,7 +47,7 @@ async fn main() -> ExitCode {
 async fn report(config: &Config, key: watch::Sender<Option<Key>>) {
     let bridge = NetBridge(config.net_bridge.clone());
     let mut client = None;
-    let mut trouble = Trouble::new("this machine is not in the tunnel");
+    let mut trouble = LOG.trouble("this machine is not in the tunnel");
     loop {
         let said = async {
             let own = bridge.key().await?;
@@ -85,7 +84,7 @@ async fn report(config: &Config, key: watch::Sender<Option<Key>>) {
 /// Follows the list of all machines.
 async fn read(config: &Config, list: watch::Sender<Option<Machines>>) {
     let mut next = None;
-    let mut trouble = Trouble::new("the list of machines stays as it is");
+    let mut trouble = LOG.trouble("the list of machines stays as it is");
     loop {
         let followed: Result<()> = async {
             let client = Arc::new(config.felix.connect().await?);
@@ -100,7 +99,7 @@ async fn read(config: &Config, list: watch::Sender<Option<Machines>>) {
                     }
                     // By a later build of the workload, whose lists this one
                     // doesn't know. Who was in the last one stays.
-                    None => say("a list of machines can't be read, and is left out"),
+                    None => LOG.say("a list of machines can't be read, and is left out"),
                 }
             }
         }

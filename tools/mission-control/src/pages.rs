@@ -58,7 +58,10 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
         | Route::Library { .. }
         | Route::Entry { .. }
         | Route::Start { .. }
-        | Route::Names { .. } => {
+        | Route::Names { .. }
+        | Route::Machines { .. }
+        | Route::Node { .. }
+        | Route::Audit {} => {
             return None;
         }
         Route::Cluster {} => (
@@ -77,17 +80,9 @@ pub(crate) fn waits(route: &Route) -> Option<(&'static str, &'static str)> {
             "Resources",
             "Virtual machines, volumes and networks are not managed by a cluster yet.",
         ),
-        Route::Machines { .. } | Route::Node { .. } => (
-            "Machines",
-            "It drains and reboots machines, and the service that does that is not deployed yet.",
-        ),
         Route::Access {} => (
             "Access",
             "It needs Felix's access API, which mission control does not call yet.",
-        ),
-        Route::Audit {} => (
-            "Audit",
-            "It needs Felix's audit API, which mission control does not call yet.",
         ),
     })
 }

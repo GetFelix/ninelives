@@ -2,7 +2,8 @@
 //! the CA certificates the machine's config names (vm-backup.md, S18).
 //!
 //! A connection per request keeps it simple; a backup's requests are 4 MiB
-//! chunks, so the handshake is a small part of each. The caller gives the
+//! chunks, so the handshake is a small part of each. An image comes over one
+//! ([`open`]), since its link may expire before the last of its bytes. The caller gives the
 //! time a request must be over by, and the most bytes its answer's body may
 //! have.
 
@@ -163,6 +164,20 @@ pub fn send(
     max_body: usize,
     until: Instant,
 ) -> Result<Response, TransportError> {
+    let mut stream = ask(tls, endpoint, request, body, until)?;
+    read_response(&mut stream, request, max_body)
+}
+
+type Stream = StreamOwned<ClientConnection, Timed>;
+
+/// Connects and sends the request.
+fn ask(
+    tls: &Tls,
+    endpoint: &Endpoint,
+    request: &Request,
+    body: &[u8],
+    until: Instant,
+) -> Result<Stream, TransportError> {
     let host = endpoint.host.trim_start_matches('[').trim_end_matches(']');
     let name = ServerName::try_from(host.to_owned()).map_err(|_| TransportError::Name)?;
     let mut last = None;
@@ -189,7 +204,67 @@ pub fn send(
         .and_then(|()| stream.write_all(body))
         .and_then(|()| stream.flush())
         .map_err(TransportError::Io)?;
-    read_response(&mut stream, request, max_body)
+    Ok(stream)
+}
+
+/// A response whose body is read as it comes, for one too long to hold.
+pub struct Reading {
+    pub status: u16,
+    /// How much of the body is still to come.
+    left: u64,
+    /// What came with the head.
+    first: io::Cursor<Vec<u8>>,
+    stream: Stream,
+}
+
+/// Sends a signed `request` without a body and reads the head of its answer,
+/// whose body is the caller's to read before `until`. It has to say how long
+/// it is.
+pub fn open(
+    tls: &Tls,
+    endpoint: &Endpoint,
+    request: &Request,
+    until: Instant,
+) -> Result<Reading, TransportError> {
+    let mut stream = ask(tls, endpoint, request, &[], until)?;
+    let mut buf = Vec::new();
+    let mut piece = vec![0u8; 64 * 1024];
+    let ((status, headers), at) = loop {
+        if let Some(head) = http::head(&buf).map_err(TransportError::Http)? {
+            break head;
+        }
+        let n = more(&mut stream, &mut piece)?;
+        buf.extend_from_slice(piece.get(..n).unwrap_or_default());
+    };
+    let coded = headers.iter().any(|(k, _)| k == "transfer-encoding");
+    let mut lengths = headers.iter().filter(|(k, _)| k == "content-length");
+    let left = match (lengths.next(), lengths.next()) {
+        (Some((_, n)), None) if !coded && n.bytes().all(|b| b.is_ascii_digit()) => n.parse().ok(),
+        _ => None,
+    };
+    Ok(Reading {
+        status,
+        left: left.ok_or(TransportError::Http(http::HttpError::Framing))?,
+        first: io::Cursor::new(buf.split_off(at.min(buf.len()))),
+        stream,
+    })
+}
+
+impl Reading {
+    /// The next `n` bytes of the body.
+    pub fn next(&mut self, n: usize) -> Result<Vec<u8>, TransportError> {
+        self.left = u64::try_from(n)
+            .ok()
+            .and_then(|n| self.left.checked_sub(n))
+            .ok_or(TransportError::Cut)?;
+        let mut out = vec![0; n];
+        let mut body = Read::by_ref(&mut self.first).chain(&mut self.stream);
+        match body.read_exact(&mut out) {
+            Ok(()) => Ok(out),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(TransportError::Cut),
+            Err(e) => Err(TransportError::Io(e)),
+        }
+    }
 }
 
 fn read_response(
@@ -210,16 +285,18 @@ fn read_response(
         if buf.len() > most {
             return Err(TransportError::Http(http::HttpError::BodyTooLong));
         }
-        let n = match stream.read(&mut piece) {
-            Ok(0) => return Err(TransportError::Cut),
-            Ok(n) => n,
-            // A peer that closes without close_notify: the response was
-            // not whole, or the parse above would have returned it.
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                return Err(TransportError::Cut);
-            }
-            Err(e) => return Err(TransportError::Io(e)),
-        };
+        let n = more(stream, &mut piece)?;
         buf.extend_from_slice(piece.get(..n).unwrap_or_default());
+    }
+}
+
+/// Reads on, where the response isn't whole yet.
+fn more(stream: &mut impl Read, piece: &mut [u8]) -> Result<usize, TransportError> {
+    match stream.read(piece) {
+        Ok(0) => Err(TransportError::Cut),
+        Ok(n) => Ok(n),
+        // A peer that closes without close_notify.
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(TransportError::Cut),
+        Err(e) => Err(TransportError::Io(e)),
     }
 }

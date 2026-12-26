@@ -4,7 +4,8 @@
 //! 13:40:00 to 14:05:00. Everything here is made up, and the shell says so on
 //! every page. `follow.rs` fills the same types from a cluster.
 
-use crate::feed::Host;
+use crate::feed::{Host, Report, Says};
+use crate::teams::NOW_MS;
 
 /// Seconds of history the timeline covers, from 13:40:00.
 pub(crate) const SPAN_S: u32 = 1500;
@@ -662,8 +663,35 @@ pub(crate) fn hosts() -> Vec<Host> {
             word: m
                 .cpu_pct
                 .map_or_else(|| "lost".to_string(), |p| format!("{p}%")),
+            draining: facts(m.id).drained,
+            holds: usize::try_from(m.slots_used).unwrap_or(0),
+            report: report(&m),
         })
         .collect()
+}
+
+/// A sample machine's entry, for the pages as a cluster fills them.
+fn report(m: &Machine) -> Report {
+    if m.lost() {
+        let seen = Some(NOW_MS.saturating_sub(30_000));
+        return Report::Gone { seen };
+    }
+    let facts = facts(m.id);
+    Report::Read(Box::new(Says {
+        version: "0.2.0".to_string(),
+        max: m.slots.and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
+        held: usize::try_from(m.slots_used).unwrap_or(0),
+        blocked: false,
+        acked_drain: facts.drained,
+        claims: "all",
+        labels: vec!["arch=x86_64".to_string()],
+        serves: Vec::new(),
+        abi: None,
+        reads: 14,
+        cores: Some(m.cores),
+        memory_bytes: Some(u64::from(m.mem_gib).saturating_mul(1_073_741_824)),
+        boot: Some(facts.boot_id.to_string()),
+    }))
 }
 
 /// Needs-you first, then as the mockup orders them.

@@ -444,6 +444,25 @@ pub fn parse_parts(body: &[u8]) -> Result<Vec<Held>, UploadError> {
     Ok(out)
 }
 
+/// Deletes the object, or gives up the upload, that `link` is for. One that
+/// is gone already is as well.
+pub fn delete(
+    tls: &Tls,
+    endpoint: &Endpoint,
+    link: &Link,
+    until: Instant,
+) -> Result<(), UploadError> {
+    let at = Linked {
+        tls,
+        endpoint,
+        until,
+    };
+    match at.send(link, Method::Delete, Vec::new(), &[]) {
+        Err(UploadError::Answer(204 | 404)) => Ok(()),
+        other => other.map(drop),
+    }
+}
+
 /// [`Bucket`] over HTTPS, for links that name `endpoint`.
 pub struct Linked<'a> {
     pub tls: &'a Tls,

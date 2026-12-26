@@ -223,9 +223,9 @@ fn a_node_grant_is_one_rule_for_its_own_role_and_that_roles_grouping() {
 }
 
 #[test]
-fn a_workers_drivers_may_claim_their_own_machine_and_no_other() {
+fn a_workers_services_get_their_own_machine_and_no_other() {
     let grants = NodeGrant::for_token(Role::Worker, "iss", Some("cluster"), "w1").unwrap();
-    let [vms, disks] = &grants[..] else {
+    let [vms, disks, console] = &grants[..] else {
         panic!("{grants:?}")
     };
     for (g, plugin) in [(vms, "vm-qemu"), (disks, "storage-local")] {
@@ -250,6 +250,22 @@ fn a_workers_drivers_may_claim_their_own_machine_and_no_other() {
         );
         assert!(g.rules.iter().all(|r| r.subject == role));
     }
+    // And the streams of its own VMs' consoles.
+    let of = |stream: &str| format!("stream:cluster/system-consoles/plg.vm.console.w1.{stream}");
+    let said = console
+        .rules
+        .iter()
+        .map(|r| (r.object.clone(), r.action.as_str()));
+    assert!(said.eq([
+        (of("*.in"), "stream.subscribe"),
+        (of("*.out"), "stream.publish"),
+        (of("sessions"), "stream.publish"),
+        (of("sessions"), "stream.subscribe"),
+    ]));
+    let role = "role:vm-console-node-w1";
+    assert_eq!(console.grouping.user, "group:iss#vm-console-node-w1");
+    assert_eq!(console.grouping.role, role);
+    assert!(console.rules.iter().all(|r| r.subject == role));
     assert_eq!(
         grant_text(&grants[..1]),
         "granted cache.read and cache.write over cache:cluster/default/driver-hosts/w1.vm-qemu \

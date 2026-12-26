@@ -2,7 +2,7 @@
 # reads and writes, and its snapshots. What a controller decides is in its own
 # crate under plugins/.
 [workspace]
-members = ["ipam", "replay", "shell", "tunnel", "vm-ha", "vm-placement", "volume-copies"]
+members = ["ipam", "replay", "shell", "tunnel", "vm-backup", "vm-ha", "vm-placement", "volume-copies"]
 resolver = "3"
 
 [workspace.package]
@@ -16,6 +16,7 @@ publish = false
 nl-controller-shell = { path = "shell" }
 nl-ipam = { path = "../../plugins/ipam" }
 nl-tunnel-list = { path = "../tunnel/list" }
+nl-vm-backup = { path = "../../plugins/vm-backup", default-features = false }
 nl-vm-ha = { path = "../../plugins/vm-ha" }
 nl-vm-placement = { path = "../../plugins/vm-placement" }
 nl-volume-copies = { path = "../../plugins/volume-copies" }

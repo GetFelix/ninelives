@@ -18,7 +18,7 @@ use crate::walk::{Log, Page, ReadError, Rec};
 pub mod names;
 
 /// The bytes each felixd release wrote, one `name hex` pair a line.
-pub const FIXTURES: [(&str, &str); 5] = [
+pub const FIXTURES: [(&str, &str); 6] = [
     ("0.1.0", include_str!("../tests/fixtures/felixd-0.1.0.txt")),
     (
         "0.2.0-preview.1",
@@ -35,6 +35,10 @@ pub const FIXTURES: [(&str, &str); 5] = [
     (
         "0.2.0-preview.4",
         include_str!("../tests/fixtures/felixd-0.2.0-preview.4.txt"),
+    ),
+    (
+        "0.2.0-preview.5",
+        include_str!("../tests/fixtures/felixd-0.2.0-preview.5.txt"),
     ),
 ];
 

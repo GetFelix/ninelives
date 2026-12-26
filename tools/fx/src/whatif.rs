@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, anyhow, bail};
 use felixd_core::check::{self, Produced};
-use felixd_core::guest_settings::GuestSettings;
+use felixd_core::guest_names::Given as Told;
 use felixd_core::module::{self, ModuleInfo};
 use felixd_core::output;
 use felixd_core::replay::{self, Initial, Start};
@@ -269,8 +269,8 @@ async fn judged<L: Log>(
 /// the nearest snapshot of an input below `before` restored when the
 /// candidate declares it can read it ([`module::can_restore`]), or the
 /// initial state. As felixd's `start` with another module: the candidate runs
-/// every input, under the settings recorded for it, so of the spec's upgrades
-/// only their settings apply ([`Changes`]).
+/// every input, under the settings and names recorded for it, so of the
+/// spec's upgrades only those apply ([`Changes`]).
 async fn start<L: Log>(
     log: &L,
     runtime: &Runtime,
@@ -280,9 +280,9 @@ async fn start<L: Log>(
     before: u64,
 ) -> Result<(Workload, Start)> {
     let load = |at: u64| -> Result<Workload> {
-        let settings = spec.settings_at(at);
+        let given = spec.given_at(at);
         let Candidate { hash, bytes } = candidate;
-        let mut workload = at::instance(runtime, hash, bytes, spec.limits, settings)?;
+        let mut workload = at::instance(runtime, hash, bytes, spec.limits, &given)?;
         workload.set_effects(spec.effects.clone());
         Ok(workload)
     };
@@ -325,14 +325,14 @@ async fn unreadable<L: Log>(
     Ok(module::can_restore(&recorded, &candidate).err())
 }
 
-/// The changes of settings a what-if has yet to reach. The settings of an input
-/// are not the candidate's doing, so it is compared under those the workload
-/// ran under there, handed its own state at each change.
+/// The changes of settings and names a what-if has yet to reach. Those of an
+/// input are not the candidate's doing, so it is compared under the ones the
+/// workload ran under there, handed its own state at each change.
 struct Changes<'a> {
     runtime: &'a Runtime,
     candidate: &'a Candidate,
-    /// All the settings in force from each input on, the next one last.
-    pending: Vec<(u64, GuestSettings)>,
+    /// All the settings and names in force from each input on, the next last.
+    pending: Vec<(u64, Told)>,
 }
 
 impl<'a> Changes<'a> {
@@ -345,7 +345,8 @@ impl<'a> Changes<'a> {
         let taken = start.snapshot().map(|h| h.input_offset);
         let changed = spec.upgrades_after(taken).iter().rev();
         let pending = changed
-            .filter_map(|u| Some((u.at, u.settings.clone()?)))
+            .filter(|u| u.settings.is_some() || u.names.is_some())
+            .map(|u| (u.at, spec.given_at(u.at)))
             .collect();
         Changes {
             runtime,
@@ -354,13 +355,13 @@ impl<'a> Changes<'a> {
         }
     }
 
-    /// Moves `workload` to the settings of each change at or below input `at`
-    /// it has not reached yet, in order.
+    /// Moves `workload` to the settings and names of each change at or below
+    /// input `at` it has not reached yet, in order.
     fn reach(&mut self, workload: &mut Workload, at: u64) -> Result<()> {
-        while let Some((from, settings)) = self.pending.pop_if(|(from, _)| *from <= at) {
+        while let Some((from, given)) = self.pending.pop_if(|(from, _)| *from <= at) {
             let Candidate { hash, bytes } = self.candidate;
             let limits = workload.limits();
-            let mut next = at::instance(self.runtime, hash, bytes, limits, &settings)?;
+            let mut next = at::instance(self.runtime, hash, bytes, limits, &given)?;
             next.set_effects(workload.effects().clone());
             at::hand_over(workload, &mut next, from)?;
             *workload = next;

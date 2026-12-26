@@ -60,9 +60,13 @@ pub(crate) enum State {
     Free(String),
     /// Kept on two machines, and no VM has it.
     FreeOnTwo,
+    /// On this storage box, and no VM has it.
+    FreeOnBox(String),
     NotPlaced,
     Detaching(String),
     MachineDown(String),
+    /// The machine that sees to it on a storage box doesn't report.
+    HolderDown(String),
     Deleting,
 }
 
@@ -95,10 +99,10 @@ impl State {
     pub(crate) fn word(&self) -> &'static str {
         match self {
             State::Attached(_) => "attached",
-            State::Free(_) | State::FreeOnTwo => "free",
+            State::Free(_) | State::FreeOnTwo | State::FreeOnBox(_) => "free",
             State::NotPlaced => "not placed",
             State::Detaching(_) => "detaching",
-            State::MachineDown(_) => "machine down",
+            State::MachineDown(_) | State::HolderDown(_) => "machine down",
             State::Deleting => "deleting",
         }
     }
@@ -111,6 +115,9 @@ impl State {
                 format!("No VM has it, and a VM that is given it will run on {host}.")
             }
             State::FreeOnTwo => "No VM has it.".to_string(),
+            State::FreeOnBox(storage) => {
+                format!("No VM has it, and a VM on any machine that reaches {storage} can have it.")
+            }
             State::NotPlaced => {
                 "It goes to a machine with the first VM that uses it, and takes no room until then."
                     .to_string()
@@ -121,6 +128,9 @@ impl State {
             State::MachineDown(host) => {
                 format!("Its only copy is on {host}, so it is out of reach until {host} is back.")
             }
+            State::HolderDown(host) => format!(
+                "Its data is on the storage box. No other machine may use it until {host} is back, or is known to be off."
+            ),
             State::Deleting => {
                 "It is gone once its machine says that its file is deleted.".to_string()
             }

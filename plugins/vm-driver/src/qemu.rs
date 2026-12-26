@@ -38,16 +38,20 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use felixd_driver::actions::{ActionKey, Intent, Verdict};
+use nl_storage_local::Part as Clones;
+use nl_storage_local::attach::wire::Reason as Refusal;
 use nl_vm_console::wire::{Reason as ConsoleReason, Request as ConsoleRequest, Which};
 use nl_vm_qemu::qmp::{self, Command, RunState, Session};
 use nl_vm_qemu::{Fd, Qemu, VmId, VmSpec};
 use tokio::sync::oneshot;
 
+use crate::copy;
 use crate::plugin::{Hypervisor, Seen};
 use crate::pool::{Exit, Note, Pick, PoolError, Reason};
 
+mod copying;
 mod pause;
-pub use pause::{LONGEST_PAUSE, Pause, Paused, Refused};
+pub use pause::{LONGEST_PAUSE, Pause, Paused, Refused, TEND};
 
 /// How long a VM runs before a crash counts as the first again.
 pub const STEADY: Duration = Duration::from_secs(600);
@@ -101,11 +105,20 @@ pub trait Volumes: Send + Sync {
     ) -> impl Future<Output = Result<Verdict>> + Send;
     /// Every VM with volumes open here.
     fn open_vms(&self) -> impl Future<Output = Result<Vec<VmId>>> + Send;
+    /// The epoch `vm` has its volumes open at, or 0 with none open.
+    fn epoch(&self, vm: &VmId) -> impl Future<Output = Result<u64>> + Send;
+    /// Prepares a VM's clones for a copy while it runs, or says why not.
+    fn ready(&self, part: &Clones) -> impl Future<Output = Result<Option<Refusal>>> + Send;
+    /// Makes them, with the VM standing still.
+    fn clone_ready(&self, part: &Clones) -> impl Future<Output = Result<Option<Refusal>>> + Send;
+    /// The VMs of copies that have to stand still, for want of room (0035).
+    fn standing(&self) -> impl Future<Output = Result<Vec<VmId>>> + Send;
 }
 
 /// A VM's taps, from the net-bridge helper (#349, #330).
 pub trait Taps: Send + Sync {
-    /// One tap per NIC of `spec`, in its order, fenced by `epoch`.
+    /// One tap for each NIC of `spec` that is on a network, in its order, fenced
+    /// by `epoch`.
     fn open(&self, spec: &VmSpec, epoch: u64) -> impl Future<Output = Result<Vec<OwnedFd>>> + Send;
     fn close(&self, vm: &VmId, epoch: u64) -> impl Future<Output = Result<()>> + Send;
 }
@@ -254,6 +267,10 @@ pub struct QemuHost<L, V, T> {
     pins: Arc<Mutex<BTreeMap<String, u16>>>,
     /// The VMs a pause of this driver holds now.
     pauses: Arc<Mutex<BTreeSet<String>>>,
+    /// The VMs of copies that stand still for want of room ([`Self::tend`]).
+    stands: Arc<Mutex<BTreeSet<String>>>,
+    /// What this driver does of copies, by key.
+    copies: Mutex<BTreeMap<String, copying::Copying>>,
     clock: Instant,
     /// Set once [`Self::adopt`] has run: nothing is started before the
     /// driver knows what an earlier one left running (#474).
@@ -458,6 +475,8 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             owners: Arc::new(Mutex::new(BTreeMap::new())),
             pins: Arc::new(Mutex::new(BTreeMap::new())),
             pauses: Arc::new(Mutex::new(BTreeSet::new())),
+            stands: Arc::new(Mutex::new(BTreeSet::new())),
+            copies: Mutex::new(BTreeMap::new()),
             clock: Instant::now(),
             adopted: std::sync::atomic::AtomicBool::new(false),
         }
@@ -866,6 +885,22 @@ impl<L: Launcher, V: Volumes, T: Taps> nl_vm_console::driver::Host for QemuHost<
 }
 
 impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
+    fn see_copy(&self, key: &str) -> copy::Seen {
+        self.copy_seen(key)
+    }
+
+    fn copies(&self) -> Vec<String> {
+        self.copy_keys()
+    }
+
+    fn let_go(&self, key: &str) {
+        self.copy_let_go(key);
+    }
+
+    async fn copy(&self, key: &str, step: &str, ask: &copy::Ask) -> Verdict {
+        self.copy_take(key, step, ask).await
+    }
+
     async fn see(&self, id: &VmId) -> Result<Seen> {
         let disks_open = self.volumes.opened(id).await?;
         let runs = self.settle(id).await;
@@ -875,15 +910,16 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 crashes: 0,
                 disks_open,
                 spec: None,
+                stands: false,
                 now: self.now(),
             });
         }
         // Running: does it answer?
         let answers = if runs {
-            let pauses = self.pauses.clone();
+            let (pauses, stands) = (self.pauses.clone(), self.stands.clone());
             let name = id.as_str().to_owned();
             qmp_session(self.dir(id).join("qmp.sock"), move |s| {
-                pause::look(s, &pauses, &name)
+                pause::look(s, &[&pauses, &stands], &name)
             })
             .await
             .map(|state| state != RunState::Shutdown)
@@ -924,6 +960,12 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             crashes,
             disks_open,
             spec,
+            stands: runs
+                && self
+                    .stands
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains(id.as_str()),
             now: self.now(),
         })
     }
@@ -1026,7 +1068,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             }
             other => other?,
         };
-        if disks.len() != spec.disks.len() || taps.len() != spec.nics.len() {
+        let wired = spec.nics.iter().filter(|n| n.vlan.is_some()).count();
+        if disks.len() != spec.disks.len() || taps.len() != wired {
             bail!("{}: volumes or taps do not match the spec", id.as_str());
         }
         let dir = self.dir(id);

@@ -100,7 +100,8 @@ fn decisions() {
         d(Some(&Desired::Deleted { version: None }), &seen(None)),
         Next::Wait
     );
-    // The controller's word uses up the id of one that was never made.
+    // The controller's word uses up the id of one that was never made: a clone
+    // of it may be on its way.
     assert_eq!(
         d(Some(&Desired::Deleted { version: Some(4) }), &seen(None)),
         step("delete")

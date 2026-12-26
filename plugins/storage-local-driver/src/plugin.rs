@@ -205,7 +205,8 @@ pub fn decide(
             // it may be about to ask for it.
             None if seen.file_length.is_none() && version.is_none() => Next::Wait,
             // One that isn't here too, lost or never made: the record that it is
-            // deleted uses up its id, and is what the controller waits for.
+            // deleted uses up its id, since a clone of it may still be under
+            // way (copies-and-undo.md), and is what the controller waits for.
             _ => Next::Step("delete".to_owned()),
         },
         Some(Desired::Set { value, .. }) => {

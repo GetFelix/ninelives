@@ -260,10 +260,11 @@ class StaysOutOfImages(unittest.TestCase):
         lib = (self.REPO / "issuer" / "src" / "lib.rs").read_text()
         self.assertIn('#[cfg(feature = "test-ceremony")]\npub mod ceremony;', lib)
 
-    def test_the_image_build_asks_for_nl_issuer_alone_with_no_features(self):
+    def test_the_image_build_asks_for_nl_issuer_and_nl_people_alone_with_no_features(self):
         build = (self.REPO / "scripts" / "init-build.sh").read_text()
         line = next(l for l in build.splitlines() if "crate=issuer" in l)
-        self.assertIn("bin_args=(--bin nl-issuer)", line)
+        self.assertIn("bin_args=(--bin nl-issuer --bin nl-people)", line)
+        self.assertNotIn("nl-test-ceremony", line)
         self.assertNotIn("features", line)
         self.assertNotIn("test-ceremony", build)
         for listing in self.REPO.glob("images/**/*.toml"):

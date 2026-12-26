@@ -234,8 +234,9 @@ pub fn undo(then: &Placement, now: &Placement, name: &str) -> Undo {
     for (nic, (mac, vlan)) in was.ask.nics.iter().zip(&was.nics) {
         match now.networks.get(&nic.network) {
             None => left.push(Left::NetworkGone(nic.network.clone())),
-            Some(v) => {
-                if v != vlan {
+            // The card of an app's copy isn't on another's network.
+            Some(net) => {
+                if vlan.is_some_and(|vlan| vlan != net.vlan) {
                     left.push(Left::NetworkChanged(nic.network.clone()));
                 }
                 body.nics.push(nic.clone());

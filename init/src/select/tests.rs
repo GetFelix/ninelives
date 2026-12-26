@@ -150,7 +150,7 @@ fn a_provisioning_service_runs_and_names_its_state_dir() {
     assert_eq!(names(&specs), ["time", "issuer-provision"]);
     assert_eq!(role, phases::Role::Settled);
     let provisions: Vec<_> = specs.iter().map(|s| s.provisions).collect();
-    assert_eq!(provisions, [None, Some("issuer")]);
+    assert_eq!(provisions, [None, Some(issuer_block())]);
     let (specs, _) = services(valid(), RoleFile::Absent);
     assert!(specs.iter().all(|s| s.provisions.is_none()));
 }
@@ -185,7 +185,7 @@ fn a_fixed_role_runs_its_services_from_the_start() {
     assert_eq!(role, phases::Role::Settled);
     // The provisioning service still names the directory of its block.
     let provisions: Vec<_> = specs.iter().map(|s| s.provisions).collect();
-    assert_eq!(provisions, [None, Some("issuer"), None]);
+    assert_eq!(provisions, [None, Some(issuer_block()), None]);
     // A joined role's config, if one were ever paired with a fixed role,
     // runs only what lists it: nothing here.
     let (specs, role) = services(valid(), RoleFile::Fixed(Role::Issuer));
@@ -406,5 +406,43 @@ fn a_config_with_no_join_env_needs_no_file() {
     assert_eq!(
         parse_env(config, Some(Role::Core), Some(b"FELIX_BROKERS=x\n")),
         Err("join env names an unknown variable")
+    );
+}
+
+fn issuer_block() -> provisioning::Provisions {
+    provisioning::Provisions {
+        dir: "issuer",
+        header: b"nl-issuer provisioning block v1",
+    }
+}
+
+/// Two provisioning services: each spec names its own directory and its
+/// own partition's header, so neither's block is read as the other's.
+#[test]
+fn each_provisioning_service_names_its_own_block() {
+    let text = config::tests::issuer(&format!(
+        "{}\n{}",
+        config::tests::PROVISION,
+        config::tests::PEOPLE
+    ));
+    let config: &'static Config = Box::leak(Box::new(
+        config::load(text.as_bytes()).expect("the issuer's config loads"),
+    ));
+    let (specs, _) = services(config, RoleFile::Absent);
+    assert_eq!(
+        names(&specs),
+        ["time", "issuer-provision", "people-provision"]
+    );
+    let provisions: Vec<_> = specs.iter().map(|s| s.provisions).collect();
+    assert_eq!(
+        provisions,
+        [
+            None,
+            Some(issuer_block()),
+            Some(provisioning::Provisions {
+                dir: "people",
+                header: b"nl-people provisioning block v1",
+            }),
+        ]
     );
 }

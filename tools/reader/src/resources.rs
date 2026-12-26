@@ -33,8 +33,8 @@ use crate::walk::{Log, ReadError};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kind {
     /// The top-level directory of its paths: `vm` for `/vm/<name>`. The
-    /// declaration's `path`, which may differ from its noun (`vol` for
-    /// `volume`).
+    /// declaration's `path`, which may differ from its noun (`net` for
+    /// `network`).
     pub dir: &'static str,
     /// The plugin's stream name, the first part of every key it claims.
     pub plugin: &'static str,
@@ -60,26 +60,19 @@ pub const SYSTEM: &str = "system";
 /// carry every enabled plugin's declarations, is not built yet, so these are
 /// the first-party declarations, held as values as mission control holds
 /// its sample's. A directory holds one kind.
-pub const KINDS: [Kind; 2] = [
-    Kind {
-        dir: "vm",
-        plugin: "vm-qemu",
-        noun: "vm",
-        desired_by: "vm-placement",
-        control: SYSTEM,
-    },
-    // storage-local's volumes, which vm-placement asks for with each VM
-    // (vm-placement.md, "Outputs"). A volume is named by its id, such as
-    // `v1f-d0`, never by its VM's name: a VM's name can be taken again
-    // after a delete that kept its volumes.
-    Kind {
-        dir: "vol",
-        plugin: "storage-local",
-        noun: "volume",
-        desired_by: "vm-placement",
-        control: SYSTEM,
-    },
-];
+///
+/// Volumes are not one: `/vol` lists what `vm-placement` keeps of each
+/// volume, by its name ([`crate::volumes`]), since a volume made by itself
+/// has no `desired` entry until a VM uses it, and a VM's firmware variable
+/// store, which has one, is no volume anyone names
+/// (docs/components/vm-placement.md, "Outputs").
+pub const KINDS: [Kind; 1] = [Kind {
+    dir: "vm",
+    plugin: "vm-qemu",
+    noun: "vm",
+    desired_by: "vm-placement",
+    control: SYSTEM,
+}];
 
 /// The kind whose resources appear under `/<dir>/`, if one does.
 pub fn kind_in(dir: &str) -> Option<&'static Kind> {

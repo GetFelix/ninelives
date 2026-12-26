@@ -1,5 +1,6 @@
-//! #505's computed paths that are built: `/vm`, `/vol` and `/node` here,
-//! `/lib` in [`library`] and `/app` in [`apps`] (names.md, "Computed paths").
+//! #505's computed paths that are built: `/vm` and `/node` here, `/vol` in
+//! [`volumes`], `/lib` in [`library`] and `/app` in [`apps`] (names.md,
+//! "Computed paths").
 //! They are computed from felixd's caches and streams, never bound, and need
 //! no name service.
 //!
@@ -14,7 +15,6 @@
 //! | `/vm/<name>/state` | `observed`, key `vm-qemu.vm.<name>`: what vm-qemu's driver last saw |
 //! | `/vm/<name>/spec` | `desired`, key `vm-qemu.vm.<name>`: what `vm-placement` wants, written from its `desired` outputs |
 //! | `/vm/<name>/log` | `obs.<host>.vm-qemu`, the events about that key, on the host its observed entry names |
-//! | `/vol/<id>/…` | The same, for storage-local's volume `<id>`: key `storage-local.volume.<id>` |
 //! | `/node/<id>/state` | `nodes`, key `<id>`, with its mark in `drains` |
 //! | `/node/<id>/log` | `sys.facts`, the facts that node wrote |
 //!
@@ -57,12 +57,15 @@ const PAGE: u64 = 256;
 
 pub(crate) mod apps;
 pub(crate) mod library;
+pub(crate) mod volumes;
 
 /// A path under any built computed directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Asked {
-    /// Under `/vm`, `/vol` or `/node`.
+    /// Under `/vm` or `/node`.
     Resource(Path),
+    /// Under `/vol`.
+    Vol(volumes::Path),
     /// Under `/lib`.
     Lib(library::Path),
     /// Under `/app`.
@@ -75,6 +78,7 @@ impl Asked {
     pub(crate) fn control(&self) -> Option<&'static str> {
         match self {
             Asked::Resource(path) => path.control(),
+            Asked::Vol(_) => Some(ninelives_reader::volumes::NAMESPACE),
             Asked::Lib(_) => Some(ninelives_reader::library::NAMESPACE),
             Asked::App(_) => None,
         }
@@ -84,6 +88,7 @@ impl Asked {
     pub(crate) fn text(&self) -> &str {
         match self {
             Asked::Resource(path) => &path.text,
+            Asked::Vol(path) => &path.text,
             Asked::Lib(path) => &path.text,
             Asked::App(path) => &path.text,
         }
@@ -93,6 +98,7 @@ impl Asked {
     pub(crate) fn top(&self) -> &'static str {
         match self {
             Asked::Resource(path) => path.dir.top(),
+            Asked::Vol(_) => volumes::TOP,
             Asked::Lib(_) => library::TOP,
             Asked::App(_) => apps::TOP,
         }
@@ -104,6 +110,9 @@ impl Asked {
 pub(crate) fn asked(text: &str) -> Option<Result<Asked, String>> {
     if let Some(path) = parse(text) {
         return Some(path.map(Asked::Resource));
+    }
+    if let Some(path) = volumes::parse(text) {
+        return Some(path.map(Asked::Vol));
     }
     if let Some(path) = library::parse(text) {
         return Some(path.map(Asked::Lib));
@@ -121,6 +130,7 @@ pub(crate) async fn ls_any<L: Log + Caches, C: Log + Caches>(
 ) -> Result<Listing, String> {
     match asked {
         Asked::Resource(path) => ls(log, control, path).await,
+        Asked::Vol(path) => volumes::ls(log, control, path).await,
         Asked::Lib(path) => library::ls(control, path).await,
         Asked::App(path) => apps::ls(log, path).await,
     }
@@ -135,6 +145,7 @@ pub(crate) async fn cat_any<L: Log, C: Log>(
 ) -> Result<Catted, String> {
     match asked {
         Asked::Resource(path) => cat(log, control, path, last).await,
+        Asked::Vol(path) => volumes::cat(log, control, path, last).await,
         Asked::Lib(path) => library::cat(control, path).await,
         Asked::App(path) => apps::cat(log, path).await,
     }
@@ -149,6 +160,7 @@ pub(crate) async fn at_any<L: Log, C: Log>(
 ) -> Result<Then> {
     match asked {
         Asked::Resource(path) => at(log, control, path, target).await,
+        Asked::Vol(path) => volumes::at(control, path, target).await,
         Asked::Lib(path) => library::at(control, path, target).await,
         Asked::App(path) => apps::at(log, path, target).await,
     }
@@ -163,6 +175,7 @@ pub(crate) async fn why_any<L: Log, C: Log>(
 ) -> Result<(String, At), String> {
     match asked {
         Asked::Resource(path) => why_from(log, control, path).await,
+        Asked::Vol(path) => volumes::why_from(control, path).await,
         Asked::Lib(path) => library::why_from(control, path).await,
         Asked::App(path) => apps::why_from(log, path).await,
     }
@@ -204,7 +217,11 @@ impl Dir {
 
 /// Whether `top` is a computed directory that is built.
 pub(crate) fn built(top: &str) -> bool {
-    top == NODE || top == library::TOP || top == apps::TOP || resources::kind_in(top).is_some()
+    top == NODE
+        || top == volumes::TOP
+        || top == library::TOP
+        || top == apps::TOP
+        || resources::kind_in(top).is_some()
 }
 
 /// One of the names in a resource's directory.
@@ -255,7 +272,7 @@ impl Path {
 
 /// Parses `text` if it is under a built computed directory: `/vm`, `/vm/`,
 /// `/vm/<name>`, `/vm/<name>/` or `/vm/<name>/<state|spec|log>`, and the
-/// same under `/vol` and `/node`. `None` for any other path.
+/// same under `/node`. `None` for any other path.
 pub(crate) fn parse(text: &str) -> Option<Result<Path, String>> {
     let rest = text.strip_prefix('/')?;
     let (top, below) = rest.split_once('/').unwrap_or((rest, ""));
@@ -281,11 +298,10 @@ fn parse_below(text: &str, dir: Dir, below: &str) -> Result<Path, String> {
     let top = dir.top();
     if !segment(dir, name) {
         return Err(match dir {
-            Dir::Kind(kind) => format!(
-                "/{top}/{}: a {} is named by its {}, 1 to 64 characters of a-z, 0-9 and '-'",
+            Dir::Kind(_) => format!(
+                "/{top}/{}: a {} is named by its name, 1 to 64 characters of a-z, 0-9 and '-'",
                 escape(name.as_bytes()),
-                dir.what(),
-                if kind.noun == VOLUME { "id" } else { "name" }
+                dir.what()
             ),
             Dir::Node => format!(
                 "/{top}/{}: a machine's id is a path segment: 1 to 64 bytes of a-z, 0-9, '-', \
@@ -308,8 +324,7 @@ fn parse_below(text: &str, dir: Dir, below: &str) -> Result<Path, String> {
 }
 
 /// Whether `name` names a resource in `dir`: a VM by felixd's id rule, as
-/// vm-qemu names it, and a volume by its id, which storage-local's id rule
-/// keeps inside the same; a machine by the path segment rule.
+/// vm-qemu names it; a machine by the path segment rule.
 fn segment(dir: Dir, name: &str) -> bool {
     match dir {
         Dir::Kind(_) => ninelives_reader::path::valid_id(name),
@@ -434,6 +449,13 @@ pub(crate) enum Item {
     Entry { name: String, says: String },
     /// A name that is another path, as an app's program is `/proc/<id>`.
     Link { name: String, to: String },
+    /// A resource read from one record, what it says in a few words, and
+    /// the record's fields for `--json`, as a volume is.
+    Described {
+        name: String,
+        says: String,
+        record: Value,
+    },
 }
 
 /// What `fx ls` shows of a computed path.
@@ -447,24 +469,8 @@ pub(crate) struct Listing {
     pub(crate) from: String,
 }
 
-/// storage-local's noun, whose resources are named by id.
-const VOLUME: &str = "volume";
-
-/// What a desired entry wants, in a few words: a VM's power; a volume's
-/// owner, length and machine (vm-placement.md, "Outputs").
-fn wants(kind: &Kind, desired: &[u8]) -> Option<String> {
-    let value = serde_json::from_slice::<Value>(desired).ok()?;
-    if kind.noun == VOLUME {
-        let owner = value.get("owner").and_then(Value::as_str)?;
-        let length = value.get("length").and_then(Value::as_u64)?;
-        let host = value.get("host").and_then(Value::as_str)?;
-        return Some(format!(
-            "of {}, {}, on {}",
-            escape(owner.as_bytes()),
-            size(length),
-            escape(host.as_bytes())
-        ));
-    }
+/// What a desired entry wants, in a few words: a VM's power.
+fn wants(desired: &[u8]) -> Option<String> {
     let power = resources::power(desired)?;
     Some(format!("wants {}", escape(power.as_bytes())))
 }
@@ -479,9 +485,9 @@ fn size(bytes: u64) -> String {
 }
 
 /// A resource's line: what is wanted, and what its driver last saw.
-fn says(kind: &Kind, resource: &resources::Resource) -> String {
-    let wants = wants(kind, &resource.desired)
-        .unwrap_or_else(|| "a desired entry fx does not read".to_owned());
+fn says(resource: &resources::Resource) -> String {
+    let wants =
+        wants(&resource.desired).unwrap_or_else(|| "a desired entry fx does not read".to_owned());
     let seen = match resource.observed.as_deref().map(observed) {
         None => "not observed yet".to_owned(),
         Some(Err(why)) => format!("observed entry unreadable: {}", escape(why.as_bytes())),
@@ -653,7 +659,7 @@ async fn list_dir<L: Caches, C: Caches>(
                 .iter()
                 .map(|(name, r)| Item::Resource {
                     name: name.clone(),
-                    says: says(kind, r),
+                    says: says(r),
                 })
                 .collect::<Vec<_>>();
             let heading = format!("computed: {}'s {}s", kind.plugin, kind.noun);
@@ -723,7 +729,9 @@ pub(crate) fn text(listing: &Listing) -> String {
     }
     for item in &listing.items {
         let line = match item {
-            Item::Resource { name, says } => format!("{}/  {says}", escape(name.as_bytes())),
+            Item::Resource { name, says } | Item::Described { name, says, .. } => {
+                format!("{}/  {says}", escape(name.as_bytes()))
+            }
             Item::File { file, points } if listing.directory => {
                 format!("{}  {}", file.word(), points.text())
             }
@@ -762,6 +770,13 @@ pub(crate) fn json(listing: &Listing) -> String {
                 "path": child(&format!("{name}/")),
                 "kind": "resource",
                 "says": says,
+            }),
+            Item::Described { name, says, record } => json!({
+                "name": name,
+                "path": child(&format!("{name}/")),
+                "kind": "resource",
+                "says": says,
+                "record": record,
             }),
             Item::File { file, points } => json!({
                 "name": file.word(),

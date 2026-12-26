@@ -114,6 +114,13 @@ fn say(news: News) -> (&'static str, String) {
             };
             (kind.dir, format!("[{line}]"))
         }
+        News::Volumes(found) => {
+            let line = match found {
+                Ok(all) => all.volumes.into_keys().collect::<Vec<_>>().join(" "),
+                Err(why) => format!("unread {why:?}"),
+            };
+            ("vol", format!("[{line}]"))
+        }
         News::Slow => ("cluster", "slow".to_owned()),
         News::Lost(why) => ("cluster", format!("lost {why}")),
     }

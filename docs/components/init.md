@@ -886,6 +886,15 @@ not fit in one 8 KiB datagram. A compromised PID 1 can then pick only values the
 written, for names the image chose, and never for a service with a
 capability (`init check`, above).
 
+One value may be newer than the join's. With `brokers_file` in the service's
+config, the launcher reads that file at each start and, if it holds
+addresses with ports and nothing else, gives them as `FELIX_BROKERS` in the
+place of the join's ([renew.md](renew.md#the-brokers)). The service's own
+renewal helper writes it, at the same uid, in the service's credential
+directory; `init check` refuses any other place, and a service that doesn't
+list `FELIX_BROKERS`. PID 1 reads nothing of it, and a file that is missing,
+long, a link or anything else leaves the join's value.
+
 The launcher creates each instance with `clone3(CLONE_PARENT |
 CLONE_INTO_CGROUP | CLONE_PIDFD)`. `CLONE_PARENT` makes the service PID 1's
 child, not the launcher's, so PID 1 gets its `SIGCHLD` and its exit status

@@ -55,9 +55,11 @@ impl Root {
                 internal: [3; 32],
                 raft: [4; 32],
                 storage: [4; 32],
+                credentials: [4; 32],
             },
             time: NOW,
             log_key: None,
+            people_root: None,
         }
     }
 
@@ -359,7 +361,7 @@ fn operators_are_named_in_order_and_listed_once() {
 
 fn state(root: &Root) -> State {
     let mut s = State::default();
-    s.apply(&Entry::Start(root.start())).unwrap();
+    s.apply(&Entry::Start(Box::new(root.start()))).unwrap();
     s
 }
 

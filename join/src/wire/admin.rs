@@ -618,10 +618,18 @@ pub enum Ca {
     Raft,
     /// `4`: the storage CA (0029).
     Storage,
+    /// `5`: the credentials CA (0034).
+    Credentials,
 }
 
 impl Ca {
-    const ALL: [Ca; 4] = [Ca::Cluster, Ca::Internal, Ca::Raft, Ca::Storage];
+    const ALL: [Ca; 5] = [
+        Ca::Cluster,
+        Ca::Internal,
+        Ca::Raft,
+        Ca::Storage,
+        Ca::Credentials,
+    ];
 
     /// The byte List carries, which is also the intermediates table's key.
     #[must_use]
@@ -631,6 +639,7 @@ impl Ca {
             Ca::Internal => 2,
             Ca::Raft => 3,
             Ca::Storage => 4,
+            Ca::Credentials => 5,
         }
     }
 

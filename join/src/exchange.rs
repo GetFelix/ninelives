@@ -125,14 +125,15 @@ impl std::fmt::Debug for Local<'_> {
 /// The `join/env` lines the join itself writes, for the names the image's
 /// services list in `join_env` and no others, since the init refuses a
 /// `join/env` naming one no service takes: the config's issuer addresses,
-/// in its order, the issuer's name, and whether this join attested
-/// (renew.md); on a core machine, the control plane's bootstrap token
+/// in its order, the issuer's name, whether this join attested
+/// (renew.md) and its incarnation; on a core machine, the control plane's bootstrap token
 /// (formation.md), which only the join ever holds.
 #[must_use]
 pub fn issuer_lines(
     config: &JoinConfig,
     join_env: &[&str],
     attested: bool,
+    incarnation: &[u8; 16],
     bootstrap: Option<&[u8; 32]>,
 ) -> Vec<u8> {
     let addresses: Vec<String> = config
@@ -151,6 +152,7 @@ pub fn issuer_lines(
             crate::answer::ATTESTED_ENV,
             if attested { "1" } else { "0" }.to_owned(),
         ),
+        (crate::answer::INCARNATION_ENV, hex(incarnation)),
     ] {
         if join_env.contains(&name) {
             out.push_str(name);
@@ -165,13 +167,23 @@ pub fn issuer_lines(
     {
         out.push_str(name);
         out.push('=');
-        for b in token {
-            // Writing to a String cannot fail.
-            let _ = write!(out, "{b:02x}");
-        }
+        push_hex(&mut out, token);
         out.push('\n');
     }
     out.into_bytes()
+}
+
+fn push_hex(out: &mut String, bytes: &[u8]) {
+    for b in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(out, "{b:02x}");
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    push_hex(&mut out, bytes);
+    out
 }
 
 /// A fresh bootstrap token: 32 bytes from the kernel's `getrandom`.
@@ -301,6 +313,7 @@ pub fn exchange(
                 config,
                 local.join_env,
                 did_attest,
+                &issued.incarnation,
                 bootstrap.as_deref(),
             ));
             answer::check(

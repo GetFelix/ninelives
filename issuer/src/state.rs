@@ -553,7 +553,7 @@ impl State {
         }
         match entry {
             Entry::Start(s) => {
-                self.start = Some(s.clone());
+                self.start = Some((**s).clone());
             }
             Entry::TokenMade(t) => self.token_made(t)?,
             Entry::TokenRevoked { token, .. } => {

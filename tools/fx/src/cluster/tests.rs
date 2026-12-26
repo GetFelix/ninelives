@@ -352,8 +352,9 @@ fn nodes(rows: Vec<Row>) -> Result<Answer, String> {
 fn a_system_init(dir: &Path) -> Init {
     let programs = dir.join("programs");
     std::fs::create_dir_all(&programs).unwrap();
-    for file in ["admission.wasm", "ipam.wasm", "vm-placement.wasm"] {
-        std::fs::write(programs.join(file), file).unwrap();
+    for id in ["admission", "ipam", "images", "vm-placement"] {
+        let file = format!("{id}.wasm");
+        std::fs::write(programs.join(&file), &file).unwrap();
     }
     Init {
         admission: programs.join("admission.wasm"),
@@ -391,7 +392,7 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(ended.last, "felixd run for vm-placement");
     assert_eq!(finalized.len(), 1);
     let commands: Vec<_> = runner.ran.iter().map(|(_, args)| args[0].clone()).collect();
-    assert_eq!(commands, ["init", "run", "run"]);
+    assert_eq!(commands, ["init", "run", "run", "run"]);
 
     // The live core machines' principals, as Felix has them: bare hashes.
     let of = |node: &str, incarnation: &str| {
@@ -415,7 +416,12 @@ fn a_system_init_names_the_copiers_and_starts_the_programs() {
     assert_eq!(values(ipam, "--view"), ["out"]);
     assert_eq!(values(ipam, "--namespace"), ["system"]);
     assert_eq!(values(ipam, "--replication-factor"), ["1"]);
-    let placement = &runner.ran[2].1;
+    let images = &runner.ran[2].1;
+    assert_eq!(values(images, "--id"), ["images"]);
+    assert_eq!(values(images, "--input"), ["wl.admission.out"]);
+    assert!(values(images, "--set").is_empty());
+    assert_eq!(values(images, "--view"), ["out"]);
+    let placement = &runner.ran[3].1;
     assert_eq!(values(placement, "--id"), ["vm-placement"]);
     assert_eq!(values(placement, "--set"), [format!("issuer={ISS}")]);
     assert_eq!(values(placement, "--view"), ["desired"]);
@@ -495,7 +501,7 @@ fn a_system_preview_names_each_program_and_its_hash() {
     let text = preview(&c, &init).unwrap();
     assert!(text.contains("publisher_principal"), "{text}");
     assert!(text.contains("felixd-system"), "{text}");
-    for program in ["ipam", "vm-placement"] {
+    for program in ["ipam", "images", "vm-placement"] {
         let file = format!("{program}.wasm");
         let hash = crate::issuer::sha256_hex(file.as_bytes());
         let line = format!("{program} sha256 {hash}");

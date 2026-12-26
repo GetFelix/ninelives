@@ -4,7 +4,9 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::io::Read;
+use std::io::{self, Read};
+
+use ring::digest::SHA256;
 
 use super::*;
 

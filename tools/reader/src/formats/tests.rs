@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use felixd_core::admission::{Decision, TypedRequest};
 use felixd_core::output::{Record, decode as output};
 use felixd_core::{merge, module, response, snapshot};
 
@@ -19,6 +20,8 @@ fn i9_every_record_of_every_release_is_read() {
                 "module-head-keyed" => {
                     module::read_head("m", &bytes).is_ok_and(|head| head != module::Head::Whole)
                 }
+                "intake-typed" => TypedRequest::decode(&bytes).is_ok(),
+                n if n.starts_with("decision-") => Decision::decode(&bytes).is_ok(),
                 "workloads-value" => workloads_value(&bytes).is_ok(),
                 _ => output(&bytes).is_ok(),
             };
@@ -89,6 +92,11 @@ fn i9_specs_name_the_module_and_the_streams_of_each_step() {
         named.names_at(19).reading("shop.products"),
         Some("reference")
     );
+
+    // One that may ask for an alarm reads its firings.
+    let timed = spec_record(&fixture("spec-record-alarm")).unwrap().spec;
+    assert_eq!(timed.reads, 16);
+    assert_eq!(timed.sources(), ["sensors.temp", "wl.timed.resp"]);
 
     let archived = spec_record(&fixture("spec-record-archive")).unwrap().spec;
     assert_eq!((archived.archive_every, archived.reads), (Some(10), 11));
@@ -269,7 +277,7 @@ fn i9_the_pinned_felixd_is_one_whose_records_are_read() {
         releases()
     );
     assert_eq!(FELIXD.last(), Some(&NEWEST));
-    assert!(releases().ends_with(" and 0.2.0-preview.5"));
+    assert!(releases().ends_with(" and 0.2.0-preview.6"));
 }
 
 #[test]

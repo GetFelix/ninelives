@@ -35,7 +35,7 @@ pub(crate) struct Program {
 }
 
 /// What a cluster's VMs, volumes and networks need.
-pub(crate) const PROGRAMS: [Program; 2] = [
+pub(crate) const PROGRAMS: [Program; 3] = [
     Program {
         id: "ipam",
         inputs: &["wl.admission.out", "wl.vm-placement.out"],
@@ -43,10 +43,17 @@ pub(crate) const PROGRAMS: [Program; 2] = [
         views: &["out"],
     },
     Program {
+        id: "images",
+        inputs: &["wl.admission.out"],
+        settings: &[],
+        views: &["out"],
+    },
+    Program {
         id: "vm-placement",
         inputs: &[
             "wl.admission.out",
             "wl.ipam.out",
+            "wl.images.out",
             "obs.vm-qemu",
             "obs.storage-local",
         ],

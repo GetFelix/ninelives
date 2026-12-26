@@ -154,6 +154,24 @@ pub async fn changed<L: Log>(control: &L, vm: &str, change: &Change) -> Result<R
     Known::read(control, vm, None).await?.changed(vm, change)
 }
 
+/// Whether [`changed`] still makes `shown`, or why not. Its `if` doesn't say:
+/// `vm-placement` can refuse a description that admission granted, which is no
+/// later request, and one made from what was read before then would bring the
+/// refused disks back.
+pub async fn still<L: Log>(
+    control: &L,
+    vm: &str,
+    change: &Change,
+    shown: &Request,
+) -> Result<(), String> {
+    match changed(control, vm, change).await? == *shown {
+        true => Ok(()),
+        false => Err(format!(
+            "what was granted of {vm} changed since this was shown"
+        )),
+    }
+}
+
 /// What a change of a VM is made from. A form reads it once, and makes the
 /// request anew from it as the person types.
 #[derive(Clone, Debug, PartialEq, Eq)]

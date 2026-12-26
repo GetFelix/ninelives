@@ -514,6 +514,37 @@ fn a_change_by_somebody_else_is_not_written_over() {
     }
 }
 
+/// Admission granted somebody's third disk when the form was opened, and
+/// `vm-placement` refused it after that: the request shown would bring it back.
+#[test]
+fn a_change_shown_before_a_refusal_is_not_what_is_sent() {
+    let world = World::new(Trouble::None, &db());
+    let photos = out("out", "volume/photos", &volume("v7", None, None));
+    put(&mut world.log.borrow_mut(), PLACEMENT, photos);
+    let disks = json!([{"volume": "db-disk0", "boot": true}, {"volume": "photos"}]);
+    world.other(
+        "reconfigure",
+        json!({"vcpus": 1, "memory_mib": 512, "disks": disks}),
+    );
+    let change = Change::AttachVolume {
+        volume: "logs".to_owned(),
+        serial: None,
+    };
+    let shown = run(crate::vm::changed(&world, "db", &change)).unwrap();
+    assert!(shown.body.to_string().contains("photos"));
+    assert_eq!(run(crate::vm::still(&world, "db", &change, &shown)), Ok(()));
+
+    let decision = next(&world.log.borrow(), DECIDED) - 1;
+    let no = json!({"format": 1, "request": 1, "outcome": "refused", "word": "attached",
+        "reason": "photos is attached to web"});
+    let answer = out("answers", &decision.to_string(), &no);
+    put(&mut world.log.borrow_mut(), PLACEMENT, answer);
+    let now = run(crate::vm::changed(&world, "db", &change)).unwrap();
+    assert_eq!(now.seen, shown.seen, "its `if` can't tell");
+    let why = run(crate::vm::still(&world, "db", &change, &shown)).unwrap_err();
+    assert!(why.contains("changed since"), "{why}");
+}
+
 /// Somebody who stops it while its disk is made ready means it to stay off.
 #[test]
 fn a_vm_that_somebody_else_stopped_is_not_started() {

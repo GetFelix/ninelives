@@ -12,10 +12,10 @@ pub(in crate::placement) fn whole(p: &Placement) {
     let mut waits: BTreeSet<(String, String)> = BTreeSet::new();
     let mut has: BTreeSet<(String, String)> = BTreeSet::new();
     for v in p.vols.values() {
-        if let Some(from) = v.past.from.as_ref().filter(|from| from.waits) {
+        if let Some(from) = v.rare.past.from.as_ref().filter(|from| from.waits) {
             waits.insert((from.snapshot.clone(), v.id.clone()));
         }
-        for snap in &v.past.snaps {
+        for snap in &v.rare.past.snaps {
             assert!(snap.copies.is_empty() || snap.stage == Stage::Kept);
             has.extend(snap.copies.iter().map(|id| (snap.id.clone(), id.clone())));
         }

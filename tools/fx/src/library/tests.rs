@@ -11,7 +11,7 @@ use ninelives_reader::testing::{MemLog, run as on_paused_clock};
 use ninelives_start::writes::{Published, WriteError};
 
 use super::*;
-use crate::at::tests::{COUNTER, FAULTY, THRESHOLD};
+use crate::at::tests::{COUNTER, FAULTY, JOIN, THRESHOLD};
 use crate::config::parse;
 
 const ALERT: &str = "getfelix/threshold-alert";
@@ -277,6 +277,32 @@ fn settings_the_module_refuses_are_refused_before_connecting() {
     // A module on a contract without settings.
     let wrong = asking("plain", COUNTER, &apart).unwrap_err();
     assert!(wrong[0].contains("takes none"), "{wrong:?}");
+}
+
+/// The entry names the module that the release ships, and it takes what the
+/// form gives it, names included.
+#[test]
+fn the_released_join_takes_its_two_streams_by_name() {
+    let wasm = file("join.wasm", JOIN);
+    let path = wasm.display().to_string();
+    let asking = |more: &[&str]| {
+        let id = "getfelix/join-streams";
+        let list = ["start", id, "--as", "shop", "--set", "key=/sku", "--module"];
+        match parse(&args(&[&list[..], &[path.as_str()], more].concat()), &env) {
+            Ok(Command::Library(Ask::Start(ask))) => prepare(&ask).map(drop),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (sales, products) = ("in=shop.sales", "reference=shop.products");
+    assert_eq!(asking(&["--in", sales, "--in", products]), Ok(()));
+    // One of them can be made with it, and the other is named.
+    assert_eq!(asking(&["--in", products]), Ok(()));
+    let wrong = asking(&[]).unwrap_err();
+    assert!(
+        wrong.len() == 1 && wrong[0].starts_with("--in reference: needs a stream there is"),
+        "{wrong:?}"
+    );
+    std::fs::remove_file(&wasm).unwrap();
 }
 
 /// An intake nothing may reach.

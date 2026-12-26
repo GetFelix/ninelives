@@ -6,9 +6,9 @@ the list, how one is started, updated and watched, and what is built first.
 The workloads considered are in
 [workload-library-candidates](workload-library-candidates.md).
 
-**Eight of its nine entries can be started:** all but join two streams, which
-goes by the names of its streams and waits for the start tools to know them.
-felixd's releases ship every module. Built so far: reading and checking an entry, making the request
+**All nine entries can be started.** felixd's releases ship their modules, five
+of them from 0.2.0-preview.5 on. Join two streams also needs a cluster on that
+release, since it goes by the names of its streams. Built so far: reading and checking an entry, making the request
 that starts it, the list of what is offered as a fold of the log, mission
 control's pages on the entries kept in `library/entries/`, with a form that
 starts one, and `fx library list`, `show` and `start`.
@@ -218,7 +218,7 @@ The last one starts the app `boiler`. No stream was named with `--in`, so it get
 
 | Kind | State in the code | Missing for a one-action start |
 |---|---|---|
-| Wasm in felixd | Runs, moves between machines, replays. CI runs it on three NineLives VMs (`smoke` job, passing on main) | Nothing for eight entries, on a cluster with felixd 0.2.0-preview.4 or later; join two streams needs a cluster on preview.5. The first person to start one there has to have its module: `fx library start --module` uploads it, and Mission control uses it from then on. |
+| Wasm in felixd | Runs, moves between machines, replays. CI runs it on three NineLives VMs (`smoke` job, passing on main) | Nothing, on a cluster with felixd 0.2.0-preview.4 or later, or 0.2.0-preview.5 for join two streams. The first person to start one there has to have its module: `fx library start --module` uploads it, and Mission control uses it from then on. |
 | Wasm that needs the outside | The only thing a program can ask for is the time (`felixd:time/now`). A program runs only when a record arrives, so it can't wake itself | A timer and web calls. Services beside felixd: [felixd #382](https://github.com/GetFelix/felixd/issues/382) |
 | VMs | The parts are being merged: QEMU command line, disks, setup disk, driver loop | A service that runs the driver ([#264](https://github.com/GetFelix/ninelives/issues/264)) and its six known faults ([#473](https://github.com/GetFelix/ninelives/issues/473) to [#478](https://github.com/GetFelix/ninelives/issues/478)), images ([#328](https://github.com/GetFelix/ninelives/issues/328)), networks ([#330](https://github.com/GetFelix/ninelives/issues/330), [#331](https://github.com/GetFelix/ninelives/issues/331), [#346](https://github.com/GetFelix/ninelives/issues/346)), console ([#332](https://github.com/GetFelix/ninelives/issues/332)), placement |
 | Containers and native programs | Nothing. [felixd #75](https://github.com/GetFelix/felixd/issues/75), milestone "Later" | All of it |

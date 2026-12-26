@@ -19,6 +19,7 @@
 
 mod alerts;
 mod apps;
+mod credentials;
 mod images;
 mod library;
 mod machines;
@@ -169,6 +170,30 @@ pub const TYPES: &[TypeRule] = &[
         "alert.delete",
         &[],
         alerts::delete,
+    ),
+    rule(
+        "ninelives:credential/set@1",
+        credentials::SET,
+        &[],
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/make@1",
+        credentials::SET,
+        credentials::ALSO,
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/end@1",
+        credentials::SET,
+        &[],
+        credentials::any,
+    ),
+    rule(
+        "ninelives:credential/delete@1",
+        credentials::DELETE,
+        &[],
+        credentials::any,
     ),
 ];
 

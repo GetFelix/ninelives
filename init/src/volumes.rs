@@ -399,6 +399,10 @@ pub(crate) trait VolumesOps {
     /// Grows the mounted file system to `blocks` of [`BLOCK`] bytes if it is
     /// smaller; whether it grew.
     fn grow(&mut self, blocks: u64) -> Result<bool, i32>;
+    /// Makes `dir` on the mounted file system if it is missing, beneath the
+    /// mount without following a link or crossing a mount, and gives it to
+    /// its service, 0700.
+    fn dir(&mut self, dir: &Dir) -> Result<(), i32>;
 }
 
 /// How the step ended, when it did.
@@ -437,6 +441,31 @@ pub(crate) const WRITE: &str = "volumes: write";
 pub(crate) const RECORD: &str = "volumes: made";
 pub(crate) const MOUNT: &str = "volumes: mount";
 pub(crate) const GROW: &str = "volumes: grow";
+/// A service's own directory on it (`volumes_dir`).
+pub(crate) const DIR: &str = "volumes: directory";
+
+/// A service's own directory on the mounted partition: `<MOUNT_DIR>/<name>`,
+/// the service's, 0700 (`volumes_dir` in its config).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Dir {
+    pub(crate) name: String,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+}
+
+/// The directories the config asks for, in its order.
+pub(crate) fn dirs(config: &crate::config::Config) -> Vec<Dir> {
+    config
+        .services
+        .iter()
+        .filter(|s| s.volumes_dir)
+        .map(|s| Dir {
+            name: s.name.clone(),
+            uid: s.uid,
+            gid: s.gid,
+        })
+        .collect()
+}
 
 const EIO: i32 = 5;
 const EINVAL: i32 = 22;
@@ -461,7 +490,7 @@ impl Degraded {
 /// grow. Every failure stops it, leaves what is on the disk as it is, and
 /// is the machine's reason to be `degraded`. The partition is closed before
 /// the mount, which wants it to itself.
-pub(crate) fn run(ops: &mut impl VolumesOps) -> Result<Outcome, Failure> {
+pub(crate) fn run(ops: &mut impl VolumesOps, dirs: &[Dir]) -> Result<Outcome, Failure> {
     let fail = |step| move |errno| Failure { step, errno };
     let Some((mut part, length)) = ops.open().map_err(fail(OPEN))? else {
         return Ok(Outcome::Absent);
@@ -492,6 +521,9 @@ pub(crate) fn run(ops: &mut impl VolumesOps) -> Result<Outcome, Failure> {
     ops.mount().map_err(fail(MOUNT))?;
     let blocks = length.checked_div(BLOCK as u64).unwrap_or(0);
     let grown = ops.grow(blocks).map_err(fail(GROW))?;
+    for dir in dirs {
+        ops.dir(dir).map_err(fail(DIR))?;
+    }
     Ok(if wrote {
         Outcome::Made { grown }
     } else {

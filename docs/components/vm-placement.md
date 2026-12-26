@@ -92,11 +92,13 @@ The request bodies are in the table in
 [plan-request-shapes](https://github.com/GetFelix/ninelives/issues/504)
 with vm-qemu's limits: 1 to 64 vCPUs; 128 to 1048576 MiB, even; 1 to 8
 disks counting the cloud-init seed, exactly one boot disk; at most 4 NICs,
-each naming a network; labels the machine must carry. A disk is a new
+each naming a network, and an `address` in it if it wants a certain one; labels the machine must carry. A disk is a new
 volume (`size_gib`, 1 to 65536, with `image` and `name`) or one that exists
 (`volume`), never both, with an optional `serial`.
-What the controller picks, a machine, MACs, volume ids, VLANs and the
-guest's addresses, is never in a body.
+What the controller picks, a machine, MACs, volume ids and VLANs, is never in a
+body. It passes the address a card asks for on to ipam and answers without waiting:
+whether the card can have it is in its lease, as a refusal if not
+([guest-leases.md](guest-leases.md#the-controller)).
 
 ## Outputs
 
@@ -111,7 +113,7 @@ Other workloads can read `out` and nothing else of it.
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...]}`: the VMs whose entry is written, by name |
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
 | `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made"}`: the machine a VM is on, who asked for it (the decision's `requester`), and the offset of the decision that made it. Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
-| `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network"}]}`, for the [address controller](guest-leases.md); empty when the VM is deleted |
+| `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}]}`, `address` only where the card asks for one, for the [address controller](guest-leases.md); empty when the VM is deleted |
 | `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it. Empty when it is gone |
 | `answers` | the decision's offset | `{"format": 1, "request", "vm" or "volume", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done |
 

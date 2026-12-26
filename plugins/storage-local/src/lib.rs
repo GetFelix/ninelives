@@ -26,11 +26,15 @@ pub mod images;
 mod state;
 #[cfg(target_os = "linux")]
 mod store;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod sys;
 pub mod tries;
 
 pub use id::{IdError, Key, VolumeId};
 pub use state::{MAX_KEYS, MAX_SNAPSHOTS, OfTry, Record, RecordError};
 #[cfg(target_os = "linux")]
 pub use store::{
-    ALIGN, Action, DEFAULT_IMAGE_LIMIT, Facts, Observed, Outcome, Step, StepError, Store,
+    ALIGN, Action, DEFAULT_IMAGE_LIMIT, Facts, MAX_CLONES, Observed, Outcome, Part, RATE, Step,
+    StepError, Store,
 };

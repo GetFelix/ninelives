@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.
@@ -55,7 +55,7 @@ IMAGE = re.compile(
 # profile, the kernel options it adds, the volumes partition (its templates
 # and PID 1's side), and the scripts that make a profile's image differ.
 COMPUTE = re.compile(
-    r"^(images/(profiles/|qemu-x86_64/target\.toml$)|"
+    r"^(images/(profiles/|qemu-x86_64/target\.toml$|budget\.toml$)|"
     r"kernel/(profiles/compute\.toml|fragments/profile-compute[-a-z0-9_]*\.config|resolved/qemu-compute-x86_64\.config|policy\.toml)$|"
     r"init/src/volumes|scripts/(volumes_templates|image_assemble|image_stage|image_common|check_image|image_hardening)\.py$|"
     r"scripts/(image-build|kernel_build)\.sh$|tools/image\.sh$|\.github/workflows/ci\.yml$)")
@@ -85,7 +85,7 @@ CRATES = {
     "vm_import": re.compile(r"^plugins/vm-import/"),
     "vm_runner": re.compile(r"^plugins/vm-runner/"),
     "vm_console": re.compile(r"^plugins/vm-console/"),
-    "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge)/"),
+    "guest_dhcp": re.compile(r"^plugins/(guest-dhcp|net-bridge|driver-host)/"),
     "net_bridge": re.compile(r"^plugins/net-bridge/"),
     "network": re.compile(r"^network/"),
     "library": re.compile(r"^library/"),
@@ -106,9 +106,10 @@ CRATES = {
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
     "figures": re.compile(r"^system/figures/"),
-    "figures_service": re.compile(r"^system/(figures|figures-service)/"),
+    "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
-    "controllers": re.compile(r"^(system/controllers|library|plugins/(ipam|vm-placement|vm-qemu))/"),
+    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|vm-placement|vm-qemu))/"),
+    "tunnel": re.compile(r"^(system/(tunnel|machine-felix)|plugins/net-bridge)/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),
     "vm_ha": re.compile(r"^plugins/vm-ha/"),

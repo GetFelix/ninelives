@@ -10,7 +10,7 @@
 use std::fmt;
 
 use super::{Action, Cause, Input, Of, Outcome, Output, Phase, Placement, Refusal, Vm, Vol};
-use crate::body::{DiskAsk, VmAsk};
+use crate::body::{DiskAsk, NicAsk, VmAsk};
 
 /// What an undo comes to. It has sent nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub enum Change {
     Disk(String),
     /// The same disks in another order.
     DiskOrder,
-    /// The networks of its cards, in order.
+    /// The networks of its cards, in order, each with the address asked for.
     Networks {
         now: Vec<String>,
         then: Vec<String>,
@@ -386,7 +386,11 @@ fn changes(now: &VmAsk, then: &VmAsk) -> Vec<Change> {
         out.push(Change::DiskOrder);
     }
     if now.nics != then.nics {
-        let names = |ask: &VmAsk| ask.nics.iter().map(|n| n.network.clone()).collect();
+        let name = |n: &NicAsk| match n.address {
+            Some(address) => format!("{} at {address}", n.network),
+            None => n.network.clone(),
+        };
+        let names = |ask: &VmAsk| ask.nics.iter().map(name).collect();
         out.push(Change::Networks {
             now: names(now),
             then: names(then),

@@ -189,6 +189,9 @@ pub(crate) struct Config {
     pub(crate) machine: Machine,
     /// `[guest]`: only in the image of a machine that runs VMs.
     pub(crate) guest: Option<Guest>,
+    /// `[lan]`: in every image of a cluster that has guests on the machines'
+    /// own network, issuers' too.
+    pub(crate) lan: Option<Lan>,
     pub(crate) mounts: Vec<MountEntry>,
     pub(crate) services: Vec<Service>,
 }
@@ -229,6 +232,16 @@ pub(crate) struct Guest {
     pub(crate) lease_s: u32,
 }
 
+/// Guests on the machines' own network (guest-network.md, "On the machines' own
+/// network"). On a machine with `[guest]` they are among its own; on any other,
+/// they are only somebody it takes nothing from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Lan {
+    /// The ranges set aside for them in the network's router. No machine has an
+    /// address in one.
+    pub(crate) guests: Vec<Net>,
+}
+
 /// An IPv4 network, with no bits set past its prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Net {
@@ -263,6 +276,11 @@ impl Net {
         let mask = self.mask() & other.mask();
         self.addr.to_bits() & mask == other.addr.to_bits() & mask
     }
+
+    /// Whether `inner` is a part of it, and not all of it.
+    pub(crate) fn holds(self, inner: Net) -> bool {
+        self.prefix < inner.prefix && self.overlaps(inner)
+    }
 }
 
 impl std::fmt::Display for Net {
@@ -295,6 +313,19 @@ pub(crate) struct Cgroup {
     pub(crate) io_weight: u16,
     pub(crate) pids_max: u32,
 }
+
+/// A service's own directory under `/run/ninelives`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RunDir {
+    /// 0o700, 0o750 or 0o755.
+    pub(crate) mode: u32,
+    /// The directory's group: who may enter it besides the service.
+    pub(crate) gid: u32,
+}
+
+/// The modes a `run_dir` may have: the service's alone, its group's too,
+/// or anyone's, for a socket whose peer it checks itself.
+pub(crate) const RUN_DIR_MODES: [u32; 3] = [0o700, 0o750, 0o755];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Service {
@@ -359,6 +390,19 @@ pub(crate) struct Service {
     pub(crate) console: bool,
     /// The service's child pool (decision 0017), if it has one.
     pub(crate) children: Option<pool::Pool>,
+    /// `run_dir = { mode = 0o750, gid = N }`: `/run/ninelives/<name>`, the
+    /// service's own, made by PID 1 at boot with this mode and group, for
+    /// its sockets (init.md, "Runtime directories").
+    pub(crate) run_dir: Option<RunDir>,
+    /// `volumes_dir = true`: `/var/lib/ninelives-volumes/<name>`, the
+    /// service's own, 0700, made by PID 1 once the volumes partition is
+    /// mounted (volumes-partition.md).
+    pub(crate) volumes_dir: bool,
+    /// `groups = [N, ...]`: supplementary groups the service runs with, at
+    /// most [`crate::privilege::MAX_GROUPS`], each the group of another
+    /// service's `run_dir`, so it can enter that directory (init.md, "The
+    /// config").
+    pub(crate) groups: Vec<u32>,
 }
 
 impl Service {
@@ -554,7 +598,7 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
     let top = Fields::new(
         t,
         "init.toml",
-        &["version", "machine", "guest", "mount", "service"],
+        &["version", "machine", "guest", "lan", "mount", "service"],
         p,
     );
     match top.int::<i64>("version", true, p) {
@@ -565,6 +609,10 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
         .table("machine", true, p)
         .and_then(|m| parse_machine(m, p));
     let guest = top.table("guest", false, p).map(|g| parse_guest(g, p));
+    let lan = top.table("lan", false, p).map(|l| {
+        let f = Fields::new(l, "lan", &["guests"], p);
+        parse_nets(&f, "guests", p).map(|guests| Lan { guests })
+    });
     let mounts: Vec<_> = top
         .tables("mount", p)
         .into_iter()
@@ -582,6 +630,10 @@ fn parse(t: &Table, p: &mut Problems) -> Option<Config> {
         guest: match guest {
             None => None,
             Some(guest) => Some(guest?),
+        },
+        lan: match lan {
+            None => None,
+            Some(lan) => Some(lan?),
         },
         mounts,
         services,
@@ -696,7 +748,7 @@ fn parse_mount(t: &Table, i: usize, p: &mut Problems) -> Option<MountEntry> {
     })
 }
 
-const SERVICE_KEYS: [&str; 32] = [
+const SERVICE_KEYS: [&str; 35] = [
     "name",
     "roles",
     "phase",
@@ -729,6 +781,9 @@ const SERVICE_KEYS: [&str; 32] = [
     "on_launcher_loss",
     "console",
     "children",
+    "run_dir",
+    "volumes_dir",
+    "groups",
 ];
 
 fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
@@ -791,6 +846,11 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
     let children = f
         .table("children", false, p)
         .and_then(|c| pool::parse(c, &f.at("children"), p));
+    let run_dir = f
+        .table("run_dir", false, p)
+        .and_then(|r| parse_run_dir(r, &f.at("run_dir"), p));
+    let volumes_dir = f.boolean("volumes_dir", p).unwrap_or(false);
+    let groups = parse_groups(&f, p);
     let reboot_on_loss = match f.string("on_launcher_loss", false, p).as_deref() {
         Some("reboot") => true,
         Some("fail") | None => false,
@@ -836,6 +896,42 @@ fn parse_service(t: &Table, i: usize, p: &mut Problems) -> Option<Service> {
         reboot_on_loss,
         console,
         children,
+        run_dir,
+        volumes_dir,
+        groups: groups?,
+    })
+}
+
+/// `groups`: gids, as numbers. Absent is none.
+fn parse_groups(f: &Fields<'_>, p: &mut Problems) -> Option<Vec<u32>> {
+    let Some(value) = f.value("groups", false, p) else {
+        return Some(Vec::new());
+    };
+    let at = f.at("groups");
+    let Value::Array(items) = value else {
+        p.add(&at, "must be a list of gids");
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item.as_integer().and_then(|n| u32::try_from(n).ok()) {
+            Some(n) => out.push(n),
+            None => {
+                p.add(&at, "must be a list of gids");
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn parse_run_dir(t: &Table, at: &str, p: &mut Problems) -> Option<RunDir> {
+    let f = Fields::new(t, at, &["mode", "gid"], p);
+    let mode = f.int("mode", true, p);
+    let gid = f.int("gid", true, p);
+    Some(RunDir {
+        mode: mode?,
+        gid: gid?,
     })
 }
 
@@ -1130,6 +1226,16 @@ fn check_network(c: &Config, p: &mut Problems) {
                 "a machine whose role the image fixes runs no guests",
             );
         }
+        // The guests' range is a part of a network that the machines are on, and
+        // the rest of it is theirs: they take nothing from the part.
+        for range in c.lan.iter().flat_map(|l| &l.guests) {
+            if !guest.machines.iter().any(|m| m.holds(*range)) {
+                p.add(
+                    "lan.guests",
+                    format!("{range} is no part of a network that `guest.machines` lists"),
+                );
+            }
+        }
     }
     // Each port with the service that listens on it, and the service whose
     // role variants share its ports.
@@ -1336,6 +1442,62 @@ fn check_service(c: &Config, s: &Service, p: &mut Problems) {
     }
     if RESERVED_NAMES.contains(&s.name.as_str()) {
         p.add(at, "this name is the init's own");
+    }
+    if s.groups.len() > crate::privilege::MAX_GROUPS {
+        p.add(
+            at,
+            format!("`groups` lists more than {}", crate::privilege::MAX_GROUPS),
+        );
+    }
+    let mut seen = BTreeSet::new();
+    for g in &s.groups {
+        if [0, c.machine.init_gid, STOP_GID, INSPECT_GID].contains(g) {
+            p.add(
+                at,
+                format!("`groups` has {g}: root's, the init's or one of the init's groups"),
+            );
+        }
+        if *g == s.gid || !seen.insert(*g) {
+            p.add(
+                at,
+                format!("`groups` has {g} twice, or the service's own gid"),
+            );
+        }
+        // The group another service gives its `run_dir`: groups are for
+        // entering such a directory, and for nothing else, so a service
+        // never runs in a group a device or another service's files are
+        // given to.
+        if !c
+            .services
+            .iter()
+            .any(|o| o.name != s.name && o.run_dir.is_some_and(|d| d.gid == *g))
+        {
+            p.add(
+                at,
+                format!("`groups` has {g}, which no other service's `run_dir` has"),
+            );
+        }
+    }
+    if let Some(dir) = s.run_dir {
+        if !RUN_DIR_MODES.contains(&dir.mode) {
+            p.add(at, "`run_dir.mode` is 0o700, 0o750 or 0o755");
+        }
+        if [0, c.machine.init_gid, STOP_GID, INSPECT_GID].contains(&dir.gid) {
+            p.add(
+                at,
+                "`run_dir.gid` is root's, the init's or one of the init's groups",
+            );
+        }
+        // The socket directories the init makes for these by name.
+        if [crate::runtime::TPM_DIR, crate::runtime::NETWORK_DIR]
+            .iter()
+            .any(|d| d.strip_prefix("ninelives/") == Some(s.name.as_str()))
+        {
+            p.add(
+                at,
+                "`/run/ninelives/<name>` is the init's own for this name",
+            );
+        }
     }
     if s.phase > MAX_PHASE {
         p.add(at, format!("phase {} is above {MAX_PHASE}", s.phase));

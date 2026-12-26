@@ -10,6 +10,7 @@ admission accepted into what machines should do. What it decides is in its own c
 | `apps` | The updates of apps, step by step ([apps.md](../../docs/components/apps.md)). It is `nl_library::carry` |
 | `ipam` | Networks, and an address for each VM's card ([guest-leases.md](../../docs/components/guest-leases.md)). It is `nl_ipam::controller` |
 | `vm-placement` | VMs and volumes, each on a machine ([vm-placement.md](../../docs/components/vm-placement.md)). It is `nl_vm_placement::controller` |
+| `tunnel` | Which machines private networks go to ([tunnel.md](../../docs/components/tunnel.md)). It is `nl_tunnel_list::list`, in [`tunnel/`](../tunnel/) |
 | `replay` | The tests, which run the modules in felixd's runtime |
 
 ## Running it
@@ -20,7 +21,7 @@ They aren't deployed yet. Their specs, in the namespace `system`, under the ids 
 | | `ipam` | `vm-placement` | `apps` |
 |---|---|---|---|
 | Inputs | `wl.admission.out`, `wl.vm-placement.out` | `wl.admission.out`, `wl.ipam.out`, `obs.vm-qemu`, `obs.storage-local` | `wl.admission.out` |
-| Settings | `lease-seconds`, the responders' lease time, and `vlans`, such as `3000-3999`, which is that without it | `issuer`, as the issuer's assertions name it | none |
+| Settings | `lease-seconds`, the responders' lease time; `lan-guests`, the ranges for VMs on the machines' own network, if there are any | `issuer`, as the issuer's assertions name it | none |
 | Effects | none | none | `ninelives:app/ask@0.1.0`, `ninelives:app/look@0.1.0`, `felixd:time/alarm@0.1.0` |
 | View | `out` | `desired` | `update` |
 
@@ -35,6 +36,9 @@ is a little over half of what felixd gives by default. Before a cluster has 8,00
 `limits.snapshot_fuel` higher in `vm-placement`'s spec: it takes snapshots long after it can
 no longer be restored from one.
 
+`tunnel` reads `inputs.tunnel`, with the setting `issuer`, no effects and the view `out`. Its
+input is written by the machines and not by admission, so felixd's own admission takes it.
+
 ## Build and test
 
 ```sh
@@ -47,4 +51,4 @@ functions, also with a new instance from a snapshot after every record. One runs
 drivers that do what they are told: a network and a VM by request, until the VM's machine is
 told to start it and its card has an address, and back to nothing. Two more have 5,000 VMs,
 and check how much of felixd's limits a step, a snapshot and a restore take. `apps` is run with
-200 apps.
+200 apps. `tunnel` has two hours of four machines, and 1,024 that all start at once.

@@ -68,6 +68,8 @@ pub struct DiskAsk {
     /// The bus the guest sees it on: `virtio` when left out, or `scsi` or
     /// `sata` for a system installed elsewhere without virtio's driver
     /// (vm-import.md, "Disks and firmware").
+    // Never skipped when it's the default: the controller's snapshot is
+    // postcard, which reads fields by place, not by name.
     #[serde(default)]
     pub bus: BusAsk,
 }
@@ -422,19 +424,21 @@ impl VmAsk {
     pub fn write(&self) -> serde_json::Value {
         let mut body = serde_json::to_value(self).unwrap_or_default();
         without_nulls(&mut body);
-        // What a body without these says, and one from before them.
-        let left_out = |of: Option<&mut serde_json::Value>, field: &str, value| {
-            if let Some(of) = of.and_then(|v| v.as_object_mut())
-                && of.get(field) == Some(&value)
-            {
-                of.remove(field);
+        // Nor what a request that leaves them out means.
+        if let Some(fields) = body.as_object_mut() {
+            fields.retain(|k, v| match k.as_str() {
+                "firmware" => v != "uefi",
+                "start" => v != true,
+                _ => true,
+            });
+            if let Some(serde_json::Value::Array(disks)) = fields.get_mut("disks") {
+                for disk in disks
+                    .iter_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                {
+                    disk.retain(|k, v| k != "bus" || v != "virtio");
+                }
             }
-        };
-        left_out(Some(&mut body), "firmware", "uefi".into());
-        left_out(Some(&mut body), "start", true.into());
-        let disks = body.get_mut("disks").and_then(|d| d.as_array_mut());
-        for disk in disks.into_iter().flatten() {
-            left_out(Some(disk), "bus", "virtio".into());
         }
         body
     }

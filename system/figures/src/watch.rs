@@ -65,6 +65,8 @@ pub struct Alerts {
     newest: u64,
     /// It was behind when the alarm went off, with this as its newest.
     behind: Option<u64>,
+    /// The alarm is set to look again after an outage, and nothing moves it.
+    waits: bool,
     together: Together<String>,
     alarm: Option<u64>,
 }
@@ -207,11 +209,13 @@ impl Alerts {
     /// The alarm went off at `now_ms`.
     pub fn fired(&mut self, now_ms: u64) -> Vec<Out> {
         self.alarm = None;
+        self.waits = false;
         // After an outage of this workload the alarm goes off at once, before
         // the reports of that time are read, and every machine would be quiet.
         // So it waits for as long as there are reports to read.
         if self.newest.saturating_add(BEHIND_MS) < now_ms && self.behind != Some(self.newest) {
             self.behind = Some(self.newest);
+            self.waits = true;
             let again = now_ms.saturating_add(WAIT_MS);
             self.alarm = Some(again);
             return vec![Out::Alarm(again)];
@@ -331,8 +335,12 @@ impl Alerts {
 
     /// Sets the alarm if something is due before it goes off. One that goes off
     /// too early finds nothing to do and is set anew, which is cheaper than to
-    /// move it with every report.
+    /// move it with every report. While it waits after an outage, what is due
+    /// is due by what was heard before it, so the alarm stays where it is.
     fn set_alarm(&mut self, mut out: Vec<Out>) -> Vec<Out> {
+        if self.waits {
+            return out;
+        }
         let quiet = self.rules.values().flat_map(|set| {
             let quiet = set.rule.watch == Watch::Quiet;
             let states = set.states.values().filter(move |_| quiet);

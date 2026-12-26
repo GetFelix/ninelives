@@ -166,6 +166,25 @@ fn an_outage_of_its_own_is_nobodys_silence() {
     assert_eq!(w.words(), ["start off node/b", "start off node/a"]);
 }
 
+/// After an outage, a VM that was made or a rule that was set in that time may be
+/// read before any report. The alarm stays where it is then.
+#[test]
+fn what_is_read_before_the_reports_ends_no_wait() {
+    let mut w = World::default();
+    w.decide(T, "set", "off", "op", quiet("node/*"));
+    w.report("a", T + 10 * S, 1, &[]);
+    let now = T + 30 * MIN;
+    assert_eq!(w.alerts.fired(now), [Out::Alarm(now + 30 * S)]);
+    w.alarm = None;
+    w.place(T + MIN, "shop", &placed("a", "ann", 7));
+    w.decide(T + 2 * MIN, "set", "all", "op", quiet("node/*"));
+    let (raw, who) = w.machines.report("a", T + 3 * MIN, &[(Cpu, 1)], &[]);
+    let out = w.alerts.reported(&raw, ISSUER, &who, T + 3 * MIN);
+    assert_eq!((out, w.alarm), (Ok(Vec::new()), None));
+    assert_eq!(w.alerts.fired(now + 30 * S), [Out::Alarm(now + MIN)]);
+    assert_eq!(w.words(), Vec::<&str>::new());
+}
+
 /// When all are quiet, nothing comes that says so but the alarm.
 #[test]
 fn all_quiet_at_once_is_one_message() {

@@ -30,10 +30,10 @@ pub trait Program: 'static {
     /// Where the one instance keeps its state.
     fn state() -> &'static LocalKey<RefCell<Self::State>>;
 
-    /// `issuer` names the machines, whose reports it takes.
     /// The state for a person, as JSON.
     fn inspect(state: &Self::State) -> String;
 
+    /// `issuer` names the machines, whose reports it takes.
     fn step(state: &mut Self::State, issuer: &str, input: Input) -> Result<Vec<Output>, StepError>;
 }
 

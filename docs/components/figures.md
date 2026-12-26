@@ -171,7 +171,7 @@ machine that says nothing for 30 days is no longer counted, and what was told of
 After an outage of `alerts` itself the alarm goes off at once, before the reports of that
 time are read, and every machine would seem quiet. So when the newest report it knows is
 more than a minute old, it waits for 30 seconds, and again for as long as there are more to
-read. If there are none, they are quiet. Where all machines are off at the same moment, the
+read. Nothing that it reads meanwhile sets the alarm to an earlier time. If there are none, they are quiet. Where all machines are off at the same moment, the
 alert comes those 30 seconds later.
 
 Before a rule is sent, the page shows when it would have gone off in the last 24 hours,

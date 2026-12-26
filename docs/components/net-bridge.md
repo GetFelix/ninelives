@@ -90,7 +90,7 @@ socket:
 | `tap` (1) | driver | VM id (`u8` length and bytes), NIC index (`u8`), the network's number (`u16`), MAC (6 bytes), epoch (`u64`) |
 | `close` (2) | driver | VM id, epoch (`u64`) |
 | `opened` (3) | helper | the port's name (`u8` length and bytes); the tap as `SCM_RIGHTS` |
-| `refused` (4) | helper | reason (`u8`): fenced, the MAC is in use on the VLAN, 0 or 4095 as a number, a MAC that is multicast or zero, no uplink, the request's layout, not this peer's to ask, failed (a netlink or tun error; tried again), a list of machines that can't be one |
+| `refused` (4) | helper | reason (`u8`): fenced, the MAC is in use on the VLAN, 0 or 4095 as a number, a MAC that is multicast or zero, no uplink, the request's layout, not this peer's to ask, failed (a netlink or tun error; tried again), a list of machines with one key twice, this machine's key, or an address that no machine has |
 | `closed` (5) | helper | (empty) |
 | `responder` (6) | responder | the network's number (`u16`) |
 | `key` (7) | tunnel service | (empty) |
@@ -191,7 +191,7 @@ version.
 | QEMU dies | Its taps and their forwarding entries go with its descriptors | No cleanup step to forget (G5) |
 | The machine reboots | Every tap and bridge is gone; epochs start again with the boot | A VM's claim is re-won after a reboot at a new epoch anyway |
 | Nobody has sent a list of machines | A network from 4096 up works on its own machine and reaches no other | The VMs start; the list joins them |
-| The tunnel service is down | The last list stays | A machine that left meanwhile stays in it until the service is back |
+| The tunnel service ([tunnel.md](tunnel.md)) is down | The last list stays | A machine that left meanwhile stays in it until the service is back |
 | Two VMs ask for one MAC on one VLAN | The second is refused `in use` | N3; the control plane gives each NIC its own MAC |
 
 ## Security

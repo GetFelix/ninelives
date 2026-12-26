@@ -111,7 +111,7 @@ fn a_network_by_request_and_a_vm_on_it() {
     // As guest-leases.md has the two.
     assert_eq!(
         l.view["network/office"],
-        json!({"format": 1, "kind": "private", "vlan": 3000, "subnet": "10.20.0.0/24",
+        json!({"format": 1, "kind": "private", "vlan": 4096, "subnet": "10.20.0.0/24",
             "gateway": "10.20.0.1", "dns": ["10.20.0.2"], "pool": ["10.20.0.10", "10.20.0.11"],
             "responder": "10.20.0.12", "cause": {"stream": DECISIONS, "offset": 2}})
     );
@@ -253,34 +253,24 @@ fn a_copys_vm_stays_among_its_own() {
 #[test]
 fn settings() {
     let read = |set: &[(&'static str, &'static str)]| Settings::read(set.iter().copied());
-    let good = read(&[("lease-seconds", "600"), ("vlans", "100-199")]).unwrap();
-    assert_eq!((good.lease_ms, good.vlans), (600_000, 100..=199));
-    assert_eq!(
-        read(&[("lease-seconds", "60")]).unwrap().vlans,
-        DEFAULT_VLANS
-    );
+    assert_eq!(read(&[("lease-seconds", "600")]).unwrap().lease_ms, 600_000);
     for bad in [
         &[][..],
-        &[("vlans", "100-199")],
         &[("lease-seconds", "59")],
         &[("lease-seconds", "ten")],
-        &[("lease-seconds", "600"), ("vlans", "0-5")],
-        &[("lease-seconds", "600"), ("vlans", "9-5")],
-        &[("lease-seconds", "600"), ("vlans", "4000-4095")],
-        &[("lease-seconds", "600"), ("vlans", "7")],
-        &[("lease-seconds", "600"), ("vlan", "7-9")],
+        &[("lease-seconds", "600"), ("vlans", "3000-3999")],
     ] {
         assert!(read(bad).is_err(), "{bad:?}");
     }
-    // New ones hold from the next record on, and move no network.
+    // New ones hold from the next record on: an address that is released then is
+    // free after twice the new lease time.
     let mut l = Log::new();
     l.ask(1, "create", "office", office());
-    l.settings.vlans = 100..=100;
-    let mut lab = office();
-    lab["subnet"] = json!("10.30.0.0/24");
-    lab["pool"] = json!(["10.30.0.10", "10.30.0.12"]);
-    lab["gateway"] = json!("10.30.0.1");
-    l.ask(2, "create", "lab", lab);
-    assert_eq!(l.view["network/lab"]["vlan"], 100);
-    assert_eq!(l.view["network/office"]["vlan"], 3000);
+    l.vm(2, "a", Some(json!([card(0, 1)])));
+    l.vm(3, "b", Some(json!([card(0, 2)])));
+    l.vm(4, "a", None);
+    l.settings.lease_ms = 60_000;
+    l.vm(5, "b", None);
+    l.vm(120_005, "c", Some(json!([card(0, 3)])));
+    assert_eq!(l.view["lease/c/0"]["address"], "10.20.0.11");
 }

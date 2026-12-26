@@ -115,7 +115,8 @@ pub enum Reason {
     /// The kernel refused a step, or the helper's state could not be read
     /// or written; tried again.
     Failed,
-    /// A list of machines with one key or address twice, or with this machine.
+    /// A list of machines with one key twice, this machine's, or an address
+    /// that no machine has.
     Machines,
 }
 
@@ -152,7 +153,9 @@ impl fmt::Display for Reason {
             Reason::Layout => "the request's layout",
             Reason::NotYours => "not this peer's to ask",
             Reason::Failed => "net-bridge could not make the port",
-            Reason::Machines => "a machine twice in the list, or this one",
+            Reason::Machines => {
+                "a machine twice in the list, this one, or an address no machine has"
+            }
         })
     }
 }

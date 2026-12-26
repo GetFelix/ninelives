@@ -2,6 +2,7 @@
 //!
 //! - [`start()`]: starts an entry of the workload library under a new name.
 //! - [`ready()`]: whether it could, and what is missing. It writes nothing.
+//! - [`library`]: the entries of the cluster's own library.
 //! - [`ask()`]: one request on `sys.intake`, and what admission answered.
 //! - [`writes`]: the two things this crate can write, and nothing else (I13
 //!   of docs/components/fx.md).
@@ -13,6 +14,7 @@
 #![deny(unsafe_code)]
 
 mod ask;
+pub mod library;
 mod ready;
 mod start;
 pub mod writes;

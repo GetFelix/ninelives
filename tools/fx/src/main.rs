@@ -565,30 +565,37 @@ fn run(command: Command) -> ExitCode {
             out(&text, ExitCode::SUCCESS)
         }
         Command::Library(ask) => match ask {
-            library::Ask::List { json } => {
-                let all = library::shipped();
-                let text = if json {
-                    let mut j = library::list_json(&all);
-                    j.push('\n');
-                    j
-                } else {
-                    library::list_text(&all)
+            library::Ask::List { json, conn } => {
+                let shelf = match conn {
+                    None => library::shipped(None),
+                    Some(conn) => match in_library(&conn, async |c| library::list(c).await) {
+                        Ok(shelf) => shelf,
+                        Err(why) => library::shipped(Some(why)),
+                    },
+                };
+                let text = match json {
+                    true => library::list_json(&shelf) + "\n",
+                    false => library::list_text(&shelf),
                 };
                 out(&text, ExitCode::SUCCESS)
             }
-            library::Ask::Show { id, json } => match library::find(&id) {
-                Ok(kept) => {
-                    let text = if json {
-                        let mut j = library::show_json(&kept);
-                        j.push('\n');
-                        j
-                    } else {
-                        library::show_text(&kept)
-                    };
-                    out(&text, ExitCode::SUCCESS)
+            library::Ask::Show { id, json, conn } => {
+                let kept = match conn {
+                    None => library::find(&id, None),
+                    Some(conn) => in_library(&conn, async |c| library::entry(c, &id).await)
+                        .unwrap_or_else(|why| library::find(&id, Some(why))),
+                };
+                match kept {
+                    Ok(kept) => {
+                        let text = match json {
+                            true => library::show_json(&kept) + "\n",
+                            false => library::show_text(&kept),
+                        };
+                        out(&text, ExitCode::SUCCESS)
+                    }
+                    Err(why) => fail(&why),
                 }
-                Err(why) => fail(&why),
-            },
+            }
             library::Ask::Start(ask) => library_start(&ask),
         },
         Command::Run {
@@ -894,11 +901,30 @@ fn listed(answer: Result<ls::Listing, String>, json: bool) -> ExitCode {
     }
 }
 
+/// What `read` gives of the cluster's own library, or why there is no
+/// connection to read it on.
+fn in_library<T>(
+    conn: &conn::Conn,
+    read: impl AsyncFnOnce(&felix::Felix) -> T,
+) -> Result<T, String> {
+    conn::check_files(conn)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("start: {error}"))?;
+    runtime.block_on(async {
+        let felix = felix::Felix::connect(conn).await;
+        let felix = felix.map_err(|error| format!("the cluster can't be read: {error:#}"))?;
+        Ok(read(&felix.beside(ninelives_reader::library::NAMESPACE)).await)
+    })
+}
+
 /// `fx library start`: starts an entry under a new name.
 fn library_start(ask: &library::StartAsk) -> ExitCode {
     // What needs no cluster is refused before connecting.
-    let prepared = match library::prepare(ask) {
-        Ok(prepared) => prepared,
+    let given = library::given(ask).map(|kept| library::prepare(ask, kept?));
+    let given = match given.transpose() {
+        Ok(given) => given,
         Err(wrong) => return refused(&wrong, ExitCode::from(2)),
     };
     if let Err(error) = conn::check_files(&ask.conn) {
@@ -917,15 +943,27 @@ fn library_start(ask: &library::StartAsk) -> ExitCode {
             Ok(connected) => connected,
             Err(error) => return fail(&format!("{error:#}")),
         };
+        let prepared = match given {
+            Some(prepared) => prepared,
+            None => {
+                let control = felix.beside(ninelives_reader::library::NAMESPACE);
+                let kept = library::entry(&control, &ask.id).await;
+                let kept = kept.map_err(|why| vec![why]);
+                match kept.and_then(|kept| library::prepare(ask, kept)) {
+                    Ok(prepared) => prepared,
+                    Err(wrong) => return refused(&wrong, ExitCode::from(2)),
+                }
+            }
+        };
         use library::{NotStarted, Stopped};
         match library::start(&felix, &intake, ask, &prepared).await {
             Ok(started) => {
                 let text = if json {
-                    let mut j = library::started_json(ask, &started);
+                    let mut j = library::started_json(ask, prepared.kept(), &started);
                     j.push('\n');
                     j
                 } else {
-                    library::started_text(ask, &started)
+                    library::started_text(ask, prepared.kept(), &started)
                 };
                 let code = match started.settled {
                     run::Settled::Accepted { .. } => ExitCode::SUCCESS,

@@ -8,7 +8,8 @@ for a box that is away; and in
 The requests are `vm-placement`'s ([vm-placement.md](vm-placement.md#a-volume-on-a-storage-box)).
 `fx storage`, and `--storage` on a volume or a new disk, are in [fx.md](fx.md#fx-volume-and-fx-network).
 A target's password comes from the core machines ([credentials.md](credentials.md#the-first-user-a-storage-box)).
-Not yet: the VM driver's part, and the service's place in the image.
+The VM driver opens such a disk through `nl-disk-relay`, and the compute image has the
+service.
 
 Many homes have a storage box, and many companies a SAN. A volume can live there instead
 of on one of our machines. Every machine that reaches the box can use it, so its VM isn't
@@ -122,6 +123,27 @@ The service has a certificate and a Felix token of its own on each machine that 
 volumes on boxes, say what is there on `obs.storage-box`, and ask for a password. It may
 claim its own machine and no other, by the grant that `fx issuer make-token worker` writes.
 
+It listens nowhere, not even on a Unix socket: a program that may call `listen` could open a
+port of its own on a TCP socket. The relay makes both ends of a connection and sends it one
+(`nl_storage_replicated::socket`).
+
+## Ports
+
+A machine reaches a box at these ports and no others:
+
+| Port | For |
+|---|---|
+| 3260 | iSCSI |
+| 111 | The port mapper, which says where the other two are |
+| 2049 | NFS |
+| 635, 892, 20048 | NFS' mount service |
+
+Landlock and the packet filter hold the service to ports and not to addresses, so the list
+is short on purpose: any port at all would leave a service that reads what boxes send free
+to reach every machine near it. Some boxes give the mount service another port at each
+start. Then the volume waits, and says which port the box has. Set it to one of the three
+there (`mountd-port` or "mountd bind port" on many).
+
 ## What to know
 
 - Everything goes in the clear. A network of its own between machines and box is worth it,
@@ -149,8 +171,9 @@ claim its own machine and no other, by the grant that `fx issuer make-token work
 1. The protocols and the waiting disk. Built.
 2. The service: a volume made, grown and deleted by its entry, and offered to its VM. Built.
 3. `vm-placement` and admission: the requests, and where a VM may run. Built.
-4. The password from `nl-credentials`. Built. Then the place in the image.
-5. Backups to a share (row 25), with the same NFS client.
+4. The password from `nl-credentials`. Built.
+5. The VM driver's part and the place in the compute image. Built.
+6. Backups to a share (row 25), with the same NFS client.
 
 ## Open questions
 

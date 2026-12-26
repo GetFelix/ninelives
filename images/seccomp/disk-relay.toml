@@ -23,6 +23,11 @@ calls = ["socket"]
 args = [{ arg = 0, in = [1] }]   # AF_UNIX
 
 [[allow]]
+why = "A connection to a service that can't listen: it is sent one end of a pair (nl_storage_replicated::socket)"
+calls = ["socketpair"]
+args = [{ arg = 0, in = [1] }]   # AF_UNIX
+
+[[allow]]
 why = "What goes over them, one or two threads for each connection"
 calls = ["listen", "accept4", "connect", "bind", "read", "write", "writev", "recvfrom", "sendto", "recvmsg", "sendmsg",
          "poll", "ppoll", "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown", "fcntl", "futex"]

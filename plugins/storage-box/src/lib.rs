@@ -17,6 +17,9 @@ pub mod rpc;
 pub mod wire;
 
 use std::fmt;
+use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
 
 /// Why a box didn't do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,20 @@ impl From<std::io::Error> for Fail {
     fn from(e: std::io::Error) -> Self {
         Self::Away(e.to_string())
     }
+}
+
+/// A connection to a box.
+fn connect(address: SocketAddr, within: Duration) -> Result<TcpStream, Fail> {
+    TcpStream::connect_timeout(&address, within).map_err(|e| match e.kind() {
+        // What this program may reach is a list of ports (storage-box.md,
+        // "Ports"). It waits, since the box can be given another one.
+        ErrorKind::PermissionDenied => Fail::Away(format!(
+            "our machines don't reach its port {}. On the box, give NFS's mount service port \
+             20048, 892 or 635, and iSCSI port 3260",
+            address.port()
+        )),
+        _ => e.into(),
+    })
 }
 
 /// A volume on a box, over one connection. The offsets and lengths asked for

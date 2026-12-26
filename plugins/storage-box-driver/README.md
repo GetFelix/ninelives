@@ -13,8 +13,6 @@
 | `disks` | The attach socket, in `nl-storage-replicated`'s words, for one uid only; and each open disk on an NBD socket of its own, for one start of one VM. A disk that nobody has been connected to for two minutes is closed |
 | `service`, `nl-storage-box` (`src/main.rs`) | The service: `--state DIR --vm-driver UID`, and the sockets' places as flags; the machine and Felix from the environment, as the VM driver has them |
 
-**Not yet:** its own name for the VM driver; its place in the compute image.
-
 ```
 cargo test
 ```

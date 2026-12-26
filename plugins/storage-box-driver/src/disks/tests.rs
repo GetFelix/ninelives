@@ -92,7 +92,7 @@ impl Client {
         else {
             panic!("{reply:?}");
         };
-        let mut s = UnixStream::connect(socket).unwrap();
+        let mut s = socket::connect(socket).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut hello = [0u8; 18];
         s.read_exact(&mut hello).unwrap();
@@ -198,7 +198,7 @@ fn who_gets_no_disk() {
     }) else {
         panic!();
     };
-    let mut s = UnixStream::connect(socket).unwrap();
+    let mut s = socket::connect(&socket).unwrap();
     assert_eq!(s.read(&mut [0; 8]).unwrap(), 0);
 }
 
@@ -261,11 +261,11 @@ fn a_disk_nobody_is_connected_to() {
 fn asked_over_the_socket() {
     let b = Bench::new("socket", IDLE);
     let at = b.dir.join("attach");
-    let listener = listen(&at).unwrap();
+    let door = door(&at).unwrap();
     let (disks, uid) = (b.disks.clone(), b.uid);
-    std::thread::spawn(move || serve(&listener, uid, &disks));
+    std::thread::spawn(move || serve(&door, uid, &disks));
     let ask = |line: &str| {
-        let mut s = UnixStream::connect(&at).unwrap();
+        let mut s = socket::connect(&at).unwrap();
         s.write_all(line.as_bytes()).unwrap();
         let mut said = String::new();
         s.read_to_string(&mut said).unwrap();

@@ -20,7 +20,7 @@ use nl_driver_host::{Config, Reasons, SYSTEM, placement};
 use nl_machine_felix::credentials::Asks;
 use nl_storage_box_driver::book::Book;
 use nl_storage_box_driver::boxes::{Network, NoPasswords, Passwords};
-use nl_storage_box_driver::disks::{Disks, listen, serve};
+use nl_storage_box_driver::disks::{Disks, door, serve};
 use nl_storage_box_driver::plugin::BoxPlugin;
 use nl_storage_box_driver::service::{Args, USAGE};
 use nl_storage_box_driver::stored::Stored;
@@ -75,13 +75,13 @@ fn main() -> ExitCode {
         boxes.clone(),
         args.disks.clone(),
     ));
-    let listener = match listen(&args.attach) {
-        Ok(l) => l,
+    let door = match door(&args.attach) {
+        Ok(d) => d,
         Err(e) => return fail("the attach socket", &e),
     };
     let (uid, asked) = (args.vm_driver, disks.clone());
     let attached = std::thread::spawn(move || {
-        let e = serve(&listener, uid, &asked);
+        let e = serve(&door, uid, &asked);
         say(&format!("the attach socket: {e}"));
     });
     let plugin = Arc::new(BoxPlugin {

@@ -128,6 +128,9 @@ pub struct History {
     /// The restarts of the entry that the QEMU there was started from, if the
     /// driver knows it.
     pub restarted: Option<u64>,
+    /// The newest entry only adds disks to the spec its QEMU runs, which can be
+    /// given to it while it runs ([`crate::added_disks`]).
+    pub attach: bool,
 }
 
 /// The next step for one VM.
@@ -148,6 +151,9 @@ pub enum Step {
     /// Kill QEMU at once, as a stop: a forced stop pulls the plug, and the
     /// exit counts as asked for, not as a crash.
     ForceOff(Why),
+    /// Give the running guest the disks desired `version` adds, and count it
+    /// as running that version.
+    Attach { version: u64 },
     /// Another holder has the VM: stop QEMU, close its volumes and port,
     /// record the outcome and report `fenced`.
     Drain,
@@ -184,6 +190,7 @@ impl Step {
             Self::PowerDown(_) => "power-down",
             Self::Kill(_) => "kill",
             Self::ForceOff(_) => "force-off",
+            Self::Attach { .. } => "attach",
             Self::Drain => "drain",
             Self::Release => "release",
         }
@@ -266,6 +273,11 @@ pub fn next(
             Step::ForceOff(Why::Restart)
         }
         (None, Some(_), Qemu::Running { .. }) if restart => Step::PowerDown(Why::Restart),
+        // Running an older entry whose disks the newest only adds to: they
+        // are added while it runs.
+        (None, Some(d), Qemu::Running { version }) if history.attach && d.version > version => {
+            Step::Attach { version: d.version }
+        }
         // Wanted on, and running: with this spec or an older one, which
         // stays until its next start.
         (None, Some(_), Qemu::Running { .. }) => Step::Nothing,

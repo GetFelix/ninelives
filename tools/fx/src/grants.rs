@@ -81,6 +81,8 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("volume.delete", "volume", "volumes"),
     action("volume.attach", "volume", "volumes"),
     action("volume.force", "volume", "volumes"),
+    action("volume.snapshot", "volume", "volumes"),
+    action("volume.rollback", "volume", "volumes"),
     action("network.create", "network", "networks"),
     action("network.change", "network", "networks"),
     action("network.delete", "network", "networks"),
@@ -99,6 +101,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("app.update", "app", "apps"),
     action("alert.set", "alert rule", "alert rules"),
     action("alert.delete", "alert rule", "alert rules"),
+    action("quota.set", "quota", "quotas"),
     in_namespace("workload.run", "program", "programs", '.'),
 ];
 

@@ -709,6 +709,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl-quota"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nl-storage-local"
 version = "0.1.0"
 dependencies = [
@@ -803,6 +811,7 @@ dependencies = [
 name = "nl-vm-placement"
 version = "0.1.0"
 dependencies = [
+ "nl-quota",
  "nl-vm-qemu",
  "serde",
  "serde_json",

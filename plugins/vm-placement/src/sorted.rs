@@ -37,7 +37,7 @@ impl<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>> Visitor<'de> for Entri
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut all = Vec::new();
+        let mut all = Vec::with_capacity(map.size_hint().unwrap_or(0).min(1 << 16));
         while let Some(entry) = map.next_entry()? {
             all.push(entry);
         }

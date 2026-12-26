@@ -1,7 +1,7 @@
-//! Starting an entry of the library: what a look at the cluster found, and
-//! what became of the request. The desktop build asks the cluster
-//! (src/starting.rs). The web build sends nothing (I2), so there, and on the
-//! sample, the form only shows what would be sent.
+//! Starting an entry of the library and stopping a program: what a look at the
+//! cluster found, and what became of a request. The desktop build asks the
+//! cluster (src/starting.rs). The web build sends nothing (I2), so there, and
+//! on the sample, the pages only show what would be sent.
 
 // Only the desktop build makes most of these; the pages show them all.
 #![cfg_attr(not(all(feature = "desktop", unix)), allow(dead_code))]
@@ -134,6 +134,138 @@ pub(crate) fn use_starter(on: Signal<Option<connect::Form>>) -> Starter {
     Starter { last, send, shown }
 }
 
+/// What became of a stop.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Halted {
+    Asking,
+    Accepted {
+        /// Where admission's answer is, as a path.
+        decision: String,
+    },
+    /// Its spec already says stopped. Nothing was asked.
+    Already,
+    Refused {
+        reason: String,
+        detail: String,
+        decision: String,
+    },
+    /// Nothing was sent, and why.
+    Kept(String),
+    /// It is not known whether the request arrived.
+    Maybe(String),
+    /// The request arrived, and was not answered as it should be.
+    Unsettled(String),
+}
+
+impl Halted {
+    /// What to tell of program `id`: whether all is well, a title and the
+    /// rest. `None` while it waits.
+    pub(crate) fn said(&self, id: &str) -> Option<(bool, String, String)> {
+        Some(match self {
+            Halted::Asking => return None,
+            Halted::Accepted { .. } => (
+                true,
+                format!("{id} is stopping."),
+                "Admission accepted it, and the machine that has it lets go of it in a moment."
+                    .to_string(),
+            ),
+            Halted::Already => (
+                true,
+                format!("{id} is stopped already."),
+                "Nothing was asked.".to_string(),
+            ),
+            Halted::Refused { reason, detail, .. } => {
+                let reason = match reason.as_str() {
+                    "not_owner" => "only its owner or an operator may stop it",
+                    other => other,
+                };
+                (
+                    false,
+                    format!("Admission refused to stop {id}: {reason}."),
+                    format!("{detail} It was not stopped."),
+                )
+            }
+            Halted::Kept(why) => (false, format!("{id} was not asked to stop."), why.clone()),
+            Halted::Maybe(why) => (
+                false,
+                format!("{id} may have been asked to stop."),
+                format!("{why} Look for it under Activity before you try again."),
+            ),
+            Halted::Unsettled(why) => (
+                false,
+                format!("{id} was asked to stop."),
+                format!("{why} Look for it under Activity before you try again."),
+            ),
+        })
+    }
+
+    /// Where admission's answer is, when it gave one.
+    pub(crate) fn decision(&self) -> Option<&str> {
+        match self {
+            Halted::Accepted { decision } | Halted::Refused { decision, .. } => Some(decision),
+            _ => None,
+        }
+    }
+}
+
+/// The last stop this window asked for, and what became of it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LastStop {
+    pub(crate) place: Place,
+    /// The program's id.
+    pub(crate) id: String,
+    pub(crate) halted: Halted,
+}
+
+impl LastStop {
+    /// Whether it was of program `id` on the cluster `place`.
+    pub(crate) fn is_of(&self, place: &Place, id: &str) -> bool {
+        self.place == *place && self.id == id
+    }
+}
+
+/// Sends one stop at a time, and never one by itself. The app holds it, as it
+/// does the [`Starter`].
+#[derive(Clone, Copy)]
+pub(crate) struct Stopper {
+    pub(crate) last: Signal<Option<LastStop>>,
+    /// Takes the program's id.
+    pub(crate) send: Callback<String>,
+}
+
+impl Stopper {
+    pub(crate) fn asking(&self) -> bool {
+        halting(self.last.read().as_ref())
+    }
+}
+
+fn halting(last: Option<&LastStop>) -> bool {
+    last.is_some_and(|l| l.halted == Halted::Asking)
+}
+
+/// A stopper for the cluster `on` names when a request is sent. For the app
+/// alone.
+pub(crate) fn use_stopper(on: Signal<Option<connect::Form>>) -> Stopper {
+    let mut last = use_signal(|| None::<LastStop>);
+    let send = use_callback(move |id: String| {
+        let asking = halting(last.peek().as_ref());
+        let Some(on) = on.peek().clone().filter(|_| !asking) else {
+            return;
+        };
+        let asked = LastStop {
+            place: on.place(),
+            id: id.clone(),
+            halted: Halted::Asking,
+        };
+        last.set(Some(asked.clone()));
+        spawn(async move {
+            let halted = halt(on, id).await;
+            last.set(Some(LastStop { halted, ..asked }));
+        });
+    });
+    Stopper { last, send }
+}
+
 /// What the cluster says about starting `entry` as `form` has it, looked at
 /// again when that changes and every few seconds.
 pub(crate) fn use_look(entry: &Entry, form: Signal<Form>) -> Signal<Look> {
@@ -156,7 +288,7 @@ pub(crate) fn use_look(entry: &Entry, form: Signal<Form>) -> Signal<Look> {
 }
 
 #[cfg(all(feature = "desktop", unix))]
-use crate::starting::{follow, send};
+use crate::starting::{follow, halt, send};
 
 /// Never called: only the desktop build has a cluster.
 #[cfg(not(all(feature = "desktop", unix)))]
@@ -165,6 +297,11 @@ async fn follow(_: connect::Form, _: Entry, _: Signal<Form>, _: Signal<Look>) {}
 #[cfg(not(all(feature = "desktop", unix)))]
 async fn send(_: connect::Form, _: Ask) -> Sent {
     Sent::Kept("This build sends nothing.".to_string())
+}
+
+#[cfg(not(all(feature = "desktop", unix)))]
+async fn halt(_: connect::Form, _: String) -> Halted {
+    Halted::Kept("This build sends nothing.".to_string())
 }
 
 /// The first entry's module is not published, in the words of the look.
@@ -274,6 +411,87 @@ mod tests {
         for answered in ["accepted", "refused", "maybe"] {
             assert!(!waits(sample::sent(answered).as_ref()), "{answered}");
         }
+    }
+
+    fn stopped(halted: Halted) -> LastStop {
+        LastStop {
+            place: Place::Sample,
+            id: "kiln-alert".to_string(),
+            halted,
+        }
+    }
+
+    #[test]
+    fn the_next_stop_waits_for_the_last_ones_answer() {
+        assert!(!halting(None));
+        assert!(halting(Some(&stopped(Halted::Asking))));
+        for answered in [
+            Halted::Already,
+            Halted::Maybe(String::new()),
+            Halted::Unsettled(String::new()),
+            Halted::Kept(String::new()),
+        ] {
+            assert!(!halting(Some(&stopped(answered))));
+        }
+    }
+
+    #[test]
+    fn an_answer_is_of_one_program_on_one_cluster() {
+        let last = stopped(Halted::Already);
+        assert!(last.is_of(&Place::Sample, "kiln-alert"));
+        assert!(!last.is_of(&Place::Sample, "boiler-alert"));
+        let elsewhere = Place::Cluster {
+            name: "brokers".to_string(),
+            tenant: "dev".to_string(),
+            namespace: "default".to_string(),
+        };
+        assert!(!last.is_of(&elsewhere, "kiln-alert"));
+    }
+
+    #[test]
+    fn every_outcome_of_a_stop_is_said() {
+        let decision = "/proc/admission@7".to_string();
+        let refused = |reason: &str| Halted::Refused {
+            reason: reason.to_string(),
+            detail: "No.".to_string(),
+            decision: decision.clone(),
+        };
+        let said = |halted: Halted| halted.said("kiln-alert").unwrap();
+        assert_eq!(Halted::Asking.said("kiln-alert"), None);
+
+        let accepted = Halted::Accepted {
+            decision: decision.clone(),
+        };
+        assert_eq!(accepted.decision(), Some(decision.as_str()));
+        let (fine, title, rest) = said(accepted);
+        assert!(fine);
+        assert_eq!(title, "kiln-alert is stopping.");
+        assert!(rest.contains("in a moment"));
+
+        let (fine, title, _) = said(Halted::Already);
+        assert!(fine);
+        assert_eq!(title, "kiln-alert is stopped already.");
+
+        assert_eq!(refused("quota").decision(), Some(decision.as_str()));
+        let (fine, title, rest) = said(refused("quota"));
+        assert!(!fine);
+        assert_eq!(title, "Admission refused to stop kiln-alert: quota.");
+        assert_eq!(rest, "No. It was not stopped.");
+        let (_, title, _) = said(refused("not_owner"));
+        assert!(title.ends_with("only its owner or an operator may stop it."));
+
+        let why = "Why.".to_string();
+        let (fine, title, rest) = said(Halted::Kept(why.clone()));
+        assert!(!fine);
+        assert_eq!(title, "kiln-alert was not asked to stop.");
+        assert_eq!(rest, why);
+        let (fine, title, rest) = said(Halted::Maybe(why.clone()));
+        assert!(!fine);
+        assert_eq!(title, "kiln-alert may have been asked to stop.");
+        assert!(rest.starts_with("Why. Look for it"));
+        let (fine, title, _) = said(Halted::Unsettled(why));
+        assert!(!fine);
+        assert_eq!(title, "kiln-alert was asked to stop.");
     }
 
     #[test]

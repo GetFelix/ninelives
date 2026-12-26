@@ -141,6 +141,11 @@ fn a_vm_from_its_request_to_its_drivers_and_back() {
                 &json!({"format": 1, "machine": "b", "start": 1, "vcpus": 1,
                     "memory_mib": 1024, "disks": [format!("v{made:x}-d0")]})
             ),
+            (
+                "used/p:ann",
+                &json!({"format": 1, "vms": 1, "vcpus": 1, "memory_mib": 1024,
+                    "volumes": 1, "volumes_gib": 1})
+            ),
         ]
     );
     let (vars, d0) = (
@@ -174,8 +179,46 @@ fn a_vm_from_its_request_to_its_drivers_and_back() {
             &json!({"format": 1, "request": 899 + gone, "vm": "web", "outcome": "deleted"})
         )]
     );
-    assert_eq!(on(&out, To::Out), [("volume/web-disk0", &Value::Null)]);
+    assert_eq!(
+        on(&out, To::Out),
+        [
+            ("volume/web-disk0", &Value::Null),
+            ("used/p:ann", &Value::Null)
+        ]
+    );
     assert_eq!(run.c.placement().counts(), [2, 1, 0, 0]);
+}
+
+#[test]
+fn a_quota_is_kept_to_and_written_for_who_shows_it() {
+    let mut run = cluster();
+    let out = run.asked("quota/set", "everyone", json!({"vms": 1, "networks": 3}));
+    // The networks are ipam's to count, and the quota is one.
+    let quota = json!({"format": 1, "vms": 1, "networks": 3});
+    assert_eq!(on(&out, To::Out), [("quota/everyone", &quota)]);
+    let made = run.offset;
+    let said =
+        json!({"format": 1, "request": 899 + made, "quota": "everyone", "outcome": "changed"});
+    assert_eq!(on(&out, To::Answers), [(made.to_string().as_str(), &said)]);
+    run.asked("vm/create", "web", web());
+    let out = run.asked("vm/create", "two", web());
+    let said = on(&out, To::Answers)[0].1;
+    assert_eq!(
+        (&said["word"], &said["reason"]),
+        (
+            &json!("over_quota"),
+            &json!("that would be 2 VMs in all, over the quota of 1")
+        )
+    );
+    assert_eq!(on(&out, To::Out), []);
+    let out = run.asked("quota/delete", "everyone", json!({}));
+    assert_eq!(on(&out, To::Out), [("quota/everyone", &Value::Null)]);
+    let out = run.asked("vm/create", "two", web());
+    assert_eq!(on(&out, To::Answers)[0].1["outcome"], "placed");
+    // Admission refuses this one. It would change nothing here.
+    let out = run.asked("quota/set", "everyone", json!({"cpus": 1}));
+    assert_eq!(on(&out, To::Answers)[0].1["word"], "body");
+    assert_eq!(on(&out, To::Out), []);
 }
 
 #[test]

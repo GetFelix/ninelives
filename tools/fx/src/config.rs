@@ -107,6 +107,8 @@ pub(crate) enum Command {
     Typed(Box<crate::typed::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx quota ls`: what each person has and may have. It reads only.
+    QuotaList(Box<crate::quota::List>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
@@ -182,6 +184,11 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx network attach <network> <vm> [--address <ip>] [--wait-secs <n>]
              [--json] [settings]
        fx network detach <network> <vm> [--wait-secs <n>] [--json] [settings]
+       fx quota set <principal|everyone> [--vms <n>] [--vcpus <n>]
+                    [--memory <GiB>] [--volumes <n>] [--volumes-size <GiB>]
+                    [--networks <n>] [--wait-secs <n>] [--json] [settings]
+       fx quota delete <principal|everyone> [--wait-secs <n>] [--json] [settings]
+       fx quota ls [--json] [settings]
        fx vm create <name> --vcpus <n> --memory <size> --disk <disk>...
              [--image <namespace>/<id>] [--network <network>[=<ip>]]...
              [--label <label>]...
@@ -355,6 +362,12 @@ with what is given in place, naming the latest request about it; its pool's
 last address is the DHCP responder's, as on create, and its VLAN is the
 one it has unless --vlan names another.
 
+quota limits what one person's VMs, volumes and networks take together: a
+request that would take them over it is refused, and what they have stays,
+also where that is more. set replaces the whole quota, so what it doesn't
+name is not limited. A person's own quota stands in place of everyone's. ls
+says what each person has, and may have.
+
 vm create makes a VM and starts it once vm-placement has put it on a
 machine and made its new volumes there. --disk is new:<size>, a new volume,
 with ,image=<namespace>/<id>, ,name=<volume> or neither, or the name of a
@@ -387,10 +400,11 @@ logs every command with your name.
 grant lets a person, by the principal fx login prints, or a role assigned to
 people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
-volume.attach, volume.force, network.create, network.change, network.delete,
-network.attach, network.lan, network.vlan, image.read, image.upload,
-image.delete, node.reboot, node.poweroff, node.view, library.offer,
-app.start, app.stop, app.update, alert.set, alert.delete or workload.run,
+volume.attach, volume.force, volume.snapshot, volume.rollback, network.create,
+network.change, network.delete, network.attach, network.lan, network.vlan,
+image.read, image.upload, image.delete, node.reboot, node.poweroff,
+node.view, library.offer, app.start, app.stop, app.update,
+alert.set, alert.delete or workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
 begins web-, and .* every one ('.' is any one character). An image is
 <namespace>_<name>, such as default_web-.*, and a program <namespace>.<id>.
@@ -526,6 +540,7 @@ pub(crate) fn parse(
         }
         Some("library") => return crate::library::parse(args.as_slice(), env),
         Some("undo") => return crate::undo::parse(args.as_slice(), env),
+        Some("quota") => return crate::quota::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {

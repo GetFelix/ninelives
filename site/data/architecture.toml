@@ -206,7 +206,7 @@ your-networks = { is = "runs", since = 2026-12-26, see = ["scripts/vm_cluster_te
 people = [
   { id = "mission-control", name = "Mission Control", part = "people", text = "An app that follows a live cluster and starts programs on it." },
   { id = "fx", name = "fx", part = "people", text = "The command line: run, list, look back, ask why." },
-  { id = "sign-in", name = "Sign-in", code = "nl-people", part = "people", text = "Your company’s sign-in, turned into a certificate for this device." },
+  { id = "sign-in", name = "Sign-in", code = "nl-people", part = "people", text = "Your key, and later your company’s sign-in, turned into a certificate for this device." },
   { id = "web-gateway", name = "Web gateway", code = "nl-web", part = "apps", text = "A browser opens an app. Each call becomes a record." },
 ]
 records = [

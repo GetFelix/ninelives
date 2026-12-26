@@ -498,3 +498,65 @@ fn an_accepted_offer_is_read_from_admissions_output() {
     let read = library.state.decided(b"{", DAY, &publishers());
     assert_eq!(read.unwrap_err().code, code::DECISION);
 }
+
+#[test]
+fn what_the_view_says_reads_back() {
+    use nl_library::view::{self, State as Is};
+    let mut library = offering(&["1.0.0"]);
+    let value = library.view["getfelix/threshold-alert"].clone();
+    let shown = view::read(value.to_string().as_bytes()).unwrap();
+    let text = manifest("getfelix/threshold-alert", "1.0.0");
+    assert_eq!(shown.manifest, hash(&text));
+    assert_eq!(
+        shown.entry,
+        nl_library::manifest::read(text.as_bytes()).unwrap()
+    );
+    assert_eq!(shown.state, Is::Offered);
+    assert_eq!(shown.since, "2026-12-25T00:00:00Z");
+
+    let mut gone = listing("getfelix/threshold-alert", "1.0.0");
+    gone["state"] = json!("withdrawn");
+    gone["why"] = json!("It loses alerts");
+    gone["replaced-by"] = json!("getfelix/better");
+    library.take(&signed(&index(9, &[gone])), DAY).unwrap();
+    let value = library.view["getfelix/threshold-alert"].clone();
+    let shown = view::read(value.to_string().as_bytes()).unwrap();
+    let state = Is::Withdrawn {
+        why: "It loses alerts".to_owned(),
+        instead: Some("getfelix/better".to_owned()),
+    };
+    assert_eq!(shown.state, state);
+
+    // What was changed on the way, or is of another time, is not started from.
+    let refused = |change: &dyn Fn(&mut Value), why: &str| {
+        let mut value = value.clone();
+        change(&mut value);
+        let said = view::read(value.to_string().as_bytes()).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    };
+    refused(&|v| v["format"] = json!(2), "of a format");
+    refused(&|v| v["state"] = json!("paused"), "a state");
+    refused(
+        &|v| v["id"] = json!("acme/alert"),
+        "getfelix/threshold-alert 1.0.0's",
+    );
+    refused(
+        &|v| v["version"] = json!("1.0.1"),
+        "getfelix/threshold-alert 1.0.0's",
+    );
+    refused(
+        &|v| v["manifest"]["text"] = json!(text.replace("MIT", "MIR")),
+        "the hash",
+    );
+    refused(
+        &|v| {
+            v["manifest"] = json!({"sha256": hash("format = 9"), "text": "format = 9"});
+        },
+        "its manifest: ",
+    );
+    refused(
+        &|v| drop(v.as_object_mut().unwrap().remove("manifest")),
+        "without",
+    );
+    assert!(view::read(b"{").is_err());
+}

@@ -11,8 +11,9 @@ an entry is for, and what people see, is in
 with it, and those that people of the cluster offer. What it does is in
 `library/`: reading and checking a manifest and the requests, making the request
 that starts an entry, and the library's state, folded from the log (`state.rs`).
-`fx library list`, `show` and `start` use the entries fx is built with
-([fx.md](fx.md#fx-library)), and `/lib` in fx reads the program's view. Signed
+`fx library list`, `show` and `start` and `/lib` in fx read the program's view
+([fx.md](fx.md#fx-library)); `ninelives_start::library` reads it for any client
+that starts what is in it. Signed
 indexes and `fx library sync` wait for a key. An offer waits for admission with
 NineLives' rules ([#504](https://github.com/GetFelix/ninelives/issues/504)).
 

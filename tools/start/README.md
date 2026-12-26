@@ -11,6 +11,7 @@ thing and give the same reasons.
 | Call | Does |
 |---|---|
 | `connect(conn)` | Connects as the person: what reads the log, and what writes a start |
+| `library::list(control)`, `library::find(control, publisher, name)` | The entries of the cluster's own library, read in `system`: each from its manifest, whose sha256 is checked, with whether it is still offered. Or why this build can't use one |
 | `Start::never(module)`, `Start::problems()` | What is wrong with the entry or with what was filled in. Needs no cluster |
 | `ready(log, start, module)` | Whether the cluster could start it now, and everything that is missing. Writes nothing, so a page may ask as often as it likes |
 | `start(log, intake, start, module, wait)` | Checks both again, asks once, and waits for admission's decision and the spec record |

@@ -1090,17 +1090,35 @@ impl Store {
     /// back while it is open, and what a VM that isn't paused then writes
     /// would be in a file with no name, where no later look finds it. So the
     /// driver stops the VM and deletes the volume as it always does. The
-    /// record says so first: an emptied file is never opened as a disk.
-    /// Repeating it empties the file again.
+    /// record says so first: an emptied file is never opened as a disk. On a
+    /// disk that is full already there is no room to write the record, so
+    /// there the file is emptied before it. Repeating it empties the file
+    /// again.
     pub fn end_try(&mut self, id: &VolumeId) -> Result<(), StepError> {
         let mut r = Self::live(self.read_record(id)?)?;
         let Some(of) = &mut r.of_try else {
             return Err(StepError::NotOfTry);
         };
-        if !of.ended {
+        let written = if of.ended {
+            Ok(())
+        } else {
             of.ended = true;
+            self.write_record(id, &r)
+        };
+        let full =
+            matches!(&written, Err(StepError::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+        if !full {
+            written?;
+        }
+        self.empty(id)?;
+        if full {
             self.write_record(id, &r)?;
         }
+        Ok(())
+    }
+
+    /// Gives back all the room of a volume's file, if it has one.
+    fn empty(&self, id: &VolumeId) -> Result<(), StepError> {
         let fd = match openat(
             &self.volumes,
             file_name(id),

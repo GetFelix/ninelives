@@ -88,7 +88,8 @@ and `horizontal-light.svg`; change those first.
 
 Needs the toolchain `rust-toolchain.toml` pins, the `wasm32-unknown-unknown`
 target and `dx` (`cargo install dioxus-cli`, 0.7). On Linux the desktop build
-also needs the WebKitGTK 4.1 development packages.
+also needs the WebKitGTK 4.1 development packages. There, Run asks for the module
+file through the desktop's file portal, or `zenity` where there is no portal.
 
 ```sh
 cargo test --locked

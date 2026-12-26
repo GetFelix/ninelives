@@ -128,6 +128,7 @@ a.chip,button.chip{cursor:pointer}
 /* what is asked for stays beside a long form */
 .start-side{position:sticky;top:var(--surface-gap);align-self:start}
 textarea.input{height:auto;padding:var(--space-2) var(--space-3);resize:vertical}
+input[type=file].input{height:auto;padding:var(--space-1);font:var(--weight-regular) var(--text-sm) var(--font-sans)}input[type=file].input::file-selector-button{height:28px;margin-right:var(--space-3);padding:0 var(--space-3);background:var(--panel);border:1px solid var(--line-strong);border-radius:var(--radius-sm);font:inherit;color:var(--text)}
 .choice{border:0;margin:0;padding:0;display:grid;gap:var(--space-2);min-width:0}
 .choice legend{font-weight:var(--weight-medium);padding:0;margin-bottom:var(--space-2)}
 .choice>label{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-2);align-items:start;min-height:var(--control-sm);cursor:pointer}

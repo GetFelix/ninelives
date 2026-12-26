@@ -59,6 +59,14 @@ LEASE_S = 4
 SLACK_S = 6
 
 
+# The app asks the desktop for a file, or zenity where there is no desktop, as
+# here. This one keeps what it was asked and picks the module.
+PICKER = """#!/bin/sh
+printf '%s\\n' "$*" >> '{asked}'
+echo '{module}'
+"""
+
+
 def run(*args, check=True, **kwargs):
     done = subprocess.run([str(a) for a in args], capture_output=True, text=True, **kwargs)
     if check and done.returncode:
@@ -196,7 +204,11 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     stop_entry(fx, env, follow)
     if not a.app:
         return
-    shot = screens(a, env, processes, ":98")
+    picker = work / "bin" / "zenity"
+    picker.parent.mkdir(exist_ok=True)
+    picker.write_text(PICKER.format(asked=picker.parent / "asked", module=(a.wasm / "counter.wasm").resolve()))
+    picker.chmod(0o755)
+    shot = screens(a, env | {"PATH": f"{picker.parent}:{env['PATH']}"}, processes, ":98")
     shot("9-library-entry", "threshold alert", "Threshold alert")
     # "Start", beside "See all", then the form: its name, and by Tab past the
     # stream, the copies, the number to read and the thing's name to the limit.
@@ -225,7 +237,30 @@ def start_entries(a, stack, env, work, admin, follow, processes):
     run("xdotool", "key", "--delay", "200", "Tab", "Return", env=shot.env)
     follow.wait("no node has what the app stopped", r"boiler-alert@none:stopped", 30, since)
     shot("9h-stopped", page="Programs")
+    run_module(shot, follow, picker.parent / "asked")
     shot.close()
+
+
+def run_module(shot, follow, asked):
+    """Runs the counter's module from its file, with the form on Run."""
+    # "Choose File".
+    shot("9i-module", "run", "Run")
+    shot("9j-picked", (338, 505))
+    if "*.wasm" not in (asked.read_text() if asked.exists() else ""):
+        raise SystemExit("FAILED: the app did not ask for a .wasm file")
+    # Over the name the file suggests, then the stream it reads.
+    run("xdotool", "key", "--delay", "200", "Tab", "ctrl+a", env=shot.env)
+    run("xdotool", "type", "tally", env=shot.env)
+    run("xdotool", "key", "Tab", env=shot.env)
+    run("xdotool", "type", "in", env=shot.env)
+    # Back in the name, where Return sends. Run is off until the page has asked
+    # the cluster about all of it.
+    run("xdotool", "key", "shift+Tab", env=shot.env)
+    time.sleep(10)
+    shot("9k-ready")
+    run("xdotool", "key", "Return", env=shot.env)
+    follow.wait("the module the app ran runs", r"tally@node-\d:running", 60)
+    shot("9l-accepted", page="Run")
 
 
 def stop_entry(fx, env, follow):

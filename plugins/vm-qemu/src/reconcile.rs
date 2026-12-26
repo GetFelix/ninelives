@@ -21,7 +21,9 @@
 //!    entry now has another spec (a disk attached or detached, more
 //!    memory) runs on as it is: the change takes effect at its next start,
 //!    as volumes-and-networks.md and `fx` say, and nothing powers it down
-//!    for it. A newer entry with the same spec changes nothing either.
+//!    for it. A newer entry with the same spec changes nothing either. A guest
+//!    that powered itself off is no crash, and stays off until an entry
+//!    newer than any the driver acted on asks for it.
 
 use crate::spec::VmSpec;
 
@@ -91,6 +93,9 @@ pub struct History {
     /// Whether storage-local has passed the VM's volumes, open, for the
     /// desired version.
     pub disks_open: bool,
+    /// Its guest powered itself off, and no entry newer than any acted on
+    /// asks for it on since: it stays off, as a guest's own stop.
+    pub guest_off: bool,
 }
 
 /// The next step for one VM.
@@ -209,6 +214,9 @@ pub fn next(
         // Wanted on, and running: with this spec or an older one, which
         // stays until its next start.
         (None, Some(_), Qemu::Running { .. }) => Step::Nothing,
+        // Its guest powered it off: no crash, and not started again for the
+        // entry the driver had acted on when it did (F6).
+        (None, Some(_), Qemu::Absent | Qemu::Exited { .. }) if history.guest_off => Step::Nothing,
         // A crash: the loop counts it in `history.crashes`; one it has not
         // counted yet waits as the first.
         (None, Some(d), Qemu::Exited { at, asked: false }) => {

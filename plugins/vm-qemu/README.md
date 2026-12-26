@@ -19,7 +19,7 @@
 - With the claim in doubt or lost, no step at all: silence never kills a running VM.
 - A desired entry older than the one last acted on, or than the one QEMU was started for, moves nothing, so a cache that is behind can't move a VM backwards.
 - Off or deleted: ACPI power-down, then a kill after 2 minutes. Deleted, and stopped: give up the claim.
-- On: open the volumes, then start. A newer entry restarts nothing, with another spec or the same one: a running VM takes a changed spec at its next start, after a stop or a crash. A start whose control socket doesn't answer in a minute is killed, wanted or not, and counts as a crash. A crash restarts after 10 s, doubling per crash in a row up to 5 minutes.
+- On: open the volumes, then start. A newer entry restarts nothing, with another spec or the same one: a running VM takes a changed spec at its next start, after a stop or a crash. A start whose control socket doesn't answer in a minute is killed, wanted or not, and counts as a crash. A crash restarts after 10 s, doubling per crash in a row up to 5 minutes. A guest that powers itself off (QEMU exits 0, nobody asked) is no crash: it stays off until an entry newer than any acted on asks for it, which vm-placement writes once it has turned the VM off for it and a start comes.
 
 The seed holds a user with SSH public keys only (no password can be given; password log-in and root log-in are off), the host name, and each NIC's addressing, DHCP or static, matched by MAC and named `nic<n>`. Every field is checked down to characters that need no escaping, and the files are written here rather than by a YAML library, so what the guest reads is what the tests show. The seed is one more read-only disk, so it counts against the 8.
 

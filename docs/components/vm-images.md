@@ -171,7 +171,7 @@ may publish. A person asks through admission ([Requests](#requests)), whose deci
 it was and that they hold the grant: so `nl-links` needs no list of anybody's grants, and one
 stream for every namespace. It takes no decision that is older than two minutes, and a
 machine's request only as it comes. A person's waits up to 5 seconds for `images` to have
-acted on what they asked just before. Each storage machine's `nl-links` answers every request,
+acted on what they asked just before, four of one person's at a time. Each storage machine's `nl-links` answers every request,
 and who asked takes the first answer, so no request waits for a machine that is away. A
 request has:
 

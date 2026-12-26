@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
-use nl_links::answer::Links;
+use nl_links::answer::{Links, Waiting};
 use nl_links::ask::Ask;
 use nl_links::config::{Config, Keys, usage};
 use nl_links::felix::{Bus, decision_in};
@@ -44,6 +44,7 @@ async fn main() -> ExitCode {
         signer,
         random: SystemRandom::new(),
         now,
+        waiting: Waiting::default(),
     });
     // Each goes on whatever happens to the other.
     tokio::join!(

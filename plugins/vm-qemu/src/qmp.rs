@@ -52,6 +52,8 @@ pub enum Command {
     /// Makes [`SCREEN_FD`] a client of the VNC server, with no password:
     /// the descriptor is the only way in (vm-console.md).
     AddScreenClient,
+    /// Each block device's counters, for the VM's figures (figures.md).
+    QueryBlockstats,
 }
 
 /// The name the screen's descriptor goes by between `getfd` and
@@ -69,6 +71,7 @@ impl Command {
             Self::Quit => "quit",
             Self::GetScreenFd => "getfd",
             Self::AddScreenClient => "add_client",
+            Self::QueryBlockstats => "query-blockstats",
         }
     }
 
@@ -89,6 +92,7 @@ impl Command {
             }
             Self::Capabilities
             | Self::QueryStatus
+            | Self::QueryBlockstats
             | Self::SystemPowerdown
             | Self::Stop
             | Self::Cont
@@ -416,6 +420,26 @@ impl<S: Read + Write> Session<S> {
             _ => Err(QmpError::Message("a reply with no command")),
         }
     }
+}
+
+/// The bytes the guest read from and wrote to its disks, from
+/// `query-blockstats`' reply: the sum over every device but the firmware's
+/// flash, whose reads at boot are QEMU's, not the guest's. None for a reply
+/// that isn't a list of counters.
+#[must_use]
+pub fn disk_bytes(reply: &Value) -> Option<(u64, u64)> {
+    let mut read = 0u64;
+    let mut written = 0u64;
+    for device in reply.as_array()? {
+        let qdev = device.get("qdev").and_then(Value::as_str).unwrap_or("");
+        if qdev.starts_with("/machine/system.flash") {
+            continue;
+        }
+        let stats = device.get("stats")?;
+        read = read.checked_add(stats.get("rd_bytes")?.as_u64()?)?;
+        written = written.checked_add(stats.get("wr_bytes")?.as_u64()?)?;
+    }
+    Some((read, written))
 }
 
 #[cfg(test)]

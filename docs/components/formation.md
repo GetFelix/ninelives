@@ -425,6 +425,12 @@ token. Until it has run, felixd on every machine starts, fails to find its
 namespace, and is restarted, which the init's backoff handles. It never
 passes `--grant-trim` (threat model T28).
 
+It runs for `system` first, where `fx cluster init --programs` also starts the
+programs that place VMs and give out addresses
+([fx](fx.md#fx-cluster)), then for `default`. A storage machine has to be up,
+since the streams are made there, and Felix turns a fleet feature on only with
+a broker that has it.
+
 ## The order of a first start
 
 ```mermaid
@@ -442,10 +448,12 @@ sequenceDiagram
     Note over C: nl-form: bootstrap, 200 on one, 409 on the rest
     Note over C: renew-broker: exchange, broker starts
     O->>I: Assert (operators)
-    O->>C: fx cluster init (felixd init)
     O->>C: storage node's grant (fx issuer make-token storage)
     S->>I: join (storage token, with its address)
     Note over S: renew-broker, renew-felixd: exchange; broker, felixd start
+    O->>C: fx cluster init for system (felixd init, the programs)
+    O->>C: fx cluster init for default (felixd init)
+    Note over C: felixd-system: runs admission, ipam and vm-placement
 ```
 
 Every step after Form is automatic except approving core joins and

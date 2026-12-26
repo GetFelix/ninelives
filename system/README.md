@@ -4,6 +4,7 @@ Programs that run on the log: the scheduler and the name service (M5). The `fx` 
 
 | Program | What it is |
 |---|---|
+| [`admission/`](admission/) | Admission ([admission.md](../docs/components/admission.md)): felixd's, with a rule for each request about VMs, volumes, networks, machines, library entries, apps and alert rules. Built and replay-tested; not deployed yet |
 | [`library/`](library/) | The program that keeps the list of what can be started ([library.md](../docs/components/library.md)): it offers the entries that come with NineLives and those people of the cluster offer. Built and replay-tested; not deployed yet |
 | [`names/`](names/) | The name service's program ([names.md](../docs/components/names.md)), slice 1: a felixd workload deciding bind and unbind requests on `sys.names.in` and keeping the tree. Built and replay-tested; not deployed yet |
 | [`figures/`](figures/) | Figures of machines and VMs ([figures.md](../docs/components/figures.md)): a machine's report, the history folded from it and the alert rules, as a library |

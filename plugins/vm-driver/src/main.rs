@@ -110,6 +110,21 @@ async fn run(args: Args, machine: Node, felix: Felix) -> ExitCode {
         serve(&plugin, &args.run.join(socket_name(APP_SOCKET)), uid, true);
     }
     tend(&plugin);
+    if let Some(addr) = args.metrics {
+        let figures = plugin.clone();
+        tokio::spawn(async move {
+            let net = nl_vm_driver::metrics::sys_net();
+            let read = move || {
+                let (figures, net) = (figures.clone(), net.clone());
+                async move { figures.host.figures(&net).await }
+            };
+            if let Err(e) = nl_vm_driver::metrics::serve(addr, read).await {
+                // VMs go on without their figures; the port's absence is
+                // what nl-figures reports.
+                say(&format!("metrics port {addr}: {e}"));
+            }
+        });
+    }
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
         Ok(t) => t,

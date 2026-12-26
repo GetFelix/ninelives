@@ -18,7 +18,7 @@ Prints one `name=value` line per output of the `kernel-changes` job, for
   push to main or the daily run.
 - `kernels`: the kernel job's matrix, x86_64 only unless `full`.
 - one per Rust crate job (`init`, `fx`, `mission_control`, `storage_local`, `ops`,
-  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `names`, `library_workload`, `credentials`, `credentials_service`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
+  `vm_backup`, `ipam`, `vm_images`, `vm_import`, `vm_runner`, `vm_console`, `net_bridge`, `guest_dhcp`, `network`, `library`, `web`, `vm_qemu`, `security_relay`, `vm_driver`, `vm_placement`, `admission`, `names`, `library_workload`, `credentials`, `credentials_service`, `figures`, `figures_service`, `figures_workloads`, `controllers`, `tunnel`, `models`, `volume_copies`, `vm_ha`, `storage_replicated`, `driver_host`, `storage_local_driver`, `join`, `fuzz`, `issuer`): the change touches that crate, a crate it builds from, a file
   outside it that its tests read, or what every crate job runs.
 - `sources`: the source archive (S12): what it is made from and the scripts
   that make it.
@@ -79,7 +79,7 @@ CRATES_COMMON = re.compile(r"^(\.github/workflows/ci\.yml|scripts/check_unsafe\.
 # files outside them its tests read.
 CRATES = {
     "init": re.compile(r"^(init/|images/|docs/components/init\.md$)"),
-    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/names/|plugins/vm-import/|images/components\.toml$)"),
+    "fx": re.compile(r"^(tools/(fx|reader|start)/|join/|library/|system/names/|system/controllers/README\.md$|plugins/(vm-import|vm-placement|ipam|vm-qemu)/|images/components\.toml$)"),
     "mission_control": re.compile(
         r"^(tools/(mission-control|reader|start)/|system/names/|library/|tools/fx/Cargo\.toml$|scripts/mission_control_(pages|live)\.py$|images/(components|tools)\.toml$|\.github/workflows/mission-control\.yml$)"),
     "storage_local": re.compile(r"^plugins/(storage-local|vm-images)/"),
@@ -102,6 +102,10 @@ CRATES = {
     "driver_host": re.compile(r"^plugins/driver-host/"),
     "storage_local_driver": re.compile(r"^plugins/(storage-local|storage-local-driver|driver-host|vm-images)/"),
     "vm_placement": re.compile(r"^plugins/(vm-placement|vm-qemu)/"),
+    # NineLives' admission checks each request with the crate that acts on it.
+    "admission": re.compile(
+        r"^(system/(admission|figures)|plugins/(ipam|vm-images|vm-placement|vm-qemu)|library|ops)/"
+    ),
     "names": re.compile(r"^system/names/"),
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
@@ -110,7 +114,7 @@ CRATES = {
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "figures_workloads": re.compile(r"^system/(figures|figures-workloads)/"),
-    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|plugins/(ipam|vm-images|vm-placement|vm-qemu))/"),
+    "controllers": re.compile(r"^(system/controllers|system/tunnel/list|library|plugins/(ipam|vm-images|vm-placement|vm-qemu))/"),
     "tunnel": re.compile(r"^(system/(tunnel|machine-felix)|plugins/net-bridge)/"),
     "models": re.compile(r"^system/models/"),
     "volume_copies": re.compile(r"^plugins/volume-copies/"),

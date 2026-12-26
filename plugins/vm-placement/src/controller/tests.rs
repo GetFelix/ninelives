@@ -535,3 +535,17 @@ fn a_principal_is_felixs() {
         "de938ac60ee9ee703e158d8f3226ce0c781ae4cc2b7bb47c076cb3216a0d398c"
     );
 }
+
+/// The address a card asks for goes to ipam. One that asks for none has no field
+/// for it, as before.
+#[test]
+fn a_card_with_an_address_of_its_own() {
+    let mut run = cluster();
+    let mut vm = web();
+    vm["nics"] = json!([{"network": "prod", "address": "10.0.0.9"}, {"network": "prod"}]);
+    let out = run.asked("vm/create", "web", vm);
+    let cards = json!({"format": 1, "nics": [
+        {"nic": 0, "mac": "02:4e:00:00:00:00", "network": "prod", "address": "10.0.0.9"},
+        {"nic": 1, "mac": "02:4e:00:00:00:01", "network": "prod"}]});
+    assert!(on(&out, To::Out).contains(&("nics/web", &cards)));
+}

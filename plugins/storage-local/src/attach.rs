@@ -98,6 +98,26 @@ impl Service {
     }
 
     /// Waits up to `timeout` (forever with none) for a connection or a
+    /// request, without the store: whether one is waiting. A service that
+    /// shares its store with the driver waits here, then takes the store
+    /// only for a [`Service::turn`] with no wait.
+    pub fn wait(&self, timeout: Option<Duration>) -> io::Result<bool> {
+        let ts = timeout.map(|d| Timespec {
+            tv_sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(d.subsec_nanos()),
+        });
+        let mut fds: Vec<PollFd<'_>> = std::iter::once(&self.listener)
+            .chain(self.conns.iter())
+            .map(|fd| PollFd::new(fd, PollFlags::IN))
+            .collect();
+        match poll(&mut fds, ts.as_ref()) {
+            Ok(n) => Ok(n > 0),
+            Err(Errno::INTR) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Waits up to `timeout` (forever with none) for a connection or a
     /// request, then accepts what is waiting and answers every connection
     /// that has a request. Only the listener's failure is an error; a
     /// connection that fails is closed.

@@ -5,23 +5,24 @@
 //! no name service.
 //!
 //! A resource kind's paths come from its plugin's declaration: the
-//! directory its resources appear in and the key they have in `desired` and
-//! `observed` ([`resources::Kind`]). Machines are felixd's own, from the
+//! directory its resources appear in, the claim key they have in `observed`
+//! and on the drivers' event stream, and the controller whose view holds
+//! what is wanted ([`resources::Kind`]). Machines are felixd's own, from the
 //! `nodes` cache. Each resource directory has the same few names where they
 //! make sense:
 //!
 //! | Path | Points at |
 //! |---|---|
 //! | `/vm/<name>/state` | `observed`, key `vm-qemu.vm.<name>`: what vm-qemu's driver last saw |
-//! | `/vm/<name>/spec` | `desired`, key `vm-qemu.vm.<name>`: what `vm-placement` wants, written from its `desired` outputs |
-//! | `/vm/<name>/log` | `obs.<host>.vm-qemu`, the events about that key, on the host its observed entry names |
+//! | `/vm/<name>/spec` | `views`, key `vm-placement/desired/vm-qemu.vm.<name>`: what `vm-placement` wants, its latest `desired` output for that key |
+//! | `/vm/<name>/log` | `obs.vm-qemu`, the events about that key, which every machine's vm-qemu driver writes to |
 //! | `/node/<id>/state` | `nodes`, key `<id>`, with its mark in `drains` |
 //! | `/node/<id>/log` | `sys.facts`, the facts that node wrote |
 //!
-//! A kind's `desired` cache and its controller's output stream are read in
-//! the kind's control namespace (`system`, 0019), through a second reader
-//! the caller makes ([`Path::control`]); everything else in the namespace
-//! connected to. None takes a command. The listings read the same records
+//! A kind's view, its controller's output stream and the drivers' event
+//! stream are read in the kind's control namespace (`system`, 0019), through
+//! a second reader the caller makes ([`Path::control`]); everything else in
+//! the namespace connected to. None takes a command. The listings read the same records
 //! mission control's machines and resources are read from, through
 //! [`ninelives_reader::cluster::machines`] and [`resources::list`].
 
@@ -37,7 +38,7 @@ use ninelives_reader::cluster::{self, Caches, Node};
 use ninelives_reader::error::{failed, said};
 use ninelives_reader::names::NODE;
 use ninelives_reader::path::{At, StreamRef, parse_path};
-use ninelives_reader::resources::{self, DESIRED_OUTPUT, Kind, observed};
+use ninelives_reader::resources::{self, DESIRED_OUTPUT, Kind, event_about, observed};
 use ninelives_reader::walk::{self, Bytes, Log, Meta, ReadError, Rec};
 
 use crate::at::{self as replay, Target};
@@ -269,8 +270,9 @@ pub(crate) struct Path {
 }
 
 impl Path {
-    /// The namespace its `desired` entries and their history are read in,
-    /// when it is not the one connected to: a kind's control namespace.
+    /// The namespace its specs, their history and its drivers' events are
+    /// read in, when it is not the one connected to: a kind's control
+    /// namespace.
     pub(crate) fn control(&self) -> Option<&'static str> {
         match self.dir {
             Dir::Kind(kind) => Some(kind.control),
@@ -367,9 +369,11 @@ pub(crate) enum Points {
         by: String,
     },
     /// The records on a stream about one key or one machine. `None` for a
-    /// stream not known yet: a resource no driver has reported.
+    /// stream not known yet. `namespace` is the stream's, when it is not
+    /// the one connected to.
     Stream {
         stream: Option<String>,
+        namespace: Option<&'static str>,
         about: String,
     },
     /// One record on a stream.
@@ -398,18 +402,18 @@ impl Points {
             }
             Points::Stream {
                 stream: Some(stream),
+                namespace,
                 about,
             } => format!(
-                "stream {}  (the records about {about})",
-                escape(stream.as_bytes())
+                "stream {}{}  (the records about {about})",
+                escape(stream.as_bytes()),
+                namespace.map_or_else(String::new, |ns| format!(" in {ns}"))
             ),
             Points::Stream {
                 stream: None,
                 about,
-            } => format!(
-                "no stream yet  (the records about {about} are on the stream of the host its \
-                 driver reports from, and none has reported)"
-            ),
+                ..
+            } => format!("no stream yet  (the records about {about})"),
             Points::Record {
                 stream,
                 offset,
@@ -441,7 +445,11 @@ impl Points {
                 there,
                 by,
             } => json!({ "cache": cache, "key": key, "there": there, "by": by }),
-            Points::Stream { stream, about } => json!({ "stream": stream, "about": about }),
+            Points::Stream {
+                stream,
+                namespace,
+                about,
+            } => json!({ "stream": stream, "namespace": namespace, "about": about }),
             Points::Record {
                 stream,
                 offset,
@@ -538,7 +546,7 @@ fn node_says(node: &Node) -> String {
 
 /// The names in a resource's directory and what each points at, from its
 /// entries.
-fn files(dir: Dir, name: &str, observed_host: Option<&str>, there: (bool, bool)) -> Vec<Item> {
+fn files(dir: Dir, name: &str, there: (bool, bool)) -> Vec<Item> {
     let (state_there, spec_there) = there;
     dir.files()
         .iter()
@@ -551,8 +559,8 @@ fn files(dir: Dir, name: &str, observed_host: Option<&str>, there: (bool, bool))
                     by: format!("what {}'s driver last saw", kind.plugin),
                 },
                 (Dir::Kind(kind), File::Spec) => Points::Cache {
-                    cache: names::DESIRED,
-                    key: kind.key(name),
+                    cache: names::VIEWS,
+                    key: kind.view_key(name),
                     there: spec_there,
                     by: format!(
                         "what {} wants, from its {DESIRED_OUTPUT} outputs",
@@ -560,7 +568,8 @@ fn files(dir: Dir, name: &str, observed_host: Option<&str>, there: (bool, bool))
                     ),
                 },
                 (Dir::Kind(kind), File::Log) => Points::Stream {
-                    stream: observed_host.map(|h| kind.events(h)),
+                    stream: Some(kind.events()),
+                    namespace: Some(kind.control),
                     about: kind.key(name),
                 },
                 (Dir::Node, File::State) => Points::Cache {
@@ -572,10 +581,12 @@ fn files(dir: Dir, name: &str, observed_host: Option<&str>, there: (bool, bool))
                 },
                 (Dir::Node, File::Spec) => Points::Stream {
                     stream: None,
+                    namespace: None,
                     about: name.to_owned(),
                 },
                 (Dir::Node, File::Log) => Points::Stream {
                     stream: Some(names::FACTS.to_owned()),
+                    namespace: None,
                     about: format!("node {name}, its facts"),
                 },
             };
@@ -591,10 +602,10 @@ fn files(dir: Dir, name: &str, observed_host: Option<&str>, there: (bool, bool))
 fn missing(dir: Dir, name: &str) -> String {
     match dir {
         Dir::Kind(kind) => format!(
-            "no {} {name}: {} in {} has no entry for {} (never made, or deleted); fx at \
-             <time> /{}/{name} shows it as it was",
+            "no {} {name}: {}'s view {DESIRED_OUTPUT} in {} has no value for {} (never made, \
+             or deleted); fx at <time> /{}/{name} shows it as it was",
             dir.what(),
-            names::DESIRED,
+            kind.desired_by,
             kind.control,
             kind.key(name),
             kind.dir
@@ -618,22 +629,19 @@ pub(crate) async fn ls<L: Log + Caches, C: Log + Caches>(
     let Some(name) = &path.name else {
         return list_dir(log, control, path).await;
     };
-    let (host, there) = match path.dir {
+    let there = match path.dir {
         Dir::Kind(kind) => match resources::one(control, log, kind, name).await {
-            Ok(Some(r)) => {
-                let host = r.observed.as_deref().and_then(|o| observed(o).ok());
-                (host.map(|o| o.host), (r.observed.is_some(), true))
-            }
+            Ok(Some(r)) => (r.observed.is_some(), true),
             Ok(None) => return Err(missing(path.dir, name)),
-            Err(e) => return Err(read_error(names::DESIRED, e)),
+            Err(e) => return Err(read_error("views and observed", e)),
         },
         Dir::Node => match log.cache_get(names::NODES, name).await {
-            Ok(Some(_)) => (None, (true, false)),
+            Ok(Some(_)) => (true, false),
             Ok(None) => return Err(missing(path.dir, name)),
             Err(e) => return Err(read_error(names::NODES, e)),
         },
     };
-    let mut items = files(path.dir, name, host.as_deref(), there);
+    let mut items = files(path.dir, name, there);
     let directory = path.file.is_none();
     if let Some(file) = path.file {
         items.retain(|i| matches!(i, Item::File { file: f, .. } if *f == file));
@@ -649,15 +657,19 @@ pub(crate) async fn ls<L: Log + Caches, C: Log + Caches>(
         items,
         from: match path.dir {
             Dir::Kind(kind) => format!(
-                "/{top}: computed from the desired cache in {} and the observed cache here",
-                kind.control
+                "/{top}: computed from {}'s view {DESIRED_OUTPUT} in the {} cache in {} and the \
+                 {} cache here",
+                kind.desired_by,
+                names::VIEWS,
+                kind.control,
+                names::OBSERVED
             ),
             Dir::Node => format!("/{top}: computed from the nodes cache"),
         },
     })
 }
 
-async fn list_dir<L: Caches, C: Caches>(
+async fn list_dir<L: Caches, C: Log + Caches>(
     log: &L,
     control: &C,
     path: &Path,
@@ -667,7 +679,7 @@ async fn list_dir<L: Caches, C: Caches>(
         Dir::Kind(kind) => {
             let listed = resources::list(control, log, kind)
                 .await
-                .map_err(|e| read_error("desired and observed", e))?;
+                .map_err(|e| read_error("views and observed", e))?;
             let items = listed
                 .resources
                 .iter()
@@ -680,8 +692,8 @@ async fn list_dir<L: Caches, C: Caches>(
             let from = format!(
                 "{top}: {} from {} keys {}* in {}, each with its {} entry here",
                 items.len(),
-                names::DESIRED,
-                kind.key(""),
+                names::VIEWS,
+                kind.view_key(""),
                 kind.control,
                 names::OBSERVED
             );
@@ -842,29 +854,44 @@ pub(crate) async fn cat<L: Log, C: Log>(
             words(path.dir.files())
         ));
     };
-    let (host, there) = match path.dir {
+    let (spec, there) = match path.dir {
         Dir::Kind(kind) => match resources::one(control, log, kind, name).await {
             Ok(Some(r)) => {
-                let o = r.observed.as_deref().and_then(|o| observed(o).ok());
-                (o.map(|o| o.host), (r.observed.is_some(), true))
+                let there = (r.observed.is_some(), true);
+                (Some((r.desired, r.at)), there)
             }
             Ok(None) => return Err(missing(path.dir, name)),
-            Err(e) => return Err(read_error(names::DESIRED, e)),
+            Err(e) => return Err(read_error("views and observed", e)),
         },
         Dir::Node => (None, (true, false)),
     };
-    let points = files(path.dir, name, host.as_deref(), there)
+    let points = files(path.dir, name, there)
         .into_iter()
         .find_map(|i| match i {
             Item::File { file: f, points } if f == file => Some(points),
             _ => None,
         })
         .ok_or_else(|| format!("/{}/{name}/ has no {}", path.dir.top(), file.word()))?;
-    let through = Through::Computed {
+    let mut through = Through::Computed {
         points: points.about(),
     };
     let shown = match (&points, path.dir) {
-        (Points::Cache { cache, key, .. }, _) => match cached(log, control, cache, key).await {
+        (Points::Cache { cache, key, .. }, Dir::Kind(kind)) if file == File::Spec => {
+            let (value, at) = spec.unwrap_or_default();
+            let stream = kind.outputs();
+            if value.is_empty() {
+                return Err(too_large(&stream, at));
+            }
+            through = Through::Computed {
+                points: format!("{}, folded from {}@{at}", points.about(), stream),
+            };
+            cat::Shown::Value {
+                cache: (*cache).to_owned(),
+                key: key.clone(),
+                value: Bytes::of(&value),
+            }
+        }
+        (Points::Cache { cache, key, .. }, _) => match log.cache_get(cache, key).await {
             Ok(Some(value)) => cat::Shown::Value {
                 cache: (*cache).to_owned(),
                 key: key.clone(),
@@ -886,11 +913,7 @@ pub(crate) async fn cat<L: Log, C: Log>(
             return Err(format!("{} is one record; fx why shows it", path.text));
         }
         (Points::Stream { stream: None, .. }, _) => {
-            return Err(format!(
-                "{} {name} has no log yet: no driver has reported it, so no host's stream \
-                 holds its events",
-                path.dir.what()
-            ));
+            return Err(format!("{} {name} has no log", path.dir.what()));
         }
         (
             Points::Stream {
@@ -901,7 +924,7 @@ pub(crate) async fn cat<L: Log, C: Log>(
         ) => {
             let key = kind.key(name);
             let stream = StreamRef::named(stream);
-            matching(log, stream, last, |rec| event_about(&rec.payload, &key)).await?
+            matching(control, stream, last, |rec| event_about(&rec.payload, &key)).await?
         }
         (Points::Stream { .. }, Dir::Node) => {
             let stream = parse_path("/sys/facts").map_err(|e| e.to_string())?;
@@ -924,28 +947,16 @@ pub(crate) async fn cat<L: Log, C: Log>(
     })
 }
 
-/// A cache entry, read in the namespace that cache is kept in for computed
-/// paths: `desired` in the control namespace, any other here.
-async fn cached<L: Log, C: Log>(
-    log: &L,
-    control: &C,
-    cache: &str,
-    key: &str,
-) -> Result<Option<Vec<u8>>, ReadError> {
-    if cache == names::DESIRED {
-        control.cache_get(cache, key).await
-    } else {
-        log.cache_get(cache, key).await
-    }
-}
-
-/// Whether a record on a driver's event stream is about `key`: felixd-driver's
-/// event envelope, format 1, `{resource, observed}`.
-fn event_about(payload: &[u8], key: &str) -> bool {
-    serde_json::from_slice::<Value>(payload).is_ok_and(|v| {
-        v.get("format").and_then(Value::as_u64) == Some(1)
-            && v.pointer("/value/resource").and_then(Value::as_str) == Some(key)
-    })
+/// Why a spec can't be shown: its controller's output was too large for the
+/// `views` cache, so the view names its record, and Felix no longer holds
+/// that record.
+fn too_large(stream: &str, at: u64) -> String {
+    format!(
+        "its spec was too large for the {} cache, so it is read from its record, {}@{at}, \
+         which Felix no longer holds; fx at <time> on the path shows the last one held",
+        names::VIEWS,
+        escape(stream.as_bytes())
+    )
 }
 
 /// Whether a record on `sys.facts` is a fact of node `id`.
@@ -1091,7 +1102,7 @@ fn source(path: &Path, command: &str) -> Result<Source, String> {
         }),
         (Dir::Kind(kind), Some(File::State)) => Err(format!(
             "/{top}/{name}/state is what {}'s driver last saw, kept in the {} cache, which keeps \
-             no history and is written by a driver, not replayed; its events are on the host's \
+             no history and is written by a driver, not replayed; its events are on its drivers' \
              stream: fx cat /{top}/{name}/log. What is on the log is its spec: fx {command} \
              /{top}/{name}/spec",
             kind.plugin,
@@ -1330,51 +1341,38 @@ pub(crate) fn at_json(then: &Then) -> String {
 }
 
 /// `fx why <path>` on a computed path: the record that set a resource's
-/// spec now, to walk back from. A path with `@<offset>` is refused, since a
-/// computed path names the latest entry. The record is on a stream of the
-/// control namespace, so the walk from it reads `control` too.
+/// spec now, to walk back from: the output its view entry was folded from.
+/// A path with `@<offset>` is refused, since a computed path names the
+/// latest entry. The record is on a stream of the control namespace, so the
+/// walk from it reads `control` too.
 pub(crate) async fn why_from<L: Log, C: Log>(
     log: &L,
     control: &C,
     path: &Path,
 ) -> Result<(String, At), String> {
-    let Source::Desired { kind, key } = source(path, "why")? else {
+    let Source::Desired { kind, .. } = source(path, "why")? else {
         return Err("fx why walks back from a workload's record".to_owned());
     };
     let name = path.name.as_deref().unwrap_or_default();
-    match resources::one(control, log, kind, name).await {
-        Ok(Some(_)) => {}
+    let resource = match resources::one(control, log, kind, name).await {
+        Ok(Some(r)) => r,
         Ok(None) => return Err(missing(path.dir, name)),
-        Err(e) => return Err(read_error(names::DESIRED, e)),
-    }
-    let stream = StreamRef::named(&names::output_stream(kind.desired_by));
-    let tail = replay::tail(control, &stream)
-        .await
-        .map_err(|e| format!("{e:#}"))?;
-    let pick = |rec: &Rec| desired_output(&rec.payload, &key);
-    match last_picked(control, &stream, tail, &pick).await {
-        Ok(Found::Record { offset, .. }) => {
-            let at = At { stream, offset };
-            let lead = format!(
-                "{}  its spec, {} key {} in {}, was last written by {}: {}",
-                escape(path.text.as_bytes()),
-                names::DESIRED,
-                escape(key.as_bytes()),
-                kind.control,
-                kind.desired_by,
-                at.path()
-            );
-            Ok((lead, at))
-        }
-        Ok(Found::Never) => Err(format!(
-            "{} has an entry for {key}, and {} holds no {DESIRED_OUTPUT} output for it: \
-             something other than {} wrote it",
-            names::DESIRED,
-            stream.name,
-            kind.desired_by
-        )),
-        Err(e) => Err(format!("{e:#}")),
-    }
+        Err(e) => return Err(read_error("views and observed", e)),
+    };
+    let at = At {
+        stream: StreamRef::named(&kind.outputs()),
+        offset: resource.at,
+    };
+    let lead = format!(
+        "{}  its spec, {} key {} in {}, was last written by {}: {}",
+        escape(path.text.as_bytes()),
+        names::VIEWS,
+        escape(kind.view_key(name).as_bytes()),
+        kind.control,
+        kind.desired_by,
+        at.path()
+    );
+    Ok((lead, at))
 }
 
 #[cfg(test)]

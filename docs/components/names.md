@@ -213,12 +213,15 @@ plugin's declaration ([plugins.md](../plugins.md#what-a-declaration-says)):
 the new field `path`, a top-level segment such as `vm`. The declaration's
 `noun` is not enough, since the directories #505 names differ from the nouns
 for volumes (`volume`, `/vol`) and networks (`network`, `/net`). A resource's
-key in felixd's `desired` and `observed` caches is `<plugin>.<noun>.<name>`,
-which felixd's driver workloads already fix, so `noun` and the plugin's name
-say where its records are and no other field is added for that. The
-declaration also names, in `desired_by`, the control workload whose
-`desired` outputs felixd puts in `desired`, which is where `fx at` and
-`fx why` read a resource's history. `path` must be one of the reserved
+claim key, its key in felixd's `observed` cache, on its drivers' event
+stream and among its controller's `desired` outputs, is
+`<plugin>.<noun>.<name>`, which felixd's driver workloads already fix, so
+`noun` and the plugin's name say where its records are and no other field
+is added for that. The declaration also names, in `desired_by`, the control
+workload whose `desired` outputs felixd keeps as its view `desired` in the
+`views` cache, under `<desired_by>/desired/<key>`, where its drivers read
+them, and whose output stream is where `fx at` and `fx why` read a
+resource's history. `path` must be one of the reserved
 segments (N1): reserving another is a change to `BUILT_IN` made before the
 plugin's install is accepted, so no stored name is ever shadowed by a new
 kind. Until the `plugins` cache exists, fx and the shared reader
@@ -234,17 +237,22 @@ Machines are felixd's own, not a plugin's: `/node` is fixed, read from the
 A resource's records are read in two namespaces of the cluster tenant, each
 where its writers run.
 
-- **What is wanted:** the `desired` cache and the output stream of the
-  workload that fills it (`desired_by`), in that workload's namespace. For
-  VMs and volumes that is `vm-placement`, which runs in `system`
+- **What is wanted:** the controller's (`desired_by`) view `desired` in
+  `views` and its output stream, in that workload's namespace. For VMs and
+  volumes that is `vm-placement`, which runs in `system`
   ([0019](../decisions/0019-system-programs-namespace.md),
   [vm-placement.md](vm-placement.md)), so `/vm/<name>/spec`, `/vol/<name>`,
-  `/vol/<name>/spec` and their history (`fx at`, `fx why`) are read there: `desired` and
-  `wl.vm-placement.out` in `system`, and the walk from an output on through
-  admission's decisions and the requests in `system` and `system.sys`.
-- **What is seen:** the `observed` cache and the drivers' event streams
-  (`obs.<host>.<plugin>`), in the namespace the client connects to, where
-  the machines' felixd agents are nodes and `/node` is read.
+  `/vol/<name>/spec` and their history (`fx at`, `fx why`) are read there:
+  `views` and `wl.vm-placement.out` in `system`, and the walk from an output
+  on through admission's decisions and the requests in `system` and
+  `system.sys`.
+- **What the drivers say:** their event stream, `obs.<plugin>`, one for
+  every machine, is in the controller's namespace too, since it is the
+  controller's input ([vm-placement.md](vm-placement.md#a-machines-drivers)),
+  so `/vm/<name>/log` and `/vol/<name>/log` are read in `system`.
+- **What is seen:** the `observed` cache, in the namespace the client
+  connects to, where the machines' felixd agents are nodes and `/node` is
+  read.
 
 Each kind names its control namespace (`Kind::control` in the reader's
 `resources`), and fx and mission control open a second reader of it over
@@ -273,19 +281,22 @@ the same few names where they make sense. None takes a command.
 | Path | Points at | On the log? |
 |---|---|---|
 | `/vm/<name>/state` | `observed`, key `vm-qemu.vm.<name>`: what vm-qemu's driver last saw (felixd-driver's entry: status, desired version acted on, epoch, host) | No: a driver's cache entry, not replayed, no history |
-| `/vm/<name>/spec` | `desired`, key `vm-qemu.vm.<name>`: power and spec, what `vm-placement` wants | Yes: `vm-placement`'s `desired` outputs keyed by it, on `wl.vm-placement.out` |
-| `/vm/<name>/log` | `obs.<host>.vm-qemu`, the events about that key, on the host its observed entry names | A stream: read, not replayed |
+| `/vm/<name>/spec` | `views`, key `vm-placement/desired/vm-qemu.vm.<name>`, in `system`: power and spec, what `vm-placement` wants, as the drivers read it | Yes: `vm-placement`'s `desired` outputs keyed `vm-qemu.vm.<name>`, on `wl.vm-placement.out`; the view's entry names the one it holds |
+| `/vm/<name>/log` | `obs.vm-qemu`, in `system`, the events about that key (felixd-driver's events name the resource, which is also the record's key) | A stream: read, not replayed |
 | `/node/<id>/state` | `nodes`, key `<id>`, with its mark in `drains` and the leases that name it | No: a cache with a TTL |
 | `/node/<id>/log` | `sys.facts`, the facts node `<id>` wrote | Yes, while a scheduler runs, and trimmed below its oldest snapshot |
 
 A node has no `spec`: what operators want of a machine (0014's requests)
 is not a record per machine yet.
 
-**A resource exists while its desired entry does.** `/vm/<name>` is a path
-only while `desired` holds `vm-qemu.vm.<name>`. A deleted VM has no path,
-even while its driver still reports tearing it down, and `fx at` before the
-delete still shows it from `wl.vm-placement.out`. A VM with a desired entry
-and no observed one is listed, with no `state` or `log` yet. A volume
+**A resource exists while its view entry has a value.** `/vm/<name>` is a
+path only while vm-placement's view holds a value for `vm-qemu.vm.<name>`;
+an empty output leaves the key there, marked deleted. A deleted VM has no
+path, even while its driver still reports tearing it down, and `fx at`
+before the delete still shows it from `wl.vm-placement.out`. A VM wanted
+and not observed is listed, with no `state` yet and nothing in its `log`.
+An output too large for a cache value is kept only on the stream, and the
+view's entry names it: the reader reads it there. A volume
 exists while vm-placement's record of it does, below.
 
 **A volume is named by its name, and read from vm-placement's record.**
@@ -310,11 +321,11 @@ record names the volume's id, which is never used again, and a volume's
 |---|---|---|
 | `/vol/<name>` | `wl.vm-placement.out`, the latest `out` output keyed `volume/<name>`, in `system` | Yes: that record, and those before it |
 | `/vol/<name>/state` | `observed`, key `storage-local.volume.<id>`: what storage-local's driver last saw (present, absent or deleted, its length, owner and machine) | No, as a VM's |
-| `/vol/<name>/spec` | `desired`, key `storage-local.volume.<id>`: the machine, owning VM, length and image `vm-placement` asks for, once the volume is on a machine | Yes: `vm-placement`'s `desired` outputs keyed by it |
-| `/vol/<name>/log` | `obs.<host>.storage-local`, the events about that key | A stream, as a VM's |
+| `/vol/<name>/spec` | `views`, key `vm-placement/desired/storage-local.volume.<id>`, in `system`: the machine, owning VM, length and image `vm-placement` asks for, once the volume is on a machine | Yes: `vm-placement`'s `desired` outputs keyed `storage-local.volume.<id>` |
+| `/vol/<name>/log` | `obs.storage-local`, in `system`, the events about that key | A stream, as a VM's |
 
-vm-placement takes names of 1 to 80 bytes, and a path segment is at most
-64, so a longer name is left out of `/vol` and counted.
+vm-placement takes names of 1 to 64 of `a-z`, `0-9` and `-`, which are path
+segments. A record under any other name is left out of `/vol` and counted.
 
 #### The library and apps
 
@@ -375,12 +386,13 @@ The rest of #505, and why each waits:
   `follow` already folds the volumes at each look, on from the last
   (`News::Volumes`), and the others it can list through
   `library::catalog(system)` and `apps::read(connected)`.
-- **Nothing writes `desired` yet.** `vm-placement`'s workload and the
-  projector that puts its `desired` outputs in `desired` are not built
-  (vm-placement.md, "Not yet"), so on a cluster today `/vm` and `/vol` are
-  empty. The drivers don't read that cache: they read `vm-placement`'s view
-  in `system`, where they write their events too, and these paths have to move
-  there with them.
+- **Nothing writes vm-placement's view yet.** `vm-placement`'s workload is
+  built and not deployed (vm-placement.md, "Not yet"), so on a cluster
+  today `/vm` and `/vol` are empty. The reader reads where the drivers on
+  felixd's driver runtime read and write: the view in `system`, and their
+  events on `obs.<plugin>` there. It does not read the `desired` cache or
+  the per-machine `obs.<host>.<plugin>` streams of the drivers before them,
+  which no cluster ran with vm-placement.
 - **storage-replicated's volumes** (0022) join `/vol` through vm-placement's
   record of each volume, which would then name the plugin that holds its
   copies; `state`, `spec` and `log` would follow that plugin's keys.

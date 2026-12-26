@@ -91,7 +91,7 @@ fn tell(feed: Feed, seen: &mut Seen, news: News, at: Millis) {
             feed.vms,
             listed
                 .map(|listed| read::vms(&listed))
-                .map_err(|e| problem(e, "cache.read on desired and observed")),
+                .map_err(|e| problem(e, "cache.read on views and observed")),
             at,
         ),
         // Volumes are not in the tree yet.

@@ -227,6 +227,15 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
             &format!("driver=raw,node-name=disk{i},file=disk{i}-file,read-only={ro},discard=unmap"),
         ]);
         let boot = if disk.boot { ",bootindex=0" } else { "" };
+        // A disk of two copies whose connection is lost for good (the disk
+        // relay gave up: the volume is held elsewhere now) stops the guest
+        // rather than failing its reads and writes, so nothing it was told
+        // was written is missing, and nothing it wrote is half there.
+        let errors = if matches!(disk.source, Source::Replicated { .. }) {
+            ",werror=stop,rerror=stop"
+        } else {
+            ""
+        };
         let device = match disk.bus {
             Bus::Virtio => "virtio-blk-pci".to_owned(),
             Bus::Scsi => format!("scsi-hd,bus=scsi.0,scsi-id={i}"),
@@ -238,7 +247,10 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
         };
         push(&[
             "-device",
-            &format!("{device},drive=disk{i},serial={}{boot}", disk.serial),
+            &format!(
+                "{device},drive=disk{i},serial={}{boot}{errors}",
+                disk.serial
+            ),
         ]);
     }
     if spec.cloud_init.is_some() {

@@ -452,6 +452,20 @@ fn a_disk_of_two_copies_is_an_nbd_connection_handed_in() {
         blockdevs
             .contains(&"driver=raw,node-name=disk1,file=disk1-file,read-only=on,discard=unmap")
     );
+    // It stops the guest on an error that can't be carried over; the
+    // file disk beside it keeps QEMU's defaults.
+    let devices = after(&a, "-device");
+    assert!(
+        devices
+            .iter()
+            .any(|d| d.starts_with("virtio-blk-pci,drive=disk1,")
+                && d.ends_with(",werror=stop,rerror=stop"))
+    );
+    assert!(
+        devices
+            .iter()
+            .any(|d| d.starts_with("virtio-blk-pci,drive=disk0,") && !d.contains("error"))
+    );
     assert_eq!(fd_order(&s).len(), fd_order(&spec(2, 0)).len());
     // Its volume is one of the VM's: no other disk may name it.
     s.disks[0].source = Source::Volume("v1f-d1".to_owned());

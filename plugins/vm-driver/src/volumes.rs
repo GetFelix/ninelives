@@ -34,9 +34,10 @@ use crate::qemu::{Fenced, Volumes};
 
 /// Where the image puts the attach socket.
 pub const SOCKET: &str = "/run/ninelives/storage-local/attach";
-/// Where nl-storage-replicated takes the VM driver's requests for a disk of
-/// two copies (storage-replicated.md, "To the VM driver").
-pub const REPLICATED: &str = "/run/ninelives/storage-replicated/attach";
+/// Where the VM driver asks for a disk of two copies: the disk relay, which
+/// takes nl-storage-replicated's requests and holds QEMU's connection
+/// across the service's restarts (storage-replicated.md, "The disk relay").
+pub const REPLICATED: &str = "/run/ninelives/disk-relay/attach";
 /// The longest reply read from it.
 const MAX_REPLICATED_REPLY: u64 = 4096;
 /// OVMF's empty variable store, from the same package as its code

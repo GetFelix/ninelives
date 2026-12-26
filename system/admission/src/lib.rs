@@ -141,6 +141,7 @@ pub const TYPES: &[TypeRule] = &[
         &[],
         machines::stop,
     ),
+    rule(machines::LABELS, "machine.labels", &[], machines::labels),
     rule(
         "ninelives:library/offer@1",
         library::OFFER,

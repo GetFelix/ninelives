@@ -280,6 +280,7 @@ fn every_grant_is_named_as_admission_asks_for_it() {
         "node.reboot",
         "node.poweroff",
         "node.view",
+        "machine.labels",
         "library.offer",
         "app.start",
         "app.stop",
@@ -290,7 +291,7 @@ fn every_grant_is_named_as_admission_asks_for_it() {
     ] {
         assert!(names.contains(&grant), "{grant}");
     }
-    assert_eq!(names.len(), 30);
+    assert_eq!(names.len(), 31);
     // A7: no grant's rule on every key reaches another grant's.
     for a in ACTIONS {
         for b in ACTIONS.iter().filter(|b| b.name != a.name) {

@@ -376,6 +376,36 @@ pub fn empty(value: &serde_json::Value) -> Result<Empty, BodyError> {
     parse(value)
 }
 
+/// The most labels a machine is given by `machine/labels@1`, and so the most
+/// one request names: as many as its image may give it.
+pub const MAX_MACHINE_LABELS: usize = 64;
+
+/// The body of `machine/labels@1` (vm-placement.md, "Labels an operator
+/// sets"): for each label named, `true` when the machine carries it, `false`
+/// when it doesn't whatever its image says, and `null` to take back what was
+/// set, so that the image's word counts again. A label it doesn't name stays
+/// as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LabelsAsk {
+    pub labels: BTreeMap<String, Option<bool>>,
+}
+
+/// A `machine/labels@1` body, checked: 1 to 64 labels, each a name as a VM's
+/// `on` and a machine's image name them.
+pub fn labels(value: &serde_json::Value) -> Result<LabelsAsk, BodyError> {
+    let ask: LabelsAsk = parse(value)?;
+    if ask.labels.is_empty() || ask.labels.len() > MAX_MACHINE_LABELS {
+        return Err(BodyError::Limit("labels names 1 to 64 labels"));
+    }
+    if ask.labels.keys().any(|l| !name_ok(l)) {
+        return Err(BodyError::Limit(
+            "a label is not 1 to 64 of a-z, 0-9 and '-'",
+        ));
+    }
+    Ok(ask)
+}
+
 fn name_ok(s: &str) -> bool {
     nl_vm_qemu::VmId::new(s).is_ok()
 }

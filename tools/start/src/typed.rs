@@ -7,8 +7,8 @@
 //! is an output named `out` on `wl.admission.out`, `granted` with the type,
 //! key and body, or `rejected` with a `reason`, a `detail` for people and,
 //! where a type's rule said no, a `word` for programs. A granted request
-//! about a VM or a volume is `vm-placement`'s to carry out, one about a
-//! network the address controller's; each answers on its own output stream
+//! about a VM, a volume or a machine's labels is `vm-placement`'s to carry
+//! out, one about a network the address controller's; each answers on its own output stream
 //! under the name `answers`, keyed by the decision's offset
 //! (vm-placement.md and guest-leases.md, "Outputs"), with an `outcome` and,
 //! when it refused, a `word` and a `reason`.
@@ -77,12 +77,12 @@ impl Request {
 }
 
 /// The controller that carries out a request of type `kind`, and answers it:
-/// `vm-placement` for VMs and volumes, `ipam` for networks. `None` for any
-/// other type.
+/// `vm-placement` for VMs, volumes and machines' labels, `ipam` for networks.
+/// `None` for any other type.
 pub fn controller(kind: &str) -> Option<&'static str> {
     let resource = kind.strip_prefix("ninelives:")?.split_once('/')?.0;
     match resource {
-        "vm" | "volume" => Some("vm-placement"),
+        "vm" | "volume" | "machine" => Some("vm-placement"),
         "network" => Some("ipam"),
         _ => None,
     }

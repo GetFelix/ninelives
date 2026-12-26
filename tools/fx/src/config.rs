@@ -107,6 +107,8 @@ pub(crate) enum Command {
     Typed(Box<crate::typed::Given>),
     /// `fx vm describe <name>`: a VM's description, read.
     VmDescribe(Box<crate::vm::Describe>),
+    /// `fx machine labels <name>`: a machine's labels, read.
+    MachineLabels(Box<crate::machine::Show>),
     /// `fx undo --dry-run`: what putting a VM, a network or a volume back
     /// would do. It reads only.
     Undo(Box<crate::undo::Given>),
@@ -196,6 +198,9 @@ usage: fx why <path>@<offset> [--json] [settings]
        fx vm reconfigure <name> -f <vm.json> [--if <request>] [--wait-secs <n>]
              [--json] [settings]
        fx vm describe <name> [--json] [settings]
+       fx machine label <machine> <label>[=on|=off|=]... [--wait-secs <n>]
+             [--json] [settings]
+       fx machine labels <machine> [--json] [settings]
        fx undo /vm/<name>|/net/<name>|/vol/<name> --to <time|request|last>
              --dry-run [--max-inputs <n>] [--json] [settings]
        fx issuer list tokens|nodes|intermediates|images [--json] [issuer settings]
@@ -373,6 +378,14 @@ volume; the VM sees it from its next start. describe prints that
 description, and on standard error the --if to send it back with, so a change
 someone made in between is refused, not undone.
 
+machine label sets labels on a machine over those its image gives it, which
+vm-placement places VMs and volumes by: <label> or <label>=on gives it one,
+<label>=off takes one of its image's away, and <label>= takes back what was
+set, so the image's word counts again. A label not named stays as it is.
+What is on the machine already stays; a VM that asks for a label it no
+longer has can't be reconfigured there. machine labels prints its image's
+labels, those set, and the ones it is placed by.
+
 issuer asks the cluster's issuer, as an operator: list reads a registry
 table to its end, alerts the alerts after --after (the hash the last run
 printed), and keys the assertion keys, or with --jwks the JWK set for
@@ -389,8 +402,9 @@ people ask admission for something: vm.create, vm.reconfigure, vm.start,
 vm.stop, vm.delete, vm.backup, volume.create, volume.grow, volume.delete,
 volume.attach, volume.force, network.create, network.change, network.delete,
 network.attach, network.lan, network.vlan, image.read, image.upload,
-image.delete, node.reboot, node.poweroff, node.view, library.offer,
-app.start, app.stop, app.update, alert.set, alert.delete or workload.run,
+image.delete, node.reboot, node.poweroff, node.view, machine.labels,
+library.offer, app.start, app.stop, app.update, alert.set, alert.delete or
+workload.run,
 on the names <name-pattern> matches: web-1 is that one, web-.* each that
 begins web-, and .* every one ('.' is any one character). An image is
 <namespace>_<name>, such as default_web-.*, and a program <namespace>.<id>.
@@ -527,6 +541,7 @@ pub(crate) fn parse(
         Some("library") => return crate::library::parse(args.as_slice(), env),
         Some("undo") => return crate::undo::parse(args.as_slice(), env),
         Some(of @ ("volume" | "network")) => return crate::typed::parse(of, args.as_slice(), env),
+        Some("machine") => return crate::machine::parse(args.as_slice(), env),
         Some("vm") => {
             if args.as_slice().iter().any(|a| a == "-h" || a == "--help") {
                 return Ok(Command::Help);

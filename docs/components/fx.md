@@ -120,6 +120,8 @@ refused. A path names exactly one stream.
 | `fx volume attach\|detach <volume> <vm>`, `fx network attach\|detach <network> <vm>`, `fx vm reconfigure <name>` | The same, and first admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes | One `ninelives:vm/reconfigure@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network), [`fx vm`](#fx-vm) |
 | `fx network change <name>` | The same, and first `wl.ipam.out` for the network's record and admission's last 65,536 records for the latest request about it | One `ninelives:network/change@1` on `sys.intake` in `system` | [`fx volume` and `fx network`](#fx-volume-and-fx-network) |
 | `fx vm describe <name>` | Admission's last 65,536 records for the VM's description and `wl.vm-placement.out` for its volumes, in `system` | Nothing | [`fx vm`](#fx-vm) |
+| `fx machine label <machine> <label>[=on\|=off\|=]...` | `wl.admission.out` and `wl.vm-placement.out` in `system` | One `ninelives:machine/labels@1` on `sys.intake` in `system` | [`fx machine`](#fx-machine) |
+| `fx machine labels <machine>` | `wl.vm-placement.out` in `system`, back from its end, its last 1,048,576 records | Nothing | [`fx machine`](#fx-machine) |
 | `fx undo /vm\|net\|vol/<name> --to <time\|request\|last> --dry-run` | `vm-placement`'s or `ipam`'s spec, merge log, snapshots, modules and inputs in `system`, as `fx at` reads them, twice; admission's last 65,536 records for the moment and the latest request | Nothing | [`fx undo`](#fx-undo) |
 | `fx what-if <module> <path> [--from <time\|offset>] [--to <time\|offset>] [--calls]` | What `fx at` reads, plus the workload's held output records | Nothing | 4 |
 | `fx issuer list\|alerts\|keys` | The issuer's registry, through Admin | Nothing; the issuer logs each command with the operator | below |
@@ -1088,6 +1090,39 @@ standard error where it was granted and the `--if` to send it back with;
 TOML for `-f` would need `toml` as fx's own dependency; JSON is what the
 request carries and what `describe` prints.
 
+### `fx machine`
+
+The labels an operator sets on a machine over those its image gives it, which
+`vm-placement` places VMs and volumes by
+([vm-placement.md](vm-placement.md#labels-an-operator-sets)).
+
+```
+fx machine label core-2 gpu ssd=off rack-a=
+fx machine labels core-2 [--json]
+```
+
+| Command | Type | Key | Body |
+|---|---|---|---|
+| `machine label` | `ninelives:machine/labels@1` | the machine | `{"labels": {...}}`: `<label>` or `<label>=on` is `true`, `<label>=off` is `false`, and `<label>=` is `null` |
+
+**Label** gives the machine a label (`gpu`, `gpu=on`), takes one of its
+image's away (`ssd=off`), or takes back what was set (`rack-a=`), so that the
+image's word counts again. A label it doesn't name stays as it is. It is sent
+and waited for as [`fx volume`'s](#fx-volume-and-fx-network) requests are, and
+checked first as `vm-placement` reads the body: 1 to 64 labels, each 1 to 64
+of `a-z`, `0-9` and `-`, each named once. It is answered `changed` with the
+labels the machine is placed by now; what is on it already stays. A machine
+`vm-placement` never heard from is refused as `no_machine`, and more than 64
+set as `too_many_labels`. Admission asks for `machine.labels` on the machine.
+
+**Labels** reads `vm-placement`'s record of the machine, `labels/<machine>`
+on `wl.vm-placement.out` in `system`, from the end back as `/vol` reads a
+volume's: the labels it is placed by, its image's, and those set, with where
+the record is. `--json` gives `machine`, `at`, `image`, `set` and `labels`
+in one object. It reads only. `fx ls /node` lists felixd's own machines from
+the namespace connected to, and says nothing of labels, which are
+`vm-placement`'s in `system`.
+
 ### `fx undo`
 
 What putting a VM, a network or a volume back as it was at a moment would
@@ -1445,7 +1480,7 @@ it directly, and `fx grant` says so.
 `volume.grow`, `volume.delete`, `volume.attach`, `volume.force`, `network.create`,
 `network.change`, `network.delete`, `network.attach`, `network.lan`,
 `network.vlan`, `image.read`, `image.upload`, `image.delete`,
-`node.reboot`, `node.poweroff`, `node.view`, `library.offer`, `app.start`,
+`node.reboot`, `node.poweroff`, `node.view`, `machine.labels`, `library.offer`, `app.start`,
 `app.stop`, `app.update`, `alert.set`, `alert.delete` and `workload.run`. Any other name reaches nothing admission
 checks, so it is refused with the names of the same kind. No grant's rule on
 every name reaches another grant's (admission's A7), which a test checks

@@ -39,7 +39,7 @@ All read in the workload's merge order.
 
 | Input | Read as |
 |---|---|
-| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1`, `restart@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline, and `ninelives:node/forget@1` ([A machine gone for good](#a-machine-gone-for-good)). Other types are passed over. A body that does not read is refused with its reason |
+| Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1`, `restart@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline, `ninelives:node/forget@1` ([A machine gone for good](#a-machine-gone-for-good)), and `ninelives:machine/labels@1` ([Labels an operator sets](#labels-an-operator-sets)). Other types are passed over. A body that does not read is refused with its reason |
 | Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now. Its subnet's prefix, gateway and DNS servers, for cloud-init |
 | Leases (`lease/<vm>/<nic>` on `wl.ipam.out`) | The address ipam leased to each card, with the MAC it was for. A VM with a cloud-init seed gets it as a static address once there is one for its card's MAC and the network's prefix is known, and DHCP until then ([guest-leases.md](guest-leases.md#cloud-init)) |
 | Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
@@ -130,7 +130,8 @@ Other workloads can read `out` and nothing else of it.
 | `out` | `copies/<id>` | `{"format": 1, "length", "labels", "name"}`: a volume of two copies for volume-copies to place and keep, and the name an operator's `use-copy` names it by. Empty once it is deleted, when volume-copies has its files deleted |
 | `out` | `start/<id>` | `{"format": 1, "number", "machine"}`: the start a volume of two copies may be opened for, the VM's, on its machine (storage-replicated.md, `start`) |
 | `out` | `ha/<vm>` | `{"format": 1, "machine", "start", "vcpus", "memory_mib", "disks"}`: what vm-ha is told of each VM, its disks by volume id. Empty when the VM is deleted |
-| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
+| `out` | `labels/<host>` | `{"format": 1, "image", "set", "labels"}`: a machine's labels as its image gives them, those an operator set over them (`{"gpu": true, "ssd": false}`), and so the ones it is placed by ([Labels an operator sets](#labels-an-operator-sets)). Written when the machine is first heard from and whenever either changes; empty once it is gone for good |
+| `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume", "copy" or "machine", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed` (for a machine's labels with `labels`, the ones it is placed by now), `deleting`, `deleted`, `forgotten` (with `vms` and `volumes`), or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
 the decision that made it: `v<hex>` for one made by itself, `v<hex>-d<i>` for
@@ -214,7 +215,41 @@ waits for the drivers to say that nothing of it runs.
   nobody's: the operator reinstalls it.
 
 Admission grants it by `node.forget` on the machine's name. A backup of a VM that was
-lost this way is restored as a new VM.
+lost this way is restored as a new VM. The labels an operator set on it go with it.
+
+## Labels an operator sets
+
+A machine's labels come from its image, through its vm-qemu driver, so every
+machine of an image carries the same. A granted `ninelives:machine/labels@1`,
+with the machine's name as its key, sets labels on that one machine over its
+image's:
+
+```json
+{"labels": {"gpu": true, "ssd": false, "rack-a": null}}
+```
+
+- **`true`** gives the machine the label, **`false`** takes one of its image's
+  away, and **`null`** takes back what was set, so that the image's word counts
+  again. A label the body doesn't name stays as it was. A label set this way wins
+  over the image's, also when the image's change later.
+- **The labels it is placed by** are its image's with those set over them. They
+  count wherever labels do: a VM's `on`, a volume's `on`, and a VM that grows on its
+  own machine. What is on the machine already stays where it is; a VM there that
+  asks for a label the machine no longer has can't be reconfigured there.
+- **The body** names 1 to 64 labels, each 1 to 64 of `a-z`, `0-9` and `-`, as a
+  VM's `on` names them, with `true`, `false` or `null`; anything else is refused by
+  admission as `invalid_body`, and here as `body`. A machine has at most 64 labels
+  set: one more is refused as `too_many_labels`.
+- **A machine that was never heard from**, or is gone for good, is refused as
+  `no_machine`. One that is quiet keeps its labels; one that is forgotten loses
+  them, and a machine that joins under its name starts from its image's.
+- **The answer** is of `machine`, `outcome: "changed"`, with `labels`, the ones it
+  is placed by now. The record `labels/<host>` on `out` says the same with the
+  image's and those set, for `fx machine labels`.
+
+Admission grants it by `machine.labels` on the machine's name. A label can be what
+keeps one tenant's VMs on machines of their own, so whoever may set one decides where
+others' VMs may go: it is an operator's grant.
 
 ## A volume's life
 
@@ -413,6 +448,9 @@ are current. It has no machine of its own here and no file of storage-local's.
   one person can take all the room there is.
 - **Admission's rule and `fx node forget`** for `ninelives:node/forget@1`
   ([A machine gone for good](#a-machine-gone-for-good)). vm-placement acts on it.
+- **Labels for a volume of two copies.** volume-copies places its two copies by
+  the labels storage-replicated's service reports of each machine, not by those an
+  operator set here.
 - **A drain.** felixd's `drains` cache isn't on the log, so a machine that an
   operator drains still gets VMs.
 - **`fx why` and `fx what-if`** over its answers.

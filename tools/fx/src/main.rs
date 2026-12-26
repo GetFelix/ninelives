@@ -23,6 +23,7 @@ mod intake;
 mod issuer;
 mod library;
 mod ls;
+mod machine;
 mod people;
 mod render;
 mod replace;
@@ -614,6 +615,7 @@ fn run(command: Command) -> ExitCode {
         },
         Command::Typed(given) => typed_request(&given),
         Command::VmDescribe(ask) => vm_describe(&ask),
+        Command::MachineLabels(ask) => machine_labels(&ask),
         Command::Undo(given) => undo_dry_run(&given),
         Command::Run {
             module,
@@ -1167,6 +1169,42 @@ fn vm_describe(ask: &vm::Describe) -> ExitCode {
                 out(&text, ExitCode::SUCCESS)
             }
             Err(error) => stopped("vm describe", &error, ask.json),
+        }
+    })
+}
+
+/// `fx machine labels`: a machine's labels as vm-placement keeps them, read in
+/// the namespace it runs in.
+fn machine_labels(ask: &machine::Show) -> ExitCode {
+    if let Err(error) = conn::check_files(&ask.conn) {
+        return fail(&error);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("start: {error}")),
+    };
+    runtime.block_on(async {
+        let felix = match felix::Felix::connect(&ask.conn).await {
+            Ok(felix) => felix,
+            Err(error) => return fail(&format!("{error:#}")),
+        };
+        let control = typed::control(&felix);
+        let read = ninelives_reader::labels::one(&control, &ask.name).await;
+        let shown = read
+            .map_err(|e| {
+                format!(
+                    "read in {}: {:#}",
+                    typed::CONTROL,
+                    ninelives_reader::error::said(e)
+                )
+            })
+            .and_then(|one| machine::shown(&ask.name, &one, ask.json));
+        match shown {
+            Ok(text) => out(&text, ExitCode::SUCCESS),
+            Err(error) => stopped("machine labels", &error, ask.json),
         }
     })
 }

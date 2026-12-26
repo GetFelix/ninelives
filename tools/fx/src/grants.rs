@@ -93,6 +93,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("node.reboot", "machine", "machines"),
     action("node.poweroff", "machine", "machines"),
     action("node.view", "machine", "machines"),
+    action("machine.labels", "machine", "machines"),
     action("library.offer", "library entry", "library entries"),
     action("app.start", "app", "apps"),
     action("app.stop", "app", "apps"),

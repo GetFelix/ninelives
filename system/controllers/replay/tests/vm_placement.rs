@@ -205,6 +205,21 @@ fn request(at: u64, roll: &mut impl FnMut(u64) -> u64) -> Record {
         let host = ["a", "b", "c"][at as usize / 20 % 3];
         return asked(at, by, "node/forget", host, json!({}));
     }
+    // An operator's labels over a machine's image's: set, taken away, or back
+    // to the image's word, which decides where a VM that asks for ssd goes.
+    if at % 23 == 7 {
+        let n = at as usize / 23;
+        let host = ["a", "b", "c", "z"][n % 4];
+        let say = [json!(true), json!(false), Value::Null][n / 4 % 3].clone();
+        let label = ["ssd", "gpu"][n / 12 % 2];
+        return asked(
+            at,
+            by,
+            "machine/labels",
+            host,
+            json!({"labels": {label: say}}),
+        );
+    }
     let mut nics = json!([{"network": "prod"}, {"network": "lab"}]);
     if roll(3) == 0 {
         nics[0]["address"] = json!(format!("10.0.0.{}", 5 + roll(3)));
@@ -281,6 +296,7 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
     }
     let (mut answers, mut running, mut rejected) = (0, 0, 0);
     let (mut quiet, mut stops, mut copied, mut fixed, mut gone) = (0, 0, 0, 0, 0);
+    let mut labelled = 0;
     for n in 0..1_200 {
         let mut record = match first.pop_front() {
             Some(first) => first,
@@ -316,6 +332,10 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
                     .filter(|(.., v)| v.contains("\"forgotten\""))
                     .count();
                 fixed += out.iter().filter(|(.., v)| v.contains("/24\"")).count();
+                labelled += out
+                    .iter()
+                    .filter(|(.., v)| v.contains("\"set\":{\""))
+                    .count();
                 drivers.told(&out);
                 drivers.lease(&out);
             }
@@ -326,7 +346,10 @@ fn the_module_writes_what_the_controller_gives_and_goes_on_from_any_snapshot() {
         answers > 300 && running > 30 && rejected > 20 && quiet > 5 && stops > 3 && copied > 2,
         "{answers} {running} {rejected} {quiet} {stops} {copied}"
     );
-    assert!(fixed > 10 && gone > 0, "{fixed} {gone}");
+    assert!(
+        fixed > 10 && gone > 0 && labelled > 3,
+        "{fixed} {gone} {labelled}"
+    );
     assert_eq!(workload.snapshot().unwrap(), other.snapshot().unwrap());
     let seen: Value = serde_json::from_str(&workload.inspect().unwrap()).unwrap();
     assert_eq!(seen, controller.inspect());
@@ -553,7 +576,11 @@ fn a_network_and_a_vm_by_request() {
         left,
         [
             ("storage-local.host.a", r#"{"format":1,"volumes":[]}"#),
-            ("vm-qemu.host.a", r#"{"format":1,"vms":[]}"#)
+            ("vm-qemu.host.a", r#"{"format":1,"vms":[]}"#),
+            (
+                "labels/a",
+                r#"{"format":1,"image":["ssd"],"labels":["ssd"],"set":{}}"#
+            )
         ]
     );
     for ((output, key), value) in &system.seen {

@@ -1,6 +1,7 @@
-//! `fx volume`, `fx network` and `fx vm`'s requests: volumes and networks
-//! made by name, given to VMs and taken back (volumes-and-networks.md,
-//! decision 0032), and VMs made, started, stopped, changed and deleted
+//! `fx volume`, `fx network`, `fx vm` and `fx machine label`'s requests:
+//! volumes and networks made by name, given to VMs and taken back
+//! (volumes-and-networks.md, decision 0032), VMs made, started, stopped,
+//! changed and deleted, and the labels an operator sets on a machine
 //! (vm-placement.md).
 //!
 //! Each sends one typed request through `ninelives-start`, on `sys.intake`
@@ -19,6 +20,7 @@
 //! the network whole, from the address controller's record of it, with the
 //! latest granted request about the network as `if`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -119,6 +121,13 @@ pub(crate) enum Ask {
         /// Whether its volumes go too.
         volumes: AfterDelete,
     },
+    /// `ninelives:machine/labels@1`: labels set on machine `name` over its
+    /// image's, `Some(true)` on, `Some(false)` off, and `None` back to the
+    /// image's word.
+    MachineLabels {
+        name: String,
+        labels: BTreeMap<String, Option<bool>>,
+    },
 }
 
 /// What happens to a deleted VM's volumes.
@@ -173,6 +182,7 @@ impl Ask {
             Ask::VmStart { .. } => "vm start",
             Ask::VmStop { .. } => "vm stop",
             Ask::VmDelete { .. } => "vm delete",
+            Ask::MachineLabels { .. } => "machine label",
         }
     }
 
@@ -225,6 +235,9 @@ impl Ask {
                     AfterDelete::Delete => "delete",
                 };
                 request("vm/delete", name, json!({"volumes": volumes}))
+            }
+            Ask::MachineLabels { name, labels } => {
+                request("machine/labels", name, json!({ "labels": labels }))
             }
             Ask::Vm { .. } | Ask::VmWhole { .. } | Ask::NetworkChange { .. } => return None,
         })
@@ -546,6 +559,18 @@ fn meaning(done: &Done, answer: &Value) -> String {
         }
         (Some("changed"), _) if kind == "ninelives:vm/stop@1" => {
             ", its machine powers it down, and ends it if it doesn't go".to_owned()
+        }
+        (Some("changed"), _) if kind == "ninelives:machine/labels@1" => {
+            let labels = answer.get("labels").and_then(Value::as_array);
+            let labels: Vec<String> = (labels.into_iter().flatten())
+                .filter_map(Value::as_str)
+                .map(e)
+                .collect();
+            let labels = match labels.is_empty() {
+                true => "no label".to_owned(),
+                false => labels.join(", "),
+            };
+            format!(": what is placed from now on goes by {labels}; what is there stays")
         }
         (Some("changed"), _) => ", seen by its VM from that VM's next start".to_owned(),
         (Some("deleting"), _) => ", gone once its machine says so".to_owned(),

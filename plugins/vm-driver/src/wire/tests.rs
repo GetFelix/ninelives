@@ -195,11 +195,11 @@ fn keys() {
 #[test]
 fn statuses() {
     assert_eq!(
-        status(Qemu::Running { version: 3 }, true, false)["state"],
+        status(Qemu::Running { version: 3 }, true, false, false)["state"],
         "running"
     );
     assert_eq!(
-        status(Qemu::Running { version: 3 }, true, false)["version"],
+        status(Qemu::Running { version: 3 }, true, false, false)["version"],
         3
     );
     assert_eq!(
@@ -209,22 +209,34 @@ fn statuses() {
                 asked: false
             },
             true,
+            false,
             false
         )["state"],
         "crashed"
     );
-    assert_eq!(status(Qemu::Fenced, true, false)["state"], "fenced");
+    assert_eq!(status(Qemu::Fenced, true, false, false)["state"], "fenced");
     // A copy's VM that waits for room runs, and says why it does nothing.
-    let stands = status(Qemu::Running { version: 3 }, true, true);
+    let stands = status(Qemu::Running { version: 3 }, true, true, false);
     assert_eq!(
         (&stands["state"], &stands["paused"]),
         (&"running".into(), &"room".into())
     );
-    assert!(status(Qemu::Fenced, true, false).get("paused").is_none());
-    // Whether anything of it is here, for the placement controller.
-    assert_eq!(status(Qemu::Absent, false, false)["here"], false);
+    assert!(
+        status(Qemu::Fenced, true, false, false)
+            .get("paused")
+            .is_none()
+    );
+    // A guest QEMU holds still after a write found no room says so, and
+    // runs: it goes on once there is room.
+    let full = status(Qemu::Running { version: 3 }, true, false, true);
     assert_eq!(
-        status(Qemu::Running { version: 3 }, true, false)["here"],
+        (&full["state"], &full["paused"]),
+        (&"running".into(), &"disk-full".into())
+    );
+    // Whether anything of it is here, for the placement controller.
+    assert_eq!(status(Qemu::Absent, false, false, false)["here"], false);
+    assert_eq!(
+        status(Qemu::Running { version: 3 }, true, false, false)["here"],
         true
     );
 }

@@ -17,20 +17,22 @@ use felixd_core::module::{self, Head};
 use felixd_core::output::{self, DEFAULT_NAME};
 use felixd_core::replay::{self, Initial, Start};
 use felixd_core::response::{self, Response};
-use felixd_core::snapshot::{self, Manifest, Record as SnapRecord, Taken};
-use felixd_core::spec::{Limits, SpecRecord, WorkloadSpec};
+use felixd_core::snapshot::{self, ChunkRef, Manifest, Record as SnapRecord, Taken};
+use felixd_core::spec::{SpecRecord, WorkloadSpec};
 use felixd_core::{merge, names, node};
-use felixd_runtime::{Input, Runtime, Workload};
+use felixd_runtime::{Input, Runtime};
 
 use ninelives_reader::by_call::Given;
 use ninelives_reader::error::{Trimmed, failed, said};
 use ninelives_reader::path::{BadPath, StreamRef, rfc3339_micros, valid_id};
 use ninelives_reader::walk::{self, Log, ReadError, Rec};
 
+use crate::instance::Instance;
+
 /// The felixd release whose felixd-core and felixd-runtime fx links, by its
 /// tag (Cargo.toml). A test checks it against Cargo.lock and against the
 /// releases fx decodes records of.
-pub(crate) const LINKED: &str = "0.2.0-preview.5";
+pub(crate) const LINKED: &str = "0.2.0-preview.6";
 
 /// Where a replay stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,13 +135,13 @@ pub(crate) async fn held<L: Log>(
     options: Options,
 ) -> Result<(Replayed, Vec<u8>)> {
     let (replayed, mut workload) = replayed(log, id, options).await?;
-    let chunks = workload
+    let state = workload
         .snapshot()
-        .map_err(|e| anyhow!("take {id}'s state: {e}"))?;
-    Ok((replayed, chunks.concat()))
+        .with_context(|| format!("take {id}'s state"))?;
+    Ok((replayed, state))
 }
 
-async fn replayed<L: Log>(log: &L, id: &str, options: Options) -> Result<(Replayed, Workload)> {
+async fn replayed<L: Log>(log: &L, id: &str, options: Options) -> Result<(Replayed, Instance)> {
     let spec = open(log, id).await?;
     let mut feed = Feed::new(id, &spec);
     let input_tail = tail(log, &feed.stream).await?;
@@ -181,7 +183,7 @@ async fn replayed<L: Log>(log: &L, id: &str, options: Options) -> Result<(Replay
     )
     .await
     .map_err(|e| older_than_snapshots(e, &start, &kept, end.saturating_sub(1)))?;
-    let state = workload.inspect().map_err(|e| anyhow!("inspect: {e}"))?;
+    let state = workload.inspect()?;
     let replayed = Replayed {
         id: id.to_owned(),
         feed: feed.stream.name.clone(),
@@ -507,7 +509,8 @@ impl Snapshot {
 }
 
 /// The snapshots in `records` that can be restored: every chunk a manifest
-/// names is at or after the first record Felix still holds.
+/// names is at or after the first record Felix still holds, or in the `chunks`
+/// cache, where an archive's are (felixd #77).
 pub(crate) fn restorable(stream: &StreamRef, records: &[Rec]) -> Result<Vec<Snapshot>> {
     let first_held = records.first().map_or(0, |r| r.offset);
     let mut found = Vec::new();
@@ -517,7 +520,8 @@ pub(crate) fn restorable(stream: &StreamRef, records: &[Rec]) -> Result<Vec<Snap
         match decoded {
             SnapRecord::Whole(taken, state) => found.push(Snapshot::Whole(taken, state.to_vec())),
             SnapRecord::Manifest(manifest) => {
-                if manifest.chunks.iter().all(|c| c.offset >= first_held) {
+                let held = |c: &ChunkRef| c.offset >= first_held;
+                if manifest.keyed() || manifest.chunks.iter().all(held) {
                     found.push(Snapshot::Chunked(manifest));
                 }
             }
@@ -568,6 +572,9 @@ pub(crate) async fn chunks<L: Log>(
 ) -> Result<Vec<Vec<u8>>> {
     let manifest = match snapshot {
         Snapshot::Whole(_, state) => return Ok(vec![state.clone()]),
+        Snapshot::Chunked(manifest) if manifest.keyed() => {
+            return keyed_chunks(log, stream, manifest).await;
+        }
         Snapshot::Chunked(manifest) => manifest,
     };
     let mut records: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
@@ -590,6 +597,34 @@ pub(crate) async fn chunks<L: Log>(
         let bytes = snapshot::read_chunk(chunk, record)
             .map_err(|e| anyhow!("snapshot on {}: {e}", stream.name))?;
         found.push(bytes.to_vec());
+    }
+    Ok(found)
+}
+
+/// The chunks of a manifest that names them by their keyed addresses in the
+/// `chunks` cache, which a reader follows without the namespace's secret.
+async fn keyed_chunks<L: Log>(
+    log: &L,
+    stream: &StreamRef,
+    manifest: &Manifest,
+) -> Result<Vec<Vec<u8>>> {
+    let mut found = Vec::with_capacity(manifest.chunks.len());
+    for (chunk, address) in manifest.chunks.iter().zip(&manifest.addresses) {
+        let key: String = address.iter().map(|b| format!("{b:02x}")).collect();
+        let cache = names::CHUNKS;
+        let bytes = cached(log, cache, &key).await?.with_context(|| {
+            format!(
+                "the snapshot on {} names chunk {key}, which is not in the {cache} cache",
+                stream.name
+            )
+        })?;
+        if snapshot::sha256(&bytes) != chunk.sha256 {
+            bail!(
+                "chunk {key} in the {cache} cache is not the one the snapshot on {} names",
+                stream.name
+            );
+        }
+        found.push(bytes);
     }
     Ok(found)
 }
@@ -636,41 +671,6 @@ async fn cached<L: Log>(log: &L, cache: &str, key: &str) -> Result<Option<Vec<u8
         })
 }
 
-/// A fresh instance of module `hash` under `limits`, given its settings and
-/// names. They decide what a module makes of an input as its code does, so
-/// every instance here is made with those of the input it runs from.
-pub(crate) fn instance(
-    runtime: &Runtime,
-    hash: &str,
-    bytes: &[u8],
-    limits: Limits,
-    given: &Told,
-) -> Result<Workload> {
-    let workload = runtime
-        .load_with(bytes, limits, given)
-        .map_err(|e| anyhow!("load module {hash}: {e}"))?;
-    if let Some(failure) = workload.failure() {
-        bail!(
-            "module {hash} fails on what it is given: {}",
-            failure.message
-        );
-    }
-    Ok(workload)
-}
-
-/// Hands the state of `from` to `next`, which takes over at input `at`, with
-/// the effect requests outstanding: a request asked at the bound is held.
-pub(crate) fn hand_over(from: &mut Workload, next: &mut Workload, at: u64) -> Result<()> {
-    let state = from
-        .snapshot()
-        .map_err(|e| anyhow!("snapshot the state to hand to the module of input {at}: {e}"))?;
-    let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
-    next.restore(&state)
-        .map_err(|e| anyhow!("the module of input {at} could not restore the state: {e}"))?;
-    next.set_outstanding(from.outstanding());
-    Ok(())
-}
-
 /// Loads the module of input `at` into a fresh instance under `spec`'s limits
 /// and what it is given there.
 async fn load<L: Log>(
@@ -678,17 +678,17 @@ async fn load<L: Log>(
     runtime: &Runtime,
     spec: &WorkloadSpec,
     at: u64,
-) -> Result<Workload> {
+) -> Result<Instance> {
     let hash = spec.module_at(at);
     let bytes = module_bytes(log, hash).await?;
-    let mut workload = instance(runtime, hash, &bytes, spec.limits, &spec.given_at(at))?;
+    let mut workload = Instance::new(runtime, hash, &bytes, spec.limits, &spec.given_at(at))?;
     workload.set_effects(spec.effects.clone());
     Ok(workload)
 }
 
 /// What a replay starts from.
 struct Begun {
-    workload: Workload,
+    workload: Instance,
     /// The hash of the module `workload` runs.
     module: String,
     start: Start,
@@ -734,11 +734,8 @@ async fn start<L: Log>(
     let state = chunks(log, stream, chosen).await?;
     let state: Vec<&[u8]> = state.iter().map(Vec::as_slice).collect();
     workload
-        .restore(&state)
+        .restore(&state, header.outstanding, header.alarm)
         .map_err(|e| anyhow!("restore the snapshot of input {taken}: {e}"))?;
-    // The effect requests outstanding when it was taken, as felixd's restore
-    // sets them: a request asked at the bound is held.
-    workload.set_outstanding(header.outstanding);
     Ok(Begun {
         workload,
         module,
@@ -814,7 +811,7 @@ impl Upgrades {
     async fn reach<L: Log>(
         &mut self,
         log: &L,
-        workload: &mut Workload,
+        workload: &mut Instance,
         at: u64,
         ran: &mut Vec<Under>,
     ) -> Result<()> {
@@ -829,7 +826,7 @@ impl Upgrades {
             } else {
                 workload.limits()
             };
-            let mut next = instance(
+            let mut next = Instance::new(
                 &self.runtime,
                 &upgrade.hash,
                 &upgrade.module,
@@ -846,7 +843,7 @@ impl Upgrades {
                         )
                     })?;
             } else {
-                hand_over(workload, &mut next, from)?;
+                workload.hand_over(&mut next, from)?;
             }
             *workload = next;
             if upgrade.provisional {
@@ -873,7 +870,7 @@ async fn rebuild<L: Log>(
     log: &L,
     id: &str,
     spec: &WorkloadSpec,
-    workload: &mut Workload,
+    workload: &mut Instance,
     at: u64,
 ) -> Result<()> {
     let mut feed = Feed::new(id, spec);
@@ -890,7 +887,7 @@ async fn rebuild<L: Log>(
                 continue;
             };
             workload
-                .step(input.as_input())
+                .step(step, &input)
                 .map_err(|e| anyhow!("input {step} fails the workload: {e}"))?;
         }
         next = page_end;
@@ -1141,7 +1138,7 @@ struct Ran {
 async fn run_inputs<L: Log>(
     log: &L,
     feed: &mut Feed,
-    workload: &mut Workload,
+    workload: &mut Instance,
     upgrades: &mut Upgrades,
     under: &mut Vec<Under>,
     steps: Range<u64>,
@@ -1174,7 +1171,7 @@ async fn run_inputs<L: Log>(
                 continue;
             };
             workload
-                .step(input.as_input())
+                .step(at, &input)
                 .map_err(|e| anyhow!("input {at} fails the workload: {e}"))?;
             ran.steps = ran.steps.saturating_add(1);
         }

@@ -45,6 +45,7 @@ fn seen(qemu: Qemu) -> Seen {
         disks_open: Some(3),
         spec: None,
         stands: false,
+        full: false,
         now: 1_000,
     }
 }

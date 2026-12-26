@@ -75,7 +75,7 @@ fn load_with(name: &str, set: &[(&str, &str)]) -> Result<Workload, LoadError> {
     let (runtime, compiled) = built();
     let set = set.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned()));
     let set = GuestSettings::try_from(set.collect::<BTreeMap<_, _>>()).unwrap();
-    runtime.instantiate(&compiled[name], Limits::default(), &set)
+    runtime.instantiate(&compiled[name], Limits::default(), &set.into())
 }
 
 fn load(name: &str) -> Workload {

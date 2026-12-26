@@ -57,6 +57,11 @@ pub use pause::{LONGEST_PAUSE, Pause, Paused, Refused, TEND};
 pub const STEADY: Duration = Duration::from_secs(600);
 /// How long a kill waits for the slot's launcher to say that QEMU is gone.
 pub const KILL_WAIT: Duration = Duration::from_secs(5);
+/// How long after the last try a guest that QEMU holds still for want of
+/// room on the machine is let go on to try its write again. QEMU keeps the
+/// write and tries it at `cont`, so once there is room the guest goes on
+/// with nothing lost; while there is none, it is held again at once.
+pub const FULL_AGAIN: Duration = Duration::from_secs(10);
 
 /// A plugin refused the driver's epoch for a VM: a newer holder has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,12 +276,18 @@ pub struct QemuHost<L, V, T> {
     pauses: Arc<Mutex<BTreeSet<String>>>,
     /// The VMs of copies that stand still for want of room ([`Self::tend`]).
     stands: Arc<Mutex<BTreeSet<String>>>,
+    /// When the driver last let each VM that QEMU held still, since a write
+    /// found no room, go on to try it again ([`FULL_AGAIN`]).
+    full: Mutex<BTreeMap<String, u64>>,
     /// What this driver does of copies, by key.
     copies: Mutex<BTreeMap<String, copying::Copying>>,
     clock: Instant,
     /// Set once [`Self::adopt`] has run: nothing is started before the
     /// driver knows what an earlier one left running (#474).
     adopted: std::sync::atomic::AtomicBool,
+    /// Set when the machine shuts down ([`Self::shut_down`]): no QEMU
+    /// starts again.
+    closing: std::sync::atomic::AtomicBool,
 }
 
 /// A VM's record: what it was started with, for a driver that restarts.
@@ -479,10 +490,68 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
             pins: Arc::new(Mutex::new(BTreeMap::new())),
             pauses: Arc::new(Mutex::new(BTreeSet::new())),
             stands: Arc::new(Mutex::new(BTreeSet::new())),
+            full: Mutex::new(BTreeMap::new()),
             copies: Mutex::new(BTreeMap::new()),
             clock: Instant::now(),
             adopted: std::sync::atomic::AtomicBool::new(false),
+            closing: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The machine is shutting down: the init's `SIGTERM` to the driver
+    /// comes only with an ordered shutdown, and the slots' kill at the
+    /// service's deadline cuts every guest's power (0017). So each guest
+    /// gets the power button now, and nothing starts again, whatever the
+    /// host loop or a crash count would do. Returns the VMs asked. A guest
+    /// that does not answer, or one standing still for want of room, is
+    /// left to that kill.
+    pub async fn shut_down(&self) -> Vec<String> {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::Release);
+        let known: Vec<String> = Self::lock(&self.vms).keys().cloned().collect();
+        let mut asked = Vec::new();
+        let mut sessions = Vec::new();
+        for key in known {
+            let Ok(id) = VmId::new(&key) else { continue };
+            if !self.settle(&id).await {
+                continue;
+            }
+            // Asked to stop, so its exit is not a crash.
+            let now = self.now();
+            if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str()) {
+                vm.stopping.get_or_insert(now);
+            }
+            let path = self.dir(&id).join("qmp.sock");
+            sessions.push(async move {
+                let pressed =
+                    qmp_session(path, |s| s.execute(Command::SystemPowerdown).map(|_| ())).await;
+                (key, pressed)
+            });
+        }
+        for (key, pressed) in futures_util::future::join_all(sessions).await {
+            match pressed {
+                Ok(()) => asked.push(key),
+                Err(e) => {
+                    tracing::warn!(vm = key, error = %format!("{e:#}"), "power button at shutdown");
+                }
+            }
+        }
+        asked
+    }
+
+    /// The VMs whose QEMU still runs here, for a shutdown that waits for
+    /// them.
+    pub async fn left(&self) -> Vec<String> {
+        let known: Vec<String> = Self::lock(&self.vms).keys().cloned().collect();
+        let mut out = Vec::new();
+        for key in known {
+            if let Ok(id) = VmId::new(&key)
+                && self.settle(&id).await
+            {
+                out.push(key);
+            }
+        }
+        out
     }
 
     /// The host, once it has found what an earlier driver left: the VMs it
@@ -751,6 +820,7 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         let asked = vm.stopping.is_some();
         vm.exit = ExitState::Exited { at: now, asked };
         let _ = drop_record_of(&self.dir(id), vm.slot);
+        Self::lock(&self.full).remove(id.as_str());
         let ran = Duration::from_millis(now.saturating_sub(vm.since));
         let mut crashes = Self::lock(&self.crashes);
         if asked {
@@ -920,21 +990,30 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 disks_open,
                 spec: None,
                 stands: false,
+                full: false,
                 now: self.now(),
             });
         }
         // Running: does it answer?
-        let answers = if runs {
+        let (answers, full) = if runs {
             let (pauses, stands) = (self.pauses.clone(), self.stands.clone());
             let name = id.as_str().to_owned();
-            qmp_session(self.dir(id).join("qmp.sock"), move |s| {
-                pause::look(s, &[&pauses, &stands], &name)
+            let now = self.now();
+            let again = Self::lock(&self.full).get(id.as_str()).is_none_or(|tried| {
+                Duration::from_millis(now.saturating_sub(*tried)) >= FULL_AGAIN
+            });
+            let state = qmp_session(self.dir(id).join("qmp.sock"), move |s| {
+                pause::look(s, &[&pauses, &stands], &name, again)
             })
-            .await
-            .map(|state| state != RunState::Shutdown)
-            .unwrap_or(false)
+            .await;
+            if matches!(state, Ok((_, true))) {
+                Self::lock(&self.full).insert(id.as_str().to_owned(), now);
+            }
+            let state = state.map(|(state, _)| state);
+            let full = matches!(state, Ok(RunState::IoError));
+            (state.is_ok_and(|s| s != RunState::Shutdown), full)
         } else {
-            false
+            (false, false)
         };
         let mut vms = Self::lock(&self.vms);
         let crashes = Self::lock(&self.crashes)
@@ -969,6 +1048,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             crashes,
             disks_open,
             spec,
+            full,
             stands: runs
                 && self
                     .stands
@@ -1056,6 +1136,9 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         let id = &spec.id;
         if !self.adopted.load(std::sync::atomic::Ordering::Acquire) {
             bail!("the host has not adopted what an earlier driver left running");
+        }
+        if self.closing.load(std::sync::atomic::Ordering::Acquire) {
+            bail!("the machine is shutting down");
         }
         if self.settle(id).await {
             // Already runs: the same step again, or a stale one.

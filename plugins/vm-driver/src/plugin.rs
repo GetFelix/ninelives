@@ -37,6 +37,9 @@ pub struct Seen {
     /// It is a copy's VM and stands still, since the machine has little room
     /// left (0035).
     pub stands: bool,
+    /// A write of its guest found no room on the machine, and QEMU holds the
+    /// guest still until a try of it goes through.
+    pub full: bool,
     /// The host's monotonic clock in ms, the one `qemu`'s times are on.
     pub now: u64,
 }
@@ -295,7 +298,7 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
         match seen {
             Sees::Vm(id, seen) => {
                 let here = crate::host::runs_here(seen);
-                let status = wire::status(seen.qemu, here, seen.stands);
+                let status = wire::status(seen.qemu, here, seen.stands, seen.full);
                 self.reasons.with(id.as_str(), status)
             }
             Sees::Copy(seen) => copy::status(seen),

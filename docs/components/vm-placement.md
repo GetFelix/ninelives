@@ -39,7 +39,8 @@ All read in the workload's merge order.
 | Input | Read as |
 |---|---|
 | Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
-| Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A VM keeps the VLAN its NICs were given until it is reconfigured |
+| Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now |
+| Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
 | storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`). `absent` and `lost` are none of these: nothing that a VM can use, and its delete not yet taken |
 | vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), why it isn't as asked (`why`), and how far the machine is with its part of a copy |
@@ -93,7 +94,7 @@ The request bodies are in the table in
 with vm-qemu's limits: 1 to 64 vCPUs; 128 to 1048576 MiB, even; 1 to 8
 disks counting the cloud-init seed, exactly one boot disk; at most 4 NICs,
 each naming a network, and an `address` in it if it wants a certain one; labels the machine must carry. A disk is a new
-volume (`size_gib`, 1 to 65536, with `image` and `name`) or one that exists
+volume (`size_gib`, 1 to 65536, with `image`, as `namespace/name`, and `name`) or one that exists
 (`volume`), never both, with an optional `serial`.
 What the controller picks, a machine, MACs, volume ids and VLANs, is never in a
 body. It passes the address a card asks for on to ipam and answers without waiting:
@@ -207,7 +208,8 @@ the volumes made for it; the rest are detached.
 ## A VM's life
 
 1. **Create.** Placed, or refused (`exists`, `no_network`, `no_room` with
-   every machine's reason, `no_volume`, `volume_exists`, `attached`,
+   every machine's reason, `no_image`, `image_not_ready`,
+   `image_not_a_disk`, `image_larger`, `no_volume`, `volume_exists`, `attached`,
    `not_theirs`, `apart`, `no_room_on`, `machine_down`, or the body's reason). Placed
    writes its volumes' entries and its NICs at once, and answers `placed`.
 2. **Its entry.** Written once storage-local reports every volume on that

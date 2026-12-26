@@ -45,6 +45,10 @@ const IFLA_MASTER: u16 = 10;
 const IFLA_PROTINFO: u16 = 12;
 const IFLA_LINKINFO: u16 = 18;
 const IFLA_AF_SPEC: u16 = 26;
+/// A link's own device, named only by a real one (Linux 5.14).
+const IFLA_PARENT_DEV_NAME: u16 = 56;
+/// `ifi_type` of an Ethernet link.
+const ARPHRD_ETHER: u16 = 1;
 const IFLA_INFO_KIND: u16 = 1;
 const IFLA_INFO_DATA: u16 = 2;
 const IFLA_VLAN_ID: u16 = 1;
@@ -516,6 +520,23 @@ fn reply(kind: u16, body: &[u8]) -> Result<Reply, ParseError> {
         }
         other => Reply::Other(other),
     })
+}
+
+/// The name in a link's message if it is a network card: Ethernet, on a
+/// device, and not something made in software. A bridge, a VLAN and a tap are
+/// on no device. The body as [`split`] gives it.
+pub(crate) fn card(body: &[u8]) -> Option<String> {
+    if u16_at(body, 2) != Ok(ARPHRD_ETHER) {
+        return None;
+    }
+    let all = attrs(body.get(16..)?);
+    let has = |kind: u16| all.iter().any(|(k, _)| *k == kind);
+    if !has(IFLA_PARENT_DEV_NAME) || has(IFLA_LINKINFO) {
+        return None;
+    }
+    let (_, name) = all.iter().find(|(k, _)| *k == IFLA_IFNAME)?;
+    let name = name.split(|&b| b == 0).next()?;
+    String::from_utf8(name.to_vec()).ok()
 }
 
 /// The attributes in `buf`, nested flag cleared; stops at the first that

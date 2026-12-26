@@ -302,6 +302,16 @@ pub(crate) fn run(
             lines.push("4", Result::Stopped, problem);
             stopped = true;
         }
+        // Its certificates work for some hours yet, and with one of them it
+        // could still ask nl-credentials for a stored password.
+        if let Err(error) = cp.left(n) {
+            lines.push(
+                "4",
+                Result::Stopped,
+                format!("{n} can still get stored credentials: {error}"),
+            );
+            stopped = true;
+        }
         if stopped && !ended.is_empty() {
             lines.push(
                 "4",
@@ -315,7 +325,7 @@ pub(crate) fn run(
                 Result::Done,
                 format!(
                     "revoked {n}'s principals at the control plane, ending their refresh chains and \
-                     broker streams: {}",
+                     broker streams: {}; it gets no stored credential any more",
                     ended.join(", ")
                 ),
             );

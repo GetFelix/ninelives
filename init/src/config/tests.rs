@@ -72,6 +72,7 @@ gid = 1003
 connect = ["tcp/443"]
 metadata = true
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/join", "/var/lib/ninelives/credentials", "/var/lib/ninelives/trust"]
 stop_timeout_s = 5
 run_timeout_s = 300
@@ -88,6 +89,7 @@ exec = ["/usr/lib/ninelives/nl-renew", "felixd"]
 uid = 1105
 gid = 1105
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/credentials/felixd"]
 connect = ["tcp/8443"]
 stop_timeout_s = 5
@@ -104,6 +106,7 @@ gid = 1101
 state_dir = "felix-controlplane"
 on_launcher_loss = "reboot"
 seccomp = "/usr/lib/ninelives/seccomp/felix-controlplane.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/felix-controlplane"]
 listen = ["tcp/8443"]
 stop_timeout_s = 30
@@ -121,6 +124,7 @@ gid = 1102
 state_dir = "felix-broker"
 on_launcher_loss = "reboot"
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/felix-broker"]
 listen = ["tcp/7000", "udp/7000"]
 connect = ["tcp/8443"]
@@ -230,7 +234,7 @@ exec = ["/usr/lib/ninelives/nl-tpm", "--data", "/var/lib/ninelives", "--callers"
 uid = 1200
 gid = 1200
 seccomp = "/usr/lib/ninelives/seccomp/tpm.bpf"
-landlock = {}
+landlock = { execute = ["/usr"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 16 }
 "#;
@@ -283,7 +287,7 @@ exec = ["/usr/lib/ninelives/nl-bridge"]
 uid = 950
 gid = 950
 seccomp = "/usr/lib/ninelives/seccomp/net-bridge.bpf"
-landlock = { write = ["/run/ninelives/bridge"] }
+landlock = { execute = ["/usr"], write = ["/run/ninelives/bridge"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 run_dir = { mode = 0o750, gid = 951 }
@@ -297,7 +301,7 @@ exec = ["/usr/lib/ninelives/nl-storage-local"]
 uid = 952
 gid = 952
 seccomp = "/usr/lib/ninelives/seccomp/storage-local.bpf"
-landlock = { write = ["/var/lib/ninelives-volumes/store"] }
+landlock = { execute = ["/usr"], write = ["/var/lib/ninelives-volumes/store"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 volumes_dir = true
@@ -400,7 +404,7 @@ uid = 911
 gid = 911
 ambient = ["CAP_NET_ADMIN", "CAP_NET_RAW"]
 seccomp = "/usr/lib/ninelives/seccomp/network.bpf"
-landlock = { write = ["/run/resolv"] }
+landlock = { execute = ["/usr"], write = ["/run/resolv"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 
@@ -413,7 +417,7 @@ exec = ["/usr/lib/ninelives/nl-network", "parse", "--listen", "/run/ninelives/ne
 uid = 912
 gid = 912
 seccomp = "/usr/lib/ninelives/seccomp/network-parse.bpf"
-landlock = { write = ["/run/ninelives/network"] }
+landlock = { execute = ["/usr"], write = ["/run/ninelives/network"] }
 stop_timeout_s = 5
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
 "#;
@@ -483,7 +487,7 @@ exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-en
 uid = 1003
 gid = 1003
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
-landlock = {}
+landlock = { execute = ["/usr"] }
 stop_timeout_s = 5
 run_timeout_s = 300
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
@@ -954,6 +958,32 @@ fn env_and_join_env_are_disjoint() {
     refused(
         &with("\"FELIX_BROKERS\", ", "\"FELIX_CA_FILE\", "),
         "in both `env` and `join_env`",
+    );
+}
+
+#[test]
+fn a_brokers_file_is_beside_the_credentials_the_service_reads() {
+    let line = "join_env = [\"FELIX_BROKERS\", ";
+    let file = |path: &str| with(line, &format!("brokers_file = \"{path}\"\n{line}"));
+    let c = load(file("/var/lib/ninelives/credentials/felixd/brokers").as_bytes()).unwrap();
+    let felixd = c.services.iter().find(|s| s.name == "felixd").unwrap();
+    assert!(felixd.brokers_file.is_some());
+    for path in [
+        "/var/lib/ninelives/credentials/felixd/token.jwt",
+        "/var/lib/ninelives/credentials/broker/brokers",
+        "/var/lib/ninelives/credentials/felixd/../broker/brokers",
+        "/etc/brokers",
+        "brokers",
+        "",
+    ] {
+        refused(&file(path), "`brokers_file` must be `brokers` in");
+    }
+    // A service that takes no list from the join.
+    refused(
+        &file("/var/lib/ninelives/credentials/felixd/brokers")
+            .replace("\"FELIX_BROKERS\", ", "")
+            .replace("FELIX_BROKERS,", ""),
+        "which is not in `join_env`",
     );
 }
 
@@ -1957,6 +1987,7 @@ gid = 1010
 state_dir = "issuer"
 quota = "64M"
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/issuer"]
 stop_timeout_s = 5
 run_timeout_s = 300
@@ -1984,6 +2015,7 @@ gid = 1011
 state_dir = "people"
 quota = "16M"
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/people"]
 stop_timeout_s = 5
 run_timeout_s = 300
@@ -2201,6 +2233,7 @@ gid = 1010
 state_of = "issuer-provision"
 listen = ["tcp/7443"]
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/issuer"]
 stop_timeout_s = 10
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }
@@ -2431,6 +2464,7 @@ gid = 1102
 state_dir = "felix-broker-storage"
 on_launcher_loss = "reboot"
 seccomp = "/usr/lib/ninelives/seccomp/felix-broker.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/felix-broker-storage", "/var/lib/ninelives/credentials/felix-broker"]
 listen = ["tcp/7000", "udp/7000", "udp/7001"]
 connect = ["tcp/8443"]
@@ -2448,6 +2482,7 @@ exec = ["/usr/lib/ninelives/nl-renew", "broker"]
 uid = 1102
 gid = 1102
 seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/credentials/felix-broker"]
 connect = ["tcp/8443"]
 stop_timeout_s = 5
@@ -2501,6 +2536,31 @@ fn a_role_variant_shares_its_services_account_and_credentials_on_other_roles() {
     assert!(dirs.iter().any(|d| d == "felix-broker-storage"));
 }
 
+/// Without the rule the program never starts on a machine, and only a joined
+/// one would show it.
+#[test]
+fn a_program_no_execute_rule_covers_is_refused() {
+    let program = "/usr/lib/felix/felix-controlplane";
+    let exec = format!("exec = [\"{program}\"]");
+    refused(
+        &with(&exec, "exec = [\"/srv/felix-controlplane\"]"),
+        "no Landlock `execute` rule covers its program `/srv/felix-controlplane`",
+    );
+    let end = "landlock.write = [\"/var/lib/ninelives/felix-controlplane\"]";
+    for (rule, passes) in [
+        ("/usr/lib/felix", true),
+        (program, true),
+        ("/usr/lib/fel", false),
+        ("/usr/lib/ninelives", false),
+    ] {
+        let toml = with(
+            &format!("landlock.execute = [\"/usr\"]\n{end}"),
+            &format!("landlock.execute = [\"{rule}\"]\n{end}"),
+        );
+        assert_eq!(load(toml.as_bytes()).is_ok(), passes, "{rule}");
+    }
+}
+
 #[test]
 fn a_role_variant_is_its_service_on_roles_no_other_form_runs_on() {
     for (from, to, want) in [
@@ -2542,8 +2602,8 @@ fn a_role_variant_is_its_service_on_roles_no_other_form_runs_on() {
             "runs felix-broker's `exec` under its `seccomp`",
         ),
         (
-            "seccomp = \"/usr/lib/ninelives/seccomp/felix-broker.bpf\"\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
-            "seccomp = \"/usr/lib/ninelives/seccomp/felixd.bpf\"\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
+            "seccomp = \"/usr/lib/ninelives/seccomp/felix-broker.bpf\"\nlandlock.execute = [\"/usr\"]\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
+            "seccomp = \"/usr/lib/ninelives/seccomp/felixd.bpf\"\nlandlock.execute = [\"/usr\"]\nlandlock.write = [\"/var/lib/ninelives/felix-broker-storage\"",
             "runs felix-broker's `exec` under its `seccomp`",
         ),
         (

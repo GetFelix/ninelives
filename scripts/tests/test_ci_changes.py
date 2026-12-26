@@ -97,7 +97,8 @@ class Outputs(unittest.TestCase):
         self.assertIn("init", ran("pull_request", "docs/components/init.md"))
         self.assertIn("init", ran("pull_request", "images/test/init.toml"))
         self.assertIn("fx", ran("pull_request", "images/components.toml"))
-        for f in ("scripts/mission_control_pages.py", "scripts/mission_control_live.py", ".github/workflows/mission-control.yml"):
+        for f in ("scripts/mission_control_pages.py", "scripts/mission_control_live.py", "scripts/mission_control_policy.py",
+                  ".github/workflows/mission-control.yml"):
             self.assertEqual(ran("pull_request", f), {"mission_control"}, f)
         # The issuer job joins a machine to it with these, and the formation
         # test boots the images with the join test's pieces.

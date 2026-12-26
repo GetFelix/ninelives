@@ -523,13 +523,15 @@ adds are on the client, in the threat model's section on
 [the person's computer](../threat-model.md#the-persons-computer) (T110 to
 T120). In short:
 
-- **A malicious script in the page** could press the person's buttons. It
-  cannot read the token, which stays in the app outside the page. Defences:
+- **A malicious script in the page** could press the person's buttons. The
+  token stays in the app outside the page, but Dioxus would give the page any
+  file it asks for, so the policy has to stop it asking. Defences:
   no third-party script, no record rendered as markup, and a content security
   policy. The browser build's (`csp.txt`) allows only the app's own files. The
-  desktop build's (`DESKTOP_POLICY` in `src/main.rs`) keeps the page from
-  loading from or connecting to another computer; it has to allow inline
-  script, which Dioxus starts from. It is not a wall: T111 lists the ways out
+  desktop build's (`DESKTOP_POLICY` in `src/main.rs`) names the
+  few addresses the app needs, so the page can ask for no other file and
+  connect to no other computer; it has to allow inline script, which Dioxus
+  starts from. It is not a wall: T111 lists the ways out
   that it leaves, one of which is the connect form.
 - **A stolen refresh token.** Mission Control holds none yet. Signing in will
   keep it in the platform key store, never in a file, and it is revoked with

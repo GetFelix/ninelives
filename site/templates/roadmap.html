@@ -15,13 +15,13 @@
 <div class="page-body"><div class="wrap">
   <ol class="log">
     {%- for ms in d.milestones %}
-    <li class="{{ ms.status }} reveal" id="{{ ms.id | lower }}">
+    <li class="{{ gh.status[ms.id] }} reveal" id="{{ ms.id | lower }}">
       <div class="marker" aria-hidden="true"><i></i><span>{{ ms.mark | default(value=loop.index0) }}</span></div>
       <article class="card">
         <div class="head">
           <span class="mid">{{ ms.id }}</span>
           <h2>{{ ms.title }}</h2>
-          <span class="pill">{% if ms.status == "done" %}Done{% elif ms.status == "active" %}In progress{% elif ms.status == "next" %}Next{% else %}Planned{% endif %}</span>
+          <span class="pill">{% if gh.status[ms.id] == "done" %}Done{% elif gh.status[ms.id] == "active" %}In progress{% elif gh.status[ms.id] == "next" %}Next{% else %}Planned{% endif %}</span>
         </div>
         <dl class="facts">
           <div><dt>What it proves</dt><dd>{{ ms.proves }}</dd></div>

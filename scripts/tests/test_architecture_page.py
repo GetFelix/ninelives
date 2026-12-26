@@ -124,6 +124,13 @@ class Roadmap(unittest.TestCase):
         found = [self.issue(1), self.issue(2, "open"), self.issue(3, "open", on=None), self.issue(4, "open", on=9), self.issue(5)]
         self.assertEqual(fetch_issues.behind(self.LIST, found), [])
 
+    def test_done_with_an_open_issue(self):
+        done = [dict(self.LIST[0], status="done")]
+        self.assertEqual(fetch_issues.too_early(done, [self.issue(1), self.issue(2)]), {})
+        self.assertEqual(fetch_issues.too_early(done, [self.issue(1, "open", on=None), self.issue(2), self.issue(7, "open")]),
+                         {"M0": [1, 7]})
+        self.assertEqual(fetch_issues.too_early(self.LIST, [self.issue(1, "open")]), {})
+
     def test_an_issue_that_is_not_listed(self):
         found = [self.issue(2, "open"), self.issue(7, "open")]
         self.assertEqual(fetch_issues.behind(self.LIST, found), ["#7 is open in M0 on GitHub and not on the roadmap"])

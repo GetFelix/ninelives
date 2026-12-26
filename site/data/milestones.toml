@@ -1,5 +1,6 @@
 # The one file to edit when the status changes. The home page and the roadmap
-# both read it. status is one of: done, active, next, planned.
+# both read it. status is one of: done, active, next, planned. A milestone is done
+# when none of its issues is open any more, on this list or on GitHub.
 # Issues are struck through once GitHub says they are done (scripts/fetch_issues.py).
 # Keep the lists in step with the GitHub milestones.
 
@@ -32,7 +33,7 @@ issues = [
 id = "M1"
 number = 2
 title = "Joins a cluster"
-status = "done"
+status = "active"
 proves = "A machine becomes a cluster member by itself, with Felix and felixd running from the image and no setup by hand."
 ends = "Felix and felixd start on the image, and a machine joins a cluster on first boot."
 issues = [

@@ -2,6 +2,7 @@
 //! nfs-ganesha for NFS. They need root, so the tests run where
 //! `NL_STORAGE_BOX_SERVERS` is set, as CI does, and pass without it.
 
+#![deny(unsafe_code)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

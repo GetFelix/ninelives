@@ -87,6 +87,8 @@ PROGRAMS = {
     "nl-guest-dhcp": "plugins/guest-dhcp",
     "nl-vm-driver": "plugins/vm-driver",
     "nl-storage-local": "plugins/storage-local-driver",
+    "nl-storage-replicated": "plugins/storage-replicated-driver",
+    "nl-disk-relay": "plugins/storage-replicated-driver",
     "nl-tunnel": "system/tunnel",
 }
 # What a joined machine runs in every profile, and nothing else does: the

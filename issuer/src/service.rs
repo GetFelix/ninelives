@@ -17,7 +17,7 @@ pub enum Service {
     Broker,
     /// The control plane, on core machines.
     ControlPlane,
-    /// The link between a VM disk's two copies, on worker machines (0029).
+    /// What keeps a VM disk's two copies, on worker machines (0029).
     StorageReplicated,
     /// What keeps passwords and keys, on core machines (0034).
     Credentials,
@@ -71,7 +71,7 @@ impl Service {
                 Kind::BrokerControlPlaneClient,
             ],
             Service::ControlPlane => &[Kind::ControlPlaneApi, Kind::ControlPlaneRaft],
-            Service::StorageReplicated => &[Kind::StoragePeer],
+            Service::StorageReplicated => &[Kind::StoragePeer, Kind::StorageReplicatedClient],
             Service::Credentials => &[Kind::Credentials, Kind::CredentialsClient],
             Service::Figures => &[Kind::FiguresClient],
             Service::Tunnel => &[Kind::TunnelClient],
@@ -101,7 +101,8 @@ impl Service {
             | Kind::FelixdSystemClient
             | Kind::VmConsoleClient
             | Kind::LinksClient
-            | Kind::AppsClient => Some(Service::of(kind)),
+            | Kind::AppsClient
+            | Kind::StorageReplicatedClient => Some(Service::of(kind)),
             Kind::BrokerTls
             | Kind::BrokerInternal
             | Kind::ControlPlaneApi
@@ -120,7 +121,7 @@ impl Service {
                 Service::Broker
             }
             Kind::ControlPlaneApi | Kind::ControlPlaneRaft => Service::ControlPlane,
-            Kind::StoragePeer => Service::StorageReplicated,
+            Kind::StoragePeer | Kind::StorageReplicatedClient => Service::StorageReplicated,
             Kind::Credentials | Kind::CredentialsClient => Service::Credentials,
             Kind::FiguresClient => Service::Figures,
             Kind::TunnelClient => Service::Tunnel,
@@ -143,12 +144,12 @@ impl Service {
     pub fn node_group(self, node: &str) -> Option<String> {
         match self {
             Service::Broker => Some(format!("node-{node}")),
-            Service::VmQemu | Service::StorageLocal | Service::VmConsole => {
-                Some(format!("{}-node-{node}", self.name()))
-            }
+            Service::VmQemu
+            | Service::StorageLocal
+            | Service::StorageReplicated
+            | Service::VmConsole => Some(format!("{}-node-{node}", self.name())),
             Service::Felixd
             | Service::ControlPlane
-            | Service::StorageReplicated
             | Service::Credentials
             | Service::Figures
             | Service::Tunnel

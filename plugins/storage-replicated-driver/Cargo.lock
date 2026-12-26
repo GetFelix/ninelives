@@ -709,6 +709,7 @@ dependencies = [
  "nl-driver-host",
  "nl-storage-replicated",
  "nl-volume-copies",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

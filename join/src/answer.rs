@@ -270,6 +270,7 @@ pub fn kinds_for(role: Role) -> &'static [Kind] {
             Kind::StorageLocalClient,
             Kind::GuestDhcpClient,
             Kind::VmConsoleClient,
+            Kind::StorageReplicatedClient,
         ],
     }
 }
@@ -290,7 +291,8 @@ pub fn ekus_for(kind: Kind) -> &'static [&'static [u8]] {
         | Kind::FelixdSystemClient
         | Kind::VmConsoleClient
         | Kind::LinksClient
-        | Kind::AppsClient => &[EKU_CLIENT],
+        | Kind::AppsClient
+        | Kind::StorageReplicatedClient => &[EKU_CLIENT],
         Kind::BrokerTls | Kind::ControlPlaneApi => &[EKU_SERVER],
         Kind::BrokerInternal | Kind::ControlPlaneRaft | Kind::StoragePeer => {
             &[EKU_SERVER, EKU_CLIENT]
@@ -334,7 +336,8 @@ pub fn ca_for(kind: Kind) -> Ca {
         | Kind::FelixdSystemClient
         | Kind::VmConsoleClient
         | Kind::LinksClient
-        | Kind::AppsClient => Ca::Cluster,
+        | Kind::AppsClient
+        | Kind::StorageReplicatedClient => Ca::Cluster,
     }
 }
 

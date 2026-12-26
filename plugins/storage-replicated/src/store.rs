@@ -217,6 +217,20 @@ impl Store {
         Ok(found)
     }
 
+    /// The bytes the copies on disk were made for, kept or not: their files'
+    /// lengths, which don't change.
+    pub fn promised(&self) -> io::Result<u64> {
+        let mut all = 0_u64;
+        for entry in fs::read_dir(&self.volumes)? {
+            match entry?.metadata() {
+                Ok(file) => all = all.saturating_add(file.len()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(all)
+    }
+
     /// Keeps the copy of `volume` found on disk, at the length its record
     /// has, as [`Store::open`] does with the lengths it is given. Nothing if
     /// it is kept already. A copy whose file isn't that long is an error.

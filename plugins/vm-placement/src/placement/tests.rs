@@ -2035,6 +2035,18 @@ fn a_volume_of_two_copies_and_its_vm() {
     );
     let keys: Vec<&str> = desired(&out).iter().map(|(k, _)| *k).collect();
     assert!(keys.contains(&"storage-local.volume.v4-vars"), "{keys:?}");
+    // Which was made before, on pve-1: said to be one to make anew, or
+    // pve-9's driver would take it for a lost disk.
+    let vars = |out: &[Output]| {
+        let all = desired(out).into_iter();
+        let mut vars = all.filter(|(k, _)| k.ends_with("-vars"));
+        vars.next().unwrap().1.clone().unwrap()
+    };
+    assert_eq!(
+        vars(&out),
+        json!({"format": 1, "host": "pve-9", "owner": "db", "length": crate::VARS_BYTES,
+            "anew": true})
+    );
     assert_eq!(p.host_of("db"), Some("pve-9"));
     let out = p.step(volume("pve-9", "v4-vars", Some(crate::VARS_BYTES), "db"));
     let entry = desired(&out)[0].1.clone().unwrap();

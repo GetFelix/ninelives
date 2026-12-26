@@ -298,6 +298,24 @@ pub struct Observed {
     pub file_length: Option<u64>,
 }
 
+/// How a store that shares its partition with another service's promises
+/// learns of them: called with the bytes this store has promised, or would
+/// have, in all, it tells the other so and answers what the other has
+/// promised, or `None` while that isn't known.
+pub struct Beside(Box<dyn Fn(u64) -> io::Result<Option<u64>> + Send>);
+
+impl Beside {
+    pub fn new(says: impl Fn(u64) -> io::Result<Option<u64>> + Send + 'static) -> Self {
+        Self(Box::new(says))
+    }
+}
+
+impl std::fmt::Debug for Beside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Beside")
+    }
+}
+
 /// The volume store over one state directory.
 #[derive(Debug)]
 pub struct Store {
@@ -309,6 +327,8 @@ pub struct Store {
     state: OwnedFd,
     images: Images,
     capacity: u64,
+    /// The other service that promises from this partition, if there is one.
+    beside: Option<Beside>,
     /// The copies that the last look wants to stand still.
     low: Vec<VolumeId>,
     /// Whether there may be a try. The look that finds none clears it.
@@ -440,6 +460,7 @@ impl Store {
             state,
             images,
             capacity,
+            beside: None,
             low: Vec::new(),
             any_try: true,
             restoring: BTreeMap::new(),
@@ -587,8 +608,13 @@ impl Store {
     }
 
     fn check_room(&self, need: u64) -> Result<(), StepError> {
-        let free = self.capacity.saturating_sub(self.facts()?.allocated);
+        let allocated = self.facts()?.allocated;
+        // Said before the other's is read, so that two that promise at once
+        // see one another.
+        let capacity = self.left_by_beside(allocated.saturating_add(need))?;
+        let free = capacity.saturating_sub(allocated);
         if need > free {
+            self.left_by_beside(allocated)?;
             return Err(StepError::NoRoom { need, free });
         }
         Ok(())
@@ -836,6 +862,9 @@ impl Store {
                 self.remove_snapshot_file(&id, &name)?;
             }
         }
+        // The room is back. If this can't be said now, the next look at the
+        // capacity says it.
+        let _ = self.capacity();
         Ok(outcome)
     }
 
@@ -1544,9 +1573,29 @@ impl Store {
         })
     }
 
-    /// The bytes that the store may promise to volumes.
-    pub fn capacity(&self) -> u64 {
-        self.capacity
+    /// The bytes that the store may promise to volumes: what the other
+    /// service on the partition has promised is not among them, and while
+    /// that isn't known there is no more than what is promised already.
+    pub fn capacity(&self) -> Result<u64, StepError> {
+        self.left_by_beside(self.facts()?.allocated)
+    }
+
+    /// Shares the partition's room with another service from now on.
+    pub fn share(&mut self, beside: Beside) -> Result<(), StepError> {
+        self.beside = Some(beside);
+        self.capacity().map(drop)
+    }
+
+    /// The capacity less what the other service has promised, once it is
+    /// told that this store has promised `promised` in all.
+    fn left_by_beside(&self, promised: u64) -> Result<u64, StepError> {
+        let Some(Beside(says)) = &self.beside else {
+            return Ok(self.capacity);
+        };
+        Ok(match says(promised)? {
+            Some(others) => self.capacity.saturating_sub(others),
+            None => self.facts()?.allocated.min(self.capacity),
+        })
     }
 
     /// The pool's facts, from the records and the files.

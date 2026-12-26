@@ -626,7 +626,10 @@ fn offer<S: io::Read + Write, R: DiskRecord<S>>(
         }
         let mut conn = match conn {
             Ok(Some(c)) => c,
-            Ok(None) => continue,
+            Ok(None) => {
+                tracing::warn!(volume, uid, "closed a connection from another uid");
+                continue;
+            }
             Err(e) => {
                 tracing::warn!(volume, error = %e, "the disk's socket failed");
                 return;

@@ -30,7 +30,7 @@ tenant this exchanges into, is [formation.md](formation.md).
 |---|---|---|---|---|---|---|
 | broker | `renew-broker` | Broker control-plane client (`cp-client.pem`) | `felix-controlplane` | `credentials/broker/node.jwt` (`FELIX_NODE_TOKEN_FILE`) | `credentials/broker/node-refresh.jwt` (`FELIX_NODE_REFRESH_TOKEN_FILE`) | The broker |
 | felixd | `renew-felixd` | felixd client (`client.pem`) | `felix-broker` | `credentials/felixd/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/felixd/refresh.jwt` (`FELIXD_REFRESH_TOKEN_FILE`) | felixd ([felixd#276](https://github.com/GetFelix/felixd/issues/276), released) |
-| credentials, felixd-system and vm-console (which have [two](#two-tokens-for-one-service)), figures, tunnel, vm-qemu, storage-local, guest-dhcp, links, apps | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
+| credentials, felixd-system and vm-console (which have [two](#two-tokens-for-one-service)), figures, tunnel, vm-qemu, storage-local, storage-replicated, guest-dhcp, links, apps | `renew-<service>` | The service's Felix client (`client.pem`) | `felix-broker` | `credentials/<service>/token.jwt` (`FELIX_AUTH_TOKEN_FILE`) | `credentials/<service>/refresh.jwt` | The helper |
 
 The control plane holds no Felix principal and gets no token. The
 renewal design already says the broker's helper connects to the issuer
@@ -102,7 +102,7 @@ and failed (the chain ended, was revoked, or the files were lost).
 ## The services that don't refresh
 
 `nl-credentials`, `nl-figures`, `nl-tunnel`, `nl-guest-dhcp`, `nl-vm-console`, `nl-links`,
-`nl-apps`, the two drivers and `felixd-system` read their token file each time Felix asks them for a token, and do no more. Their helper is the only one that
+`nl-apps`, the machine's drivers and `felixd-system` read their token file each time Felix asks them for a token, and do no more. Their helper is the only one that
 spends the refresh token. At its check each minute it:
 
 - **exchanges** when a file is missing, or the refresh file holds no token;

@@ -6,11 +6,12 @@
 //! nl-storage-local --state DIR --vm-driver UID
 //!                  [--root DIR] [--attach SOCKET] [--capacity-bytes N]
 //!                  [--image-limit-bytes N] [--namespace NS] [--backup SOCKET]
+//!                  [--promised FILE --beside FILE]
 //! ```
 
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: nl-storage-local --state DIR --vm-driver UID [--root DIR] [--attach SOCKET] [--capacity-bytes N] [--image-limit-bytes N] [--namespace NS] [--backup SOCKET]
+pub const USAGE: &str = "usage: nl-storage-local --state DIR --vm-driver UID [--root DIR] [--attach SOCKET] [--capacity-bytes N] [--image-limit-bytes N] [--namespace NS] [--backup SOCKET] [--promised FILE --beside FILE]
 From the environment: FELIXD_NODE_ID, NINELIVES_INCARNATION, and FELIX_BROKERS, FELIX_SERVER_NAME, FELIX_AUTH_TENANT, FELIX_AUTH_TOKEN_FILE and FELIX_CA_FILE (FELIX_CLIENT_CERT_FILE and FELIX_CLIENT_KEY_FILE together, if given).";
 
 /// The store's directory on the volumes partition, which the init mounts at
@@ -32,11 +33,15 @@ pub struct Args {
     pub namespace: String,
     /// `nl-backup serve`'s socket. Without it no image is fetched here.
     pub backup: Option<PathBuf>,
+    /// Where this service says what it has promised of the partition, and
+    /// where storage-replicated does, on a machine that runs both
+    /// (`nl_driver_host::room`).
+    pub shared: Option<(PathBuf, PathBuf)>,
 }
 
 impl Args {
     pub fn parse(argv: &[String]) -> Result<Self, String> {
-        const FLAGS: [&str; 8] = [
+        const FLAGS: [&str; 10] = [
             "--state",
             "--vm-driver",
             "--root",
@@ -45,6 +50,8 @@ impl Args {
             "--image-limit-bytes",
             "--namespace",
             "--backup",
+            "--promised",
+            "--beside",
         ];
         let mut seen: Vec<(&str, &str)> = Vec::new();
         let mut it = argv.iter();
@@ -88,7 +95,13 @@ impl Args {
         if namespace.is_empty() || namespace.len() > 128 || !namespace.bytes().all(ok) {
             return Err(format!("--namespace {namespace}: not a namespace"));
         }
+        let shared = match (get("--promised"), get("--beside")) {
+            (None, None) => None,
+            (Some(_), Some(_)) => Some((path("--promised", None)?, path("--beside", None)?)),
+            _ => return Err("--promised and --beside go together".to_owned()),
+        };
         Ok(Self {
+            shared,
             state: path("--state", None)?,
             vm_driver,
             root: path("--root", Some(ROOT))?,

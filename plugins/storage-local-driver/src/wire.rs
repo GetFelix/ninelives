@@ -92,6 +92,8 @@ struct VolumeWire {
     #[serde(default)]
     roll_back: Option<BackWire>,
     #[serde(default)]
+    anew: bool,
+    #[serde(default)]
     backup: Option<BackupSource>,
 }
 
@@ -148,6 +150,9 @@ pub struct Wanted {
     /// The last roll back a person asked for: the snapshot, and its number,
     /// which is higher than that of any before.
     pub roll_back: Option<(VolumeId, u64)>,
+    /// It may be made again, empty, where one was before: the firmware
+    /// settings of a VM that starts on another machine when its own is lost.
+    pub anew: bool,
 }
 
 /// What each name starts with that the controller gives a snapshot. The driver
@@ -222,6 +227,7 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
         from,
         snapshots: snapshots.transpose()?,
         roll_back,
+        anew: e.anew,
         backup: e.backup,
     })
 }

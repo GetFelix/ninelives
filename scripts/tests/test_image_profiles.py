@@ -70,7 +70,8 @@ class Profiles(unittest.TestCase):
     def test_the_compute_profile(self):
         p = ic.load_profile("compute")
         self.assertEqual(p, {"profile": "compute", "kernel": "compute", "volumes": True, "arch": ["x86_64"],
-                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local", "nl-tunnel"]})
+                             "programs": ["nl-net-bridge", "nl-guest-dhcp", "nl-vm-driver", "nl-storage-local",
+                                          "nl-storage-replicated", "nl-disk-relay", "nl-tunnel"]})
         self.assertTrue(ic.kernel_resolved("x86_64", p).exists())
         self.assertEqual(ic.kernel_resolved("x86_64", ic.BASE_PROFILE).name, "qemu-x86_64.config")
 
@@ -227,6 +228,29 @@ class ProfileLists(unittest.TestCase):
             self.assertEqual(int(bridge["exec"][bridge["exec"].index(flag) + 1]), peer["uid"], name)
             # Its socket's directory lets them in by this group.
             self.assertIn(bridge["run_dir"]["gid"], peer["groups"], name)
+
+    def test_a_disk_goes_from_the_driver_to_the_relay_to_the_service(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        services = {s["name"]: s for s in config["service"]}
+
+        def flag(name, flag):
+            command = services[name]["exec"]
+            return command[command.index(flag) + 1]
+        for name, peer in (("storage-local", "vm-qemu"), ("disk-relay", "vm-qemu"), ("storage-replicated", "disk-relay")):
+            self.assertEqual(int(flag(name, "--vm-driver")), services[peer]["uid"], name)
+            self.assertIn(services[name]["run_dir"]["gid"], services[peer]["groups"], name)
+        self.assertEqual(flag("disk-relay", "--service"), "/run/ninelives/storage-replicated/attach")
+
+    def test_what_shares_the_volumes_partition_reads_what_the_others_promised(self):
+        config = ic.tomllib.loads(ic.variant_init_config("production", profile=self.compute).decode())
+        stores = {s["name"]: s for s in config["service"] if s.get("volumes_dir")}
+        self.assertEqual(sorted(stores), ["storage-local", "storage-replicated"])
+        for name, other in (("storage-local", "storage-replicated"), ("storage-replicated", "storage-local")):
+            s = stores[name]
+            says = {f: s["exec"][s["exec"].index(f) + 1] for f in ("--promised", "--beside")}
+            self.assertEqual(says, {"--promised": f"/run/ninelives/{name}/promised", "--beside": f"/run/ninelives/{other}/promised"})
+            self.assertIn(stores[other]["run_dir"]["gid"], s["groups"])
+            self.assertIn(f"/run/ninelives/{other}", s["landlock"]["read"])
 
     def test_the_joins_list_is_every_services_join_env(self):
         for profile in (ic.BASE_PROFILE, self.compute):

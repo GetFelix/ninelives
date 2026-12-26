@@ -293,6 +293,9 @@ What it checks, beyond the shape (unknown keys at every level, types, a
   only long-running services listen, never two on one port; only the join
   has `metadata = true`, and only with `machine.metadata` addresses, which
   are unicast ([firewall.md](../docs/components/firewall.md#the-config)).
+- `[guest]`, on a machine that runs VMs, lists IPv4 networks as `10.20.0.0/16`,
+  the guests' apart from the machines', and a lease of 60 to 86,400 seconds
+  ([guest-network.md](../docs/components/guest-network.md#the-rules)).
 
 With the image's `/etc/passwd` and `/etc/group` after the config, `init
 check <init.toml> <passwd> <group>` also compares the config with them
@@ -330,7 +333,8 @@ mkdir /tmp/filters && cargo run -- filters ../images/init.toml /tmp/filters
 
 `init firewall print <init.toml> <scope>` checks the config as `init check`
 does and prints the packet filter for a scope (`first-boot`, `core`,
-`storage`, `worker` or `issuer`) as `nft list ruleset` shows it. `init
+`storage`, `worker` or `issuer`) as `nft list ruleset` shows it, with the
+guests' table when the config has `[guest]`. `init
 firewall load <dir> <scope>` reads the batch `init filters` wrote for that
 scope from `dir`, checks it, sends it to the kernel in one nfnetlink
 transaction and exits 0 only when every message was acknowledged; it needs

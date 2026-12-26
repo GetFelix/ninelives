@@ -360,10 +360,13 @@ fn a_vm_request_that_could_not_be_carried_out_is_refused() {
     small["memory_mib"] = json!(64);
     assert_eq!(admission.ask(ANA, "vm/create", "db", small), "invalid_body");
     assert_eq!(admission.ask(ANA, "vm/create", "d.b", vm()), "invalid_key");
-    let forced = json!({"how": "forced"});
-    assert_eq!(admission.ask(ANA, "vm/stop", "db", forced), "not_supported");
-    let within = json!({"how": "clean", "within_s": 30});
-    assert_eq!(admission.ask(ANA, "vm/stop", "db", within), "not_supported");
+    // A stop's own way and time are the driver's to carry out, up to an hour.
+    for how in ["clean", "forced"] {
+        let own = json!({"how": how, "within_s": 3600});
+        assert_eq!(admission.ask(ANA, "vm/stop", "db", own), "ok");
+    }
+    let long = json!({"how": "clean", "within_s": 3601});
+    assert_eq!(admission.ask(ANA, "vm/stop", "db", long), "invalid_body");
     let from = json!({"size_gib": 20, "from": "pgdata@monday"});
     assert_eq!(
         admission.ask(ANA, "volume/create", "v", from),

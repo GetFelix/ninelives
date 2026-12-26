@@ -133,6 +133,7 @@ pub(crate) fn spec_of(id: &str, module: &str, inputs: Vec<String>) -> WorkloadSp
         restart_intensity: None,
         upgrades: Vec::new(),
         settings: Default::default(),
+        names: Default::default(),
         state: WorkloadState::Running,
         group: None,
         limits: spec::Limits::default(),

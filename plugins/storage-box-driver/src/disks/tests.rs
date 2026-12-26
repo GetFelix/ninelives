@@ -51,7 +51,7 @@ impl Bench {
     fn know(&self, change: impl FnOnce(&mut Known)) {
         self.disks.book.change("v1f", |k| {
             *k = Known {
-                wanted: wire::wanted(nfs(LENGTH).to_string().as_bytes()).ok(),
+                wanted: wire::wanted("v1", nfs(LENGTH).to_string().as_bytes()).ok(),
                 held: true,
                 found: Found::There(LENGTH),
             };

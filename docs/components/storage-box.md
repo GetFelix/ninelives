@@ -7,7 +7,8 @@ for a box that is away; and in
 [`plugins/storage-box-driver/`](../../plugins/storage-box-driver/): the service on a machine.
 The requests are `vm-placement`'s ([vm-placement.md](vm-placement.md#a-volume-on-a-storage-box)).
 `fx storage`, and `--storage` on a volume or a new disk, are in [fx.md](fx.md#fx-volume-and-fx-network).
-Not yet: the password, the VM driver's part, and the service's place in the image.
+A target's password comes from the core machines ([credentials.md](credentials.md#the-first-user-a-storage-box)).
+Not yet: the VM driver's part, and the service's place in the image.
 
 Many homes have a storage box, and many companies a SAN. A volume can live there instead
 of on one of our machines. Every machine that reaches the box can use it, so its VM isn't
@@ -131,6 +132,7 @@ A box can't tell an old holder from a new one, so two machines must never both w
 | A disk under random reads, writes and flushes on a real NFS and a real iSCSI server that is killed every 0.7 s: every read is right, and the box's own disk at the end | CI, `tests/boxes.rs` |
 | A box that restarts at every point of every call and loses what it hadn't flushed; short and reordered answers; garbage | Unit |
 | A wrong password, no password, a target, disk or share that isn't there, a file that is gone or short | CI |
+| A password set, changed on the box and here, ended; a volume that went to another machine, whose old one asks | By hand with three core machines on a real broker; which version is used, and who may have it, in unit tests |
 | A volume made, written, moved to a VM on another machine and read there; the service killed; the box killed under a write | By hand on a real broker with two services; then qemu |
 | Random requests with every word between controller and machines read late: no volume is ever open on two machines | Unit, vm-placement's `never_two_machines_at_once` |
 | Two machines ask for one volume, also when the first is only cut off from the log | qemu |
@@ -140,7 +142,7 @@ A box can't tell an old holder from a new one, so two machines must never both w
 1. The protocols and the waiting disk. Built.
 2. The service: a volume made, grown and deleted by its entry, and offered to its VM. Built.
 3. `vm-placement` and admission: the requests, and where a VM may run. Built.
-4. The password from `nl-credentials`, then the place in the image.
+4. The password from `nl-credentials`. Built. Then the place in the image.
 5. Backups to a share (row 25), with the same NFS client.
 
 ## Open questions

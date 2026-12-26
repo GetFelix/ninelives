@@ -112,7 +112,9 @@ CRATES = {
     "storage_local_driver": re.compile(r"^(plugins/(storage-local|storage-local-driver|driver-host|vm-images|vm-backup)|system/views)/"),
     # A volume on a box goes to QEMU through storage-replicated's NBD server.
     "storage_box": re.compile(r"^plugins/(storage-box|storage-replicated)/"),
-    "storage_box_driver": re.compile(r"^plugins/(storage-box|storage-box-driver|storage-replicated|driver-host)/"),
+    "storage_box_driver": re.compile(
+        r"^(plugins/(storage-box|storage-box-driver|storage-replicated|driver-host)|system/(credentials|machine-felix))/"
+    ),
     "storage_replicated_driver": re.compile(
         r"^(plugins/(storage-replicated|storage-replicated-driver|volume-copies|driver-host)/|scripts/replicated_kill_test\.py$)"
     ),
@@ -125,7 +127,7 @@ CRATES = {
     # The program around the library, with the entries it ships.
     "library_workload": re.compile(r"^(system/library/|library/)"),
     "credentials": re.compile(r"^system/credentials/"),
-    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix)/"),
+    "credentials_service": re.compile(r"^system/(credentials|credentials-service|machine-felix|views)/"),
     "figures": re.compile(r"^system/figures/"),
     "figures_service": re.compile(r"^system/(figures|figures-service|machine-felix)/"),
     "links": re.compile(r"^(system/(credentials|links|views|machine-felix)|plugins/(vm-images|vm-backup))/"),

@@ -95,6 +95,9 @@ pub enum Where {
 pub struct By {
     pub user: String,
     pub credential: String,
+    /// The volume that needs it, which is what the password is asked for.
+    #[serde(skip)]
+    pub volume: String,
 }
 
 impl Where {
@@ -180,17 +183,24 @@ pub struct Wanted {
     pub deleting: bool,
 }
 
-pub fn wanted(bytes: &[u8]) -> Result<Wanted> {
+/// Reads the entry of `volume`.
+pub fn wanted(volume: &str, bytes: &[u8]) -> Result<Wanted> {
     if bytes.len() > MAX_ENTRY {
         bail!("a volume's entry of {} bytes", bytes.len());
     }
-    let e: VolumeWire = serde_json::from_slice(bytes).context("a volume's entry")?;
+    let mut e: VolumeWire = serde_json::from_slice(bytes).context("a volume's entry")?;
     if e.format != FORMAT {
         bail!("a volume's entry in format {}", e.format);
     }
     e.at.check()?;
     if e.length == 0 || !e.length.is_multiple_of(512) {
         bail!("a volume of {} bytes", e.length);
+    }
+    if let Where::Iscsi {
+        sign_in: Some(by), ..
+    } = &mut e.at
+    {
+        volume.clone_into(&mut by.volume);
     }
     Ok(Wanted {
         host: e.host,

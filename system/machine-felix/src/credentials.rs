@@ -15,6 +15,7 @@ use anyhow::{Context as _, Result, bail};
 use felix_client::{
     AckMode, CacheWatchFilter, CacheWatchItem, Client, ClusterCacheWatch, StartPosition,
 };
+pub use nl_credentials::ask::Work;
 use nl_credentials::ask::{Answer, Asker, NoValue, Waiting};
 use nl_credentials::cert::{Root, Signer};
 use nl_credentials::name::Name;
@@ -48,10 +49,10 @@ pub struct Asks {
 
 /// What the core machines tell of the credentials of one namespace: by name and
 /// version, what each of them says.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Told(BTreeMap<String, BTreeMap<u32, BTreeMap<String, Says>>>);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Says {
     /// In use, for these targets.
     InUse(Vec<Target>),
@@ -190,7 +191,8 @@ impl Follow {
 }
 
 impl Asks {
-    /// The value of `name`'s version `version`, for `target`.
+    /// The value of `name`'s version `version`, for `target`, which `work`
+    /// needs. Only `nl-links` may ask for no work in particular.
     pub async fn ask(
         &self,
         client: &Arc<Client>,
@@ -198,6 +200,7 @@ impl Asks {
         name: &str,
         version: u32,
         target: &Target,
+        work: Option<Work>,
     ) -> Result<Secret> {
         let Felix {
             tenant, namespace, ..
@@ -212,7 +215,7 @@ impl Asks {
             name.clone(),
             Some(version),
             target.clone(),
-            None,
+            work,
             &signer(felix)?,
             now()?,
         );

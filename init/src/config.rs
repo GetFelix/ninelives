@@ -1982,8 +1982,9 @@ fn check_landlock(s: &Service, at: &str, p: &mut Problems) {
 }
 
 /// `nl-tpm` (attested-join.md, "Who opens the TPM"): a long-running service
-/// on core machines whose `--callers` are exactly the renewal helpers'
-/// uids, so the config stays the one place the list is written.
+/// on core machines whose `--callers` are exactly the uids of the renewal
+/// helpers that run there, so the config stays the one place the list is
+/// written. A helper of the workers' services alone has nothing it signs.
 fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
     if s.first_boot || s.kind != Kind::LongRunning || s.roles != [Role::Core] {
         p.add(at, "nl-tpm is a long-running service on core machines only");
@@ -1991,7 +1992,7 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
     let mut helpers: Vec<u32> = c
         .services
         .iter()
-        .filter(|h| h.renews.is_some())
+        .filter(|h| h.renews.is_some() && h.roles.iter().any(|r| s.roles.contains(r)))
         .map(|h| h.uid)
         .collect();
     helpers.sort_unstable();
@@ -2018,7 +2019,7 @@ fn check_signer(c: &Config, s: &Service, at: &str, p: &mut Problems) {
         p.add(
             at,
             format!(
-                "nl-tpm's `--callers` must be the renewal helpers' uids, `{}`",
+                "nl-tpm's `--callers` must be the uids of its machines' renewal helpers, `{}`",
                 want.join(",")
             ),
         );

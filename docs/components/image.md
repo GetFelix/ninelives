@@ -254,7 +254,8 @@ architecture's lock resolves every profile built for it. The only profile so far
 x86_64 only: QEMU (`qemu-system-x86_64`, OVMF and SeaBIOS) for the VM driver's pool, trimmed to
 the devices and firmware vm-qemu's command line uses, with its own root and raw size limits;
 the guests' rules (`[guest]`) in every variant; and in the production image the four services
-that run VMs on a joined worker, each under a uid and seccomp profile of its own: `net-bridge`
+that run VMs on a joined worker, each under a uid and seccomp profile of its own, with a
+renewal helper for each of the three that reach Felix: `net-bridge`
 (the only one with `CAP_NET_ADMIN`, `/dev/net/tun` its gid's), `storage-local`, `guest-dhcp`
 and `vm-qemu`, the VM driver, whose pool runs each VM's QEMU in one of 64 slots under
 `images/seccomp/qemu.toml`, with `/dev/kvm` the pool's group's. The image build writes the

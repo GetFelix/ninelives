@@ -11,6 +11,61 @@
 # directory, which the join and their renewal helper write; until the
 # join has run and a broker answers they exit and are started again.
 
+# The renewal helpers (renew.md), as every machine has for its own services:
+# one for each of the three that reach Felix, at that service's uid, writing
+# only its credential directory. These services only read their token, so the
+# helper refreshes it as well.
+[[service]]
+name = "renew-storage-local"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "storage-local"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "storage-local", "--data", "/var/lib/ninelives"]
+uid = 1306
+gid = 1306
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/storage-local"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+[[service]]
+name = "renew-guest-dhcp"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "guest-dhcp"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "guest-dhcp", "--data", "/var/lib/ninelives"]
+uid = 1303
+gid = 1303
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/guest-dhcp"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
+[[service]]
+name = "renew-vm-qemu"
+roles = ["worker"]
+phase = 3
+kind = "long-running"
+renews = "vm-qemu"
+on_launcher_loss = "reboot"
+exec = ["/usr/lib/ninelives/nl-renew", "vm-qemu", "--data", "/var/lib/ninelives"]
+uid = 1304
+gid = 1304
+join_env = ["FELIX_AUTH_TENANT", "FELIX_CONTROLPLANE_URL", "NINELIVES_ATTESTED", "NINELIVES_ISSUERS", "NINELIVES_ISSUER_NAME"]
+seccomp = "/usr/lib/ninelives/seccomp/renew.bpf"
+landlock = { read = ["/var/lib/ninelives/trust"], execute = ["/usr"], write = ["/var/lib/ninelives/credentials/vm-qemu"] }
+connect = ["tcp/7443", "tcp/8443"]
+stop_timeout_s = 5
+cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "32M", io_weight = 100, pids_max = 8 }
+
 # net-bridge's helper (net-bridge.md): the bridges, the VLANs, the tunnel's
 # port and each VM's taps, on its socket in /run/ninelives/net-bridge,
 # whose group lets in the VM driver and the responder; it drops any other

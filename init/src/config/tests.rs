@@ -258,7 +258,14 @@ fn nl_tpm_signs_for_exactly_the_renewal_helpers() {
     refused(&worker, "core machines only");
     // With no renewal helper there is nothing to sign for.
     let alone = text.replacen("renews = \"felixd\"", "", 1);
-    refused(&alone, "renewal helpers' uids");
+    refused(&alone, "renewal helpers, ``");
+    // Nor for one that runs on no core machine.
+    let elsewhere = text.replacen(
+        "name = \"renew-felixd\"\nroles = [\"core\", \"storage\", \"worker\"]",
+        "name = \"renew-felixd\"\nroles = [\"worker\"]",
+        1,
+    );
+    refused(&elsewhere, "renewal helpers, ``");
 }
 
 /// The network service's two halves (network.md): the applier, and the

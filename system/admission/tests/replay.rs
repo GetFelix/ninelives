@@ -198,6 +198,11 @@ fn day() -> Vec<Record> {
             json!({"update": 15, "do": "change", "program": "shop-3"}),
         ),
         ("p:ben", ask("vm/create", "his", vm()).1),
+        ask(
+            "quota/set",
+            "everyone",
+            json!({"vms": 2, "volumes_gib": 100}),
+        ),
     ]
 }
 

@@ -494,3 +494,43 @@ fn a_machine_gone_for_good_leaves_none_behind() {
     assert!(said.contains(&Outcome::Deleted));
     assert!(run.p.vols.is_empty() && run.p.promised.is_empty());
 }
+
+/// volumes-and-networks.md, "Quotas": what is promised for a snapshot counts, and
+/// for each copy of a volume of two.
+#[test]
+fn a_snapshot_counts_toward_its_owners_quota() {
+    let mut run = run();
+    let quota = json!({"volumes_gib": 25});
+    let cause = Cause {
+        stream: "wl.admission.out".to_owned(),
+        offset: 0,
+        request: 0,
+    };
+    let set = run.p.quota(cause, nl_quota::SET, "everyone", &quota);
+    assert_eq!(set.map(|out| out.len()), Some(2));
+    let has = |run: &Run| run.p.used["ann"].volumes_gib;
+    run.ask("volume/snapshot", "data", named("a"));
+    run.drive();
+    assert_eq!(has(&run), 20);
+    for (kind, name, body) in [
+        ("volume/snapshot", "data", named("b")),
+        ("volume/grow", "data", json!({"size_gib": 16})),
+        (
+            "volume/create",
+            "more",
+            json!({"size_gib": 10, "from": "data/a"}),
+        ),
+        ("volume/create", "two", json!({"size_gib": 3, "copies": 2})),
+    ] {
+        assert_eq!(run.refused(kind, name, body), "over_quota", "{kind}");
+    }
+    run.ask("volume/grow", "data", json!({"size_gib": 12}));
+    run.drive();
+    assert_eq!(has(&run), 22);
+    run.ask("volume/delete-snapshot", "data", named("a"));
+    run.drive();
+    assert_eq!(has(&run), 12);
+    run.ask("volume/create", "two", json!({"size_gib": 3, "copies": 2}));
+    assert_eq!(has(&run), 18);
+    assert_eq!(run.p.used["ann"].volumes, 2);
+}

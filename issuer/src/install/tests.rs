@@ -239,6 +239,82 @@ fn a_request_then_its_answer_provision_the_issuer() {
 }
 
 #[test]
+fn the_brokers_lease_key_is_made_once_and_a_lost_one_is_an_error() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    let block = issuer.block();
+    let made = pending(&issuer.data).unwrap().unwrap().1.lease;
+    issuer.device.put(c.answer(&block).write().unwrap());
+    assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
+
+    let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
+    let keys = crate::rotation::DataKeys(issuer.data.clone());
+    let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
+    assert_eq!(loaded.lease_keys, made);
+    assert_ne!(made.seeds(), [0; 32]);
+    issuer.data.remove(LEASE_KEYS).unwrap();
+    assert!(load(&issuer.data, &keys, registry.state()).is_err());
+}
+
+#[test]
+fn the_people_root_is_kept_alone_for_issued_and_never_trusted_for_a_client() {
+    let c = Ceremony::new();
+    let issuer = Issuer::with(c.request.write().unwrap());
+    let block = issuer.block();
+    let answer = c.answer(&block);
+    issuer.device.put(answer.write().unwrap());
+    assert!(matches!(issuer.step().unwrap(), Step::Provisioned));
+    let mut want = Vec::new();
+    ninelives_join::pem::push(&mut want, "CERTIFICATE", &answer.people_root);
+    assert_eq!(*issuer.data.read(PEOPLE_PEM, 4096).unwrap(), want);
+    // Not in ca.pem, which holds the four CAs' pairs.
+    let ca = issuer.data.read(CA_PEM, MAX_FILE).unwrap();
+    assert!(!ca.windows(want.len()).any(|w| w == want.as_slice()));
+
+    let (registry, _) = Registry::open(issuer.disk.clone(), NOW * 1000).unwrap();
+    let start = registry.state().start().unwrap().clone();
+    assert_eq!(start.people_root, Some(c.request.people_root));
+    let keys = crate::rotation::DataKeys(issuer.data.clone());
+    let loaded = load(&issuer.data, &keys, registry.state()).unwrap();
+    assert_eq!(
+        loaded.cas.people_root(),
+        Some(answer.people_root.as_slice())
+    );
+    // The issuer's own client roots, which Join, Renew, Assert, Fetch and
+    // Admin take certificates under, are the four CAs' and never it.
+    assert_eq!(
+        loaded.client_roots,
+        [
+            answer.cluster.1.clone(),
+            answer.internal.1.clone(),
+            answer.raft.1.clone(),
+            answer.storage.1.clone()
+        ]
+    );
+    assert!(!loaded.client_roots.contains(&answer.people_root));
+
+    // Another root in its file is refused, as is none at all.
+    let mut other = Vec::new();
+    ninelives_join::pem::push(&mut other, "CERTIFICATE", &answer.cluster.1);
+    issuer.data.write(PEOPLE_PEM, &other, 0o600).unwrap();
+    assert!(matches!(
+        load(&issuer.data, &keys, registry.state()),
+        Err(InstallError::Config)
+    ));
+    issuer.data.remove(PEOPLE_PEM).unwrap();
+    assert!(load(&issuer.data, &keys, registry.state()).is_err());
+
+    // A registry whose Start pins none, as one provisioned before it,
+    // loads with none and never reads the file.
+    let mut old = start;
+    old.people_root = None;
+    let older = Registry::create(MemDisk::default(), old).unwrap();
+    let loaded = load(&issuer.data, &keys, older.state()).unwrap();
+    assert_eq!(loaded.cas.people_root(), None);
+    assert_eq!(loaded.client_roots.len(), 4);
+}
+
+#[test]
 fn once_provisioned_a_left_answer_is_zeroed_and_nothing_else_happens() {
     let c = Ceremony::new();
     let issuer = Issuer::with(c.request.write().unwrap());

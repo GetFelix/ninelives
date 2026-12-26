@@ -23,6 +23,7 @@ use crate::config::{self, Config, Machine, Service};
 use crate::config_partition;
 use crate::console::{self, Console};
 use crate::data;
+use crate::devices;
 use crate::iocost;
 use crate::launch::{self, Up};
 use crate::launcher;
@@ -328,6 +329,10 @@ impl BootOps for Linux {
         made
     }
 
+    fn device(&mut self, give: devices::Give) -> Result<devices::Given, i32> {
+        devices::linux::give(give).map_err(Errno::raw_os_error)
+    }
+
     fn tpm_device(&mut self, access: tpm::Access) -> Result<tpm::Device, i32> {
         tpm::linux::give_device(access).map_err(Errno::raw_os_error)
     }
@@ -401,6 +406,10 @@ impl BootOps for Linux {
         )
         .map_err(|e| e.raw_os_error())?;
         sys::loopback_up(&sock).map_err(|e| e.raw_os_error().unwrap_or(Errno::IO.raw_os_error()))
+    }
+
+    fn lan_bridge(&mut self) -> Result<String, Failure> {
+        crate::lan::linux::make()
     }
 
     fn no_core_dumps(&mut self) -> Result<(), i32> {

@@ -146,7 +146,7 @@ fn the_module_writes_what_the_step_gives_and_goes_on_from_any_snapshot() {
                     if key.starts_with("port/") {
                         moves += 1;
                     }
-                    if key.starts_with("start/vm") {
+                    if key.starts_with("moved/vm") {
                         starts += 1;
                     }
                     if value.contains("\"lost\"") {

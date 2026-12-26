@@ -12,6 +12,7 @@ fn link(name: &str, parent: bool, kind: bool) -> Link {
         mtu: Some(1500),
         has_parent: parent,
         has_kind: kind,
+        master: None,
     }
 }
 
@@ -37,6 +38,31 @@ fn any_takes_nics_on_a_device_and_nothing_made_in_software() {
     let mut no_mac = link("eth0", true, false);
     no_mac.mac = None;
     assert!(!any.chosen(&no_mac));
+}
+
+/// On a machine with guests on the machines' own network the NIC is a port
+/// of `nll0`, which has its MAC: the bridge is the machine's port, and the
+/// NIC under it gets nothing, whichever rule would have taken it.
+#[test]
+fn on_the_lan_nll0_is_the_machines_port_and_its_nic_is_not() {
+    let mut nic = link("enp1s0", true, true);
+    nic.index = 2;
+    nic.master = Some(7);
+    let mut nll0 = link("nll0", false, true);
+    nll0.index = 7;
+    let any = Selector::new(["any"]).unwrap();
+    assert!(any.chosen(&nll0));
+    assert!(!any.chosen(&nic));
+    let by_mac = Selector::new(["mac:52:54:00:01:02:03"]).unwrap();
+    assert!(by_mac.chosen(&nll0));
+    assert!(!by_mac.chosen(&nic));
+    let by_name = Selector::new(["name:enp1s0"]).unwrap();
+    assert!(!by_name.chosen(&nic));
+    assert!(Selector::new(["name:nll0"]).unwrap().chosen(&nll0));
+    // Another bridge is still not a NIC, nor is nll0 a port of something.
+    assert!(!any.chosen(&link("nlb3", false, true)));
+    nll0.master = Some(9);
+    assert!(!any.chosen(&nll0));
 }
 
 #[test]

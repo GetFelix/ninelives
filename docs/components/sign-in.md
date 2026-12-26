@@ -108,7 +108,13 @@ API trust it, as a second certificate in their client CA bundles (Felix loads
 all of them, [`client_ca.rs`](https://github.com/GetFelix/felix/blob/v0.8.1/crates/server/felix-common/src/tls/client_ca.rs)),
 so every other listener refuses a person in the handshake. Decided over an
 intermediate under the cluster root, which every listener would have to
-refuse by name.
+refuse by name. Machines learn it through the join (2026-12-25): the issuer's
+provisioning answer carries it, Issued carries it to each joining machine,
+and the join writes it after the cluster root into `trust/client-ca.pem`,
+the one file those two settings read and no other does
+([join design](join.md#the-people-root)). A machine joined before then, or
+under an issuer provisioned before then, trusts the cluster root alone for
+clients until it joins again.
 
 **Person** is answered only if all hold, else `refused` with the reason:
 the tenant and `iss` are in its registry; the signature verifies with an

@@ -1,0 +1,82 @@
+# The compute profile's users and groups in the production image, after the
+# variant's: the four services that run VMs on a worker (init.toml here),
+# each under a uid of its own, the groups two of them give the socket
+# directories their peers enter, and the VM driver's pool of QEMU slots.
+
+# net-bridge's helper, which makes the bridges and taps (net-bridge.md).
+[[user]]
+name = "net-bridge"
+uid = 1301
+gid = 1301
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T86: the only compute service with CAP_NET_ADMIN, under a uid of its own"
+
+[[group]]
+name = "net-bridge"
+gid = 1301
+
+# The group of /run/ninelives/net-bridge, where the taps socket is: the VM
+# driver and the guest DHCP responder are in it (their `groups`), and
+# net-bridge's own gid, which /dev/net/tun is given, stays its alone.
+[[group]]
+name = "net-bridge-taps"
+gid = 1302
+
+# The guest DHCP responder (guest-network.md).
+[[user]]
+name = "guest-dhcp"
+uid = 1303
+gid = 1303
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: the guests' DHCP responder, which reads what guests send, under a uid of its own"
+
+[[group]]
+name = "guest-dhcp"
+gid = 1303
+
+# The VM driver, ninelives:vm-qemu's (vm-driver's README).
+[[user]]
+name = "vm-qemu"
+uid = 1304
+gid = 1304
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24, T86: the VM driver, which starts QEMU in its pool and never holds /dev/kvm"
+
+[[group]]
+name = "vm-qemu"
+gid = 1304
+
+# Its pool's group: /dev/kvm is given to it, so each QEMU opens KVM in its
+# slot (0017).
+[[group]]
+name = "vm-qemu-pool"
+gid = 1305
+
+[[uid_range]]
+first = 400000
+count = 64
+gid = 1305
+service = "vm-qemu"
+requirement = "T86: one uid per VM's QEMU, the VM driver's 64 slots (0017, #345)"
+
+# storage-local and its driver, the volumes' store (storage-local's README).
+[[user]]
+name = "storage-local"
+uid = 1306
+gid = 1306
+home = "/nonexistent"
+shell = "/usr/sbin/nologin"
+requirement = "S24: the volumes' store on the volumes partition, under a uid of its own"
+
+[[group]]
+name = "storage-local"
+gid = 1306
+
+# The group of /run/ninelives/storage-local, where the attach socket is:
+# the VM driver is in it.
+[[group]]
+name = "storage-local-attach"
+gid = 1307

@@ -265,17 +265,27 @@ def pool_problems(profile: dict, name: str) -> list[str]:
 
 
 AF_UNIX = 1
+# Families whose sockets cannot listen at all: a listen on one fails with
+# EOPNOTSUPP, so it takes no port (net-bridge's and nl-network's netlink,
+# a packet socket).
+NO_LISTEN_FAMILIES = frozenset({AF_UNIX, 16, 17})   # AF_UNIX, AF_NETLINK, AF_PACKET
+SOCK_TYPE_MASK = 0xF
+SOCK_DGRAM = 2
 
 
 def tcp_sockets(profile: dict) -> bool:
-    """Whether the profile lets its program make a socket of any family but
-    AF_UNIX: it allows `socket` with no condition on argument 0, compared
-    whole, or with a value there other than AF_UNIX."""
+    """Whether the profile lets its program make a socket that can listen
+    on a port: it allows `socket` with no condition on argument 0, compared
+    whole, or with a family there that can listen, unless argument 1, the
+    type under SOCK_TYPE_MASK, is held to SOCK_DGRAM, as for QUIC's UDP."""
     for rule in profile.get("allow", []):
         if "socket" not in rule.get("calls", []):
             continue
         family = [c for c in rule.get("args", []) if c.get("arg") == 0 and "mask" not in c]
-        if not family or any(v != AF_UNIX for v in family[0]["in"]):
+        kind = [c for c in rule.get("args", []) if c.get("arg") == 1 and c.get("mask") == SOCK_TYPE_MASK]
+        if kind and set(kind[0]["in"]) == {SOCK_DGRAM}:
+            continue
+        if not family or set(family[0]["in"]) - NO_LISTEN_FAMILIES:
             return True
     return False
 

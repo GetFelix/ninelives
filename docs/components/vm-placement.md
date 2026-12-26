@@ -39,10 +39,11 @@ All read in the workload's merge order.
 | Input | Read as |
 |---|---|
 | Admission's decisions (`wl.admission.out`) | Granted `ninelives:vm/create@1`, `reconfigure@1`, `start@1`, `stop@1` and `delete@1`, with the VM's name (the decision's `key`), and `ninelives:volume/create@1`, `grow@1` and `delete@1`, with the volume's name; and of an app's copy `vm/copy@1` and `vm/keep@1`, with the copy's name; each with its body. `ninelives:node/reboot@1` and `poweroff@1`, with the machine's name and a deadline. Other types are passed over. A body that does not read is refused with its reason |
-| Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A VM keeps the VLAN its NICs were given until it is reconfigured |
+| Networks (`network/<name>` on `wl.ipam.out`) | The VLAN of each NineLives network, and whose copy it is, if it is one's. A card has the number its network has now |
+| Images (`image/<namespace>/<name>` on `wl.images.out`) | The id and length of each image, whether it is uploaded, and whether it is a disk's ([vm-images.md](vm-images.md#an-images-record)) |
 | A machine's facts (`obs.vm-qemu`, `obs.storage-local`) | What each driver says of its machine, [below](#a-machines-drivers) |
 | storage-local's observed volumes (`obs.storage-local`) | A volume on a machine at a length, handed to its `owner` (`present`), or gone (`deleted`); or one of a copy that storage-local ended (`ended`), or never got all of (`unmade`). `absent` and `lost` are none of these: nothing that a VM can use, and its delete not yet taken |
-| vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), and how far the machine is with its part of a copy |
+| vm-qemu's observed VMs (`obs.vm-qemu`) | Whether anything of a VM is left on a machine (`here`: a QEMU, a fence, open volumes), why it isn't as asked (`why`), and how far the machine is with its part of a copy |
 
 Its one setting is `issuer`, the name of the cluster's issuer as its assertions
 have it.
@@ -93,7 +94,7 @@ The request bodies are in the table in
 with vm-qemu's limits: 1 to 64 vCPUs; 128 to 1048576 MiB, even; 1 to 8
 disks counting the cloud-init seed, exactly one boot disk; at most 4 NICs,
 each naming a network, and an `address` in it if it wants a certain one; labels the machine must carry. A disk is a new
-volume (`size_gib`, 1 to 65536, with `image` and `name`) or one that exists
+volume (`size_gib`, 1 to 65536, with `image`, as `namespace/name`, and `name`) or one that exists
 (`volume`), never both, with an optional `serial`.
 What the controller picks, a machine, MACs, volume ids and VLANs, is never in a
 body. It passes the address a card asks for on to ipam and answers without waiting:
@@ -113,9 +114,9 @@ Other workloads can read `out` and nothing else of it.
 | `desired` | `vm-qemu.copy.<id>.<host>` | A machine's part of a copy that is being made ([copies-and-undo.md](copies-and-undo.md#one-moment)). Deleted once the copy is made or given up |
 | `desired` | `vm-qemu.host.<host>` | `{"format": 1, "vms": [...], "copies"?: [...]}`: the VMs whose entry is written, by name, and the parts of copies, `<id>.<host>` |
 | `desired` | `storage-local.host.<host>` | `{"format": 1, "volumes": [...]}`: the volumes on the machine, which storage-local's driver there follows. A volume stays listed until storage-local reports it gone after its delete, since a driver that loses a volume from its list only lets go of it; kept volumes stay listed |
-| `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made"}`: the machine a VM is on, who asked for it (the decision's `requester`), and the offset of the decision that made it. Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
+| `out` | `vm/<name>` | `{"format": 1, "host", "owner", "made", "refused"?}`: the machine a VM is on, who asked for it (the decision's `requester`), the offset of the decision that made it, and [what its machine refuses](#what-a-machine-refuses). Empty when the VM is deleted. [Figures and alerts](figures.md) follow VMs by it |
 | `out` | `nics/<vm>` | `{"format": 1, "nics": [{"nic", "mac", "network", "address"}], "copy"?}`, `address` only where the card asks for one and `copy` the app's copy that the VM is of, for the [address controller](guest-leases.md); empty once vm-qemu said that nothing of a deleted VM runs, since its addresses may go to others then |
-| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it. Empty when it is gone |
+| `out` | `volume/<name>` | `{"format": 1, "id", "length", "owner", "made", "image"?, "host"?, "vm"?, "deleting"?, "refused"?}`: a volume, whose it is, the machine it is on once it is on one, and the VM that has it. Empty when it is gone |
 | `answers` | the decision's offset | `{"format": 1, "request", "vm", "volume" or "copy", "outcome"}`, where the outcome is `placed` or `made` (with `host`), `changed`, `deleting`, `deleted`, or `refused` with a `word` for programs and a `reason`; and in `passed` each machine passed over, with why. A delete is answered twice: `deleting`, and `deleted` once it is done. So is a copy: `copying` with its `hosts`, and `copied` with `still_ms`, how long the original stood still, or `refused` |
 
 A volume has a name, the person's, and an id, its file's, from the offset of
@@ -207,16 +208,23 @@ the volumes made for it; the rest are detached.
 ## A VM's life
 
 1. **Create.** Placed, or refused (`exists`, `no_network`, `no_room` with
-   every machine's reason, `no_volume`, `volume_exists`, `attached`,
+   every machine's reason, `no_image`, `image_not_ready`,
+   `image_not_a_disk`, `image_larger`, `no_volume`, `volume_exists`, `attached`,
    `not_theirs`, `apart`, `no_room_on`, `machine_down`, or the body's reason). Placed
    writes its volumes' entries and its NICs at once, and answers `placed`.
 2. **Its entry.** Written once storage-local reports every volume on that
    machine at its length or longer and handed to it, and the machine's list
    with it. Order matters only through what was observed.
 3. **Start and stop.** The VM entry's power. A stop's `how` and `within_s`
-   are kept for the driver that reads them; the first driver powers down
-   and kills after its own limit. Neither waits for the disks of a
-   reconfigure under way: the power is written on the spec the VM has.
+   (an hour at most) go beside it as `stop` when the stop asked for
+   either: vm-qemu then kills at once for `forced`, or powers down and
+   kills after `within_s` in place of its own 120 s. An ordinary stop's
+   entry has no `stop`, so a driver from before reads it as it did, and a
+   start takes it away. Neither waits for the disks of a
+   reconfigure under way: the power is written on the spec the VM has. A
+   guest that powers itself off is a stop too: vm-qemu reports it
+   (`"by": "guest"`), its entry is written off, and a start turns it on
+   again. Until then the driver doesn't start it, as it would a crash.
 4. **Reconfigure.** The whole body again, every disk it keeps named by its
    volume. A disk left out is detached, never deleted; a new one is made for
    it; an existing one is attached. A disk grows by its volume's own
@@ -230,6 +238,18 @@ the volumes made for it; the rest are detached.
    other volume is detached and stays, still taking its room. It is
    `deleted` once storage-local reports each of those gone after its delete
    was asked for, and the name may be used again.
+
+## What a machine refuses
+
+An answer is about the request: `placed` says that a machine was found, not that the VM
+runs. What a machine then can't do for it is in the VM's record, as `refused`: the reason
+that a disk of it isn't there (`its disk web-disk0: ...`), or, with its disks there, why
+vm-qemu doesn't start it. A volume's own record has it too. The drivers give the reason in
+their observed entries, at most 200 characters, and it goes when the step is taken or
+nobody asks for it any more. Nothing here decides on it: the drivers try again by
+themselves, and a person changes or deletes what can't be done. A volume that is `lost`
+([storage-local.md](storage-local.md#steps-and-observed-entries)) says that it was made
+there and is gone, since no try will bring it back.
 
 ## A copy's life
 

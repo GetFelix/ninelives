@@ -27,6 +27,13 @@ pub const MAX_EVENT: usize = 64 * 1024;
 /// The longest reason taken from a driver, in characters.
 const MAX_WHY: usize = 200;
 
+/// Why a machine doesn't do something, in its driver's words.
+fn why(status: &serde_json::Value) -> Option<String> {
+    let line = |c: char| if c.is_control() { ' ' } else { c };
+    let why = status.get("why")?.as_str()?;
+    Some(why.chars().map(line).take(MAX_WHY).collect())
+}
+
 #[derive(Deserialize)]
 struct Envelope {
     format: u32,
@@ -45,6 +52,9 @@ struct ObservedWire {
     epoch: u64,
     host: String,
 }
+
+/// Why a volume that was made on a machine and isn't there now stays so.
+const LOST: &str = "it was made on this machine and isn't there now; delete it, or make another";
 
 /// The most labels a machine has.
 const MAX_LABELS: usize = 64;
@@ -90,6 +100,8 @@ pub fn input(e: &Event) -> Option<Input> {
             host: e.host.clone(),
             name: name.to_owned(),
             here,
+            why: why(&e.status),
+            guest_off: e.status.get("by").and_then(|b| b.as_str()) == Some("guest"),
         });
     }
     if let Some(part) = e.resource.strip_prefix(COPY) {
@@ -99,7 +111,7 @@ pub fn input(e: &Event) -> Option<Input> {
             "ready" => Said::Ready,
             "cloned" => Said::Cloned,
             "done" => Said::Done(e.status.get("still_ms")?.as_u64()?),
-            "gave-up" => Said::GaveUp(text("why")?.chars().take(MAX_WHY).collect()),
+            "gave-up" => Said::GaveUp(why(&e.status)?),
             _ => return None,
         };
         return Some(Input::Copied {
@@ -109,7 +121,8 @@ pub fn input(e: &Event) -> Option<Input> {
         });
     }
     if let Some(id) = e.resource.strip_prefix(VOLUME) {
-        let length = match e.status.get("state")?.as_str()? {
+        let state = e.status.get("state")?.as_str()?;
+        let length = match state {
             "ended" | "unmade" => {
                 return Some(Input::Ended {
                     host: e.host.clone(),
@@ -134,6 +147,10 @@ pub fn input(e: &Event) -> Option<Input> {
             id: id.to_owned(),
             length,
             owner,
+            why: match state {
+                "lost" => Some(LOST.to_owned()),
+                _ => why(&e.status),
+            },
         });
     }
     None

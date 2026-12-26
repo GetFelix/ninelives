@@ -332,10 +332,13 @@ impl BootOps for Linux {
         tpm::linux::give_device(access).map_err(Errno::raw_os_error)
     }
 
-    fn volumes(&mut self) -> Result<volumes::Outcome, Failure> {
-        volumes::run(&mut volumes::linux::Linux {
-            data: self.data.as_ref(),
-        })
+    fn volumes(&mut self, dirs: &[volumes::Dir]) -> Result<volumes::Outcome, Failure> {
+        volumes::run(
+            &mut volumes::linux::Linux {
+                data: self.data.as_ref(),
+            },
+            dirs,
+        )
     }
 
     fn ptp_device(&mut self, gid: u32) -> Result<ptp::Device, i32> {

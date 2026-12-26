@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use super::{Action, Cause, Input, Outcome, Output, Phase, Placement, Refusal, Vm, Vol};
+use super::{Action, Cause, Input, Of, Outcome, Output, Phase, Placement, Refusal, Vm, Vol};
 use crate::body::{DiskAsk, VmAsk};
 
 /// What an undo comes to. It has sent nothing.
@@ -272,7 +272,7 @@ pub fn undo(then: &Placement, now: &Placement, name: &str) -> Undo {
         ),
         None => ("ninelives:vm/create@1", Action::Create(body.clone())),
     };
-    let (refused, after) = tried(now, name, action);
+    let (refused, after) = tried(now, name, &was.owner, action);
     if let Some(vm) = after.vms.get(name).filter(|_| refused.is_none()) {
         for (i, ((mac, _), was)) in vm.nics.iter().zip(&cards).enumerate() {
             if mac != was
@@ -403,7 +403,7 @@ fn changes(now: &VmAsk, then: &VmAsk) -> Vec<Change> {
 
 /// What the controller would answer the request now, and what it would be
 /// after it.
-fn tried(now: &Placement, name: &str, action: Action) -> (Option<Refusal>, Placement) {
+fn tried(now: &Placement, name: &str, owner: &str, action: Action) -> (Option<Refusal>, Placement) {
     let mut after = now.clone();
     let checked = match action {
         Action::Create(ask) => ask.check().map(|()| Action::Create(ask)),
@@ -414,8 +414,10 @@ fn tried(now: &Placement, name: &str, action: Action) -> (Option<Refusal>, Place
         cause: Cause {
             stream: "undo".to_owned(),
             offset: 0,
+            request: 0,
         },
-        by: "undo".to_owned(),
+        by: owner.to_owned(),
+        of: Of::Vm,
         name: name.to_owned(),
         action: checked,
     });

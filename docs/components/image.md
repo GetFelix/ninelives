@@ -245,9 +245,16 @@ profiles existed, or one in `images/profiles/`. A profile names the kernel profi
 with (`kernel/profiles/`) and whether the disk has the volumes partitions. Its image is named
 `ninelives-dev-<commit>-<profile>-<variant>-<arch>`, its `os-release` (the root's and the UKI's)
 says `NINELIVES_PROFILE=<profile>`, and `check_image.py` holds it to the profile's partitions,
-kernel policy and templates. The only profile so far is `compute`; the plugins' host parts join
-it with the plugin bundles. CI builds the compute image on x86_64 when a change touches the
-profile, its kernel or the volumes partition, and on every push to main.
+kernel policy and templates. A profile also names the architectures it is built for (`arch`), and
+its directory `images/profiles/<name>/` may add to the image's lists: `packages.toml`,
+`executables.toml`, `users.toml`, `init.toml` (services and `[guest]`), and `removals.toml`,
+`prune.toml` and `public-keys.toml` for what its packages pull in and its root doesn't need. Each
+architecture's lock resolves every profile built for it. The only profile so far is `compute`,
+x86_64 only: QEMU (`qemu-system-x86_64`, OVMF and SeaBIOS) for the VM driver's pool, trimmed to
+the devices and firmware vm-qemu's command line uses, with its own root and raw size limits;
+the plugins' host parts join it with the plugin bundles. CI builds the compute image on x86_64
+when a change touches the profile, its kernel or the volumes partition, and on every push to
+main.
 
 What is mutable where, at run time:
 

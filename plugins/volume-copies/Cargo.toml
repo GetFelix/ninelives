@@ -9,6 +9,9 @@ publish = false
 
 [dependencies]
 serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# A machine's service's principal, from its name and incarnation (0009).
+sha2 = { version = "0.11.3", default-features = false }
 
 [lints]
 workspace = true

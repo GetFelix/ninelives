@@ -72,9 +72,11 @@ the other side takes.
 |---|---|---|---|
 | `vm/create`, `vm/reconfigure` | `vm.create`, `vm.reconfigure` | `network.attach` on each network, `volume.attach` on each volume that exists, `volume.create` on each new one that is given a name, `image.read` on each image | `nl-vm-placement` |
 | `vm/start`, `vm/stop`, `vm/delete` | `vm.start`, `vm.stop`, `vm.delete` | | `nl-vm-placement` |
+| `vm/restart` | `vm.stop` | `vm.start` on the same VM | `nl-vm-placement` |
 | `volume/create`, `volume/grow`, `volume/delete` | `volume.create`, `volume.grow`, `volume.delete` | `image.read` on the image it is filled from | `nl-vm-placement` |
 | `image/create`, `image/finish`, `image/upload-links` | `image.upload` | | `nl-vm-images` |
 | `image/delete`, `image/delete-link` | `image.delete` | | `nl-vm-images` |
+| `volume/use-copy` | `volume.force`, on the volume's name | | Here: `{"machine", "confirmed_off"}`, and `confirmed_off` must be true. `volume-copies` carries it out ([storage-replicated.md](storage-replicated.md), `use-copy`) |
 | `network/create`, `network/change`, `network/delete` | `network.create`, `network.change`, `network.delete` | `network.lan` for one on the machines' own wire, `network.vlan` to name a VLAN | `nl-ipam` |
 | `node/reboot`, `node/poweroff` | `node.reboot`, `node.poweroff` | | `nl-ops`' checks |
 | `library/offer`, `library/withdraw` | `library.offer` | | `nl-library` |

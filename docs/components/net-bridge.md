@@ -46,20 +46,22 @@ share a MAC on one VLAN on one machine, which the helper refuses.
 
 The image's compute profile names the uplink NIC, by its kernel name or its
 MAC, on the service's command line in `init.toml`, as `nl-network` takes its
-NIC: `--uplink name:NAME` or `--uplink mac:MAC`, with the limit on learned
+NIC: `--uplink name:NAME`, `--uplink mac:MAC` or `--uplink only`, with the limit on learned
 entries per bridge (`--max-learned`, 4096 by default) and the peers' uids
 from `users.toml`. A MAC names the one NIC with a device that has it
 (VLANs, bridges and taps carry a NIC's address too), looked up when the
-helper starts. A machine with no uplink, or whose uplink's MAC no NIC has,
-refuses every VLAN with `no uplink`; the machines' own network and the
+helper starts. `only` is the machine's one network card, for an image that many
+machines run: an Ethernet link on a device of its own, which no bridge, VLAN or
+tap is. With more than one card the helper guesses none. It says so, and VLANs
+are refused until the image names the card. A machine
+with no uplink, or whose uplink's MAC no NIC has, refuses every VLAN with `no uplink`; the machines' own network and the
 tunnel's networks still work. There is no configuration file: every value
 is the image's, and the command line is where `init.toml` reviews it.
 
 The compute image runs it as the `net-bridge` service (`images/profiles/compute/production/init.toml`)
-with no `--uplink` yet: the NIC a VLAN goes out on is the machine's, which
-one image can't name for every machine, so its VLANs are refused `no
-uplink` and private networks go through the tunnel until a machine's own
-config can name it.
+with `--uplink only`, since one image can't name every machine's card. A
+machine with several cards refuses its VLANs, and its private networks go
+through the tunnel, until its own configuration can name the card.
 
 
 ### Devices

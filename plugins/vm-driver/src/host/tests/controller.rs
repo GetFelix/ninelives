@@ -67,6 +67,7 @@ impl Hypervisor for Vms {
     async fn see(&self, vm: &VmId) -> Result<Seen> {
         let runs = self.runs.lock().unwrap().get(vm.as_str()).cloned();
         Ok(Seen {
+            restarted: None,
             qemu: runs
                 .as_ref()
                 .map_or(Qemu::Absent, |(_, v)| Qemu::Running { version: *v }),
@@ -76,6 +77,7 @@ impl Hypervisor for Vms {
             stands: false,
             by_guest: false,
             full: false,
+            attach_refused: None,
             now: 0,
         })
     }

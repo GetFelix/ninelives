@@ -387,3 +387,42 @@ fn a_disk_of_two_copies_names_its_provider_and_start() {
         );
     }
 }
+
+/// An ISO on a CD drive: `bus: cd` with an image, read-only; with a volume it
+/// doesn't read, since a CD drive is never written.
+#[test]
+fn an_iso_on_a_cd_drive() {
+    let mut v: serde_json::Value = serde_json::from_str(VM).unwrap();
+    let iso = serde_json::json!({"image": "cd".repeat(32), "namespace": "acme", "serial": "cd0",
+        "bus": "cd", "read_only": true});
+    v["spec"]["disks"].as_array_mut().unwrap().push(iso.clone());
+    let d = vm_desired(&id(), 1, v.to_string().as_bytes()).unwrap();
+    let cd = d.spec.disks.last().unwrap();
+    assert_eq!(cd.bus, nl_vm_qemu::Bus::Cd);
+    assert!(matches!(&cd.source, Source::Image { namespace, .. } if namespace == "acme"));
+    let mut written = v.clone();
+    let last = written["spec"]["disks"].as_array().unwrap().len() - 1;
+    written["spec"]["disks"][last]["read_only"] = false.into();
+    assert!(vm_desired(&id(), 1, written.to_string().as_bytes()).is_err());
+}
+
+/// vm/restart@1: the entry counts the restarts asked for, none if it doesn't say.
+#[test]
+fn an_entrys_restarts() {
+    let mut v: serde_json::Value = serde_json::from_str(VM).unwrap();
+    assert_eq!(
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+            .unwrap()
+            .restarts,
+        0
+    );
+    v["restarts"] = 3.into();
+    assert_eq!(
+        vm_desired(&id(), 1, v.to_string().as_bytes())
+            .unwrap()
+            .restarts,
+        3
+    );
+    v["restarts"] = (-1).into();
+    assert!(vm_desired(&id(), 1, v.to_string().as_bytes()).is_err());
+}

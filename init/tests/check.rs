@@ -60,7 +60,7 @@ exec = ["/usr/lib/ninelives/nl-join", "--data", "/var/lib/ninelives", "--join-en
 uid = 1003
 gid = 1003
 seccomp = "/usr/lib/ninelives/seccomp/join.bpf"
-landlock = {}
+landlock = { execute = ["/usr"] }
 stop_timeout_s = 5
 run_timeout_s = 300
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "128M", io_weight = 100, pids_max = 16 }
@@ -456,6 +456,7 @@ gid = 1010
 state_dir = "issuer"
 quota = "64M"
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/issuer"]
 stop_timeout_s = 5
 run_timeout_s = 300
@@ -472,6 +473,7 @@ gid = 1010
 state_of = "issuer-provision"
 listen = ["tcp/7443"]
 seccomp = "/usr/lib/ninelives/seccomp/issuer.bpf"
+landlock.execute = ["/usr"]
 landlock.write = ["/var/lib/ninelives/issuer"]
 stop_timeout_s = 10
 cgroup = { cpu_weight = 100, memory_min = "0", memory_low = "0", memory_max = "256M", io_weight = 100, pids_max = 64 }

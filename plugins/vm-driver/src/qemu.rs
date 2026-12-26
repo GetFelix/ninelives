@@ -42,7 +42,7 @@ use nl_storage_local::Part as Clones;
 use nl_storage_local::attach::wire::Reason as Refusal;
 use nl_vm_console::wire::{Reason as ConsoleReason, Request as ConsoleRequest, Which};
 use nl_vm_qemu::qmp::{self, Command, RunState, Session};
-use nl_vm_qemu::{Fd, Qemu, VmId, VmSpec};
+use nl_vm_qemu::{Disk, Fd, Qemu, VmId, VmSpec};
 use tokio::sync::oneshot;
 
 use crate::copy;
@@ -92,6 +92,15 @@ pub trait Volumes: Send + Sync {
     ) -> impl Future<Output = Result<Verdict>> + Send;
     /// The desired version the VM's volumes are open for, if they are.
     fn opened(&self, vm: &VmId) -> impl Future<Output = Result<Option<u64>>> + Send;
+    /// One of a running VM's disks that its desired `version` adds, opened
+    /// as the start opens one, fenced by `epoch`.
+    fn disk(
+        &self,
+        vm: &VmId,
+        disk: &Disk,
+        version: u64,
+        epoch: u64,
+    ) -> impl Future<Output = Result<OwnedFd>> + Send;
     /// For a start: the firmware variable store, if the VM has one, then each of `spec`'s
     /// disks in its order, each opened as its disk is (read-only or not).
     fn fds(
@@ -301,6 +310,10 @@ struct Vm {
     stopping: Option<u64>,
     exit: ExitState,
     spec: Option<VmSpec>,
+    /// The restarts of the entry it was started from, if known.
+    restarted: Option<u64>,
+    /// The desired version whose added disks it could not be given.
+    attach_refused: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -394,6 +407,16 @@ fn entry_text(version: u64, entry: &[u8]) -> Vec<u8> {
 
 /// The spec a VM's kept entry gives, if it is for `version`.
 fn kept_spec(dir: &Path, id: &VmId, version: u64) -> Option<VmSpec> {
+    kept(dir, id, version).map(|d| d.spec)
+}
+
+/// The restarts of a VM's kept entry, if it is for `version`.
+fn kept_restarts(dir: &Path, id: &VmId, version: u64) -> Option<u64> {
+    kept(dir, id, version).map(|d| d.restarts)
+}
+
+/// A VM's kept entry, if it is for `version`.
+fn kept(dir: &Path, id: &VmId, version: u64) -> Option<nl_vm_qemu::Desired> {
     let bytes = std::fs::read(dir.join("entry")).ok()?;
     let at = bytes.iter().position(|b| *b == b'\n')?;
     let (head, rest) = bytes.split_at(at);
@@ -405,9 +428,16 @@ fn kept_spec(dir: &Path, id: &VmId, version: u64) -> Option<VmSpec> {
     if kept != version {
         return None;
     }
-    crate::wire::vm_desired(id, version, rest.get(1..)?)
-        .ok()
-        .map(|d| d.spec)
+    crate::wire::vm_desired(id, version, rest.get(1..)?).ok()
+}
+
+/// The volume of a disk, by which QEMU tells one added to it from another.
+fn disk_volume(disk: &Disk) -> String {
+    match &disk.source {
+        nl_vm_qemu::Source::Volume(v) => v.clone(),
+        nl_vm_qemu::Source::Image { id, .. } => id.clone(),
+        nl_vm_qemu::Source::Replicated { volume, .. } => volume.clone(),
+    }
 }
 
 /// Writes a VM's record whole or not at all.
@@ -722,6 +752,8 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     stopping: None,
                     exit: ExitState::Orphaned,
                     spec: Some(spec.clone()),
+                    restarted: kept_restarts(&self.dir(id), id, version),
+                    attach_refused: None,
                 },
             );
             return Ok(Verdict::Done);
@@ -955,7 +987,13 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
                     } else {
                         None
                     },
+                    restarted: if exit.runs() {
+                        kept_restarts(&entry.path(), &id, version)
+                    } else {
+                        None
+                    },
                     exit,
+                    attach_refused: None,
                 },
             );
             found.push(id);
@@ -1095,6 +1133,15 @@ impl<L: Launcher, V: Volumes, T: Taps> QemuHost<L, V, T> {
         Ok(Verdict::Done)
     }
 
+    /// The disks the running VM could not be given wait for its next start:
+    /// not tried again for this version.
+    fn attach_refused(&self, id: &VmId, version: u64) -> Verdict {
+        if let Some(vm) = Self::lock(&self.vms).get_mut(id.as_str()) {
+            vm.attach_refused = Some(version);
+        }
+        Verdict::Failed
+    }
+
     fn is_fenced(&self, id: &VmId) -> bool {
         Self::lock(&self.fenced)
             .get(id.as_str())
@@ -1157,9 +1204,11 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 crashes: 0,
                 disks_open,
                 spec: None,
+                restarted: None,
                 stands: false,
                 by_guest: false,
                 full: false,
+                attach_refused: None,
                 now: self.now(),
             });
         }
@@ -1192,8 +1241,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
         let by_guest = vms
             .get(id.as_str())
             .is_some_and(|vm| matches!(vm.exit, ExitState::Exited { by_guest: true, .. }));
-        let (qemu, spec) = match vms.get_mut(id.as_str()) {
-            None => (Qemu::Absent, None),
+        let (qemu, spec, restarted, attach_refused) = match vms.get_mut(id.as_str()) {
+            None => (Qemu::Absent, None, None, None),
             Some(vm) => {
                 if answers {
                     vm.answered = true;
@@ -1219,7 +1268,7 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                         version: vm.version,
                     },
                 };
-                (qemu, vm.spec.clone())
+                (qemu, vm.spec.clone(), vm.restarted, vm.attach_refused)
             }
         };
         Ok(Seen {
@@ -1227,8 +1276,10 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             crashes,
             disks_open,
             spec,
+            restarted,
             by_guest,
             full,
+            attach_refused,
             stands: runs
                 && self
                     .stands
@@ -1462,8 +1513,98 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 stopping: None,
                 exit: ExitState::Waiting(exited),
                 spec: Some(spec.clone()),
+                restarted: kept_restarts(&dir, id, version),
+                attach_refused: None,
             },
         );
+        Ok(Verdict::Done)
+    }
+
+    async fn attach(
+        &self,
+        spec: &VmSpec,
+        entry: &[u8],
+        version: u64,
+        epoch: u64,
+        _key: &ActionKey,
+    ) -> Result<Verdict> {
+        let id = &spec.id;
+        if !self.settle(id).await {
+            return Ok(Verdict::Failed);
+        }
+        let (running, runs) = match Self::lock(&self.vms).get(id.as_str()) {
+            Some(vm) => (vm.spec.clone(), vm.version),
+            None => return Ok(Verdict::Failed),
+        };
+        // The same step again, after it went through.
+        if runs == version {
+            return Ok(Verdict::Done);
+        }
+        let added = running
+            .as_ref()
+            .filter(|_| runs < version)
+            .and_then(|running| nl_vm_qemu::added_disks(running, spec));
+        let Some(added) = added else {
+            return Ok(self.attach_refused(id, version));
+        };
+        let mut given = Vec::new();
+        for i in added {
+            let Some(disk) = spec.disks.get(i) else {
+                return Ok(self.attach_refused(id, version));
+            };
+            match self.volumes.disk(id, disk, version, epoch).await {
+                Ok(fd) => given.push((
+                    fd,
+                    qmp::HotDisk {
+                        index: i,
+                        volume: disk_volume(disk),
+                        serial: disk.serial.clone(),
+                        read_only: disk.read_only,
+                    },
+                )),
+                Err(e) if is_fenced(&e) => {
+                    Self::lock(&self.fenced).insert(id.as_str().to_owned(), true);
+                    return Ok(Verdict::Failed);
+                }
+                // A disk storage-local won't give: all of them wait for the
+                // next start, as any other change of the spec does.
+                Err(e) => {
+                    tracing::warn!(vm = id.as_str(), error = %format!("{e:#}"), "a disk could not be opened for the running VM; it waits for the next start");
+                    return Ok(self.attach_refused(id, version));
+                }
+            }
+        }
+        let asked = qmp_session(self.dir(id).join("qmp.sock"), move |s| {
+            given
+                .iter()
+                .try_for_each(|(fd, disk)| s.attach_disk(fd.as_fd(), disk))
+        })
+        .await;
+        if let Err(e) = asked {
+            // A QEMU started before it had ports for more disks refuses
+            // them too.
+            tracing::warn!(vm = id.as_str(), error = %format!("{e:#}"), "QEMU did not take the added disks; they wait for the next start");
+            return Ok(self.attach_refused(id, version));
+        }
+        // The running QEMU is now the entry's: kept as a start keeps it, so a
+        // driver that restarts knows the spec it runs.
+        let dir = self.dir(id);
+        write_whole(&dir, "entry", &entry_text(version, entry))?;
+        let slot = {
+            let mut vms = Self::lock(&self.vms);
+            let Some(vm) = vms.get_mut(id.as_str()) else {
+                return Ok(Verdict::Failed);
+            };
+            vm.version = version;
+            vm.spec = Some(spec.clone());
+            // Runs from this entry now, which asks for no more restarts than
+            // it had: a restart would have come before the attach.
+            vm.restarted = crate::wire::vm_desired(id, version, entry)
+                .ok()
+                .map(|d| d.restarts);
+            vm.slot
+        };
+        write_record(&dir, &record_text(slot, version, epoch))?;
         Ok(Verdict::Done)
     }
 
@@ -1559,6 +1700,12 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
             {
                 Verdict::Failed
             }
+            // Runs the entry's version: its disks were given. Anything else,
+            // and the loop looks again.
+            "attach" => match state {
+                Some((true, version, _)) if version == intent.desired_version => Verdict::Done,
+                _ => Verdict::Failed,
+            },
             "power-down" | "kill" | "drain" => match state {
                 Some((true, _, _)) => Verdict::Unknown,
                 _ => Verdict::Done,

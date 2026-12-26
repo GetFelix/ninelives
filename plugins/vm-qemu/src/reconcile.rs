@@ -73,8 +73,11 @@ pub struct Desired {
     pub version: u64,
     pub power: Power,
     pub spec: VmSpec,
-    /// How it is stopped, when `power` is off.
+    /// How it is stopped, when `power` is off or for a restart.
     pub stop: Stop,
+    /// How many restarts were asked for (`vm/restart@1`). A QEMU started from
+    /// an entry with fewer is stopped, by `stop`, and started again.
+    pub restarts: u64,
 }
 
 /// The claim on the VM, as felixd-driver reports it.
@@ -122,6 +125,12 @@ pub struct History {
     /// Its guest powered itself off, and no entry newer than any acted on
     /// asks for it on since: it stays off, as a guest's own stop.
     pub guest_off: bool,
+    /// The restarts of the entry that the QEMU there was started from, if the
+    /// driver knows it.
+    pub restarted: Option<u64>,
+    /// The newest entry only adds disks to the spec its QEMU runs, which can be
+    /// given to it while it runs ([`crate::added_disks`]).
+    pub attach: bool,
 }
 
 /// The next step for one VM.
@@ -142,6 +151,9 @@ pub enum Step {
     /// Kill QEMU at once, as a stop: a forced stop pulls the plug, and the
     /// exit counts as asked for, not as a crash.
     ForceOff(Why),
+    /// Give the running guest the disks desired `version` adds, and count it
+    /// as running that version.
+    Attach { version: u64 },
     /// Another holder has the VM: stop QEMU, close its volumes and port,
     /// record the outcome and report `fenced`.
     Drain,
@@ -163,6 +175,8 @@ pub enum Why {
     StopTimeout,
     /// Its control socket did not answer in [`START_TIMEOUT_MS`].
     StartTimeout,
+    /// A restart was asked for: it is started again once it is off.
+    Restart,
 }
 
 impl Step {
@@ -176,6 +190,7 @@ impl Step {
             Self::PowerDown(_) => "power-down",
             Self::Kill(_) => "kill",
             Self::ForceOff(_) => "force-off",
+            Self::Attach { .. } => "attach",
             Self::Drain => "drain",
             Self::Release => "release",
         }
@@ -216,10 +231,14 @@ pub fn next(
         Some(d) if d.power == Power::Off => Some(Why::Off),
         Some(_) => None,
     };
-    // The stop's own way and time while it is wanted off; a deleted VM's,
-    // or one wanted on again meanwhile, is the default.
+    // Wanted on, from an entry with more restarts than the one it runs.
+    let restart = desired
+        .filter(|d| d.power == Power::On)
+        .is_some_and(|d| history.restarted.is_some_and(|r| d.restarts > r));
+    // The stop's own way and time while it is wanted off or restarted; a
+    // deleted VM's, or one wanted on again meanwhile, is the default.
     let stop = match desired {
-        Some(d) if d.power == Power::Off => d.stop,
+        Some(d) if d.power == Power::Off || restart => d.stop,
         _ => Stop::default(),
     };
     match (off_reason, desired, qemu) {
@@ -248,6 +267,17 @@ pub fn next(
         (Some(why), _, Qemu::Running { .. }) => Step::PowerDown(why),
         (Some(Why::Deleted), _, Qemu::Absent | Qemu::Exited { .. }) => Step::Release,
         (Some(_), _, _) => Step::Nothing,
+        // A restart: off by its stop's way, then started below with the
+        // newest spec, as any start is.
+        (None, Some(_), Qemu::Running { .. }) if restart && stop.forced => {
+            Step::ForceOff(Why::Restart)
+        }
+        (None, Some(_), Qemu::Running { .. }) if restart => Step::PowerDown(Why::Restart),
+        // Running an older entry whose disks the newest only adds to: they
+        // are added while it runs.
+        (None, Some(d), Qemu::Running { version }) if history.attach && d.version > version => {
+            Step::Attach { version: d.version }
+        }
         // Wanted on, and running: with this spec or an older one, which
         // stays until its next start.
         (None, Some(_), Qemu::Running { .. }) => Step::Nothing,

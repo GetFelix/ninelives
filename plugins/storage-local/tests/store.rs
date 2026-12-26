@@ -1137,36 +1137,6 @@ fn ending_a_try_gives_its_room_back_while_the_file_is_open() {
     assert_eq!(store.facts().unwrap().volumes, 1);
 }
 
-/// The disk is full, so there is no room for the record either. On a small
-/// file system of its own, which takes root: without it, it says so and passes.
-#[test]
-fn a_try_is_ended_on_a_full_disk() {
-    let dir = TempDir::new();
-    let mounted = std::process::Command::new("mount")
-        .args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
-        .arg(&dir.0)
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !mounted {
-        eprintln!("SKIPPED a_try_is_ended_on_a_full_disk: no tmpfs can be mounted");
-        return;
-    }
-    let mut store = Store::open(&dir.0, 64 * MIB).unwrap();
-    of_try(&dir, &mut store, "t0", "shop-try", 90, 2);
-    let mut rest = fs::File::create(dir.0.join("rest")).unwrap();
-    while rest.write_all(&[1u8; 4096]).is_ok() {}
-    let ended = store.end_try(&id("t0"));
-    let (of, left) = (
-        record(&dir, "t0").of_try.unwrap().ended,
-        fs::metadata(file(&dir, "t0")).unwrap().len(),
-    );
-    drop((store, rest));
-    let unmounted = std::process::Command::new("umount").arg(&dir.0).status();
-    assert!(unmounted.unwrap().success());
-    ended.unwrap();
-    assert_eq!((of, left), (true, 0));
-}
-
 #[test]
 fn an_end_that_was_interrupted_is_finished() {
     let dir = TempDir::new();

@@ -43,7 +43,7 @@ pub enum SpecError {
     /// No volume at all: with BIOS, and images only. The fence that keeps a
     /// VM on one machine is on its volumes.
     NoVolume,
-    /// A NIC's network number that is 0 or 4095.
+    /// A NIC's network number that is 4095.
     Vlan,
     /// The cloud-init seed, and what is wrong with it.
     Seed(SeedError),
@@ -68,7 +68,7 @@ impl fmt::Display for SpecError {
                 "a disk serial is not 1 to 20 of A-Z, a-z, 0-9 and '-', or two are the same, or one is the seed's"
             }
             Self::Nics => "more than 4 NICs, or two with one MAC",
-            Self::Vlan => "a NIC's VLAN is not 1 to 4094, or a tunnel's number from 4096 up",
+            Self::Vlan => "a NIC's network has the number 4095, which none has",
             Self::Mac => "a MAC is multicast or all zeros",
             Self::Volume => {
                 "a volume id is not 1 to 64 of a-z, 0-9 and '-', starting with a letter or digit, or two are the same"
@@ -176,12 +176,12 @@ pub struct Disk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nic {
     pub mac: Mac,
-    /// The number of the guest network the NIC is on: its VLAN, 1 to 4094, or
-    /// a tunnel's, from 4096 up. net-bridge's helper makes its tap a port of
-    /// that network's bridge (net-bridge.md). None is a card with its cable
-    /// out: the guest has it and nothing is behind it, not even a tap. An
-    /// app's copy has such a card where the app has one on a network of others
-    /// (copies-and-undo.md, "Cut off").
+    /// The number of the guest network the NIC is on: 0 for the machines' own,
+    /// its VLAN, 1 to 4094, or a tunnel's, from 4096 up. net-bridge's helper
+    /// makes its tap a port of that network's bridge (net-bridge.md). None is a
+    /// card with its cable out: the guest has it and nothing is behind it, not
+    /// even a tap. An app's copy has such a card where the app has one on a
+    /// network of others (copies-and-undo.md, "Cut off").
     pub vlan: Option<u16>,
 }
 
@@ -351,7 +351,7 @@ impl VmSpec {
         if self.nics.len() > MAX_NICS {
             return Err(SpecError::Nics);
         }
-        if self.nics.iter().any(|n| matches!(n.vlan, Some(0 | 4095))) {
+        if self.nics.iter().any(|n| n.vlan == Some(4095)) {
             return Err(SpecError::Vlan);
         }
         for (i, n) in self.nics.iter().enumerate() {

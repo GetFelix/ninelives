@@ -61,6 +61,7 @@ fn what_is_wrong_with_a_body_by_itself_is_refused() {
         ("/dns", json!(vec!["10.20.0.2"; 4]), network(Dns)),
         ("/vlan", json!(0), network(Vlan)),
         ("/vlan", json!(4095), network(Vlan)),
+        ("/vlan", json!(4096), network(Vlan)),
         ("/vlan", json!(70_000), network(Vlan)),
         ("/vlan", json!("30"), network(Vlan)),
     ];

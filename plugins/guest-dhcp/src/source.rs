@@ -44,63 +44,112 @@ pub struct Read {
     pub waiting: bool,
 }
 
-/// Where the two views are read.
+/// The two views.
+#[derive(Debug, Clone, Copy)]
+enum View {
+    Placement,
+    Ipam,
+}
+
+/// Where the two views are read, and what they last said.
 pub struct Reader<P, I> {
-    pub host: String,
+    host: String,
     /// vm-placement's view `desired`.
-    pub placement: P,
+    placement: P,
     /// ipam's view `out`.
-    pub ipam: I,
+    ipam: I,
+    /// The last output read for each key, a deleted one's empty. Any node of
+    /// `system` can write a key of cache `views`: what it writes there makes
+    /// the key [`Found::NotYet`], or names an older output. Neither takes a
+    /// guest's address away, so the last one stands until a later one is read.
+    last: BTreeMap<String, (u64, Vec<u8>)>,
 }
 
 impl<P: Source, I: Source> Reader<P, I> {
+    pub fn new(host: String, placement: P, ipam: I) -> Self {
+        Self {
+            host,
+            placement,
+            ipam,
+            last: BTreeMap::new(),
+        }
+    }
+
+    /// What the controller last said of `key`, `None` when it deleted it or
+    /// never named it. `waiting` is set when the view doesn't say. `seen`
+    /// collects the keys of one read.
+    async fn get(
+        &mut self,
+        view: View,
+        key: String,
+        waiting: &mut bool,
+        seen: &mut BTreeSet<String>,
+    ) -> Result<Option<Vec<u8>>> {
+        let found = match view {
+            View::Placement => self.placement.get(&key).await?,
+            View::Ipam => self.ipam.get(&key).await?,
+        };
+        let now = match found {
+            Found::Set { version, value } => Some((version, value)),
+            Found::Deleted { version } => Some((version, Vec::new())),
+            Found::Absent => {
+                self.last.remove(&key);
+                None
+            }
+            Found::NotYet => {
+                *waiting = true;
+                None
+            }
+        };
+        if let Some(now) = now
+            && self.last.get(&key).is_none_or(|last| last.0 <= now.0)
+        {
+            self.last.insert(key.clone(), now);
+        }
+        let value = self.last.get(&key).map(|last| last.1.clone());
+        seen.insert(key);
+        Ok(value.filter(|value| !value.is_empty()))
+    }
+
     /// Reads the host entry, each VM's entry, each NIC's lease and each
     /// lease's network. A Felix error ends the read, which the caller tries
     /// again; a record that doesn't parse is left out and named.
-    pub async fn read(&self) -> Result<Read> {
-        let mut out = Read::default();
+    pub async fn read(&mut self) -> Result<Read> {
+        let mut waiting = false;
+        let mut seen = BTreeSet::new();
         let mut left_out = Vec::new();
-        let vms = match self.placement.get(&host_key(&self.host)).await? {
-            Found::Set { value, .. } => match leases::host_vms(&value) {
-                Ok(vms) => vms,
-                Err(why) => {
-                    left_out.push(format!("host {}: {why}", self.host));
-                    Vec::new()
-                }
-            },
-            Found::NotYet => {
-                out.waiting = true;
-                Vec::new()
-            }
-            Found::Absent | Found::Deleted { .. } => Vec::new(),
-        };
+        let host = host_key(&self.host);
+        let host = self
+            .get(View::Placement, host, &mut waiting, &mut seen)
+            .await?;
+        let vms = host.map_or(Ok(Vec::new()), |value| leases::host_vms(&value));
+        let vms = vms.unwrap_or_else(|why| {
+            left_out.push(format!("host {}: {why}", self.host));
+            Vec::new()
+        });
         let mut found: BTreeMap<String, LeaseRecord> = BTreeMap::new();
         for vm in &vms {
-            let nics = match self.placement.get(&vm_key(vm)).await? {
-                Found::Set { value, .. } => match leases::nics(&value) {
-                    Ok(n) => n,
-                    Err(why) => {
-                        left_out.push(format!("{vm}: {why}"));
-                        continue;
-                    }
-                },
-                Found::NotYet => {
-                    out.waiting = true;
+            let entry = self
+                .get(View::Placement, vm_key(vm), &mut waiting, &mut seen)
+                .await?;
+            let nics = match entry.map_or(Ok(0), |value| leases::nics(&value)) {
+                Ok(nics) => nics,
+                Err(why) => {
+                    left_out.push(format!("{vm}: {why}"));
                     continue;
                 }
-                Found::Absent | Found::Deleted { .. } => continue,
             };
             for nic in 0..nics {
                 let at = format!("{vm}/{nic}");
-                match self.ipam.get(&lease_key(vm, nic)).await? {
-                    Found::Set { value, .. } => match leases::lease(&value) {
-                        Ok(lease) => {
-                            found.insert(at, lease);
-                        }
-                        Err(why) => left_out.push(format!("{at}: {why}")),
-                    },
-                    Found::NotYet => out.waiting = true,
-                    Found::Absent | Found::Deleted { .. } => {}
+                let record = self
+                    .get(View::Ipam, lease_key(vm, nic), &mut waiting, &mut seen)
+                    .await?;
+                match record.map(|value| leases::lease(&value)) {
+                    Some(Ok(lease)) => {
+                        found.insert(at, lease);
+                    }
+                    Some(Err(why)) => left_out.push(format!("{at}: {why}")),
+                    None => {}
                 }
             }
         }
@@ -113,21 +162,21 @@ impl<P: Source, I: Source> Reader<P, I> {
             .collect();
         let mut networks: BTreeMap<String, NetworkRecord> = BTreeMap::new();
         for name in names {
-            match self.ipam.get(&network_key(name)).await? {
-                Found::Set { value, .. } => match leases::network(&value) {
-                    Ok(Some(n)) => {
-                        networks.insert(name.to_owned(), n);
-                    }
-                    Ok(None) => {}
-                    Err(why) => left_out.push(format!("network {name}: {why}")),
-                },
-                Found::NotYet => out.waiting = true,
-                Found::Absent | Found::Deleted { .. } => {}
+            let record = self
+                .get(View::Ipam, network_key(name), &mut waiting, &mut seen)
+                .await?;
+            match record.map(|value| leases::network(&value)) {
+                Some(Ok(Some(network))) => {
+                    networks.insert(name.to_owned(), network);
+                }
+                Some(Err(why)) => left_out.push(format!("network {name}: {why}")),
+                Some(Ok(None)) | None => {}
             }
         }
-        out.wanted = leases::assemble(&found, &networks);
-        out.wanted.left_out.splice(0..0, left_out);
-        Ok(out)
+        self.last.retain(|key, _| seen.contains(key));
+        let mut wanted = leases::assemble(&found, &networks);
+        wanted.left_out.splice(0..0, left_out);
+        Ok(Read { wanted, waiting })
     }
 }
 

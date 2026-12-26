@@ -179,6 +179,7 @@ fn a_newer_entry_restarts_only_for_another_machine() {
         user: "ops".to_owned(),
         ssh_keys: vec![],
         host_name: "a".to_owned(),
+        instance: None,
         networks: vec![],
     });
     assert_eq!(d(&entry(4, 1), &seeded), Next::Settled);

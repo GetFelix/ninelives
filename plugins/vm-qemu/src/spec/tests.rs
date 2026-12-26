@@ -101,7 +101,6 @@ fn each_refusal() {
             },
             SpecError::Volume,
         ),
-        (|s| s.nics[0].vlan = Some(0), SpecError::Vlan),
         (|s| s.nics[0].vlan = Some(4095), SpecError::Vlan),
         (|s| s.nics = vec![s.nics[0].clone(); 2], SpecError::Nics),
         (|s| s.nics = vec![s.nics[0].clone(); 5], SpecError::Nics),

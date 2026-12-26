@@ -8,9 +8,10 @@
 //!
 //! An empty file says that a clone was never made. Nobody opens it, since it
 //! isn't as long as its record. So a machine that dies in between leaves no disk
-//! that looks like one. A clone is one transaction in the file system's own log,
-//! after its data is on the disk: it is there whole or not at all, and needs
-//! no sync while a guest waits.
+//! that looks like one. A clone is made from its start to its end, each step in
+//! the file system's own log after the data is on the disk: one that a crash cut
+//! short isn't as long as its record either. It needs no sync while a guest
+//! waits.
 
 use rustix::fs::{fdatasync, fstatvfs, ioctl_ficlone};
 
@@ -137,11 +138,15 @@ impl Store {
         self.any_try = !there.is_empty();
         let free = self.free()?;
         let verdict = tries::look(&there, free, now, RATE);
+        let mut failed = None;
         for (copy, _) in &verdict.end {
             let volumes = there.iter().filter(|t| t.copy == *copy);
             for (id, _) in volumes.flat_map(|t| &t.volumes) {
-                // One that fails is found again by the next look.
-                self.end_try(id)?;
+                // One that fails is found again by the next look, and keeps no
+                // other from giving its room back now.
+                if let Err(e) = self.end_try(id) {
+                    failed.get_or_insert(e);
+                }
             }
         }
         // One that stands still goes on only once there is as much as a new one
@@ -156,7 +161,7 @@ impl Store {
             low.extend(still);
         }
         self.low = low;
-        Ok(verdict)
+        failed.map_or(Ok(verdict), Err)
     }
 
     /// The copies that the last [`Self::look`] wants to stand still.

@@ -88,7 +88,8 @@ fn decisions() {
     );
     assert_eq!(
         d(Some(&Desired::Deleted { version: None }), &seen(None)),
-        Next::Wait
+        step("delete"),
+        "a clone of it may be on its way"
     );
     // Off the list: let go, never deleted.
     assert_eq!(

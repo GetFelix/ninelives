@@ -6,6 +6,7 @@
 )]
 
 use super::*;
+use crate::Range;
 use crate::alloc::NicAsk;
 
 fn ip(s: &str) -> Ipv4Addr {
@@ -28,7 +29,9 @@ struct Log(Ipam, u64);
 
 impl Log {
     fn new() -> Self {
-        Self(Ipam::with_vlans(1000, 3000..=3002), 0)
+        let mut ipam = Ipam::new(1000);
+        ipam.set_lan(&[Range::read("10.0.0.0/8").unwrap()]);
+        Self(ipam, 0)
     }
 
     fn put(&mut self, input: Input) -> Vec<Outcome> {
@@ -112,7 +115,7 @@ fn a_changed_network_goes_back() {
 }
 
 #[test]
-fn a_deleted_network_gets_its_own_vlan_and_names_it_only_if_it_must() {
+fn a_deleted_network_goes_through_the_tunnel_again_or_names_its_vlan() {
     let mut l = office();
     let then = l.0.clone();
     l.ask("office", NetworkRequest::Delete).unwrap();
@@ -121,41 +124,75 @@ fn a_deleted_network_gets_its_own_vlan_and_names_it_only_if_it_must() {
         changes: vec![Change::Made],
         refused,
     };
-    // 3000 is the lowest free one.
+    assert_eq!(undo(&then, &l.0, "office"), made(None, None));
+    // Another network has its number by now, which nobody sees.
+    l.ask("lab", NetworkRequest::Create(Kind::Private, body(2)))
+        .unwrap();
+    assert_eq!(l.0.networks["lab"].vlan, then.networks["office"].vlan);
     assert_eq!(undo(&then, &l.0, "office"), made(None, None));
 
-    // Another network has it, and then its range too.
-    l.ask("lab", NetworkRequest::Create(Kind::Private, body(2)))
+    // A VLAN is named, and may be taken.
+    let in_vlan = |n| NetworkAsk {
+        vlan: Some(77),
+        ..body(n)
+    };
+    let mut l = Log::new();
+    l.ask("office", NetworkRequest::Create(Kind::Private, in_vlan(1)))
+        .unwrap();
+    let then = l.0.clone();
+    l.ask("office", NetworkRequest::Delete).unwrap();
+    assert_eq!(undo(&then, &l.0, "office"), made(Some(77), None));
+    l.ask("lab", NetworkRequest::Create(Kind::Private, in_vlan(2)))
         .unwrap();
     let taken = NetworkRefusal::VlanTaken {
         network: "lab".to_owned(),
     };
-    assert_eq!(undo(&then, &l.0, "office"), made(Some(3000), Some(taken)));
+    assert_eq!(undo(&then, &l.0, "office"), made(Some(77), Some(taken)));
+}
 
-    // With 3000 free but 3001 its own, it has to be named.
+/// Into a VLAN and back: the way back is not one a request has.
+#[test]
+fn a_network_that_was_given_a_vlan() {
     let mut l = office();
-    l.ask("lab", NetworkRequest::Create(Kind::Private, body(2)))
+    let tunnel = l.0.clone();
+    let named = NetworkAsk {
+        vlan: Some(77),
+        ..body(1)
+    };
+    l.ask("office", NetworkRequest::Change(named.clone()))
         .unwrap();
-    let then = l.0.clone();
-    l.ask("lab", NetworkRequest::Delete).unwrap();
-    l.ask("office", NetworkRequest::Delete).unwrap();
     let Undo::Ask {
-        request, refused, ..
-    } = undo(&then, &l.0, "lab")
+        changes, refused, ..
+    } = undo(&tunnel, &l.0, "office")
     else {
         panic!("no request");
     };
-    assert_eq!(refused, None);
-    assert_eq!(
-        request,
-        NetworkRequest::Create(
-            Kind::Private,
-            NetworkAsk {
-                vlan: Some(3001),
-                ..body(2)
-            }
-        )
-    );
+    assert_eq!(refused, Some(NetworkRefusal::HasVlan));
+    assert_eq!(changes[0].to_string(), "VLAN 77 -> the tunnel");
+
+    // Another VLAN, and one that stays while something else goes back.
+    let then = l.0.clone();
+    let other = NetworkAsk {
+        vlan: Some(78),
+        ..body(1)
+    };
+    l.ask("office", NetworkRequest::Change(other)).unwrap();
+    let back = |vlan, l: &Log| match undo(&then, &l.0, "office") {
+        Undo::Ask {
+            request, refused, ..
+        } => {
+            let ask = NetworkAsk { vlan, ..body(1) };
+            assert_eq!((request, refused), (NetworkRequest::Change(ask), None));
+        }
+        other => panic!("{other:?}"),
+    };
+    back(Some(77), &l);
+    let gateway = NetworkAsk {
+        gateway: Some(ip("10.1.0.1")),
+        ..named
+    };
+    l.ask("office", NetworkRequest::Change(gateway)).unwrap();
+    back(None, &l);
 }
 
 #[test]
@@ -207,7 +244,7 @@ impl Dice {
         b.dns = self.one(&[vec![], vec![ip("9.9.9.9")]]);
         b.pool.1 = Ipv4Addr::new(10, n, 0, self.one(&[20, 30]));
         if kind == Kind::Private && self.roll(4) == 0 {
-            b.vlan = self.one(&[Some(77), Some(3001)]);
+            b.vlan = self.one(&[Some(77), Some(78)]);
         }
         b
     }
@@ -232,12 +269,23 @@ fn a_copys_network_is_not_put_back() {
     assert_eq!(undo(&before.0, &then, "try-office"), Undo::OfCopy);
 }
 
+/// The same to whoever uses it: the number of a tunnel shows nowhere.
+fn alike(one: Option<&Network>, other: Option<&Network>) -> bool {
+    let shown = |n: Option<&Network>| {
+        n.map(|n| Network {
+            vlan: n.vlan.min(4096),
+            ..n.clone()
+        })
+    };
+    shown(one) == shown(other)
+}
+
 /// Any history, any moment in it: an undo's request does what it says. The
 /// network is as it was, or the refusal is the one that was foretold, and
 /// no other network and no lease is touched.
 #[test]
 fn an_undo_puts_back_or_foretells_the_refusal() {
-    let (mut sent, mut refused) = (0, 0);
+    let (mut sent, mut refused, mut kept) = (0, 0, 0);
     for seed in 1..=2000_u64 {
         let mut d = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut l = Log::new();
@@ -271,22 +319,27 @@ fn an_undo_puts_back_or_foretells_the_refusal() {
             match undo(&then, &l.0, name) {
                 Undo::NotThere => assert!(was.is_none()),
                 Undo::OfCopy => panic!("no copies here"),
-                Undo::Same => assert_eq!(is, was),
+                Undo::Same => assert!(alike(is, was)),
                 Undo::OtherKind(k) => assert!(is.unwrap().kind == k && was.unwrap().kind != k),
                 Undo::Ask {
                     request,
                     refused: foretold,
                     changes,
                 } => {
-                    assert!(!changes.is_empty() && is != was);
+                    assert!(!changes.is_empty() && !alike(is, was));
                     let mut after = Log(l.0.clone(), l.1);
                     let answer = after.ask(name, request);
+                    if foretold == Some(NetworkRefusal::HasVlan) {
+                        assert!(is.unwrap().vlan < 4096 && was.unwrap().vlan >= 4096);
+                        kept += 1;
+                        continue;
+                    }
                     assert_eq!(answer.err(), foretold, "seed {seed}");
                     if foretold.is_some() {
                         refused += 1;
                         continue;
                     }
-                    assert_eq!(after.0.networks.get(name), was, "seed {seed}");
+                    assert!(alike(after.0.networks.get(name), was), "seed {seed}");
                     let other = if name == "x" { "y" } else { "x" };
                     assert_eq!(after.0.networks.get(other), l.0.networks.get(other));
                     for (k, h) in &l.0.leases {
@@ -298,7 +351,7 @@ fn an_undo_puts_back_or_foretells_the_refusal() {
         }
     }
     assert!(
-        sent > 300 && refused > 100,
-        "{sent} sent, {refused} refused"
+        sent > 300 && refused > 100 && kept > 20,
+        "{sent} sent, {refused} refused, {kept} with a VLAN"
     );
 }

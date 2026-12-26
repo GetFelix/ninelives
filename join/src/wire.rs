@@ -86,8 +86,10 @@ pub const MAX_NODE_ID: usize = 63;
 pub const MAX_RENEW_KINDS: usize = 3;
 /// The longest assertion, in bytes.
 pub const MAX_JWT: usize = 2048;
-/// The longest Fetched ciphertext.
+/// The longest ciphertext a Store Raft token carries.
 pub const MAX_CIPHERTEXT: usize = 4096;
+/// The longest value a Fetched carries.
+pub const MAX_FETCHED: usize = 4096;
 /// The longest bootstrap seed an Issued carries: JSON of a few names, two
 /// public keys and one grant per founding member.
 pub const MAX_SEED: usize = 24 * 1024;
@@ -113,6 +115,7 @@ const TYPE_CERTIFY: u8 = 18;
 const TYPE_CERTIFIED: u8 = 19;
 
 const FETCH_RAFT_TOKEN: u8 = 1;
+const FETCH_BROKERS: u8 = 2;
 
 const CODE_RETRY: u8 = 1;
 const CODE_TOKEN_REFUSED: u8 = 2;
@@ -351,9 +354,11 @@ const RENEW_ENTRY_LEN: usize = 1 + 16 + SPKI_LEN + SPKI_LEN + SIGNATURE_LEN;
 /// What a Fetch asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fetch {
-    /// The Raft peer token, encrypted to the Raft key (issuer.md, "Fetch:
-    /// the Raft peer token").
+    /// The Raft peer token, encrypted to the Raft key: retired (issuer.md,
+    /// "Fetch").
     RaftToken,
+    /// The storage brokers as they are now, as `FELIX_BROKERS` lists them.
+    Brokers,
 }
 
 /// A message, either way. Not comparable: a Join holds the secret, which is
@@ -444,12 +449,12 @@ pub enum Message {
         /// The issuer's clock.
         time: Duration,
     },
-    /// Joined machine to issuer: a value stored for this node.
+    /// Joined machine to issuer: a value it asks for.
     Fetch(Fetch),
-    /// Issuer to machine: the stored value.
+    /// Issuer to machine: the value.
     Fetched {
-        /// The ciphertext, 1 to [`MAX_CIPHERTEXT`] bytes.
-        ciphertext: Vec<u8>,
+        /// What was asked for, 1 to [`MAX_FETCHED`] bytes.
+        value: Vec<u8>,
     },
     /// Operator to issuer: a command ([`admin`]).
     Admin(admin::Command),
@@ -868,14 +873,18 @@ impl Message {
                 records::push(&mut body, 2, jwt.as_bytes())?;
                 records::push(&mut body, 3, &time_bytes(*time)?)?;
             }
-            Message::Fetch(Fetch::RaftToken) => {
-                records::push(&mut body, 2, &[FETCH_RAFT_TOKEN])?;
+            Message::Fetch(what) => {
+                let what = match what {
+                    Fetch::RaftToken => FETCH_RAFT_TOKEN,
+                    Fetch::Brokers => FETCH_BROKERS,
+                };
+                records::push(&mut body, 2, &[what])?;
             }
-            Message::Fetched { ciphertext } => {
-                if !(1..=MAX_CIPHERTEXT).contains(&ciphertext.len()) {
+            Message::Fetched { value } => {
+                if !(1..=MAX_FETCHED).contains(&value.len()) {
                     return Err(MessageError::Unencodable);
                 }
-                records::push(&mut body, 2, ciphertext)?;
+                records::push(&mut body, 2, value)?;
             }
             Message::Admin(command) => admin::encode_command(&mut body, command)?,
             Message::AdminAnswer(answer) => admin::encode_answer(&mut body, answer)?,
@@ -1140,18 +1149,19 @@ impl Message {
             }
             TYPE_FETCH => match exact::<1>(2, get(2)?)? {
                 [FETCH_RAFT_TOKEN] => Ok(Message::Fetch(Fetch::RaftToken)),
+                [FETCH_BROKERS] => Ok(Message::Fetch(Fetch::Brokers)),
                 [other] => Err(MessageError::BadFetch(other)),
             },
             TYPE_FETCHED => {
-                let ciphertext = get(2)?;
-                if !(1..=MAX_CIPHERTEXT).contains(&ciphertext.len()) {
+                let value = get(2)?;
+                if !(1..=MAX_FETCHED).contains(&value.len()) {
                     return Err(MessageError::WrongLength {
                         tag: 2,
-                        length: ciphertext.len(),
+                        length: value.len(),
                     });
                 }
                 Ok(Message::Fetched {
-                    ciphertext: ciphertext.to_vec(),
+                    value: value.to_vec(),
                 })
             }
             TYPE_ADMIN => Ok(Message::Admin(admin::decode_command(&fields)?)),

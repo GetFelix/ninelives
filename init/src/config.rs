@@ -1312,6 +1312,15 @@ fn check(c: &Config, p: &mut Problems) {
     check_network(c, p);
 }
 
+/// The guests' network helper, by its name or by the program it runs, so a
+/// service of another name that runs it counts too.
+fn is_net_bridge(s: &Service) -> bool {
+    s.name == "net-bridge"
+        || s.exec
+            .first()
+            .is_some_and(|e| e.rsplit('/').next() == Some("nl-net-bridge"))
+}
+
 /// The packet filter's inputs (firewall.md): who connects where (S18), what
 /// is open to other machines (S7), and who reaches cloud metadata.
 fn check_network(c: &Config, p: &mut Problems) {
@@ -1357,6 +1366,18 @@ fn check_network(c: &Config, p: &mut Problems) {
                     format!("{range} is no part of a network that `guest.machines` lists"),
                 );
             }
+        }
+    }
+    // net-bridge makes the bridges, VLANs and taps that guests' frames cross,
+    // and only the guests' table (`[guest]`) keeps those frames in their
+    // place: without it a guest would reach every machine and service on the
+    // network the machine is on, and its own host.
+    if c.guest.is_none() {
+        for s in c.services.iter().filter(|s| is_net_bridge(s)) {
+            p.add(
+                &format!("service {}", s.name),
+                "net-bridge makes guests' devices, so the image needs the `[guest]` rules",
+            );
         }
     }
     // Each port with the service that listens on it, and the service whose

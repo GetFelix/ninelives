@@ -128,14 +128,76 @@ pub trait Taps: Send + Sync {
     fn close(&self, vm: &VmId, epoch: u64) -> impl Future<Output = Result<()>> + Send;
 }
 
+/// What one VM's QEMU may use, set on its slot's group before each start
+/// (0017: the slot's limit files are the service's). The pool's ceiling
+/// still holds every slot together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// `memory.max`, in bytes: the guest's memory and QEMU's own beside it.
+    pub memory: u64,
+    /// `cpu.max`'s quota, in microseconds of each [`CPU_PERIOD_US`].
+    pub cpu_quota_us: u64,
+    /// `pids.max`: QEMU's threads.
+    pub pids: u32,
+}
+
+/// `cpu.max`'s period.
+pub const CPU_PERIOD_US: u64 = 100_000;
+/// What QEMU holds beside the guest's memory, at least: its own code and
+/// heap, the firmware, the devices' and disks' buffers, KVM's tables.
+const QEMU_MEMORY_MIB: u64 = 512;
+/// Threads beside the vCPUs: the main loop, RCU, the disks' worker pool
+/// (QEMU's default of 64 per context, two contexts) and room to spare. A
+/// thread QEMU can't make ends it, so this errs high.
+const QEMU_THREADS: u32 = 256;
+
+impl Limits {
+    /// For `spec`: its memory, plus QEMU's own 512 MiB and a sixteenth
+    /// for what grows with the guest's memory (its page tables, the
+    /// dirty-page maps); its vCPUs, plus one for the main loop and I/O
+    /// threads; its vCPUs and QEMU's other threads.
+    #[must_use]
+    pub fn of(spec: &VmSpec) -> Self {
+        let mib = u64::from(spec.memory_mib);
+        let vcpus = u64::from(spec.vcpus);
+        // A spec's memory is at most a few TiB and its vCPUs a u16, so
+        // none of these comes near a u64's or u32's end.
+        Self {
+            memory: mib
+                .saturating_add(QEMU_MEMORY_MIB)
+                .saturating_add(mib.div_ceil(16))
+                .saturating_mul(1 << 20),
+            cpu_quota_us: vcpus.saturating_add(1).saturating_mul(CPU_PERIOD_US),
+            pids: QEMU_THREADS.saturating_add(u32::from(spec.vcpus)),
+        }
+    }
+
+    /// Writes them into `slot`'s group under `children`.
+    pub fn write(&self, children: &Path, slot: u16) -> std::io::Result<()> {
+        let group = children.join(slot.to_string());
+        for (file, text) in [
+            ("memory.max", self.memory.to_string()),
+            ("cpu.max", format!("{} {CPU_PERIOD_US}", self.cpu_quota_us)),
+            ("pids.max", self.pids.to_string()),
+        ] {
+            std::fs::write(group.join(file), text).map_err(|e| {
+                std::io::Error::new(e.kind(), format!("{}: {e}", group.join(file).display()))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// The child pool, as the host needs it: [`PoolLauncher`] is the live one.
 pub trait Launcher: Send + Sync {
-    /// Starts QEMU with `args` and `fds`: its slot, and its exit to come.
-    /// `note` is told the slot before anything starts there.
+    /// Starts QEMU with `args` and `fds`, in a slot whose group gets
+    /// `limits` before anything starts there: its slot, and its exit to
+    /// come. `note` is told the slot before anything starts there.
     fn start(
         &self,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> impl Future<Output = Result<(u16, oneshot::Receiver<Exit>), PoolError>> + Send;
@@ -173,9 +235,17 @@ impl Launcher for PoolLauncher {
         &self,
         args: Vec<String>,
         fds: Vec<OwnedFd>,
+        limits: Limits,
         note: Note,
         pick: Pick,
     ) -> Result<(u16, oneshot::Receiver<Exit>), PoolError> {
+        // The limits go on once the slot is picked and before the start is
+        // sent; a slot whose limits can't be written starts nothing.
+        let children = self.children.clone();
+        let note: Note = Box::new(move |slot| {
+            limits.write(&children, slot)?;
+            note(slot)
+        });
         let child = self.pool.start_picked(args, fds, note, pick).await?;
         Ok((child.slot, child.exited))
     }
@@ -1263,7 +1333,8 @@ impl<L: Launcher, V: Volumes, T: Taps> Hypervisor for QemuHost<L, V, T> {
                 Ok(())
             })
         };
-        let (slot, exited) = match self.launcher.start(args, fds, note, pick).await {
+        let limits = Limits::of(spec);
+        let (slot, exited) = match self.launcher.start(args, fds, limits, note, pick).await {
             Ok(started) => started,
             // Whether it started is not known: the record stays for the
             // next driver.

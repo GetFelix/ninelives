@@ -132,3 +132,73 @@ fn the_roster_is_saved_whole() {
     save_roster(&machine.data, &longer).unwrap();
     assert_eq!(load(&machine.data).unwrap().roster, longer);
 }
+
+#[test]
+fn the_issuer_s_partition_is_refused_by_name_and_left_alone() {
+    for magic in [
+        crate::provision::REQUEST_MAGIC,
+        crate::provision::ANSWER_MAGIC,
+    ] {
+        let mut partition = vec![0u8; PARTITION];
+        partition[..8].copy_from_slice(&magic);
+        partition[8] = 0x5a;
+        let machine = Machine::with(partition.clone());
+        assert!(matches!(machine.step(), Err(InstallError::Swapped)));
+        assert!(
+            machine
+                .step()
+                .unwrap_err()
+                .to_string()
+                .contains("the issuer's provisioning")
+        );
+        assert!(machine.data.files().is_empty());
+        let mut read = vec![0u8; PARTITION];
+        ninelives_join::partition::Device::read_at(&machine.device, &mut read, 0).unwrap();
+        assert_eq!(read, partition);
+    }
+    // Under way, a swapped answer is refused, not waited past.
+    let p = People::new();
+    let machine = Machine::with(p.request.write().unwrap());
+    machine.block();
+    let mut partition = vec![0u8; PARTITION];
+    partition[..8].copy_from_slice(&crate::provision::ANSWER_MAGIC);
+    machine.device.put(partition);
+    assert!(matches!(machine.step(), Err(InstallError::Swapped)));
+}
+
+#[test]
+fn only_the_block_is_for_the_inits_group_to_read() {
+    assert_eq!(BLOCK_MODE, 0o640);
+    assert_eq!(FILE_MODE & 0o077, 0);
+    assert_eq!(DIR_MODE & 0o077, 0);
+}
+
+#[test]
+fn the_inits_state_directory_keeps_its_mode() {
+    // Under the init, `people/` is there before the first run, 2750 with
+    // group init; provisioning leaves its mode alone and makes only the
+    // keys' directory.
+    let p = People::new();
+    let machine = Machine::with(p.request.write().unwrap());
+    machine.data.make_dir(PEOPLE, 0o2750).unwrap();
+    machine.block();
+    assert_eq!(machine.data.mode(PEOPLE), Some(0o2750));
+    assert_eq!(machine.data.mode(KEYS), Some(DIR_MODE));
+    // Without the init it makes `people/` itself, `nl-people`'s alone.
+    let alone = Machine::with(p.request.write().unwrap());
+    alone.block();
+    assert_eq!(alone.data.mode(PEOPLE), Some(DIR_MODE));
+}
+
+/// The request scripts/boot_image.py --issuer writes onto the issuer
+/// image's `ninelives-people` partition, so `nl-people provision` shows its
+/// block in qemu: the test ceremony's, kept without its zero padding.
+#[test]
+fn the_boot_test_s_request_is_one_nl_people_waits_on() {
+    let mut partition = include_bytes!("../../vectors/boot-people-request.bin").to_vec();
+    partition.resize(PARTITION, 0);
+    let request = Request::read(&partition).unwrap();
+    assert_eq!(request.issuer, "issuer.boot.test");
+    let machine = Machine::with(partition);
+    assert_eq!(machine.block().code, request.code);
+}

@@ -107,12 +107,15 @@ impl TestCa {
     }
 }
 
-/// The issuer's three CAs, able to answer a Proof.
+/// The issuer's five CAs, able to answer a Proof.
 pub(crate) struct Cas {
     pub(crate) cluster: TestCa,
     pub(crate) internal: TestCa,
     pub(crate) raft: TestCa,
     pub(crate) storage: TestCa,
+    pub(crate) credentials: TestCa,
+    /// The People CA: its root goes in Issued, nothing chains to it here.
+    pub(crate) people: TestCa,
 }
 
 impl Cas {
@@ -122,6 +125,8 @@ impl Cas {
             internal: TestCa::new("internal"),
             raft: TestCa::new("raft"),
             storage: TestCa::new("storage"),
+            credentials: TestCa::new("credentials"),
+            people: TestCa::new("people"),
         })
     }
 
@@ -132,6 +137,8 @@ impl Cas {
             internal: self.internal.pin(),
             raft: self.raft.pin(),
             storage: self.storage.pin(),
+            credentials: self.credentials.pin(),
+            people: Some(self.people.pin()),
         }
     }
 
@@ -145,6 +152,7 @@ impl Cas {
                     Ca::Internal => &self.internal,
                     Ca::Raft => &self.raft,
                     Ca::Storage => &self.storage,
+                    Ca::Credentials => &self.credentials,
                 };
                 let spec = Spec::leaf("node-7", e.spki.to_vec(), ekus_for(e.kind));
                 IssuedCert {
@@ -163,14 +171,22 @@ impl Cas {
             internal_root: self.internal.root_der.clone(),
             raft_root: self.raft.root_der.clone(),
             storage_root: self.storage.root_der.clone(),
+            credentials_root: self.credentials.root_der.clone(),
             certs,
             env: vec![
                 ("FELIXD_NODE_ID".to_owned(), "node-7".to_owned()),
                 ("FELIX_BROKERS".to_owned(), "10.0.0.1:7000".to_owned()),
             ],
             seed: None,
+            people_root: Some(self.people.root_der.clone()),
+            lease_keys: (role != Role::Worker).then(lease_keys),
         }))
     }
+}
+
+/// A cluster's lease key.
+pub(crate) fn lease_keys() -> crate::leasekeys::LeaseKeys {
+    crate::leasekeys::LeaseKeys::new(&[0x1e; 32]).unwrap()
 }
 
 pub(crate) type Answer = Box<dyn Fn(&[ProofEntry]) -> Message>;

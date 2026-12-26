@@ -130,21 +130,24 @@ pub fn volume_wanted(bytes: &[u8]) -> Result<Wanted> {
     })
 }
 
-/// What a volume is on this machine, for its observed entry.
+/// What a volume is on this machine, for its observed entry. `lost` is a volume
+/// that was made here and isn't here now: its file is gone, or its record is.
 pub fn state(seen: &Observed) -> &'static str {
     match &seen.record {
         Some(r) if r.deleted => "deleted",
         Some(r) if r.of_try.as_ref().is_some_and(|t| t.ended) => "ended",
         // A clone whose moment never came: no disk.
         Some(r) if r.of_try.is_some() && seen.file_length != Some(r.length) => "unmade",
+        Some(_) if seen.file_length.is_none() => "lost",
         Some(_) => "present",
+        None if seen.file_length.is_some() => "lost",
         None => "absent",
     }
 }
 
 /// A volume's status for its observed entry (storage-local.md): what it
 /// is, its length, its owner, the epoch it is attached at, and the machine.
-/// `absent` and `deleted` are both gone to the placement controller. A volume of
+/// Only `deleted` is gone to the placement controller. A volume of
 /// a try names its copy, and may be `ended`, emptied for the room, or `unmade`.
 pub fn status(seen: &Observed, host: &str) -> serde_json::Value {
     match &seen.record {

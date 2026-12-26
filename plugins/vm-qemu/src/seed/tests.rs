@@ -14,7 +14,7 @@ fn nics(n: u8) -> Vec<Nic> {
     (0..n)
         .map(|i| Nic {
             mac: Mac::new([0x52, 0x54, 0, 0, 0, i + 1]).unwrap(),
-            vlan: 120,
+            vlan: Some(120),
         })
         .collect()
 }
@@ -24,6 +24,7 @@ fn good() -> CloudInit {
         user: "ops".to_owned(),
         ssh_keys: vec![KEY.to_owned()],
         host_name: "web-1.lab".to_owned(),
+        instance: None,
         networks: vec![
             Addressing::Static {
                 address: Ipv4Addr::new(10, 20, 0, 5),
@@ -44,6 +45,15 @@ fn the_files() {
     let id = VmId::new("vm-7f3c").unwrap();
     assert_eq!(
         c.meta_data(&id),
+        "instance-id: \"vm-7f3c\"\nlocal-hostname: \"web-1.lab\"\n"
+    );
+    // A copy's guest is told that it is the one it was.
+    let copy = CloudInit {
+        instance: Some(id),
+        ..good()
+    };
+    assert_eq!(
+        copy.meta_data(&VmId::new("try-7f3c").unwrap()),
         "instance-id: \"vm-7f3c\"\nlocal-hostname: \"web-1.lab\"\n"
     );
     assert_eq!(

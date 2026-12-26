@@ -42,10 +42,12 @@ fn from_the_environment() {
 #[test]
 fn an_incarnation_is_32_digits() {
     let id = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
-    assert_eq!(incarnation(id.to_owned()), Ok(id.to_owned()));
+    let read = |id: &str| incarnation(|key| (key == INCARNATION).then(|| id.to_owned()));
+    assert_eq!(read(id), Ok(id.to_owned()));
     for bad in ["", &id[1..], &id.to_uppercase()] {
-        assert!(incarnation(bad.to_owned()).is_err(), "{bad}");
+        assert!(read(bad).is_err(), "{bad}");
     }
+    assert!(incarnation(|_| None).is_err());
 }
 
 #[test]

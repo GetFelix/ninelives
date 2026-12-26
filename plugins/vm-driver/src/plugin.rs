@@ -37,6 +37,8 @@ pub struct Seen {
     /// It is a copy's VM and stands still, since the machine has little room
     /// left (0035).
     pub stands: bool,
+    /// Its guest powered itself off: QEMU exited 0 with nobody asking (F6).
+    pub by_guest: bool,
     /// The host's monotonic clock in ms, the one `qemu`'s times are on.
     pub now: u64,
 }
@@ -206,6 +208,9 @@ pub fn decide(
         disks_open: wanted
             .as_ref()
             .is_some_and(|d| seen.disks_open == Some(d.version)),
+        // Off as its guest left it, until an entry newer than any acted on
+        // (a start, after placement turned it off for this) asks again.
+        guest_off: seen.by_guest && wanted.as_ref().is_some_and(|d| d.version <= acted_on),
         other_spec: match (&seen.spec, &wanted) {
             (Some(runs), Some(d)) => needs_restart(runs, &d.spec),
             // A QEMU whose spec the host does not know (adopted with no
@@ -295,7 +300,7 @@ impl<H: Hypervisor> Plugin for VmPlugin<H> {
         match seen {
             Sees::Vm(id, seen) => {
                 let here = crate::host::runs_here(seen);
-                let status = wire::status(seen.qemu, here, seen.stands);
+                let status = wire::status(seen.qemu, here, seen.stands, seen.by_guest);
                 self.reasons.with(id.as_str(), status)
             }
             Sees::Copy(seen) => copy::status(seen),

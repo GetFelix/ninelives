@@ -45,6 +45,7 @@ fn seen(qemu: Qemu) -> Seen {
         disks_open: Some(3),
         spec: None,
         stands: false,
+        by_guest: false,
         now: 1_000,
     }
 }
@@ -507,4 +508,33 @@ async fn a_deleted_entry_stops_the_vm_only_once_read_again() {
     vm.desired = Some(desired::Desired::Deleted { version: None });
     assert!(matches!(vm.round().await.unwrap(), Round::Waited(_)));
     assert!(plugin.host.calls.lock().unwrap().is_empty());
+}
+
+/// F6: a VM whose guest powered itself off is not started again for the
+/// entry it was acted on at, wanted on or not; an entry newer than that
+/// (a start, once placement has turned it off) starts it.
+#[test]
+fn a_guest_off_by_itself_waits_for_a_newer_entry() {
+    let off = Seen {
+        by_guest: true,
+        ..seen(Qemu::Exited {
+            at: 900,
+            asked: true,
+        })
+    };
+    let d = |entry: Option<desired::Desired>, acted| {
+        decide(VM, entry.as_ref(), &off, &State::Held, acted, true).1
+    };
+    assert_eq!(d(set(3, "on"), 3), Next::Settled);
+    assert_eq!(d(set(4, "off"), 3), Next::Settled);
+    assert_eq!(d(set(5, "on"), 4), Next::Step("open-disks".to_owned()));
+    // A crash, by contrast, is started again after its wait.
+    let crashed = seen(Qemu::Exited {
+        at: 900,
+        asked: false,
+    });
+    assert_ne!(
+        decide(VM, set(3, "on").as_ref(), &crashed, &State::Held, 3, true).1,
+        Next::Settled
+    );
 }

@@ -149,6 +149,9 @@ pub enum Input {
         here: bool,
         /// Why it isn't as it was asked to be, if the machine refused that.
         why: Option<String>,
+        /// Its guest powered itself off (`"by": "guest"`): taken as a stop,
+        /// so its entry says off and a start turns it on again.
+        guest_off: bool,
     },
     /// vm-qemu on `host` said how far it is with its part of the copy `id`.
     Copied {
@@ -906,11 +909,17 @@ impl Placement {
                 name,
                 here,
                 why,
+                guest_off,
             } => {
                 if let Some(vm) = self.vm_mut(&mut step, &name)
                     && vm.host == host
                 {
                     vm.refused = why;
+                    // As a stop asked of the machine: the entry follows what
+                    // the guest did, and a start is a change again (F6).
+                    if guest_off && vm.phase == Phase::Live {
+                        vm.on = false;
+                    }
                     if let Phase::Deleting { gone, .. } = &mut vm.phase {
                         *gone = !here;
                     }

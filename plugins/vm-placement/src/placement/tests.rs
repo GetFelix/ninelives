@@ -259,6 +259,7 @@ fn a_vm_is_created_started_stopped_and_deleted() {
         name: "web-1".to_owned(),
         here,
         why: None,
+        guest_off: false,
     };
     assert!(p.step(here(true)).is_empty());
     let out = p.step(here(false));
@@ -609,6 +610,7 @@ fn a_volume_made_alone_goes_from_one_vm_to_another() {
         name: "db".to_owned(),
         here: false,
         why: None,
+        guest_off: false,
     });
     assert_eq!(
         desired(&out),
@@ -1298,4 +1300,28 @@ fn a_card_is_known_by_its_network_and_not_by_its_place() {
     // One more is a new one, wherever it stands.
     let out = p.step(cards(6, &["office", "prod", "lab"]));
     assert_eq!(told(&out), [(3, Some(140)), there[0], there[1]]);
+}
+
+/// F6: a guest that powered itself off is a stop. Its entry says off, so the
+/// driver doesn't start it again, and a start is a change that turns it on.
+/// Another machine's word, or one about a VM being deleted, changes nothing.
+#[test]
+fn a_guest_off_by_itself_is_a_stop_and_a_start_turns_it_on() {
+    let mut p = a_running_vm();
+    let said = |host: &str, guest_off| Input::Vm {
+        host: host.to_owned(),
+        name: "web-1".to_owned(),
+        here: true,
+        why: None,
+        guest_off,
+    };
+    assert!(power(&p.step(said("pve-2", false))).is_empty());
+    assert!(power(&p.step(said("pve-1", true))).is_empty());
+    let out = p.step(said("pve-2", true));
+    assert_eq!(power(&out), [("vm-qemu.vm.web-1", json!("off"))]);
+    // Said again: nothing new.
+    assert!(power(&p.step(said("pve-2", true))).is_empty());
+    let out = p.step(decision(0x40, "web-1", "ninelives:vm/start@1", json!({})));
+    assert_eq!(answers(&out)[0].outcome, Outcome::Changed);
+    assert_eq!(power(&out), [("vm-qemu.vm.web-1", json!("on"))]);
 }

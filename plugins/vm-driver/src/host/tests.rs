@@ -87,6 +87,7 @@ impl Hypervisor for MoveHost {
             disks_open: *self.disks_open.lock().unwrap(),
             spec: None,
             stands: false,
+            by_guest: false,
             now: 0,
         })
     }
@@ -353,6 +354,7 @@ fn what_runs_here() {
         disks_open,
         spec: None,
         stands: false,
+        by_guest: false,
         now: 0,
     };
     assert!(!runs_here(&seen(Qemu::Absent, None)));

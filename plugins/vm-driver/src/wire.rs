@@ -353,9 +353,11 @@ pub fn vm_desired(id: &VmId, version: u64, bytes: &[u8]) -> Result<Desired> {
 /// version it runs, and whether anything of it is on this machine (`here`:
 /// a QEMU, a fence or open volumes), which the placement controller waits
 /// for to be false before it deletes the VM's volumes. `stands` says that it is
-/// a copy's and stands still for want of room (0035), as `"paused": "room"`. No times: when
-/// something was seen is the log's order.
-pub fn status(qemu: Qemu, here: bool, stands: bool) -> serde_json::Value {
+/// a copy's and stands still for want of room (0035), as `"paused": "room"`;
+/// `by_guest`, that its guest powered itself off (`"by": "guest"`), which
+/// vm-placement takes as a stop. No times: when something was seen is the
+/// log's order.
+pub fn status(qemu: Qemu, here: bool, stands: bool, by_guest: bool) -> serde_json::Value {
     use serde_json::json;
     let mut v = match qemu {
         Qemu::Absent => json!({ "state": "stopped" }),
@@ -370,6 +372,9 @@ pub fn status(qemu: Qemu, here: bool, stands: bool) -> serde_json::Value {
         map.insert("here".to_owned(), json!(here));
         if stands {
             map.insert("paused".to_owned(), json!("room"));
+        }
+        if by_guest {
+            map.insert("by".to_owned(), json!("guest"));
         }
     }
     v

@@ -1081,3 +1081,27 @@ async fn a_vm_without_an_app_has_no_channel() {
     assert!(AppHost(&h).running().is_empty());
     assert!(launcher.0.channels.lock().unwrap().is_empty());
 }
+
+/// F6: QEMU that exits 0 with nobody asking had its guest power off. It is
+/// no crash, and reads as stopped by its guest.
+#[tokio::test]
+async fn a_guest_that_powers_itself_off_is_no_crash() {
+    let (h, launcher) = host("guest-off");
+    h.start(&spec(), 3, 5, &key("start")).await.unwrap();
+    eventually(&h, |q| matches!(q, Qemu::Running { .. })).await;
+    launcher.exit(0, Exit::Code(0));
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { .. })).await;
+    assert!(
+        matches!(seen.qemu, Qemu::Exited { asked: true, .. }),
+        "{:?}",
+        seen.qemu
+    );
+    assert!(seen.by_guest);
+    assert_eq!(seen.crashes, 0);
+    // Started again later, then a crash: that one counts, and isn't the guest's.
+    h.start(&spec(), 4, 5, &key("start")).await.unwrap();
+    launcher.exit(0, Exit::Code(1));
+    let seen = eventually(&h, |q| matches!(q, Qemu::Exited { asked: false, .. })).await;
+    assert!(!seen.by_guest);
+    assert_eq!(seen.crashes, 1);
+}

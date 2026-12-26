@@ -34,6 +34,7 @@ fn ready() -> History {
         crashes: 0,
         disks_open: true,
         other_spec: false,
+        guest_off: false,
     }
 }
 
@@ -319,4 +320,38 @@ fn step_names() {
     assert_eq!(Step::Drain.name(), "drain");
     assert_eq!(Step::OpenDisks { version: 1 }.name(), "open-disks");
     assert_eq!(Step::PowerDown(Why::Off).name(), "power-down");
+}
+
+/// F6: a guest that powers itself off is not started again for the entry
+/// the driver had acted on; a newer one starts it, and one that asks for it
+/// off changes nothing.
+#[test]
+fn a_guest_that_powered_itself_off_stays_off_until_asked_again() {
+    let d = desired(3, Power::On);
+    let off = Qemu::Exited {
+        at: NOW,
+        asked: true,
+    };
+    let held = History {
+        guest_off: true,
+        ..ready()
+    };
+    for now in [NOW, NOW + MAX_BACKOFF_MS + 1] {
+        assert_eq!(next(Some(&d), off, held, Claim::Held, now), Step::Nothing);
+    }
+    assert_eq!(
+        next(Some(&desired(3, Power::Off)), off, held, Claim::Held, NOW),
+        Step::Nothing
+    );
+    // The loop says no hold once an entry newer than any acted on comes.
+    let again = desired(4, Power::On);
+    assert_eq!(
+        next(Some(&again), off, ready(), Claim::Held, NOW),
+        Step::Start {
+            version: 4,
+            spec: Box::new(again.spec.clone())
+        }
+    );
+    // Deleted meanwhile: released as any stopped VM.
+    assert_eq!(next(None, off, held, Claim::Held, NOW), Step::Release);
 }

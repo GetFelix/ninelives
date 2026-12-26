@@ -230,6 +230,38 @@ fn a_value_that_is_made() {
     assert_eq!(three.newest(), [Some((2, 3)); 3]);
 }
 
+/// A core machine was taken out because somebody broke into it. Its certificate
+/// still works for a while, and it knows the values that it offers: neither one
+/// that it offered ahead of time is taken, nor one that it offers now.
+#[test]
+fn a_machine_that_left_draws_nothing() {
+    let mut three = Three::new();
+    three.settle();
+    let drew = |version, hash| Says::Drew {
+        name: nas(),
+        version,
+        hash: [hash; 32],
+    };
+    three.say("core-3", vec![drew(1, 9)]);
+    three.settle();
+    three.off.insert("core-3".to_owned());
+    for node in ["core-1", "core-2"] {
+        let left = cores(&["core-1", "core-2"]);
+        three.cores.get_mut(node).unwrap().set_cores(left);
+    }
+    let make = Does::Make {
+        targets: targets(&[iscsi(BOX)]),
+        bytes: 32,
+    };
+    for node in ["core-1", "core-2"] {
+        three.ask(node, &request(1, make.clone())).unwrap();
+    }
+    three.say("core-3", vec![drew(1, 9)]);
+    three.say("core-1", vec![drew(1, 1)]);
+    three.settle();
+    assert_eq!(three.newest()[..2], [Some((1, 1)); 2]);
+}
+
 /// Somebody who isn't core says nothing here, and neither does an old book.
 #[test]
 fn only_core_machines_are_heard() {

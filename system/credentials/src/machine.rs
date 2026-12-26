@@ -26,7 +26,8 @@ pub struct Machine {
     book: Option<Book>,
     books: Books,
     parts: Parts,
-    early: BTreeMap<(Name, u32), Hash>,
+    /// Whose offer it is, and the value's hash.
+    early: BTreeMap<(Name, u32), (String, Hash)>,
 }
 
 /// Why a request changed nothing.
@@ -68,6 +69,7 @@ impl Machine {
     }
 
     pub fn set_cores(&mut self, cores: BTreeSet<String>) -> Vec<Says> {
+        self.early.retain(|_, (node, _)| cores.contains(node));
         self.books.set_cores(cores);
         self.open()
     }
@@ -98,7 +100,7 @@ impl Machine {
             Wrote::ToDraw(_) => {
                 let (name, version) = (&checked.request.name, checked.request.version);
                 let offer = self.early.remove(&(name.clone(), version));
-                let line = offer.and_then(|hash| book.drawn(name, version, hash));
+                let line = offer.and_then(|(_, hash)| book.drawn(name, version, hash));
                 line.into_iter().collect()
             }
         };
@@ -110,15 +112,20 @@ impl Machine {
     pub fn hear(&mut self, stated: Stated) -> Vec<Says> {
         let node = stated.node.clone();
         let mine = node == self.me.node;
+        // The certificate of a machine that was taken out works for some hours
+        // yet, and what it draws would be a value that it knows.
+        if !mine && !self.books.others().any(|other| other == node) {
+            return Vec::new();
+        }
         if let Says::Drew {
             name,
             version,
             hash,
         } = stated.says
         {
-            return self.drew(name, version, hash);
+            return self.drew(node, name, version, hash);
         }
-        if mine || !self.books.others().any(|other| other == node) {
+        if mine {
             return Vec::new();
         }
         match stated.says {
@@ -164,7 +171,7 @@ impl Machine {
 
     /// A core machine offers a value for a `make`. The first offer on the
     /// stream is the one that all of them take.
-    fn drew(&mut self, name: Name, version: u32, hash: Hash) -> Vec<Says> {
+    fn drew(&mut self, node: String, name: Name, version: u32, hash: Hash) -> Vec<Says> {
         let Some(book) = &mut self.book else {
             return Vec::new();
         };
@@ -172,7 +179,7 @@ impl Machine {
         if !waits {
             let key = (name, version);
             if book.get(&key.0, version).is_none() && self.early.len() < MAX_EARLY {
-                self.early.entry(key).or_insert(hash);
+                self.early.entry(key).or_insert((node, hash));
             }
             return Vec::new();
         }

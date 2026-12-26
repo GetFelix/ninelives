@@ -497,8 +497,8 @@ fn written(output: Output) -> Written {
             (To::Out, format!("volume/{name}"), volume.map(|v| v.write()))
         }
         Output::Copies { id, make } => {
-            let value = make.map(|(length, labels)| {
-                bytes(&json!({"format": 1, "length": length, "labels": labels}))
+            let value = make.map(|(length, labels, name)| {
+                bytes(&json!({"format": 1, "length": length, "labels": labels, "name": name}))
             });
             (To::Out, format!("copies/{id}"), value)
         }

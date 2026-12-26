@@ -1433,7 +1433,10 @@ fn a_volume_of_two_copies_and_its_vm() {
     );
     assert_eq!(answers(&out)[0].outcome, Outcome::Made { host: None });
     assert_eq!(desired(&out), []);
-    assert_eq!(of_two(&out), [r#"copies v1 Some((1073741824, {"ssd"}))"#]);
+    assert_eq!(
+        of_two(&out),
+        [r#"copies v1 Some((1073741824, {"ssd"}, "data"))"#]
+    );
     for (body, what) in [
         (
             json!({"size_gib": 1, "copies": 2, "image": "ann/debian"}),
@@ -1550,7 +1553,10 @@ fn a_volume_of_two_copies_and_its_vm() {
         "ninelives:volume/create@1",
         json!({"size_gib": 1, "copies": 2}),
     ));
-    assert_eq!(of_two(&out), ["copies v8 Some((1073741824, {}))"]);
+    assert_eq!(
+        of_two(&out),
+        [r#"copies v8 Some((1073741824, {}, "data2"))"#]
+    );
     p.step(copies_of("v8", &["pve-1", "pve-2"], &["pve-1", "pve-2"]));
     // Attached to db, whose machine has no copy of it.
     let both = json!([{"volume": "data", "boot": true}, {"volume": "data2"}]);

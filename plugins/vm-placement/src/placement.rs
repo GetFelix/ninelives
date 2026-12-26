@@ -544,11 +544,11 @@ pub enum Output {
         volume: Option<VolumeOut>,
     },
     /// A volume of two copies for volume-copies to place and keep, by its id:
-    /// its length and the labels its machines need; `None` once it is
-    /// deleted.
+    /// its length, the labels its machines need, and its name, which an
+    /// operator's `use-copy` names it by; `None` once it is deleted.
     Copies {
         id: String,
-        make: Option<(u64, BTreeSet<String>)>,
+        make: Option<(u64, BTreeSet<String>, String)>,
     },
     /// The start a volume of two copies is to be opened for, by its id: the
     /// VM's start and its machine (storage-replicated.md, `start`).
@@ -2132,7 +2132,7 @@ impl Placement {
                 if let Some((id, bytes, labels)) = now_two {
                     step.out.push(Output::Copies {
                         id,
-                        make: Some((bytes, labels)),
+                        make: Some((bytes, labels, name.clone())),
                     });
                 }
             }

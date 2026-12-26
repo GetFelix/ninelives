@@ -603,7 +603,7 @@ fn a_volume_of_two_copies_through_the_other_controllers() {
             .collect::<Vec<_>>(),
         [(
             format!("copies/{id}").as_str(),
-            &json!({"format": 1, "length": 1u64 << 30, "labels": []})
+            &json!({"format": 1, "length": 1u64 << 30, "labels": [], "name": "data"})
         )]
     );
     // As volume-copies' workload writes it.

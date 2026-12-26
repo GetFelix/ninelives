@@ -44,6 +44,36 @@ const HEAD_MAX: usize = 8 * 1024;
 /// How deep a JSON value may nest before it is refused.
 const DEPTH_MAX: usize = 8;
 
+/// The role whose rules say which machines are core and which have left, for
+/// `nl-credentials` (credentials.md, "Which machines are core"). It has no
+/// members, so its rules allow nothing to anyone.
+pub const MACHINES_ROLE: &str = "role:ninelives.machines";
+/// The action of its rules.
+pub const MACHINES_ACTION: &str = "stream.publish";
+
+/// What a machine is, by a rule of [`MACHINES_ROLE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineIs {
+    /// One of the control plane's own members.
+    Core,
+    /// Taken out of the cluster, for good. A node's id isn't used twice.
+    Gone,
+}
+
+impl MachineIs {
+    /// The object of the rule that says so of `node`. It is written as a grant
+    /// to ask for something is (admission.md), in the system programs'
+    /// namespace (0019).
+    #[must_use]
+    pub fn object(self, tenant: &str, node: &str) -> String {
+        let is = match self {
+            Self::Core => "core",
+            Self::Gone => "left",
+        };
+        format!("stream:{tenant}/system.sys/ask.machine.{is}={node}")
+    }
+}
+
 /// A service whose Felix tokens a helper looks after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenService {
@@ -53,6 +83,9 @@ pub enum TokenService {
     Felixd,
     /// The broker token of what keeps credentials (0034).
     Credentials,
+    /// The same service's token for the control plane, where it reads the
+    /// tenant's rules.
+    CredentialsControl,
     /// The broker token of what reports a machine's figures.
     Figures,
     /// The broker token of what keeps the tunnel's peers.
@@ -72,10 +105,11 @@ pub enum TokenService {
 
 impl TokenService {
     /// Every one of them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Felixd,
         Self::Broker,
         Self::Credentials,
+        Self::CredentialsControl,
         Self::Figures,
         Self::Tunnel,
         Self::VmQemu,
@@ -93,8 +127,9 @@ impl TokenService {
             .filter(move |s| kinds_for(role).contains(&s.presents()))
     }
 
-    /// The Felix tokens of the service named on the command line: none, one,
-    /// or for `felixd-system` two.
+    /// The Felix tokens of the service named on the command line: none, one, or
+    /// two, since a refresh token is for one audience and `credentials` and
+    /// `felixd-system` reach both.
     pub fn from_name(name: &str) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |s| s.dir() == name)
     }
@@ -105,7 +140,7 @@ impl TokenService {
         match self {
             Self::Broker => "broker",
             Self::Felixd => "felixd",
-            Self::Credentials => "credentials",
+            Self::Credentials | Self::CredentialsControl => "credentials",
             Self::Figures => "figures",
             Self::Tunnel => "tunnel",
             Self::VmQemu => "vm-qemu",
@@ -121,6 +156,7 @@ impl TokenService {
         match self {
             Self::Broker => "node.jwt",
             Self::FelixdSystemControlPlane => "controlplane.jwt",
+            Self::CredentialsControl => "control.jwt",
             _ => "token.jwt",
         }
     }
@@ -131,6 +167,7 @@ impl TokenService {
         match self {
             Self::Broker => "node-refresh.jwt",
             Self::FelixdSystemControlPlane => "controlplane-refresh.jwt",
+            Self::CredentialsControl => "control-refresh.jwt",
             _ => "refresh.jwt",
         }
     }
@@ -139,7 +176,9 @@ impl TokenService {
     #[must_use]
     pub fn audience(self) -> &'static str {
         match self {
-            Self::Broker | Self::FelixdSystemControlPlane => "felix-controlplane",
+            Self::Broker | Self::CredentialsControl | Self::FelixdSystemControlPlane => {
+                "felix-controlplane"
+            }
             _ => "felix-broker",
         }
     }
@@ -151,7 +190,7 @@ impl TokenService {
         match self {
             Self::Broker => Kind::BrokerControlPlaneClient,
             Self::Felixd => Kind::FelixdClient,
-            Self::Credentials => Kind::CredentialsClient,
+            Self::Credentials | Self::CredentialsControl => Kind::CredentialsClient,
             Self::Figures => Kind::FiguresClient,
             Self::Tunnel => Kind::TunnelClient,
             Self::VmQemu => Kind::VmQemuClient,

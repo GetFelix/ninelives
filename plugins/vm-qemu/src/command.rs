@@ -239,10 +239,15 @@ pub fn args(spec: &VmSpec) -> Result<Vec<String>, SpecError> {
     }
     for (i, nic) in spec.nics.iter().enumerate() {
         push(&["-netdev", &format!("tap,id=nic{i},fd={}", n(Fd::Nic(i)))]);
+        let mtu = nic.mtu().map(|m| format!("host_mtu={m},"));
         push(&[
             "-device",
             // No option ROM: the firmware has its own virtio-net driver.
-            &format!("virtio-net-pci,netdev=nic{i},mac={},romfile=", nic.mac),
+            &format!(
+                "virtio-net-pci,netdev=nic{i},mac={},{}romfile=",
+                nic.mac,
+                mtu.unwrap_or_default()
+            ),
         ]);
     }
     if spec.app.is_some() {
